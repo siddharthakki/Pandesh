@@ -8,7 +8,7 @@ import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
 import type { CapsuleStateKind } from './capsuleModel';
 import {
-  CAPSULE_3D_TEXTURE, LEASE_KEY, LEASE_RENEW_MS, capsule3dFps, capsuleClipPlan, claimSlot, justCompleted, parseLeases, releaseSlot, roleAvatarId,
+  CAPSULE_3D_TEXTURE, LEASE_KEY, LEASE_RENEW_MS, SIGNATURE_EVERY_MS, SIGNATURE_MS, capsule3dFps, capsuleClipPlan, claimSlot, justCompleted, parseLeases, releaseSlot, roleAvatarId,
 } from './capsulePanda3dModel';
 
 const OWNER = `w${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
@@ -43,6 +43,7 @@ export function CapsulePanda3d({ panda, role, kind, onReady }: { panda: string; 
   const [ready, setReady] = useState(false);
   const [hidden, setHidden] = useState(document.hidden);
   const [offscreen, setOffscreen] = useState(false);
+  const [moving, setMoving] = useState(false);
   const prevKind = useRef<CapsuleStateKind | null>(null);
 
   useEffect(() => {
@@ -65,10 +66,10 @@ export function CapsulePanda3d({ panda, role, kind, onReady }: { panda: string; 
     let live = true;
     void (async () => {
       try {
-        const [mod, bytes] = await Promise.all([loadStage3d('stage3d.js'), api.loadAvatar?.(avatarId, 'stage') ?? Promise.resolve(null)]);
+        const [mod, bytes, prop] = await Promise.all([loadStage3d('stage3d.js'), api.loadAvatar?.(avatarId, 'stage') ?? Promise.resolve(null), api.loadAvatarProp?.(avatarId).catch(() => null) ?? Promise.resolve(null)]);
         if (!live || !canvasRef.current || !bytes) return;
         const e = await mod.createAvatarEngine(canvasRef.current, bytes, {
-          sway: false, maxFps: 0, maxTextureSize: CAPSULE_3D_TEXTURE,
+          sway: false, maxFps: 0, maxTextureSize: CAPSULE_3D_TEXTURE, prop,
           reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false,
         });
         if (!live) { e.dispose(); return; }
@@ -88,8 +89,20 @@ export function CapsulePanda3d({ panda, role, kind, onReady }: { panda: string; 
     prevKind.current = kind;
   }, [ready, kind]);
 
+  // At work: his own move with his tool, at the start and now and then; only while someone can see it.
+  useEffect(() => {
+    const e = engine.current;
+    const signature = e?.signature;
+    if (!ready || !e || !signature || kind !== 'working' || hidden || offscreen) return;
+    let end = 0;
+    const move = () => { setMoving(true); e.playOnce([signature], 'working'); window.clearTimeout(end); end = window.setTimeout(() => setMoving(false), SIGNATURE_MS); };
+    move();
+    const t = window.setInterval(move, SIGNATURE_EVERY_MS);
+    return () => { window.clearInterval(t); window.clearTimeout(end); setMoving(false); };
+  }, [ready, kind, hidden, offscreen]);
+
   useEffect(() => { onReady?.(ready); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { engine.current?.setMaxFps(capsule3dFps({ hidden, offscreen, kind })); }, [ready, hidden, offscreen, kind]);
+  useEffect(() => { engine.current?.setMaxFps(capsule3dFps({ hidden, offscreen, kind, moving })); }, [ready, hidden, offscreen, kind, moving]);
 
   if (!slot || !avatarId) return null;
   return <canvas ref={canvasRef} className={`pcap-face3d${ready ? ' ready' : ''}`} width={112} height={112} role="img" aria-label={`Panda: ${role}`} title={role} />;

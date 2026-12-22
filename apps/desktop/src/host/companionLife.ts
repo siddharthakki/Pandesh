@@ -24,23 +24,26 @@ export const LIFE_CLIP_SECONDS: Readonly<Record<string, number>> = {
   shovel: 15.5, sing_01: 15.5, sing_02: 15.08, sing_03: 13.5, sing_04: 17.5, sit: 7.17, slash: 6.58, sob: 5.58, standing_relax: 17.58,
   surf: 3.67, swagger: 3.67, swim: 5.71, turn: 3.83, volleyball: 8.58, wait: 6, walk: 2.33, warm_up: 18.29, wave_goodbye_01: 6.58,
   wave_goodbye_02: 5.88,
-  // The Magic Wand clips, only in v5/Pandesh-21-H35-companion-wand.glb (scripts/avatar/wand_clips.py, 24 fps, read from the exported file).
-  wand_raise: 1.08, wand_cast: 1.5, wand_return: 1, wand_fail: 1.33,
+  // The Magic Wand clips and the flight, from the props folder's own clip file (host/avatarProps.ts). A model without that file has shorter
+  // wand clips of the same names, or none.
+  wand_raise: 1.08, wand_hold: 2.4, wand_cast: 1.5, wand_return: 1.3, wand_fail: 2.2, fly: 2,
 };
 
 /** Played only for the Magic Wand, never as a life activity. */
-export const WAND_CLIPS: ReadonlySet<string> = new Set(['wand_raise', 'wand_cast', 'wand_return', 'wand_fail']);
+export const WAND_CLIPS: ReadonlySet<string> = new Set(['wand_raise', 'wand_hold', 'wand_cast', 'wand_return', 'wand_fail']);
 
 /** How he gets from one spot to the next. */
-export type Gait = 'walk' | 'run' | 'climb';
-export const GAIT_CLIP: Record<Gait, string> = { walk: 'walk', run: 'run', climb: 'climb' };
+export type Gait = 'walk' | 'run' | 'climb' | 'fly';
+export const GAIT_CLIP: Record<Gait, string> = { walk: 'walk', run: 'run', climb: 'climb', fly: 'fly' };
 /** Screen px per second, about each clip's own pace at the panda's size. */
-export const GAIT_PX_PER_S: Record<Gait, number> = { walk: 95, run: 280, climb: 70 };
+export const GAIT_PX_PER_S: Record<Gait, number> = { walk: 95, run: 280, climb: 70, fly: 380 };
+/** From this far (px) he flies, wand first. */
+export const FLY_FROM_PX = 900;
 
 /** Never picked at random: being hit, crying, gloom, guns. Kept for nothing on the desktop. */
 export const LIFE_NEVER: ReadonlySet<string> = new Set(['hit_to_body_01', 'hit_to_body_02', 'hit_to_head', 'hit_to_side', 'hit_to_stomach', 'cry', 'sob', 'depressed', 'shoot', 'fire']);
 /** Getting about, not an activity. */
-const LOCOMOTION: ReadonlySet<string> = new Set(['walk', 'run', 'run_upstairs', 'climb', 'turn']);
+const LOCOMOTION: ReadonlySet<string> = new Set(['walk', 'run', 'run_upstairs', 'climb', 'turn', 'fly']);
 /** Short comic moods: only as a reaction right after an activity, never on their own. */
 export const LIFE_REACTIONS: readonly string[] = [
   'laugh_01', 'laugh_02', 'cheer', 'clap', 'agree', 'heart_pose', 'bow', 'swagger', 'freaky', 'jump', 'flip',
@@ -78,11 +81,25 @@ export function lifeSpot(at: Point, area: Rect, random: () => number): Point {
   return best;
 }
 
-/** Climbing when the way is mostly up, running when it is far, walking otherwise. */
+/** Flying when it is very far, climbing when the way is mostly up, running when it is far, walking otherwise. */
 export function gaitFor(from: Point, to: Point): Gait {
   const dx = to.x - from.x; const dy = to.y - from.y;
+  if (Math.hypot(dx, dy) >= FLY_FROM_PX) return 'fly';
   if (dy < -150 && -dy > Math.abs(dx)) return 'climb';
   return Math.hypot(dx, dy) > 600 ? 'run' : 'walk';
+}
+
+/**
+ * Where he is at `t` (0..1) of the way. On foot: a straight line at an even pace. Flying: he gathers speed, rises in a gentle arc and slows
+ * down to land; the arc never leaves the display (`top` is the highest y he may take).
+ */
+export function wayPoint(from: Point, to: Point, t: number, gait: Gait, top: number): Point {
+  const u = Math.min(1, Math.max(0, t));
+  if (gait !== 'fly') return { x: Math.round(from.x + (to.x - from.x) * u), y: Math.round(from.y + (to.y - from.y) * u) };
+  const e = u * u * (3 - 2 * u);
+  const y = from.y + (to.y - from.y) * e;
+  const lift = Math.min(90, Math.hypot(to.x - from.x, to.y - from.y) * 0.08) * Math.sin(Math.PI * e);
+  return { x: Math.round(from.x + (to.x - from.x) * e), y: Math.round(Math.max(Math.min(y, top), y - lift)) };
 }
 
 /** Picks from `pool`, skipping anything in `recent`; when everything is recent, the least recent. */

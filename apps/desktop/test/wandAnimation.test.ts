@@ -10,6 +10,7 @@ describe('Magic Wand animation mapping', () => {
   it('wand model: raise, then cast and put away, and a fizzle on failure', () => {
     expect(wandPlan('wand_start', NEW)).toEqual(['wand_raise']);
     expect(wandPlan('wand', NEW)).toEqual(['wand_cast', 'wand_return']);
+    expect(wandPlan('wand_start', [...NEW, 'wand_hold'])).toEqual(['wand_raise', 'wand_hold']); // kept up until the capture is done
     expect(wandPlan('wand_fail', NEW)).toEqual(['wand_fail']);
   });
   it('an older model falls back to the single cast, and nothing for the raise', () => {
@@ -36,7 +37,7 @@ describe('Magic Wand animation mapping', () => {
   });
   it('the host and the page agree on the clips and their durations', () => {
     for (const [n, s] of Object.entries(WAND_CLIP_SECONDS)) { expect(LIFE_CLIP_SECONDS[n]).toBe(s); expect(WAND_CLIPS.has(n)).toBe(true); }
-    expect(WAND_CLIPS.size).toBe(4);
+    expect(WAND_CLIPS.size).toBe(5);
   });
   it('the host raises on a press, casts on success, and fizzles when nothing is captured; never both', async () => {
     const run = async (ok: boolean) => {

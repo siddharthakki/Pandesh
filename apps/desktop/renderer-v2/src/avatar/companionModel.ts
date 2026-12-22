@@ -31,20 +31,22 @@ export const COMPANION_CLIPS: Record<CompanionMode | CompanionCue, readonly stri
 };
 
 /** The wand clips' own durations (s), read from the exported model; the host's LIFE_CLIP_SECONDS holds the same (tested equal). */
-export const WAND_CLIP_SECONDS: Readonly<Record<string, number>> = { wand_raise: 1.08, wand_cast: 1.5, wand_return: 1, wand_fail: 1.33 };
+export const WAND_CLIP_SECONDS: Readonly<Record<string, number>> = { wand_raise: 1.08, wand_hold: 2.4, wand_cast: 1.5, wand_return: 1.3, wand_fail: 2.2 };
+/** The raised wand waits for the capture this long at most; then he goes back to what he was doing. */
+export const WAND_HOLD_MAX_MS = 20_000;
 /** Clips the wand model adds; a model without them still works through the fallbacks below. */
 const WAND_FALLBACK_FAIL = ['frustrated_01', 'wait', 'look_around'] as const;
 /** Never played for a failure, cancel or an empty capture: the clips that read as success. */
-export const SUCCESS_CLIPS: ReadonlySet<string> = new Set(['cheer', 'clap', 'heart_pose', 'cast_a_spell', 'wand_cast', 'wand_return', 'dance_01', 'dance_02', 'dance_03', 'dance_04', 'dance_05', 'dance_06', 'greet_01', 'swagger']);
+export const SUCCESS_CLIPS: ReadonlySet<string> = new Set(['cheer', 'clap', 'heart_pose', 'cast_a_spell', 'wand_cast', 'wand_return', 'wand_hold', 'dance_01', 'dance_02', 'dance_03', 'dance_04', 'dance_05', 'dance_06', 'greet_01', 'swagger']);
 
 /**
  * The clips to play, in order, for a wand cue on a model that has `available` clips.
- * wand_start: raise the wand. wand: the cast, then putting the wand away (older model: the old single cast). wand_fail: a
+ * wand_start: raise the wand and keep it up, star lit, until the capture is done. wand: the cast, then putting the wand away (older model: the old single cast). wand_fail: a
  * fizzle and a shrug (older model: a frustrated or waiting clip) and never a success clip.
  */
 export function wandPlan(cue: WandCueName, available: readonly string[]): string[] {
   const have = new Set(available);
-  if (cue === 'wand_start') return have.has('wand_raise') ? ['wand_raise'] : [];
+  if (cue === 'wand_start') return ['wand_raise', 'wand_hold'].filter((n) => have.has(n) && have.has('wand_raise'));
   if (cue === 'wand') {
     if (have.has('wand_cast')) return have.has('wand_return') ? ['wand_cast', 'wand_return'] : ['wand_cast'];
     return COMPANION_CLIPS.wand.filter((n) => have.has(n)).slice(0, 1);
@@ -70,10 +72,21 @@ export function wandOutcomeCue(wandPending: boolean, settled: string | null): Wa
  * Life on the whole desktop: the gait's clip while the host moves him, the host's activity while Pandesh is idle.
  * Null: his state's own clips. A clip his model lacks falls back to walk or idle.
  */
-export function lifeClips(mode: CompanionMode, gait: 'walk' | 'run' | 'climb' | undefined, act: string | undefined): readonly string[] | null {
+export function lifeClips(mode: CompanionMode, gait: 'walk' | 'run' | 'climb' | 'fly' | undefined, act: string | undefined): readonly string[] | null {
+  if (mode === 'roaming' && gait === 'fly') return ['fly', 'run', 'walk'];
   if (mode === 'roaming' && gait && gait !== 'walk') return [gait, 'walk'];
   if (mode === 'idle' && act) return [act, 'idle'];
   return null;
+}
+
+/**
+ * Which way he faces while the host moves him (radians, 0 = to the viewer): side-on on foot, his back to the owner on a climb, and half
+ * turned to the owner in flight, so his face and the lit wand are both seen.
+ */
+export function travelYaw(o: { walking: boolean; direction: -1 | 0 | 1; gait: 'walk' | 'run' | 'climb' | 'fly' | undefined; canFly: boolean }): number {
+  if (o.walking && o.gait === 'climb') return Math.PI;
+  if (o.direction === 0) return 0;
+  return o.direction * (o.gait === 'fly' && o.canFly ? 1.05 : Math.PI / 2);
 }
 
 /** A variant now and then so a long wait does not look frozen. */

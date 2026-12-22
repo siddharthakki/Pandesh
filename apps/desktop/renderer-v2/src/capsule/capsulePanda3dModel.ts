@@ -12,6 +12,11 @@ export const MAX_3D_CAPSULES = 3;
 /** Frame cap while the panda moves, and while it only idles. */
 export const CAPSULE_3D_FPS = 15;
 export const CAPSULE_3D_IDLE_FPS = 8;
+/** While a specialist makes his own move (a trail at 15 fps would be a dotted line). */
+export const CAPSULE_3D_MOVE_FPS = 30;
+/** At work he makes his own move at the start and then this often; one move lasts about this long. */
+export const SIGNATURE_EVERY_MS = 12_000;
+export const SIGNATURE_MS = 3_800;
 /** Textures are drawn down to this on load (smaller than the companion's 1024: the header face is ~56 px). */
 export const CAPSULE_3D_TEXTURE = 512;
 export const LEASE_KEY = 'pandesh.capsule3d.leases';
@@ -75,7 +80,8 @@ export function capsuleClipPlan(kind: CapsuleStateKind, justFinished = false): C
 export const justCompleted = (prev: CapsuleStateKind | null, next: CapsuleStateKind): boolean => next === 'done' && (prev === 'working' || prev === 'needs');
 
 /** Frames per second: none while the window is hidden or the canvas is out of view. */
-export function capsule3dFps(o: { hidden: boolean; offscreen: boolean; kind: CapsuleStateKind }): number {
+export function capsule3dFps(o: { hidden: boolean; offscreen: boolean; kind: CapsuleStateKind; moving?: boolean }): number {
   if (o.hidden || o.offscreen) return 0;
+  if (o.moving) return CAPSULE_3D_MOVE_FPS;
   return o.kind === 'working' || o.kind === 'needs' ? CAPSULE_3D_FPS : CAPSULE_3D_IDLE_FPS;
 }

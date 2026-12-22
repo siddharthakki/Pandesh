@@ -54,10 +54,10 @@ export function PandaAvatar({ state, engineSrc }: PandaAvatarProps) {
     setStatus('loading'); setError('');
     void (async () => {
       try {
-        const [mod, bytes] = await Promise.all([loadStage3d(engineSrc), api.loadAvatar!(chosen)]);
+        const [mod, bytes, prop] = await Promise.all([loadStage3d(engineSrc), api.loadAvatar!(chosen), api.loadAvatarProp?.(chosen).catch(() => null) ?? Promise.resolve(null)]);
         if (!live || !canvasRef.current) return;
         if (!bytes) throw new Error(`Panda #${chosen} is no longer in the avatar folder`);
-        const engine = await mod.createAvatarEngine(canvasRef.current, bytes, { reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, debug: new URLSearchParams(location.search).has('debug') });
+        const engine = await mod.createAvatarEngine(canvasRef.current, bytes, { prop, reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false, debug: new URLSearchParams(location.search).has('debug') });
         if (!live) { engine.dispose(); return; }
         engineRef.current = engine;
         engine.setMood(state.mood);
@@ -72,8 +72,14 @@ export function PandaAvatar({ state, engineSrc }: PandaAvatarProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chosen, hidden, engineSrc]);
 
-  // Mood → loop clip.
-  useEffect(() => { engineRef.current?.setMood(state.mood); if (engineRef.current) setPlaying(engineRef.current.playing()); }, [state.mood, status]);
+  // Mood → loop clip. Work starts with the specialist's own move with his tool, when he has one.
+  useEffect(() => {
+    const e = engineRef.current;
+    if (!e) return;
+    e.setMood(state.mood);
+    if (status === 'ready' && state.mood === 'working' && e.signature) e.playOnce([e.signature], 'working');
+    setPlaying(e.playing());
+  }, [state.mood, status]);
 
   // Real moments → one-off gestures.
   useEffect(() => {

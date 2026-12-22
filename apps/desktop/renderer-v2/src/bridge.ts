@@ -10,6 +10,7 @@ import type { FolderCheck, FolderMention, RecentWorkspace, WorkspaceAccess, Work
 import type { WorkshopCommand, WorkshopSummary } from '../../../../core/shared/workshop/model';
 import type { Scene3D } from '../../../../core/shared/workshop/scene3d';
 import type { SelectionRef } from '../../../../core/shared/selectionRef';
+import type { AvatarPropFiles } from './avatar/propModel';
 import type { AppData, AppSpec } from '../../../../core/shared/appSpec';
 import type { SimulationSpec } from '../../../../core/shared/workshop/simulation';
 import type { VideoRecipe } from '../../../../core/shared/workshop/video';
@@ -342,6 +343,8 @@ export interface DesktopApi {
   listAvatars?(): Promise<AvatarEntry[]>;
   /** One panda's GLB bytes by lineup number ("21"), or null. The desktop panda asks for its own trimmed model. */
   loadAvatar?(id: string, purpose?: 'stage' | 'companion'): Promise<Uint8Array | null>;
+  /** What that panda holds (a small GLB, where it sits in the paw, clips made for it), or null: then he has nothing in his paw. */
+  loadAvatarProp?(id: string): Promise<AvatarPropFiles | null>;
   /** This window's voice state, so the desktop panda can show listening and speaking. */
   reportVoiceState?(state: string, source?: string): Promise<void>;
   /** The desktop panda's own window (refused from any other window). */
@@ -428,7 +431,7 @@ export interface CompanionView {
   /** The "needs you" chime is on: the page sounds a soft chime when he lands on 'waiting' (roadmap R4). */
   chime: boolean;
   /** He lives on the whole desktop: how he moves while walking, and the activity he does while Pandesh is idle. */
-  life?: boolean; gait?: 'walk' | 'run' | 'climb'; act?: { clip: string; nonce: number };
+  life?: boolean; gait?: 'walk' | 'run' | 'climb' | 'fly'; act?: { clip: string; nonce: number };
   /** Panda size preset (roadmap R8): the host scales the panda box and the window to match. */
   size?: 'small' | 'normal' | 'large';
   /** Spoken reactions to taps (roadmap R8): on unless the owner turns it off; separate from `muted`. */

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CAPSULE_3D_FPS, CAPSULE_3D_IDLE_FPS, MAX_3D_CAPSULES, LEASE_TTL_MS, capsule3dFps, capsuleClipPlan, claimSlot, justCompleted, parseLeases, releaseSlot, roleAvatarId } from '../renderer-v2/src/capsule/capsulePanda3dModel';
+import { CAPSULE_3D_FPS, CAPSULE_3D_IDLE_FPS, CAPSULE_3D_MOVE_FPS, MAX_3D_CAPSULES, LEASE_TTL_MS, capsule3dFps, capsuleClipPlan, claimSlot, justCompleted, parseLeases, releaseSlot, roleAvatarId } from '../renderer-v2/src/capsule/capsulePanda3dModel';
 import { capsuleRole } from '../renderer-v2/src/capsule/capsuleModel';
 import { COMPANION_CLIPS } from '../renderer-v2/src/avatar/companionModel';
 
@@ -73,6 +73,8 @@ describe('state to clip and fps', () => {
     expect(capsule3dFps({ hidden: false, offscreen: true, kind: 'working' })).toBe(0);
     expect(capsule3dFps({ hidden: false, offscreen: false, kind: 'working' })).toBe(CAPSULE_3D_FPS);
     expect(capsule3dFps({ hidden: false, offscreen: false, kind: 'idle' })).toBe(CAPSULE_3D_IDLE_FPS);
+    expect(capsule3dFps({ hidden: false, offscreen: false, kind: 'working', moving: true })).toBe(CAPSULE_3D_MOVE_FPS);
+    expect(capsule3dFps({ hidden: true, offscreen: false, kind: 'working', moving: true })).toBe(0); // unseen: nothing, ever
     expect(CAPSULE_3D_FPS).toBeLessThanOrEqual(20);
   });
 });

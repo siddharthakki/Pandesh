@@ -11,7 +11,7 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, dragHintVisible, quickActionsVisible, sizeScale, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, dragHintVisible, quickActionsVisible, sizeScale, WAND_CLIP_SECONDS, WAND_HOLD_MAX_MS, settledOutcome, travelYaw, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
 
 /** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
 const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
@@ -55,10 +55,10 @@ export function CompanionApp() {
     let live = true;
     void (async () => {
       try {
-        const [mod, bytes] = await Promise.all([loadStage3d('stage3d.js'), api.loadAvatar?.('21', 'companion') ?? Promise.resolve(null)]);
+        const [mod, bytes, prop] = await Promise.all([loadStage3d('stage3d.js'), api.loadAvatar?.('21', 'companion') ?? Promise.resolve(null), api.loadAvatarProp?.('21').catch(() => null) ?? Promise.resolve(null)]);
         if (!live || !canvasRef.current) return;
         if (!bytes) throw new Error('No companion model in the avatar folder');
-        const e = await mod.createAvatarEngine(canvasRef.current, bytes, { sway: false, hitTest: true, maxFps: 30, maxTextureSize: 1024, reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false });
+        const e = await mod.createAvatarEngine(canvasRef.current, bytes, { sway: false, hitTest: true, maxFps: 30, maxTextureSize: 1024, prop, reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false });
         if (!live) { e.dispose(); return; }
         engine.current = e;
         e.playOnce(COMPANION_CLIPS.greeting, 'greeting');
@@ -163,8 +163,7 @@ export function CompanionApp() {
     if (!e) return;
     // A short turn into the new direction, then the walk itself (a full 3.8 s turn clip would hide the walk).
     if (d !== 0 && d !== lastDir.current) e.playOnce(COMPANION_CLIPS.turning, 'turning', TURN_HOLD_MS);
-    // Climbing: his back to the owner, as if going up a wall.
-    e.setFacing(view?.walking && view.gait === 'climb' ? Math.PI : d === 0 ? 0 : d * Math.PI / 2);
+    e.setFacing(travelYaw({ walking: Boolean(view?.walking), direction: d, gait: view?.gait, canFly: e.clips.includes('fly') }));
     lastDir.current = d;
   }, [view?.direction, view?.walking, view?.gait, status]);
 
@@ -186,12 +185,12 @@ export function CompanionApp() {
       noticeCtx.current = { text: view.notice.text, at: Date.now() };
       window.setTimeout(() => setNoticeText((t) => (t === view.notice?.text ? '' : t)), 4000);
     }
-  }, [view?.cue?.nonce, view?.notice?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [Boolean(view), view?.cue?.nonce, view?.notice?.nonce]); // the first view must set the baseline even without a cue, or the first cue is taken for it. // eslint-disable-line react-hooks/exhaustive-deps
 
   // Frame budget: full while moving, less while resting, none while hidden.
   useEffect(() => { engine.current?.setMaxFps(companionFps({ hidden, mode, cue: cueOn, dragging })); }, [hidden, mode, cueOn, dragging, status]);
 
-  // The wand's clips in order (raise; cast then put away; fizzle), each started just before the last ends so the panda does not drop back to idle between them.
+  // The wand's clips in order (raise and hold; cast then put away; fizzle), each started just before the last ends so the panda does not drop back to idle between them.
   const playWand = (name: WandCueName) => {
     const e = engine.current;
     if (!e) return;
@@ -202,11 +201,11 @@ export function CompanionApp() {
     const plan = wandPlan(name, e.clips);
     let at = 0;
     plan.forEach((clip, i) => {
-      const play = () => e.playOnce([clip], name);
+      const play = () => e.playOnce([clip], name, clip === 'wand_hold' ? WAND_HOLD_MAX_MS : undefined);
       if (i === 0) play(); else wandTimers.current.push(window.setTimeout(play, at));
       at += Math.max(0, (WAND_CLIP_SECONDS[clip] ?? 1) * 1000 - 100);
     });
-    if (name !== 'wand_start') { setCueOn(true); window.setTimeout(() => setCueOn(false), Math.max(4000, at + 500)); }
+    if (plan.length) { setCueOn(true); wandTimers.current.push(window.setTimeout(() => setCueOn(false), Math.max(4000, at + 500))); }
   };
 
   const cue = (prefs: readonly string[], label: string) => {

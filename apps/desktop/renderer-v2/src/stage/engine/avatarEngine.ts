@@ -10,7 +10,10 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { CLIP_PREFS, cueHoldMs, type AvatarCue, type AvatarState } from '../../avatar/avatarModel';
 import { pickFrom } from '../../avatar/companionModel';
+import { FLY_CLIP, burstDue, holdsProp, within, type AvatarPropFiles } from '../../avatar/propModel';
 import type { StageMood } from '../stageTypes';
+import { attachProp, studioReflections, type HeldProp } from './pandaProps';
+import { createPropEffects, type PropEffects } from './propEffects';
 
 export interface AvatarEngineOptions {
   reducedMotion?: boolean;
@@ -24,10 +27,14 @@ export interface AvatarEngineOptions {
   hitTest?: boolean;
   /** Frames per second at start (0 = paused). Default 60. */
   maxFps?: number;
+  /** What he holds (the host's loadAvatarProp). Missing or broken: the panda is shown with an empty paw. */
+  prop?: AvatarPropFiles | null;
 }
 
 export interface AvatarEngine {
   readonly clips: readonly string[];
+  /** This specialist's own move, when his prop brought one. */
+  readonly signature: string | null;
   /** The looping state (the Stage's mood). During a gesture it takes effect when the gesture ends. */
   setMood(mood: StageMood): void;
   /** A one-off gesture (greeting, celebrating, goodbye), then back to the mood. */
@@ -36,7 +43,7 @@ export interface AvatarEngine {
   playing(): { state: AvatarState; clip: string | null };
   /** A looping state by its clip preferences (the companion's modes). During a one-off it takes effect after it, unless interrupt. */
   playLoop(prefs: readonly string[], label: string, interrupt?: boolean): void;
-  /** A one-off clip by its preferences, then back to the loop (held at most CUE_MAX_S, or holdMs when given). */
+  /** A one-off clip by its preferences, then back to the loop (held at most CUE_MAX_S, or holdMs when given; a clip shorter than holdMs repeats until then). */
   playOnce(prefs: readonly string[], label: string, holdMs?: number): void;
   /** The label of what plays now (a mood, a cue, a companion mode). */
   label(): string;
@@ -51,6 +58,10 @@ export interface AvatarEngine {
 }
 
 const FADE_S = 0.35;
+/** Between the wand's own clips, which start where the one before ended. */
+const CHAIN_FADE_S = 0.1;
+/** How fast the air rushes past while he flies (panda heights per second). */
+const FLY_WIND = 1.4;
 
 function parseGlb(bytes: Uint8Array): Promise<{ scene: any; animations: any[] }> {
   // A copy into a fresh ArrayBuffer: the IPC buffer may be a view into a larger one.
@@ -83,6 +94,26 @@ function shrinkTextures(root: any, max: number): void {
       tex.needsUpdate = true;
     }
   });
+}
+
+interface Held { item: HeldProp; fx: PropEffects | null; spec: AvatarPropFiles['spec']; clips: any[]; side: -1 | 1; dispose(): void }
+
+/** Loads what he holds and puts it in his paw. Any problem leaves the paw empty: a prop must never cost the owner the panda. */
+async function holdProp(files: AvatarPropFiles, model: any, renderer: any, maxTexture: number): Promise<Held | null> {
+  let reflections: any = null; let item: HeldProp | null = null; let fx: PropEffects | null = null;
+  const dispose = () => { fx?.dispose(); item?.dispose(); reflections?.dispose(); };
+  try {
+    const [prop, moves] = await Promise.all([parseGlb(files.prop), files.clips ? parseGlb(files.clips) : null]);
+    shrinkTextures(prop.scene, maxTexture);
+    reflections = studioReflections(renderer);
+    item = attachProp(model, prop.scene, files.spec, reflections.texture);
+    fx = files.spec.fx ? createPropEffects(item.tip, files.spec.fx) : null;
+    return { item, fx, spec: files.spec, clips: moves?.animations ?? [], side: /Left/.test(files.spec.bone) ? 1 : -1, dispose };
+  } catch (err) {
+    console.warn('The panda is shown without his prop:', err instanceof Error ? err.message : err);
+    dispose();
+    return null;
+  }
 }
 
 export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8Array, options: AvatarEngineOptions = {}): Promise<AvatarEngine> {
@@ -124,6 +155,13 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
   };
   const height = size.y || 1;
   const camera = new THREE.PerspectiveCamera(28, 1, height / 100, height * 50);
+  // The wand reaches out to one side: the view follows it a little, so the star stays inside the narrow desktop window. A
+  // specialist's own move swings wider: the view steps back for it.
+  let pan = 0; let room = 1; let fitDistance = 1;
+  const aim = () => {
+    camera.position.set(pan, height * 0.55, fitDistance * room);
+    camera.lookAt(pan, height * 0.5, 0);
+  };
   const frame = () => {
     const w = canvas.clientWidth || 1; const h = canvas.clientHeight || 1;
     camera.aspect = w / h;
@@ -131,16 +169,22 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
     const vfov = THREE.MathUtils.degToRad(camera.fov);
     const distH = fitH / 2 / Math.tan(vfov / 2);
     const distW = fitW / 2 / Math.tan(vfov / 2) / camera.aspect;
-    const dist = Math.max(distH, distW);
-    camera.position.set(0, height * 0.55, dist);
-    camera.lookAt(0, height * 0.5, 0);
+    fitDistance = Math.max(distH, distW);
+    aim();
     camera.updateProjectionMatrix();
     renderer.setSize(w, h, false);
   };
   frame();
 
   const mixer = new THREE.AnimationMixer(model);
-  const clips: any[] = gltf.animations ?? [];
+  const held = options.prop ? await holdProp(options.prop, model, renderer, options.maxTextureSize ?? 2048) : null;
+  if (held?.fx) scene.add(held.fx.object);
+  // The clips made for the prop replace the panda's own of the same name (in memory; his file stays as it is).
+  const own: any[] = gltf.animations ?? [];
+  const added = held?.clips ?? [];
+  // They were authored on the wand model: a track for a bone this panda lacks is left out.
+  for (const c of added) c.tracks = c.tracks.filter((t: any) => model.getObjectByName(THREE.PropertyBinding.parseTrackName(t.name).nodeName));
+  const clips: any[] = [...own.filter((c) => !added.some((a) => a.name === c.name)), ...added];
   const names = clips.map((c) => c.name as string);
   const byName = new Map<string, any>(clips.map((c) => [c.name, c]));
 
@@ -151,6 +195,8 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
   let currentClip: string | null = null;
   let currentAction: any = null;
   let cueTimer = 0;
+  /** The moment of the clip up to which its hits were fired; -1 = it just started. */
+  let effectsAt = -1;
 
   const start = (name: string | null, once: boolean, nextLabel: string, holdMs?: number) => {
     window.clearTimeout(cueTimer);
@@ -160,13 +206,14 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
     if (name === currentClip && !once && currentAction?.loop === THREE.LoopRepeat) { canvas.dataset.clip = name; return; }
     const action = mixer.clipAction(byName.get(name));
     action.reset();
-    if (once) { action.setLoop(THREE.LoopOnce, 1); action.clampWhenFinished = true; }
+    const repeats = once && holdMs !== undefined && holdMs > byName.get(name).duration * 1000 + 50;
+    if (once && !repeats) { action.setLoop(THREE.LoopOnce, 1); action.clampWhenFinished = true; }
     else action.setLoop(THREE.LoopRepeat, Infinity);
     action.enabled = true;
     action.setEffectiveWeight(1);
-    if (currentAction && currentAction !== action) action.crossFadeFrom(currentAction, FADE_S, false);
+    if (currentAction && currentAction !== action) action.crossFadeFrom(currentAction, name.startsWith('wand_') && currentClip?.startsWith('wand_') ? CHAIN_FADE_S : FADE_S, false);
     action.play();
-    currentAction = action; currentClip = name;
+    currentAction = action; currentClip = name; effectsAt = -1;
     canvas.dataset.clip = name;
     // A one-off never holds the panda for long (cheer runs 12 s): back to the loop after at most CUE_MAX_S of real time.
     if (once) cueTimer = window.setTimeout(() => { if (onceLabel) backToLoop(); }, holdMs ?? cueHoldMs(byName.get(name).duration));
@@ -190,6 +237,30 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
   let elapsed = 0;
   let facing = 0;
   const sway = options.sway !== false && !options.reducedMotion;
+  /** The prop and its light follow the clip that plays: in the paw or put away, its trail, its hits, the wind of a flight. */
+  const stepProp = (dt: number) => {
+    if (!held) return;
+    const time: number = currentAction?.time ?? 0;
+    const show = holdsProp(currentClip);
+    if (show !== held.item.shown()) held.item.show(show);
+    turn.updateMatrixWorld(true);
+    held.item.update(dt, currentClip, time);
+    const fx = held.fx; const spec = held.spec.fx;
+    if (!fx || !spec) return;
+    const name = currentClip ?? '';
+    fx.shine(show ? spec.glow?.clips?.[name] ?? spec.glow?.idle ?? 0 : 0);
+    if (!options.reducedMotion) {
+      const flying = name === FLY_CLIP;
+      fx.wind(flying ? -Math.sin(turn.rotation.y) * FLY_WIND * height : 0, flying ? 0.12 * height : 0);
+      fx.trail(show && within(spec.clips?.[name], time));
+      fx.flies(show && within(spec.flies?.[name], time));
+      if (time < effectsAt) effectsAt = -1; // the loop started over
+      const power = show ? burstDue(spec.bursts?.[name], effectsAt, time) : 0;
+      if (power > 0) fx.burst(power);
+      effectsAt = time;
+    }
+    fx.update(dt, camera, canvas.height);
+  };
   const tick = (now: number) => {
     if (disposed || maxFps <= 0) { raf = 0; return; }
     raf = requestAnimationFrame(tick);
@@ -203,12 +274,17 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
     if (sway) turn.rotation.y = Math.sin(elapsed * 0.25) * 0.18;
     else turn.rotation.y += (facing - turn.rotation.y) * Math.min(1, dt * 8); // eased turn towards the walking direction
     keepCentred(dt);
+    const wantPan = held && currentClip?.startsWith('wand_') ? held.side * height * 0.12 : 0;
+    const wantRoom = held && currentClip?.startsWith('sig_') ? 1.22 : 1;
+    if (Math.abs(wantPan - pan) > 1e-4 || Math.abs(wantRoom - room) > 1e-4) { const k = Math.min(1, dt * 5); pan += (wantPan - pan) * k; room += (wantRoom - room) * k; aim(); }
+    stepProp(dt);
     renderer.render(scene, camera);
   };
   raf = requestAnimationFrame(tick);
 
   return {
     clips: names,
+    signature: held?.spec.signature && byName.has(held.spec.signature) ? held.spec.signature : null,
     setMood(next: StageMood) { playLoop(CLIP_PREFS[next], next); },
     cue(c: AvatarCue) { playOnce(CLIP_PREFS[c], c); },
     playing: () => ({ state: label as AvatarState, clip: currentClip }),
@@ -236,6 +312,7 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
       cancelAnimationFrame(raf);
       window.clearTimeout(cueTimer);
       mixer.stopAllAction();
+      held?.dispose();
       model.traverse((o: any) => {
         o.geometry?.dispose?.();
         const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];

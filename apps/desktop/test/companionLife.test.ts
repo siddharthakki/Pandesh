@@ -3,7 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PANDA_SIZE, type Rect } from '../src/host/companionLayout';
-import { GAIT_PX_PER_S, LIFE_ACTIVITIES, LIFE_CLIP_SECONDS, LIFE_NEVER, LIFE_REACTIONS, LIFE_RECENT, WAND_CLIPS, activityMs, gaitFor, lifeSpot, pickFresh, planLife } from '../src/host/companionLife';
+import { GAIT_PX_PER_S, LIFE_ACTIVITIES, LIFE_CLIP_SECONDS, LIFE_NEVER, LIFE_REACTIONS, LIFE_RECENT, WAND_CLIPS, activityMs, gaitFor, lifeSpot, pickFresh, planLife, wayPoint } from '../src/host/companionLife';
 import { parseCompanionSettings, readCompanionSettings, writeCompanionSettings } from '../src/host/companionStore';
 import { lifeClips } from '../renderer-v2/src/avatar/companionModel';
 
@@ -13,12 +13,12 @@ const RIGHT: Rect = { x: 1920, y: 0, width: 1280, height: 984 };
 const seeded = (seed: number) => () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
 
 describe('desktop panda: life on the whole desktop', () => {
-  it('knows all 101 clips of the wand model (97 + 4 wand clips), and uses more than 70 of them', () => {
-    expect(Object.keys(LIFE_CLIP_SECONDS)).toHaveLength(101);
+  it('knows all 103 clips (his 97, the 5 of the wand, the flight), and uses more than 70 of them', () => {
+    expect(Object.keys(LIFE_CLIP_SECONDS)).toHaveLength(103);
     const used = new Set([...LIFE_ACTIVITIES, ...LIFE_REACTIONS, 'walk', 'run', 'climb', 'idle', 'standing_relax', 'look_around', 'sit', 'fold_arms', 'wait']);
     expect(used.size).toBeGreaterThan(70);
     for (const n of used) expect(LIFE_CLIP_SECONDS[n], n).toBeGreaterThan(0);
-    for (const n of WAND_CLIPS) expect(LIFE_ACTIVITIES).not.toContain(n);
+    for (const n of [...WAND_CLIPS, 'fly']) expect(LIFE_ACTIVITIES).not.toContain(n);
     for (const n of LIFE_NEVER) { expect(LIFE_ACTIVITIES).not.toContain(n); expect(LIFE_REACTIONS).not.toContain(n); }
   });
 
@@ -39,9 +39,11 @@ describe('desktop panda: life on the whole desktop', () => {
     }
   });
 
-  it('climbs when the way is mostly up, runs when it is far, walks otherwise', () => {
+  it('flies when it is very far, climbs when the way is mostly up, runs when it is far, walks otherwise', () => {
     expect(gaitFor({ x: 500, y: 800 }, { x: 550, y: 200 })).toBe('climb');
-    expect(gaitFor({ x: 0, y: 500 }, { x: 1500, y: 500 })).toBe('run');
+    expect(gaitFor({ x: 0, y: 500 }, { x: 700, y: 500 })).toBe('run');
+    expect(gaitFor({ x: 0, y: 500 }, { x: 1500, y: 500 })).toBe('fly');
+    expect(gaitFor({ x: 0, y: 1000 }, { x: 100, y: 20 })).toBe('fly'); // too far to climb
     expect(gaitFor({ x: 0, y: 500 }, { x: 300, y: 600 })).toBe('walk');
     expect(gaitFor({ x: 500, y: 100 }, { x: 520, y: 600 })).toBe('walk'); // down: no climbing down
     expect(GAIT_PX_PER_S.run).toBeGreaterThan(GAIT_PX_PER_S.walk);
@@ -79,6 +81,18 @@ describe('desktop panda: life on the whole desktop', () => {
     expect(pickFresh(['a', 'b'], ['b', 'a'], () => 0)).toBe('b'); // all recent: the one played longest ago
   });
 
+  it('on foot he goes straight at an even pace; in flight he starts and lands softly, in an arc that stays on the display', () => {
+    const a = { x: 100, y: 40 }, b = { x: 1500, y: 700 };
+    expect(wayPoint(a, b, 0.5, 'run', 0)).toEqual({ x: 800, y: 370 });
+    for (const gait of ['walk', 'fly'] as const) { expect(wayPoint(a, b, 0, gait, 0)).toEqual(a); expect(wayPoint(a, b, 1, gait, 0)).toEqual(b); expect(wayPoint(a, b, 7, gait, 0)).toEqual(b); }
+    expect(wayPoint(a, b, 0.1, 'fly', 0).x).toBeLessThan(wayPoint(a, b, 0.1, 'run', 0).x); // gathering speed
+    expect(wayPoint(a, b, 0.5, 'fly', 0).y).toBeLessThan(370); // above the straight line
+    for (let t = 0; t <= 1; t += 0.02) {
+      expect(wayPoint({ x: 0, y: 0 }, { x: 1700, y: 10 }, t, 'fly', 0).y).toBeGreaterThanOrEqual(0); // along the top edge: never above it
+      expect(wayPoint({ x: 0, y: 700 }, { x: 1700, y: 792 }, t, 'fly', 0).y).toBeLessThanOrEqual(792);
+    }
+  });
+
   it('an activity plays whole loops of its clip, about 6 to 16 seconds', () => {
     expect(activityMs('press-up', () => 0)).toBe(Math.round(3 * 1.96 * 1000)); // 6 s wanted: 3 loops
     expect(activityMs('dance_01', () => 0.5)).toBe(16_000); // a 23 s dance is cut at 16 s
@@ -87,6 +101,7 @@ describe('desktop panda: life on the whole desktop', () => {
 
   it('the page plays the gait while he moves and the activity while Pandesh is idle, and nothing over a real state', () => {
     expect(lifeClips('roaming', 'run', undefined)).toEqual(['run', 'walk']);
+    expect(lifeClips('roaming', 'fly', undefined)).toEqual(['fly', 'run', 'walk']); // a model without the flight runs
     expect(lifeClips('roaming', 'walk', 'dig')).toBeNull(); // plain walking: the state's own walk
     expect(lifeClips('idle', undefined, 'dig')).toEqual(['dig', 'idle']);
     expect(lifeClips('thinking', 'run', 'dig')).toBeNull();

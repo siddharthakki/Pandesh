@@ -49,6 +49,7 @@ import { tryElectronSecretBox } from './host/openRouterCredential';
 import { ownerIsLookingAtWindow } from './host/approvalToastPolicy';
 import { trustedIpcSender } from './host/ipcSenderGuard';
 import { hasCompanionAvatar, listAvatars, readAvatar, readPortrait } from './host/avatarLibrary';
+import { readAvatarProp } from './host/avatarProps';
 import { DesktopCompanion } from './host/companionWindow';
 import { createFocusMonitor, windowsFocusProbe, type FocusMonitor } from './host/companionFocus';
 import { DesktopObserver } from './host/observer';
@@ -2488,6 +2489,7 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.listAvatars, () => listAvatars());
   ipcMain.handle(DESKTOP_CHANNELS.loadPortrait, (_event, id: unknown) => readPortrait(id));
   ipcMain.handle(DESKTOP_CHANNELS.loadAvatar, (_event, id: unknown, purpose?: unknown) => readAvatar(id, undefined, purpose));
+  ipcMain.handle(DESKTOP_CHANNELS.loadAvatarProp, (_event, id: unknown) => readAvatarProp(id));
   // A window's voice state, passed on so the desktop panda shows listening and speaking (it carries no audio or text).
   const VOICE_STATES = new Set(['idle', 'listening', 'transcribing', 'speaking', 'interrupted', 'error']);
   const fromCompanion = (event: Electron.IpcMainInvokeEvent): boolean => { const w = companion?.window(); return Boolean(w && event.sender === w.webContents); };
