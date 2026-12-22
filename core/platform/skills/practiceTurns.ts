@@ -10,6 +10,8 @@ export interface PracticeTurn {
   candidateDir: string | null;
   /** The active skill the candidate would replace: not offered beside it. */
   supersedes: string | null;
+  /** The one model this turn measures. What it could not do is the result: the turn is never handed to another model. */
+  onlyModel: string;
 }
 
 const turns = new Map<string, PracticeTurn>();

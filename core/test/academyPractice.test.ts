@@ -10,7 +10,7 @@ import { activeFolderAutoGrants } from '../domain/permissionModes';
 import { setSkillLearningMode } from '../domain/skillLearningMode';
 import { checkLesson, creationStopped, listCandidates, noteCandidate, practiceTags, type Lesson } from '../platform/skills/practiceSkill';
 import { countPairs, judgePairs } from '../platform/skills/skillExam';
-import { beginPracticeTurn } from '../platform/skills/practiceTurns';
+import { beginPracticeTurn, practiceTurn } from '../platform/skills/practiceTurns';
 import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillService';
 import { listLearned, rollbackLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily, type Exercise } from '../runtime/academyExercises';
@@ -287,7 +287,7 @@ describe('practise, decide, reuse', () => {
   it('the draft is offered in its own practice turn only', async () => {
     let seen: { dir: string } | null = null;
     await practise(deps(({ n }) => n >= 2, [GOOD], { runTurn: async (t) => { if (t.candidate) seen = t.candidate; return record(); } }));
-    const end = beginPracticeTurn('att_with', { candidateDir: seen!.dir, supersedes: null });
+    const end = beginPracticeTurn('att_with', { candidateDir: seen!.dir, supersedes: null, onlyModel: 'local-test' });
     const ask = async (attemptId: string) => (await selectSkillsForTurn(dir, FAMILY.draw(77).prompt, { workspaceOpen: true, db, attemptId }))?.ids ?? [];
     expect(await ask('att_with')).toContain('practice-compare-folders'); expect(await ask('att_other')).not.toContain('practice-compare-folders');
     end(); expect(await ask('att_with')).not.toContain('practice-compare-folders');
@@ -391,6 +391,13 @@ describe('the runner', () => {
     expect(fs.existsSync(scope!.conversationRoot!)).toBe(false);
     expect(listConversations(db).filter((c) => c.title === 'Academy practice')).toHaveLength(0);
   });
+  it('a turn that wrote no report counts as wrong, whatever the receipt says; one that another model answered does not count', async () => {
+    const answered = (id: string, model: string) => { const t = new Date().toISOString(); db.run("INSERT INTO model_invocations (id, attemptId, requestedProvider, requestedModel, policyProvider, policyModel, actualProvider, actualModel, status, startedAt, endedAt) VALUES (?, ?, 'ollama', ?, 'ollama', ?, 'ollama', ?, 'succeeded', ?, ?)", [`minv_${id}_${model}`, id, model, model, model, t, t]); };
+    const seen: Array<string | undefined> = []; const p = make(executor((id) => { seen.push(practiceTurn(id)?.onlyModel); answered(id, 'local-test'); })); p.setEnabled(true, 'test');
+    const report = await p.start({ family: 'messy-report', measure: 2 }).done;
+    expect(report).toMatchObject({ outcome: 'only_measured', reason: '0 of 2 right without a skill' }); expect(report.runs.map((r) => r.problems)).toEqual([['report.md was not written'], ['report.md was not written']]); expect(seen).toEqual(['local-test', 'local-test']);
+    const q = make(executor((id) => { answered(id, 'bigger'); })); expect(await q.start({ family: 'messy-report', measure: 2, now: true }).done).toMatchObject({ outcome: 'stopped', reason: 'another model answered (bigger)', runs: [] });
+  });
   it('stops at once when the person writes, and learns nothing from the cut-off turn', async () => {
     let p: AcademyPractice;
     const ex = executor(async (id) => {
@@ -419,7 +426,7 @@ describe('the runner', () => {
     expect(activeFolderAutoGrants(db).filter((g) => g.createdBy === PRACTICE_ACTOR)).toHaveLength(0);
   });
   it('a practice turn teaches nothing by the ordinary path and writes no ledger row', () => {
-    const end = beginPracticeTurn('att_p', { candidateDir: null, supersedes: null });
+    const end = beginPracticeTurn('att_p', { candidateDir: null, supersedes: null, onlyModel: 'local-test' });
     expect(learnFromAttempt({ db, dataDir: dir, attemptId: 'att_p', requestText: 'x', receipt: null, local: true, chief: true, model: 'm' }).reason).toMatch(/practice turn/);
     expect(settleSkillUses({ db, dataDir: dir, skillIds: ['s'], attemptId: 'att_p', state: 'VERIFIED' })).toEqual({ written: 0, demoted: [] });
     end();

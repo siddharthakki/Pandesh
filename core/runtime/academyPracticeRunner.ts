@@ -186,7 +186,7 @@ export class AcademyPractice {
         return s;
       });
       attemptId = submitted.attempt.id;
-      end = beginPracticeTurn(attemptId, { candidateDir: input.candidate?.dir ?? null, supersedes: input.candidate?.supersedes ?? null });
+      end = beginPracticeTurn(attemptId, { candidateDir: input.candidate?.dir ?? null, supersedes: input.candidate?.supersedes ?? null, onlyModel: model });
       if (this.running) this.running.attemptId = attemptId;
       timer = setInterval(() => {
         stopped ??= this.inTheWay(since);
@@ -194,7 +194,7 @@ export class AcademyPractice {
         if (stopped || late) executor.cancel(attemptId);
       }, this.o.pollMs ?? 500);
       await executor.execute(attemptId, { workingDirectory: input.folder }).catch(() => { /* recorded on the attempt; the files decide */ });
-      stopped ??= this.running?.stopReason ?? null;
+      stopped ??= this.running?.stopReason ?? this.otherModel(attemptId, model);
     } finally {
       clearInterval(timer); end();
       if (this.running) this.running.attemptId = null;
@@ -202,6 +202,12 @@ export class AcademyPractice {
       try { archiveConversation(db, conversation.id, { actor: PRACTICE_ACTOR }); } catch { /* it stays in the list */ }
     }
     return { attemptId, model, calls: this.calls(attemptId), seconds: Math.round((Date.now() - began) / 100) / 10, stopped, skills: this.skills(attemptId) };
+  }
+
+  /** A run that another model did, or did part of, measures nothing: it is not counted. */
+  private otherModel(attemptId: string, model: string): string | null {
+    const other = this.o.db.get<{ m: string }>("SELECT COALESCE(actualModel, requestedModel) AS m FROM model_invocations WHERE attemptId = ? AND status = 'succeeded' AND COALESCE(actualModel, requestedModel) <> ? LIMIT 1", [attemptId, model]);
+    return other ? `another model answered (${other.m})` : null;
   }
 
   private calls(attemptId: string): TurnCall[] {
