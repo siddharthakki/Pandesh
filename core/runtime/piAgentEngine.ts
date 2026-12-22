@@ -956,6 +956,15 @@ export function isPublicResearchTask(text: string | null | undefined): boolean {
     return false;
   }
 
+  // The person's own list, script, sheet or program: "find the cheapest item in the price list", "the cron jobs in this script". Eleven such
+  // sentences lost every local tool and were sent to a search engine as they stand (22 Dec 2026). Words that name the web win (above).
+  // Saying no here costs little: web_research stays on offer, and the model can still choose it.
+  if (/\b(?:changelogs?|release\s+notes|scripts?|cron|task\s+scheduler|spreadsheets?|workbooks?|price\s*lists?|files|folders|quotations?|installed)\b/i.test(t)
+    || /\b(?:the|this|these|those|both|two|three|my|our)\s+(?:(?!cheapest|best|latest|newest|lowest)\w+\s+)?(?:sheets?|quotes?|invoices?|reports?|logs?|folder|file|documents?|portfolio|backlog|columns?|rows?|offers?|bids?|estimates?|proposals?)\b/i.test(t)
+    || /\b(?:the|this|my|our)\s+(?:code|source|table|database|list|function|class)\b/i.test(t)) {
+    return false;
+  }
+
   // Public job / vacancy / opportunity search
   const isJobSearch = /\b(?:jobs?|vacanc(?:y|ies)|positions?|openings?|roles?|postings?|hiring)\b/i.test(t) &&
     /\b(?:find|search|look\s+for|open|current|currently|available|apply|remote|germany|ulm|neu-ulm|salaries|salary)\b/i.test(t);
