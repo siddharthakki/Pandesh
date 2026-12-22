@@ -9,8 +9,11 @@
 const HEAD = '[Scheduled task';
 const END = 'then report what it returned. ';
 
+/** A title is free text: one that holds the end marker would move the place where the person's words begin. */
+const safeTitle = (title: string) => title.split(END.trim()).join('');
+
 export function scheduledRunMessage(o: { instruction: string; title: string | null; late: boolean; retry: boolean }): string {
-  return `${HEAD}${o.title === null ? '' : ` "${o.title}"`}${o.late ? ', running late because KarkeDikha was not running at the scheduled time' : ''}]${o.retry ? ' YOUR PREVIOUS ANSWER CALLED NO TOOL, SO NOTHING WAS DONE. Call the tool now.' : ''} This is the scheduled run itself, not a request to set up a schedule. Earlier runs in this conversation that were declined, blocked or failed do not apply to this one: every run is a new request, and the owner's current permission is decided by Core, not by that history, so attempt the write again: carry out the task now with your tools, every time, even if the result looks the same as last time: do not answer from memory. Call the tool that does the work (for a file: write_file with the exact required text; an UNCHANGED answer means it is already right, which is success), ${END}${o.instruction}`;
+  return `${HEAD}${o.title === null ? '' : ` "${safeTitle(o.title)}"`}${o.late ? ', running late because KarkeDikha was not running at the scheduled time' : ''}]${o.retry ? ' YOUR PREVIOUS ANSWER CALLED NO TOOL, SO NOTHING WAS DONE. Call the tool now.' : ''} This is the scheduled run itself, not a request to set up a schedule. Earlier runs in this conversation that were declined, blocked or failed do not apply to this one: every run is a new request, and the owner's current permission is decided by Core, not by that history, so attempt the write again: carry out the task now with your tools, every time, even if the result looks the same as last time: do not answer from memory. Call the tool that does the work (for a file: write_file with the exact required text; an UNCHANGED answer means it is already right, which is success), ${END}${o.instruction}`;
 }
 
 /** What the person asked for: the instruction of a scheduled run, or the message as it is. */

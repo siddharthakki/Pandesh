@@ -1604,6 +1604,8 @@ export class PiAgentEngine implements EngineAdapter {
     const sentMessage = run.currentMessage ?? run.prompt;
     const ctx: PiRunContext = personsRequest(sentMessage) === sentMessage ? run : { ...run, currentMessage: personsRequest(sentMessage) };
     const { db, broadcaster, attemptId, requestId, conversationId, prompt, fenceToken, signal } = ctx;
+    /** `prompt` without the scheduler's guidance: for rules about what was asked. Only the model gets `prompt` itself. */
+    const askedPrompt = personsRequest(prompt);
     const appInstallDir = path.resolve(process.cwd());
     const processCwd = process.cwd();
     const selectedWorkspace = ctx.workspaceRoot && fs.existsSync(ctx.workspaceRoot)
@@ -6295,7 +6297,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'note_request_memory_write_refused', {}, actor);
           return connectorText(NOTE_NOT_MEMORY, true);
         }
-        const added = inventedDates(String(args.value ?? args.fact ?? ''), `${requestText}\n${prompt}`);
+        const added = inventedDates(String(args.value ?? args.fact ?? ''), `${requestText}\n${askedPrompt}`);
         if (added.length) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_invented_date_refused', { tool: toolName, dates: added }, actor);
           return connectorText(`NOT DONE: the value adds ${added.join(', ')}, which the user did not say. Store the user's own words (e.g. "Thursday at 3 PM", not a calendar date you worked out) and call ${toolName} again.`, true);
@@ -6942,7 +6944,7 @@ ${memoryWriteRulesText}` : '';
     // The latest request is authoritative: an open task is offered to the model only when the request refers to it.
     const isContinuation = isExplicitResumeRequest(requestText);
     const activeTask = selectRelevantTask(priorTaskOutcomes, requestText);
-    const promptMentionsNonWorkspace = NON_WORKSPACE_MARKERS.some(([, pattern]: readonly [string, RegExp]) => pattern.test(prompt));
+    const promptMentionsNonWorkspace = NON_WORKSPACE_MARKERS.some(([, pattern]: readonly [string, RegExp]) => pattern.test(askedPrompt));
     // "This project" / "here" / "how do I run it" refer to the SELECTED workspace. Resolve it from the real folder
     // before anything else: the persona-only shortcut below has no workspace and would answer as KarkeDikha.
     const projectInspection = isProjectInspectionRequest(requestText) && !suppliesItsOwnData(requestText) && !listsItsOwnItems(requestText);
@@ -10410,7 +10412,7 @@ ${screenCorrection}`;
       const unsourced = withholdUnsourcedLinksAfterWebDecline(
         finalReply,
         declineResults,
-        [requestText, ctx.currentMessage ?? '', prompt, ...toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => extractToolResultText(t.result))],
+        [requestText, ctx.currentMessage ?? '', askedPrompt, ...toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => extractToolResultText(t.result))],
       );
       if (unsourced.withheld.length) {
         finalReply = unsourced.text;
