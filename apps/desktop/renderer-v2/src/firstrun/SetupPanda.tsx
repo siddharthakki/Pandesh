@@ -103,6 +103,29 @@ export function SetupPanda({ motion, idle, cue, onKind, tip }: PandaProps) {
   );
 }
 
+/**
+ * A small #21 who pulls the progress bar along on a rope (owner 2026-12-22). He stands where the real progress is: when a step cannot
+ * be measured he keeps pulling on the spot. The same model, drawn small and slowly; without it (or without 3D) the bar stands alone.
+ */
+export function TugPanda({ percent, motion }: { percent: number; motion: Motion }) {
+  const canvas = useRef<HTMLCanvasElement>(null); const engine = useRef<AvatarEngine | null>(null); const [here, setHere] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      try {
+        const bytes = await modelBytes(); if (!bytes) return;
+        const mod = await loadStage3d(); if (!live || !canvas.current) return;
+        const e = await mod.createAvatarEngine(canvas.current, bytes, { reducedMotion: motion === 'still', sway: false, maxTextureSize: 512, maxFps: motion === 'light' ? 15 : 30 });
+        if (!live) { e.dispose(); return; }
+        engine.current = e; e.playLoop(['walk'], 'pull', true); e.setFacing(Math.PI / 2); setHere(true);
+        if (motion === 'still') window.setTimeout(() => engine.current?.setMaxFps(0), 600);
+      } catch { /* the bar says the same without him */ }
+    })();
+    return () => { live = false; engine.current?.dispose(); engine.current = null; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  return <div className={`ub-tug${here ? ' is-here' : ''}`} style={{ left: `calc((100% - 62px) * ${Math.max(0, Math.min(100, percent)) / 100})` }} aria-hidden="true"><i /><canvas ref={canvas} /></div>;
+}
+
 /** The same #21 as a picture, for a PC that cannot show him in 3D. Without his picture there is only the light: never another panda. */
 function StillPanda({ act }: { act: PandaCue | null }) {
   const [src, setSrc] = useState<string | null>(null);

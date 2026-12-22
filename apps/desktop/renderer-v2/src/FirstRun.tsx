@@ -473,7 +473,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
           <ol className="ub-path" aria-label="What is set up">
             {marks.map((m) => <li key={m.id} data-star={m.id} className={m.done && !landing.includes(m.id) ? 'done' : questId === m.id || landing.includes(m.id) ? 'casting' : ''}>{questId === m.id && <span className={`ub-ring${quest?.percent === null ? ' turns' : ''}`} style={{ '--p': quest?.percent ?? 0 } as React.CSSProperties} aria-hidden="true" />}<span className="ub-star" aria-hidden="true" /><span>{m.label}<span className="sr-only">{m.done ? ': done' : ': not yet'}</span></span></li>)}
           </ol>
-          {easyMode ? <EasyView easy={easy} heading={heading} onChoose={chooseMyself} onFinish={() => void finish()} /> : <>
+          {easyMode ? <EasyView motion={motion} easy={easy} heading={heading} onChoose={chooseMyself} onFinish={() => void finish()} /> : <>
           <div className="ub-body" key={step}>
             {step !== 'pc' && <p className="ub-step">Step {idx + 1} of {STEPS.length}: {STEPS[idx].label}</p>}
             <h1 id="firstrun-title" ref={heading} tabIndex={-1}>{HEADINGS[step].title}</h1>

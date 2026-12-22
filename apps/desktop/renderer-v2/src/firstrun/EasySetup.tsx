@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorText } from '../bridge';
 import { firstTaskGoal, judgeFirstTask, starterQuery, type ConnectResult, type DownloadStatus, type FirstTaskView, type SetupReadiness, type StarterModel } from '../firstRunModel';
+import { TugPanda } from './SetupPanda';
 import { allDone, clock, lasting, newTelemetry, onAction, onEvent, overall, type TaskEvent, type Telemetry } from './setupTelemetry';
-import { engineRoute, OLLAMA_DOWNLOAD_URL, type InstallCard, type InstallReply, type InstallStatus, type MilestoneId } from './unboxingModel';
+import { engineRoute, OLLAMA_DOWNLOAD_URL, type Motion, type InstallCard, type InstallReply, type InstallStatus, type MilestoneId } from './unboxingModel';
 import {
   isNoteCard,
   THEN_NOTE, consentFor, failureOf, needsOf, nextAction, parseConsent, planOf, progressText,
@@ -249,13 +250,13 @@ function SetupLog({ t }: { t: Telemetry }) {
 }
 
 /** The steps with their times, the exact thing being done now, and how far the whole setup is. */
-function SetupLive({ t, download }: { t: Telemetry; download: number | null }) {
+function SetupLive({ t, download, motion }: { t: Telemetry; download: number | null; motion: Motion }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => { const i = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(i); }, []);
   const percent = overall(t); const done = t.steps.filter((s) => s.state === 'done').length;
   return (
     <>
-      <div className="ub-total"><progress max={100} value={percent} aria-label="Setup progress" /><span>{percent}%</span></div>
+      <div className="ub-total"><div className="ub-pull"><progress max={100} value={percent} aria-label="Setup progress" /><TugPanda percent={percent} motion={motion} /></div><span>{percent}%</span></div>
       <p className="ub-count">Step {Math.min(done + 1, t.steps.length)} of {t.steps.length} · {lasting(now - t.startedAt)} so far</p>
       <ol className="ub-live" aria-label="Setup steps">
         {t.steps.map((s) => (
@@ -276,7 +277,7 @@ const TITLES: Record<Exclude<EasyPhase, 'off'>, string> = {
   planning: 'One moment…', plan: 'Here is my plan', running: 'Setting everything up', failed: 'One thing to sort out', stopped: 'Stopped here', done: 'Everything is ready',
 };
 
-export function EasyView({ easy, heading, onChoose, onFinish }: { easy: ReturnType<typeof useEasySetup>; heading: React.Ref<HTMLHeadingElement>; onChoose: () => void; onFinish: () => void }) {
+export function EasyView({ easy, heading, motion, onChoose, onFinish }: { easy: ReturnType<typeof useEasySetup>; motion: Motion; heading: React.Ref<HTMLHeadingElement>; onChoose: () => void; onFinish: () => void }) {
   const { phase, offer, failure, status, percent, stopped, live } = easy;
   if (phase === 'off') return null;
   const nothing = offer ? offer.plan.todo.length === 0 : false;
@@ -307,7 +308,7 @@ export function EasyView({ easy, heading, onChoose, onFinish }: { easy: ReturnTy
         {phase === 'running' && (
           <div className="ub-card">
             <p role="status" aria-live="polite">{status || 'Starting…'}</p>
-            {live ? <SetupLive t={live} download={percent} /> : <div className="ub-flow" aria-hidden="true"><i /></div>}
+            {live ? <SetupLive t={live} download={percent} motion={motion} /> : <div className="ub-flow" aria-hidden="true"><i /></div>}
             <p>You can leave this open. If you close it, I carry on from here next time.</p>
           </div>
         )}

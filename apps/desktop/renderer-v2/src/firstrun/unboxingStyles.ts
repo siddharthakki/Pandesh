@@ -150,7 +150,12 @@ export const UNBOXING_CSS = `
 .ub-card progress{display:block;width:100%;height:10px;margin:12px 0;appearance:none;border:0;border-radius:9px;overflow:hidden;background:rgba(150,175,255,.16)}
 .ub-card progress::-webkit-progress-bar{background:rgba(150,175,255,.16)}
 .ub-card progress::-webkit-progress-value{background:linear-gradient(90deg,var(--teal),var(--violet));border-radius:9px;transition:width .6s}
-.ub-total{display:flex;align-items:center;gap:12px}.ub-total progress{flex:1}.ub-total span{min-width:3.2em;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+.ub-total{display:flex;align-items:flex-end;gap:12px;margin-bottom:8px}.ub-pull{position:relative;flex:1;padding:62px 62px 0 0}.ub-card .ub-pull progress{margin:0}
+.ub-tug{position:absolute;bottom:-5px;width:62px;height:74px;opacity:0;transition:left .6s,opacity .5s}.ub-tug.is-here{opacity:1}.ub-tug canvas{position:absolute;inset:0;width:100%;height:100%}
+.ub-tug i{position:absolute;left:0;bottom:22px;width:26px;height:2px;border-radius:2px;background:linear-gradient(90deg,var(--violet),#e6c98a);transform:rotate(-32deg);transform-origin:0 100%;bottom:9px}.m-full .ub-tug.is-here i{animation:ub-taut .5s ease-in-out infinite}
+@keyframes ub-taut{50%{transform:rotate(-29deg) scaleX(1.05)}}
+.ub-total>span{line-height:1}
+.ub-total>span{min-width:3.2em;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
 .ub-card .ub-count{font-size:13px;margin:0 0 8px;font-variant-numeric:tabular-nums}
 .ub-live{list-style:none;margin:0 0 12px;padding:0}.ub-live li{display:grid;grid-template-columns:14px 1fr auto;gap:2px 10px;align-items:center;padding:5px 0;color:#8f9bbd}
 .ub-live li>i{width:9px;height:9px;border-radius:50%;border:1.5px solid rgba(150,175,255,.5)}.ub-live [data-state=done]>i{background:var(--teal);border-color:var(--teal)}.ub-live [data-state=now]>i{border-color:var(--violet);background:var(--violet);box-shadow:0 0 12px var(--violet)}
