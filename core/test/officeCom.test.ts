@@ -68,6 +68,24 @@ describe('the reopened copy is checked against what was asked', () => {
     const bad = base({ cells: [{ sheet: 'S', cell: 'D2', kind: 'formula', formula: '=B2+C2', value: 6, text: '6' }, { sheet: 'S', cell: 'B5', kind: 'formula', formula: '=SUM(B2:B4)', value: 40, text: '40', independentSum: 39 }] });
     expect(checkOfficeResult(job, bad).problems.join(' | ')).toMatch(/not =B2\*C2.*add up to 39/);
   });
+  it('Excel: text is a result, an error is not (2026-12-22)', () => {
+    const one = (formula: string, value: unknown, text: string) => checkOfficeResult({ app: 'excel', source: xls, output: 'o.xlsx', operations: [{ op: 'set_cell', sheet: 'S', cell: 'A1', formula }] }, base({ cells: [{ sheet: 'S', cell: 'A1', kind: 'formula', formula: `=${formula}`, value, text }] }));
+    expect(one('VLOOKUP("C05",Customers!A:C,2,FALSE)', 'Customer 5', 'Customer 5')).toEqual({ problems: [], facts: ['S!A1 =VLOOKUP("C05",Customers!A:C,2,FALSE) = Customer 5'] });
+    expect(one('A2=1', true, 'TRUE').problems).toEqual([]);
+    expect(one('B1*1000', 123456, '####').facts).toEqual(['S!A1 =B1*1000 = 123456']);
+    // Over COM #N/A is the number -2146826246; the text follows Excel's language.
+    expect(one('VLOOKUP("C99",Customers!A:C,2,FALSE)', -2146826246, '#NV').problems).toEqual(['S!A1 =VLOOKUP("C99",Customers!A:C,2,FALSE) shows the error #N/A']);
+    expect(one('A2/0', -2146826281, '#DIV/0!').problems.join()).toMatch(/#DIV\/0!/);
+    expect(one('NA()', -2146826246, '#N/A').problems).toEqual([]);
+    expect(one('A2&"#N/A"', -2146826273, '#VALUE!').problems).toHaveLength(1);
+  });
+  it('Excel: names the cells elsewhere that a change broke, left broken or repaired', () => {
+    const job: OfficeJob = { app: 'excel', source: xls, output: 'o.xlsx', operations: [{ op: 'set_cell', sheet: 'S', cell: 'A1', value: 1 }] };
+    const r = { ...base({ cells: [{ sheet: 'S', cell: 'A1', kind: 'value', formula: '1', value: 1, text: '1' }], errors: [{ sheet: 'Orders', cells: 'F151,H2:I3' }, { sheet: 'Locked', cells: '', notSearched: true }] }), errorsBefore: [{ sheet: 'Orders', cells: 'F151:G151' }] };
+    const c = checkOfficeResult(job, r);
+    expect(c.problems).toEqual(['the change made 4 other cell(s) show an error: Orders!H2, Orders!I2, Orders!H3, Orders!I3']);
+    expect(c.facts.slice(1)).toEqual(['1 cell(s) showed an error before the change and still do: Orders!F151', '1 cell(s) that showed an error no longer do: Orders!G151', 'not searched for errors (protected sheet): Locked']);
+  });
   it('PowerPoint: titles, text and the picture', () => {
     const job: OfficeJob = { app: 'powerpoint', output: 'o.pptx', operations: [{ op: 'add_slide', title: 'One', text: 'a', image: img }, { op: 'add_slide', title: 'Two' }] };
     expect(checkOfficeResult(job, base({ slides: [{ index: 1, title: 'One', text: 'a', pictures: 1 }, { index: 2, title: 'Two', text: '', pictures: 0 }] })).problems).toEqual([]);
