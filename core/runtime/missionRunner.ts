@@ -51,7 +51,7 @@ import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { interactiveLane } from './interactiveLane';
 import { holdAwaitedApproval } from './cancellationRecovery';
-import { closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { checkedIn, closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
@@ -849,7 +849,9 @@ ${change.lesson}` : '';
       let open: string[] = [];
       if (mission.list) {
         // A list item is done only on its own VERIFIED receipt. One finished before a cut-off (kept) has no receipt of its own.
-        const closed = closeItem(kept.length ? null : getTurnReceipt(db, childAttemptId), out.answer, evidence.caveats);
+        const receipt = kept.length ? null : getTurnReceipt(db, childAttemptId);
+        const closed = closeItem(receipt, out.answer, evidence.caveats);
+        const checked = checkedIn(receipt); if (checked) evidence.checked = checked;
         if (closed.status === 'failed') {
           updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open });
           return fail(closed.reason);
