@@ -13,13 +13,14 @@
  *  - the instance Pandesh started is quit and released; if it lingers, that pid (and only it) is ended, also on a timeout or
  *    when the user stops the turn.
  */
+import { WANTS_OPEN } from './taskCompletion';
 import { spawn, spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
-import { cellRef, formulaSyntaxProblem, inconsistentFormulas } from './officeDocuments';
+import { cellRef, colName, formulaSyntaxProblem, inconsistentFormulas } from './officeDocuments';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import { snapshotPrograms, withLaunchLedger } from './launchLedger';
 
@@ -108,11 +109,15 @@ export interface OfficeOp {
 export interface OfficeJob { app: OfficeApp; source?: string; output: string; operations: OfficeOp[]; visible?: boolean; inspect?: boolean }
 interface WordPara { index: number; text: string; style: string; level: number }
 interface ExcelCell { sheet: string; cell: string; kind: string; formula: string; value: unknown; text: string; independentSum?: number }
+/** Formula cells that show an Excel error on one sheet: their addresses as ranges ("F151:G151,J151"), or why it was not looked at. */
+interface ExcelErrors { sheet: string; cells: string; notSearched?: boolean }
 interface PptSlide { index: number; title: string; text: string; pictures: number }
 export interface OfficeComResult {
   ok: boolean; app: string; steps: string[]; problems: string[]; released: boolean;
   instance: { owned: boolean; pid: number | null; sharedWithUser: boolean } | null;
-  after: { paragraphs?: WordPara[]; cells?: ExcelCell[]; slides?: PptSlide[] } | null;
+  after: { paragraphs?: WordPara[]; cells?: ExcelCell[]; slides?: PptSlide[]; errors?: ExcelErrors[] } | null;
+  /** Excel: the same search in the source, before anything was changed. */
+  errorsBefore?: ExcelErrors[];
 }
 
 const EXT: Record<OfficeApp, string> = { word: '.docx', excel: '.xlsx', powerpoint: '.pptx' };
@@ -258,10 +263,11 @@ export function officeRebuildRefusal(requestText: string, workspace: string | nu
 
 /**
  * A "reopen to check" after an Office tool already saved the file and read it back: open_app of the bare app starts an empty
- * Word or Excel that nobody closes, and open_local_file cannot show Office files (mission run 2026-12-13: Excel and Word were
- * left running after the turn). Returns the redirection, or null. Exported for tests.
+ * Word or Excel that nobody closes, and so would the file itself (mission run 2026-12-13: Excel and Word were left running after
+ * the turn). A person who asked to see the result ("… and open it") gets it opened. Returns the redirection, or null. Exported for tests.
  */
-export function officeReopenRefusal(toolName: string, args: Record<string, unknown>, calls: ReadonlyArray<{ tool: string; status: string; args?: unknown; result?: unknown }>): string | null {
+export function officeReopenRefusal(toolName: string, args: Record<string, unknown>, calls: ReadonlyArray<{ tool: string; status: string; args?: unknown; result?: unknown }>, request = ''): string | null {
+  if (toolName === 'open_local_file' && WANTS_OPEN.test(request)) return null;
   const done = calls.filter((c) => c.status === 'completed' && /^(?:office_app_edit|create_office_document)$/.test(c.tool) && !(c.result as { isError?: boolean } | undefined)?.isError);
   if (!done.length) return null;
   const outputs = done.map((c) => String((c.args as { output?: string } | undefined)?.output ?? '')).filter(Boolean);
@@ -277,6 +283,27 @@ function sha256(file: string): string | null {
   try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); } catch { return null; }
 }
 const normFormula = (f: string) => String(f ?? '').replace(/^=/, '').replace(/\s+/g, '').toUpperCase();
+
+// An Excel error comes out of COM as a number (#N/A = -2146826246): never a result.
+const EXCEL_ERRORS: Record<number, string> = { 2000: '#NULL!', 2007: '#DIV/0!', 2015: '#VALUE!', 2023: '#REF!', 2029: '#NAME?', 2036: '#NUM!', 2042: '#N/A', 2043: '#GETTING_DATA', 2045: '#SPILL!', 2046: '#CONNECT!', 2047: '#BLOCKED!', 2048: '#UNKNOWN!', 2049: '#FIELD!', 2050: '#CALC!' };
+/** The error a cell shows ("#N/A"), or null. */
+export function excelErrorOf(value: unknown): string | null {
+  const code = typeof value === 'number' ? value + 2146828288 : 0;
+  return code >= 2000 && code < 2100 ? EXCEL_ERRORS[code] ?? 'an Excel error' : null;
+}
+/** The person asked for the error itself: the formula writes it out (NA(), #N/A). */
+const asksForError = (formula: string) => /\bNA\(\)|#(?:N\/A|REF!|VALUE!|DIV\/0!|NAME\?|NUM!|NULL!)/i.test(formula.replace(/"[^"]*"/g, ''));
+/** Every cell of "F151:G152,J151" on its own; whole blocks stay one item once there are too many to name. */
+function cellsOf(address: string): string[] {
+  return address.split(',').filter(Boolean).flatMap((part) => {
+    const [from, to = from] = part.replace(/\$/g, '').split(':'); const a = cellRef(from); const b = cellRef(to);
+    if (!a || !b || (b[0] - a[0] + 1) * (b[1] - a[1] + 1) > 5000) return [part];
+    const out: string[] = [];
+    for (let r = a[0]; r <= b[0]; r++) for (let c = a[1]; c <= b[1]; c++) out.push(`${colName(c)}${r}`);
+    return out;
+  });
+}
+const someOf = (list: string[]) => `${list.slice(0, 8).join(', ')}${list.length > 8 ? ` and ${list.length - 8} more` : ''}`;
 
 /** What the reopened copy shows against what was asked: facts and problems. Exported for tests. */
 export function checkOfficeResult(job: OfficeJob, r: OfficeComResult): { facts: string[]; problems: string[] } {
@@ -297,8 +324,9 @@ export function checkOfficeResult(job: OfficeJob, r: OfficeComResult): { facts: 
       if (!c) { problems.push(`${op.cell} was not read back`); continue; }
       if (op.formula !== undefined) {
         if (normFormula(c.formula) !== normFormula(String(op.formula))) problems.push(`${c.sheet}!${c.cell} holds ${c.formula}, not =${normFormula(String(op.formula))}`);
-        else if (typeof c.value !== 'number') problems.push(`${c.sheet}!${c.cell} =${normFormula(c.formula)} shows ${String(c.text)} (not a number)`);
-        else facts.push(`${c.sheet}!${c.cell} ${c.formula} = ${c.text}`);
+        else if (excelErrorOf(c.value) && !asksForError(String(op.formula))) problems.push(`${c.sheet}!${c.cell} ${c.formula} shows the error ${excelErrorOf(c.value)}`);
+        // A column too narrow for its number shows only ####.
+        else facts.push(`${c.sheet}!${c.cell} ${c.formula} = ${/^#+$/.test(String(c.text)) ? String(c.value) : c.text}`);
       } else if (String(c.value ?? '') !== String(op.value ?? '') && Number(c.value) !== Number(op.value)) problems.push(`${c.sheet}!${c.cell} shows "${String(c.text)}", not "${String(op.value)}"`);
       else facts.push(`${c.sheet}!${c.cell} = ${c.text}`);
     }
@@ -307,10 +335,22 @@ export function checkOfficeResult(job: OfficeJob, r: OfficeComResult): { facts: 
       if (!totals.length) problems.push('the totals row has no SUM formula (no numeric column found)');
       for (const t of totals) {
         if (!/^=SUM\(/i.test(t.formula)) problems.push(`${t.sheet}!${t.cell} holds ${t.formula}, not a SUM`);
+        else if (excelErrorOf(t.value)) problems.push(`${t.sheet}!${t.cell} ${t.formula} shows the error ${excelErrorOf(t.value)}: a cell it adds up holds one`);
         else if (typeof t.value !== 'number' || Math.abs(t.value - Number(t.independentSum)) > 1e-9 * Math.max(1, Math.abs(Number(t.independentSum)))) problems.push(`${t.sheet}!${t.cell} ${t.formula} shows ${String(t.text)}, but the cells add up to ${t.independentSum}`);
         else facts.push(`${t.sheet}!${t.cell} ${t.formula} = ${t.text} (Pandesh added the cells itself: ${t.independentSum})`);
       }
     }
+    // The rest of the workbook: a change can break a formula on another sheet. Errors that were there before are named, not blamed.
+    const was = new Set((r.errorsBefore ?? []).flatMap((e) => cellsOf(e.cells).map((c) => `${e.sheet}!${c}`)));
+    const now = new Set((r.after?.errors ?? []).flatMap((e) => cellsOf(e.cells).map((c) => `${e.sheet}!${c}`)));
+    const named = new Set(cells.map((c) => `${c.sheet}!${c.cell.replace(/\$/g, '').toUpperCase()}`));
+    const fresh = [...now].filter((c) => !was.has(c) && !named.has(c)); const old = [...now].filter((c) => was.has(c));
+    const gone = [...was].filter((c) => !now.has(c));
+    if (fresh.length) problems.push(`the change made ${fresh.length} other cell(s) show an error: ${someOf(fresh)}`);
+    if (old.length) facts.push(`${old.length} cell(s) showed an error before the change and still do: ${someOf(old)}`);
+    if (gone.length) facts.push(`${gone.length} cell(s) that showed an error no longer do: ${someOf(gone)}`);
+    const closed = (r.after?.errors ?? []).filter((e) => e.notSearched).map((e) => e.sheet);
+    if (closed.length) facts.push(`not searched for errors (protected sheet): ${closed.join(', ')}`);
   } else {
     const slides = r.after?.slides ?? [];
     for (const op of job.operations) {
@@ -400,6 +440,19 @@ try {
     if ($job.source) { $doc = $app.Workbooks.Open([string]$job.source, 0, $true); $res.steps += "COM: opened $($job.source) read-only in Excel (workbook object bound by full path)" }
     else { $doc = $app.Workbooks.Add(); $res.steps += 'COM: new Excel workbook' }
     $touched = @()
+    # The formula cells that show an error, per sheet (Address gives at most 255 characters, so area by area).
+    function Find-Errors($book) {
+      $out = @()
+      foreach ($s in $book.Worksheets) {
+        if ($s.ProtectContents) { $out += [ordered]@{ sheet = $s.Name; cells = ''; notSearched = $true }; continue }
+        $hit = $null; try { $hit = $s.Cells.SpecialCells(-4123, 16) } catch {}
+        if ($null -eq $hit) { continue }
+        $parts = @(); foreach ($a in $hit.Areas) { $parts += $a.Address($false, $false) }
+        $out += [ordered]@{ sheet = $s.Name; cells = ($parts -join ',') }
+      }
+      return $out
+    }
+    if ($job.source -and -not $job.inspect) { $app.Calculate(); $res.errorsBefore = @(Find-Errors $doc) }
     foreach ($op in $job.operations) {
       $ws = if ($op.sheet) { $doc.Worksheets.Item([string]$op.sheet) } else { $doc.Worksheets.Item(1) }
       if ($op.op -eq 'set_cell') {
@@ -445,7 +498,7 @@ try {
       }
       $cells += $entry
     }
-    $res.after = [ordered]@{ cells = $cells }
+    $res.after = [ordered]@{ cells = $cells; errors = @($(if (-not $job.inspect) { Find-Errors $doc2 })) }
     $res.steps += $(if ($job.inspect) { "COM: read $($cells.Count) cells (nothing changed or saved)" } else { "COM: reopened $($job.output) read-only and read $($cells.Count) cells" })
     $doc2.Close($false); Release $doc2; $doc2 = $null
   }

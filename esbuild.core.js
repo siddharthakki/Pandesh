@@ -13,7 +13,10 @@ async function main() {
     entryPoints: ['core/index.ts'],
     bundle: true,
     format: 'cjs',
-    minify: production,
+    minifyWhitespace: production,
+    minifySyntax: production,
+    // Names stay readable: the freeze watch (eventLoopWatch.ts) and stack traces name functions, and "held by a < xT" says nothing.
+    minifyIdentifiers: false,
     sourcemap: !production,
     sourcesContent: false,
     platform: 'node',

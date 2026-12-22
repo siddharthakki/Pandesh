@@ -1,5 +1,6 @@
 import { piAgentEngine, setMissionHandoffFacts, type PiConnectorBridge, type PiMemoryBridge } from './piAgentEngine';
 import { personsRequest } from './scheduledRequest';
+import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { MissionRunner, isMissionStepAttempt } from './missionRunner';
 import { learnFromMission } from './skillLearning';
 import { getAgentDefinition as missionAgentDefinition } from '../domain/agents';
@@ -110,6 +111,7 @@ import { executionEnvironmentPrompt } from './executionEnvironment';
 import { canonicalArgumentJson, createEvidenceHash, createLoopSignature, recoverRepositoryPath } from './repositoryPathRecovery';
 import type { AttachmentRecord, AttemptContextRecord } from '../shared/wireTypes';
 import { readBoundedFile, sha256OfFile, finalPath } from '../attachments/storage';
+import { failedWorkbookReason, isSpreadsheetMime } from '../attachments/spreadsheetKind';
 import { getAttachment, listAttachmentsByMessageForConversation } from '../domain/attachments';
 import { MAX_CONTINUATION_IMAGES, MAX_CONTINUATION_TEXT_BYTES, continuationApplies, selectContinuationAttachments } from '../attachments/continuation';
 import { registerResponseAlternative } from '../domain/workbench';
@@ -3763,7 +3765,9 @@ export class RuntimeExecutor {
             .join('\n'), MAX_EXTRACTED_TEXT_APPEND_CHARS);
           appendedText += `\n\n[Attached document: ${attachment.originalName} — extracted locally via ${record.extraction.engine}]\n\`\`\`\n${bounded}\n\`\`\``;
         } else {
-          appendedText += `\n\n[Attached document: ${attachment.originalName} — local extraction was not available for this file (${record.localProcessingCapability}); its content could not be included]`;
+          // The upload keeps only that it failed; for a workbook the person is told why (a password, a damaged file).
+          const why = isSpreadsheetMime(attachment.detectedMimeType) ? `: ${failedWorkbookReason(readBoundedFile(absPath, 8))}` : '';
+          appendedText += `\n\n[Attached document: ${attachment.originalName} — local extraction was not available for this file (${record.localProcessingCapability}${why}); its content could not be included]`;
         }
       } else if (attachment.kind === 'audio') {
         // Same honesty rule as documents: only ever the durably-recorded
@@ -5111,7 +5115,7 @@ export class RuntimeExecutor {
     return buildPiCapabilityBridge({
       db: this.db,
       registry,
-      publicWeb: () => publicWebFacts(this.db, { conversationId: correlationId === ownerAttemptId ? null : correlationId, attemptId: ownerAttemptId, currentMessage: personsRequest(requestText ?? '') }),
+      publicWeb: () => publicWebFacts(this.db, { conversationId: correlationId === ownerAttemptId ? null : correlationId, attemptId: ownerAttemptId, currentMessage: personsRequest(requestText ?? '', clientId === SCHEDULER_CLIENT_ID) }),
       correlationId,
       clientId,
       cwd: workspaceRoot || process.cwd(),
@@ -5120,7 +5124,7 @@ export class RuntimeExecutor {
       excludeToolNames,
       signal,
       localModelTurn,
-      requestText: requestText === undefined ? undefined : personsRequest(requestText),
+      requestText: requestText === undefined ? undefined : personsRequest(requestText, clientId === SCHEDULER_CLIENT_ID),
     });
   }
 

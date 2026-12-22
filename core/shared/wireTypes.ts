@@ -1070,7 +1070,7 @@ export interface DocumentExtractionSection {
  * records exactly which local extractor produced this (never silently
  * substituted), for provenance and diagnostics. */
 export interface DocumentExtractionResult {
-  engine: 'pdfjs-dist' | 'mammoth';
+  engine: 'pdfjs-dist' | 'mammoth' | 'exceljs';
   pageCount: number | null;
   sections: DocumentExtractionSection[];
   extractedAt: string;

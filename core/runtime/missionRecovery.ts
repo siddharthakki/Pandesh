@@ -16,7 +16,8 @@
  *                      method or say plainly why none exists
  *   reset_context      the same step again from a fresh child attempt with a much shorter hand-off (a full window is a
  *                      property of the prompt, not of the model)
- *   wait_retry         a short wait, then the same step again (GPU or engine busy)
+ *   wait_retry         wait, then the same step again (GPU busy, model server gone). The only rung used more than once: nothing about
+ *                      the step was wrong, so it waits longer each time (WAIT_RETRY_MS) until the ceiling below
  * A cause that is a decision (permission, policy, consent, a side effect already applied, a cancel) or that nothing here
  * can change ends the step at once, with the reason, exactly as before. Replanning a step into sub-steps is NOT here
  * (it needs a model call; recorded as not built in the capability register).
@@ -50,6 +51,9 @@ export const MAX_STEP_RECOVERIES = 3;
 
 const WAIT_CAUSES: ReadonlySet<TurnFailureCause> = new Set(['oom', 'partial_offload', 'load_timeout', 'lease_wait', 'lease_refused', 'engine_down']);
 
+/** How long the first, second and third wait for the model takes: a busy GPU, a restarting server, a server someone has to start. */
+export const WAIT_RETRY_MS = [20_000, 2 * 60_000, 10 * 60_000] as const;
+
 /** Rungs a cause may use, best first. An empty list means "stop". */
 export function rungsFor(cause: TurnFailureCause, ctx: StepRecoveryContext): StepRung[] {
   switch (cause) {
@@ -76,7 +80,7 @@ export function planStepRecovery(cause: TurnFailureCause, state: StepRecoverySta
   if (state.tried.length >= MAX_STEP_RECOVERIES) {
     return { kind: 'stop', reason: `the recovery ladder is exhausted (${state.tried.join(', ')}); the cause was ${cause.replace(/_/g, ' ')}` };
   }
-  const next = rungs.find((r) => !state.tried.includes(r));
+  const next = rungs.find((r) => r === 'wait_retry' || !state.tried.includes(r));
   if (!next) return { kind: 'stop', reason: `every recovery for ${cause.replace(/_/g, ' ')} was already tried (${state.tried.join(', ')})` };
   return { kind: 'rung', rung: next, reason: `${cause.replace(/_/g, ' ')} -> ${next.replace(/_/g, ' ')}` };
 }
@@ -95,7 +99,7 @@ export interface StepRetryChange {
   waitMs?: number;
 }
 
-export function retryChangeFor(rung: StepRung, failure: { cause: TurnFailureCause; error: string | null }, model?: string): StepRetryChange {
+export function retryChangeFor(rung: StepRung, failure: { cause: TurnFailureCause; error: string | null }, model?: string, waitsBefore = 0): StepRetryChange {
   const what = (failure.error ?? '').replace(/\s+/g, ' ').slice(0, 300);
   switch (rung) {
     case 'escalate_model':
@@ -107,6 +111,6 @@ export function retryChangeFor(rung: StepRung, failure: { cause: TurnFailureCaus
     case 'reset_context':
       return { compactContext: true, lesson: 'RECOVERY (from Pandesh Core): the previous attempt of this step filled the model\'s context window. You start fresh with only a short summary of earlier steps: read files on demand instead of pasting them, and keep every tool result short.' };
     case 'wait_retry':
-      return { waitMs: 20_000 };
+      return { waitMs: WAIT_RETRY_MS[Math.min(waitsBefore, WAIT_RETRY_MS.length - 1)] };
   }
 }

@@ -91,7 +91,9 @@ import { describeFileMove, isInvalidWindowsFileName, performFileCopy, performFil
 import { applyExistingTextStyle, readExistingTextStyle, writeTextFileAtomic } from './fileWriteStyle';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
-import { launchApp, resolveAppTarget } from './appLaunch';
+import { launchApp } from './appLaunch';
+import { findAppToOpen } from './appNames';
+import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTool } from './instantCommand';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
@@ -119,6 +121,8 @@ import { listAttachmentsByMessageForConversation } from '../domain/attachments';
 import { finalPath as attachmentFinalPath } from '../attachments/storage';
 import { extractDocument } from '../attachments/documentExtraction';
 import { detectContent } from '../attachments/mime';
+import { notAWorkbookReason } from '../attachments/spreadsheetKind';
+import { restOfWorkbook } from '../attachments/spreadsheetText';
 import { isCredentialFilePath, redactSecrets as redactCredentialShapes } from '../platform/credentialStore';
 import { createResearchEvidenceRunner } from './researchCapability';
 import { isBlockedPage, linksFromToolError, pickPricePage } from './priceLookup';
@@ -152,14 +156,15 @@ import { freePandeshModelsOnOtherEngines, GPU_WAIT_MS, noteUnloadedByPandesh, ol
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
-import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
+import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
-import { fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
+import { fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
+import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
@@ -179,6 +184,7 @@ import { checkGrantForWrite, countDirectoryEntries, grantContentDigest, recordGr
 import { AUTHORIZE_MISSION_TOOL,buildWorkspaceWriteEnvelope, createPendingMissionAuthorization, evaluateAuthorizedDispatch, evaluateMissionAction, getMissionAuthorization, markMissionAuthorized, markMissionRejected, protectedWriteReason, recordAuthorizedAction } from './missionAuthorization';
 import { NON_WORKSPACE_MARKERS } from '../domain/taskToolSurface';
 import { readAgentReachConfig, runAgentReach, validateAgentReachCall } from './agentReachTool';
+import { TOOLS_NEED_TEMPLATE_PATTERN } from '../platform/autoReroute';
 import { readSkill, selectSkillsForTurn } from '../platform/skills/skillService';
 import { acceptPromotion, learnFromAttempt, promotionCardText, recordOffer, settleSkillUses, skillLifecycle } from './skillLearning';
 import { takeNextTurnSkill } from '../platform/skills/skillAdmin';
@@ -215,6 +221,7 @@ import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
+import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
@@ -464,7 +471,12 @@ async function readFileTextForModel(full: string, size: number): Promise<string>
   const fd = fs.openSync(full, 'r');
   try { fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
   const detected = detectContent(head, path.extname(full));
-  if (detected?.kind !== 'document') return fs.readFileSync(full, 'utf8');
+  if (detected?.kind !== 'document') {
+    // An Excel file that is no workbook (damaged, empty, an old format) used to reach the model as unreadable characters.
+    const reason = !detected || size === 0 ? notAWorkbookReason(full) : null;
+    if (reason) throw new Error(reason);
+    return fs.readFileSync(full, 'utf8');
+  }
   if (size > MAX_READ_DOCUMENT_BYTES) throw new Error(`the document is ${Math.round(size / 1024 / 1024)} MB; documents over ${MAX_READ_DOCUMENT_BYTES / 1024 / 1024} MB are not extracted`);
   const extraction = await extractDocument(full, detected.mimeType);
   if (!extraction) throw new Error(`text extraction is not supported for ${detected.mimeType}`);
@@ -1086,14 +1098,18 @@ export function inspectPageArgs(args: Record<string, unknown>, workspaceRoot: st
   return { ...args, path: rel.split(path.sep).join('/') };
 }
 
-/** Files Pandesh may open in the person's default app (browser, PDF or image viewer) with open_local_file. */
-export const OPENABLE_EXTENSIONS = new Set(['.html', '.htm', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.txt', '.md']);
-
 /**
  * Outside the selected folder only viewer files open: never a page or an SVG (they run scripts in a browser), never
- * anything executable. Owner's chat 2026-12-18 (Room #488): a found PDF in Documents was refused for scope alone.
+ * anything executable. Office files only in the formats that cannot hold macros (.docx, not .docm or .doc). Owner's chat 2026-12-18 (Room #488): a found PDF in Documents was refused for scope alone.
  */
-export const VIEWER_ONLY_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.txt', '.md']);
+export const VIEWER_ONLY_EXTENSIONS = new Set([
+  '.pdf', '.txt', '.md', '.rtf', '.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp', '.csv',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic',
+  '.mp3', '.wav', '.m4a', '.flac', '.ogg', '.mp4', '.mov', '.mkv', '.webm', '.avi',
+]);
+
+/** Files Pandesh may open in the person's default app (browser, viewer, Office, player) with open_local_file. */
+export const OPENABLE_EXTENSIONS = new Set(['.html', '.htm', '.svg', ...VIEWER_ONLY_EXTENSIONS]);
 
 /**
  * Where open_local_file would open `requested`, or why it must not. An existing file inside the selected folder; or an
@@ -1602,8 +1618,12 @@ export class PiAgentEngine implements EngineAdapter {
     // A scheduled run's message is the person's instruction inside guidance for the model. The model gets it whole (prompt, history);
     // everything here that asks what the PERSON wanted reads the instruction alone.
     const sentMessage = run.currentMessage ?? run.prompt;
-    const ctx: PiRunContext = personsRequest(sentMessage) === sentMessage ? run : { ...run, currentMessage: personsRequest(sentMessage) };
+    const fromScheduler = run.db.get<{ clientId: string }>('SELECT clientId FROM requests WHERE id = ?', [run.requestId])?.clientId === SCHEDULER_CLIENT_ID;
+    const asked = personsRequest(sentMessage, fromScheduler);
+    const ctx: PiRunContext = asked === sentMessage ? run : { ...run, currentMessage: asked };
     const { db, broadcaster, attemptId, requestId, conversationId, prompt, fenceToken, signal } = ctx;
+    /** `prompt` without the scheduler's guidance: for rules about what was asked. Only the model gets `prompt` itself. */
+    const askedPrompt = personsRequest(prompt, fromScheduler);
     const appInstallDir = path.resolve(process.cwd());
     const processCwd = process.cwd();
     const selectedWorkspace = ctx.workspaceRoot && fs.existsSync(ctx.workspaceRoot)
@@ -1646,18 +1666,32 @@ export class PiAgentEngine implements EngineAdapter {
     warmQueryPrivacy(readQueryPrivacySettings(db));
 
     /** Ends the turn with a reply Core wrote itself (no model ran): the message, the outcome, the attempt's completion. */
-    const finishWithoutModel = (reply: string, performed: string, reason: string): EngineExecutionResult => {
+    const finishWithoutModel = (reply: string, performed: string, reason: string, turn?: { outcome: TurnOutcome; judged: JudgedTurn }): EngineExecutionResult => {
       let assistantMessageRecord: any = null;
+      // A command that did something is judged and gets the turn's normal receipt, stored with the reply.
+      let receipt: TurnReceipt | null = null;
+      if (turn) {
+        try {
+          receipt = buildTurnReceipt({ db, attemptId, requestId, conversationId: conversationId || null, requestText, judged: turn.judged, cancelled: false, withheldClaims: 0, leadLine: false, provider: 'none', durationMs: Date.now() - startTime });
+          // The step IS the request, word for word, so no model is asked whether the person wanted it.
+          receipt = withScopeJudgement(receipt, Object.fromEntries(receipt.dimensions.scope.pending.map((p) => [p.id, 'requested' as const])));
+        } catch (err) { console.warn('[piAgentEngine] receipt build failed:', (err as Error)?.message); }
+      }
       if (conversationId) {
         try {
           mutateWithBroadcast(db, broadcaster, () => {
             assistantMessageRecord = appendMessage(db, conversationId, { role: 'assistant', content: reply, actor });
+            if (receipt) saveTurnReceipt(db, receipt, assistantMessageRecord?.id ?? null);
           });
-        } catch {}
+          if (receipt) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_recorded', { state: receipt.state, scope: receipt.dimensions.scope.result, extras: receipt.dimensions.scope.extras.length, pending: receipt.dimensions.scope.pending.length }, actor);
+        } catch (err) {
+          if (receipt) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_save_failed', { error: String((err as Error)?.message ?? err).slice(0, 300), stage: 'reply' }, actor);
+        }
       }
       try {
         mutateWithBroadcast(db, broadcaster, () => {
-          finalizeTaskOutcome(db, attemptId, { verdict: 'verified', reason, performed: [performed], refused: [], failed: [] }, { answerMessageId: assistantMessageRecord?.id ?? null });
+          if (turn) finalizeTaskOutcome(db, attemptId, turn.outcome, { answerMessageId: assistantMessageRecord?.id ?? null, state: turn.judged.state, stateReason: turn.judged.reason });
+          else finalizeTaskOutcome(db, attemptId, { verdict: 'verified', reason, performed: [performed], refused: [], failed: [] }, { answerMessageId: assistantMessageRecord?.id ?? null });
         });
       } catch {}
       try {
@@ -1916,8 +1950,9 @@ export class PiAgentEngine implements EngineAdapter {
     };
     // Build 247: a plain file request ("find all pdf files in downloads") is answered from the tool; the model loads only if it is needed.
     const directFile = !cloudTarget && !ctx.images?.length ? parseDirectFileRequest(String(ctx.currentMessage ?? prompt)) : null;
-    const modelLoadDeferred = !cloudTarget && (clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null || directFile !== null);
-    if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: directFile ? 'direct_file_request' : 'clear_save_request' }, actor);
+    const instant = !cloudTarget && !ctx.images?.length ? parseInstantCommand(String(ctx.currentMessage ?? prompt)) : null;
+    const modelLoadDeferred = !cloudTarget && (clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null || directFile !== null || instant !== null);
+    if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: instant ? 'instant_command' : directFile ? 'direct_file_request' : 'clear_save_request' }, actor);
     else if (!cloudTarget) {
       const loadFailed = await loadLocalModel();
       if (loadFailed) return loadFailed;
@@ -2064,7 +2099,7 @@ export class PiAgentEngine implements EngineAdapter {
      * Core runs the real read_file tool (same authorization, credential refusal and redaction) on documents the model
      * skipped, recorded as tool invocations, so the completeness check is tool execution, not a model saying it checked.
      */
-    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files' | 'drive_read_file', args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
+    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files' | 'drive_read_file' | InstantTool, args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
       const tool = tools.find((t) => t.name === toolName);
       if (!tool || signal?.aborted) return { ok: false, text: `the ${toolName} tool is not available` };
       let invId: string | undefined;
@@ -4281,7 +4316,8 @@ export class PiAgentEngine implements EngineAdapter {
         parameters: { type: 'object', properties: {} },
         execute: async () => {
           const list = listScheduledTasks(db);
-          return { content: [{ type: 'text', text: list.length ? list.map((t) => `- ${t.title} — ${t.repeat === 'daily' ? `daily at ${t.dailyTime}` : 'once'}, next ${formatLocal(t.nextRunAt)}${t.lastRunAt ? `, last ran ${formatLocal(t.lastRunAt)}` : ''} [${t.id}]`).join('\n') : 'No scheduled tasks.' }] };
+          const waiting = waitingRunLines(db, formatLocal);
+          return { content: [{ type: 'text', text: list.length || waiting.length ? [...list.map((t) => `- ${t.title} — ${t.repeat === 'daily' ? `daily at ${t.dailyTime}` : 'once'}, next ${formatLocal(t.nextRunAt)}${t.lastRunAt ? `, last ran ${formatLocal(t.lastRunAt)}` : ''} [${t.id}]`), ...waiting].join('\n') : 'No scheduled tasks.' }] };
         },
       },
       {
@@ -4702,7 +4738,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'read_file',
         label: 'read_file',
-        description: 'Read the contents of a file in the authorized workspace or search scope. Read only the lines you need with startLine/endLine (search_content gives line numbers). To read several files or ranges at once, pass `files` instead of filePath: they are read together in one call.',
+        description: 'Read the contents of a file (text, PDF, Word .docx, Excel .xlsx) in the authorized workspace or search scope. Read only the lines you need with startLine/endLine (search_content gives line numbers). To read several files or ranges at once, pass `files` instead of filePath: they are read together in one call.',
         parameters: {
           type: 'object',
           properties: {
@@ -4797,7 +4833,7 @@ export class PiAgentEngine implements EngineAdapter {
             const slice = lines.slice(start - 1, end).map((line, idx) => `${start + idx}: ${line}`).join('\n');
             folderLedger.noteRead(full);
             return {
-              content: [{ type: 'text', text: redactCredentialShapes(`[${full} (lines ${start}-${end} of ${lines.length})]:\n${slice}`) }],
+              content: [{ type: 'text', text: redactCredentialShapes(`[${full} (lines ${start}-${end} of ${lines.length})]:\n${slice}${/\.xls[xm]$/i.test(full) ? restOfWorkbook(lines, end) : ''}`) }],
               details: {
                 path: full, totalLines: lines.length, startLine: start, endLine: end,
                 activity: fileActivity(full, { excerpt: redactCredentialShapes(lines.slice(start - 1, end).join('\n').slice(0, 1_200)) }),
@@ -5259,13 +5295,10 @@ export class PiAgentEngine implements EngineAdapter {
           const raw = String(args?.name ?? '').trim();
           if (process.platform !== 'win32') return fail('NOT AVAILABLE: opening an app by name works on Windows only.', 'not Windows');
           if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return fail('NOT DONE (Plan Only mode): nothing is started in Plan Only. Describe this step in the plan instead.', 'Plan Only');
-          let target = resolveAppTarget(raw, null);
-          if (!target.ok && target.reason === 'not looked up') {
-            const query = validAppQuery(raw);
-            if (!query) return fail('NOT OPENED: give the app name only (letters, digits, spaces, dots, dashes; 2-60 characters). Nothing was opened.', 'not an app name');
-            try { target = resolveAppTarget(query, await findInstalledApp(query)); } catch (err: any) {
-              return fail(`NOT OPENED: Windows did not answer the installed-app lookup: ${err?.message ?? String(err)}. Nothing was opened.`, 'lookup failed');
-            }
+          if (raw.length < 2 || raw.length > 60 || /[\\/:*?"<>|\r\n]/.test(raw)) return fail('NOT OPENED: give the app name only (2-60 characters, no path). Nothing was opened.', 'not an app name');
+          let target: Awaited<ReturnType<typeof findAppToOpen>>;
+          try { target = await findAppToOpen(raw); } catch (err: any) {
+            return fail(`NOT OPENED: Windows did not answer the installed-app lookup: ${err?.message ?? String(err)}. Nothing was opened.`, 'lookup failed');
           }
           if (!target.ok) return fail(target.text, target.reason);
           let approvalId: string | null = null;
@@ -5495,7 +5528,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'open_local_file',
         label: 'open_local_file',
-        description: `Open a file on the user's screen in its default app: an .html page in their web browser, a .pdf, image, .txt or .md in its viewer. Use it when the user asks to open, show or see a file, including a file find_files just found (pass its full path). Inside the selected folder: ${[...OPENABLE_EXTENSIONS].join(' ')}. Outside it, by full path, only viewer files (${[...VIEWER_ONLY_EXTENSIONS].join(' ')}) in folders Pandesh may read. Nothing is copied, moved or changed.`,
+        description: `Open a file on the user's screen in its default app: an .html page in their web browser, a PDF, picture, letter, spreadsheet, presentation, song or video in its own app. Use it when the user asks to open, show or see a file, including a file find_files just found (pass its full path). File types: ${[...VIEWER_ONLY_EXTENSIONS].join(' ')}, by full path also outside the selected folder where Pandesh may read; .html .htm .svg only inside it. Nothing is copied, moved or changed.`,
         parameters: {
           type: 'object',
           properties: { path: { type: 'string', description: 'The file, relative to the selected folder (e.g. dashboard.html) or its absolute path inside that folder.' } },
@@ -6295,7 +6328,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'note_request_memory_write_refused', {}, actor);
           return connectorText(NOTE_NOT_MEMORY, true);
         }
-        const added = inventedDates(String(args.value ?? args.fact ?? ''), `${requestText}\n${prompt}`);
+        const added = inventedDates(String(args.value ?? args.fact ?? ''), `${requestText}\n${askedPrompt}`);
         if (added.length) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_invented_date_refused', { tool: toolName, dates: added }, actor);
           return connectorText(`NOT DONE: the value adds ${added.join(', ')}, which the user did not say. Store the user's own words (e.g. "Thursday at 3 PM", not a calendar date you worked out) and call ${toolName} again.`, true);
@@ -6843,7 +6876,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
         try {
           const userTexts = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
           if (userTexts.length > 0 && userTexts[userTexts.length - 1] === sentMessage) userTexts.pop();
-          previousUserText = personsRequest(userTexts[userTexts.length - 1] ?? '');
+          // An earlier message only hints at which tools to offer; its origin is not looked up.
+          previousUserText = personsRequest(userTexts[userTexts.length - 1] ?? '', true);
           recentToolNames = db.all<{ toolName: string }>(
             `SELECT DISTINCT ti.toolName AS toolName FROM tool_invocations ti JOIN attempts a ON a.id = ti.attemptId
               WHERE a.requestId IN (SELECT id FROM requests WHERE conversationId = ? ORDER BY createdAt DESC LIMIT 4) AND a.id != ?`,
@@ -6942,7 +6976,7 @@ ${memoryWriteRulesText}` : '';
     // The latest request is authoritative: an open task is offered to the model only when the request refers to it.
     const isContinuation = isExplicitResumeRequest(requestText);
     const activeTask = selectRelevantTask(priorTaskOutcomes, requestText);
-    const promptMentionsNonWorkspace = NON_WORKSPACE_MARKERS.some(([, pattern]: readonly [string, RegExp]) => pattern.test(prompt));
+    const promptMentionsNonWorkspace = NON_WORKSPACE_MARKERS.some(([, pattern]: readonly [string, RegExp]) => pattern.test(askedPrompt));
     // "This project" / "here" / "how do I run it" refer to the SELECTED workspace. Resolve it from the real folder
     // before anything else: the persona-only shortcut below has no workspace and would answer as KarkeDikha.
     const projectInspection = isProjectInspectionRequest(requestText) && !suppliesItsOwnData(requestText) && !listsItsOwnItems(requestText);
@@ -7507,7 +7541,7 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
     // The prompt-only security sentences stay (see the comments on each); nothing here weakens a code-enforced rule.
     const has = (name: string) => availableToolNames.has(name);
     const toolPointers = [
-      has('open_local_file') ? " To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'." : '',
+      has('open_local_file') ? " To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, a picture, a document, a song), call 'open_local_file'." : '',
       has('open_app') ? " To open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded." : '',
       has('move_file') || has('copy_file') ? " To rename or move a file in the selected folder call 'move_file'; to COPY one call 'copy_file' (never move_file for a copy, never write a new file in its place)." : '',
       has('pdf_merge') || has('pdf_extract_pages') || has('pdf_annotate') ? " To merge PDFs, copy pages of a PDF into a new PDF, or highlight a phrase / add a note in a PDF, call 'pdf_merge', 'pdf_extract_pages' or 'pdf_annotate' (never write_file for a PDF: it writes text, not a PDF)." : '',
@@ -8234,7 +8268,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
         if (toolName === 'open_app' || toolName === 'open_local_file') {
-          const reopen = officeReopenRefusal(toolName, (args ?? {}) as Record<string, unknown>, toolCallsRecorded);
+          const reopen = officeReopenRefusal(toolName, (args ?? {}) as Record<string, unknown>, toolCallsRecorded, requestText);
           if (reopen) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_reopen_redirected', { toolName }, actor);
             return { block: true, reason: reopen };
@@ -8300,6 +8334,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             const own = reconcileOwnAction(db, toolName, args, twin.at);
             if (own.state === 'happened') twin = { ...twin, kind: 'done', resultExcerpt: `a matching record already exists (id ${own.id})` };
             else if (own.state === 'not_happened') twin = null;
+          }
+          const readFirst = resumed && !twin && toolName === 'write_file' ? unreadEarlierWrite(db, attemptId, args, selectedWorkspace ?? null) : null;
+          if (readFirst) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: 'read_first' }, actor);
+            return { block: true, reason: readFirst };
           }
           // Everything else that cannot be checked by Core fails closed: an 'unknown' call is never repeated automatically.
           if (twin) {
@@ -8656,6 +8695,22 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           return finishWithoutModel(ran.ok ? formatDirectAnswer(directFile.tool, ran.text) : ran.text, directFile.tool, ran.ok ? 'Answered directly from a read-only file tool' : 'The file request was refused or unanswered');
         }
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'direct_file_request_fell_through', { tool: directFile.tool }, actor);
+      }
+      // A clear command (volume, media keys, open a named app or site) runs its own tool at once: same card, same refusals, same record.
+      if (instant && !agentScope && !requestedSpecialist && !signal?.aborted) {
+        const command = await settleInstantCommand(instant).catch(() => null);
+        if (command && tools.some((t) => t.name === command.tool)) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'instant_command', { tool: command.tool }, actor);
+          const ran = await coreRunTool(command.tool, command.args, 'core_instant_command');
+          if (signal?.aborted) return settleCancelled();
+          const outcome = evaluateTurnOutcome(toolCallsRecorded);
+          const judged = judgeTurn({
+            calls: toolCallsRecorded, legacy: outcome, unanswered: false, requestKind: 'action', asksOrDeclines: false, withheldCount: 0, missingDeliverables: 0,
+            otherWork: ran.ok, otherFailed: ran.ok ? [] : [command.tool],
+          });
+          return finishWithoutModel(instantReply(ran.text), command.tool, 'Done directly, no model needed', { outcome, judged });
+        }
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'instant_command_fell_through', { tool: instant.tool }, actor);
       }
       // Deterministic save (P1, 2026-12-01): a clear "Note: …" or "Remember that …" on a local lead turn skips the model
       // call. With no tool call recorded, Core's own save below runs at once: the same create_note / memory_remember
@@ -9849,7 +9904,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // A file found and read or opened OUTSIDE the folder is not missing either (owner 2026-12-19 scratch check: "I could not
       // find zebra-ticket-check.txt in the selected folder" was put in front of "Found and opened it").
       const readOk = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|read_document|document_ocr|read_file_outside_workspace|open_local_file)$/.test(t.tool));
-      const absent = unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
+      // A turn that started a mission handed the files over with it: they are the mission's to read and to make (live 2026-12-22).
+      const absent = missionStartedThisTurn ? [] : unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
       if (absent.length) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'named_input_missing_reported', { files: absent }, actor);
         finalReply = `I could not find ${absent.join(', ')} in the selected folder, so I did not read or summarize ${absent.length > 1 ? 'them' : 'it'}. Tell me where the file is, or attach it, and I will do it.\n\n${finalReply}`;
@@ -9984,6 +10040,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       };
       const judge = () => {
         const ledger = deliverableLedger({ requestText, workspace: selectedWorkspace, writtenFiles: [...priorWrites, ...writtenFilesNow(), ...unchangedFilesNow(), ...movedFilesNow()], unchangedFiles: [...unchangedFilesNow(), ...movedFilesNow()], turnStartMs: chainStartMs });
+        // Likewise a mission's: a good start ended "Partly done: still missing comparison.md" and a second model took the turn over.
+        // And a reviewer makes nothing: "check the newly created comparison.md" was read as an order to create it, four times over.
+        if (missionStartedThisTurn || agentScope?.agentId === 'reviewer') return { ...ledger, missing: [] };
         return scheduledHere().length > 0 ? { ...ledger, missing: ledger.missing.filter((m) => !scheduleWillMake(m)) } : ledger;
       };
       try {
@@ -10410,7 +10469,7 @@ ${screenCorrection}`;
       const unsourced = withholdUnsourcedLinksAfterWebDecline(
         finalReply,
         declineResults,
-        [requestText, ctx.currentMessage ?? '', prompt, ...toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => extractToolResultText(t.result))],
+        [requestText, ctx.currentMessage ?? '', askedPrompt, ...toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => extractToolResultText(t.result))],
       );
       if (unsourced.withheld.length) {
         finalReply = unsourced.text;
@@ -10545,7 +10604,7 @@ ${screenCorrection}`;
         : lastCall?.status === 'error'
         ? /^no output from Ollama/.test(lastCall.error ?? '')
           ? `The local model (Ollama) stopped responding before a reply was generated: ${lastCall.error}`
-          : /does not support tools/i.test(lastCall.error ?? '')
+          : /does not support tools/i.test(lastCall.error ?? '') || TOOLS_NEED_TEMPLATE_PATTERN.test(lastCall.error ?? '')
             ? `${selectedModel} cannot use tools, so Ollama refused this turn (the connection was fine): ${lastCall.error}`
           : (() => {
             const failure = describeOllamaCallFailure(lastCall.error);

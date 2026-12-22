@@ -165,11 +165,11 @@ export function checkGrantForWrite(db: CoreDatabase, taskId: string, workspaceRo
   return { ok: true, grant };
 }
 
-/** The task a scheduler-origin attempt belongs to: the scheduler names its requests `sched:<taskId>:<time>`. */
+/** The task a scheduler-origin attempt belongs to: the scheduler names its requests `sched:<taskId>:<due time>`, and `...:try2` for a repeat (a repeat keeps the task's standing permission). */
 export function scheduledTaskOfAttempt(db: CoreDatabase, attemptId: string): string | null {
   const row = db.get<{ clientId: string; correlationId: string }>('SELECT r.clientId AS clientId, r.correlationId AS correlationId FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [attemptId]);
   if (!row || row.clientId !== 'core:scheduler') return null;
-  const m = /^sched:(.+):\d+$/.exec(row.correlationId);
+  const m = /^sched:(.+?):\d+(?::try\d+)?$/.exec(row.correlationId);
   return m ? m[1] : null;
 }
 

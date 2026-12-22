@@ -16,7 +16,16 @@ export interface CpuProfile {
 
 const NATIVE = new Set(['(root)', '(program)', '(idle)', '']);
 
-/** The call chains that held the thread during the last `stallMs` of the profile, longest first: "a < b < c 82%". Pure. */
+/** One sample speaks for at most this long. A longer gap means that the sampler itself did not run: the PC was starved or asleep. */
+const MAX_SAMPLE_US = 250_000;
+/** Below this share of the stall no function is named: a chance sample is not a cause. */
+const MIN_COVERAGE = 0.25;
+export const NOT_IN_PROCESS = 'nothing found in this process (the PC was busy or asleep)';
+
+/**
+ * The call chains that held the thread during the last `stallMs` of the profile, longest first: "a < b < c 82%". The percentage is of
+ * the whole stall, not of the samples found. Null when too little of the stall is covered to name anything. Pure.
+ */
 export function explainStall(profile: CpuProfile, stallMs: number, max = 2): string | null {
   const byId = new Map(profile.nodes.map((n) => [n.id, n]));
   const parent = new Map<number, number>();
@@ -30,16 +39,17 @@ export function explainStall(profile: CpuProfile, stallMs: number, max = 2): str
     const chain: string[] = [];
     for (let id: number | undefined = samples[i]; id !== undefined && chain.length < 5; id = parent.get(id)) {
       const name = byId.get(id)?.callFrame.functionName ?? '';
-      if (!NATIVE.has(name) && chain[chain.length - 1] !== name) chain.push(name.slice(0, 60));
+      if (!NATIVE.has(name) && chain[chain.length - 1] !== name) chain.push(name.replace(/[^\x20-\x7e]/g, '?').slice(0, 60));
     }
     const idle = byId.get(samples[i])?.callFrame.functionName === '(idle)';
     if (idle) continue;
-    const took = Math.max(0, deltas[i]); total += took;
+    const took = Math.min(MAX_SAMPLE_US, Math.max(0, deltas[i])); total += took;
     const key = chain.length ? chain.join(' < ') : 'native code';
     held.set(key, (held.get(key) ?? 0) + took);
   }
-  if (!total) return null;
-  return [...held].sort((a, b) => b[1] - a[1]).slice(0, max).map(([k, v]) => `${k} ${Math.round((100 * v) / total)}%`).join('; ');
+  const stall = stallMs * 1000;
+  if (total < stall * MIN_COVERAGE) return null;
+  return [...held].sort((a, b) => b[1] - a[1]).slice(0, max).map(([k, v]) => `${k} ${Math.min(100, Math.round((100 * v) / stall))}%`).join('; ');
 }
 
 /** A rolling profile of this process. Null when the profiler is not available: the watch then works as before. */
@@ -56,21 +66,31 @@ function rollingProfile(): { take(): CpuProfile | null; stop(): void } | null {
   } catch { return null; }
 }
 
+const PROFILER_PAUSE_MS = 200;
+
 export function watchEventLoopStalls(log: (message: string) => void, options: { thresholdMs?: number; intervalMs?: number; label?: string; explain?: boolean; windowMs?: number } = {}): () => void {
   const interval = options.intervalMs ?? 500;
   const threshold = options.thresholdMs ?? 2_000;
   const profile = options.explain ? rollingProfile() : null;
   let last = Date.now();
   let fresh = last;
+  // The profiler's own pauses are not part of the next lag, so a long one is logged by itself.
+  const take = (): CpuProfile | null => {
+    const from = Date.now();
+    const taken = profile?.take() ?? null;
+    const took = Date.now() - from;
+    if (took >= PROFILER_PAUSE_MS) log(`${options.label ?? 'process'}: the freeze watch itself held the loop for ${took} ms`);
+    return taken;
+  };
   const timer = setInterval(() => {
     const at = Date.now();
     const lag = at - last - interval;
     if (lag >= threshold) {
-      const taken = profile?.take(); fresh = at;
+      const taken = take(); fresh = at;
       let why: string | null = null;
-      try { why = taken ? explainStall(taken, lag) ?? 'nothing in this process (the PC was busy or asleep)' : null; } catch { /* the line below still says that it happened */ }
+      try { why = taken ? explainStall(taken, lag) ?? NOT_IN_PROCESS : null; } catch { /* the line below still says that it happened */ }
       log(`${options.label ?? 'process'}: event loop did not run for ${Math.round(lag)} ms (until ${new Date(at).toISOString()})${why ? `; held by ${why}` : ''}`);
-    } else if (profile && at - fresh >= (options.windowMs ?? 30_000)) { profile.take(); fresh = at; }
+    } else if (profile && at - fresh >= (options.windowMs ?? 30_000)) { take(); fresh = at; }
     last = Date.now();
   }, interval);
   timer.unref?.();

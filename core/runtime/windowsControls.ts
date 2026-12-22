@@ -9,7 +9,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
+import { execFile, spawn, spawnSync } from 'node:child_process';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ToolExecutionResult } from './toolRunner';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
@@ -26,13 +26,17 @@ export interface WindowsControlsHost {
   open(target: string): void;
   findFirstYouTube(query: string, signal?: AbortSignal): Promise<{ id: string; title: string } | null>;
   sleep(ms: number): Promise<void>;
+  /** The change with the reading before and after it in ONE PowerShell run, off Core's main thread. Without it, one run per step. */
+  changeAudio?(cmd: 'set' | 'step' | 'mute' | 'unmute', value?: number): Promise<{ before: AudioState; after: AudioState }>;
+  /** Same for a media key; `want` presses it only when that changes something (pause while sound plays, play while silent). */
+  pressMediaKey?(key: MediaKey, want: 'any' | 'pause' | 'play'): Promise<{ before: AudioState; after: AudioState; sent: boolean }>;
 }
 
 export type MediaKey = 'play_pause' | 'next' | 'previous' | 'stop';
 const VK: Record<MediaKey, number> = { play_pause: 0xb3, next: 0xb0, previous: 0xb1, stop: 0xb2 };
 const MEDIA_EXT = /\.(mp3|wav|flac|m4a|aac|ogg|opus|wma|mp4|mkv|avi|mov|webm|wmv|m4v)$/i;
 
-const SCRIPT = String.raw`param([string]$Cmd = 'vol-get', [double]$Value = 0, [int]$Seconds = 2)
+const SCRIPT = String.raw`param([string]$Cmd = 'vol-get', [double]$Value = 0, [int]$Seconds = 2, [string]$Want = 'any')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 Add-Type -TypeDefinition @"
 using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text; using System.Threading; using System.Diagnostics; using System.Globalization;
@@ -129,6 +133,20 @@ public static class PdWin {
   public static string Key(int vk) { keybd_event((byte)vk, 0, 0, UIntPtr.Zero); keybd_event((byte)vk, 0, 2, UIntPtr.Zero); return "{\"sent\":" + vk + "}"; }
 }
 "@
+if ($Cmd -like 'change-*') {
+  $b = [PdWin]::Audio('vol-get', 0, 0); $was = $b | ConvertFrom-Json; $do = $Cmd.Substring(7); $v = $Value
+  if ($do -eq 'step') { $do = 'set'; $v = [Math]::Max(0, [Math]::Min(100, [Math]::Round($was.volume * 100) + $Value)) / 100 }
+  $a = [PdWin]::Audio("vol-$do", $v, 0)
+  if ($do -eq 'set' -and $v -gt 0 -and $was.mute -and ($Cmd -eq 'change-set' -or $Value -gt 0)) { $a = [PdWin]::Audio('vol-unmute', 0, 0) }
+  '{"before":' + $b + ',"after":' + $a + '}'; exit 0
+}
+if ($Cmd -eq 'media') {
+  $b = [PdWin]::Audio('vol-peaks', 0, 1); $plays = @(($b | ConvertFrom-Json).sessions | Where-Object { $_.pid -ne 0 -and $_.peak -gt 0.001 }).Count -gt 0
+  $send = $Want -eq 'any' -or ($Want -eq 'pause' -and $plays) -or ($Want -eq 'play' -and -not $plays)
+  if (-not $send) { '{"sent":false,"before":' + $b + ',"after":' + $b + '}'; exit 0 }
+  [void][PdWin]::Key([int]$Value); Start-Sleep -Milliseconds 900
+  '{"sent":true,"before":' + $b + ',"after":' + [PdWin]::Audio('vol-peaks', 0, 1) + '}'; exit 0
+}
 if ($Cmd -like 'vol-*') { [PdWin]::Audio($Cmd, $Value, $Seconds); exit 0 }
 if ($Cmd -eq 'key') { [PdWin]::Key([int]$Value); exit 0 }
 if ($Cmd -like 'bright-*') {
@@ -170,7 +188,18 @@ export function windowsControlsHost(dataDir: string): WindowsControlsHost {
     if (!line) throw new Error(`Windows did not answer (${String(r.stderr ?? r.error ?? '').trim().slice(0, 300) || `exit ${r.status}`})`);
     return JSON.parse(line);
   };
+  const psAsync = (cmd: string, value: number, want = 'any'): Promise<any> => new Promise((resolve, reject) => {
+    ensure();
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', script, '-Cmd', cmd, '-Value', String(value), '-Want', want],
+      { windowsHide: true, encoding: 'utf8', timeout: 30_000, env: createSanitizedChildEnvironment() }, (err, stdout, stderr) => {
+        const line = String(stdout ?? '').trim().split(/\r?\n/).filter((l) => l.startsWith('{')).pop();
+        if (!line) { reject(new Error(`Windows did not answer (${String(stderr || err?.message || '').trim().slice(0, 300) || 'no output'})`)); return; }
+        try { resolve(JSON.parse(line)); } catch (e) { reject(e as Error); }
+      });
+  });
   return {
+    changeAudio: (cmd, value = 0) => psAsync(`change-${cmd}`, value),
+    pressMediaKey: (key, want) => psAsync('media', VK[key], want),
     audio: (cmd, value = 0, seconds = 2) => ps(`vol-${cmd === 'set' ? 'set' : cmd}`, value, seconds),
     brightness: (cmd, value = 0) => ps(cmd === 'set' ? 'bright-set' : 'bright-get', value),
     mediaKey: (key) => { ps('key', VK[key]); },
@@ -225,8 +254,21 @@ export function createWindowsControlsCapabilityAdapter(options: { dataDir: strin
   let host: WindowsControlsHost | null = options.host ?? null;
   const h = () => (host ??= windowsControlsHost(options.dataDir));
 
-  const volume = (args: Record<string, unknown>): ToolExecutionResult => {
+  const volumeReport = (before: AudioState, after: AudioState, checks: Array<{ name: string; ok: boolean; detail?: string }>) =>
+    ok(`Volume ${pct(before.volume)}%${before.mute ? ' (muted)' : ''} -> ${pct(after.volume)}%${after.mute ? ' (muted)' : ''}, read back from Windows.`, 'volume_set', checks);
+
+  const volume = async (args: Record<string, unknown>): Promise<ToolExecutionResult> => {
     const action = String(args.action ?? (args.level != null ? 'set' : 'get')).toLowerCase();
+    const change = h().changeAudio;
+    const known = action === 'mute' || action === 'unmute' || action === 'up' || action === 'down' || (action === 'set' && level(args.level) != null);
+    if (change && known && args.keepMute !== true) {
+      const by = level(args.step) ?? 10;
+      const r = action === 'set' ? await change('set', Math.round(level(args.level)!) / 100)
+        : action === 'up' || action === 'down' ? await change('step', action === 'up' ? by : -by) : await change(action as 'mute' | 'unmute');
+      if (action === 'mute' || action === 'unmute') return volumeReport(r.before, r.after, [{ name: action === 'mute' ? 'sound is muted' : 'sound is not muted', ok: r.after.mute === (action === 'mute'), detail: `mute ${r.before.mute} -> ${r.after.mute}` }]);
+      const want = Math.max(0, Math.min(100, Math.round(action === 'set' ? level(args.level)! : pct(r.before.volume) + (action === 'up' ? by : -by))));
+      return volumeReport(r.before, r.after, [{ name: `volume is ${want}%`, ok: Math.abs(pct(r.after.volume) - want) <= 1, detail: `${pct(r.before.volume)}% -> ${pct(r.after.volume)}%` }]);
+    }
     const before = h().audio('get');
     const step = level(args.step) ?? 10;
     let after: AudioState; const checks: Array<{ name: string; ok: boolean; detail?: string }> = [];
@@ -243,7 +285,7 @@ export function createWindowsControlsCapabilityAdapter(options: { dataDir: strin
       if (after.mute && (action === 'up' || (action === 'set' && want > 0)) && args.keepMute !== true) after = h().audio('unmute');
       checks.push({ name: `volume is ${want}%`, ok: Math.abs(pct(after.volume) - want) <= 1, detail: `${pct(before.volume)}% -> ${pct(after.volume)}%` });
     }
-    return ok(`Volume ${pct(before.volume)}%${before.mute ? ' (muted)' : ''} -> ${pct(after.volume)}%${after.mute ? ' (muted)' : ''}, read back from Windows.`, 'volume_set', checks);
+    return volumeReport(before, after, checks);
   };
 
   const brightness = (args: Record<string, unknown>): ToolExecutionResult => {
@@ -269,11 +311,19 @@ export function createWindowsControlsCapabilityAdapter(options: { dataDir: strin
   const mediaKey = async (args: Record<string, unknown>): Promise<ToolExecutionResult> => {
     const key = String(args.key ?? args.action ?? '').toLowerCase().replace(/[\s/-]+/g, '_') as MediaKey;
     const k: MediaKey | undefined = key in VK ? key : (({ play: 'play_pause', pause: 'play_pause', resume: 'play_pause', skip: 'next', prev: 'previous', back: 'previous' } as Record<string, MediaKey>)[key]);
-    if (!k) return failure('key must be play_pause, next, previous or stop.', 'invalid_arguments');
-    const before = h().audio('peaks', 0, 1);
-    h().mediaKey(k);
-    await h().sleep(1200);
-    const after = h().audio('peaks', 0, 2);
+    if (!k) return failure('key must be pause, play, play_pause, next, previous or stop.', 'invalid_arguments');
+    // One key both pauses and plays. Asked to pause while nothing plays, pressing it would start something (and the reverse).
+    const want = key as string === 'pause' ? 'pause' : key as string === 'play' || key as string === 'resume' ? 'play' : 'any';
+    const press = h().pressMediaKey;
+    let before: AudioState; let after: AudioState; let sent = true;
+    if (press) ({ before, after, sent } = await press(k, want));
+    else {
+      before = h().audio('peaks', 0, 1);
+      sent = want === 'any' || (want === 'pause') === (playingPids(before).size > 0);
+      if (sent) { h().mediaKey(k); await h().sleep(1200); }
+      after = sent ? h().audio('peaks', 0, 2) : before;
+    }
+    if (!sent) return ok(want === 'pause' ? 'Nothing is playing, so there was nothing to pause. No key was pressed.' : `${describePlaying(before)} is already playing. No key was pressed.`, 'media_key', []);
     const was = describePlaying(before); const now = describePlaying(after);
     return ok(`Sent the ${k.replace('_', '/')} media key. Playing before: ${was || 'nothing'}; playing now: ${now || 'nothing'}.`, 'media_key', []);
   };
@@ -335,8 +385,8 @@ export function createWindowsControlsCapabilityAdapter(options: { dataDir: strin
       },
       {
         name: 'windows_media_key',
-        description: 'Press a media key for whatever is playing (Spotify, a browser video, Media Player): key play_pause | next | previous | stop. Reports what was playing before and after.',
-        parameters: { type: 'object', properties: { key: { type: 'string', enum: ['play_pause', 'next', 'previous', 'stop'] } }, required: ['key'] },
+        description: 'Press a media key for whatever is playing (Spotify, a browser video, Media Player): key pause | play | play_pause | next | previous | stop. pause does nothing when nothing plays, and play nothing when something does. Reports what was playing before and after.',
+        parameters: { type: 'object', properties: { key: { type: 'string', enum: ['pause', 'play', 'play_pause', 'next', 'previous', 'stop'] } }, required: ['key'] },
       },
       {
         name: 'play_media',
@@ -352,7 +402,7 @@ export function createWindowsControlsCapabilityAdapter(options: { dataDir: strin
       const args = (call.arguments ?? {}) as Record<string, unknown>;
       try {
         switch (call.name) {
-          case 'windows_volume': return volume(args);
+          case 'windows_volume': return await volume(args);
           case 'windows_brightness': return brightness(args);
           case 'windows_media_key': return await mediaKey(args);
           case 'play_media': return await playMedia(args, ctx?.signal);

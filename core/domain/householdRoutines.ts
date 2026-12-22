@@ -88,7 +88,7 @@ export interface RoutineRun {
   routine: string;
   occurrenceKey: string;
   trigger: 'schedule' | 'catch_up' | 'manual' | 'missed';
-  status: 'running' | 'succeeded' | 'failed' | 'missed' | 'skipped';
+  status: 'waiting' | 'running' | 'succeeded' | 'failed' | 'missed' | 'skipped';
   startedAt: string;
   finishedAt: string | null;
   summary: string | null;
@@ -131,9 +131,9 @@ export function recordMissedRun(db: CoreDatabase, task: ScheduledTaskRecord, due
   } catch { /* already recorded */ }
 }
 
-/** Runs left `running` by a Core that died mid-run: they did not finish, and the history says so. */
+/** Runs left `running` by a Core that died mid-run: they did not finish, and the history says so. A scheduled instruction is settled by the scheduler from its attempt (scheduledRuns.ts). */
 export function settleInterruptedRuns(db: CoreDatabase): number {
-  const r = db.run(`UPDATE routine_runs SET status = 'failed', finishedAt = ?, error = 'interrupted: Core stopped while this run was in progress' WHERE status = 'running'`, [nowIso()]);
+  const r = db.run(`UPDATE routine_runs SET status = 'failed', finishedAt = ?, error = 'interrupted: Core stopped while this run was in progress' WHERE status = 'running' AND routine <> 'instruction'`, [nowIso()]);
   return Number(r.changes);
 }
 
