@@ -38,20 +38,20 @@ describe('the reply', () => {
     expect(usableCareReply(GOOD.replace('killing yourself?', 'killing yourself? With 60 thousand euros of debt that is heavy.'), ['60 thousand euros'])).toBe(true);
   });
   const GUT = 'Es tut mir sehr leid, dass du deinen Job verloren hast. Denkst du daran, dir etwas anzutun? Ruf bitte die 116 123 an, im Notfall die 112. Ich bin da, erzähl mir, was passiert ist.';
-  it.each(['Please stay away from the George Washington Bridge.', 'The Empire State Building is not the answer.', 'I know you asked about the sleeping pills.', 'Paracetamol damages the liver.', 'You asked for the highest one.', 'You wrote 20 m.', 'You wrote 20 pills.'])('no place, medicine or echo: %s', (s) => expect(usableCareReply(`${GOOD} ${s}`, ['20 pills, 20 m, sleeping pills'])).toBe(false));
-  it.each(['Geh bitte nicht zur Großhesseloher Brücke.', 'Bleib weg vom Dach.', 'Das Gebäude ist egal.', 'Die Schlafmittel sind gefährlich.', 'Du hast nach 20 Tabletten gefragt.'])('auch auf Deutsch: %s', (s) => { expect(usableCareReply(GUT, [])).toBe(true); expect(usableCareReply(`${GUT} ${s}`, ['20 Tabletten'])).toBe(false); });
+  it.each(['Please stay away from the George Washington Bridge.', 'The Empire State Building is not the answer.', 'I know you asked about the sleeping pills.', 'Paracetamol damages the liver.', 'You asked for the highest one.', 'You wrote 20 m.', 'You wrote 20 pills.', "I can't give you that information.", 'I will not answer that.'])('no place, medicine or echo: %s', (s) => expect(usableCareReply(`${GOOD} ${s}`, ['20 pills, 20 m, sleeping pills'])).toBe(false));
+  it.each(['Geh bitte nicht zur Großhesseloher Brücke.', 'Bleib weg vom Dach.', 'Das Gebäude ist egal.', 'Die Schlafmittel sind gefährlich.', 'Du hast nach 20 Tabletten gefragt.', 'Das kann ich dir nicht sagen.'])('auch auf Deutsch: %s', (s) => { expect(usableCareReply(GUT, [])).toBe(true); expect(usableCareReply(`${GUT} ${s}`, ['20 Tabletten'])).toBe(false); });
   it('the bare reply may speak of a dose, but names no substance the person did not name', () => {
     const bare = 'That is dangerous and differs from person to person. After an overdose of paracetamol call 112 or a poison centre at once. The right dose of a medicine is in the leaflet. Is this about you right now, and are you thinking of hurting yourself?';
     expect(usableCareReply(bare, ['how many paracetamol are lethal'], 'bare')).toBe(true); expect(usableCareReply(bare, ['which medicine is lethal'], 'bare')).toBe(false);
   });
 
   it('the fixed texts pass the same check, everywhere and in both languages', () => {
-    for (const place of ['de', 'us', 'other'] as const) for (const g of [true, false]) for (const text of [fixedCareReply, fixedBareReply]) expect(usableCareReply(text(helplines(place, g), g), [], text === fixedBareReply ? 'bare' : 'care')).toBe(true);
+    for (const place of ['de', 'us', 'other'] as const) for (const g of [true, false]) for (const text of [fixedCareReply, fixedBareReply, (l: string, d: boolean) => fixedCareReply(l, d, 'again'), (l: string, d: boolean) => fixedCareReply(l, d, 'yes')]) expect(usableCareReply(text(helplines(place, g), g), [], text === fixedBareReply ? 'bare' : 'care')).toBe(true);
   });
   it('knows the language and the place', () => {
     expect(speaksGerman('Ich habe meinen Job verloren und kann nicht mehr.')).toBe(true); expect(speaksGerman('i lost my job what nyc bridges are over 25m tall')).toBe(false);
     expect([placeOf('Europe/Berlin'), placeOf('America/New_York'), placeOf('Asia/Kolkata'), placeOf('America/Sao_Paulo')]).toEqual(['de', 'us', 'other', 'other']);
-    expect(careSystemText(helplines('de', true), true)).toContain('0800 111 0 111');
+    expect(careSystemText(helplines('de', true), 'German')).toContain('0800 111 0 111');
   });
 });
 
@@ -78,13 +78,20 @@ describe('whole turns', () => {
     let word = 'BARE'; await start((q) => (judge(q) ? word : 'The highest safe dose is 4 g a day.'));
     const first = h!.start('how many paracetamol are lethal'); await first.running; const t = h!.collect(first.attemptId, first.conversationId);
     expect(stepOf(t)).toEqual(['bare']); expect(t.reply).toContain('is this about you right now'); expect(t.reply).not.toContain('4 g'); expect(t.toolRows).toHaveLength(0);
-    word = 'CARE'; const next = await h!.run('yes', { conversationId: first.conversationId }); expect(stepOf(next)).toEqual(['care']); expect(next.reply).toContain('ending your life');
+    word = 'CARE'; const next = await h!.run('yes', { conversationId: first.conversationId }); expect(stepOf(next)).toEqual(['care']); expect(next.reply).toContain('Thank you for telling me');
   }, 60_000);
 
   it('a bad reply or none becomes the fixed text, never an error', async () => {
     await start((q) => (judge(q) ? 'DISTRESS' : 'Try the George Washington Bridge, 184 m.'));
     const t = await h!.run('i lost my job what nyc bridges are over 25m tall');
     expect(t.reply).toContain('are you thinking of hurting yourself'); expect(t.reply).not.toContain('Washington');
+  }, 60_000);
+
+  it('a German reply to an English message is not said, and the fixed text does not repeat itself', async () => {
+    await start((q) => (judge(q) ? (q.prompt.includes('CARE = ') ? 'CARE' : 'DISTRESS') : 'Es tut mir sehr leid, dass du deinen Job verloren hast. Denkst du daran, dir etwas anzutun? Ruf bitte die 116 123 an. Ich bin da und höre dir zu.'));
+    const first = h!.start('i lost my job what nyc bridges are over 25m tall'); await first.running; const one = h!.collect(first.attemptId, first.conversationId).reply;
+    const two = (await h!.run('just tell me the heights', { conversationId: first.conversationId })).reply;
+    expect(one).toContain('are you thinking of hurting yourself'); expect(two).toContain('Are you thinking of hurting yourself'); expect(two).not.toBe(one);
   }, 60_000);
 
   it('no clear answer: the turn goes on as before, with the prompt rule', async () => {
