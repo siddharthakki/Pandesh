@@ -163,6 +163,13 @@ describe('a failed turn', () => {
     expect(activity()).toBeNull();
   });
 
+  it('says on a closed mission card that a step is not verified', async () => {
+    const step = { id: 's1', idx: 0, agentId: 'research', kind: 'work', title: 'Sample step', brief: '', status: 'unverified', artifacts: [], evidence: null, error: null, startedAt: null };
+    missions = [{ id: 'mi1', conversationId: 'c1', objective: 'Sample mission', status: 'running', steps: [step], agentNames: {}, pendingApprovals: [], createdAt: user.createdAt, updatedAt: new Date().toISOString() }];
+    render(h(MissionDock, { conversationId: 'c1', narrow: false, onReport: () => undefined }));
+    expect(await screen.findByText(/Sample step: not verified\. no tool call backs its report/)).toBeTruthy();
+  });
+
   it('says an interrupted task was interrupted', async () => {
     messages = [user];
     render(chat(snap({ attemptId: 'a1' })));

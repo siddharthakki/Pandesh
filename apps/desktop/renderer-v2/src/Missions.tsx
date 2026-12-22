@@ -159,7 +159,11 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
                 {!expanded && note?.id === m.id && <p className={`mission-note${note.error ? ' error' : ''}`} role={note.error ? 'alert' : 'status'}>{note.text}</p>}
               </div>
             )}
-            {/* A step that did not finish is said without opening the card. */}
+            {/* A step that failed or is not verified, and a mission that did not finish, are said without opening the card. */}
+            {!expanded && m.status === 'running' && m.steps.filter((s) => s.status === 'failed' || s.status === 'unverified').map((s) => {
+              const d = describeStep(s, m, now);
+              return <div key={s.id} className="mission-body"><p className="mission-summary">{s.title}: {d.state}. {d.sub}</p></div>;
+            })}
             {!expanded && m.status !== 'running' && m.status !== 'completed' && m.resultSummary && <div className="mission-body"><p className="mission-summary">{m.resultSummary}</p></div>}
             {expanded && (
               <div className="mission-body">
