@@ -570,6 +570,10 @@ export class MissionRunner {
     }
   }
 
+  private modelWasPicked(mission: Mission): boolean {
+    try { return Boolean(getAttemptContext(this.deps.db, mission.parentAttemptId).modelSelection?.userOverrode); } catch { return false; }
+  }
+
   /** Why an item is open: from its own attempt's receipt and records. */
   private causeOf(step: MissionStep): OpenCause {
     const { db } = this.deps;
@@ -634,12 +638,15 @@ export class MissionRunner {
       } catch { return outcome; }
       if (model && !usedModels.includes(model)) usedModels.push(model);
       let candidate: string | null = null;
-      if (this.deps.nextLocalModel && tried.length < MAX_STEP_RECOVERIES && !tried.includes('escalate_model')) {
+      // The person picked the model: no other one takes the step over, as in the chat (escalation.ts). The rungs that keep the model stay.
+      const picked = this.modelWasPicked(mission);
+      if (!picked && this.deps.nextLocalModel && tried.length < MAX_STEP_RECOVERIES && !tried.includes('escalate_model')) {
         try { candidate = await this.deps.nextLocalModel({ usedModels: [...usedModels], requestText: step.brief, escalationsSoFar: tried.filter((r) => r === 'escalate_model').length }); } catch { candidate = null; }
       }
       // Build 334: the cloud model is the last resort of the model rungs: only once the stronger local models are used up (asked, and
       // none left, or already tried), and only for a mission whose cloud permission is live and whose step content may leave the PC.
-      const localUsedUp = Boolean(this.deps.nextLocalModel) && (tried.includes('escalate_model') || !candidate);
+      // (A cloud permission the person gave for this very mission holds for a picked model too.)
+      const localUsedUp = picked || Boolean(this.deps.nextLocalModel) && (tried.includes('escalate_model') || !candidate);
       const cloudTarget = localUsedUp && !tried.includes('escalate_cloud') ? this.cloudTargetFor(mission, step) : null;
       const plan = planStepRecovery(cause, { tried }, { strongerLocalModelAvailable: Boolean(candidate), cloudModelAvailable: Boolean(cloudTarget) });
       if (plan.kind === 'stop') {
