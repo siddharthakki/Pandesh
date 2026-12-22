@@ -4863,7 +4863,7 @@ export class DesktopSession {
   /**
    * Bounded retry bookkeeping for permission lookups, per conversation ('' = no conversation yet). A failed lookup, or one
    * that brought no category catalogue, waits 4 s before the next try, and a minute from the third failure on: a broken
-   * Core is never polled in a loop, and the panel still recovers by itself.
+   * Core is never polled in a loop, and the next time the app reads its state after that wait it tries again.
    */
   private permissionLookupFailures = new Map<string, { count: number; lastAt: number }>();
   private permissionRefresh: Promise<void> | null = null;
@@ -4936,29 +4936,34 @@ export class DesktopSession {
       });
       return this.permissionRefreshQueued;
     }
-    const key = this.selectedConversationId ?? '';
-    const read = this.readPermission();
+    const target = this.selectedConversationId;
+    const key = target ?? '';
+    // Another conversation was opened during the read: its answer is not for the one on screen, so that one is read now.
+    const movedOn = () => this.selectedConversationId !== target;
+    const read = this.readPermission(target);
     this.permissionRefresh = read;
     try {
       await read;
     } catch (err) {
       this.notePermissionFailure(key);
-      throw err;
+      if (!movedOn()) throw err;
     } finally {
       this.permissionRefresh = null;
     }
+    if (movedOn()) return this.refreshPermission();
     if (Object.keys(this.permission.categories ?? {}).length === 0) this.notePermissionFailure(key);
     else this.permissionLookupFailures.delete(key);
     this.emit({ kind: 'status', at: nowIso(), summary: `Permission mode: ${this.permission.mode}` });
   }
 
-  private async readPermission(): Promise<void> {
+  /** Reads and shows the permission of `conversationId`, unless another conversation was opened meanwhile. */
+  private async readPermission(conversationId: string | null): Promise<void> {
     // The folder endpoint is conversation-independent and carries the category catalogue, so even a fresh chat
     // without a Core conversation yet can render what Auto may cover.
     const scoped = this.client && typeof this.client.getFolderPermissions === 'function'
       ? await this.client.getFolderPermissions().catch(() => null)
       : null;
-    const conversationId = this.selectedConversationId;
+    if (this.selectedConversationId !== conversationId) return;
     if (!conversationId || !this.client) {
       this.permission = {
         conversationId: null,
@@ -4970,6 +4975,7 @@ export class DesktopSession {
       };
     } else {
       const state = await this.client.getConversationPermission(conversationId);
+      if (this.selectedConversationId !== conversationId) return;
       this.permission = {
         conversationId,
         mode: state.mode,
