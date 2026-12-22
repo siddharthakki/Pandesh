@@ -11,6 +11,8 @@ export interface Point { x: number; y: number }
 export const PANDA_SIZE = { width: 180, height: 240 } as const;
 export const PANEL_SIZE = { width: 380, height: 540 } as const;
 export const PANEL_GAP = 8;
+/** Room kept above the panda for his speech bubble. Click-through like the rest of the window's empty parts. */
+export const BUBBLE_ROOM = 84;
 
 /** Panda size presets (roadmap R8): the scale factor applied to the panda box; the window follows. Unset = normal. */
 export const PANDA_SCALES = { small: 0.8, normal: 1, large: 1.25 } as const;
@@ -56,11 +58,15 @@ export interface CompanionLayout {
   /** The panel box relative to the window, or null when closed. */
   panel: (Point & { width: number; height: number }) | null;
   side: 'left' | 'right' | null;
+  /** How much of the room above the panda is really on screen: less than BUBBLE_ROOM when he is near the top. */
+  headroom: number;
 }
 
 export function companionLayout(pin: Point, workArea: Rect, open: boolean, scale = 1): CompanionLayout {
   const pandaAbs: Rect = { x: pin.x, y: pin.y, width: PANDA_SIZE.width * scale, height: PANDA_SIZE.height * scale };
-  if (!open) return { window: pandaAbs, panda: { x: 0, y: 0 }, panel: null, side: null };
+  const headroom = Math.round(clamp(pin.y - workArea.y, 0, BUBBLE_ROOM));
+  // Closed, the window keeps one size wherever he is: a walk only moves it. Near the top, the spare room is off screen.
+  if (!open) return { window: { ...pandaAbs, y: pandaAbs.y - BUBBLE_ROOM, height: pandaAbs.height + BUBBLE_ROOM }, panda: { x: 0, y: BUBBLE_ROOM }, panel: null, side: null, headroom };
 
   const height = Math.min(PANEL_SIZE.height, workArea.height);
   const width = Math.min(PANEL_SIZE.width, workArea.width);
@@ -73,13 +79,14 @@ export function companionLayout(pin: Point, workArea: Rect, open: boolean, scale
   const py = clamp(bottom(pandaAbs) - height, workArea.y, bottom(workArea) - height);
   const panelAbs: Rect = { x: px, y: py, width, height };
 
-  const x0 = Math.min(pandaAbs.x, panelAbs.x); const y0 = Math.min(pandaAbs.y, panelAbs.y);
+  const x0 = Math.min(pandaAbs.x, panelAbs.x); const y0 = Math.min(pandaAbs.y - headroom, panelAbs.y);
   const x1 = Math.max(right(pandaAbs), right(panelAbs)); const y1 = Math.max(bottom(pandaAbs), bottom(panelAbs));
   return {
     window: { x: Math.round(x0), y: Math.round(y0), width: Math.round(x1 - x0), height: Math.round(y1 - y0) },
     panda: { x: Math.round(pandaAbs.x - x0), y: Math.round(pandaAbs.y - y0) },
     panel: { x: Math.round(panelAbs.x - x0), y: Math.round(panelAbs.y - y0), width, height },
     side,
+    headroom,
   };
 }
 

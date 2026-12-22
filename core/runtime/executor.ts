@@ -1,5 +1,6 @@
 import { piAgentEngine, setMissionHandoffFacts, type PiConnectorBridge, type PiMemoryBridge } from './piAgentEngine';
 import { personsRequest } from './scheduledRequest';
+import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { MissionRunner, isMissionStepAttempt } from './missionRunner';
 import { learnFromMission } from './skillLearning';
 import { getAgentDefinition as missionAgentDefinition } from '../domain/agents';
@@ -5111,7 +5112,7 @@ export class RuntimeExecutor {
     return buildPiCapabilityBridge({
       db: this.db,
       registry,
-      publicWeb: () => publicWebFacts(this.db, { conversationId: correlationId === ownerAttemptId ? null : correlationId, attemptId: ownerAttemptId, currentMessage: personsRequest(requestText ?? '') }),
+      publicWeb: () => publicWebFacts(this.db, { conversationId: correlationId === ownerAttemptId ? null : correlationId, attemptId: ownerAttemptId, currentMessage: personsRequest(requestText ?? '', clientId === SCHEDULER_CLIENT_ID) }),
       correlationId,
       clientId,
       cwd: workspaceRoot || process.cwd(),
@@ -5120,7 +5121,7 @@ export class RuntimeExecutor {
       excludeToolNames,
       signal,
       localModelTurn,
-      requestText: requestText === undefined ? undefined : personsRequest(requestText),
+      requestText: requestText === undefined ? undefined : personsRequest(requestText, clientId === SCHEDULER_CLIENT_ID),
     });
   }
 
