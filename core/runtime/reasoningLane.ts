@@ -43,10 +43,17 @@ export interface ReasoningLaneFacts {
 }
 
 /** An explicit request to think, not a guess at difficulty. Kept to words that ask for thinking itself. */
-const ASKED_TO_THINK = /\b(?:think(?:ing)?\s+(?:it\s+|this\s+|that\s+)?(?:through|over|carefully|hard(?:er)?|deeply|step[- ]by[- ]step)|take\s+your\s+time|reason\s+(?:it\s+|this\s+)?(?:through|out|carefully|step[- ]by[- ]step)|step[- ]by[- ]step|think\s+harder)\b/i;
+const ASKED_TO_THINK = /\b(?:think(?:ing)?\s+(?:it\s+|this\s+|that\s+)?(?:through|over|carefully|hard(?:er)?|deeply|step[- ]by[- ]step)|take\s+your\s+time|reason\s+(?:it\s+|this\s+)?(?:through|out|carefully|step[- ]by[- ]step)|think\s+harder)\b/i;
+/**
+ * "Step by step" asks for thinking only when it belongs to thinking, reasoning or working something out ("work it out
+ * step by step", "solve this step by step", "think about it step by step"). "Give me step-by-step install instructions"
+ * asks for a kind of ANSWER (instructions, a guide, a tutorial, a plan, a recipe, an explanation), not for thinking.
+ */
+const STEPWISE_THINKING = /\b(?:think(?:ing)?|reason(?:ing)?|work(?:ing)?\s+(?:it|this|that|them|things)\s+out|work(?:ing)?\s+through|figur(?:e|ing)\s+(?:it|this|that)\s+out|solv(?:e|ing)|deriv(?:e|ing)|calculat(?:e|ing)|prov(?:e|ing))\b[^.?!\n]{0,40}?\bstep[- ]by[- ]step\b(?!\s+(?:\w+\s+){0,2}(?:instructions?|guides?|tutorials?|plans?|recipes?|explanations?|walk[- ]?throughs?|directions|how[- ]?to|manuals?|checklists?|lists?))/i;
 
 export function askedToThink(text: string): boolean {
-  return ASKED_TO_THINK.test(String(text ?? ''));
+  const said = String(text ?? '');
+  return ASKED_TO_THINK.test(said) || STEPWISE_THINKING.test(said);
 }
 
 export function decideReasoningLane(facts: ReasoningLaneFacts): ReasoningLaneDecision {

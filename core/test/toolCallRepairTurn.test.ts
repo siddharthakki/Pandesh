@@ -73,13 +73,24 @@ describe('a slip in the tool name', () => {
 });
 
 describe('a tool that is not offered in this turn is never run through a repair', () => {
-  it('a slipped name of a hidden tool is "not found": no card, no run', async () => {
+  it('the exact name the model is then given goes through the card like any call: a "no" stops it', async () => {
+    const cap = sendCapability();
+    h = await createPiHarness({ capabilities: [cap], answer: 'reject', script: sequence([{ tool: { name: 'Fake-Send', args: { to: ['a@example.test'] } } }, { tool: { name: 'fake_send', args: { to: ['a@example.test'] } } }, { text: 'It was declined.' }]) });
+    const turn = await h.run('What is 2+3? Use the calculator.');
+    expect(turn.approvals.map((a) => `${a.toolName}:${a.resolution}`)).toEqual(['fake_send:rejected']);
+    expect(cap.calls).toHaveLength(0);
+    expect(turn.events.filter((e) => e.eventType === 'hidden_tool_called')).toHaveLength(1);
+    expect(repairs(turn)).toHaveLength(0);
+  }, 60_000);
+
+  it('a slipped name of a hidden tool is "not found": no card, no run; the model is told the exact name', async () => {
     const cap = sendCapability();
     h = await createPiHarness({ capabilities: [cap], script: sequence([(call) => { expect(call.tools).not.toContain('fake_send'); return { tool: { name: 'Fake-Send', args: { to: ['a@example.test'] } } }; }, { text: 'I could not do that.' }]) });
     const turn = await h.run('What is 2+3? Use the calculator.');
     expect(cap.calls).toHaveLength(0);
     expect(turn.approvals).toHaveLength(0);
-    expect(toolResults(turn)[0]).toMatch(/^Tool Fake-Send not found\./);
+    // The exact name of a hidden tool already runs (through every check), so naming it gives nothing away.
+    expect(toolResults(turn)[0]).toBe('Tool Fake-Send not found. The exact name is fake_send.');
     expect(repairs(turn)).toHaveLength(0);
     expect(turn.toolRows.filter((r) => /fake/i.test(r.toolName))).toHaveLength(0);
   }, 60_000);
@@ -116,11 +127,13 @@ describe('a repaired call meets the same checks as a correct one', () => {
           approvals: turn.approvals.map((a) => `${a.toolName}:${a.status}:${a.resolution}`),
           reached: cap.calls,
           journal: turn.toolRows.filter((r) => r.toolName === 'fake_send').map((r) => `${r.toolName}:${r.status}:${r.argsSummary}`),
-          cardArguments: cards.map((c) => { try { return JSON.stringify((JSON.parse(c) as { arguments?: unknown; args?: unknown }).arguments ?? (JSON.parse(c) as { args?: unknown }).args ?? null); } catch { return null; } }),
+          // The card's own record of what will be done (a summary that is not JSON, or has no arguments, fails here).
+          cardArguments: cards.map((c) => { const args = (JSON.parse(c) as { arguments?: unknown }).arguments; expect(args).toBeTypeOf('object'); return args; }),
         };
       });
       expect(slipped).toEqual(exact);
       expect((exact.reached as unknown[]).length).toBe(answer === 'approve' ? 1 : 0);
+      expect(exact.cardArguments).toEqual([{ to: ['a@example.test', 'b@example.test'], note: 'hello', options: { urgent: true } }]);
       if (answer === 'approve') expect(exact.reached).toEqual([{ tool: 'fake_send', args: { to: ['a@example.test', 'b@example.test'], note: 'hello', options: { urgent: true } } }]);
     }
   }, 120_000);
@@ -138,8 +151,10 @@ describe('a repaired call meets the same checks as a correct one', () => {
       };
     });
     expect(slipped).toEqual(exact);
-    // The turn did not run the send again and again.
-    expect(exact.reached as number).toBeLessThanOrEqual(2);
+    // The send ran exactly once, however often the model repeated it.
+    expect(exact.reached).toBe(1);
+    expect(slipped.reached).toBe(1);
+    expect(exact.approvals).toBe(1);
   }, 120_000);
 
   it('Plan Only: nothing that changes something runs', async () => {

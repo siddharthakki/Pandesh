@@ -219,7 +219,7 @@ import type { ModelToolDefinition } from './modelBackend';
 import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
-import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
+import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, localEngineReasoningEffort, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
@@ -240,7 +240,6 @@ import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, f
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
-import { localEngineReasoningEffort } from './piCloudTarget';
 import { unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
@@ -8622,7 +8621,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           // A call to a tool that does not exist still fails, but the model is told which offered tools are closest and how to
           // get one that is not offered. The result object is the one the loop keeps, so the model reads this text.
           if (event.isError && !simpleInteractive && !modelWithoutTools) {
-            const hint = unknownToolHint(resultText, tools.filter((t) => activeToolNames.has(t.name)).map((t) => String(t.name)));
+            // A tool that exists but is not offered already runs when called by its exact name (the hidden-tool rule in
+            // beforeToolCall, through every check), so a slip of exactly one such name is answered with the exact name.
+            const hint = unknownToolHint(resultText, tools.filter((t) => activeToolNames.has(t.name)).map((t) => String(t.name)), tools.filter((t) => !activeToolNames.has(t.name)).map((t) => String(t.name)));
             const first = event.result?.content?.[0];
             if (hint && first && typeof first === 'object') { first.text = hint; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_named', { offered: activeToolNames.size }, actor); }
           }

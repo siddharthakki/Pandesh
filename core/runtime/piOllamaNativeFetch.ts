@@ -13,7 +13,7 @@
  */
 import { resolveKeepAlive } from './ollamaResidency';
 import { streamOllamaChatNdjson } from './ollamaStreamTransport';
-import { parseInlineToolCalls } from './inlineToolCalls';
+import { exactToolCallShape, parseInlineToolCalls } from './inlineToolCalls';
 import { contextExhausted, estimatePromptTokens, recordPromptCalibration } from './contextBudget';
 import type { ModelToolDefinition } from './modelBackend';
 
@@ -243,11 +243,12 @@ export function onlyCompleteJsonValues(text: string): boolean {
 export function singleInlineCall(text: string, offered: ReadonlySet<string>): { name: string; arguments: Record<string, unknown> } | null {
   const body = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
   try {
-    const parsed = JSON.parse(body) as { name?: unknown; arguments?: unknown };
-    if (typeof parsed.name !== 'string' || !offered.has(parsed.name)) return null;
-    const args = parsed.arguments;
-    if (args !== undefined && (typeof args !== 'object' || args === null || Array.isArray(args))) return null;
-    return { name: parsed.name, arguments: (args ?? {}) as Record<string, unknown> };
+    // Nothing but a call (name + arguments, no other key): JSON data that happens to hold a "name" is never run.
+    const shaped = exactToolCallShape(JSON.parse(body));
+    if (!shaped || typeof shaped.name !== 'string' || !offered.has(shaped.name)) return null;
+    const args = shaped.args;
+    if (typeof args !== 'object' || args === null || Array.isArray(args)) return null;
+    return { name: shaped.name, arguments: args as Record<string, unknown> };
   } catch {
     return null;
   }

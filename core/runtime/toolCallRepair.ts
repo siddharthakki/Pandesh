@@ -88,11 +88,17 @@ const BARE_NOT_FOUND = /^Tool (\S+) not found$/;
 /**
  * "Tool x not found" with what the model can do next: the closest offered tools (or the offered tools, when none is
  * close), and request_tools when it is offered. Returns null for any other text. Short on purpose.
+ *
+ * `callableByExactName`: tools that exist in this turn but are not offered, where the engine already runs a call that
+ * uses the exact name (through every check). When the written name is a slip of exactly one of them, the hint gives
+ * the exact name; the slipped call itself is still not run.
  */
-export function unknownToolHint(resultText: string, offered: Iterable<string>): string | null {
+export function unknownToolHint(resultText: string, offered: Iterable<string>, callableByExactName: Iterable<string> = []): string | null {
   const bare = BARE_NOT_FOUND.exec(String(resultText ?? '').trim());
   if (!bare) return null;
   const names = [...new Set(offered)];
+  const exact = repairToolName(bare[1], callableByExactName);
+  if (exact) return `Tool ${bare[1].slice(0, 80)} not found. The exact name is ${exact.name}.`;
   const close = closestToolNames(bare[1], names.filter((n) => n !== 'request_tools'));
   const shown = close.length ? `Closest tools offered now: ${close.join(', ')}.`
     : names.length ? `Tools offered now: ${names.slice(0, 12).join(', ')}${names.length > 12 ? `, and ${names.length - 12} more` : ''}.`
@@ -186,9 +192,11 @@ function repairValue(schema: SchemaNode | undefined, value: unknown, kinds: Tool
   }
   if (type === 'array' && !Array.isArray(next)) {
     const itemType = plainType(schema!.items as SchemaNode | undefined);
-    // One value of the kind the list holds. Text that begins like a list is a broken list, not one value: left alone.
-    const brokenList = typeof next === 'string' && next.trim().startsWith('[');
-    if (itemType && itemType !== 'array' && isType(itemType, next) && !brokenList && (typeof next !== 'string' || next.trim() !== '')) {
+    // One value of the kind the list holds. Text counts as one value only when it is one token: text with a space, a
+    // comma or a semicolon may be several values run together ("npm test -- --run", "a@x.com, b@y.com"), and text that
+    // begins like a list is a broken list. Those are left alone, and validation says what is wrong, as before.
+    const oneToken = typeof next !== 'string' || (next !== '' && !/[\s,;]/.test(next) && !next.startsWith('['));
+    if (itemType && itemType !== 'array' && isType(itemType, next) && oneToken) {
       next = [next];
       kinds.push('single_value_wrapped');
     }

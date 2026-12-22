@@ -70,6 +70,15 @@ describe('an unknown tool name', () => {
     expect(unknownToolHint(unknownToolHint('Tool zzz not found', OFFERED)!, OFFERED)).toBeNull();
   });
 
+  it('a slip of a tool that runs by its exact name is answered with that name, and only then', () => {
+    const offered = ['read_file', 'request_tools'];
+    expect(unknownToolHint('Tool Fake-Send not found', offered, ['fake_send', 'fake_look'])).toBe('Tool Fake-Send not found. The exact name is fake_send.');
+    // Two candidates, a likeness only, or no such list: the ordinary hint.
+    expect(unknownToolHint('Tool FakeSend not found', offered, ['fake_send', 'fakesend'])).not.toContain('exact name is');
+    expect(unknownToolHint('Tool fake_sen not found', offered, ['fake_send'])).not.toContain('fake_send');
+    expect(unknownToolHint('Tool Fake-Send not found', offered)).not.toContain('fake_send');
+  });
+
   it('likeness is used for the list only', () => {
     expect(closestToolNames('delete_remindr', OFFERED)[0]).toBe('delete_reminder');
     expect(repairToolName('delete_remindr', OFFERED)).toBeNull();
@@ -109,6 +118,27 @@ describe('arguments with a small slip', () => {
     const { args, kinds } = repairToolArguments(SCHEMA, { title: 't', tags: 'solo', numbers: 7, people: { name: 'A' } });
     expect(args).toEqual({ title: 't', tags: ['solo'], numbers: [7], people: [{ name: 'A' }] });
     expect(kinds).toEqual(['single_value_wrapped', 'single_value_wrapped', 'single_value_wrapped']);
+  });
+
+  it('text that may be several values run together is never wrapped: validation speaks, as before', () => {
+    const argv = { type: 'object', properties: { command: { type: 'array', items: { type: 'string' } }, to: { type: 'array', items: { type: 'string' } } } };
+    for (const args of [
+      { command: 'npm test -- --run' },
+      { to: 'a@x.com, b@y.com' },
+      { to: 'a@x.com,b@y.com' },
+      { to: 'a@x.com; b@y.com' },
+      { to: 'a@x.com;b@y.com' },
+      { command: 'two words' },
+      { command: 'tab\tseparated' },
+      { command: 'line\nbreak' },
+      { command: ' padded' },
+      { command: '' },
+    ]) {
+      const out = repairToolArguments(argv, args);
+      expect(out.args, JSON.stringify(args)).toBe(args);
+      expect(out.kinds).toEqual([]);
+    }
+    expect(repairToolArguments(argv, { command: 'ls', to: 'a@x.com' })).toEqual({ args: { command: ['ls'], to: ['a@x.com'] }, kinds: ['single_value_wrapped', 'single_value_wrapped'] });
   });
 
   it('"True" and " FALSE " are booleans where a boolean is wanted', () => {
