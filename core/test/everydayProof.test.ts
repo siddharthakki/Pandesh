@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { coversRequest, verifyOfficeFile, xmlText } from '../runtime/callVerifiers';
@@ -88,9 +89,9 @@ describe('whole turns end VERIFIED on evidence', () => {
 });
 
 describe('Office files', () => {
-  const book = async (name: string, title?: string) => { const f = path.join(dir, name); await writeXlsx(f, [{ name: 'Budget', rows: BUDGET as never }], title); return f; };
+  const book = async (name: string, title?: string) => { const f = path.join(dir, name); await writeXlsx(f, [{ name: 'Budget', rows: BUDGET as never }]); if (title) { const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(f); wb.title = title; await wb.xlsx.writeFile(f); } return f; };
 
-  it('keeps the title of a workbook (it was dropped in silence: all 8 texts_saved failures), and still notices a lost one', async () => {
+  it('finds the title of a workbook in its properties, and still notices a lost one (all 8 texts_saved failures)', async () => {
     expect((await verifyOfficeFile(await book('titled.xlsx', 'Budget & plan'), ['Budget & plan', 'Rent'])).ok).toBe(true);
     const lost = await verifyOfficeFile(await book('untitled.xlsx'), ['Household costs', 'Rent']);
     expect(lost).toMatchObject({ ok: false });
