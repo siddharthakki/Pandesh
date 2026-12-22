@@ -115,6 +115,44 @@ describe('a running task', () => {
   });
 });
 
+describe('a message sent while another chat works', () => {
+  const elsewhere = () => snap({ running: true, attemptId: 'other', activeConversationId: 'c2' });
+  const write = async (text: string) => {
+    const box = document.getElementById('v2-ask') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: text } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    await screen.findByText(/Waiting for the task in another chat/);
+    return box;
+  };
+
+  it('waits in its window, says so, and starts by itself', async () => {
+    messages = [user, reply];
+    let start: (v: unknown) => void = () => undefined;
+    bridge.submitTask = vi.fn(() => new Promise((r) => { start = r; }));
+    render(chat(elsewhere(), SURFACES[2]));
+    await screen.findByText(reply.content);
+    await write('and now the second one');
+    expect(bridge.submitTask).toHaveBeenCalledTimes(1);
+    await act(async () => { start({ attemptId: 'a9', requestId: 'r9', model: 'm' }); });
+    expect(screen.queryByText(/Waiting for the task in another chat/)).toBeNull();
+    expect(screen.queryByText(/Not sent/)).toBeNull();
+  });
+
+  it('can be taken back: the text returns to the box and nothing is called an error', async () => {
+    messages = [user, reply];
+    let stop: (e: Error) => void = () => undefined;
+    bridge.submitTask = vi.fn(() => new Promise((_r, j) => { stop = j; }));
+    bridge.takeBackSend = vi.fn(async () => { stop(new Error("Error invoking remote method 'desktop:submitTask': Error: Taken back before it was sent.")); return true; });
+    render(chat(elsewhere(), SURFACES[2]));
+    await screen.findByText(reply.content);
+    const box = await write('and now the second one');
+    fireEvent.click(screen.getByRole('button', { name: 'Take it back' }));
+    await screen.findByText('Taken back. Your message is in the box again.');
+    expect(box.value).toBe('and now the second one');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+});
+
 describe('a finished turn', () => {
   const receipt = (over: Any = {}) => ({
     attemptId: 'a1', messageId: 'm2', state: 'UNVERIFIED',

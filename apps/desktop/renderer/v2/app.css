@@ -1068,6 +1068,8 @@ select option, select optgroup { background-color: var(--menu-bg); color: var(--
    With Workshop or Activity open beside the chat it gets its own, wider default so neither side is squeezed. */
 .app.stage-home.panel-open:not(.narrow) .main { width: var(--stage-panel-w, clamp(480px, 46vw, 760px)); }
 .app.stage-home.panel-open:not(.narrow) .main:has(.ws-panel:not([data-mode="full"]), .tl) { width: var(--stage-panel-w-wide, min(1500px, calc(100vw - 100px))); }
+/* With the Room docked, the chat and its Activity end where the Room begins. */
+body.room-docked .app.stage-home.panel-open:not(.narrow) .main { max-width: calc(100vw - var(--room-dock-w) - 36px); }
 .app.stage-home.panel-open .main > .panel-edge { zoom: 1; position: absolute; top: 18px; bottom: 18px; right: 0; width: 10px; z-index: 40; cursor: ew-resize; touch-action: none; }
 .app.stage-home.panel-open .main > .panel-edge::after { content: ""; position: absolute; top: 50%; right: 3px; width: 3px; height: 56px; margin-top: -28px; border-radius: 2px; background: rgba(160,215,255,0.22); transition: background 0.12s, height 0.12s; }
 .app.stage-home.panel-open .main > .panel-edge:hover::after, .app.stage-home.panel-open .main > .panel-edge:focus-visible::after, .app.stage-home.panel-open .main > .panel-edge.dragging::after { background: var(--pulse); height: 96px; margin-top: -48px; }

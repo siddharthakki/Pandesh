@@ -62,6 +62,7 @@ jobs:
           npx tsc -p tsconfig.core.json --noEmit
           npx tsc -p ./ --noEmit
           npx tsc -p apps/desktop/renderer-v2/tsconfig.json --noEmit
+          npx tsc -p apps/desktop/tsconfig.host.json --noEmit
       - name: No owner paths or scenario literals in shipped code
         run: node scripts/check-owner-assumptions.mjs
       - name: Build bundles

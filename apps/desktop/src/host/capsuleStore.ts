@@ -27,6 +27,8 @@ export interface CapsuleRecord {
    */
   panel?: CapsulePanel;
   bounds?: Rect;
+  /** The person moved or resized it by hand: Pandesh keeps it there and arranges the others around it. */
+  byHand?: true;
   pillAt?: Point;
   /** The Magic Wand's selection this capsule was opened with (validated again on every load); cleared once it has been sent. */
   selection?: SelectionRef[];
@@ -88,6 +90,7 @@ export function parseCapsules(raw: unknown): CapsuleFile {
     if (appId) rec.appId = appId;
     if (panel) { rec.panel = panel; seenPanels.add(panel); }
     const bounds = parseRect(r.bounds); if (bounds) rec.bounds = bounds;
+    if (bounds && r.byHand === true) rec.byHand = true;
     const pillAt = parsePoint(r.pillAt); if (pillAt) rec.pillAt = pillAt;
     const selection = parseSelection(r.selection); if (selection.length) rec.selection = selection;
     seenIds.add(r.id);

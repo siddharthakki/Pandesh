@@ -101,7 +101,7 @@ export interface DesktopModelChoicesWire {
   at: string;
   auto: { selectable: boolean; code?: string; reason?: string };
   engines: Array<{ id: string; label: string; kind: string; baseUrl: string; reachable: boolean; modelCount: number; loaded: string[] }>;
-  choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; code?: string; reason?: string; note?: string; loaded?: boolean; canSee?: boolean; canUseTools?: boolean }>;
+  choices: Array<{ ref: string; engine: string; model: string; selectable: boolean; code?: string; reason?: string; note?: string; loaded?: boolean; advanced?: true; canSee?: boolean; canUseTools?: boolean }>;
   problems: string[];
 }
 
