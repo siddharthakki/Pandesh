@@ -34,7 +34,7 @@ import { appendMessage } from '../domain/conversations';
 import { formatMissionOutcome } from './outcomeLog';
 import { delegationOutcome, isTerminalAttemptStatus, startDelegation } from '../domain/delegation';
 import {
-  addWorkMs, closeRenewalCards, expireStepApprovals, pendingStepApproval, personSeenSince, renewFileGrant, reopenItems, updateList, MISSION_FILE_GRANT_HOURS, getMission, isItemDone, liveCloudGrant, missionForAttempt, restoreAutoResume, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
+  addWorkMs, closeRenewalCards, expireStepApprovals, missionStepAttemptIds, pendingStepApproval, personSeenSince, renewFileGrant, reopenItems, updateList, MISSION_FILE_GRANT_HOURS, getMission, isItemDone, liveCloudGrant, missionForAttempt, restoreAutoResume, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
   type Mission, type MissionArtifact, type MissionStep, type MissionStepEvidence, type OpenCause,
 } from '../domain/missions';
 import { askToRenewFiles } from '../domain/missionRenewal';
@@ -46,12 +46,12 @@ import { classifyRequestKind } from './makeIntent';
 import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
-import { completeFromCutOff, notSafeToRepeat } from './replayGuard';
+import { completeFromCutOff, notSafeToRepeat, unknownOutcomes } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { interactiveLane } from './interactiveLane';
 import { holdAwaitedApproval } from './cancellationRecovery';
-import { closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
 
@@ -111,6 +111,8 @@ export interface MissionRunnerDeps {
   /** Lists: how long a card may wait before its item is parked, and how long the list waits for its file permission (tests). */
   parkAfterMs?: number;
   renewAnswerMs?: number;
+  /** Lists: where their readable view is written (Pandesh's own data folder). Without it there is none. */
+  listViewFolder?: string;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); (t as { unref?: () => void }).unref?.(); });
@@ -325,24 +327,29 @@ export class MissionRunner {
     const { db } = this.deps;
     const live = this.running.get(missionId)!;
     live.idle = { ms: 0, since: Date.now(), tick: Date.now() };
-    let openRun: OpenCause[] = [];
     let stopReason: string | null = null;
     let paused = false;
-    const triedAgain = new Set<string>();
-    const show = () => { writeListFile(getMission(db, missionId), this.agentName); };
+    const show = () => { writeListFile(getMission(db, missionId), this.agentName, this.deps.listViewFolder); };
     show();
+    stopReason = this.lookBeforeGoingOn(missionId);
+    paused = stopReason !== null;
     while (!stopReason) {
       if (this.shuttingDown) return;
       let m = getMission(db, missionId);
       if (m.cancelRequestedAt) break;
+      const openRun = openRunOf(m);
+      stopReason = stopAfterOpen(openRun);
+      if (stopReason) { paused = isPause(openRun.at(-1)); break; }
       const next = m.steps.find((s) => s.status === 'pending');
       if (!next) {
-        const again = this.worthAnotherTry(m, triedAgain);
+        const again = this.worthAnotherTry(m);
         if (!again.length) break;
         reopenItems(db, again);
         continue;
       }
       if (m.list?.pauseRequested) { stopReason = 'you asked for it'; paused = true; break; }
+      const changed = changedSince(m.list?.files);
+      if (changed.length) { stopReason = this.changedReason(changed); paused = true; break; }
       const needs = openNeeds(m, next);
       if (needs.length) {
         const text = `it needs item ${needs.map((s) => `${s.idx + 1} (${s.title})`).join(' and item ')}, which is open`;
@@ -362,18 +369,18 @@ export class MissionRunner {
         return 'failed';
       });
       if (this.shuttingDown) return;
+      this.rememberFiles(missionId, next.idx);
       if (outcome === 'cancelled') break;
+      const unknown = this.unknownIn(getMission(db, missionId).steps[next.idx]);
       if (outcome === 'succeeded') {
-        openRun = [];
         live.idle = { ms: 0, since: Date.now(), tick: Date.now() };
       } else {
         const cause = this.causeOf(getMission(db, missionId).steps[next.idx]);
-        updateMissionStep(db, next.id, { cause });
+        updateMissionStep(db, next.id, { cause: unknown ?? cause });
         this.event(m, 'mission_item_open', { step: next.idx, cause: cause.kind, text: cause.text.slice(0, 200) });
-        openRun.push(cause);
-        stopReason = stopAfterOpen(openRun);
-        paused = stopReason !== null && isPause(cause);
       }
+      // Not a next item while something may or may not have happened, even when the item itself was done.
+      if (unknown) { stopReason = stopAfterOpen([unknown]); paused = true; }
       show();
     }
     live.renewal?.release();
@@ -410,6 +417,52 @@ export class MissionRunner {
     return waited ? 'again' : 'free';
   }
 
+  /**
+   * What has to be right before a list goes on at all. After a restart Core looks at the item that was cut off: if something it did may or
+   * may not have happened, or a file of the list is not as the list left it, the person looks first. When the person starts or continues the
+   * list, what is there now is what counts.
+   */
+  private lookBeforeGoingOn(missionId: string): string | null {
+    const { db } = this.deps;
+    const m = getMission(db, missionId);
+    if (!m.list?.byItself) { updateList(db, missionId, { files: seeFiles(Object.keys(m.list?.files ?? {})) }); return null; }
+    for (const s of m.steps.filter((x) => x.status === 'pending' && x.childAttemptId)) {
+      const unknown = this.unknownIn(s);
+      if (!unknown) {
+        // What the cut-off item itself wrote is its own work, not somebody else's.
+        const own = new Set(db.all<{ evidence: string | null }>("SELECT evidence FROM tool_invocations WHERE attemptId = ? AND toolName = 'write_file' AND status = 'succeeded'", [s.childAttemptId])
+          .flatMap((r) => { try { return Object.keys((JSON.parse(r.evidence ?? '{}') as { fileSha256?: Record<string, string> }).fileSha256 ?? {}); } catch { return []; } }).map((p) => p.toLowerCase()));
+        const files = getMission(db, missionId).list?.files ?? {};
+        updateList(db, missionId, { files: { ...files, ...seeFiles(Object.keys(files).filter((p) => own.has(p.toLowerCase()))) } });
+        continue;
+      }
+      updateMissionStep(db, s.id, { status: 'failed', error: unknown.text, cause: unknown, completedAt: nowIso() });
+      return stopAfterOpen([unknown]);
+    }
+    return null;
+  }
+
+  private unknownIn(step: MissionStep): OpenCause | null {
+    if (!step.childAttemptId) return null;
+    const tools = unknownOutcomes(this.deps.db, step.childAttemptId, missionStepAttemptIds(this.deps.db, step));
+    return tools.length ? { kind: 'unknown', text: `it is not known whether this happened in item ${step.idx + 1}: ${tools.map((t) => t.replace(/_/g, ' ')).join(', ')}` } : null;
+  }
+
+  private changedReason(files: string[]): string {
+    return `${files.length === 1 ? 'a file' : `${files.length} files`} of this list ${files.length === 1 ? 'was' : 'were'} changed or removed by somebody else since the list last touched ${files.length === 1 ? 'it' : 'them'}: ${files.slice(0, 5).map((f) => path.basename(f)).join(', ')}${files.length > 5 ? ' …' : ''}. Look at ${files.length === 1 ? 'it' : 'them'}, then continue the list`;
+  }
+
+  /** After an item: the files it made or changed (its receipt says which), and those of earlier items, as they are now. */
+  private rememberFiles(missionId: string, idx: number): void {
+    try {
+      const m = getMission(this.deps.db, missionId);
+      const child = m.steps[idx].childAttemptId;
+      const e = child ? getTurnReceipt(this.deps.db, child)?.evidence : undefined;
+      const made = [...(e?.filesCreated ?? []), ...(e?.filesModified ?? [])].filter((p) => path.isAbsolute(p)).map((p) => path.resolve(p));
+      updateList(this.deps.db, missionId, { files: seeFiles([...Object.keys(m.list?.files ?? {}), ...made]) });
+    } catch (err) { this.deps.log?.(`mission ${missionId}: its files could not be noted: ${err instanceof Error ? err.message : String(err)}`); }
+  }
+
   private askedToStop(missionId: string): boolean {
     const m = getMission(this.deps.db, missionId);
     return Boolean(m.cancelRequestedAt || m.list?.pauseRequested);
@@ -419,9 +472,10 @@ export class MissionRunner {
    * At the end of a list: the open items for which something has changed. One that was parked, once, when the person has been here
    * since; one that waited for an item that is done by now. Anything else would only fail again.
    */
-  private worthAnotherTry(m: Mission, triedAgain: Set<string>): string[] {
+  private worthAnotherTry(m: Mission): string[] {
+    const triedAgain = new Set(m.list?.triedAgain ?? []);
     const parked = m.steps.filter((s) => s.status === 'failed' && s.cause?.parked && !triedAgain.has(s.id) && s.completedAt && personSeenSince(this.deps.db, m.conversationId, s.completedAt));
-    for (const s of parked) triedAgain.add(s.id);
+    if (parked.length) updateList(this.deps.db, m.id, { triedAgain: [...triedAgain, ...parked.map((s) => s.id)] }); // once in all: a restart does not give another
     const freed = m.steps.filter((s) => s.status === 'skipped' && s.cause && !openNeeds(m, s).length);
     return [...parked, ...freed].map((s) => s.id);
   }
@@ -558,6 +612,8 @@ export class MissionRunner {
         updateMissionStep(db, step.id, { error: `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. (${failed.error ?? 'the step failed'})`.slice(0, 600) });
         return outcome;
       }
+      // In a list nothing is tried in any way while something this item did may or may not have happened.
+      if (mission.list && this.unknownIn(failed)) return outcome;
       change = retryChangeFor(plan.rung, { cause, error: failed.error }, candidate ?? undefined, tried.filter((r) => r === 'wait_retry').length);
       tried.push(plan.rung);
       if (plan.rung === 'escalate_cloud' && cloudTarget) {
@@ -634,9 +690,9 @@ export class MissionRunner {
     };
 
     if (this.shuttingDown) return 'failed'; // no new child while Core shuts down (it could never start)
-    const full = mission.list ? listContext(db, mission, step) : resultsForStep(db, mission, step);
+    const full = mission.list ? listContext(db, mission, step, change.compactContext) : resultsForStep(db, mission, step);
     // The reset_context rung: a fresh child with a short summary, not the full hand-off.
-    const context = change.compactContext ? { text: full.text.slice(0, 1_500), privateTexts: full.privateTexts } : full;
+    const context = change.compactContext && !mission.list ? { text: full.text.slice(0, 1_500), privateTexts: full.privateTexts } : full;
     const grant: Grant | null = agent.egress !== 'none' && mission.egressApprovalId ? { egressApprovalId: mission.egressApprovalId } : null;
     // A continued mission runs the step again as a new task: the run mark keeps Core's duplicate check (same parent, same
     // brief) from handing back the earlier, failed one.

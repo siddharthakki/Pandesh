@@ -433,21 +433,50 @@ const END_NOT_SEEN = /timed? ?out|timeout|ECONNRESET|ECONNABORTED|EPIPE|socket h
  *    it differently the second time. One that was refused, or whose failure says that nothing was done, does not count.
  */
 export function notSafeToRepeat(db: CoreDatabase, attemptId: string): string[] {
-  const rows = db.all<{ toolName: string; status: string; argsSummary: string; evidence: string | null; result: string | null }>(
-    `SELECT ti.toolName, ti.status, ti.argsSummary, ti.evidence, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
-      WHERE ti.attemptId = ? ORDER BY ti.startedAt`, [attemptId]);
   const recorded = (tool: string) => Boolean(db.get("SELECT 1 AS n FROM mutation_ledger WHERE attemptId = ? AND toolName = ? AND status = 'applied' AND path LIKE 'connector:%' LIMIT 1", [attemptId, tool]));
-  const unsafe = rows.filter((r) => {
+  return namesOf(changingCalls(db, attemptId).filter((r) => {
+    if (COMMAND_TOOLS.has(r.toolName)) return true;
+    if (r.status === 'failed') return !NOTHING_DONE.test(r.said) || END_NOT_SEEN.test(r.said);
+    return !(r.status === 'succeeded' && RECOGNISED_EXTERNAL_TOOLS.has(r.toolName) && recorded(r.toolName));
+  }));
+}
+
+interface ChangingCall { toolName: string; status: string; startedAt: string; command: string; said: string }
+const namesOf = (calls: ChangingCall[]) => [...new Set(calls.map((r) => r.toolName))];
+/** The calls of an attempt that changed something, or may have, and that Core can neither look up nor settle by itself. Refused calls are left out. */
+function changingCalls(db: CoreDatabase, attemptId: string): ChangingCall[] {
+  return db.all<{ toolName: string; status: string; startedAt: string; argsSummary: string; evidence: string | null; result: string | null }>(
+    `SELECT ti.toolName, ti.status, ti.startedAt, ti.argsSummary, ti.evidence, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
+      WHERE ti.attemptId = ? ORDER BY ti.startedAt`, [attemptId]).flatMap((r) => {
     const tool = r.toolName;
-    if (isBookkeepingTool(tool) || READ_TOOLS.has(tool)) return false;
-    if (RECONCILABLE_TOOLS.has(tool) || OWN_RECORD_TOOLS.has(tool)) return false;
+    if (isBookkeepingTool(tool) || READ_TOOLS.has(tool) || RECONCILABLE_TOOLS.has(tool) || OWN_RECORD_TOOLS.has(tool)) return [];
     const said = String(r.result ?? '');
-    if (r.status === 'succeeded' && REFUSED_PATTERN.test(said.split('\n')[0])) return false; // refused: nothing happened
+    if (r.status === 'succeeded' && REFUSED_PATTERN.test(said.split('\n')[0])) return []; // refused: nothing happened
+    let command = '';
     if (COMMAND_TOOLS.has(tool)) {
-      try { return !isNonMutatingShellCommand(String((JSON.parse(r.argsSummary) as { command?: unknown }).command ?? '')); } catch { return true; }
+      try { command = String((JSON.parse(r.argsSummary) as { command?: unknown }).command ?? ''); } catch { /* too long to be kept: not known to read */ }
+      if (isNonMutatingShellCommand(command)) return [];
     }
-    if (r.status === 'failed') { const why = `${said}\n${r.evidence ?? ''}`; return !NOTHING_DONE.test(why) || END_NOT_SEEN.test(why); }
-    return !(r.status === 'succeeded' && RECOGNISED_EXTERNAL_TOOLS.has(tool) && recorded(tool));
+    return [{ toolName: tool, status: r.status, startedAt: r.startedAt, command, said: `${said}\n${r.evidence ?? ''}` }];
   });
-  return [...new Set(unsafe.map((r) => r.toolName))];
+}
+
+/**
+ * The tools of this attempt of which nobody can say whether their last call happened: it was cut off, or it failed without its end being
+ * seen (a send that timed out). `cardAttemptIds` are the attempts its approval cards sit on. Not counted:
+ *  - a call that never ran, because its card was not answered or was refused;
+ *  - a command that Windows held inside the mission's own folder (approved under the mission's file permission): it can have changed only
+ *    files there, and those are looked at anyway; and a command that ran into its time limit, which was ended and says so.
+ */
+export function unknownOutcomes(db: CoreDatabase, attemptId: string, cardAttemptIds: readonly string[] = [attemptId]): string[] {
+  const calls = changingCalls(db, attemptId).filter((r) => ['pending', 'running', 'outcome_unknown', 'cancelled'].includes(r.status) || (r.status === 'failed' && !COMMAND_TOOLS.has(r.toolName) && END_NOT_SEEN.test(r.said)));
+  if (!calls.length) return [];
+  const ids = [...new Set([attemptId, ...cardAttemptIds])];
+  const cards = db.all<{ status: string; requestedAt: string; summary: string | null }>(`SELECT status, requestedAt, summary FROM approvals WHERE attemptId IN (${ids.map(() => '?').join(',')})`, ids)
+    .map((c) => { let s: Record<string, unknown> = {}; try { s = JSON.parse(c.summary ?? '{}') as Record<string, unknown>; } catch { /* no facts on it */ } return { ...c, s }; });
+  return namesOf(calls.filter((r) => {
+    const own = cards.filter((c) => c.s.toolName === r.toolName && c.requestedAt >= r.startedAt);
+    if (own.length && own.every((c) => c.status !== 'approved')) return false;
+    return !(COMMAND_TOOLS.has(r.toolName) && r.command && own.some((c) => c.status === 'approved' && c.s.standingAuthorizationCategory === 'mission_files' && c.s.command === r.command));
+  }));
 }

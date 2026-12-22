@@ -16,7 +16,8 @@ import { listCapabilityActions } from '../domain/capabilityDispatch';
 import { missionFileGrantFor, missionGrantFolder } from '../domain/permissionModes';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, missionsToResumeOnBoot, renewFileGrant, reopenMission, requestMissionCancel, requestMissionPause, RENEW_FILES_TOOL, type MissionStepInput } from '../domain/missions';
 import { askToRenewFiles } from '../domain/missionRenewal';
-import { MIN_FREE_BYTES } from '../runtime/missionList';
+import { MIN_FREE_BYTES, seeFiles } from '../runtime/missionList';
+import { interactiveLane } from '../runtime/interactiveLane';
 import { MissionRunner } from '../runtime/missionRunner';
 import { buildMissionTools } from '../runtime/missionTools';
 import { missionView } from '../api/missionRoutes';
@@ -43,7 +44,7 @@ const receipt = (attemptId: string, state: ReceiptState, reason = 'ok', over: Pa
   evidence: { objective: '', toolCalls: [], filesRead: [], filesCreated: [], filesModified: [], appsTouched: [], externalActions: [], approvals: [], unfinished: [] },
 });
 
-interface Outcome { state?: ReceiptState; reason?: string; answer?: string; tools?: Array<{ name: string; status?: string; at?: string }>; status?: 'completed' | 'failed'; failureReason?: string; delayMs?: number; during?: () => void }
+interface Outcome { state?: ReceiptState; reason?: string; answer?: string; tools?: Array<{ name: string; status?: string; at?: string }>; status?: 'completed' | 'failed'; failureReason?: string; delayMs?: number; during?: () => void; made?: string[] }
 function runner(script: (title: string, brief: string) => Outcome, extra: Partial<ConstructorParameters<typeof MissionRunner>[0]> = {}) {
   const ran: string[] = []; const briefs: string[] = []; const facts: string[] = []; const cancelled = new Set<string>();
   const executor = {
@@ -54,9 +55,9 @@ function runner(script: (title: string, brief: string) => Outcome, extra: Partia
       out.during?.();
       const until = Date.now() + (out.delayMs ?? 0);
       while (Date.now() < until && !cancelled.has(attemptId)) await new Promise((r) => setTimeout(r, 5));
-      for (const t of out.tools ?? [{ name: 'write_file' }]) db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [newId('tinv'), attemptId, t.name, JSON.stringify({ filePath: `${row.title}.txt` }), t.status ?? 'succeeded', nowIso(), t.at ?? nowIso(), '{}']);
+      for (const t of out.tools ?? [{ name: 'write_file' }]) db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [newId('tinv'), attemptId, t.name, JSON.stringify({ filePath: `${row.title}.txt` }), t.status ?? 'succeeded', nowIso(), t.at ?? nowIso(), JSON.stringify({ output: (t as { said?: string }).said ?? '' })]);
       const status = cancelled.has(attemptId) ? 'cancelled' : out.status ?? 'completed';
-      if (status === 'completed') { appendMessage(db, row.conversationId, { role: 'assistant', content: out.answer ?? `Wrote ${row.title}.txt.`, actor: 'test' }); if (out.state) saveTurnReceipt(db, receipt(attemptId, out.state, out.reason), null); }
+      if (status === 'completed') { appendMessage(db, row.conversationId, { role: 'assistant', content: out.answer ?? `Wrote ${row.title}.txt.`, actor: 'test' }); if (out.state) saveTurnReceipt(db, { ...receipt(attemptId, out.state, out.reason), evidence: { ...receipt(attemptId, out.state, out.reason).evidence, filesCreated: out.made ?? [] } }, null); }
       db.run('UPDATE attempts SET status = ?, failureReason = ? WHERE id = ?', [status, out.failureReason ?? null, attemptId]);
     },
     cancel(id: string) { cancelled.add(id); },
@@ -298,11 +299,120 @@ describe('a card nobody answers', () => {
   });
 });
 
+describe('what stops a list at once', () => {
+  const out = (name: string) => path.join(dir, name);
+  const makes = (name: string, over: Partial<Outcome> = {}): Outcome => ({ state: 'VERIFIED', made: [out(name)], during: () => fs.writeFileSync(out(name), `${name} by the list`), ...over });
+
+  it.each([
+    ['a send that timed out', { name: 'gmail_send_draft', status: 'failed', said: 'Request timed out' }, 'gmail send draft'],
+    ['a command that was cut off', { name: 'run_command', status: 'outcome_unknown', said: '' }, 'run command'],
+    ['a click without an end', { name: 'operate_act', status: 'cancelled', said: '' }, 'operate act'],
+  ])('%s: no next item, also when the item itself was done', async (_n, t, words) => {
+    for (const state of ['VERIFIED', 'BLOCKED'] as ReceiptState[]) {
+      const m = granted([item('a'), item('b')], 20 * HOUR);
+      const { r, ran } = runner(() => ({ state, reason: 'x', tools: [{ name: t.name, status: t.status, said: t.said } as never] }));
+      r.start(m.id);
+      const p = await settle(r, m.id);
+      expect(ran).toEqual(['a']);
+      expect(p.status).toBe('paused');
+      expect(p.resultSummary).toContain(`it is not known whether this happened in item 1: ${words}`);
+      requestMissionCancel(db, m.id);
+    }
+  });
+
+  it('a call that never ran because nobody answered its card is no unknown outcome', async () => {
+    const m = granted([item('ask'), item('b')], 20 * HOUR);
+    const { r, ran } = runner((t) => (t === 'ask' ? { ...asks(), during: () => {
+      const step = getMission(db, m.id).steps[0];
+      db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, evidence) VALUES (?, ?, 'run_checks', ?, 'cancelled', ?, '{}')", [newId('tinv'), step.childAttemptId, '{"command":"setup.exe"}', nowIso()]);
+      cardOn('ask', m);
+    } } : { state: 'VERIFIED' }), { parkAfterMs: 50 });
+    r.start(m.id); await settle(r, m.id);
+    expect(ran).toEqual(['ask', 'b']);
+  });
+
+  it('a file somebody changed or removed between two items; one that was only touched, or moved by a later item, is fine', async () => {
+    for (const [act, stops] of [
+      [() => fs.writeFileSync(out('a.txt'), 'my own words'), true], [() => fs.rmSync(out('a.txt')), true], [() => fs.utimesSync(out('a.txt'), new Date(), new Date(Date.now() + 9_000)), false],
+    ] as Array<[() => void, boolean]>) {
+      const m = granted([item('a'), item('b'), item('c')], 20 * HOUR);
+      let acted = false;
+      // The person writes in the chat after item a and changes the file; the list gives way and looks again before it goes on.
+      const freeBytes = () => {
+        const [a, b] = getMission(db, m.id).steps;
+        if (!acted && a.status === 'succeeded' && b.status === 'pending') { acted = true; act(); const leave = interactiveLane.begin('person'); setTimeout(leave, 30); }
+        return MIN_FREE_BYTES * 5;
+      };
+      const { r, ran } = runner((t) => (t === 'a' ? makes('a.txt') : { state: 'VERIFIED', during: () => { if (t === 'b') fs.renameSync(out('a.txt'), out('moved.txt')); } }), { freeBytes, quietBeforeItemMs: 10 });
+      r.start(m.id);
+      const end = await settle(r, m.id);
+      expect(acted).toBe(true);
+      expect(ran).toEqual(stops ? ['a'] : ['a', 'b', 'c']);
+      expect(end.status).toBe(stops ? 'paused' : 'completed');
+      if (stops) { expect(end.resultSummary).toMatch(/somebody else.*a\.txt/); requestMissionCancel(db, m.id); }
+    }
+  });
+
+  it('continuing by itself after a restart: not over an unknown outcome, not over somebody else\'s change', async () => {
+    const cut = (): ReturnType<typeof granted> => {
+      const m = granted([item('a'), item('cut'), item('c')], 20 * HOUR);
+      const parent = (id: string) => db.run("UPDATE mission_steps SET childAttemptId = ? WHERE id = ?", [m.parentAttemptId, id]);
+      fs.writeFileSync(out('a.txt'), 'a.txt by the list');
+      db.run("UPDATE mission_steps SET status = 'succeeded', completedAt = ? WHERE id = ?", [nowIso(), m.steps[0].id]);
+      parent(m.steps[1].id);
+      db.run('UPDATE missions SET listJson = ? WHERE id = ?', [JSON.stringify({ ...m.list, files: seeFiles([out('a.txt')]) }), m.id]);
+      db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [m.id]);
+      return getMission(db, m.id);
+    };
+    const call = (m: { parentAttemptId: string }, tool: string, status: string, args = '{}', evidence = '{}') => db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [newId('tinv'), m.parentAttemptId, tool, args, status, nowIso(), nowIso(), evidence]);
+    const goOn = async (m: { id: string }) => { reopenMission(db, m.id, { automatic: true }); const x = runner(done); x.r.start(m.id); const end = await settle(x.r, m.id); return { ran: x.ran, end }; };
+
+    const unknown = cut(); call(unknown, 'gmail_send_draft', 'outcome_unknown');
+    const a = await goOn(unknown);
+    expect(a.ran).toEqual([]); expect(a.end.status).toBe('paused'); expect(a.end.steps[1].cause?.kind).toBe('unknown');
+    // The person has looked and continues: it goes on.
+    reopenMission(db, unknown.id); const again = runner(done); again.r.start(unknown.id); await settle(again.r, unknown.id);
+    expect(again.ran).toEqual(['cut', 'c']);
+
+    const changed = cut(); fs.writeFileSync(out('a.txt'), 'my own words');
+    const b = await goOn(changed);
+    expect(b.ran).toEqual([]); expect(b.end.resultSummary).toMatch(/a file of this list was changed or removed by somebody else.*a\.txt/);
+
+    // The cut-off item changed that file itself: its own work.
+    const own = cut(); fs.writeFileSync(out('a.txt'), 'by the cut-off item'); call(own, 'write_file', 'succeeded', '{}', JSON.stringify({ fileSha256: { [out('a.txt').toLowerCase()]: 'x' } }));
+    expect((await goOn(own)).ran).toEqual(['cut', 'c']);
+
+    // A command Windows held inside the list's own folder does not stop it.
+    const held = cut(); call(held, 'run_checks', 'outcome_unknown', '{"command":"node test.mjs"}');
+    db.run("INSERT INTO approvals (id, attemptId, kind, status, requestedAt, summary, envelopeVersion, expectedAttemptRevision, expectedAttemptStatus, requestedActionDigest, frozenContextHash, revision) VALUES (?, ?, 'mutation', 'approved', ?, ?, 1, 1, 'running', 'd', 'h', 1)", [newId('appr'), held.parentAttemptId, new Date(Date.now() + 5).toISOString(), JSON.stringify({ toolName: 'run_checks', command: 'node test.mjs', standingAuthorizationCategory: 'mission_files' })]);
+    expect((await goOn(held)).ran).toEqual(['cut', 'c']);
+  });
+});
+
+it('a parked item gets one more try in all, not one per start', async () => {
+  const m = granted([item('ask'), item('b'), item('c')], 20 * HOUR);
+  const back = () => appendMessage(db, m.conversationId, { role: 'user', content: 'I am here', actor: 'test' });
+  const first = runner((t) => (t === 'ask' ? { ...asks(), during: () => cardOn('ask', m) } : { state: 'VERIFIED', delayMs: t === 'c' ? 5_000 : 20, during: () => { if (t === 'b') setTimeout(back, 5); } }), { parkAfterMs: 50 });
+  first.r.start(m.id);
+  await wait(() => getMission(db, m.id).steps[2].status === 'running');
+  first.r.beginShutdown(); first.r.cancel(m.id); await wait(() => !first.r.isRunning(m.id));
+  interruptRunningMissionsOnBoot(db); reopenMission(db, m.id, { automatic: true });
+  expect(getMission(db, m.id).steps[0].cause?.parked).toBe(true);
+  const second = runner((t) => (t === 'ask' ? { ...asks(), during: () => cardOn('ask', m) } : { state: 'VERIFIED' }), { parkAfterMs: 50 });
+  second.r.start(m.id);
+  await settle(second.r, m.id);
+  expect(second.ran).toEqual(['c', 'ask']); // its one more try, at the end
+  expect(getMission(db, m.id).list?.triedAgain).toEqual([m.steps[0].id]);
+  db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [m.id]); back(); reopenMission(db, m.id, { automatic: true });
+  const third = runner(done); third.r.start(m.id); await settle(third.r, m.id);
+  expect(third.ran).toEqual([]);
+});
+
 it('continuing after the time limit gives the time again; a restart does not', async () => {
   const m = list([item('a'), item('b')], { maxWorkMs: 1, until: new Date(Date.now() - 1000).toISOString() });
   db.run('UPDATE mission_steps SET workMs = 500 WHERE id = ?', [m.steps[0].id]);
   db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [m.id]);
-  expect(reopenMission(db, m.id, { automatic: true }).list).toEqual(m.list);
+  expect(reopenMission(db, m.id, { automatic: true }).list).toEqual({ ...m.list, byItself: true });
   db.run("UPDATE missions SET status = 'failed' WHERE id = ?", [m.id]);
-  expect(reopenMission(db, m.id).list).toEqual({ maxWorkMs: 1, until: null, workedBefore: 500 });
+  expect(reopenMission(db, m.id).list).toEqual({ maxWorkMs: 1, until: null, workedBefore: 500, continuedAt: expect.any(String) });
 });

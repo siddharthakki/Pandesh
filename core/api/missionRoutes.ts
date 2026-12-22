@@ -71,7 +71,8 @@ export function missionView(db: CoreDatabase, m: Mission, clientId: string): Mis
   }
   // The window reads this every two seconds: a long list goes without the full briefs and reports (they are in the record and in each item's own chat).
   const steps = m.list ? m.steps.map((s) => ({ ...s, brief: s.brief.slice(0, 160), resultText: s.resultText?.slice(0, 200) ?? null })) : m.steps;
-  return { ...m, steps, agentNames: names, liveActivity, pendingApprovals };
+  const list = m.list ? { maxWorkMs: m.list.maxWorkMs, until: m.list.until, ...(m.list.pauseRequested ? { pauseRequested: true } : {}) } : null;
+  return { ...m, list, steps, agentNames: names, liveActivity, pendingApprovals };
 }
 
 export function registerMissionRoutes(router: Router<ApiContext, ApiResult>, options: { runner?: () => RunnerLike }): void {

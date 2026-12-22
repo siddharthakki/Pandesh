@@ -47,8 +47,11 @@ export interface MissionStepEvidence {
 
 export interface MissionArtifact { path: string; bytes: number | null; kind: string; exists: boolean }
 
-/** Why a list item is open. `item`: the reason lies in the item itself; the others would stop the next item too. `parked`: nobody answered its card. */
-export interface OpenCause { kind: 'item' | 'model' | 'disk' | 'permission' | 'no_progress'; text: string; parked?: true }
+/** Why a list item is open. `item`: the reason lies in the item itself; the others would stop the next item too. `unknown`: something it did may or may not have happened. `parked`: nobody answered its card. */
+export interface OpenCause { kind: 'item' | 'model' | 'disk' | 'permission' | 'no_progress' | 'unknown'; text: string; parked?: true }
+
+/** A file as it was last seen: size and time tell quickly that it is the same, the digest (none for very large files) decides. */
+export interface SeenFile { size: number; mtimeMs: number; sha: string | null }
 
 /** A mission that is a list (long work): its items are its steps, and these are the person's limits for it. */
 export interface MissionList {
@@ -58,6 +61,14 @@ export interface MissionList {
   pauseRequested?: boolean;
   /** Work done before the person last continued the list: their time limit counts from there. */
   workedBefore?: number;
+  /** When the person last continued the list. The items left open before that do not count towards its stop rules any more. */
+  continuedAt?: string;
+  /** Core continued the list by itself after a restart (as opposed to the person). */
+  byItself?: boolean;
+  /** Parked items that have had their one more try. */
+  triedAgain?: string[];
+  /** The files the items made or changed, as the list last left them: how Core notices that somebody else changed one. */
+  files?: Record<string, SeenFile>;
 }
 
 export interface MissionStep {
@@ -136,6 +147,8 @@ export interface Mission {
 
 export interface MissionStepInput { agentId: string; title: string; brief: string; kind?: MissionStepKind; parallel?: boolean; doneWhen?: string; dependsOn?: number[] }
 
+/** Longer is refused, never cut: the end of it may be the limit the person set. */
+export const MAX_OBJECTIVE_CHARS = 2000;
 export const MAX_MISSION_STEPS = 20;
 /** A list is worked through one item at a time, so it may be long. */
 export const MAX_LIST_ITEMS = 200;
@@ -185,6 +198,7 @@ export function createMission(db: CoreDatabase, input: {
 }): Mission {
   const objective = input.objective.trim();
   if (objective.length < 8) throw new CoreError('invalid_request', 'a mission needs an objective that says what the result should be');
+  if (objective.length > MAX_OBJECTIVE_CHARS) throw new CoreError('invalid_request', `the objective is limited to ${MAX_OBJECTIVE_CHARS} characters and this one has ${objective.length}; keep every limit the user set in it and move details into the briefs`);
   if (!input.steps.length) throw new CoreError('invalid_request', 'a mission needs at least one step');
   if (input.list) checkListItems(input.steps, 0);
   else if (input.steps.length > MAX_MISSION_STEPS) throw new CoreError('invalid_request', `a mission is limited to ${MAX_MISSION_STEPS} steps; merge related work into one step`);
@@ -199,7 +213,7 @@ export function createMission(db: CoreDatabase, input: {
   return db.transaction(() => {
     db.run(`INSERT INTO missions (id, conversationId, parentAttemptId, clientId, objective, status, workspaceRoot, selectedProvider, selectedModel, egressApprovalId, fileGrantApprovalId, fileGrantFolder, fileGrantExpiresAt, cloudGrantApprovalId, cloudGrantProvider, cloudGrantModel, cloudGrantExpiresAt, createdAt, updatedAt, listJson)
             VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, input.conversationId, input.parentAttemptId, input.clientId, objective.slice(0, 2000), input.workspaceRoot ?? null, input.selectedProvider ?? null, input.selectedModel ?? null, input.egressApprovalId ?? null,
+    [id, input.conversationId, input.parentAttemptId, input.clientId, objective, input.workspaceRoot ?? null, input.selectedProvider ?? null, input.selectedModel ?? null, input.egressApprovalId ?? null,
       grant?.approvalId ?? null, grant?.folder ?? null, grant ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null,
       cloud?.approvalId ?? null, cloud?.provider ?? null, cloud?.model ?? null, cloud ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null, now, now, input.list ? JSON.stringify(input.list) : null]);
     input.steps.forEach((s, idx) => insertStep(db, id, idx, s, Boolean(input.list)));
@@ -422,8 +436,15 @@ export function reopenItems(db: CoreDatabase, stepIds: readonly string[]): void 
 
 /**
  * Makes a stopped mission runnable again: steps that did not succeed go back to pending, the ones that did are kept
- * (their results still feed the later steps). Finished missions are never reopened. A list that was only paused or cut off goes
- * on where it was: items that are open for a reason of their own stay open and come up again when the person continues it at its end.
+ * (their results still feed the later steps). Finished missions are never reopened.
+ *
+ * A list goes on where it was:
+ *  - continued by Core after a restart: every item that is open with a recorded cause stays open, keeps counting towards the stop rules and
+ *    does not get another try. A restart is no reason to begin again.
+ *  - continued by the person after a pause or a restart: items open for a reason of their own stay open until the list has come to its end;
+ *    those that waited for the person, the model or the disk are tried again.
+ *  - continued by the person after its end or a stop: every open item is tried again.
+ * Whenever the person continues it, the counts and the time limit start anew: they have seen the report and decided.
  */
 export function reopenMission(db: CoreDatabase, id: string, options: { automatic?: boolean } = {}): Mission {
   const m = getMission(db, id);
@@ -431,14 +452,15 @@ export function reopenMission(db: CoreDatabase, id: string, options: { automatic
   if (!canContinueMission(m)) throw new CoreError('invalid_request', `mission is ${m.status}; only a failed, cancelled, paused or interrupted mission can be continued`);
   const active = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM missions WHERE status = 'running'")?.n ?? 0;
   if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running`);
-  const goesOn = m.list !== null && (m.status === 'paused' || m.status === 'interrupted');
-  const again = m.steps.filter((s) => !isItemDone(s) && !(goesOn && s.status === 'failed' && s.cause?.kind === 'item'));
+  const restart = options.automatic === true;
+  const goesOn = m.list !== null && (restart || m.status === 'paused' || m.status === 'interrupted');
+  const again = m.steps.filter((s) => !isItemDone(s) && !(goesOn && s.status === 'failed' && s.cause && (restart || s.cause.kind === 'item')));
   return db.transaction(() => {
     reopenItems(db, again.map((s) => s.id));
     if (m.list) {
-      // The person's yes to go on starts their time limit again; an end time that has passed no longer stands. A restart changes neither.
-      const { pauseRequested: _done, ...list } = m.list;
-      const next: MissionList = options.automatic ? m.list : { ...list, until: list.until && Date.parse(list.until) > Date.now() ? list.until : null, workedBefore: m.steps.reduce((n, s) => n + s.workMs, 0) };
+      const { pauseRequested: _p, byItself: _b, triedAgain: _t, ...list } = m.list;
+      const next: MissionList = restart ? { ...m.list, byItself: true }
+        : { ...list, until: list.until && Date.parse(list.until) > Date.now() ? list.until : null, workedBefore: m.steps.reduce((n, s) => n + s.workMs, 0), continuedAt: nowIso() };
       db.run('UPDATE missions SET listJson = ? WHERE id = ?', [JSON.stringify(next), id]);
     }
     // The count is written with the reopening, so a second look at the same mission finds it already used.

@@ -13,7 +13,7 @@ import { appendMessage, createConversation, listMessages } from '../domain/conve
 import { newId, nowIso } from '../domain/ids';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, reopenMission, requestMissionCancel, MAX_LIST_ITEMS, type MissionStepInput, type OpenCause } from '../domain/missions';
 import { interactiveLane, PATIENT_MAX_YIELD_MS } from '../runtime/interactiveLane';
-import { closeItem, LIST_FILE, listContext, listSummary, MIN_FREE_BYTES, openCauseOf, stopAfterOpen } from '../runtime/missionList';
+import { closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, stopAfterOpen } from '../runtime/missionList';
 import { groupsForText } from '../runtime/chatToolSelection';
 import { MissionRunner } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, listLimits } from '../runtime/missionTools';
@@ -59,7 +59,7 @@ function runner(script: (title: string, brief: string) => Outcome, extra: Partia
     },
     cancel(id: string) { cancelled.add(id); },
   };
-  const r = new MissionRunner({ db, executor, pollMs: 5, recoveryWaitMs: 1, quietBeforeItemMs: 0, freeBytes: () => MIN_FREE_BYTES * 5, setHandoffFacts: (_id, f) => { if (f) facts.push(f.text); }, knownToolNames: () => ['write_file', 'read_file'], ...extra });
+  const r = new MissionRunner({ db, executor, pollMs: 5, recoveryWaitMs: 1, quietBeforeItemMs: 0, listViewFolder: path.join(dir, 'data', 'lists'), freeBytes: () => MIN_FREE_BYTES * 5, setHandoffFacts: (_id, f) => { if (f) facts.push(f.text); }, knownToolNames: () => ['write_file', 'read_file'], ...extra });
   return { r, ran, briefs, facts };
 }
 async function settle(r: MissionRunner, id: string) {
@@ -90,7 +90,7 @@ describe('working through a list', () => {
     const report = listMessages(db, m.conversationId).at(-1)!.content;
     expect(report).toMatch(/List worked through, with points left/);
     expect(report.indexOf('prices.pdf could not be found')).toBeLessThan(report.indexOf('**Done and checked**'));
-    const view = fs.readFileSync(path.join(dir, LIST_FILE), 'utf8');
+    const view = fs.readFileSync(listViewFile(path.join(dir, 'data', 'lists'), m.id), 'utf8');
     expect(view).toContain('4 of 6 done');
     expect(view).toContain('To change the list, tell Pandesh');
   });
@@ -128,6 +128,49 @@ describe('working through a list', () => {
     expect(again.ran).toEqual(['b', 'c']);
     expect(done.status).toBe('completed');
     expect(db.get<{ p: string }>('SELECT predecessorAttemptId AS p FROM attempts WHERE id = ?', [done.steps[1].childAttemptId])?.p).toBe(cutOff);
+  });
+
+  it('writes nothing of its own into the chosen folder, with or without a file permission', async () => {
+    const folder = path.join(dir, 'chosen'); fs.mkdirSync(folder); fs.writeFileSync(path.join(folder, 'mine.txt'), 'x');
+    const m = list([item('a'), item('b')]); db.run('UPDATE missions SET workspaceRoot = ? WHERE id = ?', [folder, m.id]);
+    expect(m.fileGrantApprovalId).toBeNull();
+    const { r } = runner(() => ({ state: 'VERIFIED' }));
+    r.start(m.id); await settle(r, m.id);
+    expect(fs.readdirSync(folder)).toEqual(['mine.txt']);
+    expect(fs.readFileSync(listViewFile(path.join(dir, 'data', 'lists'), m.id), 'utf8')).toContain('2 of 2 done');
+  });
+
+  it('counts the open items over a restart: two before it and one after it stop the list', async () => {
+    const same: Outcome = { state: 'BLOCKED', reason: 'the shared drive is not connected' };
+    const m = list(['a', 'b', 'c', 'd'].map((t) => item(t)));
+    const first = runner((t) => (t === 'c' ? { ...same, delayMs: 5_000 } : same));
+    first.r.start(m.id);
+    for (let i = 0; i < 300 && getMission(db, m.id).steps[2].status !== 'running'; i += 1) await new Promise((r) => setTimeout(r, 10));
+    first.r.beginShutdown(); first.r.cancel(m.id);
+    for (let i = 0; i < 300 && first.r.isRunning(m.id); i += 1) await new Promise((r) => setTimeout(r, 10));
+    interruptRunningMissionsOnBoot(db);
+    reopenMission(db, m.id, { automatic: true });
+    expect(statuses(getMission(db, m.id))).toEqual(['failed', 'failed', 'pending', 'pending']);
+    const again = runner(() => same);
+    again.r.start(m.id);
+    const done = await settle(again.r, m.id);
+    expect(again.ran).toEqual(['c']);
+    expect(done.resultSummary).toMatch(/3 items in a row are open for the same reason/);
+    // The person has read that and continues: every open item is tried again, and the count starts anew.
+    reopenMission(db, m.id);
+    expect(openRunOf(getMission(db, m.id))).toEqual([]);
+    const third = runner((t) => (t === 'c' ? { state: 'VERIFIED' } : same));
+    third.r.start(m.id); await settle(third.r, m.id);
+    expect(third.ran).toEqual(['a', 'b', 'c', 'd']);
+  });
+
+  it('a list cut off right after its third open item does not start a fourth', async () => {
+    const m = list(['a', 'b', 'c', 'd'].map((t) => item(t)));
+    m.steps.slice(0, 3).forEach((s, i) => db.run("UPDATE mission_steps SET status = 'failed', causeJson = ?, completedAt = ? WHERE id = ?", [JSON.stringify({ kind: 'item', text: 'the same' }), new Date(Date.now() - 5000 + i).toISOString(), s.id]));
+    db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [m.id]); reopenMission(db, m.id, { automatic: true });
+    const { r, ran } = runner(() => ({ state: 'VERIFIED' }));
+    r.start(m.id); await settle(r, m.id);
+    expect(ran).toEqual([]);
   });
 
   it('does items that are added while it runs', async () => {
@@ -310,6 +353,23 @@ describe('the record and the tools', () => {
     const c = listContext(db, getMission(db, m.id), getMission(db, m.id).steps[1]);
     expect(c.text).not.toContain('secret');
     expect(c.privateTexts).toEqual(['the secret garden plan']);
+  });
+
+  it('gives every item the whole objective, the first one and one after a full context window too', () => {
+    const objective = `Do the jobs of the garden list. ${'Some detail about the garden. '.repeat(50)}LIMIT: delete nothing.`;
+    const l = lead(); const base = { conversationId: l.conversationId, parentAttemptId: l.attemptId, clientId: 'test-client', workspaceRoot: dir, steps: [item('a'), item('b', { dependsOn: [0] })], list: { maxWorkMs: HOURS, until: null } };
+    const m = createMission(db, { ...base, objective });
+    expect(m.objective).toBe(objective);
+    expect(listContext(db, m, m.steps[0]).text).toContain('LIMIT: delete nothing.');
+    db.run("UPDATE mission_steps SET status = 'succeeded', resultText = ? WHERE id = ?", ['r'.repeat(9_000), m.steps[0].id]);
+    const now = getMission(db, m.id);
+    for (const short of [false, true]) {
+      const { text } = listContext(db, now, now.steps[1], short);
+      expect(text).toContain('LIMIT: delete nothing.');
+      expect(text).toContain('[Result of item 1');
+      expect(text.length).toBeLessThanOrEqual(short ? 3_600 : 9_010);
+    }
+    expect(() => createMission(db, { ...base, objective: `${'x'.repeat(2_000)} delete nothing` })).toThrow(/limited to 2000 characters and this one has 2015/);
   });
 
   it('sends the window a short view of a long list', () => {
