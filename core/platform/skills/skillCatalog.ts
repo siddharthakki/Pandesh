@@ -181,7 +181,7 @@ export function proposeSkill(dataDir: string | undefined, p: SkillProposal, opts
     ...(opts.minTags ? [`min-tags: ${opts.minTags}`] : []), 'trust: draft — proposed by Pandesh, not reviewed', 'status: draft', 'active: false',
     ...(p.source ? [`source: ${cleanSource(p.source)}`] : []), '---', '',
   ].join('\n');
-  const evidence = p.evidence ? `\n\n## Evidence this worked\n${cleanBlock(p.evidence, 1_500)}\n` : '';
+  const evidence = p.evidence ? `\n\n## Evidence\n${cleanBlock(p.evidence, 1_500)}\n` : '';
   fs.mkdirSync(dir, { recursive: true });
   if (replacing) {
     // The version being replaced stays beside the new one: SKILL.v<N>.md (not loaded: the loader reads SKILL.md only).
