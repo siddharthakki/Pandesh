@@ -75,8 +75,17 @@ describe('figures and facts taken from other files', () => {
     expect(open(receipt('Write "Total 12" to note.txt', [write('note.txt', 'Total 12')]))).toBeUndefined();
     expect(open(receipt('Change 12 to 13 in note.txt', [read('note.txt', '1: Total 12'), write('note.txt', 'Total 13')]))).toBeUndefined();
     expect(open(receipt('Move a.txt to old/a.txt', [read('b.txt'), ['move_file', { from: at('a.txt'), to: at('old/a.txt') }, 'ok', { path: at('old/a.txt') }]]))).toBeUndefined();
-    const code = [read('median.test.mjs'), write('median.mjs', 'export const median = 3;'), write('notes.md', 'It returned 2, now 3.')];
+    const code = [read('median.test.mjs'), write('median.mjs', 'export const median = 3;'), write('notes.md', 'It returned the first value, now the middle one.')];
     expect(open(receipt('Fix median.mjs until median.test.mjs passes and write notes.md', code, [{ tool: 'run_checks', name: 'check_passed_after_change', ok: true }]))).toBeUndefined();
+  });
+
+  it('a passed test speaks for the code, not for the figures in a document beside it', () => {
+    const passed = [{ tool: 'run_checks', name: 'check_passed_after_change', ok: true }];
+    const code = [read('sales.csv', '1: Oslo;800'), write('build.py', 'print("ok")')];
+    expect(open(receipt('Fix build.py until its test passes, then write report.md with the total of sales.csv', [...code, write('report.md', 'Total 900.00 EUR')], passed))).toBe(FIGURES_NOT_CHECKED);
+    expect(open(receipt('Fix build.py until its test passes, then write report.md with the total of sales.csv', [...code, proof('800 EUR'), write('report.md', 'Total 800.00 EUR')], passed))).toBeUndefined();
+    const book: Call = ['create_office_document', { output: at('book.xlsx'), sheets: [] }, 'ok', { path: at('book.xlsx') }];
+    expect(open(receipt('Fix build.py until its test passes, then make book.xlsx from sales.csv', [...code, book], passed))).toBe(FIGURES_NOT_CHECKED);
   });
 });
 

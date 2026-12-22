@@ -5,7 +5,7 @@
  * command that could have, and made or changed a document. No model is asked whether the document is right.
  *
  * What counts as a check: figures that Core itself recomputed from their sources (prove_figures), when every figure of the document is among
- * them or stands in the request; and for code, the check that passed after the change. Recalculated totals of a
+ * them or stands in the request. A check of the code that passed after the change settles only what a text without open figures says about it. Recalculated totals of a
  * workbook do not show that the numbers typed into it are the ones in the files.
  */
 import * as fs from 'node:fs';
@@ -55,7 +55,8 @@ const key = (p: string) => path.win32.normalize(p.replace(/\//g, '\\')).replace(
 export function notCompared(db: CoreDatabase, attemptId: string, input: { made: string[]; requestText: string; checks: ReadonlyArray<{ name: string; ok: boolean }> }): string | null {
   const documents = input.made.filter((f) => DOCUMENT.test(f));
   if (!documents.length) return null;
-  if (input.made.some((f) => CODE.test(f)) && input.checks.some((c) => c.name === 'check_passed_after_change' && c.ok)) return null;
+  // A test that passed speaks for the code. It settles what a note beside it says about the change, never a figure in a document.
+  const codeChecked = input.made.some((f) => CODE.test(f)) && input.checks.some((c) => c.name === 'check_passed_after_change' && c.ok);
   let rows: Row[];
   try { rows = db.all<Row>("SELECT toolName, argsJson, refsJson, resultText FROM tool_execution_journal WHERE attemptId = ? AND status = 'succeeded' ORDER BY seq", [attemptId]); } catch { return null; }
   const made = new Set(input.made.map(key)); const madeNames = new Set(input.made.map((f) => path.win32.basename(key(f))));
@@ -86,6 +87,7 @@ export function notCompared(db: CoreDatabase, attemptId: string, input: { made: 
     figures += open.length; if (all.length && !open.length) proven = true;
   }
   if (figures) return FIGURES_NOT_CHECKED;
+  if (codeChecked && !unread) return null;
   // All its figures were recomputed or given: then the figures are not the open point; a text without any figure still says something about its sources.
   return proven && !unread && rows.some((r) => r.toolName === 'prove_figures') ? null : FACTS_NOT_CHECKED;
 }
