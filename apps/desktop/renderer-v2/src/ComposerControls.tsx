@@ -174,11 +174,14 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
     </>
   );
 
+  /** Why the model cannot be changed right now, or null. Said on the button that leads to the picker, so it is never a dead click. */
+  const modelLocked = !snapshot || disabled ? 'Pandesh is still connecting' : snapshot.running ? 'Pandesh is working: pick another model when it is done' : saving ? 'Saving your last choice…' : null;
+
   const modelControl = (
     <>
       <label className="sr-only" htmlFor="v2-model">Model for your next message</label>
       <select id="v2-model" ref={modelRef} className="ctl-select" title="Model for your next message. Auto lets Pandesh pick for each request; Activity shows which model answered."
-        value={pendingCloud ?? menu.selected} disabled={disabled || saving || !snapshot || Boolean(snapshot?.running)} onChange={(e) => chooseModel(e.target.value)}
+        value={pendingCloud ?? menu.selected} disabled={Boolean(modelLocked)} onChange={(e) => chooseModel(e.target.value)}
         onFocus={refreshEngines} onMouseDown={refreshEngines}>
         {menu.options.filter((o) => o.group === 'auto').map((o) => <option key={o.value} value={o.value} disabled={o.disabled} title={o.hint}>{o.label}</option>)}
         {/* Build 249: one group per local engine (Ollama, llama-swap, any configured OpenAI-compatible server). */}
@@ -196,7 +199,15 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
     </>
   );
 
+  /** Opens the one model menu from elsewhere (the top bar). Where the list cannot be opened by script, it gets the focus. */
+  const openModelMenu = () => {
+    const el = modelRef.current;
+    if (!el || el.disabled) return;
+    el.focus();
+    try { el.showPicker(); } catch { /* focused: the keyboard or a click opens it */ }
+  };
+
   const controls = <>{modeControl}{modelControl}</>;
 
-  return { panel, controls, modeControl, modelControl, cloudConfirm, chooseModel, pendingCloud, granting, fullAccess, autoSelected: menu.selected === AUTO_MODEL };
+  return { panel, controls, modeControl, modelControl, openModelMenu, modelLocked, cloudConfirm, chooseModel, pendingCloud, granting, fullAccess, autoSelected: menu.selected === AUTO_MODEL };
 }

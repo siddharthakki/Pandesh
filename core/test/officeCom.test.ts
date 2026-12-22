@@ -164,6 +164,8 @@ describe('no empty Office window to "reopen" a file the tool already checked (mi
   it('redirects open_app of the bare app and open_local_file of that file', () => {
     expect(officeReopenRefusal('open_app', { name: 'Excel' }, calls)).toMatch(/already saved and read back/);
     expect(officeReopenRefusal('open_local_file', { path: 'D:\\x\\orders.xlsx' }, calls)).toMatch(/orders\.xlsx/);
+    expect(officeReopenRefusal('open_local_file', { path: 'D:\\x\\orders.xlsx' }, calls, 'Add the total to orders.xlsx and open it.')).toBeNull(); // asked to see it
+    expect(officeReopenRefusal('open_local_file', { path: 'D:\\x\\orders.xlsx' }, calls, 'Add the total to orders.xlsx.')).toMatch(/orders\.xlsx/);
     expect(officeReopenRefusal('open_app', { name: 'Notepad' }, calls)).toBeNull();
     expect(officeReopenRefusal('open_app', { name: 'Excel' }, [])).toBeNull();
   });
