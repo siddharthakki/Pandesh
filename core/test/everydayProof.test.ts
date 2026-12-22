@@ -13,7 +13,9 @@ import { coversRequest, verifyOfficeFile, xmlText } from '../runtime/callVerifie
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 import { writeDocx, writeXlsx } from '../runtime/officeDocuments';
 import { asksOnlyToOpen, contentAsStated, scheduleObjective, statedContent, verifyAppWindow, verifyDownload, verifyOfficeRequest } from '../runtime/resultVerifiers';
-import { judgeTurn } from '../runtime/turnOutcome';
+import { classifyEffect } from '../domain/toolJournal';
+import { qualifies } from '../runtime/skillLearning';
+import { isConsequentialTool, judgeTurn } from '../runtime/turnOutcome';
 import { getTurnReceipt } from '../runtime/turnReceipt';
 import { createPiHarness, OFFER_FAKE_TOOLS, sequence, type PiHarness } from './support/piHarness';
 
@@ -183,6 +185,10 @@ describe('opened apps', () => {
   it('is the whole task only when nothing but opening was asked', () => {
     for (const t of ['Open Calculator', 'please open the calculator app.', 'Can you open Calculator for me?', 'Open the Calculator app and confirm that it is running.', 'Pandesh, start calculator and tell me when it is open']) expect(asksOnlyToOpen(t, ['Calculator']), t).toBe(true);
     for (const t of ['Open Calculator and type 5+5', 'Do not open Calculator', 'Open Notepad', 'Open Calculator and confirm that my tax is right', 'How do I open Calculator?']) expect(asksOnlyToOpen(t, ['Calculator']), t).toBe(false);
+  });
+  it('opening an app, also after looking it up, is too little to become a skill', () => {
+    const step = (tool: string) => ({ tool, effect: classifyEffect(tool), consequential: isConsequentialTool(tool), params: ['name'] }) as never;
+    for (const tools of [['open_app'], ['find_installed_app', 'open_app'], ['operate_open_app']]) expect(qualifies(tools.map(step)).ok, tools.join()).toBe(false);
   });
   it('operate_open_app alone is verified by its window; anything done in the app is not', () => {
     const legacy = { verdict: 'conversational', reason: 'x', performed: [], refused: [], failed: [] } as never;
