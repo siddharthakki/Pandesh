@@ -16,7 +16,11 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
+import { externalActionDone, externalActionFingerprint } from '../domain/externalActionGuard';
 import { deliverableLedger, fileNamesIn } from './deliverableLedger';
+import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
+import { isBookkeepingTool } from './bookkeepingTools';
+import { READ_TOOLS } from './readTools';
 import { REFUSED_PATTERN } from './turnOutcome';
 
 export interface PriorTwin {
@@ -225,25 +229,72 @@ export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: str
 /** The attempt ended because something was taken away from it (a restart, the model server), not because its work was judged wrong. */
 const CUT_OFF = /^Interrupted:|ECONNREFUSED|Lost the connection to the local model server|stopped responding before a reply|timed out loading/i;
 
-/** The files an attempt named in its successful calls of one tool, newest call first. */
-function filesOf(db: CoreDatabase, attemptId: string, tool: string, workspaceRoot: string | null): Array<{ file: string; at: number }> {
-  return db.all<{ argsSummary: string; endedAt: string | null; startedAt: string; result: string | null }>(
-    `SELECT ti.argsSummary, ti.endedAt, ti.startedAt, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
-      WHERE ti.attemptId = ? AND ti.toolName = ? AND ti.status = 'succeeded' ORDER BY ti.startedAt DESC`, [attemptId, tool],
+/** The SHA-256 of a file's bytes, or null when it cannot be read or is too large to hash on every call. */
+export function fileSha256(file: string): string | null {
+  try {
+    const st = fs.statSync(file);
+    return st.isFile() && st.size <= 50 * 1024 * 1024 ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : null;
+  } catch { return null; }
+}
+/** What the files of a read_file call hold right now, by canonical path: kept with the call (its evidence), so a later write can tell whether they changed. */
+export function shasForRead(args: Record<string, unknown>, workspaceRoot: string | null): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of readsIn(args)) { const file = canonicalPath(r.filePath, workspaceRoot); const sha = fileSha256(file); if (sha) out[file] = sha; }
+  return out;
+}
+/** Whether the model was given every line of what it asked read_file for: a plain read stops after some hundred lines, and a long result is shortened. */
+export function readWhole(details: unknown, shown: number, cap: number): boolean {
+  const d = (details ?? {}) as { batch?: unknown[]; startLine?: number; endLine?: number; totalLines?: number };
+  if (shown > cap) return false;
+  return Array.isArray(d.batch) ? d.batch.every((x) => readWhole(x, 0, cap)) : d.startLine === 1 && typeof d.totalLines === 'number' && Number(d.endLine) >= d.totalLines;
+}
+/** The reads in one read_file call: one file, or several. `whole` is false for a range of lines. */
+function readsIn(args: Record<string, unknown>): Array<{ filePath: string; whole: boolean }> {
+  const one = (a: Record<string, unknown>) => ({ filePath: String(a.filePath ?? ''), whole: a.startLine == null && a.endLine == null });
+  const list = !args.filePath && Array.isArray(args.files) ? (args.files as unknown[]).slice(0, 10).map((f) => one((f ?? {}) as Record<string, unknown>)) : [one(args)];
+  return list.filter((r) => r.filePath);
+}
+
+interface FileCall { file: string; at: number; sha: string | null; whole: boolean; finished: boolean }
+/** The files an attempt named in its calls of one tool, newest call first. Successful calls; of writes also those whose end was never recorded. */
+function filesOf(db: CoreDatabase, attemptId: string, tool: 'read_file' | 'write_file', workspaceRoot: string | null): FileCall[] {
+  return db.all<{ argsSummary: string; endedAt: string | null; startedAt: string; status: string; evidence: string | null; result: string | null }>(
+    `SELECT ti.argsSummary, ti.endedAt, ti.startedAt, ti.status, ti.evidence, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
+      WHERE ti.attemptId = ? AND ti.toolName = ? AND ti.status IN (${tool === 'write_file' ? "'succeeded','pending','running','outcome_unknown'" : "'succeeded'"}) ORDER BY ti.startedAt DESC, ti.rowid DESC`, [attemptId, tool],
     // A write Core or the owner refused is stored 'succeeded' too, but nothing was written (as in findPriorTwin). Not asked of a read:
     // its result starts with the file's own name and text, and a file about something "declined" would never count as read.
   ).filter((x) => tool !== 'write_file' || !REFUSED_PATTERN.test(String(x.result ?? '').split('\n')[0]))
-    .flatMap((x) => { try { const p = String((JSON.parse(x.argsSummary) as { filePath?: unknown }).filePath ?? ''); return p ? [{ file: canonicalPath(p, workspaceRoot), at: Date.parse(x.endedAt ?? x.startedAt) }] : []; } catch { return []; } });
+    .flatMap((x) => {
+      try {
+        let kept: { fileSha256?: Record<string, string>; readWhole?: boolean } = {};
+        try { kept = JSON.parse(x.evidence ?? '{}') as typeof kept; } catch { /* recorded before digests were */ }
+        return readsIn(JSON.parse(x.argsSummary) as Record<string, unknown>).map((r) => {
+          const file = canonicalPath(r.filePath, workspaceRoot);
+          return { file, at: Date.parse(x.endedAt ?? x.startedAt), sha: kept.fileSha256?.[file] ?? null, whole: kept.readWhole ?? r.whole, finished: x.status === 'succeeded' };
+        });
+      } catch { return []; }
+    });
+}
+
+/** The file is as this call left or saw it. The digest recorded with the call proves it; without one there is only the old evidence below. */
+function asItWas(call: FileCall, slackMs = 0): boolean {
+  if (!call.finished) return false;
+  const now = call.sha ? fileSha256(call.file) : null;
+  return now ? now === call.sha : notNewerThan(call, slackMs);
+}
+/**
+ * OLD EVIDENCE, weaker than a digest: the file's time is not later than the call. For calls recorded before digests were kept, and for files too
+ * large to hash. A program that keeps or sets back a file's time defeats it; nothing new should rely on it.
+ */
+function notNewerThan(call: FileCall, slackMs: number): boolean {
+  try { return fs.statSync(call.file).mtimeMs <= call.at + slackMs; } catch { return false; }
 }
 
 /**
- * The files the attempts before this one wrote before they were cut off, still exactly as they left them. Empty after a judged
- * failure (its work may be done anew), and without the files somebody changed or removed since.
+ * `left`: the files the attempts before this one wrote before they were cut off, still exactly as they left them. Empty after a judged
+ * failure, and without the files somebody changed or removed since.
+ * `lost`: files an earlier attempt wrote that are changed, gone, of unknown state, or from a judged failure.
  */
-function leftByCutOff(db: CoreDatabase, attemptId: string, workspaceRoot: string | null): string[] {
-  return earlierWrites(db, attemptId, workspaceRoot).left;
-}
-/** `left`: as above. `lost`: files an earlier attempt wrote that are changed, gone, or from a judged failure. */
 function earlierWrites(db: CoreDatabase, attemptId: string, workspaceRoot: string | null): { left: string[]; lost: string[] } {
   const left = new Set<string>(); const seen = new Set<string>();
   for (const id of predecessorChain(db, attemptId)) {
@@ -251,7 +302,7 @@ function earlierWrites(db: CoreDatabase, attemptId: string, workspaceRoot: strin
     for (const w of filesOf(db, id, 'write_file', workspaceRoot)) {
       if (seen.has(w.file)) continue; // the latest write of a file decides
       seen.add(w.file);
-      try { if (cutOff && fs.statSync(w.file).mtimeMs <= w.at + 2_000) left.add(w.file); } catch { /* gone */ }
+      if (cutOff && asItWas(w, 2_000)) left.add(w.file);
     }
   }
   return { left: [...left], lost: [...seen].filter((f) => !left.has(f)) };
@@ -261,26 +312,52 @@ function earlierWrites(db: CoreDatabase, attemptId: string, workspaceRoot: strin
  * A model never writes the same document twice word for word, so the twin check above misses it (live 2026-12-22: Pandesh was killed
  * right after a mission step wrote its document, and the continued step wrote another one over it). The continued attempt has to read
  * such a file first; then it may change it. Returns the refusal, or null when the write may run.
+ *
+ * It holds for every file an earlier attempt of the chain wrote, or began to write, that is there now:
+ *  - unchanged since: read first, except after a judged failure, whose own work may be done anew without looking;
+ *  - changed since (the person, another program): read first, whatever ended the earlier attempt;
+ *  - gone: nothing can be lost, it may be written again.
+ * The read has to be of the file as it is at the moment of the write: if it changed again after that, it is read again. A whole rewrite
+ * needs a read of the whole file; a find/replace keeps everything it does not name, so a read of some lines is enough for it.
+ * What stays open: a change in the moment between this check and the write itself. A write that waits for a card is checked once more
+ * after the answer (piAgentEngine, staleWriteText).
  */
 export function unreadEarlierWrite(db: CoreDatabase, attemptId: string, args: Record<string, unknown>, workspaceRoot: string | null): string | null {
   const wanted = canonicalPath(String(args.filePath ?? ''), workspaceRoot);
-  if (!wanted || !leftByCutOff(db, attemptId, workspaceRoot).includes(wanted)) return null;
-  if (filesOf(db, attemptId, 'read_file', workspaceRoot).some((x) => x.file === wanted)) return null;
-  return `Not written: ${path.basename(wanted)} was already written by this same task before it was cut off, and it is still on disk as it was left. Call read_file on it now and check it against what was asked. If it is right, do not write it again: say it is there and go on. Only if something is missing or wrong, write the corrected file.`;
+  if (!wanted || !fs.existsSync(wanted)) return null;
+  let earlier: { write: FileCall; cutOff: boolean } | null = null;
+  for (const id of predecessorChain(db, attemptId)) {
+    const write = filesOf(db, id, 'write_file', workspaceRoot).find((w) => w.file === wanted); // the latest write decides
+    if (write) { earlier = { write, cutOff: CUT_OFF.test(db.get<{ f: string | null }>('SELECT failureReason AS f FROM attempts WHERE id = ?', [id])?.f ?? '') }; break; }
+  }
+  if (!earlier) return null;
+  const unchanged = asItWas(earlier.write, 2_000);
+  if (unchanged && !earlier.cutOff) return null;
+  const name = path.basename(wanted);
+  const rewrite = typeof args.find !== 'string';
+  const own = [...filesOf(db, attemptId, 'read_file', workspaceRoot), ...filesOf(db, attemptId, 'write_file', workspaceRoot)].filter((x) => x.file === wanted && x.finished);
+  const seen = own.filter((x) => x.whole || !rewrite);
+  if (seen.some((x) => asItWas(x))) return null;
+  const keep = 'What was changed must be kept: change only the part you mean with find and replace, or write the whole file with those changes in it.';
+  if (seen.length) return `Not written: ${name} was changed again after you read it. Call read_file on it once more. ${keep}`;
+  if (own.length) return `Not written: you have read only some lines of ${name}, and writing the whole file would replace the rest too. Read all of it with read_file, or, when it is too long for one read, change only the part you mean with find and replace.`;
+  if (!earlier.write.finished) return `Not written: this same task had begun to write ${name} before it was cut off, and the file is there now. Pandesh cannot tell whether it is that text or somebody's change. Call read_file on it now and check it against what was asked. ${keep}`;
+  if (!unchanged) return `Not written: ${name} was written by this same task before, and it was changed since by somebody else. Call read_file on it now. ${keep}`;
+  return `Not written: ${name} was already written by this same task before it was cut off, and it is still on disk as it was left. Call read_file on it now and check it against what was asked. If it is right, do not write it again: say it is there and go on. Only if something is missing or wrong, write the corrected file.`;
 }
 
 /**
  * The files that make a continued attempt's work complete although it wrote nothing itself, or none. All of it must hold: everything the
- * cut-off attempt wrote is unchanged on disk and was read again by this attempt; every file the brief names is one of those, or was
- * read (an input); and the deliverable ledger misses nothing. The names are checked besides the ledger, because it takes only the first
+ * cut-off attempt wrote is unchanged on disk and was read again by this attempt, whole, and is still as it was read; every file the brief
+ * names is one of those, or was read (an input) and has not changed since; and the deliverable ledger misses nothing. The names are checked besides the ledger, because it takes only the first
  * file of "create a.md and b.md". In doubt none: the step then stays "not done" and is shown with that caveat.
  */
 export function completeFromCutOff(db: CoreDatabase, attemptId: string, brief: string, workspaceRoot: string | null): string[] {
   const { left, lost } = earlierWrites(db, attemptId, workspaceRoot);
   if (!workspaceRoot || !left.length || lost.length) return [];
-  const read = new Set(filesOf(db, attemptId, 'read_file', workspaceRoot).map((x) => x.file));
-  if (!left.every((f) => read.has(f))) return [];
-  for (const id of predecessorChain(db, attemptId)) for (const x of filesOf(db, id, 'read_file', workspaceRoot)) read.add(x.file);
+  const reads = filesOf(db, attemptId, 'read_file', workspaceRoot);
+  if (!left.every((f) => reads.some((x) => x.file === f && x.whole && asItWas(x)))) return [];
+  const read = new Set([attemptId, ...predecessorChain(db, attemptId)].flatMap((id) => filesOf(db, id, 'read_file', workspaceRoot)).filter((x) => asItWas(x)).map((x) => x.file));
   const known = new Set([...left, ...read].map((f) => path.basename(f).toLowerCase()));
   if (!fileNamesIn(brief).every((name) => known.has(path.basename(name).toLowerCase()))) return [];
   const ledger = deliverableLedger({ requestText: brief, workspace: workspaceRoot, writtenFiles: left, unchangedFiles: left, turnStartMs: Date.now() });
@@ -342,3 +419,52 @@ export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot:
 
 /** Tools whose outcome can be checked against real state by Core itself. Everything else that is consequential fails closed. */
 export const RECONCILABLE_TOOLS: ReadonlySet<string> = new Set(['write_file']);
+/** Records in Core's own stores: reconcileOwnAction finds out whether an unfinished one exists, and a reworded repeat is recognised. */
+const OWN_RECORD_TOOLS: ReadonlySet<string> = new Set(['create_reminder', 'create_note', 'create_commitment', 'schedule_task']);
+/**
+ * External actions Core puts on record when they are done (externalActionGuard, by connector and exact arguments) and also recognises in other
+ * words (semanticallySame), so a finished one is not repeated by a reworded call. A mail draft is not among them: it is not put on record.
+ */
+const RECOGNISED_EXTERNAL_TOOLS: ReadonlyMap<string, string> = new Map([['calendar_create_event', 'google_calendar']]);
+const COMMAND_TOOLS: ReadonlySet<string> = new Set(['run_checks', 'run_command']);
+/** A failure whose text says that nothing was done: something it needed was not there, or the call itself was not valid. */
+const NOTHING_DONE = /not found|does not exist|no such (?:file|tool)|ENOENT|\b(?:is|are) (?:required|missing|invalid)\b|invalid (?:argument|request|path)|not connected|NOT (?:DONE|WRITTEN|OPENED|MOVED|SENT|RUN)\b/i;
+/** ... unless it also says that the end was not seen. */
+const END_NOT_SEEN = /timed? ?out|timeout|ECONNRESET|ECONNABORTED|EPIPE|socket hang up|connection (?:was )?(?:lost|reset|closed)|aborted/i;
+
+/**
+ * The tools of this attempt whose effect a second run could repeat or leave half done, because Core can neither check it against real
+ * state nor recognise its repeat. Empty means: the task may be run again by itself. Safe is only what is known to be safe; every other
+ * tool is named here, also one nobody has listed (a custom agent's, a new one).
+ *  - tools that only look (READ_TOOLS) and Pandesh's own bookkeeping;
+ *  - file writes and Core's own records: Core looks at the real state, whatever the journal says;
+ *  - an event that finished and is itself on record, with these arguments (externalActionGuard): its repeat is refused, also in other words;
+ *  - a command: only one that is known to read (isNonMutatingShellCommand);
+ *  - everything else (sends, installs, moves, deletes, clicks, delegated work): never. The same call would be refused, but a model words
+ *    it differently the second time. One that was refused, or whose failure says that nothing was done, does not count.
+ */
+export function notSafeToRepeat(db: CoreDatabase, attemptId: string): string[] {
+  const rows = db.all<{ toolName: string; status: string; argsSummary: string; evidence: string | null; result: string | null }>(
+    `SELECT ti.toolName, ti.status, ti.argsSummary, ti.evidence, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
+      WHERE ti.attemptId = ? ORDER BY ti.startedAt`, [attemptId]);
+  // Each call by its own arguments. (Not by attempt: the record sits on the helper attempt the connector call ran under.) Arguments too long to be kept prove nothing.
+  const onRecord = (tool: string, argsJson: string): boolean => {
+    try {
+      const args = JSON.parse(argsJson) as Record<string, unknown>;
+      return args.truncated !== true && externalActionDone(db, externalActionFingerprint(RECOGNISED_EXTERNAL_TOOLS.get(tool)!, tool, args)) !== null;
+    } catch { return false; }
+  };
+  const unsafe = rows.filter((r) => {
+    const tool = r.toolName;
+    if (isBookkeepingTool(tool) || READ_TOOLS.has(tool)) return false;
+    if (RECONCILABLE_TOOLS.has(tool) || OWN_RECORD_TOOLS.has(tool)) return false;
+    const said = String(r.result ?? '');
+    if (r.status === 'succeeded' && REFUSED_PATTERN.test(said.split('\n')[0])) return false; // refused: nothing happened
+    if (COMMAND_TOOLS.has(tool)) {
+      try { return !isNonMutatingShellCommand(String((JSON.parse(r.argsSummary) as { command?: unknown }).command ?? '')); } catch { return true; }
+    }
+    if (r.status === 'failed') { const why = `${said}\n${r.evidence ?? ''}`; return !NOTHING_DONE.test(why) || END_NOT_SEEN.test(why); }
+    return !(r.status === 'succeeded' && RECOGNISED_EXTERNAL_TOOLS.has(tool) && onRecord(tool, r.argsSummary));
+  });
+  return [...new Set(unsafe.map((r) => r.toolName))];
+}

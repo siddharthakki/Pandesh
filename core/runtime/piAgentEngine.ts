@@ -161,7 +161,7 @@ import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
-import { fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal, unreadEarlierWrite } from './replayGuard';
+import { canonicalPath, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
@@ -2121,6 +2121,8 @@ export class PiAgentEngine implements EngineAdapter {
       return `NOT WRITTEN YET: the content must come from the user's documents, and you had not read ${unreadFilesNotice(missing)}. Pandesh has now read them; their real contents are below. Use ONLY these figures and facts (do not invent any), then call ${toolName} again with the corrected content.${failedReads.length ? ` Could not be read: ${failedReads.join('; ')} — say so in your answer.` : ''}\n\n${gathered}`;
     }
     const invocationMap = new Map<string, string>();
+    /** What the files of a read or a write held, by tool call: kept in the call's evidence for the replay guard. */
+    const callFileShas = new Map<string, Record<string, string>>();
     /** Markdown links for files this turn really shared to the paired phone (see send_to_phone). */
     const phoneShares: string[] = [];
     const pendingInvocations: string[] = [];
@@ -4973,6 +4975,7 @@ export class PiAgentEngine implements EngineAdapter {
               }
               strict = result;
             } else writeTextFileAtomic(full, writtenText);
+            callFileShas.set(String(_id), { [canonicalPath(full, null)]: crypto.createHash('sha256').update(writtenText, 'utf8').digest('hex') });
             folderLedger.noteWritten(full);
             if (!existedBefore) folderLedger.noteCreated(full);
             // A write made under a standing permission is read back and checked by Core itself, and recorded per use.
@@ -8316,7 +8319,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             // disk = done, whatever the journal says or however the path was spelled; missing or different = not done.
             const state = reconcileFileWrite(args, selectedWorkspace ?? null);
             if (state === 'in_place') { inPlace = true; twin = twin ?? { kind: 'done', invocationId: '', attemptId: '', at: '', resultExcerpt: '' }; }
-            // Started, never confirmed, and the file is not there (or the anchored old text still is): it did not happen.
+            // Not there, whatever the journal says: nothing can be repeated or lost, so it may be written (again).
+            else if (state === 'missing') twin = null;
+            // Started, never confirmed, and the anchored old text still is there: it did not happen.
             // A file that exists with other content stays refused: it may be the person's own edit after the stop.
             else if (fileWriteNotDone(state) && twin?.kind === 'unknown') twin = null;
             // A recorded success whose file has changed since stays blocked: rewriting could destroy a later edit.
@@ -8403,6 +8408,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           pendingInvocations.push(invRec.id);
           invocationMap.set(callId, invRec.id);
         }
+        // Taken before the read: a change during it makes the digest old, and the file is read once more before it is overwritten.
+        if (toolName === 'read_file' && predecessorChain(db, attemptId).length) callFileShas.set(callId, shasForRead(args ?? {}, selectedWorkspace ?? null));
 
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_call', {
           toolName,
@@ -8447,6 +8454,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                     const urls = [...new Set([...String(output?.content?.[0]?.text ?? '').matchAll(/^URL: (\S+)/gm)].map((m) => m[1]))].slice(0, 20);
                     return urls.length ? { sourceUrls: urls } : {};
                   })(),
+                  ...(callFileShas.has(callId) ? { fileSha256: callFileShas.get(callId), ...(toolName === 'read_file' ? { readWhole: readWhole(output?.details, extractToolResultText(output).length, TOOL_RESULT_MODEL_CAP_CHARS) } : {}) } : {}),
                   ...(sanitizeToolActivity(output?.details?.activity) ? { activity: sanitizeToolActivity(output?.details?.activity) } : {}),
                 },
               });
