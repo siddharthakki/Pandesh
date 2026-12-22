@@ -185,13 +185,38 @@ export function operatorBypassRefusal(toolName: string, filePath: string, worksp
     : `NOT DONE (refused by Pandesh Core): the user asked for this in the app, and the app's Save did not produce ${abs}. Do not write the file yourself instead. Read the dialog with operate_read, fix the step and try again, or tell the user plainly what blocked it.`;
 }
 
+const EXPLORER_WORK = /\b(?:cop(?:y|ies)|move|rename|paste|delete|drag|duplicate|cut|put|create|make|organi[sz]e|sort|select|watch|do|done)\b/i;
+const EXPLORER_VERB = /\b(?:cop(?:y|ies)|move|rename|paste|delete|drag|duplicate|cut|put|create|make|organi[sz]e|sort|select|watch|do|done|open|show|reveal|display|view|see|look|check|find|locate)\b/gi;
+
+/**
+ * True when the request orders the work to be done IN File Explorer ("Use File Explorer: copy …", "copy it in File
+ * Explorer"). A request that only opens or shows Explorer once the work is done ("copy it, then open File Explorer",
+ * "… and show me the folder in File Explorer") leaves the way of working open, so the file tools are not refused.
+ */
+export function explorerWorkOrdered(requestText: string): boolean {
+  for (const m of requestText.matchAll(/\b(?:(use|using|with|through|via|in)\s+(?:the\s+)?)?(?:(?:file|windows)\s+explorer|(?<=\b(?:in|use|using|with|through)\s+(?:the\s+)?)explorer)\b/gi)) {
+    const after = requestText.slice(m.index + m[0].length);
+    if (EXPLORER_WORK.test(after)) return true; // Explorer is named first and the work follows in it
+    const lead = (m[1] ?? '').toLowerCase();
+    if (lead && lead !== 'in') return true;
+    if (lead === 'in') {
+      // "copy it in File Explorer" is work there; "show me the folder in File Explorer" is a look.
+      const before = requestText.slice(0, m.index).split(/[.!?;\n]/).pop() ?? '';
+      const verb = [...before.matchAll(EXPLORER_VERB)].pop()?.[0] ?? '';
+      if (verb && EXPLORER_WORK.test(verb)) return true;
+    }
+  }
+  return false;
+}
+
 /**
  * The user asked for the work in File Explorer (chat run 2026-12-13: "Use File Explorer ... copy it ... rename the copy" was
  * done with open_app, which gives Pandesh no window to work in, and copy_file, which picked the wrong file unseen). Until the
  * turn has opened Explorer for the work, a plain launch or a file tool in its place is refused with the way that works.
  */
-export function explorerRequestRefusal(toolName: string, args: Record<string, unknown>, requestText: string, calls: Array<{ tool: string; args?: unknown; status?: string }>): string | null {
-  if (!/\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) return null;
+export function explorerRequestRefusal(toolName: string, args: Record<string, unknown>, requestText: string, calls: Array<{ tool: string; args?: unknown; status?: string }>, operateAvailable = true): string | null {
+  // Without operate_open_app the refusal points at a tool the turn does not have, and the work could not be done at all.
+  if (!operateAvailable || !explorerWorkOrdered(requestText)) return null;
   const how = 'operate_open_app {app: "explorer", folder: "<full path of the folder>"}, then operate_act steps in that window: {action: "copy_to" or "move_to", name: "<file>", text: "<full path of the destination folder>"}, {action: "open_folder", text: "<full path>"}, {action: "rename", name: "<file>", text: "<new name>"}';
   if (toolName === 'open_app' && /explorer/i.test(String(args.name ?? args.app ?? ''))) return `NOT DONE (refused by Pandesh Core): open_app only launches File Explorer; Pandesh cannot work in that window. Use ${how}.`;
   if (/^(?:copy_file|move_file)$/.test(toolName) && !calls.some((c) => c.tool === 'operate_act' && c.status === 'completed' && /explorer/i.test(String((c.args as Record<string, unknown> | undefined)?.app ?? '')))) {

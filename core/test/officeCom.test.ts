@@ -147,6 +147,38 @@ describe('an existing Office file is edited, not rebuilt (Excel chat run 2026-12
   });
 });
 
+describe('a NEW file made from an existing one is not a rebuild (2026-12-22)', () => {
+  for (const name of ['sales.xlsx', 'budget-2026.xlsx', 'cv.docx']) fs.writeFileSync(path.join(dir, name), 'x');
+  it.each([
+    ['Make a new workbook summary.xlsx with one row per region from sales.xlsx and add a total', 'summary.xlsx'],
+    ['Create budget-2027.xlsx with the same categories as budget-2026.xlsx and add a savings row', path.join(dir, 'budget-2027.xlsx')],
+    ['Write a cover letter as letter.docx that fits my cv.docx, and add my address from it', 'letter.docx'],
+  ])('allowed: %s', (request, output) => {
+    expect(officeRebuildRefusal(request, dir, output)).toBeNull();
+  });
+  it.each([
+    // The existing file itself would be written again from scratch.
+    ['Add a total row to sales.xlsx', 'sales.xlsx'],
+    ['Open in.xlsx and add a column', 'in.xlsx'],
+    ['Update sales.xlsx: add the March numbers. Then create summary.xlsx from it', 'sales.xlsx'],
+    // An edit of the existing file under a new name still has to keep what it holds.
+    [`Open ${xls} in Excel and add a totals row, save as a copy named out.xlsx`, 'out.xlsx'],
+    ['Make a copy of sales.xlsx named out.xlsx and add a totals row', 'out.xlsx'],
+    ['Add a total row to sales.xlsx', 'sales-new.xlsx'],
+    // A new name the person never gave, and a call that names no output, get no benefit of the doubt.
+    ['Make a new workbook with one row per region from sales.xlsx and add a total', 'invented.xlsx'],
+  ])('stays refused: %s -> %s', (request, output) => {
+    expect(officeRebuildRefusal(request, dir, output)).toMatch(/office_app_edit with source/);
+  });
+  it('without the output path of the call nothing changes', () => {
+    expect(officeRebuildRefusal('Make a new workbook summary.xlsx with one row per region from sales.xlsx and add a total', dir)).toMatch(/office_app_edit with source/);
+  });
+  it('a picture in a new deck still goes through the app', () => {
+    fs.writeFileSync(path.join(dir, 'old.pptx'), 'x');
+    expect(officeRebuildRefusal(`Create new.pptx like old.pptx and add the picture ${img}`, dir, 'new.pptx')).toMatch(/cannot place pictures/);
+  });
+});
+
 describe('a picture in a deck goes through the app (PowerPoint chat run 2026-12-13)', () => {
   it('refuses create_office_document when the request puts an existing picture into a deck', () => {
     expect(officeRebuildRefusal(`Make a PowerPoint with two slides and the picture ${img}, save it as deck.pptx`, null)).toMatch(/cannot place pictures/);

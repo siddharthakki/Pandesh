@@ -67,7 +67,7 @@ async function dispatchConnectorActionGated(
 
   // The user's own words decide whether a calendar or inbox mutation may even ask for approval. A suggestion-only
   // request ("suggest three slots without creating events") is refused here, before any approval exists.
-  const intent = judgeConnectorMutationIntent(input.toolName, input.requestText);
+  const intent = judgeConnectorMutationIntent(input.toolName, input.requestText, input.arguments);
   if (!intent.allowed) {
     const attemptId = ensureCapabilityAttempt(db, input);
     recordRuntimeEvent(db, {
@@ -78,6 +78,11 @@ async function dispatchConnectorActionGated(
       clientId: input.clientId,
       metadata: { connectorId: adapter.connectorId, tier, toolName: input.toolName },
     });
+    // The same refusal on the turn that asked, where escalation looks: a bigger model would meet the same rule.
+    const turn = input.actingAttemptId ?? input.ownerAttemptId ?? input.permissionScope ?? input.scopeIdentity;
+    if (turn && db.get('SELECT 1 FROM attempts WHERE id = ?', [turn])) {
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: turn, eventType: 'connector_action_refused_by_request_intent', actor: input.actor, clientId: input.clientId, metadata: { connectorId: adapter.connectorId, toolName: input.toolName } });
+    }
     return { outcome: 'denied', attemptId, reason: intent.reason };
   }
 

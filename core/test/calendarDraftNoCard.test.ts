@@ -32,6 +32,7 @@ import { clearGmailAccessToken, getGmailAccessToken, getGmailAccountEmail, googl
 import type { RunGwsResult } from '../runtime/connectors/gwsTransport';
 import type { ApprovalRecord } from '../shared/wireTypes';
 import { afterToolResult, startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
+import { coreRuleRefusalOf } from '../runtime/routing/turnFailureFacts';
 
 const CAL_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 const ACCOUNTS = ['a@example.com', 'b@example.com', 'c@example.com'];
@@ -225,8 +226,39 @@ describe('an invite is one calendar_create_event with one card (calendar_draft_e
     expect(cards[0].text).toContain('Existing B');
   });
 
+  // 2026-12-22: these orders were refused before the card. The card itself is unchanged.
+  it('a polite order with "available" in it reaches the one card and is created', async () => {
+    const { fake, cards } = await turn(
+      'Can you book the first available time for "X planning" on 28 December 2026 in my a@example.com calendar?',
+      [{ name: 'calendar_create_event', args: { ...EVENT, account: 'a@example.com' } }],
+    );
+    expect(cards.map((c) => c.tool)).toEqual(['calendar_create_event']);
+    expect(fake.calls.filter((c) => c.method === 'insert')).toHaveLength(1);
+  });
+
+  it('"do not send invites yet": the event with guests is sent back, then created without them and nobody is emailed', async () => {
+    const { fake, cards, results, attemptId } = await turn(
+      'Schedule "X planning" for 28 December 2026 10:00 in my a@example.com calendar with b@example.com but do not send invites yet.',
+      [
+        { name: 'calendar_create_event', args: { ...EVENT, account: 'a@example.com', attendees: ['b@example.com'] } },
+        { name: 'calendar_create_event', args: { ...EVENT, account: 'a@example.com' } },
+      ],
+    );
+    expect(results[0]).toMatch(/said not to send invites.*again without "attendees"/);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].text).not.toMatch(/email invitations/);
+    const inserts = fake.calls.filter((c) => c.method === 'insert');
+    expect(inserts).toHaveLength(1);
+    const created = [...fake.calendars.get('a@example.com')!.values()];
+    expect(created).toHaveLength(1);
+    expect(created[0].attendees ?? []).toEqual([]);
+    // The refusal is on the turn's own record, and the turn went on another way after it: not a block.
+    expect(db.get("SELECT 1 AS x FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'connector_action_refused_by_request_intent'", [attemptId])).toBeTruthy();
+    expect(coreRuleRefusalOf(db, attemptId)).toBeNull();
+  });
+
   it('an availability-only request never reaches create: the create is refused, no card, nothing written', async () => {
-    const { fake, cards, results } = await turn(
+    const { fake, cards, results, attemptId } = await turn(
       'Suggest three meeting slots next week without creating any events.',
       [
         { name: 'calendar_check_availability', args: { from: '2026-12-08', to: '2026-12-12' } },
@@ -237,6 +269,8 @@ describe('an invite is one calendar_create_event with one card (calendar_draft_e
     expect(results.filter((r) => /REFUSED, nothing was created or changed and no approval was requested/.test(r))).toHaveLength(1);
     expect(fake.calls.some((c) => c.method === 'insert')).toBe(false);
     for (const events of fake.calendars.values()) expect(events.size).toBe(0);
+    // Recorded on the turn itself, where escalation looks; nothing was done after it, so no bigger model is tried.
+    expect(coreRuleRefusalOf(db, attemptId)).toMatch(/asked only to look or to suggest/);
   });
 });
 

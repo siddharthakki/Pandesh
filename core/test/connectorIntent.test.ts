@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { judgeCalendarMutationIntent } from '../domain/connectorIntent';
+import { judgeCalendarMutationIntent, judgeConnectorMutationIntent } from '../domain/connectorIntent';
 
 const verdict = (tool: string, text: string) => judgeCalendarMutationIntent(tool, text).allowed;
 
@@ -44,5 +44,71 @@ describe('calendar mutation needs the user to have asked for one', () => {
     expect(verdict('gmail_search', 'without creating events')).toBe(true);
     expect(verdict('calendar_draft_event', '')).toBe(true);
     expect(verdict('calendar_draft_event', undefined)).toBe(true);
+  });
+});
+
+// 2026-12-22: the word rules refused orders the person had really given, before any approval card could be shown.
+describe('a polite or limited order is still an order', () => {
+  const calendar = (text: string, args?: Record<string, unknown>) => judgeConnectorMutationIntent('calendar_create_event', text, args).allowed;
+  const gmail = (text: string) => judgeConnectorMutationIntent('gmail_apply_plan', text).allowed;
+
+  it.each([
+    'Can you book the first available time with Dr. Weber next week?',
+    'Could you put the team sync into the next free slot on Thursday?',
+    "I'd like to schedule a call with Anna; pick a free time on Monday",
+    'I’d like to schedule a call with Anna; pick a free time on Monday',
+    'Create a focus block tomorrow from 9 to 11, no meetings',
+    "Add the dentist appointment on Tuesday at 3 and don't change anything else",
+    'Move my 3pm meeting to 4pm without changing the attendees',
+    'Schedule the review for Friday 10:00 but do not send invites yet',
+    "Don't delete the 3pm meeting, move it to 4pm",
+    'Hey Pandesh, can you please book the first free slot on Friday?',
+  ])('calendar change goes on to the approval card: %s', (text) => {
+    expect(calendar(text)).toBe(true);
+  });
+
+  it.each([
+    'When am I free on Monday?',
+    "Suggest a time for the call, but don't create anything",
+    'Do not book it yet, just show me the slots',
+    // The opposite mistake: an order that the person takes back, or a question that only looks like a request.
+    "Book it. Actually don't book anything, just show me the slots",
+    "Schedule the review but don't create it yet",
+    'Find a free slot for the review and add nothing, this is read-only',
+    'Can you tell me when I am free next week?',
+    'Suggest three slots for Thursday, no new events',
+  ])('calendar change stays refused: %s', (text) => {
+    expect(calendar(text)).toBe(false);
+  });
+
+  it.each([
+    'Can you archive all newsletters which are older than a month?',
+    "Archive the newsletters but don't touch anything from my boss",
+    'Please label everything from the bank as Finance, which I asked for last week too',
+  ])('inbox change goes on to the approval card: %s', (text) => {
+    expect(gmail(text)).toBe(true);
+  });
+
+  it.each([
+    'How many newsletters are in my inbox?',
+    'Preview which mails you would archive',
+    'Which newsletters would you archive?',
+    'Can you show me which newsletters I could archive?',
+    "Archive the newsletters, but don't change anything yet",
+  ])('inbox change stays refused: %s', (text) => {
+    expect(gmail(text)).toBe(false);
+  });
+
+  it('"do not send invites" is kept: an event with attendees would email them, so it is sent back without them', () => {
+    const text = 'Schedule the review for Friday 10:00 but do not send invites yet';
+    const withGuests = judgeConnectorMutationIntent('calendar_create_event', text, { title: 'Review', attendees: ['anna@example.com'] });
+    expect(withGuests.allowed).toBe(false);
+    expect((withGuests as { reason: string }).reason).toMatch(/said not to send invites.*again without "attendees"/);
+    expect(calendar(text, { title: 'Review' })).toBe(true);
+    expect(calendar(text, { title: 'Review', attendees: [] })).toBe(true);
+    expect(calendar("Book the review on Friday at 10, don't invite anyone yet", { attendees: ['anna@example.com'] })).toBe(false);
+    // Nobody said anything about invites: the attendees stay and the card says Google will email them.
+    expect(calendar('Schedule the review for Friday 10:00 with Anna', { attendees: ['anna@example.com'] })).toBe(true);
+    expect(calendar('Move my 3pm meeting to 4pm without changing the attendees', { attendees: ['anna@example.com'] })).toBe(true);
   });
 });
