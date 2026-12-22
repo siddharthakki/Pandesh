@@ -13,6 +13,8 @@ import { EventBroadcaster } from '../ws/broadcaster';
 import { appendMessage, createConversation } from '../domain/conversations';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
+import { createApproval } from '../domain/approvals';
+import { permissionBlockOf } from '../runtime/escalation';
 import { acquireFence } from '../domain/fence';
 import { setMemoryLearningPolicy } from '../domain/memoryLearning';
 import { resolveTimeExpression, hostTimeZone } from '../domain/timeResolution';
@@ -199,5 +201,20 @@ describe('verified completion: whole turns', () => {
     const more = await turn('Open the Wikipedia page about bamboo and save its first sentence to bamboo.txt.', undefined, browser('succeeded'));
     expect(more.outcome.state).not.toBe('answered');
     expect(more.meta('turn_unfinished')[0]).toMatchObject({ reason: 'nothing_built' });
+  });
+
+  // Live 2026-12-22: "Don't allow" on a page card was read as a weak model; a second model took over and asked for the same page again.
+  it('a declined page card is the end of it: the refusal is on the turn, so no other model is tried', async () => {
+    script = openThenSay('The page was not opened.');
+    const bridge = { ...browser('succeeded'), dispatch: async () => {
+      const own = createRequest(db, { clientId: 'desktop', currentMessage: 'capability record', requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: {}, correlationId: 'capability' } as never);
+      const record = createAttempt(db, { requestId: own.id, kind: 'baat_kar', actor: 'test' });
+      return { outcome: 'approval_required', attemptId: record.id, approval: createApproval(db, { attemptId: record.id, kind: 'mutation', summary: { toolName: 'browser_open_site' }, actor: 'test', initialResolution: 'rejected', resolvedBy: 'user' }) };
+    } };
+    const t = await turn(OPEN, undefined, bridge);
+    expect(t.meta('capability_card_not_approved')[0]).toMatchObject({ reason: 'declined' });
+    expect(t.meta('announced_step_continued')).toEqual([]);
+    expect(permissionBlockOf(db, t.attemptId)).toBe('you declined the approval');
+    expect(t.outcome.state).not.toBe('answered');
   });
 });

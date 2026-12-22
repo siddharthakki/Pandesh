@@ -6180,6 +6180,11 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           }
         });
       } catch {}
+      // The card of a capability (browser, Gmail, calendar ...) hangs on that capability's own record, not on this attempt, so
+      // permissionBlockOf could not see the answer: a declined page was tried again by another model, which asked again (live 2026-12-22).
+      if (current.status === 'rejected' || current.status === 'expired') {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'capability_card_not_approved', { approvalId, reason: current.status === 'rejected' ? 'declined' : 'no answer' }, actor);
+      }
       // Only a recorded decision is a refusal; anything else (no answer, retired) is not.
       return current.status === 'approved' ? 'approved' : current.status === 'rejected' ? 'rejected' : current.status === 'superseded' ? 'superseded' : signal?.aborted ? 'stopped' : 'timeout';
     }
@@ -9674,7 +9679,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // asks for a consequential operation to be repeated.
       const adviceInsteadOfAction = !announcesNextStep && !endsOnColon && !startsWithoutWork && !startsWithNoToolCall
         && requestKind === 'action' && !pageOpenedAsAsked() && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
-        && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !hasActiveWorker(db, conversationId, attemptId);
+        && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !hasActiveWorker(db, conversationId, attemptId)
+        && !permissionBlockOf(db, attemptId); // "Don't allow" is an answer: the model is never told to call the tool again
       if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
         try {
