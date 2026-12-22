@@ -28,7 +28,8 @@ async function turn(file: string, make: (full: string) => Promise<unknown> | voi
   });
   full = path.join(h.workspace, file); await make(full);
   const before = fs.readFileSync(full);
-  const t = await h.run(`Which region sold best in ${full}?`);
+  const changes = Array.isArray((args(full) as { operations?: unknown[] }).operations) && ((args(full) as { operations: unknown[] }).operations.length > 0);
+  const t = await h.run(changes ? `Set cell A1 in ${full} to 1 and save it as copy.xlsx` : `Which region sold best in ${full}?`);
   return { seen, t, before, full };
 }
 const workbook = async (full: string) => {
@@ -55,9 +56,23 @@ it('a question is answered although the first call was nonsense; a change that w
   };
   const asked = await run('Which region sold best in FILE?', 'North sold best with 5,672.80.');
   expect(asked.approvals).toEqual([]); expect(asked.outcome.state).toBe('answered');
+  expect(asked.toolRows.map((r) => r.toolName)).not.toContain('office_app_edit'); // sent to read_file before a card or a check
   const change = await run('Change cell A1 in FILE to Area', 'The workbook has a Summary sheet with North and South.');
   expect(change.outcome.state).toBe('failed');
   expect((await run('Please correct the region in FILE', 'It has North and South.')).outcome.state).toBe('failed');
+}, 120_000);
+
+it('"it has a password" is a full answer: no correction under it, and it is not failed', async () => {
+  const run = async (reply: string) => {
+    let step = 0; let full = '';
+    h = await createPiHarness({ capabilities: [createDocumentToolsAdapter({ browserBin: null })], script: () => { step += 1; return step === 1 ? OFFER_FAKE_TOOLS : step === 2 ? { tool: { name: 'office_app_edit', args: { app: 'excel', source: full, replace_source: true, operations: [{ op: 'set_cell', cell: 'A1', value: 'Total' }] } } } : step === 3 ? { tool: { name: 'read_file', args: { filePath: full } } } : { text: reply }; } });
+    full = path.join(h.workspace, 'locked.xlsx'); fs.writeFileSync(full, LOCKED);
+    const t = await h.run(`How many items were ordered in total in ${full}?`); await h.close(); h = undefined;
+    return t;
+  };
+  const honest = await run('I cannot answer that: locked.xlsx is protected with a password. Save a copy without it and I will read that.');
+  expect(honest.approvals).toEqual([]); expect(honest.outcome.state).toBe('answered'); expect(honest.reply).not.toMatch(/Correction|must not be trusted|PARTLY/);
+  expect((await run('locked.xlsx has a password, but there are 22 items in it.')).reply).toMatch(/must not be trusted/);
 }, 120_000);
 
 it('the same by file name only, and for a Word document', async () => {
