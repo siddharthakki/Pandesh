@@ -44,7 +44,7 @@ import { classifyRequestKind } from './makeIntent';
 import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
-import { completeFromCutOff } from './replayGuard';
+import { completeFromCutOff, notSafeToRepeat } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
@@ -318,13 +318,22 @@ export class MissionRunner {
       if (!childId) return outcome;
       let cause: ReturnType<typeof classifyTurnFailure> = 'none';
       let model: string | null = null;
+      let closed: string[] = [];
       try {
         cause = classifyTurnFailure(turnFailureFacts(db, childId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true) }));
         // The model server went away after the step had already changed something. The next run is this child's successor, so the replay
-        // guard keeps what was done from being done again; the model is what is missing, and that is waited for.
+        // guard keeps what was done from being done again; the model is what is missing, and that is waited for. Only when the guard can do that
+        // for everything the step changed: a command, a send or a delete is not run a second time on a guess.
         if (cause === 'side_effect_applied' && modelWasUnavailable(getAttempt(db, childId).failureReason ?? null)) cause = 'engine_down';
+        if (cause === 'engine_down') closed = notSafeToRepeat(db, childId, this.deps.isMutatingTool);
         model = getAttemptContext(db, childId).selectedModel ?? null;
       } catch { return outcome; }
+      if (closed.length) {
+        const reason = `it is not tried again by itself: it had already used ${closed.slice(0, 5).map((t) => t.replace(/_/g, ' ')).join(', ')}, and Pandesh cannot make sure that a second run would not do that twice. Look at what is there, then continue it`;
+        this.event(mission, 'mission_step_recovery_stopped', { step: step.idx, cause: 'side_effect_applied', reason, tools: closed, tried });
+        updateMissionStep(db, step.id, { error: `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. (${failed.error ?? 'the step failed'})`.slice(0, 600) });
+        return outcome;
+      }
       if (model && !usedModels.includes(model)) usedModels.push(model);
       let candidate: string | null = null;
       if (this.deps.nextLocalModel && tried.length < MAX_STEP_RECOVERIES && !tried.includes('escalate_model')) {

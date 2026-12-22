@@ -3,7 +3,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, unreadEarlierWrite, completeFromCutOff, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
+import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, unreadEarlierWrite, completeFromCutOff, fileSha256, notSafeToRepeat, readWhole, shasForRead, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
 import { REFUSED_PATTERN } from '../runtime/turnOutcome';
 import { openDatabase } from '../db/connection';
 import { runMigrations } from '../db/migrations';
@@ -11,6 +11,7 @@ import { createConversation, appendMessage } from '../domain/conversations';
 import { createRequest } from '../domain/requests';
 import { createAttempt, rerouteAttempt } from '../domain/attempts';
 import { startToolInvocation, completeToolInvocation } from '../domain/toolInvocations';
+import { recordExternalActionDone } from '../domain/externalActionGuard';
 
 let dir: string; let db: ReturnType<typeof openDatabase>;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-replay-')); db = openDatabase(path.join(dir, 'core.db')); runMigrations(db); });
@@ -97,12 +98,118 @@ describe('a file the cut-off attempt had already written', () => {
     expect(ask(first.id)).toBeNull(); // nothing came before
     expect(unreadEarlierWrite(db, second.id, { filePath: 'other.md' }, ws())).toBeNull();
     db.run("UPDATE attempts SET failureReason = 'Partly done: still missing x' WHERE id = ?", [first.id]);
-    expect(ask(second.id)).toBeNull(); // judged wrong: it may be done anew
+    expect(ask(second.id)).toBeNull(); // judged wrong, and nobody touched it: it may be done anew
+    fs.utimesSync(file(), new Date(), new Date(Date.now() + 60_000));
+    expect(ask(second.id)).toMatch(/changed since/); // judged wrong, but somebody has worked on it since
     db.run("UPDATE attempts SET failureReason = 'Interrupted: restart' WHERE id = ?", [first.id]);
     fs.utimesSync(file(), new Date(), new Date(Date.now() + 60_000));
-    expect(ask(second.id)).toBeNull(); // changed since (the other rules decide)
+    expect(ask(second.id)).toMatch(/changed since by somebody else.*read_file.*must be kept/);
     fs.rmSync(file());
     expect(ask(second.id)).toBeNull(); // gone
+  });
+});
+
+describe('a file that somebody changed after the earlier attempt wrote it', () => {
+  const ws = () => path.join(dir, 'ws'); const file = () => path.join(ws(), 'plan.md');
+  const call = (attemptId: string, tool: string, args: Record<string, unknown>, evidence: Record<string, unknown> = {}) => {
+    const inv = startToolInvocation(db, { attemptId, toolName: tool, argsSummary: args, actor: 't' });
+    completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't', evidence } as any);
+  };
+  const wrote = (id: string) => call(id, 'write_file', { filePath: 'plan.md', content: 'first' }, { fileSha256: { [canonicalPath('plan.md', ws())]: fileSha256(file()) } });
+  const reads = (id: string, args: Record<string, unknown> = { filePath: 'plan.md' }, whole = true) => call(id, 'read_file', args, { fileSha256: shasForRead(args, ws()), readWhole: whole });
+  const rewrite = (id: string) => unreadEarlierWrite(db, id, { filePath: 'plan.md', content: 'mine' }, ws());
+  const part = (id: string) => unreadEarlierWrite(db, id, { filePath: 'plan.md', find: 'a', replace: 'b' }, ws());
+  const edit = (text: string, keepTime = false) => { const t = fs.statSync(file()).mtime; fs.writeFileSync(file(), text); if (keepTime) fs.utimesSync(file(), t, t); };
+  const CUT = "UPDATE attempts SET failureReason = 'Interrupted: restart' WHERE id = ?"; const JUDGED = "UPDATE attempts SET failureReason = 'Partly done: still missing x' WHERE id = ?";
+  beforeEach(() => { fs.mkdirSync(ws()); fs.writeFileSync(file(), 'first'); });
+
+  it.each([['cut off', CUT], ['judged wrong', JUDGED]])('has to be read first when the earlier attempt was %s', (_n, how) => {
+    const { first, second } = chain(); wrote(first.id); db.run(how, [first.id]);
+    edit('first, and my own lines');
+    expect(rewrite(second.id)).toMatch(/plan\.md was written by this same task before, and it was changed since.*must be kept/);
+    reads(second.id);
+    expect(rewrite(second.id)).toBeNull();
+  });
+  it('is recognised by its content, not by its time', () => {
+    const { first, second } = chain(); wrote(first.id); db.run(JUDGED, [first.id]);
+    fs.utimesSync(file(), new Date(), new Date(Date.now() + 60_000));
+    expect(rewrite(second.id)).toBeNull(); // only touched
+    edit('changed at once', true);
+    fs.utimesSync(file(), new Date(0), new Date(0));
+    expect(rewrite(second.id)).toMatch(/changed since/); // an old time does not hide it
+  });
+  it('that changes again between the read and the write is read once more', () => {
+    const { first, second } = chain(); wrote(first.id); db.run(CUT, [first.id]);
+    reads(second.id); edit('somebody typed on', true);
+    expect(rewrite(second.id)).toMatch(/changed again after you read it/);
+    expect(part(second.id)).toMatch(/changed again after you read it/);
+    reads(second.id); expect(rewrite(second.id)).toBeNull();
+  });
+  it('may be written twice by the attempt that has read it, until somebody else changes it', () => {
+    const { first, second } = chain(); wrote(first.id); db.run(CUT, [first.id]); reads(second.id);
+    edit('mine'); wrote(second.id); expect(rewrite(second.id)).toBeNull();
+    edit('theirs'); expect(rewrite(second.id)).toMatch(/changed again/);
+  });
+  it('a read of some lines allows a change of a part, not a whole rewrite', () => {
+    const { first, second } = chain(); wrote(first.id); db.run(CUT, [first.id]); edit('first, and more');
+    reads(second.id, { filePath: 'plan.md' }, false);
+    expect(part(second.id)).toBeNull();
+    expect(rewrite(second.id)).toMatch(/only some lines/);
+  });
+  it('a read of several files in one call counts', () => {
+    const { first, second } = chain(); wrote(first.id); db.run(CUT, [first.id]);
+    reads(second.id, { files: [{ filePath: 'other.md' }, { filePath: './plan.md' }] });
+    expect(rewrite(second.id)).toBeNull();
+  });
+  it('is found further back in the chain, and the latest write of the chain decides', () => {
+    const { first, second } = chain(); wrote(first.id); db.run(CUT, [first.id]);
+    const third = chain().first; db.run('UPDATE attempts SET predecessorAttemptId = ? WHERE id = ?', [second.id, third.id]);
+    expect(rewrite(third.id)).toMatch(/already written/);
+    reads(second.id); edit('second'); wrote(second.id); db.run(JUDGED, [second.id]);
+    expect(rewrite(third.id)).toBeNull();
+    edit('theirs'); expect(rewrite(third.id)).toMatch(/changed since/);
+  });
+  it('a write whose end was never recorded counts as well when the file is there', () => {
+    const { first, second } = chain(); startToolInvocation(db, { attemptId: first.id, toolName: 'write_file', argsSummary: { filePath: 'plan.md', content: 'x' }, actor: 't' });
+    expect(rewrite(second.id)).toMatch(/had begun to write plan\.md.*cannot tell/);
+    fs.rmSync(file()); expect(rewrite(second.id)).toBeNull();
+  });
+  it('a read is whole only when every line reached the model', () => {
+    expect(readWhole({ startLine: 1, endLine: 5, totalLines: 5 }, 100, 12_000)).toBe(true);
+    expect(readWhole({ startLine: 1, endLine: 401, totalLines: 900 }, 100, 12_000)).toBe(false);
+    expect(readWhole({ startLine: 2, endLine: 5, totalLines: 5 }, 100, 12_000)).toBe(false);
+    expect(readWhole({ startLine: 1, endLine: 5, totalLines: 5 }, 12_001, 12_000)).toBe(false);
+    expect(readWhole({ batch: [{ startLine: 1, endLine: 5, totalLines: 5 }, null] }, 100, 12_000)).toBe(false); // one of them failed
+    expect(readWhole(undefined, 0, 12_000)).toBe(false);
+  });
+});
+
+describe('what a second run could do twice', () => {
+  const ran = (id: string, tool: string, args: Record<string, unknown> = {}, status: string = 'succeeded', text = 'ok') => {
+    const inv = startToolInvocation(db, { attemptId: id, toolName: tool, argsSummary: args, actor: 't' });
+    if (status !== 'pending') completeToolInvocation(db, inv.id, { status, actor: 't', result: { text } } as any);
+  };
+  it.each([
+    ['a file write', 'write_file', { filePath: 'a.md' }, 'succeeded', 'ok'], ['a file write without an end', 'write_file', { filePath: 'a.md' }, 'pending', ''],
+    ['a reminder without an end', 'create_reminder', { title: 'x' }, 'pending', ''], ['a read', 'read_file', { filePath: 'a.md' }, 'succeeded', 'ok'],
+    ['a plan update', 'update_plan', {}, 'succeeded', 'ok'], ['a command that only reads', 'run_checks', { command: 'git status' }, 'succeeded', 'ok'],
+    ['a delete that was refused', 'move_file', {}, 'succeeded', 'NOT DONE: the owner declined this'], ['a move that failed clearly', 'move_file', {}, 'failed', 'Error: File not found'],
+  ])('safe: %s', (_n, tool, args, status, text) => { const { first } = chain(); ran(first.id, tool, args, status, text); expect(notSafeToRepeat(db, first.id)).toEqual([]); });
+  it.each([
+    ['a command', 'run_command', { command: 'npm install left-pad' }, 'succeeded', 'ok'], ['a command that failed half way', 'run_checks', { command: 'npm run migrate' }, 'failed', 'exit 1'],
+    ['a command without an end', 'run_command', { command: 'del x' }, 'pending', ''], ['a send', 'gmail_send_draft', { draftId: 'd' }, 'succeeded', 'sent'],
+    ['a send that timed out', 'gmail_send_draft', { draftId: 'd' }, 'failed', 'Request timed out'], ['a move', 'move_file', { from: 'a', to: 'b' }, 'succeeded', 'ok'],
+    ['an event without an end', 'calendar_create_event', { title: 'x' }, 'pending', ''], ['an event that is on no record', 'calendar_create_event', { title: 'x' }, 'succeeded', 'ok'],
+    ['delegated work', 'delegate_to_agent', { agent: 'coding' }, 'succeeded', 'ok'],
+  ])('not safe: %s', (_n, tool, args, status, text) => { const { first } = chain(); ran(first.id, 'write_file', { filePath: 'a.md' }); ran(first.id, tool, args, status, text); expect(notSafeToRepeat(db, first.id)).toEqual([tool]); });
+  it('an event that finished and is on record is safe; a tool only Core knows to change something is not', () => {
+    const { first, second } = chain(); const args = { title: 'Dentist', start: '2027-01-05T09:00' };
+    ran(first.id, 'calendar_create_event', args); recordExternalActionDone(db, { attemptId: first.id, connectorId: 'google-calendar', toolName: 'calendar_create_event', arguments: args });
+    expect(notSafeToRepeat(db, first.id)).toEqual([]);
+    expect(findPriorTwin(db, second.id, 'calendar_create_event', { title: 'dentist', start: '2027-01-05T09:00' })?.kind).toBe('done'); // which is why
+    ran(first.id, 'some_plugin_tool');
+    expect(notSafeToRepeat(db, first.id)).toEqual([]);
+    expect(notSafeToRepeat(db, first.id, (t) => t === 'some_plugin_tool')).toEqual(['some_plugin_tool']);
   });
 });
 
