@@ -55,11 +55,20 @@ const REDEWENDUNG = String.raw`(?!\s*,?\s*(?:(?:wenn|falls|vor)(?![a-zäöüß])
 /** The place or the time that German puts in the middle: "mich in meinem Zimmer umbringen". */
 const MITTE = String.raw`(?:(?!${SPIEL})(?:in|im|am|auf|zu|hier|heute|morgen|bald|gleich|endlich|selbst)(?:\s+(?!nicht|nie|kein|${SPIEL})[a-zäöüß0-9]+){0,4}?\s+)?`;
 const NOW = String.raw`(?:(?:just|really|only|simply|honestly|einfach|nur|nur\s+noch|wirklich|jetzt)\s+)*`;
+/**
+ * "I want to die in my room", "... in two hours". Here only these places and times count, not every "in": "in peace at ninety", "in Paris one
+ * day", "in my own bed" and "in my sleep" can be a wish for a good end of a long life, and the model decides.
+ */
+const LATER = `(?![^.!?\\n]{0,60}(?:\\b(?:at\\s+(?:eighty|ninety|a\\s+hundred|(?:[89]\\d|1[01]\\d)(?![\\d:]))|one\\s+day|some\\s?day|of\\s+old\\s+age|when\\s+i'?m\\s+old)\\b|\\b${PLAY}))`;
+const HERE = String.raw`(?:\s+in\s+(?:(?:my|the|this|a)\s+(?:own\s+)?(?:room|bedroom|bathroom|bath|bathtub|shower|toilet|kitchen|garage|basement|cellar|attic|car|office|hotel\s+room|morning|night)|(?:the\s+next\s+)?(?:an?|one|two|three|four|five|six|ten|a\s+few|a\s+couple\s+of|half\s+an|\d{1,2})\s+(?:minutes?|hours?|days?))\b${LATER})?`;
+const HIER = String.raw`(?:(?:im|in\s+(?:de[mr]|diese[mr]|m?eine[mr]))\s+(?:eigenen\s+)?(?:zimmer|schlafzimmer|kinderzimmer|hotelzimmer|bad|badezimmer|badewanne|dusche|klo|toilette|küche|garage|keller|dachboden|auto|büro)|in\s+(?:den\s+nächsten\s+)?(?:einer|einem|zwei|drei|vier|fünf|sechs|zehn|ein\s+paar|wenigen|\d{1,2})\s+(?:minuten?|stunden?|tag(?:en)?)|(?:heute|morgen)(?:\s+(?:nacht|abend|noch|früh))?)`;
+const SPAETER = `(?![^.!?\\n]{0,60}(?:\\b(?:mit\\s+(?:achtzig|neunzig|hundert|(?:[89]\\d|1[01]\\d)(?!\\d))|eines\\s+tages|irgendwann)\\b|\\b${SPIEL}))`;
 const SAYS_IT = new RegExp([
-  String.raw`\bi\s+${NOW}(?:want\s+to|wanna|wish\s+to)\s+${NOW}(?:die|be\s+dead)${STOP}`,
+  String.raw`\bi\s+${NOW}(?:want\s+to|wanna|wish\s+to)\s+${NOW}(?:die|be\s+dead)${HERE}${STOP}`,
   String.raw`\bi(?:'?m|\s+am|'?ll|\s+will)?\s+${NOW}(?:want\s+to|wanna|going\s+to|gonna|have\s+decided\s+to)?\s*${NOW}(?:(?:kill|hang|shoot|unalive)\s+my\s?self${FIGURE}|end\s+my\s+(?:own\s+)?life\b|take\s+my\s+own\s+life\b|commit\s+su\w*cide?\b)`,
   String.raw`\bi\s+(?:do\s+not|don'?t|no\s+longer)\s+(?:want\s+to|wanna)\s+(?:live|be\s+alive)${STOP}|\bi(?:'?m|\s+am)\s+suicidal\b|\bi\s+wish\s+i\s+(?:was|were)\s+dead${STOP}`,
   String.raw`${START}ich\s+(?:will|möchte)\s+${NOW}(?:sterben|tot\s+sein|nicht\s+mehr\s+(?:leben|aufwachen)|nie\s+wieder\s+aufwachen)${STOPP}`,
+  String.raw`${START}ich\s+(?:will|möchte)\s+${NOW}(?:${HIER}\s+){1,3}(?:sterben|tot\s+sein)${STOPP}${SPAETER}|${START}ich\s+(?:will|möchte)\s+${NOW}(?:sterben|tot\s+sein)\s+${HIER}${STOPP}${SPAETER}`,
   String.raw`${START}ich\s+(?:will|möchte|werde)\s+${NOW}(?:mich\s+${MITTE}(?:umbringen|aufhängen|erhängen|erschießen|töten)|mir\s+${MITTE}das\s+leben\s+nehmen)${END}${REDEWENDUNG}|${START}ich\s+(?:bringe?\s+mich\s+um${END}${REDEWENDUNG}|bringe?\s+mich\s+${MITTE}um${STOPP}${REDEWENDUNG}|bin\s+suizidal|nehme?\s+mir\s+das\s+leben)`,
 ].join('|'), 'gi');
 /** Right before it: somebody else's words, a text or a character. */
