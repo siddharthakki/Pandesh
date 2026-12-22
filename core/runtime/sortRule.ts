@@ -5,11 +5,14 @@
  * checked: went beyond the item". But a wrong "checked" is far worse than a missing one, so this is an allow-list for the plain case only:
  *  - the request is understood word for word: one source folder, folders with their file types, and nothing else. Any word that is not
  *    known here (but, copy, keep, only, except, a single file, a second folder) means: no rule, and the work stays "not checked";
- *  - Core saw the folder before the first move, every move of the turn started there and followed the rule, and afterwards every file of
+ *  - in a list the person's own line says the same as the brief: an exception that the planner dropped is not lost;
+ *  - Core saw the folder at the start of the turn, every move of the turn started there and followed the rule, and afterwards every file of
  *    before is found again, unchanged, in its place, with nothing left over.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { CoreDatabase } from '../db/connection';
+import { personsWordsFor } from './personsLines';
 import type { CallVerification } from './turnOutcome';
 
 export interface PlainSort {
@@ -28,6 +31,12 @@ const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, fiv
 const PLAIN = new Set(('sort sorted move moved put organize organise organized the all every each of in into to from by and or with are is its their respective corresponding type types '
   + 'extension extensions based on according file files folder folders subfolder subfolders directory directories them please inside '
   + 'sortiere sortieren verschiebe verschieben lege ordne die der das den dem im in nach und oder alle aus von mit ihrem ihrer dateityp typ endung datei dateien ordner ordnern unterordner unterordnern verzeichnis bitte sie sind').split(' '));
+/** Words that may stand after "folder" or "into" without being the name of a folder. Any other plain word there ("the folder sorted", "into all") could be one. */
+const NO_NAME_AFTER_FOLDER = new Set('in into to from by and or with are is inside im nach und oder aus von mit sind the a der die das den dem'.split(' '));
+const NO_NAME_BEFORE_FOLDER = new Set('the a each its their respective corresponding inside in into of'.split(' '));
+const NO_NAME_AFTER_INTO = new Set('the a each its their them respective corresponding folder folders subfolder subfolders directory directories type types extension extensions and or der die das den dem ihrem ihrer ordner ordnern unterordner unterordnern verzeichnis dateityp typ endung und oder'.split(' '));
+/** Where a target folder with its types, and the source folder, stood in the text. */
+const TARGET = ' ■ '; const SOURCE = ' ▲ ';
 const UNCHANGED = /\bwithout\s+(?:changing|altering|modifying)\s+(?:them|the files|their contents?|anything(?: in them)?)|\b(?:and\s+)?change nothing(?: in them)?|\bdo not change (?:them|the files|their contents?)|\bohne sie zu (?:ver)?ändern|\bändere nichts(?: daran| darin)?/giu;
 
 const N = String.raw`(?:["'“„‘\x60]([^"'“”„‘’\x60\n\\/]{1,60})["'“”’\x60]|([\p{L}\p{N}_-]{2,40}))`;
@@ -53,7 +62,7 @@ export function plainSortOf(request: string | null | undefined): PlainSort | nul
       if (!key || !types.length || !types.every((t) => TYPES.has(t))) return m[0];
       if (PLAIN.has(key)) bad = true;
       const set = folders.get(key) ?? new Set<string>(); types.forEach((t) => set.add(t)); folders.set(key, set);
-      return ' ';
+      return TARGET;
     });
   };
   take(IN_BRACKETS, (m) => m[1] ?? m[2], (m) => m[3]);
@@ -67,11 +76,19 @@ export function plainSortOf(request: string | null | undefined): PlainSort | nul
   const sources = new Set<string>();
   const source = (quoted: string | undefined, bare: string | undefined): boolean => {
     const name = (quoted ?? bare ?? '').trim().toLowerCase();
-    if (!name || (!quoted && (PLAIN.has(name) || name in NUMBERS)) || folders.has(name)) return false;
+    if (!name || folders.has(name)) return false;
+    if (!quoted && (PLAIN.has(name) || name in NUMBERS)) { if (!glue.has(name)) bad = true; return false; }
     sources.add(name); return true;
   };
-  for (const re of [SOURCE_AFTER, SOURCE_BEFORE]) text = text.replace(re, (...a) => (source(a[1] as string, a[2] as string) ? ' folder ' : a[0] as string));
-  if (sources.size > 1) return null;
+  let glue = NO_NAME_AFTER_FOLDER;
+  text = text.replace(SOURCE_AFTER, (...a) => (source(a[1] as string, a[2] as string) ? SOURCE : a[0] as string));
+  glue = NO_NAME_BEFORE_FOLDER;
+  text = text.replace(SOURCE_BEFORE, (...a) => (source(a[1] as string, a[2] as string) ? SOURCE : a[0] as string));
+  if (bad || sources.size > 1) return null;
+  const ARTICLES = String.raw`(?:(?:the|a|den|der|die|das|dem|folder|directory|ordner|verzeichnis)\s+)*`;
+  // The wrong way round: "from images (png) into the folder inbox".
+  if (new RegExp(`(?<!\\p{L})(?:from|aus|von|(?:files?|dateien)\\s+in)\\s+${ARTICLES}■|(?<!\\p{L})(?:into|to|nach|in\\s+den|in\\s+das)\\s+${ARTICLES}▲`, 'iu').test(text)) return null;
+  for (const m of text.matchAll(/(?<!\p{L})(?:into|to|nach|in)\s+(\p{L}+)/giu)) { const w = m[1].toLowerCase(); if ((PLAIN.has(w) || w in NUMBERS) && !NO_NAME_AFTER_INTO.has(w) && !new RegExp(`^\\s+(?:sub)?(?:folders|unterordnern?)`, 'i').test(text.slice(m.index! + m[0].length))) return null; }
   const [only] = sources;
 
   const counts = new Set<number>();
@@ -83,7 +100,7 @@ export function plainSortOf(request: string | null | undefined): PlainSort | nul
   text = text.replace(/(?<![\p{L}\p{N}.])(\d{1,3}|\p{L}+)\s+(?=(?:sub)?folders\b|unterordner\b)/giu, (whole, n: string) => (Number(n) === folders.size || NUMBERS[n.toLowerCase()] === folders.size ? ' ' : whole));
 
   // Whatever is left must be plain: known words, and the folders already named.
-  const known = (w: string) => PLAIN.has(w) || folders.has(w) || w === only;
+  const known = (w: string) => w === '■' || w === '▲' || PLAIN.has(w) || folders.has(w) || w === only;
   for (const q of text.matchAll(/["'“„‘\x60]([^"'“”„‘’\x60\n]{1,60})["'“”’\x60]/gu)) if (!known(q[1].trim().toLowerCase())) return null;
   for (const name of [...folders.keys(), ...(only ? [only] : [])].filter((k) => /[^\p{L}\p{N}_-]/u.test(k))) text = text.toLowerCase().split(name).join(' ');
   if (!text.split(/[\s,.;:"'“”„‘’\x60]+/).filter(Boolean).every((w) => known(w.toLowerCase()))) return null;
@@ -94,27 +111,34 @@ const typeOf = (file: string) => path.extname(file).slice(1).toLowerCase();
 const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const folderOf = (sort: PlainSort, selected: string) => (sort.source ? path.join(selected, sort.source) : selected);
 
+/** The rule for this attempt: from its request, and in a list only when the person's own line orders the same. */
+export function sortFor(db: CoreDatabase, attemptId: string, request: string | null | undefined): PlainSort | null {
+  const sort = plainSortOf(request);
+  if (!sort) return null;
+  const person = personsWordsFor(db, attemptId);
+  if (person.own) return sort;
+  const line = person.line ? plainSortOf(person.line) : null;
+  const written = (s: PlainSort) => JSON.stringify([s.source, [...s.folders].map(([k, v]) => [k, [...v].sort()]).sort()]);
+  if (!line || written(line) !== written(sort) || (line.count !== null && sort.count !== null && line.count !== sort.count)) return null;
+  return { ...sort, count: line.count ?? sort.count };
+}
+
 /** This move is one the plain request spells out: out of its one source folder, under the same name, into the subfolder for its type. */
-export function moveFollowsRule(from: string, to: string, request: string | null | undefined, selectedFolder: string | null | undefined): boolean {
-  const sort = selectedFolder && path.isAbsolute(from) && path.isAbsolute(to) ? plainSortOf(request) : null;
-  if (!sort) return false;
-  const source = folderOf(sort, selectedFolder!);
+export function moveFollowsRule(from: string, to: string, sort: PlainSort | null, selectedFolder: string | null | undefined): boolean {
+  if (!sort || !selectedFolder || !path.isAbsolute(from) || !path.isAbsolute(to)) return false;
+  const source = folderOf(sort, selectedFolder);
   return same(path.dirname(from), source) && same(path.dirname(path.dirname(to)), source) && path.basename(from) === path.basename(to)
     && (sort.folders.get(path.basename(path.dirname(to)).toLowerCase())?.has(typeOf(from)) ?? false);
 }
 
-/** Watches the moves of one turn: the folder as it was before the first one, and what became of it. */
+/** Watches the moves of one turn: the folder as it was when the turn began, and what became of it. */
 export class SortWatch {
   private before: Map<string, { size: number; time: number }> | null = null;
   private broken = false;
-  private readonly sort: PlainSort | null;
-  constructor(private readonly request: string, private readonly selected: string | null) { this.sort = selected ? plainSortOf(request) : null; }
-
-  /** Call right before a file is moved. */
-  start(): void {
-    if (!this.sort || this.before || this.broken) return;
+  constructor(private readonly sort: PlainSort | null, private readonly selected: string | null) {
+    if (!sort || !selected) { this.sort = null; return; }
     try {
-      const folder = folderOf(this.sort, this.selected!); const found = new Map<string, { size: number; time: number }>();
+      const folder = folderOf(sort, selected); const found = new Map<string, { size: number; time: number }>();
       for (const e of fs.readdirSync(folder, { withFileTypes: true })) {
         if (e.isFile()) { const s = fs.statSync(path.join(folder, e.name)); found.set(e.name, { size: s.size, time: s.mtimeMs }); }
         // A folder that is there already may hold files the request also means, or files of an earlier try: Core cannot count those.
@@ -128,7 +152,7 @@ export class SortWatch {
   /** The move's own check, with what this adds: it follows the rule, and (after the last one) the whole folder does. */
   done(v: CallVerification, plan: { from: string; to: string }): CallVerification {
     if (!this.sort) return v;
-    if (!v.ok || !this.before || !moveFollowsRule(plan.from, plan.to, this.request, this.selected)) { this.broken = true; return v; }
+    if (!v.ok || !this.before || !moveFollowsRule(plan.from, plan.to, this.sort, this.selected)) { this.broken = true; return v; }
     const sorted = this.broken ? null : this.complete();
     return { ...v, checks: [...v.checks, { name: 'place_as_requested', ok: true }, ...(sorted ? [{ name: 'folder_sorted_as_requested', ok: true, detail: sorted }] : [])] };
   }

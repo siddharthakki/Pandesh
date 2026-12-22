@@ -23,7 +23,7 @@ import type { CoreDatabase } from '../db/connection';
 import { notCompared } from './derivedContent';
 import { classifyEffect, type JournalRef } from '../domain/toolJournal';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
-import { moveFollowsRule } from './sortRule';
+import { moveFollowsRule, sortFor, type PlainSort } from './sortRule';
 import type { JudgedTurn } from './turnOutcome';
 import { isConsequentialTool } from './turnOutcome';
 
@@ -256,7 +256,7 @@ function insideSelectedFolder(file: string, folder: string | null | undefined): 
  * Deterministic extras are final: the judge only ever sees candidates, so it cannot clear a violation found here; without a
  * judge, candidates stay "not assessed" (never "within").
  */
-export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = [], selectedFolder: string | null = null): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
+export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = [], selectedFolder: string | null = null, sort: PlainSort | null = null): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
   const named = uniq([...namedInputs(requestText), ...attachments]);
   const extras: ScopeExtra[] = [];
   const candidates: ScopeCandidate[] = [];
@@ -272,7 +272,7 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
   const neighbours: string[] = [];
   // A move the request spells out ("images (png, jpg)") is in scope by the facts. Any other move is told to the judge as a move: called "changed
   // the existing file", twelve ordered moves were all judged as not asked for ("move them, change nothing in them", live 2026-12-22).
-  const spelledOut = (f: string) => { const from = moves.get(norm(f)); return Boolean(from && moveFollowsRule(from, f, requestText, selectedFolder)); };
+  const spelledOut = (f: string) => { const from = moves.get(norm(f)); return Boolean(from && moveFollowsRule(from, f, sort, selectedFolder)); };
   const modified = evidence.filesModified.filter((f) => !created.has(norm(f)) && !spelledOut(f));
   if (named.length) {
     const bare = new Set(named.filter((n) => !/[\\/]/.test(n) && !/^[a-z]:/i.test(n)).map(norm));
@@ -409,7 +409,7 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   });
   const hashes = fingerprints(evidence);
   if (hashes) evidence.fileHashes = hashes;
-  const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? [], input.selectedFolder ?? null);
+  const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? [], input.selectedFolder ?? null, sortFor(input.db, input.attemptId, input.requestText));
   const incomplete = (evidence.unjournaledCalls ?? 0) > 0;
   const scope: ReceiptDimensions['scope'] = {
     result: extras.length ? 'exceeded' : candidates.length || incomplete ? 'not_assessed' : 'within',

@@ -5,11 +5,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { openCoreDatabase } from '../db/openCore';
+import { createConversation } from '../domain/conversations';
+import { startDelegation } from '../domain/delegation';
+import { createMission, updateMission, updateMissionStep } from '../domain/missions';
 import { submitRequest } from '../domain/submission';
 import { verifyFileMove } from '../runtime/callVerifiers';
 import { closeItem, itemInstructions } from '../runtime/missionList';
 import { scopeJudgePrompt } from '../runtime/scopeJudge';
-import { plainSortOf, SortWatch } from '../runtime/sortRule';
+import { plainSortOf, sortFor, SortWatch } from '../runtime/sortRule';
 import { evaluateTurnOutcome, judgeTurn } from '../runtime/turnOutcome';
 import { buildTurnReceipt, collectTurnEvidence, partitionScope } from '../runtime/turnReceipt';
 
@@ -25,6 +28,7 @@ describe('a plain sorting request', () => {
     ['Sort the 4 files in the folder "scans" into two subfolders: letters (pdf), pictures (jpg, png). Change nothing in them.', { source: 'scans', count: 4, letters: 'pdf', pictures: 'jpg png' }],
     ["Sort the files in the 'mail' folder into 'letters' (pdf) and 'tables' (xlsx, csv).", { source: 'mail', count: null, letters: 'pdf', tables: 'csv xlsx' }],
     ['Sortiere die 3 Dateien im Ordner eingang in Unterordner: "Tabellen" (xlsx, csv), "Texte" (txt).', { source: 'eingang', count: 3, tabellen: 'csv xlsx', texte: 'txt' }],
+    ['Sort the 12 files in the folder "inbox" into four subfolders of "inbox": images (png, jpg), documents (txt), data (csv), audio (wav, mp3). Move them, change nothing in them.', { source: 'inbox', count: 12, images: 'jpg png', documents: 'txt', data: 'csv', audio: 'mp3 wav' }],
     ['Move the mp3 and wav files into music, mp4 into films', { source: null, count: null, music: 'mp3 wav', films: 'mp4' }],
     // The text an item really has, with what Core puts around it (run 6 of the acceptance).
     [wrapped("Sort 12 files in the 'inbox' folder into four subfolders: 'images' (png, jpg), 'documents' (txt), 'data' (csv), and 'audio' (wav, mp3). Move the files without changing them.", "All 12 files from the 'inbox' directory are moved into their respective subfolders: images, documents, data, or audio."), { source: 'inbox', count: 12, images: 'jpg png', documents: 'txt', data: 'csv', audio: 'mp3 wav' }],
@@ -36,19 +40,22 @@ describe('a plain sorting request', () => {
     'Copy the png files in the folder pics into images (png). Keep the originals.', 'Kopiere die png Dateien im Ordner pics in den Ordner bilder', 'Sort the files in inbox and in archive into images (png), texts (txt)',
     'Sort the files in the folder inbox and in the folder archive into images (png), texts (txt)', 'Move the old files into archive', 'Move only the png files in the folder pics into images (png)', 'Move the png files in the folder pics into images except the logo',
     'Sort the files in the folder pics into images (png), rest (all others)', 'Sort the files in the folder pics into images (png) and photos (png)', 'Move a.png in the folder pics into images (png)', 'Do not sort the files in the folder pics into images (png)',
+    // A second folder whose name is a plain word, and the rule read the wrong way round.
+    'Sort the files in the folder inbox into the folder sorted: images (png), documents (txt)', 'Sort the files in the folder inbox into the folder all: images (png), documents (txt)', 'Sort the files in the folder inbox into sorted: images (png), documents (txt)',
+    'Sortiere die Dateien im Ordner eingang in den Ordner alle: Bilder (png), Texte (txt)', 'Move png to images in the folder inbox and put them all in the files folder', 'Move the files from images (png) into the folder inbox', 'Verschiebe die Dateien aus Bilder (png) in den Ordner eingang', 'Move the files in images (png) to the folder inbox',
     'Sort the 3 files in the folder pics into images (png), and the 2 files too', 'Sort the files in the folder pics into images (png) and delete the empty ones', 'What does images (png) mean?', 'One row per invoice (number, supplier, amount) and a total row', '',
   ])('is not taken for one: %s', (text) => { expect(plainSortOf(text)).toBeNull(); });
 });
 
 /** Moves files the way the tool does, and judges and closes the item as a real run would. */
-function run(request: string, folder: string, files: string[], moves: Array<[name: string, sub: string]>, between: (root: string) => void = () => undefined) {
+function run(request: string, folder: string, files: string[], moves: Array<[name: string, sub: string]>, between: (root: string) => void = () => undefined, before: (root: string) => void = () => undefined) {
   const root = path.join(dir, folder); fs.mkdirSync(root, { recursive: true });
   for (const f of files) { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), f); }
-  const watch = new SortWatch(request, dir);
+  const watch = new SortWatch(plainSortOf(request), dir); if (moves.length > 2) before(root);
   const req = submitRequest(db, { clientId: 'c', currentMessage: request, requestedMode: 'baat_kar', conversationId: null, workspaceRoot: dir, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `corr-${Math.random()}`, toolPermissionPolicy: {} } as unknown as Parameters<typeof submitRequest>[1]);
   const att = req.attempt.id;
   const calls = moves.map(([name, sub], i) => {
-    const from = path.join(root, name); const to = path.join(root, sub, name); watch.start(); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(from, to); if (i === moves.length - 2 || moves.length === 1) between(root);
+    const from = path.join(root, name); const to = path.join(root, sub, name); fs.mkdirSync(path.dirname(to), { recursive: true }); fs.renameSync(from, to); if (i === moves.length - 2 || moves.length === 1) between(root);
     const args = { from: `${folder}/${name}`, to: `${folder}/${sub}/${name}` };
     db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt) VALUES (?, ?, ?, ?, ?, ?, ?)', [`inv${i}`, att, 'move_file', '{}', 'succeeded', new Date(1000 + i).toISOString(), new Date(1000 + i).toISOString()]);
     db.run('INSERT INTO tool_execution_journal (invocationId, attemptId, toolName, argsJson, status, effect, refsJson, startedAt, endedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -96,6 +103,27 @@ describe('a sorting job', () => {
     }
   });
 
+  it('is not when a file vanished after the turn began, before the first move', () => {
+    const r = run(REQUEST.replace('4 ', ''), 'scans', FILES, [['a.pdf', 'letters'], ['b.jpg', 'pictures'], ['c.png', 'pictures']], undefined, (root) => fs.rmSync(path.join(root, 'd.pdf')));
+    expect(r.item.status).toBe('unverified');
+  });
+
+  it('in a list the person\'s own line decides: an exception the planner dropped is not lost', () => {
+    const BRIEF = 'Sort the files in the folder "scans" into letters (pdf), pictures (jpg, png)';
+    const ruleWith = (line: string | null) => {
+      const ask = (text: string) => submitRequest(db, { clientId: 'c', currentMessage: text, requestedMode: 'baat_kar', conversationId: createConversation(db, { mode: 'baat_kar', actor: 'test' }).id, workspaceRoot: dir, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `corr-${Math.random()}`, toolPermissionPolicy: {} } as unknown as Parameters<typeof submitRequest>[1]);
+      const lead = ask(line === null ? 'Sort my scans tonight' : `Work through this list:\n1. ${line}\n2. Water the plants`);
+      const m = createMission(db, { conversationId: lead.request.conversationId!, parentAttemptId: lead.attempt!.id, clientId: 'c', objective: 'Do the jobs of the list', workspaceRoot: dir, list: { maxWorkMs: 3_600_000, until: null }, steps: [{ agentId: 'operations', title: 'sort', brief: BRIEF, doneWhen: 'the files are sorted' }, { agentId: 'operations', title: 'plants', brief: 'Water the plants today', doneWhen: 'they are watered' }] });
+      const child = startDelegation(db, { parentAttemptId: lead.attempt!.id, toAgentId: 'operations', brief: BRIEF, clientId: 'c', defaults: {}, workspaceRoot: dir, conversation: 'own' }).attemptId!;
+      updateMissionStep(db, m.steps[0].id, { status: 'running', childAttemptId: child });
+      const rule = sortFor(db, child, BRIEF); updateMission(db, m.id, { status: 'cancelled' }); return rule;
+    };
+    expect(ruleWith('Sort the 4 files in the folder scans into two subfolders of scans: letters (pdf), pictures (jpg, png). Change nothing in them.')).toMatchObject({ source: 'scans', count: 4 });
+    expect(ruleWith('Sort the files in the folder scans into letters (pdf), pictures (jpg, png), but leave logo.png')).toBeNull();
+    expect(ruleWith('Sort the files in the folder scans into letters (pdf), pictures (jpg)')).toBeNull();
+    expect(ruleWith(null)).toBeNull();
+  });
+
   it('the same folder name somewhere else is not the folder', () => {
     fs.mkdirSync(path.join(dir, 'old', 'scans'), { recursive: true });
     expect(run(REQUEST, 'old/scans', FILES, [['a.pdf', 'letters'], ['b.jpg', 'pictures'], ['c.png', 'pictures'], ['d.pdf', 'letters']]).item.status).toBe('unverified');
@@ -117,7 +145,7 @@ describe('a sorting job', () => {
     const r = run(REQUEST, 'scans', ['a.pdf'], [['a.pdf', 'letters']]); const file = path.join(dir, 'scans', 'letters', 'a.pdf');
     db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt) VALUES ('w', ?, 'write_file', '{}', 'succeeded', ?, ?)", [r.att, new Date().toISOString(), new Date().toISOString()]);
     db.run("INSERT INTO tool_execution_journal (invocationId, attemptId, toolName, argsJson, status, effect, refsJson, startedAt, endedAt) VALUES ('w', ?, 'write_file', '{}', 'succeeded', 'modified', ?, ?, ?)", [r.att, JSON.stringify([{ kind: 'file', id: file, role: 'modified' }]), new Date().toISOString(), new Date().toISOString()]);
-    const c = partitionScope(collectTurnEvidence(db, r.att), REQUEST, [], dir).candidates;
+    const c = partitionScope(collectTurnEvidence(db, r.att), REQUEST, [], dir, plainSortOf(REQUEST)).candidates;
     expect(c).toHaveLength(1); expect(c[0].movedFrom).toBeUndefined();
   });
 });

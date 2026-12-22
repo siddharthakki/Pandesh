@@ -13,7 +13,8 @@ import type { TurnFailureCause } from './routing/failureCause';
 import type { TurnReceipt } from './turnReceipt';
 import { checkedWords } from '../shared/receiptView';
 import { writeTextFileAtomic } from './fileWriteStyle';
-import { needsOf, personsLines } from './itemNeeds';
+import { needsOf } from './itemNeeds';
+import { personsLines } from './personsLines';
 import { fileSha256 } from './replayGuard';
 
 export const DEFAULT_LIST_WORK_MS = 8 * 60 * 60_000;

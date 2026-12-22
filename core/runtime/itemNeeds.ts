@@ -7,25 +7,12 @@
  * caught, and none has to be: a need that is only claimed keeps the order, and the item runs. Its agent is told what is not done and to say
  * "open" instead of inventing it, and the person reads in the report that it ran although the other one is open.
  */
-import type { CoreDatabase } from '../db/connection';
 import type { Mission, MissionStep } from '../domain/missions';
 import { fileRoleInRequest } from './callVerifiers';
 import { namedInputs } from './turnReceipt';
 
-/** One job on its own line: "1. ..." or "- ...". */
-export const LIST_LINE = /^[ \t]*(?:\d{1,3}[.)]|[-*•])[ \t]+(\S.*)$/gm;
-
-/** The person's own lines, one per item, or none when they do not match the items one to one. */
-export function personsLines(db: CoreDatabase, m: Pick<Mission, 'parentAttemptId' | 'steps'>): string[] {
-  try {
-    const text = db.get<{ t: string }>('SELECT r.currentMessage AS t FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [m.parentAttemptId])?.t ?? '';
-    const lines = [...text.matchAll(LIST_LINE)].map((x) => x[1].trim());
-    return lines.length === m.steps.length ? lines : [];
-  } catch { return []; }
-}
-
 const NUMBERS = String.raw`\d{1,3}(?:\s*(?:,|&|and|und|or|oder|-|–|to|bis)\s*(?:and\s+|und\s+)?\d{1,3})*`;
-const RESULT = String.raw`(?:results?|outputs?|findings|ergebnis\p{L}*)`; const ITEM = String.raw`(?:jobs?|tasks?|items?|aufgaben?|aufträge?|auftrag)`; const STEP = String.raw`(?:steps?|points?|numbers?|schritte?n?|punkte?n?|nummern?)`;
+const RESULT = String.raw`(?:results?|outputs?|answers?|findings|antwort\p{L}*|ergebnis\p{L}*)`; const ITEM = String.raw`(?:jobs?|tasks?|items?|aufgaben?|aufträge?|auftrag)`; const STEP = String.raw`(?:steps?|points?|numbers?|schritte?n?|punkte?n?|nummern?)`;
 const FROM = String.raw`(?:from|of|in|with|by|using|use|and|aus|von|mit|in|und)`;
 /** Not "item 1 of the agenda", "points 1 to 3 of the contract": those are parts of something else. */
 const OF_THIS_LIST = String.raw`(?!\s*(?:\.\d|(?:of|von|der|des)\s+(?!(?:this|the|my|your|dieser|der|meiner)\s+list)\S))`;
