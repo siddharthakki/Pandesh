@@ -46,16 +46,29 @@ export function missionRoster(db: CoreDatabase, knownToolNames?: readonly string
  * brief needs those tools is refused for any specialist that does not hold them. Null = fine.
  */
 const MAILBOX_SORT_TOOLS = ['gmail_plan_changes', 'gmail_apply_plan'];
+/** "inbox" as a folder on this PC: in a path, next to "folder", or in quotes with files in the same sentence. */
+const INBOX_FOLDER = /[\\/]inbox\b|\binbox[\\/]|\binbox\b['"`’”]?\s+(?:sub)?(?:folder|directory|dir)\b|\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox\b|\bfiles?\b[^.\n]{0,40}['"`‘“]inbox['"`’”]/i;
+/** "There is no email in this job", "do not use any gmail tool": the plan says that it is not about mail. */
+const NOT_ABOUT_MAIL = /\b(?:no|not|never|without|isn't|don't)\b[^.;\n]{0,60}\b(?:gmail|e-?mails?|mailbox|mail)\b[^.;\n]*/gi;
 const MAILBOX_SORT_INTENT = /\b(?:gmail|inbox|mailbox)\b[^.\n]{0,80}\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter|filter)\w*|\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter)\w*\b[^.\n]{0,80}\b(?:gmail|inbox|mailbox)\b/i;
 
-export function mailboxSortStepRefusal(brief: string, agentTools: readonly string[]): string | null {
+/**
+ * The refusal only saves a specialist from work it has no tools for; it guards nothing (no specialist holds the Gmail tools). So a folder
+ * that happens to be called "inbox" must never cause it: on 22 Dec 2026 "sort the 12 files in 'inbox' into subfolders" was refused as
+ * Gmail work, and a right plan of the local model went to a bigger one, which was refused twice as well.
+ */
+export function mailboxSortStepRefusal(brief: string, agentTools: readonly string[], folder?: string | null): string | null {
   const names = MAILBOX_SORT_TOOLS.filter((t) => new RegExp(`\\b${t}\\b`).test(brief));
-  const needs = names.length > 0 || MAILBOX_SORT_INTENT.test(brief);
+  const inboxFolder = INBOX_FOLDER.test(brief) || Boolean(folder && isFolder(path.join(folder, 'inbox')));
+  const about = brief.replace(NOT_ABOUT_MAIL, ' ').replace(/\binbox\b/gi, (w) => (inboxFolder ? 'folder' : w));
+  const needs = names.length > 0 || MAILBOX_SORT_INTENT.test(about);
   if (!needs) return null;
   const holds = (tool: string) => agentTools.some((p) => (p.endsWith('*') ? tool.startsWith(p.slice(0, -1)) : p === tool));
   if (MAILBOX_SORT_TOOLS.some(holds)) return null;
   return 'sorting the mailbox needs the Gmail preview and apply tools (gmail_plan_changes, gmail_apply_plan), which no specialist has; the lead does it in this chat instead, with the plan shown to the user for approval before anything changes';
 }
+
+function isFolder(p: string): boolean { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
 
 function rosterText(roster: RosterEntry[]): string {
   return roster.filter((r) => r.ready).map((r) => `${r.id}: ${r.role}${r.online ? ' [may go online, with the user\'s OK]' : ' [local only]'}${r.canRunCommands ? ' [can run programs and commands]' : ' [cannot run programs or commands]'}`).join('; ');
@@ -161,12 +174,44 @@ export function wantsBackgroundWork(request: string | null | undefined, state: {
   const text = String(request ?? '').replace(/\s+/g, ' ').trim();
   if (text.length < 40) return false;
   if (/\b(?:don't|do not|no need to|not)\b[^.?!]{0,30}\b(?:background|meanwhile)\b/i.test(text)) return false;
-  if (ASKS_FOR_BACKGROUND.test(text)) return true;
+  if (ASKS_FOR_BACKGROUND.test(text) || wantsListWork(request)) return true;
   // "While that runs: what is the capital of Japan?" points at work that is already running (Build 180 in production:
   // the question started a second, duplicate mission and was never answered). With a mission running, such a phrase
   // alone asks for nothing new; with none running, it describes how the work in this very message should be done.
   return !state.missionRunning && REFERS_TO_RUNNING_WORK.test(text);
 }
+
+/**
+ * The user gives several numbered jobs and says to work through them, or that they will be away meanwhile. Done in the chat, the first card
+ * would wait for a person who is not there (live 2026-12-22: "work through this list ... I will not be here" stopped after a minute at the card
+ * for the first of twelve files). A list asks once at its start. At least two numbered jobs, each on its own line: a question that contains
+ * the word "list" is none. That the person is away, or wants things "one after another", counts only when there is work: lines that are jobs, or
+ * "do these". Otherwise "what does overnight oats need?" with two points lost its answer (review of 2026-12-22).
+ */
+export function wantsListWork(request: string | null | undefined): boolean {
+  const text = String(request ?? '');
+  const items = [...text.matchAll(LIST_ITEM)].map((m) => m[1]);
+  if (items.length < 2) return false;
+  const words = text.replace(/\s+/g, ' ');
+  if (/\b(?:don't|do not|not)\b[^.?!]{0,30}\b(?:start|begin|do (?:any|it|them) yet|in the background|as a list)\b/i.test(words)) return false;
+  return /\b(?:work|go|get) (?:your way )?through (?:this|these|the|my|the following) (?:\w+ )?(?:list|jobs?|tasks?|items?|points?)\b/i.test(words)
+    || ((/\bone after (?:another|the other)\b/i.test(words) || AWAY.test(words)) && givesJobs(text, items));
+}
+const LIST_ITEM = /^[ \t]*(?:\d{1,2}[.)]|[-*])[ \t]+(\S.{8,})$/gm;
+/** The lines are jobs for Pandesh. Not: things to be reminded of, or points of a question ("what should I do when I am back?"). */
+function givesJobs(text: string, items: readonly string[]): boolean {
+  const before = text.slice(0, text.search(/^[ \t]*(?:\d{1,2}[.)]|[-*])[ \t]+\S/m)).replace(/\s+/g, ' ');
+  if (/\bremind me\b/i.test(before) || /(?:^|[.!:,]\s*)(?:what|which|who|why|how|when|where|should|shall)\b[^.!?]*\?/i.test(before)) return false;
+  if (/\b(?:do|handle|finish|complete|get through|take care of) (?:all (?:of )?)?(?:this|these|them|those|the following|the jobs|the tasks)\b/i.test(text.replace(LIST_ITEM, ' '))) return true;
+  return items.filter((i) => !/\?\s*$/.test(i) && GIVES_WORK.test(i.replace(/^[*_]+/, ''))).length >= 2;
+}
+const AWAY = /\bI(?: am|'m|’m| will be|'ll be|’ll be)? (?:(?:will not|won't|won’t) be (?:here|there|around|at (?:my|the) (?:pc|computer|desk))|(?:going |gone )?(?:away|to bed|to sleep|asleep|offline)|(?:going |gone )?out(?= (?:tonight|today|tomorrow|now|all|for the|until|till|this|of the (?:office|house))\b|[.,;:!]|$))\b|\bwhile I(?: am|'m|’m)? (?:sleep|asleep|away|out(?! of (?!the (?:office|house)\b))|gone|not here)\b|\b(?:do|run|work|finish|complete|leave|let)\b[^.?!]{0,60}\bovernight\b|(?:^|[.!:] ?)overnight\s*[,:]|\bwhen I(?: am|'m|’m| get| come) back\b/i;
+
+/** A work order: a verb of doing at the start of a sentence or clause, or after "please", "can you", "I want you to". Not "what should I prepare?". */
+const GIVES_WORK = new RegExp(`(?:^|[.;:!?,\\n]\\s*|\\b(?:and|then|also|please|(?:can|could|would|will) you|(?:want|need|like) you to|go and)\\s+)(?:(?:and|then|also|please|now|just|first|meanwhile)\\s+){0,3}(?:${[
+  'find', 'check', 'research', 'search', 'look (?:for|into|through|up|at)', 'go through', 'work (?:on|through|out)', 'do (?:this|these|that|it|the|all|some)', 'build', 'make', 'create', 'write', 'draft', 'prepare', 'produce', 'generate', 'render', 'design',
+  'sort', 'organi[sz]e', 'clean', 'tidy', 'rename', 'move', 'copy', 'back up', 'collect', 'gather', 'extract', 'convert', 'translate', 'transcribe', 'summari[sz]e', 'compare', 'analy[sz]e', 'inspect', 'review', 'audit', 'investigate', 'diagnose', 'measure', 'count', 'calculate',
+  'fix', 'repair', 'refactor', 'implement', 'test', 'run', 'scan', 'monitor', 'watch', 'update', 'install', 'download', 'list', 'read', 'plan', 'start', 'finish', 'complete', 'optimi[sz]e', 'put', 'save', 'merge', 'split', 'delete'].join('|')})\\b`, 'i');
 
 /** The user's own words for "work on it apart from this conversation". */
 const ASKS_FOR_BACKGROUND = /\b(?:in the background|as a (?:background )?mission|keep (?:talking|chatting|working) (?:to|with) you|keep (?:talking|chatting)\b|continue (?:talking|chatting|our conversation)|carry on (?:talking|chatting))\b|\b(?:meanwhile|in the meantime)\b[^.?!]{0,60}\b(?:talk|chat|ask you|conversation|other things)\b/i;
@@ -210,6 +255,10 @@ export function lastMissionRefusal(calls: ReadonlyArray<{ tool: string; status: 
 
 /** Core's one request to a model that answered a background-work request in words. */
 export const MISSION_START_REASK = 'Pandesh Core: the user asked for this to be done while they keep talking to you, and you have started nothing: this turn contains no mission_start call, so no specialist is working. Do not answer in words. Call mission_start now with the objective and one to three steps (each: agent, title, brief), and review set to true if the user asked for the work to be checked.';
+
+/** The same for a list of jobs. */
+export const LIST_START_REASK = 'Pandesh Core: the user gave you a list of jobs to be worked through without them, and you have started nothing: this turn contains no mission_start call. Do not answer in words. Call mission_start now with list=true, the objective with every limit the user set, and one step for each of their jobs, in their order (each: agent, title, brief, done_when; needs when a job uses the result of an earlier one). Leave out no job, also not one that looks impossible.';
+export const LIST_TURN_FACT = 'A LIST OF JOBS: the user wants these jobs worked through one after another and may not be here meanwhile. Start it now with mission_start and list=true: one step for each of their jobs, in their order, with done_when, and needs when a job uses the result of an earlier one; put every limit they set into the objective. Your other tools are withheld for this turn: done here in the chat, the work would stop at the first question. Then tell them what you started.';
 
 /**
  * Core's own reply when background work was asked for and no mission exists at the end of the turn. It replaces the
@@ -318,7 +367,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const agent = usable.get(agentId);
         if (!agent) return text(`NOT DONE: step ${i + 1} names the agent "${agentId}", which does not exist or is turned off. Available: ${[...usable.keys()].join(', ')}. Call mission_start again with a valid plan.`, true);
         const brief = String(s.brief ?? '').trim();
-        const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools) ?? deps.checkStep(agentId, brief);
+        const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? deps.checkStep(agentId, brief);
         if (refusal) return text(`NOT DONE (refused by Pandesh Core before anything started): step ${i + 1} for the ${agent.name} agent: ${refusal}. Nothing was started. Tell the user exactly that; fix the plan only if the refusal says how.`, true);
         steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s) : {}) });
       }
@@ -439,7 +488,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
           // The person's one yes covered the agents they saw: an item that would go online on a list without that yes needs its own list.
           if (agent.egress !== 'none' && !mission.egressApprovalId) return text(`NOT DONE: new item ${i + 1} needs the internet, and this list was allowed without it. Nothing was added; start it as a list of its own.`, true);
           const brief = String(s.brief ?? '').trim();
-          const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools) ?? deps.checkStep(agentId, brief);
+          const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? deps.checkStep(agentId, brief);
           if (refusal) return text(`NOT DONE (refused by Pandesh Core): new item ${i + 1}: ${refusal}. Nothing was added.`, true);
           items.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} item`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', ...listItemArgs(s) });
         }
