@@ -20,7 +20,7 @@ beforeAll(async () => {
 });
 afterEach(() => { cleanup(); selectModel.mockClear(); });
 
-const mount = (narrow = false) => render(React.createElement(Chat, { snapshot, snapshotError: null, refresh: vi.fn(), narrow, openConversationId: null, onOpenPalette: vi.fn(), onOpenBoard: vi.fn() } as never));
+const mount = (narrow = false, over: Record<string, unknown> = {}) => render(React.createElement(Chat, { snapshot: { ...snapshot, ...over }, snapshotError: null, refresh: vi.fn(), narrow, openConversationId: null, onOpenPalette: vi.fn(), onOpenBoard: vi.fn() } as never));
 
 describe('UI v2 chat: the model picker', () => {
   it.each([[false], [true]])('is under the message box without opening anything (narrow window: %s), and picks', async (narrow) => {
@@ -30,6 +30,13 @@ describe('UI v2 chat: the model picker', () => {
     expect(picker.disabled).toBe(false);
     fireEvent.change(picker, { target: { value: 'qwen3:8b' } });
     await waitFor(() => expect(selectModel).toHaveBeenCalledWith('qwen3:8b'));
+  });
+
+  it('while Pandesh works, "Change model" says why it waits instead of doing nothing', () => {
+    mount(false, { running: true });
+    fireEvent.click(screen.getByRole('button', { name: /Local · gemma4:12b/ }));
+    expect((screen.getByRole('button', { name: 'Change model' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByRole('dialog', { name: 'How this chat is routed' }).textContent).toContain('pick another model when it is done');
   });
 
   it('"Change model" in the top bar opens that same picker', () => {

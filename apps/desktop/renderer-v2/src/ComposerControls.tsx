@@ -174,11 +174,14 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
     </>
   );
 
+  /** Why the model cannot be changed right now, or null. Said on the button that leads to the picker, so it is never a dead click. */
+  const modelLocked = !snapshot || disabled ? 'Pandesh is still connecting' : snapshot.running ? 'Pandesh is working: pick another model when it is done' : saving ? 'Saving your last choice…' : null;
+
   const modelControl = (
     <>
       <label className="sr-only" htmlFor="v2-model">Model for your next message</label>
       <select id="v2-model" ref={modelRef} className="ctl-select" title="Model for your next message. Auto lets Pandesh pick for each request; Activity shows which model answered."
-        value={pendingCloud ?? menu.selected} disabled={disabled || saving || !snapshot || Boolean(snapshot?.running)} onChange={(e) => chooseModel(e.target.value)}
+        value={pendingCloud ?? menu.selected} disabled={Boolean(modelLocked)} onChange={(e) => chooseModel(e.target.value)}
         onFocus={refreshEngines} onMouseDown={refreshEngines}>
         {menu.options.filter((o) => o.group === 'auto').map((o) => <option key={o.value} value={o.value} disabled={o.disabled} title={o.hint}>{o.label}</option>)}
         {/* Build 249: one group per local engine (Ollama, llama-swap, any configured OpenAI-compatible server). */}
@@ -206,5 +209,5 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
 
   const controls = <>{modeControl}{modelControl}</>;
 
-  return { panel, controls, modeControl, modelControl, openModelMenu, cloudConfirm, chooseModel, pendingCloud, granting, fullAccess, autoSelected: menu.selected === AUTO_MODEL };
+  return { panel, controls, modeControl, modelControl, openModelMenu, modelLocked, cloudConfirm, chooseModel, pendingCloud, granting, fullAccess, autoSelected: menu.selected === AUTO_MODEL };
 }
