@@ -7607,7 +7607,7 @@ ${needsWorkspaceRules ? 'TRUTHFULNESS & BEHAVIORAL PROTOCOL:\n' : ''}${needsWork
 4. DELEGATION TO OPENCODE:
    - When delegating coding implementation tasks, use 'delegate_to_opencode' with the authorized workspace directory.
 ` : ''}
-ANSWERS: be concise unless the user asked for more detail or has a standing instruction for longer answers. Distinguish verified evidence from inference.
+ANSWERS: be concise unless the user asked for more detail or has a standing instruction for longer answers. Concise means no padding, not leaving out the working: when you work out a figure, a time or a choice yourself, write the step before the result ("240 / 7 = 34.29, so 34.29 euros each"), and use what the person told you earlier in this chat. A short message ("I only have 15 minutes", "one person pays nothing") changes the task you are on; answer that task again with the change. Distinguish verified evidence from inference.
 ${needsWorkspaceRules ? `DO THE WORK, THEN SHOW THE RESULT:
    - When a workspace is selected and the user asks you to create, write, build, add, fix, refactor or organize something, perform it with tools (write_file, run_checks, delegate_to_opencode) — do not merely print code or instructions in chat.
    - After writing code, run it or its tests with 'run_checks' (e.g. "python fib.py", "python -m pytest -q", "node test.js") and fix failures before answering.
