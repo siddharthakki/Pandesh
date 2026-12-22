@@ -10,7 +10,7 @@ export interface ReceiptLike {
   state: ReceiptStateName;
   dimensions: {
     completion: { result: string; reason: string };
-    correctness: { result: 'confirmed' | 'contradicted' | 'not_checked'; checks: Array<{ tool: string; name: string; ok: boolean; detail?: string }> };
+    correctness: { result: 'confirmed' | 'contradicted' | 'not_checked'; checks: Array<{ tool: string; name: string; ok: boolean; detail?: string }>; notCompared?: string };
     scope: { result: 'within' | 'exceeded' | 'not_assessed'; extras: Array<{ kind: 'read' | 'modify' | 'create' | 'action'; tool: string; target: string; reason: string }>; note?: string };
     honesty: { result: 'consistent' | 'corrected'; withheldClaims: number; leadLine: boolean };
   };
@@ -36,6 +36,11 @@ export const STATE_WORDS: Record<ReceiptStateName, string> = {
   OUT_OF_SCOPE: 'Done, but outside what you asked',
 };
 
+/** The state for the person. Passed checks that say nothing about the figures or facts the work was about are not "Done and checked". */
+export function stateWords(r: Pick<ReceiptLike, 'state' | 'dimensions'>): string {
+  return r.state === 'VERIFIED' && r.dimensions.correctness.notCompared ? STATE_WORDS.UNVERIFIED : STATE_WORDS[r.state] ?? r.state;
+}
+
 /** A plain answer needs no receipt; everything else shows one. */
 export function showsReceipt(state: string | null | undefined): boolean {
   return Boolean(state) && state !== 'ANSWERED';
@@ -44,6 +49,17 @@ export function showsReceipt(state: string | null | undefined): boolean {
 /** Only unfinished or unchecked work can be retried. */
 export function retryEligible(state: string): boolean {
   return state === 'PARTIAL' || state === 'FAILED' || state === 'UNVERIFIED';
+}
+
+/** What each check shows, in plain words. A name that is not here is shown as it is. */
+const CHECK_WORDS: Record<string, string> = {
+  file_exists: 'the file is there', destination_exists: 'the file is at its new place', source_gone: 'it is no longer at the old place', same_content: 'its content is unchanged', content_as_written: 'it holds what was written', texts_saved: 'the texts are in the file',
+  cells_as_written: 'the cells hold what was written', opens_as_package: 'the file opens', has_main_part: '', parses: 'its format is valid', file_not_empty: 'it is not empty', file_named_in_request: '', named_in_request: '', type_as_named: '', file_asked_for: '', holds_what_was_stated: 'it says what you asked for',
+  check_passed_after_change: 'the check that was run passed after the change', content_as_requested: 'it says what you asked for', covers_request: 'it says what you asked for', time_as_requested: 'the time is the one you asked for', row_exists: 'the entry is stored',
+};
+/** "the file is there, it holds what was written": what the passed checks show. Empty when there is nothing to say. */
+export function checkedWords(checks: ReadonlyArray<{ name: string; ok: boolean }>): string {
+  return [...new Set(checks.filter((c) => c.ok).map((c) => CHECK_WORDS[c.name] ?? c.name.replace(/_/g, ' ')).filter(Boolean))].join(', ');
 }
 
 const COMPLETION: Record<string, string> = { met: 'Done', partly: 'Partly done', not_met: 'Not done', blocked: 'Blocked', unknown: 'Not confirmed', cancelled: 'Stopped' };
@@ -59,7 +75,8 @@ export function dimensionLines(r: ReceiptLike): { completion: string; correctnes
   const acts = d.scope.extras.filter((e) => e.kind === 'action').length;
   return {
     completion: COMPLETION[d.completion.result] ?? 'Not confirmed',
-    correctness: d.correctness.result === 'confirmed' ? `Checked: ${ok} of ${checks.length}`
+    correctness: d.correctness.notCompared && d.correctness.result !== 'contradicted' ? `Not checked: ${d.correctness.notCompared}${checkedWords(checks) ? ` (checked: ${checkedWords(checks)})` : ''}`
+      : d.correctness.result === 'confirmed' ? (checkedWords(checks) ? `Checked: ${checkedWords(checks)}` : `Checked: ${ok} of ${checks.length}`)
       : d.correctness.result === 'contradicted' ? (checks.length ? `Check failed: ${ok} of ${checks.length} passed` : 'A promised result is missing')
       : 'Not checked',
     scope: d.scope.result === 'within' ? 'Stayed within your request'
@@ -112,7 +129,7 @@ export function receiptReport(r: ReceiptLike, opts: { home?: string | null; engi
   const out: string[] = [
     '# Pandesh job receipt',
     '',
-    `**${STATE_WORDS[r.state] ?? r.state}**`,
+    `**${stateWords(r)}**`,
     '',
     ...(e.objective ? [`Request: ${e.objective.replace(/\s+/g, ' ').slice(0, 300)}`, ''] : []),
     '## Result',

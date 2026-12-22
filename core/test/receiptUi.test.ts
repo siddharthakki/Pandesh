@@ -9,7 +9,7 @@ import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
 import { buildTurnReceipt, fileFingerprint, getTurnReceipt, saveTurnReceipt, type TurnReceipt } from '../runtime/turnReceipt';
 import { recheckReceipt } from '../runtime/receiptRecheck';
-import { STATE_WORDS, dimensionLines, receiptReport, retryEligible, retrySummary, sanitizeReportText, showsReceipt, summaryLine } from '../shared/receiptView';
+import { STATE_WORDS, dimensionLines, receiptReport, retryEligible, retrySummary, sanitizeReportText, showsReceipt, stateWords, summaryLine } from '../shared/receiptView';
 import { openablePathFromReceipt } from '../../apps/desktop/src/host/receiptOpen';
 
 let dir: string; let db: CoreDatabase;
@@ -103,7 +103,7 @@ describe('what shows and what can be done', () => {
   });
   it('the dimensions read as one short line', () => {
     const r = stored([], { dimensions: { completion: { result: 'met', reason: '' }, correctness: { result: 'confirmed', checks: [1, 2, 3].map((n) => ({ tool: 't', name: `c${n}`, ok: true })) }, scope: { result: 'exceeded', extras: [{ kind: 'read', tool: 'read_file', target: 'a', reason: 'r' }, { kind: 'read', tool: 'read_file', target: 'b', reason: 'r' }], pending: [] }, honesty: { result: 'corrected', withheldClaims: 1, leadLine: true } } as never });
-    expect(summaryLine(r)).toBe('Done · Checked: 3 of 3 · Scope: also read 2 files you did not name · Reply corrected by Pandesh');
+    expect(summaryLine(r)).toBe('Done · Checked: c1, c2, c3 · Scope: also read 2 files you did not name · Reply corrected by Pandesh');
     expect(dimensionLines(r).honesty).toBe('Reply corrected by Pandesh');
   });
   it('open is limited to a path the receipt recorded (or its folder)', () => {
@@ -114,4 +114,14 @@ describe('what shows and what can be done', () => {
     expect(openablePathFromReceipt(ev, 'C:\\Work\\out\\..\\..\\Windows\\x.exe')).toBeNull();
     expect(openablePathFromReceipt({}, '')).toBeNull();
   });
+});
+
+it('checking a receipt again keeps what nobody compared', () => {
+  const file = path.join(dir, 'report.md'); fs.writeFileSync(file, 'Total 12');
+  const plain = stored([file]);
+  const r: TurnReceipt = { ...plain, dimensions: { ...plain.dimensions, correctness: { ...plain.dimensions.correctness, notCompared: 'whether the figures are right' } } };
+  saveTurnReceipt(db, r, null);
+  const again = recheckReceipt(db, r.attemptId)!.receipt;
+  expect(stateWords(again)).toBe('Done, but not checked');
+  expect(stateWords(plain)).toBe('Done and checked');
 });

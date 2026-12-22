@@ -97,7 +97,7 @@ export function hasPartial(r: Receipt): boolean {
 }
 
 export {
-  STATE_WORDS, dimensionLines, summaryLine, showsReceipt, retryEligible, receiptReport, retrySummary, sanitizeReportText, durationWords,
+  STATE_WORDS, stateWords, dimensionLines, summaryLine, showsReceipt, retryEligible, receiptReport, retrySummary, sanitizeReportText, durationWords,
   type ReceiptLike, type ReceiptStateName,
 } from '../../../../core/shared/receiptView';
 

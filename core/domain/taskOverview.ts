@@ -8,7 +8,7 @@ import { isTerminalAttemptStatus } from './attemptTransitions';
 import type { AttemptStatus } from '../shared/wireTypes';
 import { deriveResultStatus } from './resultStatus';
 import { getTurnReceipt } from '../runtime/turnReceipt';
-import { STATE_WORDS, showsReceipt, summaryLine } from '../shared/receiptView';
+import { stateWords, showsReceipt, summaryLine } from '../shared/receiptView';
 import { judgedOutcomeOf, type JudgedOutcome } from './taskOutcomes';
 
 export interface TaskOverviewRow {
@@ -185,7 +185,7 @@ export function listTaskOverview(db: CoreDatabase, limit = 20, nowMs: number = D
     let receiptSummary: { state: string; line: string } | null = null;
     try {
       const rc = terminal ? getTurnReceipt(db, attemptId) : null;
-      if (rc && showsReceipt(rc.state)) receiptSummary = { state: rc.state, line: `${STATE_WORDS[rc.state]} · ${summaryLine(rc)}` };
+      if (rc && showsReceipt(rc.state)) receiptSummary = { state: rc.state, line: `${stateWords(rc)} · ${summaryLine(rc)}` };
     } catch { /* the overview never fails on one odd row */ }
     return {
       ...(outcome ? { outcome } : {}),
