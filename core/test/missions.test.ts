@@ -32,18 +32,20 @@ let dir: string;
 let db: CoreDatabase;
 let n = 0;
 
-function lead(message = 'Find out what is slow and have it checked') {
+/** The model as the window sends it when the person chose it themselves. */
+const PICKED = { requiredCapabilities: { readOnlyExplanation: true, repositoryExploration: false, toolCalling: true, fileModification: false, codingComplexity: 'none' as const, contextRequirement: 'small' as const, vision: false, validationAndRepair: false }, selectedProvider: 'ollama', selectedModel: 'zeta:1b', selectionReason: 'picked', suitabilitySummary: 'picked', userOverrode: true, candidates: [], escalationCandidates: [] };
+function lead(message = 'Find out what is slow and have it checked', picked = false) {
   const conv = createConversation(db, { mode: 'baat_kar', actor: 'test' });
   const r = submitRequest(db, {
     clientId: 'test-client', currentMessage: message, requestedMode: 'baat_kar', conversationId: conv.id, workspaceRoot: dir,
     capability: { hasWorkspace: true, gitCapable: false }, correlationId: `corr-${++n}`, toolPermissionPolicy: {},
-    selectedProvider: 'ollama', selectedModel: 'zeta:1b',
+    selectedProvider: 'ollama', selectedModel: 'zeta:1b', ...(picked ? { modelSelection: PICKED } : {}),
   });
   return { conversationId: conv.id, attemptId: r.attempt.id };
 }
 
-const mission = (steps: Array<{ agentId: string; title?: string; brief?: string; kind?: 'work' | 'review'; parallel?: boolean }>, objective = 'Diagnose the slow computer and verify the findings') => {
-  const l = lead();
+const mission = (steps: Array<{ agentId: string; title?: string; brief?: string; kind?: 'work' | 'review'; parallel?: boolean }>, objective = 'Diagnose the slow computer and verify the findings', picked = false) => {
+  const l = lead(undefined, picked);
   return createMission(db, {
     conversationId: l.conversationId, parentAttemptId: l.attemptId, clientId: 'test-client', objective, workspaceRoot: dir, selectedProvider: 'ollama', selectedModel: 'zeta:1b',
     steps: steps.map((s, i) => ({ agentId: s.agentId, title: s.title ?? `Step ${i + 1}`, brief: s.brief ?? (s.kind === 'review' ? 'Check the system diagnostics findings and the files of the earlier steps with your own tools.' : `Carry out step ${i + 1} of the plan.`), kind: s.kind, parallel: s.parallel })),
@@ -680,6 +682,17 @@ describe('mission failure ladder (missionRecovery.ts)', () => {
     expect(events(m.id, 'mission_step_recovery')).toMatchObject([{ step: 0, cause: 'tool_selection_error', rung: 'escalate_model', model: 'omega:27b' }]);
   });
 
+  it('a model the person picked is kept: the step is retried with it, no other local model takes over', async () => {
+    const m = mission([{ agentId: 'operations' }], undefined, true);
+    const models: Array<string | undefined> = []; let asked = 0;
+    const { r } = runner(({ attemptId }) => { models.push(getAttemptContext(db, attemptId).selectedModel); return { status: 'failed', failureReason: 'tool call was malformed (protocol)' }; }, { nextLocalModel: async () => { asked += 1; return 'omega:27b'; }, recoveryWaitMs: 1 });
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(models).toEqual(['zeta:1b', 'zeta:1b', 'zeta:1b']);
+    expect(asked).toBe(0);
+    expect(done.steps[0].error).toMatch(/tried: retry_alternative, reset_context/);
+  });
+
   it('with no stronger model it retries once with a different-method lesson, then stops with every tried rung named', async () => {
     const m = mission([{ agentId: 'operations' }, { agentId: 'coding' }]);
     const briefs: string[] = [];
@@ -924,8 +937,8 @@ describe('a free cloud model for one mission, only by the owner switch (Build 33
     return a.id;
   };
   const byCore = (attemptId: string) => createApproval(db, { attemptId, kind: 'mutation', summary: { toolName: 'mission_cloud_grant' }, actor: 'core:policy', initialResolution: 'approved', resolvedBy: 'core:policy' }).id;
-  const granted = (opts: { approval?: 'person' | 'core' | 'none'; brief?: string; steps?: number } = {}) => {
-    const l = lead();
+  const granted = (opts: { approval?: 'person' | 'core' | 'none'; brief?: string; steps?: number; picked?: boolean } = {}) => {
+    const l = lead(undefined, opts.picked);
     const kind = opts.approval ?? 'person';
     const approvalId = kind === 'person' ? person(l.attemptId) : kind === 'core' ? byCore(l.attemptId) : null;
     return createMission(db, {
@@ -952,6 +965,12 @@ describe('a free cloud model for one mission, only by the owner switch (Build 33
     expect(cloudAttempts(m.id)).toHaveLength(0);
     expect(events(m.id, 'mission_step_cloud_used')).toHaveLength(0);
     expect(done.status).toBe('failed');
+  });
+
+  it('a picked model and a cloud permission for this mission: the permission holds', async () => {
+    const m = granted({ picked: true });
+    expect((await run(m, CLOUD)).steps[0].status).not.toBe('failed');
+    expect(cloudAttempts(m.id)).toHaveLength(1);
   });
 
   it('a card answered by anything but a person stores no grant', () => {
