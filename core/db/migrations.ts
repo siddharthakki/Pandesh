@@ -1954,6 +1954,16 @@ ALTER TABLE missions ADD COLUMN cloudGrantExpiresAt TEXT;
 ALTER TABLE missions ADD COLUMN cloudGrantRevokedAt TEXT;
 `;
 
+/** Long work: a mission can be a list. Its stop rules are on the mission; "done when", what an item needs, what stays open, why it is open and how long it worked are on its step. */
+const MIGRATION_64_LIST_MISSIONS = `
+ALTER TABLE missions ADD COLUMN listJson TEXT;
+ALTER TABLE mission_steps ADD COLUMN doneWhen TEXT;
+ALTER TABLE mission_steps ADD COLUMN dependsOnJson TEXT;
+ALTER TABLE mission_steps ADD COLUMN openJson TEXT;
+ALTER TABLE mission_steps ADD COLUMN causeJson TEXT;
+ALTER TABLE mission_steps ADD COLUMN workMs INTEGER NOT NULL DEFAULT 0;
+`;
+
 const MIGRATION_63_ACADEMY_RUNS = `
 CREATE TABLE IF NOT EXISTS academy_runs (
   night TEXT PRIMARY KEY,
@@ -2079,6 +2089,7 @@ export const MIGRATIONS: Migration[] = [
   { version: 61, description: 'Mission file permission: one approval for file work inside the mission folder (approval, frozen folder, expiry, revocation) and a count of automatic resumes after a restart', sql: MIGRATION_61_MISSION_FILE_GRANT },
   { version: 62, description: 'Mission cloud permission: an owner\'s separate, off-by-default yes to one free cloud model for a mission step the local models could not finish (approval, frozen provider and model, expiry, revocation)', sql: MIGRATION_62_MISSION_CLOUD_GRANT },
   { version: 63, description: 'Academy nightly ledger: one row per night (academy:<date>) with attempts, deferrals, terminal state and the morning report', sql: MIGRATION_63_ACADEMY_RUNS },
+  { version: 64, description: 'List missions: stop rules, and per item its proof, dependencies and open points', sql: MIGRATION_64_LIST_MISSIONS },
 ];
 
 
