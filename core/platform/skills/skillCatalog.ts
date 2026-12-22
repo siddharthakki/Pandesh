@@ -142,6 +142,8 @@ export interface ProposeOptions {
   excludes?: string[];
   /** How many of its tags a request must contain before it is offered (default: the resolver's score alone). */
   minTags?: number;
+  /** Longest body, when the caller has checked the length itself (default MAX_DRAFT_CHARS). */
+  maxBody?: number;
   /** Extra files stored beside SKILL.md (e.g. workflow.json). Plain file names only. */
   files?: Record<string, string>;
   /** The draft already exists: keep its current SKILL.md and workflow.json as SKILL.v<N>.md / workflow.v<N>.json and write the new version. Never touches the skills folder. */
@@ -161,7 +163,7 @@ export function proposeSkill(dataDir: string | undefined, p: SkillProposal, opts
   // shortened, control characters and header markers removed, so no field can carry a secret, a second header or a directive.
   const name = clean(p.name, 100);
   const description = clean(p.description, 300);
-  const body = cleanBlock(p.body, MAX_DRAFT_CHARS);
+  const body = cleanBlock(p.body, opts.maxBody ?? MAX_DRAFT_CHARS);
   if (!name || description.length < 20) return { ok: false, text: 'A skill needs a name and a description of at least 20 characters saying when to use it.' };
   if (body.length < 80) return { ok: false, text: 'The body is too short to be a procedure: give the steps, the check that proves it worked, and when not to use it.' };
   const all = `${name}\n${description}\n${body}\n${p.evidence ?? ''}\n${p.source ?? ''}`;

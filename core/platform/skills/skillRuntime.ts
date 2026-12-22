@@ -384,7 +384,7 @@ export function compileSkills(skills: readonly SkillManifest[], budgetTokens = 7
   const perSkillChars = Math.max(300, Math.floor((budgetTokens * 3.5) / procedural.length) - 80);
   const parts = procedural.map(skill => {
     let body = skill.body.replace(/^#.*\n+/, '').trim();
-    if (body.length > perSkillChars) body = `${body.slice(0, perSkillChars).replace(/\s+\S*$/, '')} …`;
+    if (body.length > perSkillChars) body = `${body.slice(0, perSkillChars).replace(/\s+\S*$/, '')} … (shortened: read_skill "${skill.id}" has the rest, read it before a long task)`;
     const needs = skill.validation.length ? `\nBefore reporting done: ${skill.validation.join(', ')} must be evidenced.` : '';
     return `### ${skill.name} (${skill.id}; ${skill.trust})\n${body}${needs}`;
   });

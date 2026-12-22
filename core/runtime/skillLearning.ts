@@ -301,7 +301,7 @@ export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | unde
   const misled: string[] = [];
   for (const id of new Set([...selected, ...read])) {
     const workflow = learned.get(id);
-    if (workflow) {
+    if (workflow?.steps.length) { // a skill brought in as text has none: like the owner's own, it counts when it was read
       // The steps that change something are the procedure; look-ups and read-backs around them vary from run to run
       // (Build 324 acceptance: a 7-step skill with 4 incidental reads was never "applied" although its changes were made).
       const changing = workflow.steps.filter((st) => st.consequential || st.effect !== 'read');
