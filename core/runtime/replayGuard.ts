@@ -224,33 +224,50 @@ export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: str
 /** The attempt ended because something was taken away from it (a restart, the model server), not because its work was judged wrong. */
 const CUT_OFF = /^Interrupted:|ECONNREFUSED|Lost the connection to the local model server|stopped responding before a reply|timed out loading/i;
 
+/** The files an attempt named in its successful calls of one tool, newest call first. */
+function filesOf(db: CoreDatabase, attemptId: string, tool: string, workspaceRoot: string | null): Array<{ file: string; at: number }> {
+  return db.all<{ argsSummary: string; endedAt: string | null; startedAt: string; result: string | null }>(
+    `SELECT ti.argsSummary, ti.endedAt, ti.startedAt, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
+      WHERE ti.attemptId = ? AND ti.toolName = ? AND ti.status = 'succeeded' ORDER BY ti.startedAt DESC`, [attemptId, tool],
+    // A write Core or the owner refused is stored 'succeeded' too, but nothing was written (as in findPriorTwin). Not asked of a read:
+    // its result starts with the file's own name and text, and a file about something "declined" would never count as read.
+  ).filter((x) => tool !== 'write_file' || !REFUSED_PATTERN.test(String(x.result ?? '').split('\n')[0]))
+    .flatMap((x) => { try { const p = String((JSON.parse(x.argsSummary) as { filePath?: unknown }).filePath ?? ''); return p ? [{ file: canonicalPath(p, workspaceRoot), at: Date.parse(x.endedAt ?? x.startedAt) }] : []; } catch { return []; } });
+}
+
 /**
- * A file the cut-off attempt had already written, still exactly as it left it, and not yet read in this attempt. A model never writes the
- * same document twice word for word, so the twin check above misses it (live 2026-12-22: Pandesh was killed right after a mission step
- * wrote its document, and the continued step wrote another one over it). The continued attempt has to read it first; then it may
- * change it. Returns the refusal, or null when the write may run: also after a judged failure (a stronger model may do it anew),
- * and when somebody changed the file since.
+ * The files the attempts before this one wrote before they were cut off, still exactly as they left them. Empty after a judged
+ * failure (its work may be done anew), and without the files somebody changed or removed since.
+ */
+function leftByCutOff(db: CoreDatabase, attemptId: string, workspaceRoot: string | null): string[] {
+  const left = new Set<string>(); const seen = new Set<string>();
+  for (const id of predecessorChain(db, attemptId)) {
+    const cutOff = CUT_OFF.test(db.get<{ f: string | null }>('SELECT failureReason AS f FROM attempts WHERE id = ?', [id])?.f ?? '');
+    for (const w of filesOf(db, id, 'write_file', workspaceRoot)) {
+      if (seen.has(w.file)) continue; // the latest write of a file decides
+      seen.add(w.file);
+      try { if (cutOff && fs.statSync(w.file).mtimeMs <= w.at + 2_000) left.add(w.file); } catch { /* gone */ }
+    }
+  }
+  return [...left];
+}
+
+/**
+ * A model never writes the same document twice word for word, so the twin check above misses it (live 2026-12-22: Pandesh was killed
+ * right after a mission step wrote its document, and the continued step wrote another one over it). The continued attempt has to read
+ * such a file first; then it may change it. Returns the refusal, or null when the write may run.
  */
 export function unreadEarlierWrite(db: CoreDatabase, attemptId: string, args: Record<string, unknown>, workspaceRoot: string | null): string | null {
   const wanted = canonicalPath(String(args.filePath ?? ''), workspaceRoot);
-  if (!wanted) return null;
-  const touches = (id: string, tool: string): Array<{ endedAt: string | null; startedAt: string }> => db.all<{ argsSummary: string; endedAt: string | null; startedAt: string; result: string | null }>(
-    `SELECT ti.argsSummary, ti.endedAt, ti.startedAt, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
-      WHERE ti.attemptId = ? AND ti.toolName = ? AND ti.status = 'succeeded' ORDER BY ti.startedAt DESC`, [id, tool],
-    // A write Core or the owner refused is stored 'succeeded' too, but nothing was written (as in findPriorTwin). Not asked of a read:
-    // its result starts with the file's own name and text, and a file about something "declined" would never count as read.
-  ).filter((r) => { if (tool === 'write_file' && REFUSED_PATTERN.test(String(r.result ?? '').split('\n')[0])) return false; try { return canonicalPath(String((JSON.parse(r.argsSummary) as { filePath?: unknown }).filePath ?? ''), workspaceRoot) === wanted; } catch { return false; } });
-  for (const id of predecessorChain(db, attemptId)) {
-    const wrote = touches(id, 'write_file')[0];
-    if (!wrote) continue;
-    if (!CUT_OFF.test(db.get<{ f: string | null }>('SELECT failureReason AS f FROM attempts WHERE id = ?', [id])?.f ?? '')) return null;
-    let changedAt: number;
-    try { changedAt = fs.statSync(path.isAbsolute(String(args.filePath)) ? String(args.filePath) : path.resolve(workspaceRoot ?? '.', String(args.filePath))).mtimeMs; } catch { return null; }
-    if (changedAt > Date.parse(wrote.endedAt ?? wrote.startedAt) + 2_000) return null;
-    if (touches(attemptId, 'read_file').length) return null;
-    return `Not written: ${path.basename(wanted)} was already written by this same task before it was cut off, and it is still on disk as it was left. Call read_file on it now and check it against what was asked. If it is right, do not write it again: say it is there and go on. Only if something is missing or wrong, write the corrected file.`;
-  }
-  return null;
+  if (!wanted || !leftByCutOff(db, attemptId, workspaceRoot).includes(wanted)) return null;
+  if (filesOf(db, attemptId, 'read_file', workspaceRoot).some((x) => x.file === wanted)) return null;
+  return `Not written: ${path.basename(wanted)} was already written by this same task before it was cut off, and it is still on disk as it was left. Call read_file on it now and check it against what was asked. If it is right, do not write it again: say it is there and go on. Only if something is missing or wrong, write the corrected file.`;
+}
+
+/** Files written before the cut, unchanged on disk, and read again by this attempt: work that is there although this attempt wrote nothing. */
+export function keptFromCutOff(db: CoreDatabase, attemptId: string, workspaceRoot: string | null): string[] {
+  const read = new Set(filesOf(db, attemptId, 'read_file', workspaceRoot).map((x) => x.file));
+  return leftByCutOff(db, attemptId, workspaceRoot).filter((f) => read.has(f));
 }
 
 export function replayRefusal(twin: PriorTwin, toolName: string): string {

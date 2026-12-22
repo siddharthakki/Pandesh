@@ -740,6 +740,26 @@ describe('mission failure ladder (missionRecovery.ts)', () => {
     expect(executor.started).toHaveLength(1);
   });
 
+  it.each([['left alone', false], ['changed by somebody since', true]])('a continued step whose file was written before the cut (%s)', async (_name, touched) => {
+    const file = path.join(dir, 'comparison.md'); const args = JSON.stringify({ filePath: 'comparison.md' });
+    const m = mission([{ agentId: 'coding', brief: 'Create a file named comparison.md with the table of quotes.' }]);
+    let runs = 0;
+    const { r } = runner(({ attemptId }) => {
+      runs += 1;
+      if (runs === 1) { fs.writeFileSync(file, 'table'); return { status: 'failed', failureReason: 'Interrupted: Pandesh restarted while this task was running.', tools: [{ name: 'write_file', args }] }; }
+      db.run("INSERT INTO attempt_receipts (attemptId, state, dimensionsJson, evidenceJson, schemaVersion, judgedAt, updatedAt) VALUES (?, 'FAILED', '{}', '{}', 1, ?, ?)", [attemptId, nowIso(), nowIso()]);
+      return { answer: '**NOT DONE** (checked by Pandesh Core): no tool did it in this turn.\n\n[Not done: no file change was performed — no tool confirmed it.]\n\ncomparison.md is there and right.', tools: [{ name: 'read_file', args }] };
+    });
+    r.start(m.id); expect((await settle(r, m.id)).status).toBe('failed');
+    if (touched) fs.utimesSync(file, new Date(), new Date(Date.now() + 60_000));
+    reopenMission(db, m.id); r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(fs.readFileSync(file, 'utf8')).toBe('table');
+    if (touched) { expect(done.steps[0].status).not.toBe('succeeded'); return; }
+    expect(done.steps[0].status).toBe('succeeded'); expect(done.status).toBe('completed');
+    expect(done.steps[0].resultText).toMatch(/^Written before the interruption.*comparison\.md/); expect(done.steps[0].resultText).not.toMatch(/NOT DONE|Not done/);
+  });
+
   it('a runner shutting down starts no recovery', async () => {
     const m = mission([{ agentId: 'operations' }]);
     const { r, executor } = runner(() => ({ status: 'failed', failureReason: 'tool call was malformed (protocol)' }), { nextLocalModel: async () => 'omega:27b' });
