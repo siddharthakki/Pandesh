@@ -94,7 +94,7 @@ export const BUILTIN_AGENTS: AgentDefinition[] = [
     instructions: 'You manage the user\'s commitments, reminders, routines and calendar. Never send, accept or book anything without the user\'s approval.',
     workingRules: 'How you work: check what already exists first (reminders, commitments, the calendar) so you do not create duplicates. Use resolve_time for every date and time. Create, change or draft only what the brief asks; sending, accepting and booking stay with the user. Done means the item exists in a tool result. Report back: what you created or changed, with the date and time the tool stored, and anything waiting for the user\'s approval.',
     tools: ['create_reminder', 'list_reminders', 'dismiss_reminder', 'create_note', 'create_commitment', 'list_commitments', 'update_commitment', 'routine_*', 'schedule_task', 'list_scheduled_tasks', 'cancel_scheduled_task', 'calendar_list_events', 'calendar_check_availability',
-      // It manages the calendar: the entry is made on the person's own card (alwaysAsk calendar_write). calendar_draft_event is no help, the model is never offered it.
+      // It manages the calendar: the entry is made on the person's own card: every connector tool of the write tier asks (nothing at run time reads alwaysAsk below), and the entry is refused before that card when the person's own message asks for none. calendar_draft_event is no help, the model is never offered it.
       'calendar_create_event', 'gmail_search', 'gmail_read_thread', 'gmail_create_draft', 'household_*', 'get_briefing_data', 'list_projects', 'create_project', 'add_task', 'update_task', 'list_tasks', 'personal_overview', 'memory_recall', 'memory_remember'],
     toolDenylist: ['gmail_send_draft', 'calendar_delete_event'],
     memoryScopes: [{ scope: 'user', access: 'read_write' }, { scope: 'task', access: 'read_write' }],
@@ -259,7 +259,7 @@ export function isToolAllowed(scope: EffectiveScope, toolName: string): { allowe
   return { allowed: true };
 }
 
-const PATH_KEYS = ['path', 'filePath', 'file', 'directory', 'dir', 'folder', 'root', 'roots', 'source', 'destination', 'target', 'cwd', 'paths', 'workspace'];
+const PATH_KEYS = ['path', 'filePath', 'file', 'directory', 'dir', 'folder', 'root', 'roots', 'source', 'destination', 'target', 'cwd', 'paths', 'workspace', 'output'];
 /**
  * Every argument NAMED like a filesystem location is checked, not only the fixed list above: the tools' own parameters
  * are dirPath, searchRoots, searchRoot, projectPath, workspacePath, documentPath, repoPath (Build 161 audit — these
@@ -288,8 +288,14 @@ function inside(p: string, root: string): boolean {
 /** Every path-like argument must resolve inside the allowed roots of every layer that restricts paths. */
 export function checkPathArguments(scope: EffectiveScope, args: Record<string, unknown>): { allowed: true } | { allowed: false; reason: string } {
   const candidates: string[] = [];
-  for (const k of Object.keys(args).filter(isPathKey)) {
-    const v = args[k];
+  const named = Object.keys(args).filter(isPathKey).map((k) => args[k]);
+  // office_app_edit names files inside its steps too: a picture to insert, or an "open" step with the file as its text.
+  for (const step of Array.isArray(args.operations) ? args.operations : []) {
+    if (!step || typeof step !== 'object') continue;
+    const s = step as Record<string, unknown>;
+    named.push(...Object.keys(s).filter((k) => k === 'image' || isPathKey(k)).map((k) => s[k]), ...(/^(?:open|load)/i.test(String(s.op ?? '')) ? [s.text] : []));
+  }
+  for (const v of named) {
     for (const s of Array.isArray(v) ? v : [v]) {
       if (typeof s !== 'string' || !s.trim()) continue;
       const value = s.trim();

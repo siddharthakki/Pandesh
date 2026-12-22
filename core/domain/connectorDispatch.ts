@@ -21,10 +21,22 @@ import { hasConnectorPermission } from './connectors';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { getGmailDraftBinding } from './gmailDrafts';
 import { judgeConnectorMutationIntent, saysNobodyMailed } from './connectorIntent';
+import { personsRequest } from '../runtime/scheduledRequest';
+import { SCHEDULER_CLIENT_ID } from './processTerminationPolicy';
 import { asksForRepeat, externalActionDone, externalActionFingerprint, recordExternalActionDone } from './externalActionGuard';
 import { buildGmailSendPresentation } from '../runtime/connectors/gmailDraftDigest';
 import type { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
+
+/** The message of the turn that a delegated attempt or a mission step works for, or null when the attempt is that turn itself. */
+export function personsMessageBehind(db: CoreDatabase, attemptId: string | null | undefined): string | null {
+  const parentOf = (id: string) => db.get<{ parentAttemptId: string | null }>('SELECT parentAttemptId FROM attempts WHERE id = ?', [id])?.parentAttemptId ?? null;
+  let root = attemptId ? parentOf(attemptId) : null;
+  if (!root) return null;
+  for (let i = 0; i < 10; i += 1) { const up = parentOf(root); if (!up) break; root = up; }
+  const asked = db.get<{ currentMessage: string; clientId: string }>('SELECT r.currentMessage AS currentMessage, r.clientId AS clientId FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [root]);
+  return asked ? personsRequest(asked.currentMessage, asked.clientId === SCHEDULER_CLIENT_ID) : null;
+}
 
 async function dispatchConnectorActionGated(
   db: CoreDatabase,
@@ -67,7 +79,11 @@ async function dispatchConnectorActionGated(
 
   // The user's own words decide whether a calendar or inbox mutation may even ask for approval. A suggestion-only
   // request ("suggest three slots without creating events") is refused here, before any approval exists.
-  const intent = judgeConnectorMutationIntent(input.toolName, input.requestText, input.arguments);
+  // A specialist's request text is a brief that another model wrote: "only suggest slots" can arrive as "create an event". The person's own
+  // message behind it is judged as well, and either one refuses.
+  const personsMessage = personsMessageBehind(db, input.permissionScope ?? input.scopeIdentity ?? input.ownerAttemptId);
+  const own = judgeConnectorMutationIntent(input.toolName, input.requestText, input.arguments);
+  const intent = own.allowed ? judgeConnectorMutationIntent(input.toolName, personsMessage, input.arguments) : own;
   if (!intent.allowed) {
     const attemptId = ensureCapabilityAttempt(db, input);
     recordRuntimeEvent(db, {
@@ -96,7 +112,7 @@ async function dispatchConnectorActionGated(
   // creates an approval.
   if (adapter.prepare && tier !== 'read') {
     // "Cancel my 3pm with Sam but don't send a notice": the card and the call to Google both keep to it.
-    const quiet = (input.toolName === 'calendar_update_event' || input.toolName === 'calendar_delete_event') && saysNobodyMailed(input.requestText);
+    const quiet = (input.toolName === 'calendar_update_event' || input.toolName === 'calendar_delete_event') && (saysNobodyMailed(input.requestText) || saysNobodyMailed(personsMessage));
     const prepared = await adapter.prepare(input.toolName, quiet ? { ...input.arguments, notifyAttendees: false } : input.arguments, input.signal);
     if (!prepared.ok) {
       const attemptId = ensureCapabilityAttempt(db, input);

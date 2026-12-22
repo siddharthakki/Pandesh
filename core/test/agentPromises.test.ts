@@ -39,7 +39,6 @@ it('the comparison finds a promise without a tool', () => {
   expect(/\bmove\b/i.test(promised(ops.role)) && !has(without, /^move_file$/)).toBe(true);
 });
 
-it('an Office or PDF file has an owner, and making a calendar entry still asks', () => {
+it('an Office or PDF file has an owner', () => {
   for (const id of ['operations', 'coding']) for (const t of ['create_office_document', 'office_app_edit', 'pdf_merge', 'pdf_extract_pages']) expect(BUILTIN_AGENTS.find((a) => a.id === id)!.tools).toContain(t);
-  expect(BUILTIN_AGENTS.find((a) => a.id === 'personal')!.alwaysAsk).toContain('calendar_write');
 });
