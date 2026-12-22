@@ -20,7 +20,7 @@ import { HELPER_TOOLS, missionProcedure } from './missionRunner';
 import { draftsDir, proposeSkill } from '../platform/skills/skillCatalog';
 import { skillsDir } from '../platform/skills/skillService';
 import { saveRecoveryLesson } from '../platform/skills/practiceSkill';
-import { recoveryOf } from './recoveryLessons';
+import { jobEvents, recoveryOf, type Job, type Recovery } from './recoveryLessons';
 import type { Mission } from '../domain/missions';
 import { isConsequentialTool } from './turnOutcome';
 import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
@@ -188,16 +188,36 @@ function learnRecovery(input: LearnInput): Pick<LearnOutcome, 'lesson' | 'noLess
   if (getSkillLearningMode(db) === 'off' || !dataDir || !input.local || !input.chief || practiceTurn(input.attemptId) || receipt?.state !== 'VERIFIED') return {};
   try {
     const found = recoveryOf({ db, attemptId: input.attemptId, requestText: input.requestText, receipt, helper: NOT_A_STEP, safe: LOW_RISK_FILE_TOOLS });
-    if ('none' in found) return no(found.none);
-    const now = input.now ?? new Date(); const day = getMetadata<{ day: string; count: number }>(db, DAILY_KEY); const count = day?.day === today(now) ? day.count : 0;
-    if (count >= DAILY_CAP) return no(`daily limit of ${DAILY_CAP} reached`);
-    const rows = db.all<JournalRow>('SELECT toolName, status, effect, argsJson, agentId FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [input.attemptId]);
-    const steps = stepsOf(rows, receipt);
-    const saved = saveRecoveryLesson(dataDir, { events: found.events, tags: found.tags, steps, attemptIds: found.attemptIds, tools: new Set(rows.map((r) => r.toolName)), model: input.model, nowIso: now.toISOString() });
-    if (saved.action === 'refused') return no(saved.detail);
-    if (saved.action !== 'counted') setMetadata(db, DAILY_KEY, { day: today(now), count: count + 1 });
-    return { lesson: { id: saved.id, action: saved.action } };
+    return 'none' in found ? no(found.none) : keepLesson(db, dataDir, found, input.attemptId, stepsOf(journalOf(db, input.attemptId), receipt), input.model, input.now);
   } catch (err) { return no(`not compared: ${err instanceof Error ? err.message : String(err)}`); }
+}
+
+const journalOf = (db: CoreDatabase, attemptId: string): JournalRow[] => db.all<JournalRow>('SELECT toolName, status, effect, argsJson, agentId FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [attemptId]);
+
+/** `doneId`: the attempt or job this is about. A second call for it writes nothing. */
+function keepLesson(db: CoreDatabase, dataDir: string, found: Recovery, doneId: string, steps: WorkflowStep[], model: string, at?: Date): Pick<LearnOutcome, 'lesson' | 'noLesson'> {
+  const now = at ?? new Date(); const day = getMetadata<{ day: string; count: number }>(db, DAILY_KEY); const count = day?.day === today(now) ? day.count : 0;
+  if (count >= DAILY_CAP) return { noLesson: `daily limit of ${DAILY_CAP} reached` };
+  const saved = saveRecoveryLesson(dataDir, { events: found.events, tags: found.tags, steps, attemptIds: [...found.attemptIds.filter((x) => x !== doneId).slice(-5), doneId], tools: new Set([...steps.map((s) => s.tool), ...found.attemptIds.flatMap((id) => journalOf(db, id).map((r) => r.toolName))]), model, nowIso: now.toISOString() });
+  if (saved.action === 'refused') return { noLesson: saved.detail };
+  if (saved.action !== 'counted') setMetadata(db, DAILY_KEY, { day: today(now), count: count + 1 });
+  return { lesson: { id: saved.id, action: saved.action } };
+}
+
+/**
+ * The same for long work: one mission, or one item of it, once Core has verified its end. Call it once when the job is done; a
+ * second call for the same `id` writes nothing. Never throws.
+ */
+export function learnFromJob(input: { db: CoreDatabase; dataDir: string | undefined; id: string; job: Job; model: string; /** Every attempt ran on a model on this PC. */ local: boolean; now?: Date }): Pick<LearnOutcome, 'lesson' | 'noLesson'> {
+  try {
+    if (getSkillLearningMode(input.db) === 'off') return { noLesson: 'learning is off' };
+    if (!input.dataDir || !input.local) return { noLesson: input.local ? 'no data folder' : 'cloud work' };
+    const found = jobEvents({ db: input.db, job: input.job, helper: NOT_A_STEP, safe: LOW_RISK_FILE_TOOLS });
+    if ('none' in found) return { noLesson: found.none };
+    const seen = new Set<string>(); // each tool that worked, once: a long job has no step list worth following
+    const steps = input.job.attemptIds.flatMap((id) => stepsOf(journalOf(input.db, id), { dimensions: { correctness: { result: 'not_checked', checks: [] } } as unknown as TurnReceipt['dimensions'] })).filter((s) => !seen.has(s.tool) && Boolean(seen.add(s.tool)));
+    return keepLesson(input.db, input.dataDir, found, `job:${input.id}`, steps, input.model, input.now);
+  } catch (err) { return { noLesson: `not compared: ${err instanceof Error ? err.message : String(err)}` }; }
 }
 
 function learnProcedure(input: LearnInput): LearnOutcome {

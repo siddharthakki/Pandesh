@@ -2,6 +2,7 @@
  * What real work can teach: things that went wrong and were put right, as Core recorded them, in a turn that Core verified in the end.
  *
  *   - inside the turn: a call failed, and later the same call worked;
+ *   - inside a job of several turns (a mission, or one item of long work: jobEvents): the same, across its attempts;
  *   - across turns: an earlier turn of the conversation failed or was only partly done on the same request.
  *
  * Core decides here that something happened. How it is said comes later, from the local model in a practice session
@@ -26,7 +27,7 @@ import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
 export type CallError = 'not_found' | 'arguments' | 'exists' | 'size' | 'check_failed' | 'refused' | 'technical' | 'unknown';
 /** First match wins; refusals come first, so an error that is both ("not found or not allowed") counts as a refusal. */
 const ERRORS: Array<[CallError, RegExp]> = [
-  ['refused', /declin|denied|not approved|approval|expired|rejected|outside|not allowed|not permitted|permission|forbidden|unauthori[sz]ed|EACCES|EPERM|\brefus|blocked|policy|selected folder/i],
+  ['refused', /declin|denied|not approve|approval|expired|rejected|outside|not allowed|not permitted|permission|forbidden|unauthori[sz]ed|EACCES|EPERM|\brefus|blocked|policy|selected folder/i],
   ['technical', /ECONN|fetch failed|network|connection|offline|unreachable|socket|timed? ?out|timeout|took too long|cancel|abort/i],
   ['not_found', /not found|no such|does not exist|ENOENT|cannot find|could not find|no match|did not match|not match/i],
   ['exists', /already exists|EEXIST/i],
@@ -46,15 +47,15 @@ const TEACHES: Partial<Record<CallError, string>> = {
 export const TASK_WORDS: ReadonlySet<string> = new Set(tokens('analyse analyze analysis app appointment archive backup balance branch budget bug build calculate calendar category chart checklist code combine compare comparison convert corrections costs csv currency customer customers dates deadline differences document documents draft duplicate duplicates event excel expenses export extract feature figures fix folders format formula function gaps group images index inventory invoice invoices label link links list merge meeting minutes monthly move notes organise organize outline overview page payments photos pictures plan presentation price prices product products profit project quarterly quotes ranking receipts reconcile refactor reminder rename replace report results revenue review rows sales schedule script sheet slides sort sorted split spreadsheet statement status summaries summarise summarize summary table tasks template test tests text timeline totals total translate transactions update website weekly word'));
 
 const SAFE_NAME = /^[a-z][a-z0-9_]{1,39}$/i;
-interface Call { tool: string; status: string; effect: string; params: string[]; key: string; error: CallError | null; text: string }
+interface Call { tool: string; status: string; effect: string; params: string[]; key: string; error: CallError | null; text: string; at: string }
 
-function callsOf(db: CoreDatabase, attemptId: string): Call[] | null {
-  const rows = db.all<{ toolName: string; status: string; effect: string; argsJson: string; resultText: string | null; agentId: string | null }>('SELECT toolName, status, effect, argsJson, resultText, agentId FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [attemptId]);
-  if (rows.some((r) => r.agentId && r.agentId !== 'chief')) return null; // another agent's work is not one way of working
+function callsOf(db: CoreDatabase, attemptId: string, /** A step of a job may be done by any one agent. */ inJob = false): Call[] | null {
+  const rows = db.all<{ toolName: string; status: string; effect: string; argsJson: string; resultText: string | null; agentId: string | null; startedAt: string }>('SELECT toolName, status, effect, argsJson, resultText, agentId, startedAt FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [attemptId]);
+  if (inJob ? new Set(rows.map((r) => r.agentId ?? 'chief')).size > 1 : rows.some((r) => r.agentId && r.agentId !== 'chief')) return null; // work shared between agents is not one way of working
   return rows.filter((r) => SAFE_NAME.test(r.toolName)).map((r) => {
     let params: string[] = [];
     try { const a = JSON.parse(r.argsJson) as unknown; if (a && typeof a === 'object' && !Array.isArray(a)) params = Object.keys(a).filter((k) => SAFE_NAME.test(k)).sort(); } catch { /* no names then */ }
-    return { tool: r.toolName, status: r.status, effect: r.effect, params, key: `${r.toolName} ${r.argsJson}`, error: r.status === 'succeeded' ? null : callError(r.status, String(r.resultText ?? '')), text: String(r.resultText ?? '') };
+    return { tool: r.toolName, status: r.status, effect: r.effect, params, key: `${r.toolName} ${r.argsJson}`, error: r.status === 'succeeded' ? null : callError(r.status, String(r.resultText ?? '')), text: String(r.resultText ?? ''), at: r.startedAt };
   });
 }
 
@@ -63,10 +64,13 @@ const LOCAL_ERRORS = /^(?:read_file|list_directory|search_files|search_content|f
 interface Tools { helper: ReadonlySet<string>; /** Changing tools a lesson may tell Pandesh to use: never one that sends, deletes or acts outside files. */ safe: ReadonlySet<string> }
 
 /** What put a failed call right: the calls that came between, or its other arguments. Null when the records do not show it. */
-function explain(f: Call, before: readonly Call[], later: readonly Call[], tools: Tools): LessonEvent | null {
+function explain(f: Call, before: readonly Call[], later: readonly Call[], tools: Tools, refusals: readonly string[] = []): LessonEvent | null {
   const what = TEACHES[f.error!]; if (!what || tools.helper.has(f.tool)) return null;
   const at = later.findIndex((c) => !c.error && c.tool === f.tool && (f.error !== 'check_failed' || c.key === f.key)); if (at < 0) return null; // it was done without: that says nothing about this call
-  const worked = later[at]!; const step = later.slice(0, at).filter((c) => !c.error && !tools.helper.has(c.tool));
+  const worked = later[at]!;
+  // Something was refused on the way from the failure to what worked: what worked may be a way around it.
+  if (later.slice(0, at).some((c) => c.error === 'refused') || refusals.some((t) => t >= f.at && t <= worked.at)) return null;
+  const step = later.slice(0, at).filter((c) => !c.error && !tools.helper.has(c.tool));
   const known = new Set(before.filter((c) => !c.error).map((c) => c.tool));
   const first = [...new Set(step.filter((c) => c.effect === 'read' && c.tool !== f.tool && !known.has(c.tool)).map((c) => c.tool))].slice(-2);
   const added = worked.params.filter((p) => !f.params.includes(p)); const dropped = f.params.filter((p) => !worked.params.includes(p));
@@ -82,10 +86,28 @@ function explain(f: Call, before: readonly Call[], later: readonly Call[], tools
 const refusedIn = (t: { calls: Call[]; receipt: TurnReceipt }): boolean => t.calls.some((c) => c.error === 'refused') || t.receipt.evidence.approvals.some((a) => a.status !== 'approved');
 const once = (events: ReadonlyArray<LessonEvent | null>): LessonEvent[] => events.filter((e, i): e is LessonEvent => e !== null && events.findIndex((x) => x?.key === e.key) === i);
 
-/** Calls that failed and worked later in the same turn. */
-export function repairsIn(turn: { calls: Call[]; receipt: TurnReceipt }, tools: Tools): LessonEvent[] {
-  if (refusedIn(turn)) return [];
-  return once(turn.calls.map((c, i) => (c.error ? explain(c, turn.calls.slice(0, i), turn.calls.slice(i + 1), tools) : null)));
+/** Calls that failed and worked later, most frequent first: in long work the mistake that keeps coming back is the one worth a line. */
+function repairsIn(calls: readonly Call[], refusals: readonly string[], tools: Tools): LessonEvent[] {
+  const all = calls.flatMap((c, i) => { const e = c.error && c.error !== 'refused' ? explain(c, calls.slice(0, i), calls.slice(i + 1), tools, refusals) : null; return e ? [e] : []; });
+  const count = (key: string) => all.filter((e) => e.key === key).length;
+  return once(all).map((e) => ({ e, n: count(e.key) })).sort((a, b) => b.n - a.n).map(({ e }) => e);
+}
+/** When a card of these attempts was not approved. */
+function refusalTimes(db: CoreDatabase, attemptIds: readonly string[]): string[] {
+  return attemptIds.flatMap((id) => db.all<{ at: string }>("SELECT requestedAt AS at FROM approvals WHERE attemptId = ? AND status NOT IN ('approved', 'pending')", [id]).map((r) => r.at));
+}
+
+/** One job of several attempts, in order. The caller vouches for its end: without a verified end there are no events, whatever worked on the way. */
+export interface Job { attemptIds: readonly string[]; task: string; verified: boolean }
+export function jobEvents(input: { db: CoreDatabase; job: Job } & Tools): Recovery | { none: string } {
+  const { db, job } = input;
+  if (!job.verified) return { none: 'the job did not end verified' };
+  const calls: Call[] = [];
+  for (const id of job.attemptIds) { const c = callsOf(db, id, true); if (!c) return { none: 'delegated work is not compared' }; calls.push(...c); }
+  const events = repairsIn(calls, refusalTimes(db, job.attemptIds), input).slice(0, 6);
+  if (!events.length) return { none: 'nothing went wrong and was put right in this job' };
+  const tags = [...wordsOf(job.task)].filter((t) => TASK_WORDS.has(t)).slice(0, 8);
+  return tags.length < 2 ? { none: 'the task has too few task words to recognise a later one by' } : { events, tags, attemptIds: [...job.attemptIds] };
 }
 
 /** What the records of a turn that went wrong and of a later one that did not say made the difference. */
@@ -123,7 +145,7 @@ export interface Recovery { events: LessonEvent[]; tags: string[]; attemptIds: s
 export function recoveryOf(input: { db: CoreDatabase; attemptId: string; requestText: string; receipt: TurnReceipt } & Tools): Recovery | { none: string } {
   if (input.receipt.state !== 'VERIFIED') return { none: 'this turn is not verified' };
   const calls = callsOf(input.db, input.attemptId); if (!calls) return { none: 'delegated work is not compared' };
-  const here = repairsIn({ calls, receipt: input.receipt }, input); const before = earlierFailure(input, calls);
+  const here = repairsIn(calls, refusalTimes(input.db, [input.attemptId]), input); const before = earlierFailure(input, calls);
   const events = once([...here, ...('none' in before ? [] : before.findings)]).slice(0, 6);
   if (!events.length) return { none: 'none' in before ? before.none : 'the records do not show what made the difference' };
   // A correction ("no, with the totals") says less about the task than the request it corrects: words of both.

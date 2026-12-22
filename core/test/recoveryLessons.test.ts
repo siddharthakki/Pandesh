@@ -14,7 +14,7 @@ import { listLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily } from '../runtime/academyExercises';
 import { practiseFamily, type PracticeDeps } from '../runtime/academyPractice';
 import { callError, TASK_WORDS } from '../runtime/recoveryLessons';
-import { DAILY_CAP, learnFromAttempt } from '../runtime/skillLearning';
+import { DAILY_CAP, learnFromAttempt, learnFromJob } from '../runtime/skillLearning';
 import { getTurnReceipt, saveTurnReceipt, type ReceiptState, type TurnReceipt } from '../runtime/turnReceipt';
 
 let dir: string; let db: CoreDatabase; let conversation: string; let clock = 0; let n = 0;
@@ -148,6 +148,33 @@ describe('something put right inside one turn', () => {
     expect(learn(turn({ message: other, calls: [GUESSED, ...RIGHT] }), other).lesson).toMatchObject({ action: 'updated' });
     expect(lessons()).toHaveLength(1); expect(lessons()[0]!.workflow).toMatchObject({ version: 2, lesson: { pitfalls: [{}, {}] }, recovery: { events: [{}, {}], written: false } });
     expect(fs.existsSync(path.join(lessons()[0]!.dir, 'SKILL.v1.md'))).toBe(true);
+  });
+});
+
+describe('a job of several turns is one unit', () => {
+  const TASK = 'Fix the invoice script and its tests'; const SHELL: Call = ['run_checks', 'failed', 'other', { command: 'npm test' }, 'Check failed. Exit code 1. Expected 3 but got 2'];
+  const EDIT: Call = ['write_file', 'succeeded', 'modified', { filePath: 'a.js' }]; const PASS: Call = ['run_checks', 'succeeded', 'other', { command: 'npm test' }]; const NO: Call = ['run_checks', 'failed', 'other', { command: 'del x' }, 'Not run: the user did not approve this command'];
+  const state: Turn['state'] = 'UNVERIFIED'; const turns = (...calls: Call[][]) => calls.map((c) => turn({ state, message: TASK, calls: c }));
+  const job = (id: string, attemptIds: string[], over: { verified?: boolean; local?: boolean } = {}) => learnFromJob({ db, dataDir: dir, id, job: { attemptIds, task: TASK, verified: over.verified ?? true }, model: 'local-test', local: over.local ?? true, now: new Date(clock) });
+  it('finds what failed in one turn and was put right in a later one, the most frequent first', () => {
+    const ids = turns([GUESSED, SHELL], [EDIT, SHELL], [EDIT, PASS, ...RIGHT]);
+    expect(job('m1', ids).lesson).toMatchObject({ action: 'created' });
+    expect(lessons()[0]!.workflow.recovery!.events.map((e) => e.key)).toEqual(['run_checks:check_failed:changed', 'read_file:not_found:list_directory']);
+    for (let i = 0; i < 50; i++) job('m1', ids); expect(lessons()[0]!.workflow.counters.learned).toBe(1);
+  });
+  it('teaches nothing without a verified end, from cloud work, or with learning off', () => {
+    const ids = turns([SHELL], [EDIT, PASS]);
+    expect(job('m1', ids, { verified: false }).noLesson).toMatch(/not end verified/); expect(job('m1', ids, { local: false }).noLesson).toMatch(/cloud/);
+    setSkillLearningMode(db, 'off', 'test'); expect(job('m1', ids).noLesson).toMatch(/off/); expect(lessons()).toHaveLength(0);
+  });
+  it('a step done by one agent counts, one shared between agents does not', () => {
+    const by = (c: Call, a: string): Call => [c[0], c[1], c[2], c[3], c[4] ?? '', a];
+    expect(job('m1', turns([by(SHELL, 'coder')], [by(EDIT, 'coder'), by(PASS, 'coder')])).lesson).toBeTruthy();
+    expect(job('m2', turns([by(SHELL, 'coder'), by(EDIT, 'writer')], [by(PASS, 'coder')])).noLesson).toMatch(/delegated/);
+  });
+  it('a refusal between the failure and the fix kills that event; one elsewhere in the job does not', () => {
+    expect(job('m1', turns([SHELL, NO], [EDIT, PASS])).lesson).toBeUndefined();
+    expect(job('m2', turns([NO], [SHELL], [EDIT, PASS])).lesson).toBeTruthy();
   });
 });
 
