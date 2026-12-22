@@ -29,6 +29,7 @@ const BUILTIN_ALIASES: Record<string, string> = {
   calc: 'calculator', 'windows calculator': 'calculator', mspaint: 'paint', 'ms paint': 'paint', 'microsoft paint': 'paint',
   explorer: 'file explorer', 'windows explorer': 'file explorer', 'the file explorer': 'file explorer',
   'windows settings': 'settings', 'pc settings': 'settings', 'the notepad': 'notepad', 'windows notepad': 'notepad',
+  rechner: 'calculator', taschenrechner: 'calculator', 'datei-explorer': 'file explorer', 'datei explorer': 'file explorer', einstellungen: 'settings', 'windows-einstellungen': 'settings',
 };
 
 /** Shells, script hosts, installers and system tools: never opened by name, whoever asks. */
@@ -37,7 +38,8 @@ const NEVER_OPENED_FILE = /(?:^|[\\/])(?:unins\w*|uninstall\w*|setup|install\w*|
 
 export type AppTarget =
   | { ok: true; builtin: true; name: string; start: string; process: string | null }
-  | { ok: true; builtin: false; name: string; file: string; process: string; source: string }
+  /** `file` is a program file, or a Store app as Explorer names it ("shell:AppsFolder\\<id>"); its process is null when its package names none. */
+  | { ok: true; builtin: false; name: string; file: string; process: string | null; source: string }
   | { ok: false; reason: string; text: string };
 
 function normalise(name: string): string {
@@ -54,13 +56,17 @@ export function neverOpened(name: string): boolean {
   return NEVER_OPENED.test(normalise(name));
 }
 
+export function appRefusal(reason: string, detail: string): Extract<AppTarget, { ok: false }> {
+  return { ok: false, reason, text: `NOT OPENED: ${detail} Nothing was opened; tell the user so.` };
+}
+
 /**
  * Which program a name means, from what Windows lists. Exactly one program file, or a refusal that says why: an
  * ambiguous name is never guessed, because the wrong program would open on the person's screen.
  */
 export function resolveAppTarget(name: string, lookup: InstalledAppLookup | null, exists: (file: string) => boolean = fs.existsSync): AppTarget {
   const q = normalise(name);
-  const no = (reason: string, detail: string): AppTarget => ({ ok: false, reason, text: `NOT OPENED: ${detail} Nothing was opened; tell the user so.` });
+  const no = appRefusal;
   if (neverOpened(q)) return no('not an app Pandesh opens', `Pandesh does not open command shells, script hosts, installers or system tools ("${name}"). The user can open it themselves.`);
   const builtin = builtinApp(q);
   if (builtin) return { ok: true, builtin: true, name: builtin.label, start: builtin.start, process: builtin.process };
@@ -162,5 +168,7 @@ export async function launchApp(target: Extract<AppTarget, { ok: true }>, deps: 
   if (before > 0 && (after ?? 0) > before) return { opened: true, verified: true, before, after, text: `${target.name} was already running (${before} ${target.process} process${before === 1 ? '' : 'es'} before); Windows was asked to open it again and now shows ${after}. Say both: it was already running, and it is open now.` };
   if ((after ?? 0) > before) return { opened: true, verified: true, before, after, text: `Opened ${target.name} on the user's screen (checked: Windows now shows ${after} ${target.process} process${after === 1 ? '' : 'es'}, ${before} before).` };
   if (before > 0 && (after ?? 0) >= before) return { opened: true, verified: true, before, after, text: `${target.name} was already running (${before} ${target.process} process${before === 1 ? '' : 'es'}); Windows was asked to open it again and it is still running. Say it was already open.` };
+  // A Store app's package can name a helper as its program (Spotify): not seeing that process does not mean it did not open.
+  if (!target.builtin && /^shell:/i.test(target.file)) return { opened: true, verified: false, before, after, text: `Asked Windows to open ${target.name}. Pandesh could not check that its window appeared, so say it was asked to open, not that it is open.` };
   return { opened: false, verified: false, before, after, text: `NOT OPENED: Windows was asked to start ${target.name}, but no ${target.process} process appeared within ${Math.round(waitMs / 1000)} seconds. Do not say it is open; tell the user it did not start.` };
 }
