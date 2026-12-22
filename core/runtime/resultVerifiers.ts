@@ -24,7 +24,26 @@ const baseName = (file: string) => file.replace(/\\/g, '/').split('/').pop() ?? 
 
 // ── Office files ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export interface OfficeContent { text: string; numbers: number[]; slides?: number; sheets?: number }
+/** cells: per sheet, the shown value and the formula of each filled cell by its address. */
+export interface OfficeContent { text: string; numbers: number[]; slides?: number; sheets?: number; cells?: Array<Map<string, { value: unknown; formula?: string }>> }
+
+/**
+ * What the person said about single cells ("A1 Item, B2 1200, B5 with the formula =SUM(B2:B4)"). `null` as value: a cell is
+ * named, but the words do not say what belongs in it. (Live 2026-12-22: a workbook with every row two lines too low held all
+ * the figures and passed.)
+ */
+export function statedCells(requestText: string): Array<{ ref: string; value: string | null }> {
+  const text = String(requestText ?? '').replace(/[^\s"'<>|*?:]+\.(?:xlsx|xlsm|csv)\b/gi, ' ');
+  const out: Array<{ ref: string; value: string | null }> = [];
+  const REF = /(?<![\w(:+\-*/=$.])([A-Z]{1,2}[1-9]\d{0,3})(?![\w:)+\-*/])/g;
+  const at = [...text.matchAll(REF)];
+  at.forEach((m, i) => {
+    const rest = text.slice(m.index! + m[0].length, at[i + 1]?.index ?? text.length);
+    const said = /^\s*(?:(?:is|=|:|to|should\s+be|holds?|contains?)(?=[\s"“])\s*)?(?:(?:with|has)?\s*(?:the\s+)?formula\s+)?(=[^\s,;]+|"[^"]+"|“[^”]+”|[^,;\n]*?)\s*(?:[,;\n]|\.(?:\s|$)|\band\s*$|$)/i.exec(rest)?.[1]?.replace(/^["“]|["”]$/g, '').replace(/[.]$/, '').trim();
+    out.push({ ref: m[1], value: said ? said : null });
+  });
+  return out;
+}
 
 /** One spelling for a number written in a request or a document: "1,200", "1.200", "1200.00" -> 1200 (both readings when unclear). */
 function readings(token: string): number[] {
@@ -62,6 +81,16 @@ const flat = (s: string) => s.normalize('NFKC').toLowerCase().replace(/[‘’]/
 export function contentAsStated(requestText: string, content: OfficeContent): true | undefined {
   const said = statedContent(requestText);
   if (said.otherStructure) return undefined;
+  if (content.cells) {
+    const cells = statedCells(requestText);
+    const holds = (sheet: NonNullable<OfficeContent['cells']>[number]) => cells.every(({ ref, value }) => {
+      const cell = sheet.get(ref);
+      if (!cell || value === null) return false;
+      if (value.startsWith('=')) return formulaKey(cell.formula ?? '') === formulaKey(value);
+      return typeof cell.value === 'number' ? readings(value).includes(cell.value) : flat(String(cell.value ?? '')) === flat(value);
+    });
+    if (cells.length && !content.cells.some(holds)) return undefined;
+  }
   if (said.slides !== undefined && said.slides !== content.slides) return undefined;
   if (said.sheets !== undefined && said.sheets !== content.sheets) return undefined;
   const text = flat(content.text);
@@ -71,7 +100,7 @@ export function contentAsStated(requestText: string, content: OfficeContent): tr
   return said.quotes.every((q) => text.includes(flat(q))) ? true : undefined;
 }
 
-type Cell = { value: unknown };
+type Cell = { value: unknown; address: string };
 type Book = { worksheets: Array<{ name: string; getCell(r: number, c: number): Cell; eachRow(f: (row: { eachCell(g: (cell: Cell) => void): void }) => void): void }>; getWorksheet(name: string): Book['worksheets'][number] | undefined };
 async function openWorkbook(file: string): Promise<Book> {
   const mod = await import('exceljs');
@@ -87,16 +116,18 @@ const plainValue = (v: unknown): unknown => (v && typeof v === 'object' && 'rich
 export async function readOfficeContent(file: string): Promise<OfficeContent> {
   if (/\.xls[xm]$/i.test(file)) {
     const book = await openWorkbook(file);
-    const text: string[] = []; const numbers: number[] = [];
+    const text: string[] = []; const numbers: number[] = []; const cells: NonNullable<OfficeContent['cells']> = [];
     for (const ws of book.worksheets) {
       text.push(ws.name);
+      const here = new Map<string, { value: unknown; formula?: string }>(); cells.push(here);
       ws.eachRow((row) => row.eachCell((cell) => {
         const v = plainValue(cell.value);
         const shown = v && typeof v === 'object' && 'result' in v ? (v as { result?: unknown }).result : v;
+        here.set(cell.address, { value: shown, ...(v && typeof v === 'object' && 'formula' in v ? { formula: String((v as { formula: unknown }).formula) } : {}) });
         if (typeof shown === 'number') numbers.push(shown); else if (shown instanceof Date) text.push(shown.toISOString().slice(0, 10)); else if (typeof shown === 'string') text.push(shown);
       }));
     }
-    return { text: `${text.join('\n')}\n${await workbookTitle(file)}`, numbers, sheets: book.worksheets.length };
+    return { text: `${text.join('\n')}\n${await workbookTitle(file)}`, numbers, sheets: book.worksheets.length, cells };
   }
   const zip = await JSZip.loadAsync(fs.readFileSync(file));
   const slides = Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n));

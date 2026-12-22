@@ -13,7 +13,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { coversRequest, verifyOfficeFile, xmlText } from '../runtime/callVerifiers';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 import { writeDocx, writeXlsx } from '../runtime/officeDocuments';
-import { asksOnlyToOpen, contentAsStated, scheduleObjective, statedContent, verifyAppWindow, verifyDownload, verifyOfficeRequest } from '../runtime/resultVerifiers';
+import { asksOnlyToOpen, contentAsStated, scheduleObjective, statedCells, statedContent, verifyAppWindow, verifyDownload, verifyOfficeRequest } from '../runtime/resultVerifiers';
 import { classifyEffect } from '../domain/toolJournal';
 import { qualifies } from '../runtime/skillLearning';
 import { isConsequentialTool, judgeTurn } from '../runtime/turnOutcome';
@@ -122,6 +122,16 @@ describe('Office files', () => {
     const covers = async (ask: string) => (await verifyOfficeRequest(f, args, ask)).coversObjective;
     expect(await covers('Make me an Excel sheet with rent 1,200, food 300 and transport 150')).toBe(true);
     for (const ask of ['Give me a summary of costs.xlsx', 'Create plan.xlsx with my rent', 'Make an Excel workbook with three sheets for my costs', 'Make an Excel file with my rent of 1300', 'What is a spreadsheet?']) expect(await covers(ask), ask).toBeUndefined();
+  });
+
+  it('a workbook with the right figures in the wrong cells is not what was asked for (live 2026-12-22)', async () => {
+    expect(statedCells(ASK_BUDGET)).toEqual([['A1', 'Item'], ['B1', 'Amount'], ['A2', 'Rent'], ['B2', '1200'], ['A3', 'Food'], ['B3', '300'], ['A4', 'Transport'], ['B4', '150'], ['A5', 'Total'], ['B5', '=SUM(B2:B4)']].map(([ref, value]) => ({ ref, value })));
+    expect(statedCells('Sum B2 to B4 and put it in B5')).toEqual(expect.arrayContaining([{ ref: 'B5', value: null }]));
+    const check = async (name: string, rows: unknown[][]) => { const f = path.join(dir, name); await writeXlsx(f, [{ name: 'Budget', rows: rows as never }]); return (await verifyOfficeRequest(f, { sheets: [{ name: 'Budget', rows }] }, ASK_BUDGET.replace('docs/budget.xlsx', name))).coversObjective; };
+    expect(await check('right.xlsx', BUDGET)).toBe(true);
+    expect(await check('lower.xlsx', [['Household 2026'], [null], ...BUDGET.slice(0, 4), ['Total', { formula: 'SUM(B4:B6)' }]])).toBeUndefined();
+    expect(await check('formula.xlsx', [...BUDGET.slice(0, 4), ['Total', { formula: 'SUM(B2:B3)' }]])).toBeUndefined();
+    expect(await check('typed.xlsx', [...BUDGET.slice(0, 4), ['Total', 1650]])).toBeUndefined();
   });
 
   it('reads a sentence that Word cut into several runs as one', async () => {
