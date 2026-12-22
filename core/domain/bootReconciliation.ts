@@ -4,6 +4,7 @@ import { loadLoopContinuation } from './attemptLoopContinuation';
 import { failAttempt, transitionAttempt } from './attempts';
 import { enqueueNotification } from './notificationOutbox';
 import { SCHEDULER_CLIENT_ID } from './processTerminationPolicy';
+import { scheduledRunIsOpen } from './scheduledRuns';
 import { settleOwnersGone, type OwnerGoneOutcome } from './ownerSettlement';
 import { INTERRUPTED_PREFIX } from './resultStatus';
 
@@ -21,7 +22,8 @@ export function settleAttemptsOnBoot(db: CoreDatabase, now = new Date()): Array<
     // A scheduled routine that the restart cut short must reach the owner (its finish-hook died with the process).
     try {
       const origin = db.get<{ clientId: string; title: string }>('SELECT r.clientId AS clientId, substr(r.currentMessage, 1, 160) AS title FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [r.attemptId]);
-      if (origin?.clientId === SCHEDULER_CLIENT_ID) {
+      // A run the scheduler still has on record is repeated or reported by the scheduler itself (scheduledRuns.ts).
+      if (origin?.clientId === SCHEDULER_CLIENT_ID && !scheduledRunIsOpen(db, r.attemptId)) {
         enqueueNotification(db, { kind: 'task_failed', sourceId: `sched-run:${r.attemptId}`, title: 'A scheduled routine was interrupted', body: `${(/^\[Scheduled task "([^"]+)"/.exec(origin.title)?.[1] ?? origin.title).slice(0, 80)} was cut short by a restart. It was not repeated; open Tasks to resume it.` });
       }
     } catch { /* best effort: the attempt record stays */ }

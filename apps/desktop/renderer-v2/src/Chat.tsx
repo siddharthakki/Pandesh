@@ -658,7 +658,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       {routeOpen && (
         <div ref={routePanel} className="popover route-pop" role="dialog" aria-label="How this chat is routed">
           <div className="kv"><span className="k">Provider</span><span>{isLocal ? `Local · ${localEngineName(snapshot)} on this PC` : `Cloud · ${snapshot?.provider}`} (in use now)</span></div>
-          <div className="kv"><span className="k">Model</span><span>{controls.modelControl}</span></div>
+          <div className="kv"><span className="k">Model</span><span style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, minWidth: 0 }}><span style={{ overflowWrap: 'anywhere', minWidth: 0 }}>{modelLabel}</span>{!composerHidden && <button type="button" className="btn small" disabled={Boolean(controls.modelLocked)} onClick={() => { setRouteOpen(false); controls.openModelMenu(); }}>Change model</button>}{!composerHidden && controls.modelLocked && <span style={{ color: 'var(--muted)', fontSize: 13 }}>{controls.modelLocked}</span>}</span></div>
           {onOpenSettings && <div className="kv"><span className="k">Change</span><span><button type="button" className="btn small" onClick={() => { setRouteOpen(false); onOpenSettings(); }}>Model and permission settings</button></span></div>}
           {snapshot?.modelServerReachable === false && <div className="kv"><span className="k">Model server</span><span>Not answering</span></div>}
           <div className="kv"><span className="k">Outward actions</span><span>{snapshot?.permission?.mode === 'plan' ? 'None: Plan only changes nothing' : snapshot?.permission?.mode === 'auto' ? 'Ask you first, except what Auto covers' : 'Ask you first (approval rules)'}</span></div>
@@ -914,6 +914,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 {folder.chip}
                 {controls.modeControl}
                 <span className="grow" />
+                {/* Owner 2026-12-22: the picker belongs under the message box, always in sight; the top bar only says what is in use. */}
+                {controls.modelControl}
               </div>
             )}
           </div>
