@@ -63,6 +63,8 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.setWorkspaceAccess, access),
   inspectFolderMention: (text: string): Promise<DesktopFolderMention | null> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.inspectFolderMention, text),
+  /** Takes back this window's message while it waits for another chat's task. */
+  takeBackSend: (): Promise<boolean> => ipcRenderer.invoke(DESKTOP_CHANNELS.takeBackSend),
   submitTask: (goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: string | null): Promise<DesktopSubmitResult> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.submitTask, goal, worker, voiceTurnId, cloudApproved, conversationId),
   selectWorker: (worker: string): Promise<DesktopSnapshot | null> =>

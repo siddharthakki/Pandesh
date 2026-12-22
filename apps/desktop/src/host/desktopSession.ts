@@ -2944,6 +2944,10 @@ export class DesktopSession {
     return this.attachmentStaging.stageFileOwned(sourcePath);
   }
 
+  /** A message that waits for another chat's task takes its files along, so no other window's message can carry them off. */
+  takeStagedForWaiting(): StagedForSend[] { return this.attachmentStaging.take(); }
+  restoreStaged(staged: StagedForSend[]): void { if (staged.length) this.attachmentStaging.restore(staged); }
+
   /** Deletes owned staged copies the caller no longer needs (its capsule closed or its selection was removed). */
   releaseOwnedAttachments(items: StagedForSend[]): void {
     this.attachmentStaging.release(items);

@@ -170,6 +170,7 @@ describe('task capsules: windows', () => {
   it('restoreAll reopens the stored capsules in their mode after a restart, and destroy keeps them for next time', async () => {
     const c = make();
     const a = await c.open('conv_1', 'One'); const b = await c.open('conv_2', 'Two');
+    fake.wins[0].emit('will-resize'); // by hand
     fake.wins[0].setBounds({ x: 120, y: 80, width: 600, height: 500 });
     c.minimize(b); c.minimize(a); c.expand(a);
     c.destroy(); // shutdown: windows go, records stay
@@ -187,8 +188,53 @@ describe('task capsules: windows', () => {
     expect(await again.open('conv_1')).toBe(a); expect(fake.wins).toHaveLength(2); // still never a duplicate
   });
 
+  const apart = (list: any[]) => list.every((a, i) => list.every((b, j) => i === j || a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y));
+
+  it('several windows opened after one another never cover each other (Multiverse and three chats)', async () => {
+    const c = make();
+    await c.open(null); await c.open(null); await c.openPanel('multiverse'); await c.open(null);
+    expect(apart(fake.wins.map((w) => w.bounds))).toBe(true);
+    await c.open(null); await c.open(null);
+    expect(apart(fake.wins.map((w) => w.bounds))).toBe(true);
+  });
+
+  it('when the screen is full the oldest become pills; nothing overlaps and nothing is lost', async () => {
+    const c = make();
+    for (let i = 0; i < 12; i += 1) await c.open(null);
+    const open = c.list().filter((r) => r.mode === 'open');
+    expect(open.length).toBeGreaterThanOrEqual(4);
+    expect(open.length).toBeLessThan(12);
+    expect(apart(open.map((r) => c.window(r.id)!.getBounds()))).toBe(true);
+    expect(open.at(-1)!.id).toBe(c.list().at(-1)!.id); // the newest is always open
+    expect(c.windows()).toHaveLength(12);
+  });
+
+  it('never moves a window the person placed, and arranges the others around it', async () => {
+    const c = make();
+    await c.open(null);
+    const mine = fake.wins[0];
+    mine.emit('will-move');
+    mine.setBounds({ x: 500, y: 100, width: 560, height: 680 });
+    c.minimize(c.list()[0]!.id); c.expand(c.list()[0]!.id); // its place is on record
+    for (let i = 0; i < 4; i += 1) await c.open(null);
+    expect(mine.bounds).toEqual({ x: 500, y: 100, width: 560, height: 680 });
+    expect(apart(c.list().filter((r) => r.mode === 'open').map((r) => c.window(r.id)!.getBounds()))).toBe(true);
+    expect(stored()[0]).toMatchObject({ byHand: true });
+    expect(stored().slice(1).every((r: any) => r.byHand === undefined)).toBe(true);
+  });
+
+  it('after a restart at most four windows come back open, apart from each other; the rest are pills', async () => {
+    fs.writeFileSync(file(), JSON.stringify({ capsules: Array.from({ length: 11 }, (_, i) => ({ id: `abcdef0123${10 + i}`, conversationId: `conv_${i}`, title: 'T', mode: 'open', bounds: { x: 600 + i * 20, y: 200, width: 560, height: 680 } })) }));
+    const c = make();
+    await c.restoreAll();
+    const open = c.list().filter((r) => r.mode === 'open');
+    expect(open.map((r) => r.conversationId)).toEqual(['conv_7', 'conv_8', 'conv_9', 'conv_10']);
+    expect(apart(open.map((r) => c.window(r.id)!.getBounds()))).toBe(true);
+    expect(c.windows()).toHaveLength(11); // nothing is lost
+  });
+
   it('a window off every display is moved back onto one', async () => {
-    fs.writeFileSync(file(), JSON.stringify({ capsules: [{ id: 'abcdef012345', conversationId: 'conv_1', title: '', mode: 'open', bounds: { x: 9000, y: 9000, width: 560, height: 680 } }] }));
+    fs.writeFileSync(file(), JSON.stringify({ capsules: [{ id: 'abcdef012345', conversationId: 'conv_1', title: '', mode: 'open', byHand: true, bounds: { x: 9000, y: 9000, width: 560, height: 680 } }] }));
     const c = make(); await c.restoreAll();
     const b = fake.wins[0].bounds;
     expect(b.x + b.width).toBeLessThanOrEqual(fake.area.width); expect(b.y + b.height).toBeLessThanOrEqual(fake.area.height);

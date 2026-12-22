@@ -22,6 +22,7 @@ export const DESKTOP_CHANNELS = {
   setWorkspaceAccess: 'desktop:setWorkspaceAccess',
   inspectFolderMention: 'desktop:inspectFolderMention',
   submitTask: 'desktop:submitTask',
+  takeBackSend: 'desktop:takeBackSend',
   selectWorker: 'desktop:selectWorker',
   selectProvider: 'desktop:selectProvider',
   selectModel: 'desktop:selectModel',

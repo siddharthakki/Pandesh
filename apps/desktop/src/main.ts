@@ -14,6 +14,7 @@ import {
   protocol,
   screen,
   shell,
+  systemPreferences,
   Menu,
   globalShortcut,
 } from 'electron';
@@ -53,6 +54,7 @@ import { DesktopCompanion } from './host/companionWindow';
 import { createFocusMonitor, windowsFocusProbe, type FocusMonitor } from './host/companionFocus';
 import { DesktopObserver } from './host/observer';
 import { CapsuleWindows } from './host/capsuleWindows';
+import { SendLine } from './host/sendLine';
 import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID } from './host/capsuleStore';
 import { KEY_RE } from '../../../core/shared/appSpec';
 import { WAND_ACCELERATOR, captureSelection, createWand } from './host/wandCapture';
@@ -1131,6 +1133,8 @@ async function createWindow(): Promise<void> {
     sandbox: !packageSmokeMode,
     log: hostLog,
     sendState: (win, view) => { if (!win.isDestroyed()) win.webContents.send(DESKTOP_CHANNELS.capsuleState, view); },
+    mainBounds: () => (window && !window.isDestroyed() && window.isVisible() && !window.isMinimized() && !window.isMaximized() ? window.getBounds() : null),
+    glide: () => systemPreferences.getAnimationSettings().shouldRenderRichAnimation,
   });
   void capsules.restoreAll().catch((err) => hostLog(`task capsules did not restore: ${(err as Error).message}`));
   if (!packageSmokeMode) {
@@ -1201,6 +1205,14 @@ function setSelectedBy(by: Workspace): void {
   selectedBy = by;
   try { fs.writeFileSync(path.join(dataDir, SELECTED_BY_FILE), JSON.stringify({ by })); } catch (err) { hostLog(`could not record the chat workspace: ${(err as Error).message}`); }
 }
+/** Waits for this window's turn to send. Closing the window takes its message back. */
+async function waitInLine(sender: Electron.WebContents): Promise<() => void> {
+  const owner = String(sender.id);
+  const gone = () => { sendLine.cancel(owner); };
+  sender.once('destroyed', gone);
+  try { return await sendLine.enter(owner); } finally { if (!sender.isDestroyed()) sender.removeListener('destroyed', gone); }
+}
+
 function workspaceOf(sender: Electron.WebContents): Workspace {
   const w = companion?.window();
   if (w && sender === w.webContents) return 'companion';
@@ -1208,8 +1220,12 @@ function workspaceOf(sender: Electron.WebContents): Workspace {
   return capsuleId ? `capsule:${capsuleId}` : 'main';
 }
 
+/** Messages from other chat windows wait here while a turn runs (host/sendLine.ts). */
+const sendLine = new SendLine({ busy: () => session?.isBusy() ?? true });
+
 function sendSnapshot(): void {
   if (!session) return;
+  sendLine.poke();
   sendToRenderer(DESKTOP_CHANNELS.event, {
     kind: 'status',
     at: new Date().toISOString(),
@@ -1339,6 +1355,16 @@ function registerIpc(): void {
   ipcMain.handle(DESKTOP_CHANNELS.submitTask, async (event, goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: unknown) => {
     if (!session) throw new Error('desktop session is not started');
     // Phase 0: the message goes into the conversation its window shows, and never steers a task in the other window's chat.
+    // While another chat works (or others wait already) it stands in line first, in the order the windows were sent from.
+    const before = session.workspaceState();
+    const steers = before.busy && before.running !== null && requestedConversation(conversationId) === before.running;
+    const inLine = requestedConversation(conversationId) !== undefined && !steers;
+    // One that has to wait takes the attached files with it now; they come back to the message box if it is not sent.
+    const waitingFiles = inLine && !sendLine.open() && !capsuleFiles.forSend(capsules?.idForSender(event.sender) ?? null) ? session.takeStagedForWaiting() : null;
+    let sent = false;
+    let release: () => void = () => undefined;
+    try {
+    if (inLine) release = await waitInLine(event.sender);
     const plan = planSubmit({ requested: requestedConversation(conversationId), ...session.workspaceState() });
     if (plan.kind === 'refuse') throw new Error(plan.message);
     if (plan.kind === 'select') await session.openConversation(plan.conversationId, true);
@@ -1365,13 +1391,16 @@ function registerIpc(): void {
       worker ? String(worker) : undefined,
       voiceTurnId ? String(voiceTurnId) : undefined,
       'desktop',
-      ownFiles,
+      ownFiles ?? waitingFiles ?? undefined,
       bound,
     );
+    sent = true;
     if (fromCapsule && ownFiles) capsuleFiles.sent(fromCapsule);
     sendSnapshot();
     return result;
+    } finally { if (!sent && waitingFiles) session?.restoreStaged(waitingFiles); release(); }
   });
+  ipcMain.handle(DESKTOP_CHANNELS.takeBackSend, async (event) => sendLine.cancel(String(event.sender.id)));
   ipcMain.handle(DESKTOP_CHANNELS.selectWorker, async (_event, worker: string) => {
     if (!session) throw new Error('desktop session is not started');
     const snapshot = session.selectWorker(String(worker ?? ''));
@@ -2109,7 +2138,7 @@ function registerIpc(): void {
     if (!session || !((area === 'proofs' || area === 'watches' || area === 'multiverse' || area === 'decisions') ? panelOf(event) === area : area === 'fusion' && fromAppCapsule)) throw new Error('only that panel can do this');
     const a = (args && typeof args === 'object' ? args : {}) as Record<string, unknown>;
     if (a.folder !== undefined && (typeof a.folder !== 'string' || !pickedSpellFolders.has(path.resolve(a.folder).toLowerCase()))) throw new Error('pick the folder with the folder button');
-    return session.panelCall(area, String(action ?? ''), a);
+    return session.panelCall(area as 'proofs' | 'watches' | 'fusion' | 'multiverse' | 'decisions', String(action ?? ''), a);
   });
   ipcMain.handle(DESKTOP_CHANNELS.spellPickFolder, async (event) => {
     if (!spellsCapsule(event) && panelOf(event) !== 'watches') return null;
