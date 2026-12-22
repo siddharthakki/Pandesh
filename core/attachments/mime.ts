@@ -6,6 +6,7 @@
  * against this result, never trusted on its own (docs/m36-gap-map.md).
  */
 import type { AttachmentKind } from '../shared/wireTypes';
+import { spreadsheetMime } from './spreadsheetKind';
 
 export interface DetectedContent {
   kind: AttachmentKind;
@@ -108,6 +109,8 @@ export function detectContent(buffer: Buffer, hintExtension?: string): DetectedC
   if (startsWith(buffer, ZIP_MAGIC) && (hintExtension ?? '').replace(/^\./, '').toLowerCase() === 'docx') {
     return { kind: 'document', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
   }
+  const spreadsheet = spreadsheetMime(buffer, hintExtension ?? '');
+  if (spreadsheet) return { kind: 'document', mimeType: spreadsheet };
   if (isWav(buffer)) return { kind: 'audio', mimeType: 'audio/wav' };
   if (startsWith(buffer, ID3_MAGIC) || isMp3FrameSync(buffer)) return { kind: 'audio', mimeType: 'audio/mpeg' };
   if (startsWith(buffer, OGG_MAGIC)) return { kind: 'audio', mimeType: 'audio/ogg' };

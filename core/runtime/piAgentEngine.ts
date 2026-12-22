@@ -121,6 +121,8 @@ import { listAttachmentsByMessageForConversation } from '../domain/attachments';
 import { finalPath as attachmentFinalPath } from '../attachments/storage';
 import { extractDocument } from '../attachments/documentExtraction';
 import { detectContent } from '../attachments/mime';
+import { notAWorkbookReason } from '../attachments/spreadsheetKind';
+import { restOfWorkbook } from '../attachments/spreadsheetText';
 import { isCredentialFilePath, redactSecrets as redactCredentialShapes } from '../platform/credentialStore';
 import { createResearchEvidenceRunner } from './researchCapability';
 import { isBlockedPage, linksFromToolError, pickPricePage } from './priceLookup';
@@ -469,7 +471,12 @@ async function readFileTextForModel(full: string, size: number): Promise<string>
   const fd = fs.openSync(full, 'r');
   try { fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
   const detected = detectContent(head, path.extname(full));
-  if (detected?.kind !== 'document') return fs.readFileSync(full, 'utf8');
+  if (detected?.kind !== 'document') {
+    // An Excel file that is no workbook (damaged, empty, an old format) used to reach the model as unreadable characters.
+    const reason = !detected || size === 0 ? notAWorkbookReason(full) : null;
+    if (reason) throw new Error(reason);
+    return fs.readFileSync(full, 'utf8');
+  }
   if (size > MAX_READ_DOCUMENT_BYTES) throw new Error(`the document is ${Math.round(size / 1024 / 1024)} MB; documents over ${MAX_READ_DOCUMENT_BYTES / 1024 / 1024} MB are not extracted`);
   const extraction = await extractDocument(full, detected.mimeType);
   if (!extraction) throw new Error(`text extraction is not supported for ${detected.mimeType}`);
@@ -4731,7 +4738,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'read_file',
         label: 'read_file',
-        description: 'Read the contents of a file in the authorized workspace or search scope. Read only the lines you need with startLine/endLine (search_content gives line numbers). To read several files or ranges at once, pass `files` instead of filePath: they are read together in one call.',
+        description: 'Read the contents of a file (text, PDF, Word .docx, Excel .xlsx) in the authorized workspace or search scope. Read only the lines you need with startLine/endLine (search_content gives line numbers). To read several files or ranges at once, pass `files` instead of filePath: they are read together in one call.',
         parameters: {
           type: 'object',
           properties: {
@@ -4826,7 +4833,7 @@ export class PiAgentEngine implements EngineAdapter {
             const slice = lines.slice(start - 1, end).map((line, idx) => `${start + idx}: ${line}`).join('\n');
             folderLedger.noteRead(full);
             return {
-              content: [{ type: 'text', text: redactCredentialShapes(`[${full} (lines ${start}-${end} of ${lines.length})]:\n${slice}`) }],
+              content: [{ type: 'text', text: redactCredentialShapes(`[${full} (lines ${start}-${end} of ${lines.length})]:\n${slice}${/\.xls[xm]$/i.test(full) ? restOfWorkbook(lines, end) : ''}`) }],
               details: {
                 path: full, totalLines: lines.length, startLine: start, endLine: end,
                 activity: fileActivity(full, { excerpt: redactCredentialShapes(lines.slice(start - 1, end).join('\n').slice(0, 1_200)) }),

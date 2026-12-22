@@ -27,7 +27,11 @@ describe('attachment classification', () => {
 
   it('refuses unsupported and mislabelled files in plain words, without trusting the extension', () => {
     expect(() => classifyAttachment('setup.exe', Buffer.from('MZ'))).toThrow(/can't read/);
-    expect(() => classifyAttachment('sheet.xlsx', Buffer.from('PK\x03\x04'))).toThrow(AttachmentStagingError);
+    expect(classifyAttachment('sheet.xlsx', Buffer.from('PK\x03\x04')).mimeType).toContain('spreadsheetml');
+    expect(classifyAttachment('Macros.XLSM', Buffer.from('PK\x03\x04')).kind).toBe('document');
+    expect(() => classifyAttachment('locked.xlsx', Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]))).toThrow(/protected with a password/);
+    expect(() => classifyAttachment('broken.xlsx', Buffer.from([1, 0, 2]))).toThrow(/doesn't look like a real XLSX/);
+    expect(() => classifyAttachment('old.xls', Buffer.from([0xd0, 0xcf]))).toThrow(AttachmentStagingError);
     expect(() => classifyAttachment('fake.pdf', TEXT)).toThrow(/doesn't look like a real PDF/);
     expect(() => classifyAttachment('mystery.dat', Buffer.from([0, 1, 2, 3, 0, 255]))).toThrow(/isn't a file type/);
   });
