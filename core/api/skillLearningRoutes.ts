@@ -8,6 +8,7 @@ import { getSkillLearningSetting, isSkillLearningMode, SKILL_LEARNING_MODES, set
 import { allSkillRecords } from '../platform/skills/skillLedger';
 import { demoteLearned, listLearned, promoteLearned } from '../platform/skills/skillWorkflow';
 import { exportSkill, inspectSkill, lastUsedSkill, listCatalog, listRecycled, recycleSkill, restoreSkill, setEnabled, setNextTurnSkill } from '../platform/skills/skillAdmin';
+import { importHermesSkill, listHermesSkills } from '../platform/skills/hermesSkillDrafts';
 import { learnLastVerified } from '../runtime/skillLearning';
 import type { ApiContext, ApiResult } from './context';
 import type { Router } from './router';
@@ -49,6 +50,15 @@ export function registerSkillLearningRoutes(router: Router<ApiContext, ApiResult
     requireHost(ctx);
     if (!deps.dataDir) throw new CoreError('invalid_request', 'no data folder');
     const done = demoteLearned(deps.dataDir, match.params.id);
+    if (!done.ok) throw new CoreError('conflict', done.detail);
+    return { status: 200, body: done };
+  });
+  // Skills the owner's Hermes worked out on this PC: see them, bring one in as a draft. Hermes' folder is only read.
+  router.get('/v1/skills/hermes', (ctx) => { requireHost(ctx); return { status: 200, body: { skills: deps.dataDir ? listHermesSkills(deps.dataDir) : [] } }; });
+  router.post('/v1/skills/hermes/:name/import', async (ctx, match) => {
+    requireHost(ctx);
+    if (!deps.dataDir) throw new CoreError('invalid_request', 'no data folder');
+    const done = await importHermesSkill(deps.dataDir, match.params.name);
     if (!done.ok) throw new CoreError('conflict', done.detail);
     return { status: 200, body: done };
   });

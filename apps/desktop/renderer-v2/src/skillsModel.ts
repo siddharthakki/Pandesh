@@ -10,7 +10,7 @@ export interface SkillUse { at: string; state: string; attemptId: string }
 export interface SkillRow {
   id: string; name: string; description: string; status: SkillStatus; version: string;
   uses: number; successes: number; failures: number; successPercent: number | null; lastRun: string | null; recentUses: SkillUse[];
-  permissions: string; steps: number; learnedAt: string | null; needsRepairReason: string | null; actions: SkillAction[];
+  permissions: string; steps: number; learnedAt: string | null; needsRepairReason: string | null; leftOut?: string[]; actions: SkillAction[];
 }
 export interface RecycledRow { recycleId: string; id: string; folder: string; deletedAt: string }
 export interface SkillCatalog { mode: LearningMode; modes: LearningMode[]; rows: SkillRow[]; recycled: RecycledRow[] }
