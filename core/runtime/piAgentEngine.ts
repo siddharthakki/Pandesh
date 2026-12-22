@@ -6678,8 +6678,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
               return err?.message ?? String(err);
             }
           },
-          askInternet: async (cardText, agents) => {
-            const decision = await requestToolApproval({ toolName: 'mission_start', agents, cardText });
+          askInternet: async (cardText, agents, folder) => {
+            const decision = await requestToolApproval({ toolName: 'mission_start', agents, cardText, ...(folder ? { workspaceRoot: folder } : {}) });
             if (decision.outcome !== 'approved') return { ok: false, text: describeUnansweredApproval(decision) };
             return { ok: true, approvalId: decision.approvalId ?? null };
           },

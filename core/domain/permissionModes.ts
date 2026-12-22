@@ -641,7 +641,8 @@ export interface MissionFileGrant { missionId: string; approvalId: string; folde
 /**
  * The file permission of the mission this attempt is a step of, if it is in force right now. Every fact is read from Core's own
  * records at the moment of the call, never from the caller:
- *   - the attempt is the CURRENT child of a step that is running, in a mission that is running and not being cancelled;
+ *   - the attempt is the CURRENT child of a step that is running, in a mission that is running and not being cancelled, or a later try of
+ *     that same child (the same request, taken up by a retry or another model): without this a second try asked again for what was allowed;
  *   - the mission carries an approval a person gave in the app (host-verified), still recorded as approved;
  *   - the permission has not been revoked (a mission that ends, fails or is cancelled revokes it) and has not expired;
  *   - the folder frozen at approval still resolves to the same real folder (moved or re-pointed: covers nothing).
@@ -653,8 +654,9 @@ export function missionFileGrantFor(db: CoreDatabase, attemptIds: Array<string |
     let row: { id: string; fileGrantApprovalId: string | null; fileGrantFolder: string | null; fileGrantExpiresAt: string | null } | undefined;
     try {
       row = db.get(
-        `SELECT m.id, m.fileGrantApprovalId, m.fileGrantFolder, m.fileGrantExpiresAt FROM mission_steps s JOIN missions m ON m.id = s.missionId
-         WHERE s.childAttemptId = ? AND s.status = 'running' AND m.status = 'running' AND m.cancelRequestedAt IS NULL AND m.fileGrantRevokedAt IS NULL`,
+        `SELECT m.id, m.fileGrantApprovalId, m.fileGrantFolder, m.fileGrantExpiresAt FROM attempts t JOIN attempts c ON c.requestId = t.requestId AND c.rowid <= t.rowid
+         JOIN mission_steps s ON s.childAttemptId = c.id JOIN missions m ON m.id = s.missionId
+         WHERE t.id = ? AND s.status = 'running' AND m.status = 'running' AND m.cancelRequestedAt IS NULL AND m.fileGrantRevokedAt IS NULL`,
         [attemptId],
       );
     } catch { return null; } // a database from before missions

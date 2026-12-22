@@ -359,7 +359,7 @@ export class MissionRunner {
       if (m.list?.pauseRequested) { stopReason = 'you asked for it'; paused = true; break; }
       const changed = changedSince(m.list?.files);
       if (changed.length) { stopReason = this.changedReason(changed); paused = true; break; }
-      const needs = openNeeds(m, next);
+      const needs = openNeeds(db, m, next);
       if (needs.length) {
         const text = `it needs item ${needs.map((s) => `${s.idx + 1} (${s.title})`).join(' and item ')}, which is open`;
         updateMissionStep(db, next.id, { status: 'skipped', error: `Not started: ${text}`, cause: { kind: 'item', text }, completedAt: nowIso() });
@@ -521,7 +521,7 @@ export class MissionRunner {
     const triedAgain = new Set(m.list?.triedAgain ?? []);
     const parked = m.steps.filter((s) => s.status === 'failed' && s.cause?.parked && !triedAgain.has(s.id) && s.completedAt && personSeenSince(this.deps.db, m.conversationId, s.completedAt));
     if (parked.length) updateList(this.deps.db, m.id, { triedAgain: [...triedAgain, ...parked.map((s) => s.id)] }); // once in all: a restart does not give another
-    const freed = m.steps.filter((s) => s.status === 'skipped' && s.cause && !openNeeds(m, s).length);
+    const freed = m.steps.filter((s) => s.status === 'skipped' && s.cause && !openNeeds(this.deps.db, m, s).length);
     return [...parked, ...freed].map((s) => s.id);
   }
 

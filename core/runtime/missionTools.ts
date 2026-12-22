@@ -19,6 +19,8 @@ import {
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
+import { fileRoleInRequest } from './callVerifiers';
+import { namedInputs } from './turnReceipt';
 import { DEFAULT_LIST_WORK_MS, durationWords, isOpen, listSummary, listViewFile, MAX_LIST_WORK_MS } from './missionList';
 
 /**
@@ -87,7 +89,8 @@ export interface MissionToolDeps {
   /** Core's hand-off checks for one step (memory the agent may not read, targets outside its scope). Null = allowed. */
   checkStep: (agentId: string, brief: string) => string | null;
   /** One approval card; resolves to the approval id, or a refusal text for the model. */
-  askInternet: (card: string, agents: string[]) => Promise<{ ok: true; approvalId: string | null } | { ok: false; text: string }>;
+  /** `folder`: the folder whose files the same card allows to change, when it does. */
+  askInternet: (card: string, agents: string[], folder?: string) => Promise<{ ok: true; approvalId: string | null } | { ok: false; text: string }>;
   /**
    * Build 333: one card for the mission's file work in its folder. Absent, or fileGrantUseful false (an Auto folder already
    * covers the folder, or the folder is read-only): no card, and the steps ask as they did before.
@@ -305,6 +308,13 @@ export function missionTurnFact(db: CoreDatabase, conversationId: string | null,
   return parts.length ? parts.join('\n') : null;
 }
 
+/** The item makes a file, and the agent works in no folder: it could only fail (Research was given "save the prices of prices.pdf as prices.md", 2026-12-22). */
+function noFolderRefusal(agent: { workspaceRoots: string[] }, brief: string, doneWhen: string): string | null {
+  if (agent.workspaceRoots.length) return null;
+  const file = namedInputs(`${brief}\n${doneWhen}`).find((f) => fileRoleInRequest(brief, f) === 'output' || namedInputs(doneWhen).includes(f));
+  return file ? `it is to make or check the file ${file}, and this agent works in no folder. Give the item to an agent that works with files, or have it only find something out` : null;
+}
+
 interface ListItemArgs { doneWhen?: string; dependsOn?: number[] }
 /**
  * "done_when" and "needs" of one item; items are numbered from 1 for the model. `from` 0: this plan counts from 0.
@@ -390,7 +400,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const agent = usable.get(agentId);
         if (!agent) return text(`NOT DONE: step ${i + 1} names the agent "${agentId}", which does not exist or is turned off. Available: ${[...usable.keys()].join(', ')}. Call mission_start again with a valid plan.`, true);
         const brief = String(s.brief ?? '').trim();
-        const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? deps.checkStep(agentId, brief);
+        const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? (limits ? noFolderRefusal(agent, brief, String(s.done_when ?? '')) : null) ?? deps.checkStep(agentId, brief);
         if (refusal) return text(`NOT DONE (refused by Pandesh Core before anything started): step ${i + 1} for the ${agent.name} agent: ${refusal}. Nothing was started. Tell the user exactly that; fix the plan only if the refusal says how.`, true);
         steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s, from) : {}) });
       }
@@ -422,7 +432,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       let fileApprovalId: string | null = null;
       const what = limits ? `Pandesh wants to work through a list of ${steps.length} item${steps.length === 1 ? '' : 's'}: "${objective.slice(0, 200)}".\n${steps.slice(0, 30).map((s, i) => `${i + 1}. ${s.title.slice(0, 80)}`).join('\n')}${steps.length > 30 ? `\n… and ${steps.length - 30} more` : ''}\nIt works for at most ${durationWords(limits.maxWorkMs)}${limits.until ? `, and starts no item after ${limits.until.slice(0, 16).replace('T', ' ')} UTC` : ''}, one item at a time, and gives way when you write.${deps.runner.listViewFolder ? ` Pandesh keeps a readable copy of the list in its own folder ${deps.runner.listViewFolder}; it puts nothing of its own into your folder.` : ''}` : `Pandesh wants to start a background mission: "${objective.slice(0, 200)}".`;
       if (online.length) {
-        const asked = await deps.askInternet(`${what} In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).${wantsFiles ? `\n${filesLine}` : ''}`, online);
+        const asked = await deps.askInternet(`${what} In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).${wantsFiles ? `\n${filesLine}` : ''}`, online, wantsFiles ? grantFolder! : undefined);
         if (!asked.ok) { dropOwnFolder(); return text(asked.text, true); }
         egressApprovalId = asked.approvalId;
         if (wantsFiles) fileApprovalId = asked.approvalId;

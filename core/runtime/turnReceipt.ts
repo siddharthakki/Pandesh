@@ -22,6 +22,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { classifyEffect, type JournalRef } from '../domain/toolJournal';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
+import { moveFollowsRule } from './sortRule';
 import type { JudgedTurn } from './turnOutcome';
 import { isConsequentialTool } from './turnOutcome';
 
@@ -52,6 +53,8 @@ export interface TurnEvidence {
   filesRead: string[];
   filesCreated: string[];
   filesModified: string[];
+  /** Files that were only moved or renamed (also in filesModified): where each one came from. */
+  filesMoved?: Array<{ from: string; to: string }>;
   appsTouched: string[];
   externalActions: Array<{ tool: string; status: string; target?: string }>;
   /** Review R.45: tool calls the attempt made that have no journal row (evidence incomplete). */
@@ -82,7 +85,7 @@ export interface TurnReceipt {
 }
 
 /** An action or read the deterministic rules could not settle: the scope judge decides it, or it stays "not assessed". */
-export interface ScopeCandidate { id: string; kind: 'read' | 'modify' | 'create' | 'action'; tool: string; target: string }
+export interface ScopeCandidate { id: string; kind: 'read' | 'modify' | 'create' | 'action'; tool: string; target: string; /** The file was only moved or renamed to `target`. */ movedFrom?: string }
 
 /** Decides, per candidate, whether the user's request asked for it (or needed it). Null = could not judge. */
 export type ScopeJudge = (input: { request: string; candidates: ScopeCandidate[]; signal?: AbortSignal }) => Promise<Record<string, 'requested' | 'needed' | 'unrequested'> | null>;
@@ -113,6 +116,15 @@ function appOf(tool: string, args: Record<string, unknown>): string | null {
   return typeof app === 'string' && app.trim() ? app.trim() : null;
 }
 
+/** The full path a moved file had, from the call's own arguments: { from: "inbox/a.txt", to: "inbox/text/a.txt" } and where it is now. */
+function movedFrom(now: string, args: Record<string, unknown>): string | null {
+  const from = typeof args.from === 'string' ? args.from : ''; const to = typeof args.to === 'string' ? args.to : '';
+  if (!from) return null;
+  if (path.win32.isAbsolute(from)) return path.win32.normalize(from);
+  const here = path.win32.normalize(now); const asked = path.win32.normalize(to);
+  return to && !path.win32.isAbsolute(to) && here.toLowerCase().endsWith(`\\${asked.toLowerCase()}`) ? path.win32.join(here.slice(0, -asked.length), from) : null;
+}
+
 /** Collects the attempt's runtime facts from the database. Never throws: a missing table gives an empty list. */
 export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: Partial<TurnEvidence> = {}): TurnEvidence {
   const rows = (() => {
@@ -126,6 +138,7 @@ export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: 
   })();
   const filesRead: string[] = []; const filesCreated: string[] = []; const filesModified: string[] = []; const apps: string[] = [];
   const external: TurnEvidence['externalActions'] = [];
+  const moved = new Map<string, { from: string; to: string }>(); const rewritten = new Set<string>();
   for (const row of rows) {
     const refs = parseJson<JournalRef[]>(row.refsJson, []);
     const args = parseJson<Record<string, unknown>>(row.argsJson, {});
@@ -139,7 +152,11 @@ export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: 
       if (!path.win32.isAbsolute(String(ref.id)) && fullNames.has(path.win32.basename(String(ref.id)).toLowerCase())) continue;
       if (ref.role === 'read') filesRead.push(ref.id);
       else if (ref.role === 'created') { filesCreated.push(ref.id); touchedFile = true; }
-      else if (ref.role === 'modified') { filesModified.push(ref.id); touchedFile = true; }
+      else if (ref.role === 'modified') {
+        filesModified.push(ref.id); touchedFile = true;
+        const from = row.toolName === 'move_file' && path.win32.isAbsolute(ref.id) ? movedFrom(ref.id, args) : null;
+        if (from) moved.set(norm(ref.id), { from: moved.get(norm(from))?.from ?? from, to: ref.id }); else if (row.toolName !== 'move_file') rewritten.add(norm(ref.id));
+      }
     }
     const app = appOf(row.toolName, args);
     if (app) apps.push(app);
@@ -161,6 +178,7 @@ export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: 
     filesRead: uniq(filesRead),
     filesCreated: uniq(filesCreated),
     filesModified: uniq(filesModified),
+    ...(moved.size ? { filesMoved: [...moved].filter(([to]) => !rewritten.has(to)).map(([, m]) => m) } : {}),
     appsTouched: uniq(apps),
     externalActions: external,
     approvals,
@@ -241,14 +259,19 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
   const extras: ScopeExtra[] = [];
   const candidates: ScopeCandidate[] = [];
   const counters: Record<string, number> = {};
+  const moves = new Map((evidence.filesMoved ?? []).map((m) => [norm(m.to), m.from] as const));
   const candidate = (kind: ScopeCandidate['kind'], target: string, tool: string = kind) => {
     const prefix = kind === 'create' ? 'c' : kind[0];
     counters[prefix] = (counters[prefix] ?? 0) + 1;
-    candidates.push({ id: `${prefix}${counters[prefix]}`, kind, tool, target });
+    const from = kind === 'modify' ? moves.get(norm(target)) : undefined;
+    candidates.push({ id: `${prefix}${counters[prefix]}`, kind, tool, target, ...(from ? { movedFrom: from } : {}) });
   };
   const created = new Set(evidence.filesCreated.map(norm));
   const neighbours: string[] = [];
-  const modified = evidence.filesModified.filter((f) => !created.has(norm(f)));
+  // A move the request spells out ("images (png, jpg)") is in scope by the facts. Any other move is told to the judge as a move: called "changed
+  // the existing file", twelve ordered moves were all judged as not asked for ("move them, change nothing in them", live 2026-12-22).
+  const spelledOut = (f: string) => { const from = moves.get(norm(f)); return Boolean(from && moveFollowsRule(from, f, requestText)); };
+  const modified = evidence.filesModified.filter((f) => !created.has(norm(f)) && !spelledOut(f));
   if (named.length) {
     const bare = new Set(named.filter((n) => !/[\\/]/.test(n) && !/^[a-z]:/i.test(n)).map(norm));
     const folders = new Map<string, Set<string>>();
@@ -265,7 +288,8 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
       if (ambiguous(file)) candidate('read', file);
     }
     for (const file of modified) {
-      if (matchesNamed(file, named)) candidate('modify', file);
+      const from = moves.get(norm(file));
+      if (matchesNamed(file, named) || (from && insideSelectedFolder(from, selectedFolder) && insideSelectedFolder(file, selectedFolder))) candidate('modify', file);
       else extras.push({ kind: 'modify', tool: 'modify', target: file, reason: 'changed, but the request named other files', decidedBy: 'request_named_files' });
     }
     for (const file of evidence.filesCreated) {

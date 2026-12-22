@@ -16,6 +16,7 @@ import { getReminder } from '../domain/everydayTools';
 import { formatZoned, parseClock, resolveTimeExpression, zonedParts } from '../domain/timeResolution';
 import { namedOutputFiles } from './deliverableLedger';
 import { withoutPastedData } from './makeIntent';
+import { folderFollowsRule, moveFollowsRule } from './sortRule';
 import type { CallVerification, VerificationCheck } from './turnOutcome';
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -431,6 +432,13 @@ function withPlaceNamed(v: CallVerification, plan: { from: string; to: string },
   return { ...v, coversObjective: true, checks: [...v.checks, { name: 'named_in_request', ok: true }] };
 }
 
+/** A move that is one of a sorting job: this file is where the request's rule puts it, and (seen after the last one) the whole folder follows the rule. */
+function withSortRule(v: CallVerification, plan: { from: string; to: string }, requestText: string | undefined): CallVerification {
+  if (!moveFollowsRule(plan.from, plan.to, requestText)) return v;
+  const sorted = folderFollowsRule(plan.from, plan.to, requestText);
+  return { ...v, checks: [...v.checks, { name: 'place_as_requested', ok: true }, ...(sorted ? [{ name: 'folder_sorted_as_requested', ok: true, detail: sorted }] : [])] };
+}
+
 /** After a rename or move: the destination is a regular file with the expected bytes, and the source is gone (a case-only rename keeps the folder entry). */
 export function verifyFileMove(plan: { from: string; to: string; caseOnly?: boolean }, expected: { bytes: number; sha256?: string }, requestText?: string): CallVerification {
   const checks: VerificationCheck[] = [];
@@ -450,7 +458,7 @@ export function verifyFileMove(plan: { from: string; to: string; caseOnly?: bool
     checks.push({ name: 'source_gone', ok: gone, detail: plan.from });
     if (!gone) return { ok: false, checks, detail: `${plan.from} is still there after the move` };
   }
-  return withPlaceNamed({ ok: true, checks }, plan, requestText);
+  return withSortRule(withPlaceNamed({ ok: true, checks }, plan, requestText), plan, requestText);
 }
 
 /** After a copy: the destination holds byte-for-byte what the source holds, and the source is still in place. */

@@ -110,6 +110,19 @@ describe('what the mission file permission covers', () => {
     for (const tool of calls.map((c) => c[0])) expect(MISSION_FILE_TOOLS.has(tool)).toBe(true);
   });
 
+  it('covers a later try of the same item, and no other attempt', () => {
+    const s = setup();
+    const request = db.get<{ requestId: string }>('SELECT requestId FROM attempts WHERE id = ?', [s.child])!.requestId;
+    const again = (id: string, requestId: string) => db.run("INSERT INTO attempts (id, requestId, predecessorAttemptId, kind, status, createdAt, updatedAt, revision) SELECT ?, ?, id, kind, 'running', createdAt, updatedAt, 1 FROM attempts WHERE id = ?", [id, requestId, s.child]);
+    again('att_second_try', request);
+    expect(decide('att_second_try', 'authorize_mission', { digest: 'sha256:x', firstFile: 'a.csv' }, {}, s.folder)).toMatchObject({ decision: 'auto_authorize', category: 'mission_files', authorizationId: s.approvalId });
+    expect(decide('att_second_try', 'write_file', { path: path.join(dir, 'x.txt'), content: 'x' }, {}, s.folder).decision).toBe('review');
+    expect(decide('att_second_try', 'run_command', { command: 'npm test' }, {}, s.folder).decision).not.toBe('auto_authorize');
+    expect(decide(lead('another task').attemptId, 'write_file', { path: 'a.txt', content: 'x' }, {}, s.folder).decision).toBe('review');
+    updateMissionStep(db, s.stepId, { status: 'succeeded' });
+    expect(decide('att_second_try', 'write_file', { path: 'a.txt', content: 'x' }, {}, s.folder).decision).toBe('review');
+  });
+
   it('never covers a command, a check run, a validation or a page inspection', () => {
     const s = setup();
     const calls: Array<[string, Record<string, unknown>]> = [

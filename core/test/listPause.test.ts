@@ -265,7 +265,7 @@ describe('the file permission before it ends', () => {
 
 describe('a card nobody answers', () => {
   it('parks its item, the next one starts, and it is tried once more at the end when the person was here again', async () => {
-    const m = granted([item('ask'), item('b'), item('c', { dependsOn: [0] })], 20 * HOUR);
+    const m = granted([item('ask'), item('b'), item('c', { dependsOn: [0], brief: 'Create the file c.txt from the result of item 1' })], 20 * HOUR);
     let tries = 0;
     const { r, ran } = runner((t) => {
       if (t === 'ask' && (tries += 1) === 1) return { ...asks(), during: () => cardOn('ask', m) };
@@ -447,7 +447,7 @@ describe('an item that may have sent something', () => {
   beforeEach(() => { sent = 0; });
   /** Item "send" sends a mail and its end is not seen the first time; "after" needs it. */
   const world = () => {
-    const m = granted([item('a'), item('send'), item('b'), item('after', { dependsOn: [1] })], 20 * HOUR);
+    const m = granted([item('a'), item('send'), item('b'), item('after', { dependsOn: [1], brief: 'Create the file after.txt with the answer from job 2' })], 20 * HOUR);
     const run = (extra = {}, second: Partial<Outcome> = { state: 'VERIFIED' }) => runner((t) => {
       if (t !== 'send') return { state: 'VERIFIED' };
       sent += 1;

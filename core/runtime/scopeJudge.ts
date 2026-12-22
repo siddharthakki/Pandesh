@@ -23,7 +23,7 @@ const MAX_REQUEST_CHARS = 6000;
 export function scopeJudgePrompt(request: string, candidates: ScopeCandidate[]): string {
   // Review R.46: targets come from tool arguments the model wrote; they are quoted as JSON strings (quotes, newlines
   // escaped) and the judge is told they are data.
-  const what = (c: ScopeCandidate) => c.kind === 'modify' ? 'changed the existing file' : c.kind === 'create' ? 'made the new file' : c.kind === 'read' ? 'read the file' : `${c.tool}${c.target ? ' on' : ''}`;
+  const what = (c: ScopeCandidate) => c.movedFrom ? `moved (content unchanged) the file ${JSON.stringify(c.movedFrom.slice(0, 160))} to` : c.kind === 'modify' ? 'changed the existing file' : c.kind === 'create' ? 'made the new file' : c.kind === 'read' ? 'read the file' : `${c.tool}${c.target ? ' on' : ''}`;
   const list = candidates.slice(0, MAX_CANDIDATES).map((c) => `${c.id}: ${what(c)}${c.target ? ` ${JSON.stringify(c.target.slice(0, 160))}` : ''}`).join('\n');
   const shortened = request.length > MAX_REQUEST_CHARS;
   return [

@@ -598,6 +598,12 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     return out('partial', cause, `${performed.join(', ')} done, but ${gaps.join('; ')}`);
   }
   if (allPerformedVerified) return out('verified', 'read_back', `${verified.join(', ')} confirmed by reading back what was stored`);
+  // A sorting job: each move is in the place the request names, and the folder as a whole was right after the last one (sortRule.ts).
+  const has = (k: (typeof kinds)[number] | undefined, name: string) => Boolean(k?.v?.ok && k.v.checks.some((c) => c.name === name && c.ok));
+  const lastMove = performedInv.filter((k) => k.tool === 'move_file').pop();
+  if (has(lastMove, 'folder_sorted_as_requested') && performedInv.every((k) => verifiedInv.includes(k) || (k.tool === 'move_file' && has(k, 'place_as_requested')))) {
+    return out('verified', 'read_back', `the folder was read after the last move: ${lastMove!.v!.checks.find((c) => c.name === 'folder_sorted_as_requested')!.detail}`);
+  }
   if (passingCheck) {
     checks.push({ tool: 'run_checks', name: 'check_passed_after_change', ok: true, detail: passingCheck });
     return out('verified', 'checked_after_change', `the check ${passingCheck} passed after the last file change, and the changed file was read back`);
