@@ -81,9 +81,20 @@ export function stoppedByPerson(db: CoreDatabase, task: ScheduledTaskRecord): bo
   return Boolean(db.get<{ cancelledAt: string | null }>('SELECT cancelledAt FROM scheduled_tasks WHERE id = ?', [task.id])?.cancelledAt);
 }
 
+/** The attempt that speaks for a run: the last one of its request, because Pandesh may hand a failed attempt on to another model. */
+export function lastAttemptOf(db: CoreDatabase, attemptId: string): string {
+  let last = attemptId;
+  for (let i = 0; i < 16; i += 1) {
+    const next = db.get<{ id: string }>('SELECT n.id AS id FROM attempts n JOIN attempts a ON a.id = n.predecessorAttemptId AND a.requestId = n.requestId WHERE a.id = ? ORDER BY n.createdAt DESC LIMIT 1', [last])?.id;
+    if (!next) break;
+    last = next;
+  }
+  return last;
+}
+
 /** The scheduler still has this attempt's run open and will repeat it or report it; nobody else needs to. */
 export function scheduledRunIsOpen(db: CoreDatabase, attemptId: string): boolean {
-  return runningRuns(db).some((r) => r.state.attemptId === attemptId);
+  return runningRuns(db).some((r) => r.state.attemptId && lastAttemptOf(db, r.state.attemptId) === attemptId);
 }
 
 /** Lines for the list of scheduled tasks: a one-time task that waits is no longer "active" there, yet can still be cancelled. */
