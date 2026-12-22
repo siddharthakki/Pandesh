@@ -11,6 +11,7 @@ import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { FailureCooldowns, planAutoReroute, DEFAULT_MAX_REROUTES } from '../platform/autoReroute';
 import { LOCAL_PROVIDER_ID, modelKey, parseLocalOllamaModels, type ModelDescriptor, type ModelRequirements } from '../platform/modelCatalog';
 import { DEFAULT_SPEND_POLICY, type CloudSpendPolicy, type QuotaTracker } from '../platform/cloudRouting';
+import { practiceTurn } from '../platform/skills/practiceTurns';
 import { ProviderCatalog } from '../platform/providerCatalog';
 import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { fetchOllamaCatalog, getOllamaCapabilities } from './ollamaCatalog';
@@ -89,6 +90,7 @@ export interface AutoRerouteDeps {
 
 /** Returns the successor attempt to run, or undefined when no reroute is permitted. Never throws. */
 export async function maybeAutoReroute(deps: AutoRerouteDeps, attemptId: string): Promise<AttemptRecord | undefined> {
+  if (practiceTurn(attemptId)?.onlyModel) return undefined; // measures this one model (see maybeEscalate)
   try {
     const attempt = getAttempt(deps.db, attemptId);
     if (attempt.status !== 'failed' || !attempt.failureReason) return undefined;

@@ -21,6 +21,7 @@ import {
 import { MISSION_WORK_MS, MissionRunner, missionWorkedMs, existingPathsIn, missionProcedure, openCaveats, renderMissionReport, resultsForStep, reviewFoundProblems, stepBatches, toolCaveats } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, mailboxSortStepRefusal, missionRoster, missionTurnFact } from '../runtime/missionTools';
 import { missionView, approvalLine } from '../api/missionRoutes';
+import { getAgentDefinition } from '../domain/agents';
 import { getAttemptContext } from '../domain/attemptContext';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, rungsFor } from '../runtime/missionRecovery';
 import { hasActiveWorker } from '../runtime/assistantStatus';
@@ -32,18 +33,20 @@ let dir: string;
 let db: CoreDatabase;
 let n = 0;
 
-function lead(message = 'Find out what is slow and have it checked') {
+/** The model as the window sends it when the person chose it themselves. */
+const PICKED = { requiredCapabilities: { readOnlyExplanation: true, repositoryExploration: false, toolCalling: true, fileModification: false, codingComplexity: 'none' as const, contextRequirement: 'small' as const, vision: false, validationAndRepair: false }, selectedProvider: 'ollama', selectedModel: 'zeta:1b', selectionReason: 'picked', suitabilitySummary: 'picked', userOverrode: true, candidates: [], escalationCandidates: [] };
+function lead(message = 'Find out what is slow and have it checked', picked = false) {
   const conv = createConversation(db, { mode: 'baat_kar', actor: 'test' });
   const r = submitRequest(db, {
     clientId: 'test-client', currentMessage: message, requestedMode: 'baat_kar', conversationId: conv.id, workspaceRoot: dir,
     capability: { hasWorkspace: true, gitCapable: false }, correlationId: `corr-${++n}`, toolPermissionPolicy: {},
-    selectedProvider: 'ollama', selectedModel: 'zeta:1b',
+    selectedProvider: 'ollama', selectedModel: 'zeta:1b', ...(picked ? { modelSelection: PICKED } : {}),
   });
   return { conversationId: conv.id, attemptId: r.attempt.id };
 }
 
-const mission = (steps: Array<{ agentId: string; title?: string; brief?: string; kind?: 'work' | 'review'; parallel?: boolean }>, objective = 'Diagnose the slow computer and verify the findings') => {
-  const l = lead();
+const mission = (steps: Array<{ agentId: string; title?: string; brief?: string; kind?: 'work' | 'review'; parallel?: boolean }>, objective = 'Diagnose the slow computer and verify the findings', picked = false) => {
+  const l = lead(undefined, picked);
   return createMission(db, {
     conversationId: l.conversationId, parentAttemptId: l.attemptId, clientId: 'test-client', objective, workspaceRoot: dir, selectedProvider: 'ollama', selectedModel: 'zeta:1b',
     steps: steps.map((s, i) => ({ agentId: s.agentId, title: s.title ?? `Step ${i + 1}`, brief: s.brief ?? (s.kind === 'review' ? 'Check the system diagnostics findings and the files of the earlier steps with your own tools.' : `Carry out step ${i + 1} of the plan.`), kind: s.kind, parallel: s.parallel })),
@@ -527,7 +530,7 @@ describe('the lead\'s mission tools', () => {
     expect(agentEnum).not.toContain('chief');
     expect(agentEnum).not.toContain('voice');
     expect(agentEnum).not.toContain('support');
-    expect(start.description).toMatch(/operations: Files, apps, system health/);
+    expect(start.description).toMatch(/operations: Files \(find, read, write, move, copy\), Office and PDF files, system health/);
     db.run("INSERT INTO agent_definitions (id, kind, version, definition, createdAt, updatedAt) VALUES ('operations', 'override', 2, ?, ?, ?)", [JSON.stringify({ enabled: false }), nowIso(), nowIso()]);
     expect(missionRoster(db).map((r) => r.id)).not.toContain('operations');
   });
@@ -566,13 +569,18 @@ describe('the lead\'s mission tools', () => {
   });
 
   it('refuses a plan Core\'s hand-off checks refuse, before anything is stored', async () => {
-    const { start, started } = tools({ checkStep: (agent) => agent === 'coding' ? 'D:\\Other is outside the folders allowed' : null });
+    const recorded: Array<[string, Record<string, unknown>]> = [];
+    const { start, started } = tools({ checkStep: (agent) => agent === 'coding' ? 'D:\\Other is outside the folders allowed' : null, record: (type, metadata) => { recorded.push([type, metadata]); } });
     const out = await start.execute('t1', { objective: 'Fix the project in another folder', steps: [{ agent: 'coding', title: 'Fix', brief: 'Read D:\\Other\\app.js and fix the bug in it.' }] });
     expect(out.isError).toBe(true);
     expect(text(out)).toMatch(/refused by Pandesh Core before anything started/);
     expect(started).toHaveLength(0);
+    // The refusal is on record (escalation reads it), with the reason the person is told.
+    expect(recorded).toEqual([['mission_plan_refused', { step: 1, agentId: 'coding', reason: 'step 1 for the Coding agent: D:\\Other is outside the folders allowed' }]]);
     const unknown = await start.execute('t2', { objective: 'Do something with a ghost', steps: [{ agent: 'ghost', title: 'x', brief: 'Do the thing and report back.' }] });
     expect(text(unknown)).toMatch(/does not exist or is turned off/);
+    // A plan the model wrote wrongly (an agent that does not exist) is its own mistake, not a rule: nothing more is recorded.
+    expect(recorded).toHaveLength(1);
   });
 
   it('refuses an inbox-sorting step for a specialist without the Gmail sort tools, and starts nothing', async () => {
@@ -591,6 +599,42 @@ describe('the lead\'s mission tools', () => {
     expect(mailboxSortStepRefusal('Measure free space on every drive.', ['read_file'])).toBeNull();
     expect(mailboxSortStepRefusal('Sort the inbox with gmail_plan_changes', ['gmail_plan_changes'])).toBeNull();
   });
+
+  it.each([
+    'Sort the 12 files in the folder "inbox" into four subfolders of "inbox".', "Sort 12 files in the 'inbox' folder by type.", 'In D:\\Work\\inbox there are 12 files. Organize them by extension.',
+    'Sort the files by type. There is no Gmail and no mailbox in this job; do not use any gmail tool.', 'Organise inbox/ into images and documents.',
+  ])('a folder called inbox is no mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).toBeNull(); });
+
+  it.each(['Sort my inbox.', 'Clean up the inbox and archive the newsletters.', 'Sort the inbox folder in Gmail by sender.', 'Archive old mail in the mailbox, not in Gmail.', 'Label everything in my Gmail inbox.'])('still a mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).not.toBeNull(); });
+  it('a folder called inbox is not the mailbox (22 Dec 2026: a right plan was refused as Gmail work)', () => {
+    const files = ['read_file', 'move_file'];
+    for (const brief of [
+      "Sort 12 files in the 'inbox' folder into four subfolders: images, documents, data, audio.",
+      "Sort 12 files in 'inbox' into subfolders without changing content.",
+      'Organize the files at D:\\work\\inbox by extension.',
+      'There is no email in this job; do not use any gmail tool and do not treat the inbox as mail. Sort each file by its ending.',
+    ]) expect(mailboxSortStepRefusal(brief, files), brief).toBeNull();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-folder-'));
+    try {
+      expect(mailboxSortStepRefusal('Sort the inbox by type.', files, dir)).not.toBeNull();
+      fs.mkdirSync(path.join(dir, 'inbox'));
+      expect(mailboxSortStepRefusal('Sort the inbox by type.', files, dir)).toBeNull();
+      // Real mail work is still named as such, also when a folder of that name is there.
+      expect(mailboxSortStepRefusal('Archive the newsletters in my Gmail inbox.', files, dir)).not.toBeNull();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    expect(mailboxSortStepRefusal('Clean up my inbox and archive old newsletters.', files)).not.toBeNull();
+  });
+
+  it('the specialist for files can write, move and copy them', () => {
+    const tools = getAgentDefinition(db, 'operations').tools;
+    for (const t of ['write_file', 'move_file', 'copy_file']) expect(tools).toContain(t);
+  });
+
+  it.each([
+    'Archive the Gmail export: zip mail-2023.mbox and mail-2024.mbox into exports.zip', 'Clean up the mailbox.csv export: remove duplicate rows', 'Sort the rows of inbox.xlsx by date', "Organize the mailbox backup files by year",
+  ])('a file or an export of the mailbox is no mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).toBeNull(); });
+
+  it.each(['Archive the newsletters in my Gmail inbox', 'Clean up my mailbox', 'Export nothing, just label the mails in Gmail and archive the inbox'])('still the mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).not.toBeNull(); });
 
   it('reports status from the record, cancels and continues', async () => {
     const { start, manage, started, cancelled } = tools();
@@ -678,6 +722,17 @@ describe('mission failure ladder (missionRecovery.ts)', () => {
     const retryChild = done.steps[0].childAttemptId!;
     expect(getAttemptContext(db, retryChild).selectedModel).toBe('omega:27b');
     expect(events(m.id, 'mission_step_recovery')).toMatchObject([{ step: 0, cause: 'tool_selection_error', rung: 'escalate_model', model: 'omega:27b' }]);
+  });
+
+  it('a model the person picked is kept: the step is retried with it, no other local model takes over', async () => {
+    const m = mission([{ agentId: 'operations' }], undefined, true);
+    const models: Array<string | undefined> = []; let asked = 0;
+    const { r } = runner(({ attemptId }) => { models.push(getAttemptContext(db, attemptId).selectedModel); return { status: 'failed', failureReason: 'tool call was malformed (protocol)' }; }, { nextLocalModel: async () => { asked += 1; return 'omega:27b'; }, recoveryWaitMs: 1 });
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(models).toEqual(['zeta:1b', 'zeta:1b', 'zeta:1b']);
+    expect(asked).toBe(0);
+    expect(done.steps[0].error).toMatch(/tried: retry_alternative, reset_context/);
   });
 
   it('with no stronger model it retries once with a different-method lesson, then stops with every tried rung named', async () => {
@@ -924,8 +979,8 @@ describe('a free cloud model for one mission, only by the owner switch (Build 33
     return a.id;
   };
   const byCore = (attemptId: string) => createApproval(db, { attemptId, kind: 'mutation', summary: { toolName: 'mission_cloud_grant' }, actor: 'core:policy', initialResolution: 'approved', resolvedBy: 'core:policy' }).id;
-  const granted = (opts: { approval?: 'person' | 'core' | 'none'; brief?: string; steps?: number } = {}) => {
-    const l = lead();
+  const granted = (opts: { approval?: 'person' | 'core' | 'none'; brief?: string; steps?: number; picked?: boolean } = {}) => {
+    const l = lead(undefined, opts.picked);
     const kind = opts.approval ?? 'person';
     const approvalId = kind === 'person' ? person(l.attemptId) : kind === 'core' ? byCore(l.attemptId) : null;
     return createMission(db, {
@@ -952,6 +1007,12 @@ describe('a free cloud model for one mission, only by the owner switch (Build 33
     expect(cloudAttempts(m.id)).toHaveLength(0);
     expect(events(m.id, 'mission_step_cloud_used')).toHaveLength(0);
     expect(done.status).toBe('failed');
+  });
+
+  it('a picked model and a cloud permission for this mission: the permission holds', async () => {
+    const m = granted({ picked: true });
+    expect((await run(m, CLOUD)).steps[0].status).not.toBe('failed');
+    expect(cloudAttempts(m.id)).toHaveLength(1);
   });
 
   it('a card answered by anything but a person stores no grant', () => {

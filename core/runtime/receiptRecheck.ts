@@ -37,7 +37,7 @@ export function recheckReceipt(db: CoreDatabase, attemptId: string, deps: Rechec
   // stays or becomes "contradicted", and the state only stays or gets worse (VERIFIED -> PARTIAL when a file is gone).
   const recheckFailed = rechecks.some((c) => !c.ok);
   const result: ReceiptDimensions['correctness']['result'] = recheckFailed ? 'contradicted' : current.dimensions.correctness.result;
-  const dimensions: ReceiptDimensions = { ...current.dimensions, correctness: { result, checks } };
+  const dimensions: ReceiptDimensions = { ...current.dimensions, correctness: { ...current.dimensions.correctness, result, checks } };
   const state: TurnReceipt['state'] = recheckFailed && (current.state === 'VERIFIED' || current.state === 'ANSWERED' || current.state === 'UNVERIFIED' || current.state === 'OUT_OF_SCOPE')
     ? (current.state === 'OUT_OF_SCOPE' ? 'OUT_OF_SCOPE' : 'PARTIAL')
     : current.state;

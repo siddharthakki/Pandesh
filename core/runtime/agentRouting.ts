@@ -47,7 +47,24 @@ export const SPECIALIST_NAMES: Record<SpecialistId, string> = { coding: 'Coding'
 import { checkEgress, checkPathArguments, type EffectiveScope } from '../domain/agents';
 
 const ACCESS_VERB = /\b(?:read|open|inspect|show|print|view|look\s+at|copy|edit|modify|change|delete|remove|write|access|load|list|scan|cat)\b/i;
-const FETCH_VERB = /\b(?:fetch|open|visit|download|browse|load|get|read|scrape|go\s+to|retrieve|check|access)\b/i;
+// Words that always mean going online. They count anywhere in the sentence: the egress check on tool calls does not
+// see what a command run by run_checks or a coding engine does, so a brief like "write a script that downloads
+// https://…" is still stopped here.
+const NETWORK_VERB = /\b(?:fetch(?:es|ing)?|download(?:s|ing)?|visit(?:s|ing)?|brows(?:e|es|ing)|scrap(?:e|es|ing)|crawl(?:s|ing)?|retriev(?:e|es|ing)|clon(?:e|es|ing)|curl|wget|invoke-webrequest)\b/i;
+// Words that mean going online only when the URL is what they act on ("open https://…", "check https://…").
+const WEAK_FETCH = 'open|load|get|read|check|access';
+// Verbs that make the URL plain text of a coding or file task ("change the base URL to https://…", "lines that start with https://…").
+const CONTENT_VERB = 'change|set|replace|rename|update|write|add|insert|append|put|list|find|search|grep|count|starts?|begins?|ends?|contains?|includes?|matche?s?|points?|uses?|configure|mentions?|print|remove|delete|strip|sort|keep|filter|compare|equals?';
+const URL_VERBS = new RegExp('\\b(?:(' + WEAK_FETCH + ')|(?<!\\b(?:the|an?|this|that|its|their|my|your)\\s)(?:' + CONTENT_VERB + '))\\b', 'gi');
+// "Go to https://…" is an order to go online; "the button should go to https://…" says where a link leads.
+const GO_TO_ORDER = /(?:^|[.;:,]\s*|\b(?:and|then|please|first|now)\s+)go\s+to\s+https?:/i;
+// "add them from https://…", "the content of https://…": what stands there has to be fetched. "from https://old to https://new" is a replacement.
+const TAKEN_FROM_URL = /\b(?:from|(?:contents?|text|data|page|list|table|file|numbers|figures|prices|values|rows|entries|notes)\s+(?:of|at|on)|with\s+what)\s+$/i;
+/** "Update the README with https://…", "fill the table using https://…": what stands at the address, unless the address itself is what goes in. */
+const FILLED_FROM_URL = /\b(?:update|fill|complete|extend)\b(?![^]*\b(?:link|url|address|href|src|badge|endpoint|replace|change)\b)[^]*\b(?:with|using)\s+$/i;
+/** "The badge should load from https://…": where the finished page gets it, not an order to fetch it now. */
+const SHOULD_LOAD = /\b(?:should|must|has\s+to|will)\s+(?:load|come|be\s+(?:loaded|served|read|taken))\s+from\s+$/i;
+const WEAK_FETCH_VERB = new RegExp('\\b(?:' + WEAK_FETCH + ')\\b', 'i');
 const WINDOWS_PATH = /(?<![A-Za-z0-9])[A-Za-z]:\\[^\s"'`<>|,;]+/g;
 const URL = /https?:\/\/[^\s"'`<>)]+/gi;
 
@@ -68,12 +85,18 @@ export function handoffPreflight(text: string, scope: EffectiveScope): { tool: s
         if (!check.allowed) return { tool: 'read_file', target, reason: check.reason };
       }
     }
-    if (FETCH_VERB.test(sentence)) {
-      for (const raw of sentence.match(URL) ?? []) {
-        const target = raw.replace(/[.)\]]+$/, '');
-        const check = checkEgress(scope, 'browser_open_site', { url: target });
-        if (!check.allowed) return { tool: 'browser_open_site', target, reason: check.reason };
-      }
+    for (const m of sentence.matchAll(URL)) {
+      // The verb the URL belongs to is the last one before it. A URL that is only content of the task ("change the base
+      // URL to https://… and check that the tests pass") is not an order to go online.
+      const verb = [...sentence.slice(0, m.index).matchAll(URL_VERBS)].pop();
+      const lead = sentence.slice(0, m.index);
+      if (SHOULD_LOAD.test(lead) && !NETWORK_VERB.test(sentence)) continue;
+      const taken = (TAKEN_FROM_URL.test(lead) || FILLED_FROM_URL.test(lead)) && !/^\s+(?:to|with|by)\s+https?:/i.test(sentence.slice(m.index + m[0].length));
+      const ordered = taken || NETWORK_VERB.test(sentence) || GO_TO_ORDER.test(sentence) || (verb ? Boolean(verb[1]) : WEAK_FETCH_VERB.test(sentence));
+      if (!ordered) continue;
+      const target = m[0].replace(/[.)\]]+$/, '');
+      const check = checkEgress(scope, 'browser_open_site', { url: target });
+      if (!check.allowed) return { tool: 'browser_open_site', target, reason: check.reason };
     }
   }
   return null;

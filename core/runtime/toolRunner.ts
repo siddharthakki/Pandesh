@@ -24,6 +24,7 @@ import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore
 import { buildUnifiedDiff, describeBaseline, missingParentDirectories, readBaselineIdentity, sameBaseline, sha256OfBuffer, type WriteBaselineIdentity } from './writeProposal';
 import type { ToolActivity } from '../shared/toolActivity';
 import { resolveAnchoredEdit } from './textEditProposal';
+import { quotedTextNote } from './forgivingAnchor';
 import {
   defaultCommandPolicyEnvelope,
   evaluateGovernedAction,
@@ -667,7 +668,7 @@ export class CoreToolRunner implements ToolRunner {
       return {
         status: 'succeeded',
         exitCode: 0,
-        output: `Wrote ${Buffer.byteLength(resolved.content, 'utf8')} byte(s) to ${recovery.selected}.`,
+        output: `Wrote ${Buffer.byteLength(resolved.content, 'utf8')} byte(s) to ${recovery.selected}.${quotedTextNote(resolved.matched)}`,
         resultCategory: recovery.status === 'corrected' ? 'path_corrected' : 'write_succeeded',
         normalizedArguments,
         pathRecovery: recovery,

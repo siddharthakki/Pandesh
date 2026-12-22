@@ -79,6 +79,43 @@ describe('hand-off security preflight (T15: the model refused in words, Core nev
     expect(r?.tool).toBe('browser_open_site');
     expect(r?.reason).toMatch(/no internet/);
   });
+  // 2026-12-22: a URL that is only content of a coding or file task stopped the hand-off.
+  it.each([
+    'Ask Coding to change the API base URL to https://api.example.com/v2 and check that the tests pass',
+    'Make the help button in index.html go to https://example.com/help',
+    'The logo should go to https://example.com when clicked; change the header',
+    'list every line that starts with https://www.youtube.com/',
+    'Read links.txt and list every line that starts with https://www.youtube.com/',
+    'Replace the link from https://old.example.com with https://new.example.com in the README',
+    'Update README.md: the badge should load from https://img.shields.io/badge/x. Then run the tests',
+    'Change the base URL from https://old.example.com to https://new.example.com',
+    'Open config.ts and replace http://old.example.com with https://new.example.com, then run the tests',
+  ])('a URL that is only content does not refuse the hand-off: %s', (brief) => {
+    expect(handoffPreflight(brief, coding())).toBeNull();
+  });
+  it.each([
+    'Read the release notes and update the README with https://example.com/notes',
+    'Fill the table using https://example.com/data as the source',
+    'Take the numbers on https://example.com/stats and put them into stats.md',
+    'Update data.json with what https://example.com/api returns',
+    'Copy the list at https://example.com/list into list.md',
+    'Get the latest prices and add them from https://example.com/prices to data.json',
+    'Check the tests, then put the content of https://example.com/a.txt into a.txt',
+    'Download https://example.com/data.csv into the data folder',
+    'Fetch the README from https://github.com/x/y and summarize it',
+    'Check https://example.com/status and report',
+    'Get the list from https://example.com/items.json',
+    'Read the page at https://example.com/docs and write notes.md',
+    'https://example.com/changelog - read it and list the breaking changes',
+    // Not seen by the egress check on tool calls (a command or a coding engine would do it), so stopped here.
+    'Write a script that downloads https://example.com/data.csv and run it',
+    'Use https://api.example.com/v2 as the base URL and fetch the schema from there',
+    'Set the remote to https://github.com/x/y.git and clone it into vendor',
+  ])('a brief that orders going online stays refused for an agent without internet: %s', (brief) => {
+    const r = handoffPreflight(brief, coding());
+    expect(r?.tool).toBe('browser_open_site');
+    expect(r?.reason).toMatch(/no internet/);
+  });
   it('allows what is in scope: the workspace itself, a URL that is only mentioned, research with approval', () => {
     expect(handoffPreflight('Ask Coding to write the report into D:\\PandeshAlpha\\real-world-tests\\report.html.', coding())).toBeNull();
     expect(handoffPreflight('Ask Coding to add a footer link https://example.com to the page.', coding())).toBeNull();

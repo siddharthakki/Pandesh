@@ -14,7 +14,7 @@ import { getAttemptContext } from '../domain/attemptContext';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { classifyOfferReply, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
+import { classifyOfferReply, coreRuleNotice, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
 import { getAttempt } from '../domain/attempts';
 
 /** The owner's PC on 2026-11-12 (Ollama /api/show), trimmed. */
@@ -316,6 +316,54 @@ describe('maybeEscalate', () => {
       expect(await maybeEscalate(deps(), attempt)).toBeUndefined();
       expect(db.get('SELECT 1 AS x FROM attempts WHERE predecessorAttemptId = ?', [attempt])).toBeFalsy();
       expect(permissionBlockOf(db, attempt)).toBe('the place is outside the folders Pandesh may use');
+    }
+  });
+
+  // 2026-12-22: Core refused by one of its own fixed rules. A bigger model gets the same request and the same refusal.
+  it('a turn left undone by a fixed Core rule is not handed to a stronger model, and the person reads the reason once', async () => {
+    for (const eventType of ['office_rebuild_refused', 'operator_bypass_refused', 'office_question_redirected', 'unasked_action_refused', 'scheduled_work_done_now_refused', 'connector_action_refused_by_request_intent']) {
+      const attempt = submit('Open sales.xlsx and add a totals row');
+      tool(attempt, 'read_file');
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: attempt, eventType, actor: 'test', metadata: { toolName: 'create_office_document' } });
+      endUnfinished(attempt);
+      const before = chat().length;
+      expect(await maybeEscalate(deps(), attempt), eventType).toBeUndefined();
+      expect(db.get('SELECT 1 AS x FROM attempts WHERE predecessorAttemptId = ?', [attempt])).toBeFalsy();
+      expect(db.get("SELECT 1 AS x FROM runtime_events WHERE entityId = ? AND eventType = 'escalation_skipped_core_rule'", [attempt])).toBeTruthy();
+      const said = chat().slice(before);
+      expect(said).toHaveLength(1);
+      expect(said[0]).toMatch(/^\*\*Stopped by a Pandesh rule, not by the model or this PC:\*\*/);
+      expect(said[0]).not.toMatch(/graphics memory|stronger models installed|permission/i);
+      // Asked again for the same turn: nothing more is written.
+      for (let i = 0; i < 20; i += 1) expect(await maybeEscalate(deps(), attempt)).toBeUndefined();
+      expect(chat().length).toBe(before + 1);
+    }
+    expect(coreRuleNotice('the work was asked for on a schedule, so Pandesh set up the schedule and did not also do the work now')).toMatch(/set up the schedule.*No stronger model was tried/);
+  });
+
+  it('a turn that was refused by a rule and then went on another way is still handed to a stronger model', async () => {
+    const attempt = submit('Open sales.xlsx and add a totals row');
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: attempt, eventType: 'office_rebuild_refused', actor: 'test', metadata: { toolName: 'create_office_document' } });
+    // The model took the way the refusal named; what stopped the turn afterwards was something else.
+    db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES (?, ?, ?, ?, ?, ?)', [`t-${++n}`, attempt, 'office_app_edit', '{}', 'succeeded', new Date(Date.now() + 5_000).toISOString()]);
+    endUnfinished(attempt);
+    expect(await maybeEscalate(deps(), attempt)).toBeDefined();
+    expect(db.get("SELECT 1 AS x FROM runtime_events WHERE entityId = ? AND eventType = 'escalation_skipped_core_rule'", [attempt])).toBeFalsy();
+  });
+
+  it('a scope refusal shows the reason Core recorded, not always "no folder was chosen"', () => {
+    const cases: Array<[string, RegExp, RegExp]> = [
+      ['the coding agent has no internet access in this task', /not allowed to do this: the coding agent has no internet access in this task/, /works without internet/],
+      ['gmail_send_draft is denied by agent:personal@1', /not allowed to do this: gmail_send_draft is denied by agent:personal@1/, /does not have this tool/],
+      ['D:\\Other\\a.txt is outside the folders allowed by agent:coding@1', /outside the folders allowed by agent:coding@1/, /choose that folder from the folder menu/],
+      ['agent:coding@1 has no filesystem access', /no folder was chosen/, /choose a folder from the folder menu/],
+      ['', /no folder was chosen/, /choose a folder from the folder menu/],
+    ];
+    for (const [reason, block, fix] of cases) {
+      const attempt = submit('Ask Coding to do it');
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: attempt, eventType: 'agent_scope_refused', actor: 'test', metadata: { agentId: 'coding', tool: 'x', reason } });
+      expect(permissionBlockOf(db, attempt)).toMatch(block);
+      expect(permissionBlockNotice(permissionBlockOf(db, attempt)!)).toMatch(fix);
     }
   });
 

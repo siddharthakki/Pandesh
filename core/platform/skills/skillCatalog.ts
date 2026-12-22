@@ -138,6 +138,12 @@ export interface ProposeOptions {
   tags?: string[];
   /** The checks that prove the procedure worked ("Before reporting done: ... must be evidenced"). */
   validation?: string[];
+  /** Kinds of request the skill is not for: the resolver leaves it out when one matches. */
+  excludes?: string[];
+  /** How many of its tags a request must contain before it is offered (default: the resolver's score alone). */
+  minTags?: number;
+  /** Longest body, when the caller has checked the length itself (default MAX_DRAFT_CHARS). */
+  maxBody?: number;
   /** Extra files stored beside SKILL.md (e.g. workflow.json). Plain file names only. */
   files?: Record<string, string>;
   /** The draft already exists: keep its current SKILL.md and workflow.json as SKILL.v<N>.md / workflow.v<N>.json and write the new version. Never touches the skills folder. */
@@ -157,7 +163,7 @@ export function proposeSkill(dataDir: string | undefined, p: SkillProposal, opts
   // shortened, control characters and header markers removed, so no field can carry a secret, a second header or a directive.
   const name = clean(p.name, 100);
   const description = clean(p.description, 300);
-  const body = cleanBlock(p.body, MAX_DRAFT_CHARS);
+  const body = cleanBlock(p.body, opts.maxBody ?? MAX_DRAFT_CHARS);
   if (!name || description.length < 20) return { ok: false, text: 'A skill needs a name and a description of at least 20 characters saying when to use it.' };
   if (body.length < 80) return { ok: false, text: 'The body is too short to be a procedure: give the steps, the check that proves it worked, and when not to use it.' };
   const all = `${name}\n${description}\n${body}\n${p.evidence ?? ''}\n${p.source ?? ''}`;
@@ -171,7 +177,8 @@ export function proposeSkill(dataDir: string | undefined, p: SkillProposal, opts
   const front = [
     '---', `id: ${id}`, `name: ${name}`, `description: ${description}`, `version: ${Number.isInteger(opts.version) ? String(opts.version) : '0.1.0'}`, 'kind: procedure',
     ...(opts.tags?.length ? [`tags: ${opts.tags.map((t) => clean(t, 40).replace(/,/g, ' ')).filter(Boolean).slice(0, 12).join(', ')}`] : []),
-    ...(opts.validation?.length ? [`validation: ${opts.validation.map((t) => clean(t, 60).replace(/,/g, ' ')).filter(Boolean).slice(0, 8).join(', ')}`] : []), 'trust: draft — proposed by Pandesh, not reviewed', 'status: draft', 'active: false',
+    ...(opts.validation?.length ? [`validation: ${opts.validation.map((t) => clean(t, 60).replace(/,/g, ' ')).filter(Boolean).slice(0, 8).join(', ')}`] : []), ...(opts.excludes?.length ? [`excludes: ${opts.excludes.map((t) => clean(t, 90).replace(/,/g, ' ')).filter(Boolean).slice(0, 5).join(', ')}`] : []),
+    ...(opts.minTags ? [`min-tags: ${opts.minTags}`] : []), 'trust: draft — proposed by Pandesh, not reviewed', 'status: draft', 'active: false',
     ...(p.source ? [`source: ${cleanSource(p.source)}`] : []), '---', '',
   ].join('\n');
   const evidence = p.evidence ? `\n\n## Evidence this worked\n${cleanBlock(p.evidence, 1_500)}\n` : '';

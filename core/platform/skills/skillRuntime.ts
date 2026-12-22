@@ -1,3 +1,4 @@
+import { shortenSkill } from './skillShorten';
 /**
  * Universal Skill Runtime (host-neutral, JARVIS-reusable).
  *
@@ -49,6 +50,10 @@ export interface SkillManifest {
   requires: SkillRequirements;
   /** Claims the task may not be reported as done without evidence for (`tests_passed`, `file_written`, …). */
   validation: string[];
+  /** Kinds of request it is not for (every word of one phrase in the request leaves the skill out). */
+  excludes?: string[];
+  /** Least number of its tags a request must contain. */
+  minTags?: number;
   /** Host-side behaviours this skill switches on (no prompt text involved). */
   hostHooks: string[];
   /** Compact procedure text. Sanitised and bounded. */
@@ -170,6 +175,8 @@ export async function parseSkillMarkdown(text: string, options: ParseOptions): P
     taskClasses: listOf(front['task-classes'] ?? front.tasks),
     requires,
     validation: listOf(front.validation),
+    ...(front.excludes ? { excludes: listOf(front.excludes) } : {}),
+    ...(Number(front['min-tags']) > 0 ? { minTags: Number(front['min-tags']) } : {}),
     hostHooks: [],
     body: trimmedBody,
     flags: scanSkillText(`${name}\n${description}\n${trimmedBody}`),
@@ -335,6 +342,9 @@ export function resolveSkills(registry: SkillRegistry, ctx: ResolveContext): Res
     const nameTokens = new Set(tokens(skill.name));
     const tagTokens = new Set([...skill.tags.flatMap(tokens), ...skill.intents.flatMap(tokens)]);
     const descTokens = new Set(tokens(skill.description));
+    if (skill.minTags && queryTokens.filter(t => tagTokens.has(t)).length < skill.minTags) { decisions.push({ id, status: 'skipped', reason: 'incompatible_task', detail: `fewer than ${skill.minTags} of its subjects are in the request` }); continue; }
+    const excluded = skill.excludes?.find(e => { const words = tokens(e); return words.length > 0 && words.every(t => queryTokens.includes(t)); });
+    if (excluded) { decisions.push({ id, status: 'skipped', reason: 'incompatible_task', detail: `not for: ${excluded}` }); continue; }
     let score = 0;
     for (const t of queryTokens) if (ctx.minScore === undefined || !GENERIC_QUERY_WORDS.has(t)) score += (nameTokens.has(t) ? 5 : 0) + (tagTokens.has(t) ? 3 : 0) + (descTokens.has(t) ? 1 : 0);
     score += skill.taskClasses.filter(c => taskClasses.includes(c)).length * 2;
@@ -374,8 +384,7 @@ export function compileSkills(skills: readonly SkillManifest[], budgetTokens = 7
   if (procedural.length === 0) return '';
   const perSkillChars = Math.max(300, Math.floor((budgetTokens * 3.5) / procedural.length) - 80);
   const parts = procedural.map(skill => {
-    let body = skill.body.replace(/^#.*\n+/, '').trim();
-    if (body.length > perSkillChars) body = `${body.slice(0, perSkillChars).replace(/\s+\S*$/, '')} …`;
+    const body = shortenSkill(skill.body.replace(/^# .*\n+/, '').trim(), perSkillChars, skill.id);
     const needs = skill.validation.length ? `\nBefore reporting done: ${skill.validation.join(', ')} must be evidenced.` : '';
     return `### ${skill.name} (${skill.id}; ${skill.trust})\n${body}${needs}`;
   });

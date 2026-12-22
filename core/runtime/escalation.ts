@@ -23,6 +23,7 @@ import { getRequest } from '../domain/requests';
 import { appendMessage } from '../domain/conversations';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { classifyFailureFingerprint } from '../platform/autoReroute';
+import { practiceTurn } from '../platform/skills/practiceTurns';
 import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { cloudProviderLabel } from './attemptModelBackend';
 import type { PreferredCloudModel } from './cloudCredentials';
@@ -32,7 +33,7 @@ import { clearOllamaCapabilitiesCache } from './ollamaCatalog';
 import { APPROVED_LOCAL_MODELS, approvedRank, isApprovedLocalModel } from '../shared/approvedModels';
 import { onlyWorkspaceFileSteps } from './turnOutcome';
 import { causeAllowsStrongerModel, classifyTurnFailure, recoveryFor, type TurnFailureCause } from './routing/failureCause';
-import { turnFailureFacts } from './routing/turnFailureFacts';
+import { coreRuleRefusalOf, turnFailureFacts } from './routing/turnFailureFacts';
 import { resolveRoutingMode, type RoutingMode } from './routing/measuredRouting';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
 import type { EngineAdapter } from './inference/engineAdapters';
@@ -373,7 +374,13 @@ export function permissionBlockOf(db: CoreDatabase, attemptId: string): string |
     if (/outside every authorized folder|outside the authorized/i.test(reason)) return 'the place is outside the folders Pandesh may use';
     if (e.eventType === 'permission_mode_blocked') return 'the permission mode of this chat does not allow it';
     // The agent's own scope refused the tool (a specialist with no file access and no chosen folder): another model would be refused the same way.
-    if (e.eventType === 'agent_scope_refused') return 'the specialist agent has no access to files or folders in this chat (no folder was chosen)';
+    // "No folder was chosen" is true only when the agent has no folder at all; an agent without internet or without the tool
+    // was told to pick a folder, which changes nothing. Any other refusal is shown as Core recorded it.
+    if (e.eventType === 'agent_scope_refused') {
+      return !reason.trim() || /has no filesystem access/i.test(reason)
+        ? 'the specialist agent has no access to files or folders in this chat (no folder was chosen)'
+        : `the specialist agent was not allowed to do this: ${reason.replace(/\s+/g, ' ').trim().slice(0, 240)}`;
+    }
   }
   const approval = db.get<{ status: string }>("SELECT status FROM approvals WHERE attemptId = ? AND status IN ('rejected','expired') ORDER BY requestedAt DESC LIMIT 1", [attemptId]);
   if (approval) return approval.status === 'rejected' ? 'you declined the approval' : 'the approval request was not answered';
@@ -406,6 +413,8 @@ function permissionBlockFix(block: string): string {
   if (/Plan Only/.test(block)) return 'To allow it: switch the permission menu next to the message box from "Plan only" to "Ask permission", and ask again.';
   if (/declined/.test(block)) return 'Ask again and approve the card if you want it done.';
   if (/not answered/.test(block)) return 'Ask again and answer the approval card.';
+  if (/no internet access|may only reach/.test(block)) return 'That agent works without internet. Ask for the online part on its own; Pandesh or the Research agent can go online with your OK.';
+  if (/is not in the scope of|is denied by/.test(block)) return 'That agent does not have this tool. Ask Pandesh to do it itself or to give it to an agent that has the tool.';
   if (/outside the folders/.test(block)) return 'To allow it: choose that folder from the folder menu next to the message box, and ask again.';
   return 'Change the permission from the menus next to the message box and ask again.';
 }
@@ -454,6 +463,14 @@ export function withoutWrongRemedy(reply: string, block: string): { text: string
  */
 export function permissionBlockNotice(block: string): string {
   return `**Stopped by a permission, not by the model or this PC:** ${block}. No stronger model was tried, because it would be stopped the same way. ${permissionBlockFix(block)}`;
+}
+
+/**
+ * The line Core adds when one of its own fixed rules (CORE_RULE_REFUSALS) left the work undone: the real reason, and
+ * that a stronger model was not tried because it would meet the same rule.
+ */
+export function coreRuleNotice(reason: string): string {
+  return `**Stopped by a Pandesh rule, not by the model or this PC:** ${reason}. No stronger model was tried, because it would be stopped the same way. If you do want it done, ask again and say so plainly.`;
 }
 
 function counted(tools: readonly string[]): string {
@@ -633,6 +650,7 @@ function contextWasExhausted(db: CoreDatabase, attemptId: string): boolean {
 }
 
 export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Promise<AttemptRecord | undefined> {
+  if (practiceTurn(attemptId)?.onlyModel) return undefined; // the practice run measures this one model: what it could not do is the result
   const { db } = deps;
   try {
     const attempt = getAttempt(db, attemptId);
@@ -660,6 +678,18 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
     if (envBlock) {
       deps.mutate(() => {
         recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_skipped_environment', actor: deps.actor, metadata: { block: envBlock, model: context.selectedModel } });
+      });
+      return undefined;
+    }
+    // Core refused by a fixed rule on the request's words and nothing went on after it: a stronger model gets the same
+    // request and the same refusal. Said once in the chat, unless the turn's own reply already carries the line.
+    const ruleBlock = coreRuleRefusalOf(db, attemptId);
+    if (ruleBlock) {
+      if (db.get("SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'escalation_skipped_core_rule' LIMIT 1", [attemptId])) return undefined;
+      deps.mutate(() => {
+        const said = db.get("SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'permission_block_reported' AND json_extract(metadata, '$.coreRule') = 1 LIMIT 1", [attemptId]);
+        if (request.conversationId && !said) appendMessage(db, request.conversationId, { role: 'assistant', content: coreRuleNotice(ruleBlock), actor: deps.actor });
+        recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_skipped_core_rule', actor: deps.actor, metadata: { block: ruleBlock, model: context.selectedModel } });
       });
       return undefined;
     }

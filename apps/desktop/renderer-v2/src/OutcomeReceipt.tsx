@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import {
   stampKind, stampLabel, stampClass, formatDuration, formatTokens,
-  visibleOps, hasPartial, shareable, STATE_WORDS, dimensionLines, retryEligible, showsReceipt, durationWords, type Receipt, type ReceiptLike,
+  visibleOps, hasPartial, shareable, stateWords, dimensionLines, retryEligible, showsReceipt, durationWords, type Receipt, type ReceiptLike,
 } from './receiptModel';
 
 interface Props { receipt: Receipt; onReviewDiff?: () => void; onUndo?: () => void; onShare?: () => void; onNext?: () => void;
@@ -151,22 +151,22 @@ export function TurnReceiptCard({ receipt, handlers, note, onDetails, defaultOpe
   // Unchecked alone is not unfinished: retry is offered only when something failed, is missing or was not finished.
   const unfinished = receipt.dimensions.completion.result !== 'met' || receipt.dimensions.correctness.result === 'contradicted' || checks.some((c) => !c.ok) || missing.length > 0;
   const canRetry = retryEligible(receipt.state) && (receipt.state !== 'UNVERIFIED' || unfinished);
-  const tone = receipt.state === 'VERIFIED' ? 'verified' : receipt.state === 'FAILED' || receipt.state === 'CANCELLED' || receipt.state === 'BLOCKED' ? 'failed' : 'attention';
+  const tone = receipt.state === 'VERIFIED' && !receipt.dimensions.correctness.notCompared ? 'verified' : receipt.state === 'FAILED' || receipt.state === 'CANCELLED' || receipt.state === 'BLOCKED' ? 'failed' : 'attention';
   if (onDetails) {
     const d = receipt.dimensions;
     const problems = [
       d.completion.result !== 'met' ? `${lines.completion}${d.completion.reason ? `: ${d.completion.reason}` : ''}` : '',
       // The stamp of an unchecked turn already says so.
-      d.correctness.result !== 'confirmed' && !(receipt.state === 'UNVERIFIED' && d.correctness.result === 'not_checked') ? lines.correctness : '',
+      d.correctness.notCompared || (d.correctness.result !== 'confirmed' && !(receipt.state === 'UNVERIFIED' && d.correctness.result === 'not_checked')) ? lines.correctness : '',
       d.scope.result !== 'within' ? lines.scope : '',
       d.honesty.result === 'corrected' ? lines.honesty : '',
       ...checks.filter((c) => !c.ok).map((c) => `FAILED: ${c.name}${c.detail ? ` (${c.detail})` : ''}`),
       ...missing.map((m) => `Missing: ${m}`),
     ].filter(Boolean);
     return (
-      <div className="receipt turn-receipt compact" role="group" aria-label={`Receipt: ${STATE_WORDS[receipt.state]}`} data-state={receipt.state}>
+      <div className="receipt turn-receipt compact" role="group" aria-label={`Receipt: ${stateWords(receipt)}`} data-state={receipt.state}>
         <div className="stamp-row">
-          <span className={`stamp ${tone}`}>{STATE_WORDS[receipt.state]}</span>
+          <span className={`stamp ${tone}`}>{stateWords(receipt)}</span>
           <button type="button" className="btn link small" onClick={onDetails}>Details</button>
           {handlers.onOpen && (created.length + modified.length > 0) && <button type="button" className="btn small" onClick={() => handlers.onOpen!((created[0] ?? modified[0]), true)}>Open folder</button>}
           {handlers.onRetry && canRetry && <button type="button" className="btn small" onClick={handlers.onRetry}>Retry the unfinished work</button>}
@@ -177,9 +177,9 @@ export function TurnReceiptCard({ receipt, handlers, note, onDetails, defaultOpe
     );
   }
   return (
-    <div className="receipt turn-receipt" role="group" aria-label={`Receipt: ${STATE_WORDS[receipt.state]}`} data-state={receipt.state}>
+    <div className="receipt turn-receipt" role="group" aria-label={`Receipt: ${stateWords(receipt)}`} data-state={receipt.state}>
       <div className="stamp-row">
-        <span className={`stamp ${tone}`}>{STATE_WORDS[receipt.state]}</span>
+        <span className={`stamp ${tone}`}>{stateWords(receipt)}</span>
         <span className="muted" style={{ fontSize: '12px' }}>{[lines.correctness, lines.scope, lines.honesty].join(' · ')}</span>
       </div>
       <button type="button" className="btn link small" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide details' : 'Details'}</button>
