@@ -1807,12 +1807,13 @@ export function buildRouter(
       // Build 262: Auto folders and "search this PC" apply to every conversation until the person turns them off.
       autoFolders: permissionModes.activeFolderAutoGrants(ctx.db),
       readPc: permissionModes.activeReadPcGrants(ctx.db).length > 0,
+      fullAccess: permissionModes.activeFullAccessGrants(ctx.db).length > 0,
     },
   }));
 
   router.get('/v1/permission/folders', (ctx) => ({
     status: 200,
-    body: { autoFolders: permissionModes.activeFolderAutoGrants(ctx.db), readPc: permissionModes.activeReadPcGrants(ctx.db).length > 0, categories: permissionModes.AUTHORIZATION_CATEGORIES },
+    body: { autoFolders: permissionModes.activeFolderAutoGrants(ctx.db), readPc: permissionModes.activeReadPcGrants(ctx.db).length > 0, fullAccess: permissionModes.activeFullAccessGrants(ctx.db).length > 0, categories: permissionModes.AUTHORIZATION_CATEGORIES },
   }));
 
   router.post('/v1/permission/folder-auto', (ctx) => {
@@ -1833,6 +1834,18 @@ export function buildRouter(
       withRuntimeBroadcast(ctx, broadcaster, () => ({
         status: 200,
         body: permissionModes.setReadPc(ctx.db, { on: body.on === true, actor: ctx.actor, hostVerified: isTrustedHostCaller(ctx) }),
+      })),
+    );
+  });
+
+  // Full Access: on is the person's own decision in the app; off is always possible.
+  router.post('/v1/permission/full-access', (ctx) => {
+    const key = requireIdempotencyKey(ctx);
+    const body = asRecord(ctx.body);
+    return withIdempotency(ctx.db, { key, clientId: ctx.clientId, routeId: 'permission.full_access' }, ctx.body, () =>
+      withRuntimeBroadcast(ctx, broadcaster, () => ({
+        status: 200,
+        body: permissionModes.setFullAccess(ctx.db, { on: body.on === true, actor: ctx.actor, hostVerified: isTrustedHostCaller(ctx) }),
       })),
     );
   });

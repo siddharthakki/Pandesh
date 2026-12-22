@@ -483,7 +483,8 @@ export interface ConfinedSpawn {
 
 /** The environment the confined command sees: the given one with its temp and cache folders on the low temp folder. */
 export function confinedEnvironment(env: NodeJS.ProcessEnv, command: string, tempDir: string): NodeJS.ProcessEnv {
-  return { ...env, TEMP: tempDir, TMP: tempDir, npm_config_cache: path.join(tempDir, 'npm-cache'), PIP_CACHE_DIR: path.join(tempDir, 'pip-cache'), [CONFINED_COMMAND_ENV]: command };
+  // Nobody can answer a prompt in there: git must fail instead of waiting for a password or opening a sign-in window.
+  return { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', TEMP: tempDir, TMP: tempDir, npm_config_cache: path.join(tempDir, 'npm-cache'), PIP_CACHE_DIR: path.join(tempDir, 'pip-cache'), [CONFINED_COMMAND_ENV]: command };
 }
 
 /**

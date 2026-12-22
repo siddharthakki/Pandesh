@@ -22,6 +22,7 @@ import { resolveDataDir, resolvePaths } from './env/dataDir';
 import { configureConfinedRunner, confinedRunnerAvailable } from './runtime/confinedRunner';
 import { setConfinedRunnerProbe } from './domain/permissionModes';
 import { openCoreDatabase } from './db/openCore';
+import { recoverPendingWrites } from './runtime/undoReceipts';
 import { CoreDatabaseFailedError } from './db/preflight';
 import { pruneOfferPollKeys } from './domain/commandQueue';
 import { settleAttemptsOnBoot, settleIdleCapabilityAnchorsOnBoot } from './domain/bootReconciliation';
@@ -527,6 +528,9 @@ async function main(): Promise<void> {
     process.exit(CORE_EXIT_DATABASE_FAILED);
     return;
   }
+
+  // A Full Access write that a crash interrupted: put its file back or settle its undo record (nothing pending: nothing written).
+  try { recoverPendingWrites(dataDir); } catch (err) { console.warn('[karkedikha-core] interrupted writes were not recovered:', err instanceof Error ? err.message : err); }
 
   // Build 334: the confined command runner. The launcher is compiled once into <data dir>\bin in the background; a turn that
   // starts before it is ready (or without it) simply keeps asking, exactly as before. PANDESH_CONFINED_RUNNER=off turns it off.

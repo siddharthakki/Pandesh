@@ -53,7 +53,7 @@ import { isCredentialFilePath } from '../platform/credentialStore';
 import { confinedLauncherForUse, prepareConfinedFolder } from '../runtime/confinedRunner';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ExecutionGrant } from '../security/types';
-import { decidePermission, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
+import { decidePermission, recordPermissionDecision, sameAuthority, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
 import { agentScopeForAttempt, allowedMemoryScopes, checkEgress, checkMemoryArguments, checkPathArguments, getAgentDefinition, isToolAllowed, recordScopeRefusal } from './agents';
 import { MEMORY_SCOPE_FILTER_ARG } from './memory';
 import { getMemoryLearningPolicy, mayLearnWithoutCard } from './memoryLearning';
@@ -971,6 +971,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     arguments: input.arguments,
     mutating: risk !== 'read_only',
     workspaceRoot: envelope.workspaceRoot,
+    localModelTurn: input.localModelTurn === true,
   };
   let permission = decidePermission(db, permissionInput);
   if (permission.decision === 'deny') {
@@ -1007,6 +1008,11 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
         const priorInvocation = findMatchingInvocation(listToolInvocationsForAttempt(db, attemptId), existing);
         if (priorInvocation && priorInvocation.status !== 'pending') {
           return { outcome: 'executed', attemptId, toolInvocation: priorInvocation };
+        }
+        // Started and never finished (not by this process now): what it did is unknown, so it is not run a second time.
+        if (priorInvocation && (existing.summary as Record<string, unknown>).policyDecision === 'auto_authorize') {
+          if (activeExecutions.has(attemptId)) throw new CoreError('conflict', `capability action for approval '${existing.id}' is already executing`);
+          return { outcome: 'denied', attemptId, reason: 'this call was interrupted after it started and its outcome is unknown, so it is not run again. Check what it did before asking for it again' };
         }
       }
       const approval = existing?.status === 'approved'
@@ -1067,6 +1073,25 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     return { outcome: 'executed', attemptId, toolInvocation: await executeAndRecord(db, registry, attemptId, input, undefined, undefined, undefined, undefined, envelope) };
   }
 
+  // An approval nobody clicked that has not finished running (a restart, a resumed turn) is not taken on trust: it runs only
+  // if the same authority still covers these arguments and bound files and the same confinement can be put back. Otherwise the
+  // person is asked. A finished result is replayed below; one that was interrupted part-way is never run again on its own.
+  let askPerson = false;
+  let resumedConfinement: string | undefined;
+  const unfinished = existing?.status === 'approved' ? findMatchingInvocation(listToolInvocationsForAttempt(db, attemptId), existing) : undefined;
+  const automatic = existing?.status === 'approved' && (existing.summary as Record<string, unknown>).policyDecision === 'auto_authorize';
+  if (existing && automatic && (!unfinished || unfinished.status === 'pending')) {
+    const ended = approvalOwnerEnded(db, existing);
+    if (ended) return { outcome: 'denied', attemptId, reason: `${ended}; nothing was run` };
+    if (unfinished) {
+      if (activeExecutions.has(attemptId)) throw new CoreError('conflict', `capability action for approval '${existing.id}' is already executing`);
+      return { outcome: 'denied', attemptId, reason: 'this call was interrupted after it started and its outcome is unknown, so it is not run again. Check what it did before asking for it again' };
+    }
+    const stands = await automaticApprovalStillStands(db, existing.summary as Record<string, unknown>, permissionInput);
+    if (stands.ok) resumedConfinement = stands.confinedFolder;
+    else { askPerson = true; existing = undefined; }
+  }
+
   if (existing?.status === 'approved') {
     const frozen = envelopeFromApprovalSummary(existing.summary as Record<string, unknown>, envelope.workspaceRoot);
     const frozenPolicy = evaluateInputPolicy(input, frozen);
@@ -1096,6 +1121,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
         typeof frozenSummary.expectedResultSha256 === 'string' ? frozenSummary.expectedResultSha256 : undefined,
         frozen,
         typeof frozenSummary.gmailDraftExpectedDigest === 'string' ? frozenSummary.gmailDraftExpectedDigest : undefined,
+        resumedConfinement,
       ),
     };
   }
@@ -1106,14 +1132,18 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   // Build 334: an automatic approval that relies on the confined runner needs the folder labelled and the launcher ready. If
   // either fails, the approval does not stand: decide again as if the runner did not exist (normally: ask the person).
   let confinedFolder: string | undefined;
-  if (!existing && permission.decision === 'auto_authorize' && permission.confinedFolder) {
+  if (!askPerson && !existing && permission.decision === 'auto_authorize' && permission.confinedFolder) {
     const prepared = await prepareConfinedFolder(permission.confinedFolder);
-    if (prepared.ok && confinedLauncherForUse()) confinedFolder = permission.confinedFolder;
-    else permission = decidePermission(db, { ...permissionInput, confinedRunner: false });
+    if (prepared.ok && confinedLauncherForUse()) {
+      confinedFolder = permission.confinedFolder;
+      // Preparing a folder can take minutes: the grant must still be on, and the files it was about unchanged.
+      const again = decidePermission(db, permissionInput);
+      if (!sameAuthority(permission, again)) { confinedFolder = undefined; permission = decidePermission(db, { ...permissionInput, confinedRunner: false }); }
+    } else permission = decidePermission(db, { ...permissionInput, confinedRunner: false });
   }
 
   // Auto: an active standing authorization that was in force when the turn started matches this exact action.
-  if (!existing && permission.decision === 'auto_authorize') {
+  if (!askPerson && !existing && permission.decision === 'auto_authorize') {
     const approval = createApproval(db, {
       attemptId,
       kind: 'mutation',
@@ -1123,6 +1153,9 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
         policyReason: permission.reason,
         standingAuthorizationId: permission.authorizationId,
         standingAuthorizationCategory: permission.category,
+        ...(permission.boundFiles ? { boundFiles: permission.boundFiles } : {}),
+        // What a resume must restore: the folder Windows held the command in, or null when it was approved without one.
+        confinedFolder: confinedFolder ?? null,
       },
       ...(actionArguments ? { actionArguments } : {}),
       presentation: input.proposal
@@ -1143,7 +1176,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   // B2 slice 1 (owner-approved plan, Room #521/#522): a corrected call after an approved call that provably did nothing
   // (validation failed before any write or launch) runs under that approval when its tool, turn and target are the same.
   // Anything else still asks: a new target, another tool, or send/pay/delete/install/cloud transfer.
-  if (!existing) {
+  if (!askPerson && !existing) {
     const cover = noEffectRetryCover(db, attemptId, input);
     if (cover) {
       const approval = createApproval(db, {
@@ -1163,7 +1196,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
 
   // The owner switched automatic learning on once (memory_learning_policy): a plain fact or preference needs no card each time.
   // The write still gets its own approval record (Core policy), so consentApprovalId traces every learned fact to the policy.
-  if (!existing && mayLearnWithoutCard(db, input.toolName, input.arguments)) {
+  if (!askPerson && !existing && mayLearnWithoutCard(db, input.toolName, input.arguments)) {
     const policy = getMemoryLearningPolicy(db);
     const approval = createApproval(db, {
       attemptId,
@@ -1199,6 +1232,31 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     clientId: input.clientId,
   });
   return { outcome: 'approval_required', attemptId, approval };
+}
+
+/** Whether an unexecuted automatic approval may still run as it was given: same grant, same bound files, same confinement. */
+async function automaticApprovalStillStands(
+  db: CoreDatabase,
+  summary: Record<string, unknown>,
+  permissionInput: Parameters<typeof decidePermission>[1],
+): Promise<{ ok: true; confinedFolder?: string } | { ok: false }> {
+  // Only a standing grant can be checked again. A mission's is judged by the mission branch above; the others were for one call.
+  if (typeof summary.standingAuthorizationId !== 'string') return { ok: false };
+  const command = permissionInput.toolName === 'run_command' || permissionInput.toolName === 'run_checks';
+  // A command record that does not say how it was to be held cannot be restored.
+  if (command && !('confinedFolder' in summary)) return { ok: false };
+  const confinedFolder = typeof summary.confinedFolder === 'string' ? summary.confinedFolder : undefined;
+  const files = (list: unknown) => JSON.stringify((Array.isArray(list) ? list as Array<{ path: string; sha256: string }> : []).map((f) => [f.path.toLowerCase(), f.sha256]).sort());
+  const same = () => {
+    const now = decidePermission(db, permissionInput);
+    return now.decision === 'auto_authorize' && now.authorizationId === summary.standingAuthorizationId && now.category === summary.standingAuthorizationCategory
+      && now.confinedFolder === confinedFolder && files(now.boundFiles) === files(summary.boundFiles);
+  };
+  if (!same()) return { ok: false };
+  if (!confinedFolder) return { ok: true };
+  const prepared = await prepareConfinedFolder(confinedFolder);
+  // Preparing can take minutes: judged again afterwards.
+  return prepared.ok && confinedLauncherForUse() && same() ? { ok: true, confinedFolder } : { ok: false };
 }
 
 export interface ResolveCapabilityApprovalInput {

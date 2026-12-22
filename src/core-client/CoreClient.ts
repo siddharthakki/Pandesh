@@ -755,7 +755,7 @@ export class CoreClient {
   }
 
   /** Build 262: Auto folders and "Search this PC" (every conversation, until the person turns them off). */
-  async getFolderPermissions(): Promise<{ autoFolders: Array<{ id: string; folder: string | null; createdAt: string }>; readPc: boolean; categories?: Record<string, string> }> {
+  async getFolderPermissions(): Promise<{ autoFolders: Array<{ id: string; folder: string | null; createdAt: string }>; readPc: boolean; fullAccess?: boolean; categories?: Record<string, string> }> {
     return this.request('/v1/permission/folders');
   }
 
@@ -765,6 +765,11 @@ export class CoreClient {
 
   async setReadPc(on: boolean): Promise<Record<string, unknown>> {
     return this.requestAsHost('/v1/permission/read-pc', { method: 'POST', body: { on } });
+  }
+
+  /** Full Access (core/domain/fullAccess.ts): on is the person's own decision in the app; off is always possible. */
+  async setFullAccess(on: boolean): Promise<Record<string, unknown>> {
+    return this.requestAsHost('/v1/permission/full-access', { method: 'POST', body: { on } });
   }
 
   async revokeStandingAuthorization(id: string, reason?: string): Promise<Record<string, unknown>> {

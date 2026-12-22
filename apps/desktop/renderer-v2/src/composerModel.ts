@@ -24,6 +24,8 @@ export interface PermissionState {
   /** Build 262: folders set to Auto, and read-only "Search this PC" (every chat, until turned off). */
   autoFolders?: Array<{ id: string; folder: string }>;
   readPc?: boolean;
+  /** Full Access is on (every chat, until turned off). */
+  fullAccess?: boolean;
   pending: boolean;
   pendingWorkspaceRoot?: string | null;
   activeTurnMode?: PermissionMode | null;

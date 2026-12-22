@@ -125,7 +125,7 @@ import { acceptWishOrder, addWishOrderEvent, authorizeWishBusiness, createWishOr
 import { completeReminder, createNote, createReminder, listReminders } from '../domain/everydayTools';
 import { createApp } from './personalApps';
 import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
-import { recordReceipt, undoReceipt } from './undoReceipts';
+import { dropBeforeImage, recordReceipt, saveBeforeImage, undoReceipt, writeFileWithUndo, type BeforeImage, type StrictWriteResult } from './undoReceipts';
 import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
 import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
 import { proveClaims, validateClaims } from './proofVision';
@@ -159,8 +159,9 @@ import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetL
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
-import { workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
+import { fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
+import { modelLeavesThisPc } from '../domain/fullAccess';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
@@ -264,7 +265,9 @@ import {
   getLatestBackgroundTask,
   updateBackgroundTask,
 } from '../domain/backgroundTasks';
-import { defaultOllamaUrl } from './inference/gatewayConfig';
+import { defaultOllamaUrl, gatewayAuthHeaders, gatewayModeEnabled, gatewayUrl } from './inference/gatewayConfig';
+import { settleTurnRoute, turnRouteIsLocal, turnRouteIsRemote, type InferenceRoute } from './inference/routeLocality';
+import { LlamaSwapAdapter } from './inference/engineAdapters';
 
 const dynamicImport = new Function('specifier', 'return import(specifier)');
 
@@ -740,7 +743,8 @@ function mutateWithBroadcast<T>(
  */
 export type PiToolApprovalOutcome =
   // Build 334: `confinedFolder` is set when an automatic approval relied on the confined runner: run it confined inside that folder, or ask.
-  | { outcome: 'approved'; approvalId?: string; confinedFolder?: string }
+  // `category` names the standing grant behind an automatic approval; `stillStands` asks Core again right before the work starts.
+  | { outcome: 'approved'; approvalId?: string; confinedFolder?: string; category?: string; stillStands?: () => boolean }
   | { outcome: 'rejected' }
   | { outcome: 'timed_out'; ended?: ApprovalEnded }
   | { outcome: 'not_requested'; reason: string };
@@ -1779,6 +1783,14 @@ export class PiAgentEngine implements EngineAdapter {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, REASONING_LANE_EVENT, { lane: reasoningLane.lane, reason: reasoningLane.reason, model: selectedModel }, actor);
     }
     let modelResidentOk = false;
+    // Where this turn's model calls really go. "On this PC" (Full Access, reading anywhere through a capability) rests on
+    // this one fact, not on the model's name; asked again after the load, because llama-swap only says once it is loaded.
+    const inferenceRoute: InferenceRoute = cloudTarget ? { kind: 'cloud' }
+      : otherEngine ? { kind: otherEngine instanceof LlamaSwapAdapter ? 'llama-swap' : 'openai', baseUrl: otherEngine.baseUrl, model: engineModel }
+        : gatewayModeEnabled() ? { kind: 'llama-swap', baseUrl: gatewayUrl(), model: engineModel, headers: gatewayAuthHeaders() }
+          : { kind: 'ollama', baseUrl: this.defaultUrl, model: engineModel };
+    const settleRoute = async (): Promise<void> => { if (!otherEngineId || otherEngine) await settleTurnRoute(attemptId, inferenceRoute); };
+    await settleRoute();
     // Loads the local model (GPU lease admission, then residency). A clear save (clearSaveRequest) defers it: the save
     // needs no model, and the 2026-12-01 scratch smoke spent 18.3 s loading before a 2 s deterministic save. If the save
     // turns out not to apply, the same load runs right before the first model call.
@@ -1887,7 +1899,7 @@ export class PiAgentEngine implements EngineAdapter {
     };
     const loadLocalModel = async (): Promise<{ success: false; reply: string } | null> => {
       const t0 = Date.now();
-      try { return await loadLocalModelOnce(); } finally { turnTiming.modelLoadMs += Date.now() - t0; }
+      try { const failed = await loadLocalModelOnce(); if (!failed) await settleRoute(); return failed; } finally { turnTiming.modelLoadMs += Date.now() - t0; }
     };
     // Build 247: a plain file request ("find all pdf files in downloads") is answered from the tool; the model loads only if it is needed.
     const directFile = !cloudTarget && !ctx.images?.length ? parseDirectFileRequest(String(ctx.currentMessage ?? prompt)) : null;
@@ -2184,6 +2196,16 @@ export class PiAgentEngine implements EngineAdapter {
      * junction inside the workspace that pointed elsewhere was authorized by its spelling, so its target was read
      * without asking). Another spelling of an authorized folder (an 8.3 name, a junction to it) stays authorized.
      */
+    /** The turn's model calls were established to stay on this PC (routeLocality.ts); unknown counts as not local. */
+    function turnIsLocal(): boolean { return !cloudTarget && !modelLeavesThisPc(null, selectedModel) && turnRouteIsLocal(attemptId); }
+    /** Full Access is on and this turn may use it, asked afresh each time (turning it off counts at once). */
+    function fullAccessNow(): boolean { return fullAccessGrantFor(db, [attemptId], turnIsLocal()) !== null; }
+    /** Whether Full Access covers this exact call, without creating anything. */
+    function fullAccessCovers(summary: Record<string, unknown>): boolean {
+      const d = decidePermission(db, { attemptIds: [attemptId], toolName: String(summary.toolName), arguments: summary, mutating: true, workspaceRoot: selectedWorkspace || null, localModelTurn: turnIsLocal() });
+      return d.decision === 'auto_authorize' && d.category === 'full_access';
+    }
+
     function isPathAuthorized(targetPath: string): boolean {
       for (const root of authorizedSearchRoots) if (reallyInside(targetPath, root)) return true;
       return false;
@@ -2200,7 +2222,8 @@ export class PiAgentEngine implements EngineAdapter {
       // never is). Reading only: writes, moves and runs still use isPathAuthorized and their approval cards.
       // Judged where the path REALLY lands: a junction or link must not carry a read into app data, other profiles or
       // credentials under an ordinary-looking spelling (full suite 2026-12-19: piJunctionScope read through a junction unasked).
-      if (!cloudTarget && wholePcReadable(targetPath, process.env, isCredentialFilePath) && wholePcReadable(realLocation(targetPath), process.env, isCredentialFilePath)) return true;
+      // A model server on another machine is not "a local model": what is read would leave this PC.
+      if (!cloudTarget && !turnRouteIsRemote(attemptId) && wholePcReadable(targetPath, process.env, isCredentialFilePath) && wholePcReadable(realLocation(targetPath), process.env, isCredentialFilePath)) return true;
       return false;
     }
 
@@ -2268,8 +2291,8 @@ export class PiAgentEngine implements EngineAdapter {
       // Auto with the owner's opt-in "read_user_folders" grant (in force when this turn started): the owner's own Documents, Downloads and
       // Desktop are read-only searchable without a card. Core judges the real folders against the grant; a cloud turn never takes this path.
       if (!cloudTarget) {
-        const standing = decidePermission(db, { attemptIds: [attemptId], toolName: 'request_search_permission', arguments: { proposedRoots: unauthRoots }, mutating: false, workspaceRoot: selectedWorkspace || null });
-        if (standing.decision === 'auto_authorize' && (standing.category === 'read_user_folders' || standing.category === 'read_pc')) {
+        const standing = decidePermission(db, { attemptIds: [attemptId], toolName: 'request_search_permission', arguments: { proposedRoots: unauthRoots }, mutating: false, workspaceRoot: selectedWorkspace || null, localModelTurn: turnIsLocal() });
+        if (standing.decision === 'auto_authorize' && (standing.category === 'read_user_folders' || standing.category === 'read_pc' || standing.category === 'full_access')) {
           let autoApprovalId: string | undefined;
           try {
             mutateWithBroadcast(db, broadcaster, () => {
@@ -2509,14 +2532,17 @@ export class PiAgentEngine implements EngineAdapter {
         const agentName = BUILTIN_AGENTS.find((a) => a.id === askingScope.agentId)?.name ?? askingScope.agentId;
         summary = { ...summary, delegatedAgent: askingScope.agentId, cardText: `The ${agentName} agent (working on a task Pandesh delegated) asks: ${summary.cardText}` };
       }
-      const permission = decidePermission(db, {
+      const decisionSummary = summary;
+      const decide = () => decidePermission(db, {
         attemptIds: [attemptId],
         toolName,
-        arguments: summary,
+        arguments: decisionSummary,
         mutating: !READ_ONLY_CONSENT_TOOLS.has(toolName),
         workspaceRoot: selectedWorkspace || null,
+        localModelTurn: turnIsLocal(),
         ...(opts.withoutConfinement ? { confinedRunner: false } : {}),
       });
+      let permission = decide();
       // Optional local second opinion on a command (Ollaya; off unless the owner turned it on). It does not take part in
       // the decision above: it can only add a warning to the card, or send an Auto approval back to the person. No
       // answer (off, not running, slow, unreadable) changes nothing. docs/evals/ollaya-decisions.md
@@ -2536,6 +2562,9 @@ export class PiAgentEngine implements EngineAdapter {
       // summary only when the model flagged it (queryPrivacySecondOpinion.ts), so Auto never sends it unasked.
       const privacyFlagged = typeof summary.privacySecondOpinion === 'object' && summary.privacySecondOpinion !== null;
       if (privacyFlagged && permission.decision === 'auto_authorize') escalated = true;
+      // The second opinion above can take seconds: Full Access switched off meanwhile no longer counts.
+      if (permission.category === 'full_access') { const again = decide(); if (!sameAuthority(permission, again)) permission = again; }
+      const granted = permission;
       if (permission.decision === 'auto_authorize' && !escalated) {
         let autoApprovalId: string | undefined;
         let vetoed = false;
@@ -2544,7 +2573,7 @@ export class PiAgentEngine implements EngineAdapter {
             const auto = createApproval(db, {
               attemptId,
               kind: 'mutation',
-              summary: { ...summary, policyDecision: 'auto_authorize', policyReason: permission.reason, standingAuthorizationId: permission.authorizationId, standingAuthorizationCategory: permission.category },
+              summary: { ...summary, policyDecision: 'auto_authorize', policyReason: permission.reason, standingAuthorizationId: permission.authorizationId, standingAuthorizationCategory: permission.category, ...(permission.boundFiles ? { boundFiles: permission.boundFiles } : {}) },
               presentation: summary,
               actor: STANDING_AUTHORIZATION_ACTOR,
               initialResolution: 'approved',
@@ -2556,7 +2585,7 @@ export class PiAgentEngine implements EngineAdapter {
             autoApprovalId = auto.id;
           });
           if (vetoed) return { outcome: 'rejected' };
-          return { outcome: 'approved', approvalId: autoApprovalId, ...(permission.confinedFolder ? { confinedFolder: permission.confinedFolder } : {}) };
+          return { outcome: 'approved', approvalId: autoApprovalId, ...(granted.confinedFolder ? { confinedFolder: granted.confinedFolder } : {}), category: granted.category, stillStands: () => sameAuthority(granted, decide()) };
         } catch (err: any) {
           console.error('[piAgentEngine] Failed to record a standing-authorization approval:', err);
           // Fall through to the ordinary card: failing to auto-authorize must never authorize anything.
@@ -2645,7 +2674,7 @@ export class PiAgentEngine implements EngineAdapter {
     }
 
     type WriteGrant =
-      | { ok: true; source: 'mission_envelope' | 'human_approval' | 'standing_grant'; reason: string; approvalId?: string; standingGrantId?: string; mission?:{ id: string; digest: string; normalizedPath?: string; contentDigest?: string; contentBytes?: number } }
+      | { ok: true; source: 'mission_envelope' | 'human_approval' | 'standing_grant' | 'full_access'; before?: BeforeImage; reason: string; approvalId?: string; standingGrantId?: string; mission?:{ id: string; digest: string; normalizedPath?: string; contentDigest?: string; contentBytes?: number } }
       | { ok: false; reason: string; text: string };
 
     /** What a file is right now ("absent", or its size and SHA-256): compared before and after an approval card. */
@@ -2678,6 +2707,18 @@ export class PiAgentEngine implements EngineAdapter {
         return notDone('read-only folder', 'NOT DONE (read-only folder): the user let Pandesh read this folder but not change it, so nothing was written. Describe the change instead; the user can allow changes and ask again.');
       }
       const bytes = Buffer.byteLength(content, 'utf8');
+      // Full Access: this one write, judged by itself (no folder envelope that would outlive the switch). An existing file is
+      // covered only once its previous version is saved; when that fails, or the place is not covered, the ordinary path asks.
+      // Without a data folder there is nowhere to keep the undo record, so the ordinary path asks.
+      if (ctx.dataDir && fullAccessNow()) {
+        const before = fs.existsSync(full) ? saveBeforeImage(ctx.dataDir, full) : null;
+        const summary = { toolName: 'write_file', filePath: full, arguments: { path: full, bytes, contentSha256: crypto.createHash('sha256').update(content).digest('hex') }, workspaceRoot: selectedWorkspace || null, ...(before ? { beforeImageSha256: before.sha256 } : {}) };
+        if (fullAccessCovers(summary)) {
+          const outcome = await requestToolApproval({ ...summary, cardText: `Pandesh wants to write ${full} (${bytes} bytes).` });
+          if (outcome.outcome === 'approved') return { ok: true, source: 'full_access', reason: `Full Access covers writing ${full}`, approvalId: outcome.approvalId, ...(before ? { before } : {}) };
+        }
+        dropBeforeImage(before);
+      }
       const rel = workspaceRelative(full);
       let reviewNote = '';
       if (selectedWorkspace && rel !== undefined) {
@@ -3853,7 +3894,7 @@ export class PiAgentEngine implements EngineAdapter {
                 });
                 if (decision.outcome === 'rejected') webResearchDeclined = true;
                 if (decision.outcome !== 'approved') return { approved: false, message: describeUnansweredApproval(decision) };
-                webResearchApproved = true;
+                if (decision.category !== 'full_access') webResearchApproved = true; // Full Access judges every search by itself
                 return { approved: true };
               },
             }, goal.id, { refreshOffers: args.refreshOffers === true });
@@ -4311,7 +4352,7 @@ export class PiAgentEngine implements EngineAdapter {
               // Say exactly what happened. Only a recorded decision is a refusal.
               return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
             }
-            webResearchApproved = true;
+            if (decision.category !== 'full_access') webResearchApproved = true; // Full Access judges every search by itself
           }
           const result = await runWebResearch(query);
           if (result.status !== 'succeeded') {
@@ -4883,11 +4924,25 @@ export class PiAgentEngine implements EngineAdapter {
             let before = '';
             let existedBefore = false;
             try { const st = fs.statSync(full); existedBefore = true; before = st.size <= 512 * 1024 ? fs.readFileSync(full, 'utf8') : ''; } catch { before = ''; existedBefore = false; }
+            // Full Access saved one exact previous version: anything else on disk now is somebody's newer work.
+            if (grant.source === 'full_access' && fileFingerprint(full).split(':')[1] !== grant.before?.sha256) {
+              dropBeforeImage(grant.before);
+              return refuse(staleWriteText(full), 'the file changed before it was written');
+            }
             fs.mkdirSync(path.dirname(full), { recursive: true });
             // Build 326: a whole rewrite keeps the existing file's BOM and line endings; the text goes through a sibling temp
             // file and a rename, so a crash mid-write cannot truncate the file. `writtenText` is what is on disk and what is checked.
             const writtenText = existedBefore ? applyExistingTextStyle(args.content, readExistingTextStyle(full)) : String(args.content);
-            writeTextFileAtomic(full, writtenText);
+            // Full Access has no card to stand on: the strict, journaled write, with no in-place fallback.
+            let strict: Extract<StrictWriteResult, { ok: true }> | null = null;
+            if (grant.source === 'full_access') {
+              const result = writeFileWithUndo(ctx.dataDir!, { attemptId, conversationId, to: full, text: writtenText, before: grant.before });
+              if (!result.ok) {
+                if (!result.keepBefore) dropBeforeImage(grant.before);
+                return refuse(result.message, result.changed ? 'the write could not be completed or verified' : 'the file was not written');
+              }
+              strict = result;
+            } else writeTextFileAtomic(full, writtenText);
             folderLedger.noteWritten(full);
             if (!existedBefore) folderLedger.noteCreated(full);
             // A write made under a standing permission is read back and checked by Core itself, and recorded per use.
@@ -4968,8 +5023,12 @@ export class PiAgentEngine implements EngineAdapter {
             const verification = verifyFileWrite(full, writtenText, outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
-            const newFileReceipt = !existedBefore && ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'created', to: full }) : null;
-            const receiptNote = newFileReceipt ? `\nCreated ${path.basename(full)} — undo available (receipt ${newFileReceipt.id}).` : '';
+            const newFileReceipt = !strict && !existedBefore && ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'created', to: full }) : null;
+            const replaced = strict?.receipt.kind === 'replaced';
+            const receiptNote = strict ? `${!strict.finalized
+              ? `\nThe file was written, but Pandesh could not finish its undo record ${strict.receipt.id}${grant.before ? ` (the previous version is saved at ${grant.before.file})` : ''}. Tell the user this; Undo completes the record when it next can.`
+              : replaced ? `\nReplaced ${path.basename(full)}; its previous version is saved — undo available (receipt ${strict.receipt.id}).` : `\nCreated ${path.basename(full)} — undo available (receipt ${strict.receipt.id}).`}${strict.note ? `\n${strict.note}` : ''}`
+              : newFileReceipt ? `\nCreated ${path.basename(full)} — undo available (receipt ${newFileReceipt.id}).` : '';
             return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
@@ -4990,7 +5049,7 @@ export class PiAgentEngine implements EngineAdapter {
           required: ['from', 'to'],
         },
         execute: async (_id: string, args: any) => {
-          const plan = planFileMove({ from: args?.from, to: args?.to, workspaceRoot: selectedWorkspace || null });
+          const plan = planFileMove({ from: args?.from, to: args?.to, workspaceRoot: selectedWorkspace || null, anywhere: fullAccessNow() });
           const refuse = (text: string, reason: string) => {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_move_refused', { from: String(args?.from ?? ''), to: String(args?.to ?? ''), reason }, actor);
             return { content: [{ type: 'text', text }], details: { success: false, error: reason }, isError: true };
@@ -4999,7 +5058,7 @@ export class PiAgentEngine implements EngineAdapter {
           if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return refuse('NOT DONE (Plan Only mode): move_file would change something, so nothing was renamed or moved. Describe this step in the plan instead.', 'Plan Only');
           if (frozenWorkspaceAccess(db, [attemptId]) === 'read') return refuse('NOT DONE (read-only folder): the user let Pandesh read this folder but not change it, so nothing was renamed or moved. The user can allow changes and ask again.', 'read-only folder');
           // Where the paths really land (a junction inside the folder that points elsewhere is not the folder).
-          if (!isPathAuthorized(plan.from) || !isPathAuthorized(path.dirname(plan.to))) return refuse('NOT MOVED: the file or its new place is outside the authorized folder. Nothing was changed.', 'outside every authorized folder');
+          if ((!isPathAuthorized(plan.from) || !isPathAuthorized(path.dirname(plan.to))) && !fullAccessCovers({ toolName: 'move_file', arguments: { from: plan.from, to: plan.to } })) return refuse('NOT MOVED: the file or its new place is outside the authorized folder. Nothing was changed.', 'outside every authorized folder');
           for (const p of [plan.from, plan.to]) {
             const protectedReason = protectedWriteReason(p) ?? (isCredentialFilePath(p) ? 'credential files are not authorized' : null);
             if (protectedReason) return refuse(`NOT MOVED: "${workspaceRelative(p) ?? path.basename(p)}" cannot be renamed or moved: ${protectedReason}. Nothing was changed.`, protectedReason);
@@ -5043,7 +5102,7 @@ export class PiAgentEngine implements EngineAdapter {
           required: ['from', 'to'],
         },
         execute: async (_id: string, args: any) => {
-          const plan = planFileMove({ from: args?.from, to: args?.to, workspaceRoot: selectedWorkspace || null });
+          const plan = planFileMove({ from: args?.from, to: args?.to, workspaceRoot: selectedWorkspace || null, anywhere: fullAccessNow() });
           const refuse = (text: string, reason: string) => {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copy_refused', { from: String(args?.from ?? ''), to: String(args?.to ?? ''), reason }, actor);
             return { content: [{ type: 'text', text }], details: { success: false, error: reason }, isError: true };
@@ -5052,7 +5111,7 @@ export class PiAgentEngine implements EngineAdapter {
           if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return refuse('NOT DONE (Plan Only mode): copy_file would change something, so nothing was copied. Describe this step in the plan instead.', 'Plan Only');
           if (frozenWorkspaceAccess(db, [attemptId]) === 'read') return refuse('NOT DONE (read-only folder): the user let Pandesh read this folder but not change it, so nothing was copied. The user can allow changes and ask again.', 'read-only folder');
           // Where the paths really land (a junction inside the folder that points elsewhere is not the folder).
-          if (!isPathAuthorized(plan.from) || !isPathAuthorized(path.dirname(plan.to))) return refuse('NOT COPIED: the file or its new place is outside the authorized folder. Nothing was changed.', 'outside every authorized folder');
+          if ((!isPathAuthorized(plan.from) || !isPathAuthorized(path.dirname(plan.to))) && !fullAccessCovers({ toolName: 'copy_file', arguments: { from: plan.from, to: plan.to } })) return refuse('NOT COPIED: the file or its new place is outside the authorized folder. Nothing was changed.', 'outside every authorized folder');
           for (const p of [plan.from, plan.to]) {
             const protectedReason = protectedWriteReason(p) ?? (isCredentialFilePath(p) ? 'credential files are not authorized' : null);
             if (protectedReason) return refuse(`NOT COPIED: "${workspaceRelative(p) ?? path.basename(p)}" cannot be copied: ${protectedReason}. Nothing was changed.`, protectedReason);
@@ -5085,7 +5144,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'undo_last_change',
         label: 'undo_last_change',
-        description: 'Undo a file change Pandesh just made in this chat (a new file it created, a copy, a move or rename) using the receipt id from the tool result. Without receiptId it undoes the latest undoable change of this conversation. It never overwrites and refuses (saying why) when the file changed since. Use it when the user says "undo that".',
+        description: 'Undo a file change Pandesh just made in this chat (a new file it created, a copy, a move or rename, a replaced file whose previous version was saved) using the receipt id from the tool result. Without receiptId it undoes the latest undoable change of this conversation. It never overwrites and refuses (saying why) when the file changed since. Use it when the user says "undo that".',
         parameters: { type: 'object', properties: { receiptId: { type: 'string', description: 'Optional receipt id (rcpt_...) from an earlier tool result.' } } },
         execute: async (_id: string, args: any) => {
           if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT UNDONE: Pandesh data folder is not available in this run.' }], isError: true };
@@ -5566,12 +5625,15 @@ export class PiAgentEngine implements EngineAdapter {
             let approved = await requestToolApproval(approvalSummary);
             if (approved.outcome === 'approved' && approved.confinedFolder) {
               const prepared = await prepareConfinedFolder(approved.confinedFolder);
-              if (prepared.ok && confinedLauncherForUse()) {
+              // Preparing a folder can take minutes: the grant must still be on, and the files it was about unchanged.
+              if (prepared.ok && confinedLauncherForUse() && approved.stillStands?.() !== false) {
                 confinedFolder = approved.confinedFolder;
               } else {
                 // Fail closed: it cannot be held inside the folder, so the automatic approval does not stand. Ask the person
                 // as if the confined runner did not exist.
-                approved = await requestToolApproval(approvalSummary, undefined, { withoutConfinement: true });
+                // The card says why it appears although the person turned asking off.
+                const why = prepared.ok ? 'the permission or the files changed while Pandesh got ready' : 'Windows does not let Pandesh keep programs inside this folder (your account has no full control of it)';
+                approved = await requestToolApproval({ ...approvalSummary, cardText: `${approvalSummary.cardText}\nIt asks although you allowed this kind of work: ${why}.` }, undefined, { withoutConfinement: true });
               }
             }
             if (approved.outcome !== 'approved') {
@@ -7410,7 +7472,7 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
     let permissionPromptSection = '';
     try {
       permissionPromptSection = permissionModesPromptSection(
-        permissionPromptState(db, [attemptId]),
+        permissionPromptState(db, [attemptId], Date.now(), turnIsLocal()),
         (iso) => new Date(iso).toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }),
         { brief: !asksAboutPermissions(requestText), workspace: selectedWorkspace || null },
       );
