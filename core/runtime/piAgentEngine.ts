@@ -9891,7 +9891,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // A file found and read or opened OUTSIDE the folder is not missing either (owner 2026-12-19 scratch check: "I could not
       // find zebra-ticket-check.txt in the selected folder" was put in front of "Found and opened it").
       const readOk = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|read_document|document_ocr|read_file_outside_workspace|open_local_file)$/.test(t.tool));
-      const absent = unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
+      // A turn that started a mission handed the files over with it: they are the mission's to read and to make (live 2026-12-22).
+      const absent = missionStartedThisTurn ? [] : unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
       if (absent.length) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'named_input_missing_reported', { files: absent }, actor);
         finalReply = `I could not find ${absent.join(', ')} in the selected folder, so I did not read or summarize ${absent.length > 1 ? 'them' : 'it'}. Tell me where the file is, or attach it, and I will do it.\n\n${finalReply}`;
@@ -10026,6 +10027,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       };
       const judge = () => {
         const ledger = deliverableLedger({ requestText, workspace: selectedWorkspace, writtenFiles: [...priorWrites, ...writtenFilesNow(), ...unchangedFilesNow(), ...movedFilesNow()], unchangedFiles: [...unchangedFilesNow(), ...movedFilesNow()], turnStartMs: chainStartMs });
+        // Likewise a mission's: a good start ended "Partly done: still missing comparison.md" and a second model took the turn over.
+        if (missionStartedThisTurn) return { ...ledger, missing: [] };
         return scheduledHere().length > 0 ? { ...ledger, missing: ledger.missing.filter((m) => !scheduleWillMake(m)) } : ledger;
       };
       try {
