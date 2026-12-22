@@ -44,3 +44,15 @@ describe('the user gives a list of jobs to be worked through', () => {
     'Overnight, please:\n1. **Convert** the videos to mp4\n2. **Rename** them by date', 'One after another, please:\n- summarise report.docx\n- translate the summary into German',
   ])('yes, the lines are the jobs: %s', (text) => { expect(wantsListWork(text)).toBe(true); });
 });
+
+describe('talking is no work order', () => {
+  it.each([
+    "Let's continue our conversation about the trip to Norway from yesterday", 'Can we keep chatting about my CV? What would you change in the summary?', 'Keep talking to me about the plan for the garden while I cook',
+    'The installer is downloading. While it runs, what should I prepare for the setup?', 'Please keep chatting with me, I had a long day at work today.', "Let's keep chatting. Read my CV again and tell me what you think of it.", 'I would like to continue our conversation about books, which one was first?',
+  ])('no: %s', (text) => { expect(wantsBackgroundWork(text)).toBe(false); });
+
+  it.each([
+    'Please research three heat pumps for an old house; meanwhile let us keep talking.', 'I want you to clean up the Downloads folder while I keep chatting with you.', 'Can you check my disks? In the meantime I want to ask you other things.',
+    'Compare the two contracts and keep talking to me while you work.', 'In the background, please: the three best heat pumps for an old house.', 'While that runs I will ask other things: scan the project for old dependencies.',
+  ])('yes: %s', (text) => { expect(wantsBackgroundWork(text)).toBe(true); });
+});

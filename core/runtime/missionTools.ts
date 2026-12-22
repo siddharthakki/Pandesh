@@ -35,7 +35,7 @@ export function missionRoster(db: CoreDatabase, knownToolNames?: readonly string
     .filter((a) => a.id !== 'chief' && a.enabled && a.availability === 'available' && a.tools.length > 0)
     .map((a) => {
       const missing = a.tools.filter((t) => !exists(t));
-      return { id: a.id, name: a.name, role: a.role, online: a.egress !== 'none', ready: missing.length < a.tools.length, missing, maxMinutes: Math.round(a.limits.maxWallSeconds / 60), canRunCommands: a.tools.includes('run_checks') && exists('run_checks') };
+      return { id: a.id, name: a.name, role: a.role, online: a.egress !== 'none', ready: missing.length < a.tools.length, missing, maxMinutes: Math.round(a.limits.maxWallSeconds / 60), canRunCommands: a.id !== 'reviewer' && a.tools.includes('run_checks') && exists('run_checks') };
     });
 }
 
@@ -50,6 +50,8 @@ const MAILBOX_SORT_TOOLS = ['gmail_plan_changes', 'gmail_apply_plan'];
 const INBOX_FOLDER = /[\\/]inbox\b|\binbox[\\/]|\binbox\b['"`’”]?\s+(?:sub)?(?:folder|directory|dir)\b|\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox\b|\bfiles?\b[^.\n]{0,40}['"`‘“]inbox['"`’”]/i;
 /** "There is no email in this job", "do not use any gmail tool": the plan says that it is not about mail. */
 const NOT_ABOUT_MAIL = /\b(?:no|not|never|without|isn't|don't)\b[^.;\n]{0,60}\b(?:gmail|e-?mails?|mailbox|mail)\b[^.;\n]*/gi;
+/** A file or an export that has the mailbox in its name: "mailbox.csv", "the Gmail export". Work on it is work on files. */
+const MAIL_IN_A_FILE = /\b(?:gmail|inbox|mailbox)(?:\.[a-z0-9]{2,5}\b|(?:['’]s)?[\s_-]+(?:data[\s_-]+)?(?:exports?|backups?|dumps?|takeout|csv|files?|zip)\b)/gi;
 const MAILBOX_SORT_INTENT = /\b(?:gmail|inbox|mailbox)\b[^.\n]{0,80}\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter|filter)\w*|\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter)\w*\b[^.\n]{0,80}\b(?:gmail|inbox|mailbox)\b/i;
 
 /**
@@ -60,7 +62,7 @@ const MAILBOX_SORT_INTENT = /\b(?:gmail|inbox|mailbox)\b[^.\n]{0,80}\b(?:sort|or
 export function mailboxSortStepRefusal(brief: string, agentTools: readonly string[], folder?: string | null): string | null {
   const names = MAILBOX_SORT_TOOLS.filter((t) => new RegExp(`\\b${t}\\b`).test(brief));
   const inboxFolder = INBOX_FOLDER.test(brief) || Boolean(folder && isFolder(path.join(folder, 'inbox')));
-  const about = brief.replace(NOT_ABOUT_MAIL, ' ').replace(/\binbox\b/gi, (w) => (inboxFolder ? 'folder' : w));
+  const about = brief.replace(NOT_ABOUT_MAIL, ' ').replace(MAIL_IN_A_FILE, ' files ').replace(/\binbox\b/gi, (w) => (inboxFolder ? 'folder' : w));
   const needs = names.length > 0 || MAILBOX_SORT_INTENT.test(about);
   if (!needs) return null;
   const holds = (tool: string) => agentTools.some((p) => (p.endsWith('*') ? tool.startsWith(p.slice(0, -1)) : p === tool));
@@ -71,7 +73,7 @@ export function mailboxSortStepRefusal(brief: string, agentTools: readonly strin
 function isFolder(p: string): boolean { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
 
 function rosterText(roster: RosterEntry[]): string {
-  return roster.filter((r) => r.ready).map((r) => `${r.id}: ${r.role}${r.online ? ' [may go online, with the user\'s OK]' : ' [local only]'}${r.canRunCommands ? ' [can run programs and commands]' : ' [cannot run programs or commands]'}`).join('; ');
+  return roster.filter((r) => r.ready).map((r) => `${r.id}: ${r.role}${r.online ? ' [may go online, with the user\'s OK]' : ' [local only]'}${r.id === 'reviewer' ? ' [only checks: it may re-run a project\'s own tests, it makes and changes nothing]' : r.canRunCommands ? ' [can run programs and commands]' : ' [cannot run programs or commands]'}`).join('; ');
 }
 
 export interface MissionToolDeps {
@@ -174,7 +176,11 @@ export function wantsBackgroundWork(request: string | null | undefined, state: {
   const text = String(request ?? '').replace(/\s+/g, ' ').trim();
   if (text.length < 40) return false;
   if (/\b(?:don't|do not|no need to|not)\b[^.?!]{0,30}\b(?:background|meanwhile)\b/i.test(text)) return false;
-  if (ASKS_FOR_BACKGROUND.test(text) || wantsListWork(request)) return true;
+  if (NAMES_THE_BACKGROUND.test(text) || wantsListWork(request)) return true;
+  // Words about talking say how to work only when there is work: "let's continue our conversation about the trip" is a conversation, and
+  // "the installer is downloading; while it runs, what should I prepare?" a question (both ended in "Nothing was started", 2026-12-22).
+  if (!GIVES_WORK.test(text)) return false;
+  if (ASKS_TO_KEEP_TALKING.test(text.replace(ONLY_TALK, ' '))) return true;
   // "While that runs: what is the capital of Japan?" points at work that is already running (Build 180 in production:
   // the question started a second, duplicate mission and was never answered). With a mission running, such a phrase
   // alone asks for nothing new; with none running, it describes how the work in this very message should be done.
@@ -214,7 +220,10 @@ const GIVES_WORK = new RegExp(`(?:^|[.;:!?,\\n]\\s*|\\b(?:and|then|also|please|(
   'fix', 'repair', 'refactor', 'implement', 'test', 'run', 'scan', 'monitor', 'watch', 'update', 'install', 'download', 'list', 'read', 'plan', 'start', 'finish', 'complete', 'optimi[sz]e', 'put', 'save', 'merge', 'split', 'delete'].join('|')})\\b`, 'i');
 
 /** The user's own words for "work on it apart from this conversation". */
-const ASKS_FOR_BACKGROUND = /\b(?:in the background|as a (?:background )?mission|keep (?:talking|chatting|working) (?:to|with) you|keep (?:talking|chatting)\b|continue (?:talking|chatting|our conversation)|carry on (?:talking|chatting))\b|\b(?:meanwhile|in the meantime)\b[^.?!]{0,60}\b(?:talk|chat|ask you|conversation|other things)\b/i;
+const NAMES_THE_BACKGROUND = /\b(?:in the background|as a (?:background )?mission)\b/i;
+const ASKS_TO_KEEP_TALKING = /\b(?:keep (?:talking|chatting|working) (?:to|with) you|keep (?:talking|chatting)\b|continue (?:talking|chatting|our conversation)|carry on (?:talking|chatting))\b|\b(?:meanwhile|in the meantime)\b[^.?!]{0,60}\b(?:talk|chat|ask you|conversation|other things)\b/i;
+/** "Let's continue our conversation", "can we keep chatting about": the talk is what is asked for. */
+const ONLY_TALK = /(?<!\b(?:meanwhile|in the meantime),? )\b(?:let['’]?s|let us|(?:can|could|shall|may) (?:we|I)|I(?:['’]d| would) (?:like|love) to|please)\s+(?:keep (?:talking|chatting)|continue (?:talking|chatting|our conversation)|carry on (?:talking|chatting))\b/gi;
 /** Words that point at work in progress: a request for background work only when nothing is running yet. */
 const REFERS_TO_RUNNING_WORK = /\bwhile (?:you|that|it|this) (?:works?|runs?|is running|is working)\b/i;
 

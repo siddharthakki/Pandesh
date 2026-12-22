@@ -37,6 +37,26 @@ describe('agent folder scope covers every path argument', () => {
     }
   });
 
+  it('keeps the Office and PDF tools of Coding and Operations inside the folder', () => {
+    for (const id of ['coding', 'operations'] as const) {
+      const scope = deriveScope(def(id), root, chiefDelegationScope(root), null);
+      const doc = path.join(outside, 'Users', 'Public', 'Documents', 'x.docx'); const pdf = path.join(outside, 'x.pdf'); const deck = path.join(root, 'deck.pptx');
+      for (const args of [
+        { output: doc, title: 'x' }, // create_office_document
+        { app: 'word', source: path.join(root, 'a.docx'), output: doc }, { app: 'word', source: doc, output: path.join(root, 'a.docx') }, // office_app_edit
+        { app: 'powerpoint', output: deck, operations: [{ op: 'add_slide', title: 'x', image: path.join(outside, 'private.png') }] },
+        { app: 'word', operations: [{ op: 'open_file', text: doc }] },
+        { files: ['a.pdf', 'b.pdf'], output: pdf }, { files: ['a.pdf', pdf], output: 'c.pdf' }, // pdf_merge
+        { file: 'a.pdf', first: 1, output: pdf }, { file: pdf, first: 1, output: 'c.pdf' }, // pdf_extract_pages
+        { output: path.join('..', 'x.docx') },
+      ]) expect(checkPathArguments(scope, args).allowed, `${id} ${JSON.stringify(args)}`).toBe(false);
+      for (const args of [
+        { output: 'x.docx' }, { output: path.join(root, 'x.docx') }, { files: ['a.pdf', 'b.pdf'], output: 'c.pdf' },
+        { app: 'powerpoint', output: deck, operations: [{ op: 'add_slide', title: 'and/or', text: 'a/b', image: path.join(root, 'p.png') }] },
+      ]) expect(checkPathArguments(scope, args).allowed, `${id} ${JSON.stringify(args)}`).toBe(true);
+    }
+  });
+
   it('refuses a drive-relative path and a bare parent reference', () => {
     const coding = deriveScope(def('coding'), root, chiefDelegationScope(root), null);
     const otherDrive = /^c:/i.test(root) ? 'D:secret.txt' : 'C:secret.txt';
