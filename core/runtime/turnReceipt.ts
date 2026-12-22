@@ -82,7 +82,11 @@ export interface TurnReceipt {
 }
 
 /** An action or read the deterministic rules could not settle: the scope judge decides it, or it stays "not assessed". */
-export interface ScopeCandidate { id: string; kind: 'read' | 'modify' | 'create' | 'action'; tool: string; target: string }
+export interface ScopeCandidate {
+  id: string; kind: 'read' | 'modify' | 'create' | 'action'; tool: string; target: string;
+  /** Reads: the name of this file stands literally in this file, which the user named and the turn had read before (nameStandsIn). A fact, no verdict. */
+  namedIn?: string;
+}
 
 /** Decides, per candidate, whether the user's request asked for it (or needed it). Null = could not judge. */
 export type ScopeJudge = (input: { request: string; candidates: ScopeCandidate[]; signal?: AbortSignal }) => Promise<Record<string, 'requested' | 'needed' | 'unrequested'> | null>;
@@ -282,6 +286,60 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
   return { extras, candidates };
 }
 
+/** Tools whose result is the content of the files they name. A folder listing or a search names files too, but nobody wrote that down for the work. */
+const CONTENT_READS: ReadonlySet<string> = new Set(['read_file', 'read_file_outside_workspace', 'document_read']);
+
+/**
+ * Does the name of this file stand literally in the text? As a whole name ("a.txt" does not stand in "data.txt" or "a.txt.bak"), and when
+ * the text gives a path, that path has to lead to this file.
+ */
+export function nameStandsIn(text: string, file: string): 'path' | 'name' | null {
+  const f = norm(file); const base = path.win32.basename(f);
+  const hay = text.toLowerCase().replace(/\//g, '\\');
+  let found: 'name' | null = null;
+  for (let at = hay.indexOf(base); at >= 0 && base; at = hay.indexOf(base, at + 1)) {
+    if (/^(?:[\p{L}\p{N}_\\-]|\.[\p{L}\p{N}])/u.test(hay.slice(at + base.length, at + base.length + 2))) continue;
+    const before = hay.slice(Math.max(0, at - 400), at);
+    if (/[\p{L}\p{N}_.\-]$/u.test(before)) continue;
+    if (!before.endsWith('\\')) { found = 'name'; continue; }
+    const written = norm(`${/[^\s"'`,;=<>|*?()\[\]]*$/.exec(before)![0].replace(/^(?:\.\\)+/, '')}${base}`);
+    if (f === written || (!/^(?:[a-z]:|\\|\.\.)/.test(written) && f.endsWith(`\\${written}`))) return 'path';
+  }
+  return found;
+}
+
+/**
+ * For the reads the judge is asked about: does a file the user named, and that the turn had read before, name this one? ("Follow readme.txt":
+ * the judge sees no contents, so it cannot know which files the readme means.) Core compares the text that the read returned; the judge is told
+ * the fact and never the text, so a file cannot talk to it. A file vouches only if the user named the file itself (not a folder around it), the
+ * turn did not write it, and it was read alone or with other such files. A bare name does not say which of two files with that name is meant.
+ */
+function noteNamingFiles(db: CoreDatabase, attemptId: string, evidence: TurnEvidence, requestText: string, attachments: string[], candidates: ScopeCandidate[]): void {
+  const named = uniq([...namedInputs(requestText), ...attachments]);
+  const open = candidates.filter((c) => c.kind === 'read' && path.win32.isAbsolute(c.target) && !matchesNamed(c.target, named));
+  if (!named.length || !open.length) return;
+  let rows: Array<{ toolName: string; refsJson: string; resultText: string | null }>;
+  try { rows = db.all("SELECT toolName, refsJson, resultText FROM tool_execution_journal WHERE attemptId = ? AND status = 'succeeded' ORDER BY seq ASC", [attemptId]); } catch { return; }
+  const written = new Set([...evidence.filesCreated, ...evidence.filesModified].map(norm));
+  const baseOf = (p: string) => path.win32.basename(norm(p));
+  const namesakes = (list: string[], p: string) => new Set(list.filter((x) => path.win32.isAbsolute(x)).map(norm).filter((x) => path.win32.basename(x) === baseOf(p))).size > 1;
+  const vouches = (p: string) => named.some((n) => baseOf(n) === baseOf(p)) && matchesNamed(p, named) && !written.has(norm(p)) && !namesakes(evidence.filesRead, p);
+  const texts: Array<{ file: string; text: string }> = [];
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!CONTENT_READS.has(row.toolName)) continue;
+    const refs = parseJson<JournalRef[]>(row.refsJson, []).filter((r) => FILE_REF_KINDS.test(String(r.kind ?? '')) && r.role === 'read' && r.id).map((r) => String(r.id));
+    // The first read of a file counts: what was read later was not the reason to open it.
+    for (const c of open) {
+      if (seen.has(c.id) || !refs.some((r) => norm(r) === norm(c.target))) continue;
+      seen.add(c.id);
+      const by = texts.find((t) => { const how = nameStandsIn(t.text, c.target); return how === 'path' || (how === 'name' && !namesakes(evidence.filesRead, c.target)); });
+      if (by) c.namedIn = path.win32.basename(by.file.replace(/\//g, '\\'));
+    }
+    if (refs.length && refs.every(vouches)) texts.push({ file: refs[0]!, text: String(row.resultText ?? '') });
+  }
+}
+
 /** Applies a judge's answers. Anything it did not answer stays pending ("not assessed"). */
 export function applyScopeJudgement(candidates: ScopeCandidate[], answers: Record<string, 'requested' | 'needed' | 'unrequested'> | null): { extras: ScopeExtra[]; pending: ScopeCandidate[] } {
   if (!answers) return { extras: [], pending: candidates };
@@ -384,6 +442,7 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   const hashes = fingerprints(evidence);
   if (hashes) evidence.fileHashes = hashes;
   const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? [], input.selectedFolder ?? null);
+  noteNamingFiles(input.db, input.attemptId, evidence, input.requestText, input.attachments ?? [], candidates);
   const incomplete = (evidence.unjournaledCalls ?? 0) > 0;
   const scope: ReceiptDimensions['scope'] = {
     result: extras.length ? 'exceeded' : candidates.length || incomplete ? 'not_assessed' : 'within',
