@@ -57,11 +57,11 @@ export type LifeStep =
   | { kind: 'go'; to: Point; gait: Gait }
   | { kind: 'do'; clip: string; ms: number };
 
-/** How long an activity plays: whole loops of the clip, about 6 to 16 seconds. */
+/** How long an activity plays: whole loops of the clip, about 6 to 16 seconds, but a short clip at most three times in a row. */
 export function activityMs(clip: string, random: () => number): number {
   const d = LIFE_CLIP_SECONDS[clip] ?? 6;
   const want = 6 + random() * 8;
-  const loops = Math.max(1, Math.round(want / d));
+  const loops = Math.min(3, Math.max(1, Math.round(want / d)));
   return Math.round(Math.min(16, Math.max(d, loops * d)) * 1000);
 }
 

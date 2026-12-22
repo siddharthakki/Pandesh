@@ -77,7 +77,22 @@ export function lifeClips(mode: CompanionMode, gait: 'walk' | 'run' | 'climb' | 
 }
 
 /** A variant now and then so a long wait does not look frozen. */
-export const COMPANION_VARIANTS: Partial<Record<CompanionMode, readonly string[]>> = { waiting: ['look_around'], thinking: ['fold_arms'] };
+export const COMPANION_VARIANTS: Partial<Record<CompanionMode, readonly string[]>> = {
+  waiting: ['look_around', 'standing_relax', 'scratch', 'fold_arms', 'wait'],
+  thinking: ['fold_arms', 'scratch', 'look_around', 'standing_relax'],
+};
+
+/**
+ * The next variant and how long until it plays. Never one of the last two, at an uneven pace: one fixed move every 9 s looked like
+ * a stuck record (owner, 2026-12-22). `recent` is oldest first; the rest of the pool follows as a fallback for a panda that lacks the clip.
+ */
+export function nextVariant(pool: readonly string[], recent: readonly string[], random: () => number = Math.random): { clips: string[]; afterMs: number } {
+  const last = new Set(recent.slice(-2));
+  const fresh = pool.filter((n) => !last.has(n));
+  const from = fresh.length ? fresh : pool;
+  const pick = from[Math.min(from.length - 1, Math.floor(random() * from.length))]!;
+  return { clips: [pick, ...from.filter((n) => n !== pick)], afterMs: Math.round(12_000 + random() * 14_000) };
+}
 
 export function pickFrom(prefs: readonly string[], available: readonly string[]): string | null {
   const have = new Set(available);

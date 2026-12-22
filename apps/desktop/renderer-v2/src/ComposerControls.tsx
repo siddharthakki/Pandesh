@@ -1,7 +1,7 @@
 import React, { useId, useRef, useState } from 'react';
 import { useDialogFocus } from './dialogFocus';
 import { api, errorText, type Snapshot } from './bridge';
-import { FullAccessChip, useFullAccess } from './FullAccess';
+import { useFullAccess } from './FullAccess';
 import {
   AUTO_MODEL, EXPIRY_CHOICES, PERMISSION_LABELS, STILL_ASKS_NOTE,
   cloudConfirmation, grantProblem, TEST_WINDOW_CATEGORY, grantRows, isCloudValue, modelMenu, permissionChip, permissionStatus, localEngineGroups, type PermissionMode } from './composerModel';
@@ -155,15 +155,21 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
   const panel = (permissionPanel || cloudConfirm) ? <>{cloudConfirm}{permissionPanel}</> : null;
 
   const fullAccess = useFullAccess({ snapshot, refresh, onNotice, disabled });
+  // One setting for the person: the menu says Full Access while it is on, and picking anything else turns it off. Plan only in this
+  // chat is stronger than Full Access, so then the menu says Plan only.
+  const shown = granting ? 'auto' : fullAccess.on && mode !== 'plan' ? 'full' : mode;
+  const pick = (value: string) => {
+    if (value === 'full') { if (fullAccess.on) chooseMode('ask'); else fullAccess.ask(); return; }
+    void (async () => { if (!fullAccess.on || await fullAccess.turnOff()) chooseMode(value as PermissionMode); })();
+  };
   const modeControl = (
     <>
       <label className="sr-only" htmlFor="v2-permission-mode">Permission mode</label>
-      <select id="v2-permission-mode" className={`ctl-select mode-${granting ? 'auto' : mode}`} title={`Permission mode: what Pandesh may do without asking you (now: ${chip.label})`}
-        value={granting ? 'auto' : mode} disabled={disabled || saving || !permission} onChange={(e) => { if (e.target.value === 'full') fullAccess.ask(); else chooseMode(e.target.value as PermissionMode); }}>
+      <select id="v2-permission-mode" className={`ctl-select mode-${shown}`} title={`Permission mode: what Pandesh may do without asking you (now: ${shown === 'full' ? 'Full Access, for your own messages on a model on this PC' : chip.label})`}
+        value={shown} disabled={disabled || saving || !permission} onChange={(e) => pick(e.target.value)}>
         {(['ask', 'auto', 'plan'] as const).map((m) => <option key={m} value={m}>{m === mode && m === 'auto' && !granting ? chip.label : PERMISSION_LABELS[m]}</option>)}
-        {!fullAccess.on && <option value="full">Full Access…</option>}
+        <option value="full">{fullAccess.on ? 'Full Access' : 'Full Access…'}</option>
       </select>
-      <FullAccessChip full={fullAccess} />
       {fullAccess.dialog}
     </>
   );

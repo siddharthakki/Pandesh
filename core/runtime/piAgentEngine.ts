@@ -5607,7 +5607,9 @@ export class PiAgentEngine implements EngineAdapter {
               } else {
                 // Fail closed: it cannot be held inside the folder, so the automatic approval does not stand. Ask the person
                 // as if the confined runner did not exist.
-                approved = await requestToolApproval(approvalSummary, undefined, { withoutConfinement: true });
+                // The card says why it appears although the person turned asking off.
+                const why = prepared.ok ? 'the permission or the files changed while Pandesh got ready' : 'Windows does not let Pandesh keep programs inside this folder (your account has no full control of it)';
+                approved = await requestToolApproval({ ...approvalSummary, cardText: `${approvalSummary.cardText}\nIt asks although you allowed this kind of work: ${why}.` }, undefined, { withoutConfinement: true });
               }
             }
             if (approved.outcome !== 'approved') {

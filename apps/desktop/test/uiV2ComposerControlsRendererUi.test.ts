@@ -163,7 +163,6 @@ describe('UI v2 composer — Full Access', () => {
 
   it('explains what it does, what still asks and the risk, and turns on only from its own button', async () => {
     const { onNotice } = mount(withFull(false));
-    expect(screen.queryByRole('button', { name: /Full Access/ })).toBeNull();
     const dialog = open();
     expect(dialog.textContent).toMatch(/Still asks you.*Deleting files itself.*Sending or posting.*Payments/s);
     expect(dialog.textContent).toMatch(/read your other files and use the internet/);
@@ -186,12 +185,35 @@ describe('UI v2 composer — Full Access', () => {
     expect(bridge.setPermissionMode).not.toHaveBeenCalled();
   });
 
-  it('while on it stays visible beside the message box, and one click turns it off, also during a task', async () => {
+  it('is one setting: the menu says Full Access while it is on, and picking anything else turns it off, also during a task', async () => {
     const s = withFull(true);
     s.running = true;
     mount(s);
-    fireEvent.click(screen.getByRole('button', { name: /Full Access.*Turn off/ }));
+    const menu = screen.getByLabelText('Permission mode') as HTMLSelectElement;
+    expect(menu.selectedOptions[0].text).toBe('Full Access');
+    expect(menu.disabled).toBe(false);
+    fireEvent.change(menu, { target: { value: 'ask' } });
     await waitFor(() => expect(bridge.setFullAccess).toHaveBeenCalledWith(false));
+  });
+
+  it('picking Plan only turns it off first, then plans; a chat already in Plan only says so', async () => {
+    mount(withFull(true));
+    fireEvent.change(screen.getByLabelText('Permission mode'), { target: { value: 'plan' } });
+    await waitFor(() => expect(bridge.setPermissionMode).toHaveBeenCalledWith('plan'));
+    expect(bridge.setFullAccess).toHaveBeenCalledWith(false);
+    cleanup();
+    const s = withFull(true);
+    s.permission.mode = 'plan';
+    mount(s);
+    expect((screen.getByLabelText('Permission mode') as HTMLSelectElement).value).toBe('plan');
+  });
+
+  it('when turning it off fails, nothing else changes', async () => {
+    bridge.setFullAccess.mockRejectedValueOnce(new Error('no connection'));
+    const { onNotice } = mount(withFull(true));
+    fireEvent.change(screen.getByLabelText('Permission mode'), { target: { value: 'plan' } });
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ text: 'Full Access was not changed: no connection', error: true }));
+    expect(bridge.setPermissionMode).not.toHaveBeenCalled();
   });
 
   it('keeps the dialog open and says so when Core refuses', async () => {

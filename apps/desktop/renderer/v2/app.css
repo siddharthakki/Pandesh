@@ -117,6 +117,8 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .body.idle-wide .footer { padding: 10px 40px 14px; position: sticky; bottom: 0; z-index: 2; background: var(--canvas); }
 /* The cards above the message box are only this chat's own tasks, short, with no log inside them: the box never has to scroll them. */
 .footer-inner { max-width: 720px; margin: 0 auto; display: flex; flex-direction: column; gap: 8px; }
+/* A tall card in the footer would lie over the greeting: then the footer scrolls with the page. */
+.body.idle-wide .footer:has(.folder-card, .perm-panel) { position: static; }
 .body.idle-wide .footer-inner { max-width: 680px; }
 .composer { display: flex; align-items: flex-end; gap: 8px; padding: 8px 8px 8px 16px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
 .composer.has-text { border-color: var(--pulse); }
@@ -1114,11 +1116,7 @@ select option, select optgroup { background-color: var(--menu-bg); color: var(--
 .full-access-columns li { margin-bottom: 6px; }
 .full-access-dialog .full-access-risk { padding: 10px 12px; border-radius: 10px; background: var(--attention-wash); color: var(--ink); }
 .full-access-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 18px; }
-.full-access-chip { padding: 5px 11px; border: 1px solid var(--attention); border-radius: 999px; background: var(--attention-wash); color: var(--ink); font-size: 13px; cursor: pointer; white-space: nowrap; }
-.full-access-chip:hover .full-access-off, .full-access-chip:focus-visible /* Settings has its own row with the same button. */
-.settings-row > .full-access-chip { display: none; }
-.full-access-off { text-decoration: underline; }
-.full-access-off { margin-left: 6px; color: var(--attention-ink); }
+.ctl-select.mode-full { border-color: var(--attention); background-color: var(--attention-wash); color: var(--ink); }
 .full-access-setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
 .full-access-setting > div { flex: 1 1 320px; }
 .full-access-setting .settings-note { margin: 4px 0 0; }

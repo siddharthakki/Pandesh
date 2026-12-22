@@ -33,13 +33,14 @@ export function useFullAccess({ snapshot, refresh, onNotice, disabled }: Props) 
   const id = useId();
   useDialogFocus(asking, panel, { onEscape: () => setAsking(false), trap: true, initial: cancel });
 
-  const change = async (next: boolean) => {
+  const change = async (next: boolean): Promise<boolean> => {
     setSaving(true);
     try {
       await api.setFullAccess(next);
       setAsking(false);
       onNotice({ text: next ? 'Full Access is on from your next message.' : 'Full Access is off. Pandesh asks first again, starting now.' });
-    } catch (err) { onNotice({ text: `Full Access was not changed: ${errorText(err)}`, error: true }); } finally { setSaving(false); refresh(); }
+      return true;
+    } catch (err) { onNotice({ text: `Full Access was not changed: ${errorText(err)}`, error: true }); return false; } finally { setSaving(false); refresh(); }
   };
 
   // In the page body: a blurred or moving panel around the message box would otherwise hold a fixed dialog inside itself.
@@ -53,7 +54,7 @@ export function useFullAccess({ snapshot, refresh, onNotice, disabled }: Props) 
           <div><h3>Still asks you</h3><ul>{FULL_ACCESS_STILL_ASKS.map((t) => <li key={t}>{t}</li>)}</ul></div>
         </div>
         <p id={`${id}-risk`} className="full-access-risk">{FULL_ACCESS_RISK}</p>
-        <p>It stays on until you turn it off, with the button next to the message box or in Settings.</p>
+        <p>It stays on until you turn it off, in the same menu or in Settings.</p>
         <div className="full-access-actions">
           <button ref={cancel} type="button" className="btn" disabled={saving} onClick={() => setAsking(false)}>Keep asking me</button>
           <button type="button" className="btn primary" disabled={saving} onClick={() => void change(true)}>Turn on Full Access</button>
@@ -61,21 +62,10 @@ export function useFullAccess({ snapshot, refresh, onNotice, disabled }: Props) 
       </section>
     </div>, document.body) : null;
 
-  return { on, saving, dialog, ask: () => setAsking(true), turnOff: () => void change(false), blocked: Boolean(disabled) || saving || !snapshot?.permission };
+  return { on, saving, dialog, ask: () => setAsking(true), turnOff: () => change(false), blocked: Boolean(disabled) || saving || !snapshot?.permission };
 }
 
 export type FullAccess = ReturnType<typeof useFullAccess>;
-
-/** Beside the message box, only while it is on: one click turns it off. */
-export function FullAccessChip({ full }: { full: FullAccess }) {
-  if (!full.on) return null;
-  return (
-    <button type="button" className="full-access-chip" disabled={full.blocked} onClick={full.turnOff}
-      title="Full Access is on: Pandesh does ordinary work without asking. It counts only for your own messages on a model on this PC. Click to turn it off.">
-      Full Access <span className="full-access-off">Turn off</span>
-    </button>
-  );
-}
 
 export function FullAccessSetting({ full }: { full: FullAccess }) {
   return (
@@ -85,7 +75,7 @@ export function FullAccessSetting({ full }: { full: FullAccess }) {
         <p className="settings-note">Pandesh does ordinary work anywhere on this PC without asking. Only for your own messages, on a model on this PC. Deleting, sending, paying and installing programs still ask.</p>
       </div>
       {full.on
-        ? <button type="button" className="btn" disabled={full.blocked} onClick={full.turnOff}>Turn off</button>
+        ? <button type="button" className="btn" disabled={full.blocked} onClick={() => void full.turnOff()}>Turn off</button>
         : <button type="button" className="btn primary" disabled={full.blocked} onClick={full.ask}>Turn on…</button>}
     </div>
   );
