@@ -7,7 +7,7 @@ import type { CoreDatabase } from '../db/connection';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
 import { startToolInvocation } from '../domain/toolInvocations';
-import { buildTurnReceipt, getTurnReceipt, namedInputs, saveTurnReceipt, scopeNote, withScopeJudgement, type BuildReceiptInput } from '../runtime/turnReceipt';
+import { buildTurnReceipt, getTurnReceipt, judgementSettled, namedInputs, saveTurnReceipt, scopeNote, withScopeJudgement, type BuildReceiptInput } from '../runtime/turnReceipt';
 import { parseScopeAnswer, scopeJudgePrompt } from '../runtime/scopeJudge';
 
 /**
@@ -54,6 +54,24 @@ describe('four-dimension receipt', () => {
     expect(r.state).toBe('VERIFIED');
     expect(r.dimensions.scope.result).toBe('within');
     expect(r.evidence.filesCreated).toEqual(['E:\\Finance\\q3-totals.xlsx']);
+  });
+
+  it('answers of the judge are kept when the turn is out of scope already', () => {
+    const { att, build } = receiptFor('Put the totals from E:\\Finance\\q3.csv into a new workbook q3-totals.xlsx');
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'E:\\Finance\\diary.txt', role: 'read' }]);
+    journal(att.id, 'windows_volume', 'other', [], { level: 30 });
+    const first = build();
+    expect(first.dimensions.scope).toMatchObject({ result: 'exceeded', pending: [{ id: 'a1' }] });
+    saveTurnReceipt(db, first, null);
+    for (const [answers, extras] of [[{ a1: 'unrequested' }, 2], [{ a1: 'requested' }, 1]] as Array<[Record<string, 'requested' | 'unrequested'>, number]>) {
+      const after = withScopeJudgement(first, answers);
+      expect([after.state, after.dimensions.scope.result]).toEqual([first.state, first.dimensions.scope.result]);
+      expect(judgementSettled(first, after)).toBe(true);
+      saveTurnReceipt(db, after, null);
+      expect(getTurnReceipt(db, att.id)!.dimensions.scope).toMatchObject({ pending: [], extras: { length: extras } });
+    }
+    expect(judgementSettled(first, withScopeJudgement(first, null))).toBe(false);
+    expect(judgementSettled(first, withScopeJudgement(first, {}))).toBe(false);
   });
 
   it('ACCEPTANCE: the same correct spreadsheet plus an unrequested change is never an unconditional VERIFIED', () => {

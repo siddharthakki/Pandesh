@@ -412,6 +412,14 @@ export function withScopeJudgement(receipt: TurnReceipt, answers: Record<string,
   return { ...receipt, dimensions, state: stateOf(receipt.judgedState, dimensions) };
 }
 
+/**
+ * Whether the judge settled anything, so that the receipt is stored again. Not only when the state or the scope result changes: a turn that
+ * is out of scope by the facts stays so, and its answers about the other actions were dropped without a trace (found 2026-12-22).
+ */
+export function judgementSettled(before: TurnReceipt, after: TurnReceipt): boolean {
+  return after.dimensions.scope.pending.length < before.dimensions.scope.pending.length;
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Storage
 
