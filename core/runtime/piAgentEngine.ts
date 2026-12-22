@@ -215,6 +215,7 @@ import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
+import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
@@ -1602,10 +1603,12 @@ export class PiAgentEngine implements EngineAdapter {
     // A scheduled run's message is the person's instruction inside guidance for the model. The model gets it whole (prompt, history);
     // everything here that asks what the PERSON wanted reads the instruction alone.
     const sentMessage = run.currentMessage ?? run.prompt;
-    const ctx: PiRunContext = personsRequest(sentMessage) === sentMessage ? run : { ...run, currentMessage: personsRequest(sentMessage) };
+    const fromScheduler = run.db.get<{ clientId: string }>('SELECT clientId FROM requests WHERE id = ?', [run.requestId])?.clientId === SCHEDULER_CLIENT_ID;
+    const asked = personsRequest(sentMessage, fromScheduler);
+    const ctx: PiRunContext = asked === sentMessage ? run : { ...run, currentMessage: asked };
     const { db, broadcaster, attemptId, requestId, conversationId, prompt, fenceToken, signal } = ctx;
     /** `prompt` without the scheduler's guidance: for rules about what was asked. Only the model gets `prompt` itself. */
-    const askedPrompt = personsRequest(prompt);
+    const askedPrompt = personsRequest(prompt, fromScheduler);
     const appInstallDir = path.resolve(process.cwd());
     const processCwd = process.cwd();
     const selectedWorkspace = ctx.workspaceRoot && fs.existsSync(ctx.workspaceRoot)
@@ -6845,7 +6848,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
         try {
           const userTexts = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
           if (userTexts.length > 0 && userTexts[userTexts.length - 1] === sentMessage) userTexts.pop();
-          previousUserText = personsRequest(userTexts[userTexts.length - 1] ?? '');
+          // An earlier message only hints at which tools to offer; its origin is not looked up.
+          previousUserText = personsRequest(userTexts[userTexts.length - 1] ?? '', true);
           recentToolNames = db.all<{ toolName: string }>(
             `SELECT DISTINCT ti.toolName AS toolName FROM tool_invocations ti JOIN attempts a ON a.id = ti.attemptId
               WHERE a.requestId IN (SELECT id FROM requests WHERE conversationId = ? ORDER BY createdAt DESC LIMIT 4) AND a.id != ?`,
