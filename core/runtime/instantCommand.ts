@@ -87,7 +87,9 @@ export async function settleInstantCommand(command: InstantCommand, find: (name:
   if (command.tool !== 'open_app') return command;
   const app = await find(command.args.name);
   if (app.ok && app.strong) return { tool: 'open_app', args: { name: app.name ?? command.args.name } };
-  return !app.ok && app.reason === 'no program file found' && command.site ? { tool: 'open_in_my_browser', args: { kind: 'web', url: command.site } } : null;
+  // A written address ("example.com") is an answer in itself: anything short of exactly that app opens it.
+  const address = DOMAIN.test(command.args.name) || (!app.ok && app.reason === 'no program file found');
+  return address && command.site ? { tool: 'open_in_my_browser', args: { kind: 'web', url: command.site } } : null;
 }
 
 export function parseInstantCommand(message: string): InstantCommand | null {
@@ -109,7 +111,12 @@ export function parseInstantCommand(message: string): InstantCommand | null {
   if (!open) return null;
   const what = (open[1] ?? open[2] ?? open[3] ?? open[4] ?? '').trim();
   const domain = DOMAIN.exec(what);
-  if (domain && !FILE_NAME.test(what)) return { tool: 'open_in_my_browser', args: { kind: 'web', url: /^https?:/i.test(what) ? what : `https://${what}` } };
+  if (domain && !FILE_NAME.test(what)) {
+    const url = /^https?:/i.test(what) ? what : `https://${what}`;
+    // "open Paint.NET", "open draw.io": apps are named like addresses too, so the installed ones are asked first.
+    if ((open[1] || open[4]) && domain[0] === domain[1]) return { tool: 'open_app', args: { name: what }, site: url };
+    return { tool: 'open_in_my_browser', args: { kind: 'web', url } };
+  }
   const site = SITES[what.toLowerCase()];
   if (open[2] || open[3]) return site ? { tool: 'open_in_my_browser', args: { kind: 'web', url: site } } : null;
   const name = what.replace(/\s+(?:app|application|programm)$/i, '');
