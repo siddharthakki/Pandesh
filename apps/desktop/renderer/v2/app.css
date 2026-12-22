@@ -154,6 +154,7 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .composer-controls .grow { flex: 1 1 0; }
 .ctl-select { flex: 0 1 auto; height: 30px; max-width: 240px; min-width: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--muted); font-size: 13px; }
 #v2-model { flex-basis: 220px; min-width: 120px; }
+.ctl-note { flex: 0 1 auto; min-width: 0; color: var(--muted); font-size: 13px; }
 .composer-controls .route-wrap { flex: 0 1 auto; }
 .ctl-select:hover:not(:disabled), .ctl-select:focus-visible { color: var(--ink); }
 .ctl-select:disabled { opacity: 0.55; cursor: not-allowed; }

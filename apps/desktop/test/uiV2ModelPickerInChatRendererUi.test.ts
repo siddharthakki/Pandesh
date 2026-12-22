@@ -32,6 +32,20 @@ describe('UI v2 chat: the model picker', () => {
     await waitFor(() => expect(selectModel).toHaveBeenCalledWith('qwen3:8b'));
   });
 
+  it('shows the pick at once while the model loads, says so, and goes back when it is refused', async () => {
+    let finish!: (ok: boolean) => void;
+    selectModel.mockImplementationOnce(() => new Promise((resolve, reject) => { finish = (ok) => (ok ? resolve(null) : reject(new Error('it does not fit in graphics memory'))); }));
+    const { container } = mount();
+    const picker = container.querySelector('#v2-model') as HTMLSelectElement;
+    fireEvent.change(picker, { target: { value: 'qwen3:8b' } });
+    await waitFor(() => expect(screen.getByText(/Getting it ready/)).toBeTruthy());
+    expect(picker.value).toBe('qwen3:8b');
+    finish(false);
+    await waitFor(() => expect(picker.value).toBe('gemma4:12b'));
+    expect(screen.queryByText(/Getting it ready/)).toBeNull();
+    expect(container.textContent).toContain('it does not fit in graphics memory');
+  });
+
   it('while Pandesh works, "Change model" says why it waits instead of doing nothing', () => {
     mount(false, { running: true });
     fireEvent.click(screen.getByRole('button', { name: /Local · gemma4:12b/ }));

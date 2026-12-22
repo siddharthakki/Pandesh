@@ -26,14 +26,14 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import { getAgentDefinition, type Grant } from '../domain/agents';
-import { rerouteAttempt, requestCancelAttempt } from '../domain/attempts';
+import { getAttempt, rerouteAttempt, requestCancelAttempt } from '../domain/attempts';
 import { classifyPrivacy } from '../domain/operatorPlan';
 import { getHandoff } from '../domain/agents';
 import { appendMessage } from '../domain/conversations';
 import { formatMissionOutcome } from './outcomeLog';
 import { delegationOutcome, isTerminalAttemptStatus, startDelegation } from '../domain/delegation';
 import {
-  expireStepApprovals, getMission, liveCloudGrant, missionForAttempt, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
+  expireStepApprovals, getMission, liveCloudGrant, missionForAttempt, restoreAutoResume, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
   type Mission, type MissionArtifact, type MissionStep, type MissionStepEvidence,
 } from '../domain/missions';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
@@ -44,6 +44,8 @@ import { classifyRequestKind } from './makeIntent';
 import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
+import { completeFromCutOff } from './replayGuard';
+import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
@@ -318,6 +320,9 @@ export class MissionRunner {
       let model: string | null = null;
       try {
         cause = classifyTurnFailure(turnFailureFacts(db, childId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true) }));
+        // The model server went away after the step had already changed something. The next run is this child's successor, so the replay
+        // guard keeps what was done from being done again; the model is what is missing, and that is waited for.
+        if (cause === 'side_effect_applied' && modelWasUnavailable(getAttempt(db, childId).failureReason ?? null)) cause = 'engine_down';
         model = getAttemptContext(db, childId).selectedModel ?? null;
       } catch { return outcome; }
       if (model && !usedModels.includes(model)) usedModels.push(model);
@@ -337,17 +342,32 @@ export class MissionRunner {
         }
         return outcome;
       }
+      change = retryChangeFor(plan.rung, { cause, error: failed.error }, candidate ?? undefined, tried.filter((r) => r === 'wait_retry').length);
       tried.push(plan.rung);
-      change = retryChangeFor(plan.rung, { cause, error: failed.error }, candidate ?? undefined);
       if (plan.rung === 'escalate_cloud' && cloudTarget) {
         change = { ...change, cloudTarget };
         const grant = liveCloudGrant(db, mission.id);
         this.event(mission, 'mission_step_cloud_used', { step: step.idx, provider: cloudTarget.provider, model: cloudTarget.model, why: `the local models (${usedModels.join(', ') || 'none'}) could not finish this step (${cause.replace(/_/g, ' ')}) and the owner allowed one free cloud model for this mission`, grantApprovalId: grant?.approvalId ?? null, previousChild: childId });
       }
       this.event(mission, 'mission_step_recovery', { step: step.idx, cause, rung: plan.rung, attempt: tried.length, model: change.cloudTarget?.model ?? change.model ?? null, previousChild: childId });
-      if (plan.rung === 'wait_retry') await sleep(this.deps.recoveryWaitMs ?? change.waitMs ?? 20_000);
+      if (plan.rung === 'wait_retry' && await this.waitForModel(mission.id, step.id, this.deps.recoveryWaitMs ?? change.waitMs ?? 20_000) === 'cancelled') {
+        updateMissionStep(db, step.id, { status: 'cancelled', error: 'cancelled at your request', completedAt: nowIso() });
+        return 'cancelled';
+      }
       if (this.shuttingDown) return outcome;
     }
+  }
+
+  /** Waits for the model with the step shown as waiting, and stops waiting when the person cancels or Core shuts down. */
+  private async waitForModel(missionId: string, stepId: string, ms: number): Promise<'done' | 'cancelled'> {
+    const { db } = this.deps;
+    const until = Date.now() + ms;
+    updateMissionStep(db, stepId, { status: 'pending', completedAt: null, error: `Waiting for the local model, which is not available. Tries again at ${new Date(until).toISOString()}.` });
+    while (Date.now() < until && !this.shuttingDown) {
+      if (getMission(db, missionId).cancelRequestedAt) return 'cancelled';
+      await sleep(Math.min(1000, Math.max(1, until - Date.now())));
+    }
+    return !this.shuttingDown && getMission(db, missionId).cancelRequestedAt ? 'cancelled' : 'done';
   }
 
   /**
@@ -425,7 +445,7 @@ ${change.lesson}` : '';
     if (!started.attemptId) return fail(`the ${agent.name} agent's task could not be started`);
     const childAttemptId = started.attemptId;
     live.children.add(childAttemptId);
-    updateMissionStep(db, step.id, { status: 'running', handoffId: started.handoff.id, childAttemptId, childConversationId: started.conversationId, startedAt: nowIso() });
+    updateMissionStep(db, step.id, { status: 'running', handoffId: started.handoff.id, childAttemptId, childConversationId: started.conversationId, startedAt: nowIso(), error: null });
     this.event(mission, 'mission_step_started', { step: step.idx, agent: step.agentId, title: step.title, childAttemptId });
     if (context.text || context.privateTexts.length) this.deps.setHandoffFacts(childAttemptId, context);
 
@@ -476,6 +496,13 @@ ${change.lesson}` : '';
       // Build 326 (audit C1): the child's own judged outcome and own tool results, not just that its lifecycle ended.
       let receiptState: string | null = null;
       try { receiptState = getTurnReceipt(db, childAttemptId)?.state ?? null; } catch { receiptState = null; }
+      // A continued step that found its file already written, read it and left it alone did its work, although "no tool did it in this turn": when nothing the brief asks for is missing.
+      // Only that verdict is lifted; a failed call of its own, or a write of its own, is judged as always.
+      const kept = receiptState !== 'FAILED' || records.some((rec) => (rec.toolName === 'write_file' ? rec.status === 'succeeded' : rec.status !== 'succeeded' && !isBookkeepingTool(rec.toolName))) ? [] : completeFromCutOff(db, childAttemptId, step.brief, mission.workspaceRoot ?? null);
+      if (kept.length) {
+        out.answer = `Written before the interruption, still on disk unchanged, and read again now (checked by Pandesh Core): ${kept.map((f) => path.basename(f)).join(', ')}.\n\n${out.answer.replace(/^\*\*NOT DONE\*\* \(checked by Pandesh Core\):[^\n]*\n+/, '').replace(/^\[Not done:[^\]\n]*\]\n+/, '')}`;
+        receiptState = null;
+      }
       const work = judgeStepWork({ kind: step.kind, brief: step.brief, records, receiptState });
       if (work.verdict === 'failed') {
         updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts });
@@ -484,6 +511,7 @@ ${change.lesson}` : '';
       if (work.verdict === 'unverified' && work.reason) evidence.caveats = [...(evidence.caveats ?? []), `Not verified: ${work.reason}`];
       const status = altered.length || work.verdict === 'unverified' || ledgerNeedsStatement(ledger, requiresEvidence) ? 'unverified' : 'succeeded';
       updateMissionStep(db, step.id, { status, resultText: out.answer.slice(0, 12_000), evidence, artifacts, completedAt: nowIso(), error: null });
+      restoreAutoResume(db, mission.id);
       this.event(mission, 'mission_step_finished', { step: step.idx, agent: step.agentId, status, seconds, tools: ledger.verified.map((v) => v.tool), artifacts: artifacts.length });
       return 'succeeded';
     } finally {

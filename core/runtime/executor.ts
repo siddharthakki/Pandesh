@@ -111,6 +111,7 @@ import { executionEnvironmentPrompt } from './executionEnvironment';
 import { canonicalArgumentJson, createEvidenceHash, createLoopSignature, recoverRepositoryPath } from './repositoryPathRecovery';
 import type { AttachmentRecord, AttemptContextRecord } from '../shared/wireTypes';
 import { readBoundedFile, sha256OfFile, finalPath } from '../attachments/storage';
+import { failedWorkbookReason, isSpreadsheetMime } from '../attachments/spreadsheetKind';
 import { getAttachment, listAttachmentsByMessageForConversation } from '../domain/attachments';
 import { MAX_CONTINUATION_IMAGES, MAX_CONTINUATION_TEXT_BYTES, continuationApplies, selectContinuationAttachments } from '../attachments/continuation';
 import { registerResponseAlternative } from '../domain/workbench';
@@ -3764,7 +3765,9 @@ export class RuntimeExecutor {
             .join('\n'), MAX_EXTRACTED_TEXT_APPEND_CHARS);
           appendedText += `\n\n[Attached document: ${attachment.originalName} — extracted locally via ${record.extraction.engine}]\n\`\`\`\n${bounded}\n\`\`\``;
         } else {
-          appendedText += `\n\n[Attached document: ${attachment.originalName} — local extraction was not available for this file (${record.localProcessingCapability}); its content could not be included]`;
+          // The upload keeps only that it failed; for a workbook the person is told why (a password, a damaged file).
+          const why = isSpreadsheetMime(attachment.detectedMimeType) ? `: ${failedWorkbookReason(readBoundedFile(absPath, 8))}` : '';
+          appendedText += `\n\n[Attached document: ${attachment.originalName} — local extraction was not available for this file (${record.localProcessingCapability}${why}); its content could not be included]`;
         }
       } else if (attachment.kind === 'audio') {
         // Same honesty rule as documents: only ever the durably-recorded

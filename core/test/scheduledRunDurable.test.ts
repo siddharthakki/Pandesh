@@ -11,21 +11,22 @@ import { acquireFence } from '../domain/fence';
 import { transitionAttempt } from '../domain/attempts';
 import { cancelScheduledTask, createScheduledTask, setScheduledTaskEnabled } from '../domain/scheduledTasks';
 import { claimScheduledRuns, waitingRunLines, waitingRuns } from '../domain/scheduledRuns';
-import { scheduledTaskOfAttempt } from '../domain/routineWriteGrants';
+import { createGrant, grantContentDigest, recordGrantUse, scheduledTaskOfAttempt } from '../domain/routineWriteGrants';
 import { listNotifications } from '../domain/notificationOutbox';
 import { MODEL_WAIT_MS, startScheduledTaskLoop } from '../runtime/scheduler';
 
 const NO_MODEL = 'm timed out loading after 180 s: the local model server is busy or out of GPU memory';
 type Behaviour = 'no-model' | 'ok' | 'hang';
-let dir: string; let db: CoreDatabase; let ran: string[]; let mode: Behaviour; let tools: string[]; let stop: (() => void) | null;
+let dir: string; let db: CoreDatabase; let ran: string[]; let mode: Behaviour; let tools: string[]; let handTo: ((id: string) => void) | null; let stop: (() => void) | null;
 beforeEach(() => {
   vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-22T06:59:00Z')); vi.spyOn(console, 'log').mockImplementation(() => {}); vi.spyOn(console, 'error').mockImplementation(() => {});
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-scheddur-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; ran = []; mode = 'no-model'; tools = []; stop = null;
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-scheddur-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; ran = []; mode = 'no-model'; tools = []; handTo = null; stop = null;
 });
 afterEach(() => { stop?.(); vi.useRealTimers(); vi.restoreAllMocks(); db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
 const executor = { contextDefaults: () => ({ selectedModel: 'm', selectedProvider: 'ollama' }), activeCount: () => 0, execute: async (id: string) => {
   ran.push(id);
+  if (handTo) return handTo(id);
   const mine = mode;
   if (mine === 'hang') {
     const fence = acquireFence(db, id, { owner: 'core:executor:1', actor: 'test', leaseMs: 120_000 });
@@ -92,6 +93,32 @@ describe('cancelled during the wait', () => {
   it('a routine switched off and on again within the wait keeps its try', async () => {
     const t = daily(); begin(); await pass(120_000); setScheduledTaskEnabled(db, t.id, false); setScheduledTaskEnabled(db, t.id, true);
     mode = 'ok'; await pass(MODEL_WAIT_MS); expect(ran).toHaveLength(2);
+  });
+});
+
+describe('a run handed to another model', () => {
+  const handOver = (first: string, to: 'completed' | 'failed') => { // what the executor leaves: both attempts ended, the second continues the first
+    const id = `${first}_2`;
+    db.run("UPDATE attempts SET status = 'failed', failureReason = 'The model completed the turn without generating a reply' WHERE id = ?", [first]);
+    const cols = db.all<{ name: string }>('PRAGMA table_info(attempts)').map((c) => c.name);
+    db.run(`INSERT INTO attempts (${cols.join(', ')}) SELECT ${cols.map((c) => (c === 'id' ? '?' : c === 'predecessorAttemptId' ? '?' : c === 'status' ? '?' : c === 'attemptNumber' ? 'attemptNumber + 1' : c)).join(', ')} FROM attempts WHERE id = ?`, [...cols.filter((c) => ['id', 'predecessorAttemptId', 'status'].includes(c)).map((c) => ({ id, predecessorAttemptId: first, status: to })[c as 'id']), first]);
+  };
+  it.each([['completed', 'succeeded', 0], ['failed', 'failed', 1]] as const)('the second one %s: the run is %s', async (to, status, notices) => {
+    daily(); handTo = (id) => handOver(id, to); begin(); await pass(120_000); await pass(3 * MODEL_WAIT_MS);
+    expect(ran).toHaveLength(1); expect(runs()).toEqual([status]); expect(told()).toHaveLength(notices);
+  });
+  it.each([['still right', 'ok', []], ['no longer right', 'changed', ['sched-verify']]] as const)('what the FIRST one wrote under the standing permission is checked on disk: %s', async (_name, onDisk, kinds) => {
+    const ws = path.join(dir, 'ws'); fs.mkdirSync(ws); const file = path.join(ws, 'daily.txt');
+    const t = createScheduledTask(db, { title: 'Daily', instruction: 'Write ok to daily.txt.', dailyTime: '07:00', timezone: 'UTC', model: 'm', scope: { workspaceRoot: ws, workspaceAccess: 'read_write' } });
+    const grant = createGrant(db, { taskId: t.id, grantedBy: 'host:test' });
+    handTo = (id) => {
+      db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES ('w1', ?, 'write_file', '{}', 'succeeded', ?)", [id, new Date().toISOString()]);
+      recordGrantUse(db, { grantId: grant.id, taskId: t.id, attemptId: id, path: file, contentDigest: grantContentDigest('ok'), contentBytes: 2, readbackMatched: true });
+      fs.writeFileSync(file, onDisk); handOver(id, 'completed');
+    };
+    begin(); await pass(120_000);
+    expect(runs()).toEqual(['succeeded']); expect(told().map((n) => n.sourceId.split(':')[0])).toEqual(kinds);
+    expect(db.get<{ c: string }>('SELECT finalCheck AS c FROM routine_write_grant_uses')?.c).toBe(onDisk === 'ok' ? 'match' : 'changed_after_write');
   });
 });
 
