@@ -528,7 +528,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
   async function calculateWithExcel(report: OfficeReport, signal?: AbortSignal): Promise<OfficeReport> {
     const open = report.unchecked ?? [];
     if (!report.verified || !open.length) return report;
-    const later = (why: string): OfficeReport => ({ ...report, facts: [...report.facts, `${why}, so Excel calculates ${open.length === 1 ? 'that cell' : 'those cells'} when the person opens the file: do not state ${open.length === 1 ? 'its result' : 'their results'}`] });
+    // A function Pandesh does not know is Excel's to judge; when Excel does not, it is reported, never taken as fine.
+    const strange = (report.unknown ?? []).slice(0, 8).map((u) => `${u}: not an Excel function or name Pandesh knows, and stored as written (Excel shows #NAME? when it does not know it either)`);
+    const later = (why: string): OfficeReport => ({ ...report, ...(strange.length ? { verified: false, problems: strange } : {}), facts: [...report.facts, `${why}, so Excel calculates ${open.length === 1 ? 'that cell' : 'those cells'} when the person opens the file: do not state ${open.length === 1 ? 'its result' : 'their results'}`] });
     if (!options.officeRun && !officeExePath('excel')) return later('Excel is not installed on this PC');
     const file = path.resolve(report.file); const temp = nextVersionOf(file);
     try {
@@ -538,7 +540,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       if (!r.result?.after || !fs.existsSync(temp)) return later('Excel did not answer now');
       const check = checkOfficeResult(job, r.result);
       renameWithRetrySync(temp, file);
-      return { ...report, bytes: fs.statSync(file).size, verified: check.problems.length === 0, problems: check.problems, facts: [...report.facts.filter((f) => !f.startsWith('not checked')), ...check.facts] };
+      return { ...report, bytes: fs.statSync(file).size, verified: check.problems.length === 0, problems: check.problems.length ? [...check.problems, ...strange] : [], facts: [...report.facts.filter((f) => !f.startsWith('not checked')), ...check.facts] };
     } catch (e) { return later(`Excel could not calculate the file (${e instanceof Error ? e.message : String(e)})`); } finally { try { fs.rmSync(temp, { force: true }); } catch { /* replaced by the next write */ } }
   }
 
@@ -892,7 +894,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
             output: { type: 'string', description: 'The file to write (.docx, .xlsx or .pptx); relative to the selected folder or a full path.' },
             title: { type: 'string', description: 'Document or deck title. For Excel it is a file property, not a cell: a heading the person should see is a row in "sheets".' },
             blocks: { type: 'array', description: 'Word content in order. Each: {type: heading|paragraph|bullets|numbered|table, text?, level? (1-3, headings), items? (bullets/numbered), rows? (table: first row is the header)}.', items: { type: 'object' } },
-            sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions and other sheets, such as VLOOKUP(A2,Products!A:C,3,FALSE), are calculated by Excel when it is installed, and the results are in the answer). Row 1 is the header.', items: { type: 'object' } },
+            sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions and other sheets, such as VLOOKUP(A2,Products!A:C,3,FALSE), are calculated by Excel when it is installed, and the results are in the answer; a formula that fills several cells, such as SORT or FILTER, needs the cells under and beside it empty). Row 1 is the header.', items: { type: 'object' } },
             slides: { type: 'array', description: 'PowerPoint slides. Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },
             overwrite: { type: 'boolean', description: 'Replace an existing file; only when the person asked to.' },
           },

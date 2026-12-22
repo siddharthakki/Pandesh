@@ -7,6 +7,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import JSZip from 'jszip';
+import { fileFormula, markDynamicFormulas, type FileFormula } from './excelFormulaFile';
 
 export type OfficeKind = 'docx' | 'xlsx' | 'pptx';
 
@@ -15,7 +16,7 @@ export type CellInput = string | number | boolean | null | { formula: string };
 export interface SheetInput { name: string; rows: CellInput[][]; columnWidths?: number[] }
 export interface SlideInput { title: string; bullets?: string[]; notes?: string }
 
-export interface OfficeReport { file: string; kind: OfficeKind; bytes: number; verified: boolean; facts: string[]; problems: string[]; /** Excel: formula cells Pandesh could not evaluate itself. */ unchecked?: string[] }
+export interface OfficeReport { file: string; kind: OfficeKind; bytes: number; verified: boolean; facts: string[]; problems: string[]; /** Excel: formula cells Pandesh could not evaluate itself. */ unchecked?: string[]; /** Excel: cells with a function or name Pandesh does not know. */ unknown?: string[] }
 
 const MAX_BLOCKS = 400;
 const MAX_ROWS = 5_000;
@@ -245,17 +246,31 @@ export async function writeXlsx(file: string, sheets: SheetInput[], title?: stri
   const ExcelJS = (await import('exceljs')).default ?? (await import('exceljs'));
   const wb = new (ExcelJS as unknown as { Workbook: new () => any }).Workbook();
   const expected = new Map<string, Map<string, number | null>>();
+  const refused: string[] = []; const unknown: string[] = []; let marks = 0;
   for (const s of sheets) {
     const ws = wb.addWorksheet(String(s.name || 'Sheet').slice(0, 31).replace(/[\\/?*[\]:]/g, ' '));
     const rows = s.rows.slice(0, MAX_ROWS);
     const results = computeSheet(rows);
+    const stored = new Map<string, FileFormula>();
+    rows.forEach((row, r) => row.forEach((cell, c) => {
+      if (!cell || typeof cell !== 'object') return;
+      const f = fileFormula(cell.formula); const addr = `${ws.name}!${colName(c + 1)}${r + 1}`;
+      if ('problem' in f) { refused.push(`${addr} =${cell.formula.replace(/^=/, '')} ${f.problem}`); return; }
+      stored.set(`${r + 1}:${c + 1}`, f);
+      if (f.unknown.length) unknown.push(`${addr} uses ${f.unknown.join(', ')}`);
+    }));
+    // A formula that can fill the cells next to it changes what other formulas here find there: then only Excel can say.
+    if ([...stored.values()].some((f) => f.several)) for (const k of results.keys()) results.set(k, null);
     expected.set(ws.name, results);
     rows.forEach((row, r) => row.forEach((cell, c) => {
       const target = ws.getCell(r + 1, c + 1);
       if (cell && typeof cell === 'object') {
         const result = results.get(`${r + 1}:${c + 1}`);
         // The computed result is stored with the formula, so the file shows the right number even before Excel recalculates.
-        target.value = { formula: cell.formula.replace(/^=/, ''), ...(result !== null && result !== undefined ? { result } : {}) };
+        const f = stored.get(`${r + 1}:${c + 1}`);
+        const known = result !== null && result !== undefined;
+        if (f?.dynamic && !known) marks += 1;
+        target.value = { formula: f?.text ?? cell.formula.replace(/^=/, ''), ...(f?.dynamic && !known ? { shareType: 'array', ref: `${colName(c + 1)}${r + 1}` } : {}), ...(known ? { result } : {}) };
       } else target.value = cell as string | number | boolean | null;
       if (r === 0 && typeof cell === 'string') target.font = { bold: true };
     }));
@@ -264,9 +279,14 @@ export async function writeXlsx(file: string, sheets: SheetInput[], title?: stri
   // A formula that breaks its column's pattern is refused before anything is written.
   const pattern = sheets.flatMap((s) => inconsistentFormulas(s.rows.slice(0, MAX_ROWS).flatMap((row, r) => row.map((cell, c) => (cell && typeof cell === 'object' ? { row: r + 1, col: c + 1, formula: cell.formula, addr: `${String(s.name || 'Sheet')}!${colName(c + 1)}${r + 1}` } : null)).filter((x): x is { row: number; col: number; formula: string; addr: string } => x !== null))));
   if (pattern.length) return { file, kind: 'xlsx', bytes: 0, verified: false, problems: pattern.map((p) => `NOT SAVED (nothing was written): ${p}`), facts: [] };
+  if (refused.length) return { file, kind: 'xlsx', bytes: 0, verified: false, problems: refused.slice(0, 12).map((p) => `NOT SAVED (nothing was written): ${p}`), facts: [] };
   wb.calcProperties = { fullCalcOnLoad: true };
   if (title) wb.title = title;
-  await wb.xlsx.writeFile(file);
+  if (marks) {
+    const zip = await JSZip.loadAsync(await wb.xlsx.writeBuffer() as ArrayBuffer);
+    await markDynamicFormulas(zip);
+    fs.writeFileSync(file, await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' }));
+  } else await wb.xlsx.writeFile(file);
   // Read back from disk with a fresh workbook: every value and formula is where it was put, and each formula's stored
   // result equals Pandesh's own computation.
   const back = new (ExcelJS as unknown as { Workbook: new () => any }).Workbook();
@@ -297,7 +317,7 @@ export async function writeXlsx(file: string, sheets: SheetInput[], title?: stri
   if (title && back.title !== title) problems.push(`the title property is "${String(back.title ?? '')}", expected "${title}"`);
   else if (title) facts.push(`title "${title}" stored in the file's properties, not on a sheet`);
   if (unchecked.length) facts.push(uncheckedFact(unchecked));
-  return { file, kind: 'xlsx', bytes: fs.statSync(file).size, verified: problems.length === 0, problems: problems.slice(0, 12), facts, ...(unchecked.length ? { unchecked } : {}) };
+  return { file, kind: 'xlsx', bytes: fs.statSync(file).size, verified: problems.length === 0, problems: problems.slice(0, 12), facts, ...(unchecked.length ? { unchecked } : {}), ...(unknown.length ? { unknown } : {}) };
 }
 
 export async function writePptx(file: string, title: string | undefined, slides: SlideInput[]): Promise<OfficeReport> {

@@ -112,7 +112,7 @@ export interface OfficeOp {
 /** recalc: change nothing, let Excel calculate the source, save it as the output and read these cells back. */
 export interface OfficeJob { app: OfficeApp; source?: string; output: string; operations: OfficeOp[]; visible?: boolean; inspect?: boolean; recalc?: Array<{ sheet: string; cell: string }> }
 interface WordPara { index: number; text: string; style: string; level: number }
-export interface ExcelCell { i?: number; sheet: string; cell: string; kind: string; formula: string; value: unknown; text: string; independentSum?: number }
+export interface ExcelCell { i?: number; sheet: string; cell: string; kind: string; formula: string; value: unknown; text: string; independentSum?: number; /** The cells a formula with several results fills, and what they show (the first ones). */ spill?: string; spillText?: string[] }
 /** Formula cells that show an Excel error on one sheet: their addresses as ranges ("F151:G151,J151"), or why it was not looked at. */
 export interface ExcelErrors { sheet: string; cells: string; notSearched?: boolean }
 /** The cells of one operation's rows, row by row. columns: for rows given by title, the column each title stands in. */
@@ -617,6 +617,8 @@ try {
         $sum = 0.0; foreach ($x in $ws.Range([string]$t.range).Cells) { if ($x.Value2 -is [double]) { $sum += [double]$x.Value2 } }
         $entry.independentSum = $sum
       }
+      # A formula with several results: which cells it fills, and what they show.
+      try { if ($c.HasSpill) { $s = $c.SpillingToRange; $entry.spill = (Addr $s); $list = @(); foreach ($x in $s.Cells) { if ($list.Count -ge 40) { break }; $list += [string]$x.Text }; $entry.spillText = $list } } catch {}
       $cells += $entry
     }
     $after = [ordered]@{ cells = $cells }
