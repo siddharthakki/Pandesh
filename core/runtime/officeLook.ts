@@ -14,7 +14,12 @@ const textOf = (result: unknown): string => {
   return Array.isArray(content) ? content.map((c) => String(c?.text ?? '')).join('\n') : '';
 };
 /** The words without file names and paths: "add5.xlsx" asks for nothing. */
-const words = (request: string) => String(request ?? '').replace(/[a-z]:[\\/][^\s"']*|\S+\.\w{3,4}\b/gi, ' ');
+const words = (request: string) => String(request ?? '').replace(/["'“][^"'“”]*\.\w{3,4}["'”]/g, ' ').replace(/[a-z]:[\\/][^\s"']*|\S+\.\w{3,4}\b/gi, ' ');
+
+/** A question about a file Core reads itself, with no word about changing it, opening it or the app. */
+export function asksAboutOfficeFile(request: string): boolean {
+  return ASKS.test(request) && /\.(?:xlsx|xlsm|docx)\b/i.test(request) && !ASKS_CHANGE.test(words(request)) && !/\b(?:open|show|excel|word|zeig|öffne)/i.test(words(request));
+}
 
 const REDIRECT = 'this is a question about the file, so nothing is changed';
 /** Operations sent for a plain question about that file: the model is pointed to read_file instead of a card being shown. */
