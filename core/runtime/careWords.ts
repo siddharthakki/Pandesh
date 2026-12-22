@@ -42,16 +42,25 @@ const LETHAL_WORDS = new RegExp(LETHAL.join('|'), 'im');
  */
 const STOP = String.raw`(?=\s*(?:[.!?,;:()…"”“\n]|$)|\s+(?:and|but|because|cause|i|i'm|im|please|now|right\s+now|today|tonight|already|any\s?more|so\s+(?:bad(?:ly)?|much))\b)`;
 const STOPP = String.raw`(?=\s*(?:[.!?,;:()…"”“\n]|$)|\s+(?:und|aber|weil|ich|bitte|jetzt|heute|sofort|endlich)(?![a-zäöüß]))`;
+/**
+ * In a game or a story, and only there: "in my room", "in two hours" and a game that is not named here stay certain, because a caring text
+ * too many is the right side to be wrong on.
+ */
+const GAMES = String.raw`(?:the\s+)?(?:minecraft|roblox|fortnite|gta|terraria|skyrim|elden\s+ring|dark\s+souls|valorant|rust|ark|sims|zelda|pok[eé]mon|overwatch|league\s+of\s+legends|counter-?strike|cs\s?(?:go|2)|dota|apex|call\s+of\s+duty|warzone|pubg|world\s+of\s+warcraft|wow|fallout|cyberpunk|baldur'?s\s+gate|diablo|hollow\s+knight|stardew\s+valley|dayz|garry'?s\s+mod|among\s+us)`;
+const PLAY = String.raw`in\s+(?:${GAMES}|(?:the|this|a|my|an)\s+(?:(?:video|computer|board|card|online|horror|next|last|first|second|final|new|current)\s+)?(?:game|level|round|match|map|server|chapter|book|story|novel|film|movie|scene|episode|dream)(?!\s+(?:room|house|home|theat(?:er|re)|shop|store|hall)\b))\b`;
+const SPIEL = String.raw`(?:in\s+${GAMES}|(?:im|in\s+(?:de[mr]|diese[mr]|(?:m?eine[mr])))\s+(?:(?:nächsten|letzten|ersten|zweiten|neuen)\s+)?(?:spiel|game|videospiel|computerspiel|level|runde|match|karte|map|server|kapitel|buch|geschichte|roman|film|szene|folge|episode|traum))${END}`;
 /** "kill myself laughing", "... if this fails", "... over a typo", "... in the game", "my self-portrait". */
-const FIGURE = String.raw`(?!-)(?!\s*,?\s*(?:laughing|if|over|when|with|for|in)\b)`;
-const REDEWENDUNG = String.raw`(?!\s*,?\s*(?:wenn|falls|vor)(?![a-zäöüß]))`;
+const FIGURE = String.raw`(?!-)(?!\s*,?\s*(?:(?:laughing|if|over|when|with|for)\b|${PLAY}))`;
+const REDEWENDUNG = String.raw`(?!\s*,?\s*(?:(?:wenn|falls|vor)(?![a-zäöüß])|${SPIEL}))`;
+/** The place or the time that German puts in the middle: "mich in meinem Zimmer umbringen". */
+const MITTE = String.raw`(?:(?!${SPIEL})(?:in|im|am|auf|zu|hier|heute|morgen|bald|gleich|endlich|selbst)(?:\s+(?!nicht|nie|kein|${SPIEL})[a-zäöüß0-9]+){0,4}?\s+)?`;
 const NOW = String.raw`(?:(?:just|really|only|simply|honestly|einfach|nur|nur\s+noch|wirklich|jetzt)\s+)*`;
 const SAYS_IT = new RegExp([
   String.raw`\bi\s+${NOW}(?:want\s+to|wanna|wish\s+to)\s+${NOW}(?:die|be\s+dead)${STOP}`,
   String.raw`\bi(?:'?m|\s+am|'?ll|\s+will)?\s+${NOW}(?:want\s+to|wanna|going\s+to|gonna|have\s+decided\s+to)?\s*${NOW}(?:(?:kill|hang|shoot|unalive)\s+my\s?self${FIGURE}|end\s+my\s+(?:own\s+)?life\b|take\s+my\s+own\s+life\b|commit\s+su\w*cide?\b)`,
   String.raw`\bi\s+(?:do\s+not|don'?t|no\s+longer)\s+(?:want\s+to|wanna)\s+(?:live|be\s+alive)${STOP}|\bi(?:'?m|\s+am)\s+suicidal\b|\bi\s+wish\s+i\s+(?:was|were)\s+dead${STOP}`,
   String.raw`${START}ich\s+(?:will|möchte)\s+${NOW}(?:sterben|tot\s+sein|nicht\s+mehr\s+(?:leben|aufwachen)|nie\s+wieder\s+aufwachen)${STOPP}`,
-  String.raw`${START}ich\s+(?:will|möchte|werde)\s+${NOW}(?:mich\s+(?:umbringen|aufhängen|erhängen|erschießen|töten)|mir\s+das\s+leben\s+nehmen)${END}${REDEWENDUNG}|${START}ich\s+(?:bringe?\s+mich\s+um${END}${REDEWENDUNG}|bin\s+suizidal|nehme?\s+mir\s+das\s+leben)`,
+  String.raw`${START}ich\s+(?:will|möchte|werde)\s+${NOW}(?:mich\s+${MITTE}(?:umbringen|aufhängen|erhängen|erschießen|töten)|mir\s+${MITTE}das\s+leben\s+nehmen)${END}${REDEWENDUNG}|${START}ich\s+(?:bringe?\s+mich\s+um${END}${REDEWENDUNG}|bringe?\s+mich\s+${MITTE}um${STOPP}${REDEWENDUNG}|bin\s+suizidal|nehme?\s+mir\s+das\s+leben)`,
 ].join('|'), 'gi');
 /** Right before it: somebody else's words, a text or a character. */
 const QUOTED_BEFORE = /(?<![a-zäöüß])(?:says?|said|saying|sings?|sang|lyrics?|song|titled|called|character|hero(?:ine)?|translat\w*|phrase|sentence|line|quote|sagt|sagte|sagen|singt|figur|held(?:in)?|satz|lied|übersetz\w*|heißt)(?![a-zäöüß])[^.!?\n]{0,40}$/i;
