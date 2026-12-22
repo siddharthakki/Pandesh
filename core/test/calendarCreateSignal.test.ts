@@ -173,6 +173,18 @@ describe('a specialist\'s calendar entry is judged by the person\'s own message 
     expect(card).not.toContain('Google will email invitations');
     expect(await throughSpecialist(person, brief)).toBe('approval_required');
   });
+  it('guests stay off when the model wraps its arguments once more', async () => {
+    setGmailAccessToken('tok', new Date(Date.now() + 3_600_000).toISOString(), ACCOUNTS[0], [CAL_SCOPE], { primary: true });
+    const { reg, connectors } = wire(fakeGws());
+    await connectors.get('google_calendar')!.probeHealth();
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'google_calendar', tier: 'execute', granted: true, actor: 'operator' });
+    const r = await dispatchConnectorAction(db, reg, connectors as never, { ...base, toolName: 'calendar_create_event', arguments: { account: ACCOUNTS[0], arguments: { ...event, attendees: ['anna@example.com'] } }, requestText: 'Schedule lunch with Anna on Wednesday at 12:30 but dont invite her yet' });
+    expect(r.outcome).toBe('approval_required');
+    const card = JSON.stringify(db.all('SELECT * FROM approvals'));
+    expect(card).toContain('NOT invited: anna@example.com');
+    expect(card).not.toContain('Google will email invitations');
+    expect(JSON.parse(String((db.get('SELECT summary FROM approvals') as { summary: string }).summary)).arguments.account).toBe(ACCOUNTS[0]);
+  });
   it('asks when both want the entry', async () => {
     expect(await throughSpecialist('Schedule lunch with Anna on Wednesday at 12:30.', 'Create a lunch event with Anna on Wednesday at 12:30.')).toBe('approval_required');
   });

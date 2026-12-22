@@ -70,17 +70,17 @@ const WHOLE_INBOX_CHANGE = new RegExp(`^(?:anything|it|that|this|them|those|thes
  * Words that take something back or put it off, in English and German. Each one is read up to the next one, to "but" and to the end
  * of its clause. A comma ends it too, unless another verb of telling follows ("don't call, email or invite them").
  */
-const TAKES_BACK = /\b(?:do\s+not|does\s+not|not|cannot|never|no|without|nobody|none|nor|skip|hold|avoid|refrain|omit|myself|ourselves|himself|herself|themselves|nicht|nichts|nie|kein\w*|ohne|niemand\w*|selbst|selber)\b|\b\w+n't\b/gi;
+const TAKES_BACK = /\b(?:do\s+not|does\s+not|not|cannot|never|no|without|nobody|none|nor|skip|hold|avoid|refrain|omit|myself|ourselves|himself|herself|themselves|nicht|nichts|nie|kein\w*|ohne|niemand\w*|selbst|selber|nix|dont|doesnt|didnt|wont|cant|shouldnt|mustnt|neednt|isnt|arent)\b|\b\w+n't\b|\bw\/o\b/gi;
 /** The verb or subject stands before these, so the whole clause counts: "I send it myself", "benachrichtige die Gäste nicht". */
-const LOOKS_BACK = /^(?:myself|ourselves|himself|herself|themselves|nicht|nichts|nie|niemand\w*|kein\w*|selbst|selber)$/i;
+const LOOKS_BACK = /^(?:myself|ourselves|himself|herself|themselves|nicht|nichts|nix|nie|niemand\w*|kein\w*|selbst|selber)$/i;
 const CLAUSE_END = /[.!?;\n]+|,(?!\s*(?:or\s+)?(?:e-?mail|mail|tell|notify|inform|invite|message|ping)\b)|\b(?:but|sondern)\b/i;
 /** Anything that can reach a guest. Wide on purpose: a word too many only leads to a card that says "no mail". */
 const TELLS = new RegExp(
-  '\\b(?:send\\w*|sent|e-?mail\\w*|mail\\w*|invit\\w*|notif\\w*|notices?|inform\\w*|tell\\w*|told|know|hear\\w*|announc\\w*|alert\\w*|ping\\w*|shar(?:e|ed|ing)|messag\\w*|contact\\w*|updates?|mention\\w*|reveal\\w*|forward\\w*|publish\\w*|bother\\w*|disturb\\w*|warn\\w*|aware|find\\s+out|cancell?ations?|write|reply'
-  + '|verschick\\w*|schick\\w*|versend\\w*|send\\w*|einlad\\w*|lade?\\b[^]*\\bein|einzuladen|benachrichtig\\w*|informier\\w*|bescheid|sagen|sag\\b(?![^]*\\bab\\b)|schreib\\w*|nachricht\\w*|absagen|erfahr\\w*|erfährt|mitbekomm\\w*|mitteil\\w*|mitzuteilen|erzähl\\w*|melde\\w*|wissen)\\b',
+  '\\b(?:send\\w*|sent|e-?mail\\w*|mail\\w*|invit\\w*|notif\\w*|notices?|inform\\w*|tell\\w*|told|know|hear\\w*|announc\\w*|alert\\w*|ping\\w*|shar(?:e|ed|ing)|messag\\w*|contact\\w*|updates?|mention\\w*|reveal\\w*|forward\\w*|publish\\w*|bother\\w*|disturb\\w*|warn\\w*|aware|find\\s+out|cancell?ations?|write|reply|see|notice'
+  + '|\\w*schick\\w*|rausgeh\\w*|merk\\w*|sags|versend\\w*|send\\w*|einlad\\w*|lade?\\b[^]*\\bein|einzuladen|benachrichtig\\w*|informier\\w*|bescheid|sagen|sag\\b(?![^]*\\bab\\b)|schreib\\w*|nachricht\\w*|absagen?|erfahr\\w*|erfährt|mitbekomm\\w*|mitteil\\w*|mitzuteilen|erzähl\\w*|melde\\w*|wissen)\\b',
   'i');
-const THE_GUESTS = /\b(?:guests?|attendees?|participants?|invitees?|every(?:one|body)|any(?:one|body)|people|team|group|class|family|friends|colleagues|board|members?|them|him|her|others|gäste\w*|teilnehmer\w*|eingeladene\w*|ihm|ihn|ihnen|alle|allen|leute\w*|kollegen)\b/i;
-const EVENT_MAIL = /\b(?:invites|invitations?|notifications?|notices?|cancell?ations?|updates|e-?mails|mails|messages|einladung\w*|benachrichtigung\w*|absagen|nachricht\w*)\b|\b(?:an?|the|any|no|his|her|their|calendar|meeting|without|eine?|keine?|ohne)\s+(?:calendar\s+|meeting\s+)?(?:invite|update|message|e-?mail|mail)\b/i;
+const THE_GUESTS = /\b(?:guests?|attendees?|participants?|invitees?|every(?:one|body)|any(?:one|body)|people|ppl|folks|team|group|class|family|friends|colleagues|board|members?|them|him|her|others|gäste\w*|teilnehmer\w*|eingeladene\w*|ihm|ihn|ihnen|alle|allen|leute\w*|kollegen)\b/i;
+const EVENT_MAIL = /\b(?:invites|invitations?|notifications?|notices?|cancell?ations?|updates|e-?mails|mails|messages|einladung\w*|benachrichtigung\w*|absagen?|nachricht\w*)\b|\b(?:an?|the|any|no|his|her|their|calendar|meeting|without|eine?|keine?|ohne)\s+(?:calendar\s+|meeting\s+)?(?:invite|update|message|e-?mail|mail)\b/i;
 const SENT_BARE = /\b(?:send\w*|share|forward)\s+(?:out\s+)?(?:it|this|that|anything|out|yet|now)\b|\bsend\w*\s*$|\b(?:verschick|schick|send)\w*\b[^]*\bnichts\b|\bnichts\s+(?:verschicken|schicken|senden)\b/i;
 /** Things that are sent beside an event. Not sending them says nothing about the guests, unless the guests are named with them. */
 const OTHER_THING = /\b(?:agenda|minutes|notes|invoices?|bills?|reminders?|cop(?:y|ies)|reports?|files?|links?|documents?|slides|presentations?|contracts?|offers?|quotes?|drafts?|attachments?|recordings?|newsletters?|protokoll\w*|rechnung\w*|folien|unterlagen|dateien?|präsentation\w*|vertrag|angebot\w*|erinnerung\w*|bericht\w*)\b/i;
@@ -88,9 +88,9 @@ const TO_MYSELF = /\b(?:send|e-?mail|mail|notify|inform|tell|invite|remind|messa
 /** Negations that take nothing back: "don't forget to tell them", "I never send updates late", "no emails after 6pm is our rule". */
 const NOT_AN_ORDER = /^(?:\S+\s+)?(?:not\s+)?(?:forget|hesitate|worry)\b|^no\s+(?:later|earlier|longer|problem|rush)\b|^no\s+\S+\s+(?:after|before)\s+\d|^(?:not|cannot)\s+only\b/i;
 /** Said to be done unseen, or later: "quietly", "send the invites later", "die Einladung schicke ich erst morgen". */
-const UNSEEN_OR_LATER = /\b(?:silently|quietly|discreetly|secretly|stillschweigend|heimlich|unauffällig)\b|\b(?:send|notify|invite|inform|tell|e-?mail|mail)\b[^.!?;]{0,40}\b(?:later(?:\s+on)?\s*(?:$|[.!?;,])|once\s+(?:i|we)\b|after\s+(?:i|we)\b|when\s+(?:i|we)\b)|\b(?:schick|verschick|informier|benachrichtig|schreib|sag)\w*\b[^.!?;]{0,40}\b(?:später|erst)\b|\b(?:später|erst)\b[^.!?;,]{0,40}\b(?:verschicken|schicken|informieren|benachrichtigen|einladen)\b/i;
+const UNSEEN_OR_LATER = /\b(?:silently|quietly|discreetly|secretly|stillschweigend|heimlich|unauffällig)\b|\bout\s+of\s+the\s+loop\b|\b(?:tell|told|inform\w*|invit\w*|notif\w*)\b[^.!?;,]{0,30}\b(?:in\s+person|by\s+me)\b|\binvit\w*\s+(?:comes?|goes)\b[^.!?;,]{0,15}\blater\b|\bbehalt\w*\b[^.!?;,]{0,20}\bfür\s+dich\b|\bkeep\s+(?:it|this|that)\s+(?:to\s+yourself|secret|quiet|between\s+us)\b|\b(?:send|notify|invite|inform|tell|e-?mail|mail)\b[^.!?;]{0,40}\b(?:later(?:\s+on)?\s*(?:$|[.!?;,])|once\s+(?:i|we)\b|after\s+(?:i|we)\b|when\s+(?:i|we)\b)|\b(?:schick|verschick|informier|benachrichtig|schreib|sag)\w*\b[^.!?;]{0,40}\b(?:später|erst)\b|\b(?:später|erst)\b[^.!?;,]{0,40}\b(?:verschicken|schicken|informieren|benachrichtigen|einladen)\b/i;
 /** The person orders that somebody is told: "and invite them", "notify everyone", "lade Sam und Ana ein". */
-const TELL_THEM = /(?:^|[.!?;,:\n]\s*|\b(?:and|then|also|please|to)\s+)(?:notify|inform|tell|invite|e-?mail)\s+(?!me\b|us\b|my\b)\S|\blet\s+(?!me\b|us\b|my\b)[^.!?\n]{1,30}\bknow\b|\bsend\s+(?:them|him|her|out|the|an?)?\s*(?:the\s+|an?\s+)?invit\w*|(?:^|[.!?;,:\n]\s*|\bund\s+)(?:lade?\b[^.!?\n]{1,50}\bein\b|(?:informiere|benachrichtige)\s+\S)/i;
+const TELL_THEM = /(?:^|[.!?;,:\n]\s*|\b(?:and|then|also|please|to)\s+)(?:notify|inform|tell|invite|e-?mail)\s+(?!me\b|us\b|my\b)\S|\blet\s+(?!me\b|us\b|my\b)[^.!?\n]{1,30}\bknow\b|\bso\s+(?:that\s+)?the\s+(?:guests|attendees|participants|team)\s+(?:get|know|are\s+told)\b|\bsend\s+(?:them|him|her|out|the|an?)?\s*(?:the\s+|an?\s+)?invit\w*|(?:^|[.!?;,:\n]\s*|\bund\s+)(?:lade?\b[^.!?\n]{1,50}\bein\b|(?:informiere|benachrichtige)\s+\S)/i;
 /** A sentence of its own at the end that settles it: "… Notify them." Not "Tell them when the room is fixed". */
 const TELL_THEM_LAST = /(?:^|[.!?;\n]\s*)(?:(?:and|please|then)\s+)*(?:notify|inform|tell|invite|e-?mail)\s+(?:them|him|her|everyone|everybody|all|the\s+(?:guests|attendees|participants|team))(?:\s+(?:now|too|please))?\s*[.!]*\s*$/i;
 const SMALL_WORDS = new Set('about after again also and any anything before don does for from have just may meeting must need not now off one only out please should some something still that the their then there this until want when will with without would yet you your friday monday tuesday wednesday thursday saturday sunday today tomorrow aber auch bitte dem den der des die das ein eine einen mit noch oder schon und von zum zur send sent tell told notify email mail invite inform know let'.split(' '));
@@ -130,17 +130,19 @@ export function saysNobodyMailed(requestText: string | null | undefined): boolea
     const lead = text.slice(Math.max(0, from - 12), from);
     if (/\b(?:i|we)\s+$/i.test(lead) && /^(?:never|(?:do\s+not|don't)\s+know)\b/i.test(part)) return false;
     if (/\bich\s+(?:will|möchte)\s+keine?n?\b/i.test(part) && /\bbekommen\b/i.test(part)) return false;
+    // "He doesn't know the address, so put it in": about what somebody knows, not about telling.
+    if (/^(?:doesn'?t|does\s+not|don'?t|do\s+not|didn'?t|hasn'?t|haven'?t|not)\s+(?:know|heard?)\s+(?:the|how|where|which|what|who|his|her|their|my|our)\b/i.test(part)) return false;
     const guests = THE_GUESTS.test(part);
     if (TO_MYSELF.test(part) && !guests) return false;
     // The same person or group as in the rest of the message: "my 1:1 with my boss … don't notify my boss".
-    const rest = new Set(wordsOf(others)); const known = wordsOf(part).some((w) => rest.has(w));
-    if (/\b(?:my|mein\w*)\s+\p{L}/iu.test(part) && !guests && !known) return false;
+    const rest = new Set(wordsOf(others)); const known = wordsOf(part.replace(/\p{L}+'s\b/gu, ' ')).some((w) => rest.has(w));
+    if (told && /\b(?:my|mein\w*)\s+\p{L}/iu.test(part) && !guests && !known) return false;
     const mail = EVENT_MAIL.test(part);
     if (OTHER_THING.test(part) && !guests && !mail) return false;
     if (!told) return true;
     // Somebody is to be told, so a negation about one other person ("don't invite Tom") leaves the guests alone.
     if (/\bit\s+(?:tomorrow|later|twice|again)\b/i.test(part)) return false;
-    return guests || mail || known || SENT_BARE.test(part);
+    return guests || mail || known || SENT_BARE.test(part) || /\p{Lu}\p{L}+\s+(?:and|or|und|oder)\s+\p{Lu}/u.test(part);
   });
 }
 

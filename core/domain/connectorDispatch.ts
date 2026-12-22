@@ -114,7 +114,12 @@ async function dispatchConnectorActionGated(
     // "Cancel my 3pm with Sam but don't send a notice": the card and the call to Google both keep to it.
     const quiet = (input.toolName === 'calendar_create_event' || input.toolName === 'calendar_update_event' || input.toolName === 'calendar_delete_event') && (saysNobodyMailed(input.requestText) || saysNobodyMailed(personsMessage));
     // Only Core sets this, from the person's words: a model that passes it itself would have the card say "as you asked".
-    const { notifyAttendees: _fromModel, guestsLeftOff, ...given } = input.arguments;
+    // Some models wrap the arguments once more; the adapter reads the inner ones, so they are unwrapped before anything is set.
+    const inner = input.arguments.arguments;
+    const wrapped = input.toolName.startsWith('calendar_') && inner !== null && typeof inner === 'object' && !Array.isArray(inner);
+    const { arguments: _wrapper, ...outer } = input.arguments;
+    const asked: Record<string, unknown> = wrapped ? { ...outer, ...(inner as Record<string, unknown>) } : input.arguments;
+    const { notifyAttendees: _fromModel, guestsLeftOff, ...given } = asked;
     const prepared = await adapter.prepare(input.toolName, quiet ? { ...given, notifyAttendees: false, ...(guestsLeftOff ? { guestsLeftOff } : {}) } : given, input.signal);
     if (!prepared.ok) {
       const attemptId = ensureCapabilityAttempt(db, input);
