@@ -233,7 +233,7 @@ import { buildTurnReceipt, getTurnReceipt, judgementSettled, saveTurnReceipt, sc
 import { localModelScopeJudge } from './scopeJudge';
 import { CARE_FIRST_RULE } from './careFirst';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
-import { askLocalModel, CARE_EVENT, CARE_RELEASED_FACT, careLook, localModelForCare, runCareStep } from './careTurn';
+import { askLocalModel, CARE_EVENT, CARE_RELEASED_FACT, careLook, storyFact, localModelForCare, runCareStep } from './careTurn';
 import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
@@ -1634,6 +1634,8 @@ export class PiAgentEngine implements EngineAdapter {
     // The person before the question (careTurn.ts): only a message a person wrote to Pandesh itself, never a routine or a specialist's brief.
     const care = fromScheduler || (agentScopeForAttempt(db, attemptId)?.depth ?? 0) > 0 ? null : careLook(db, conversationId, ctx.currentMessage ?? prompt);
     let careReleased = false;
+    // Core decides (careTurn.ts), so the long rule is in the prompt only where it did not: no clear answer, or a model outside this PC.
+    let careRule = modelLeavesThisPc(ctx.provider, selectedModel) ? CARE_FIRST_RULE : '';
     safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_start', {
       step: 1,
       engine: 'pi',
@@ -1947,6 +1949,7 @@ export class PiAgentEngine implements EngineAdapter {
       const step = await runCareStep(db, care, careModel ? askLocalModel(careModel, { numCtx: careModel === selectedModel ? baseNumCtx : PI_CONTEXT_WINDOW, signal }) : async () => null, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
       safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}) }, actor);
       if (step.reply && !signal?.aborted) return finishWithoutModel(step.reply, 'care_reply', 'The person came first');
+      if (step.result === 'unclear') careRule = CARE_FIRST_RULE;
       careReleased = step.result === 'released' || (step.result === 'normal' && care.state.releasedAtSeq > 0);
     }
     const ollamaRoot = this.defaultUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '');
@@ -7539,7 +7542,7 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
       console.warn('[piAgentEngine] permission prompt section unavailable:', err);
     }
 
-    const simpleSystemPrompt = `You are Pandesh, the personal AI assistant for KarkeDikha (KKD). Assistant Name: Pandesh. Active model: ${engineModel} via ${runtimeProvider}. Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${engineModel}' via ${runtimeProvider}. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.\n\n${CARE_FIRST_RULE}`;
+    const simpleSystemPrompt = `You are Pandesh, the personal AI assistant for KarkeDikha (KKD). Assistant Name: Pandesh. Active model: ${engineModel} via ${runtimeProvider}. Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${engineModel}' via ${runtimeProvider}. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.${careRule ? `\n\n${careRule}` : ''}`;
 
     // Build 310 (lean context): each rule block below is emitted only when the tool it governs is offered in this call, so a
     // chat turn does not pay for rules about tools it does not have (and the model is not told to call tools it cannot see).
@@ -7600,7 +7603,7 @@ ${TURN_STATE_PROMPT_RULE}
 
 ${LATEST_REQUEST_AUTHORITATIVE}
 
-${CARE_FIRST_RULE}
+${careRule}
 
 HOW YOU DECIDE (keep it simple):
 ${decideLines}
@@ -7674,6 +7677,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
     if (careReleased && !cloudTarget) addTurnFact(CARE_RELEASED_FACT);
+    addTurnFact(storyFact(requestText));
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
