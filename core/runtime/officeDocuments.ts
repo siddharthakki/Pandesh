@@ -15,7 +15,7 @@ export type CellInput = string | number | boolean | null | { formula: string };
 export interface SheetInput { name: string; rows: CellInput[][]; columnWidths?: number[] }
 export interface SlideInput { title: string; bullets?: string[]; notes?: string }
 
-export interface OfficeReport { file: string; kind: OfficeKind; bytes: number; verified: boolean; facts: string[]; problems: string[] }
+export interface OfficeReport { file: string; kind: OfficeKind; bytes: number; verified: boolean; facts: string[]; problems: string[]; /** Excel: formula cells Pandesh could not evaluate itself. */ unchecked?: string[] }
 
 const MAX_BLOCKS = 400;
 const MAX_ROWS = 5_000;
@@ -238,6 +238,8 @@ export async function writeDocx(file: string, title: string | undefined, blocks:
   return { file, kind: 'docx', bytes: fs.statSync(file).size, verified: problems.length === 0, problems, facts: [`${expected.length} text items read back`, `${headingCount} heading(s)`, `${tables} table(s)`] };
 }
 
+export const uncheckedFact = (cells: string[]): string => `not checked (Excel computes these when the file opens): ${cells.slice(0, 6).join(', ')}${cells.length > 6 ? ` and ${cells.length - 6} more` : ''}`;
+
 export async function writeXlsx(file: string, sheets: SheetInput[]): Promise<OfficeReport> {
   const ExcelJS = (await import('exceljs')).default ?? (await import('exceljs'));
   const wb = new (ExcelJS as unknown as { Workbook: new () => any }).Workbook();
@@ -290,8 +292,8 @@ export async function writeXlsx(file: string, sheets: SheetInput[]): Promise<Off
     }));
   }
   facts.unshift(`${sheets.length} sheet(s), ${formulas} formula(s), ${checked} formula result(s) recomputed by Pandesh and matching`);
-  if (unchecked.length) facts.push(`not checked (Excel computes these when the file opens): ${unchecked.slice(0, 6).join(', ')}${unchecked.length > 6 ? ' …' : ''}`);
-  return { file, kind: 'xlsx', bytes: fs.statSync(file).size, verified: problems.length === 0, problems: problems.slice(0, 12), facts };
+  if (unchecked.length) facts.push(uncheckedFact(unchecked));
+  return { file, kind: 'xlsx', bytes: fs.statSync(file).size, verified: problems.length === 0, problems: problems.slice(0, 12), facts, ...(unchecked.length ? { unchecked } : {}) };
 }
 
 export async function writePptx(file: string, title: string | undefined, slides: SlideInput[]): Promise<OfficeReport> {

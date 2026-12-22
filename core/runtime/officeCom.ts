@@ -108,7 +108,8 @@ export interface OfficeOp {
   title?: string; image?: string;
 }
 /** inspect: open the source read-only, read it, save nothing (output and operations empty). */
-export interface OfficeJob { app: OfficeApp; source?: string; output: string; operations: OfficeOp[]; visible?: boolean; inspect?: boolean }
+/** recalc: change nothing, let Excel calculate the source, save it as the output and read these cells back. */
+export interface OfficeJob { app: OfficeApp; source?: string; output: string; operations: OfficeOp[]; visible?: boolean; inspect?: boolean; recalc?: Array<{ sheet: string; cell: string }> }
 interface WordPara { index: number; text: string; style: string; level: number }
 export interface ExcelCell { i?: number; sheet: string; cell: string; kind: string; formula: string; value: unknown; text: string; independentSum?: number }
 /** Formula cells that show an Excel error on one sheet: their addresses as ranges ("F151:G151,J151"), or why it was not looked at. */
@@ -435,7 +436,7 @@ try {
       }
       return $out
     }
-    if ($job.source -and -not $job.inspect) { $app.Calculate(); $res.errorsBefore = @(Find-Errors $doc); $res.resultsBefore = @(Read-Results $doc) }
+    if ($job.source -and -not $job.inspect -and -not $job.recalc) { $app.Calculate(); $res.errorsBefore = @(Find-Errors $doc); $res.resultsBefore = @(Read-Results $doc) }
     function Sheet-Names { $n = @(); foreach ($s in $doc.Worksheets) { $n += $s.Name }; return $n }
     function Last-Row($ws) { $h = $ws.Cells.Find('*', $ws.Range('A1'), -4123, 2, 1, 2); if ($null -eq $h) { return 0 }; return [int]$h.Row }
     function Last-Col($ws) { $h = $ws.Cells.Find('*', $ws.Range('A1'), -4123, 2, 2, 2); if ($null -eq $h) { return 0 }; return [int]$h.Column }
@@ -581,6 +582,7 @@ try {
         $res.steps += "COM: totals row $row on $($ws.Name) labelled '$label'"
       } else { throw "unknown Excel operation '$($op.op)'" }
     }
+    if ($job.recalc) { foreach ($q in $job.recalc) { [void]$touched.Add(@{ rng = $doc.Worksheets.Item([string]$q.sheet).Range([string]$q.cell); kind = 'formula' }) } }
     $app.Calculate()
     foreach ($t in @($touched) + @($blocks) + @($fills) + @($formats)) { $t.sheet = [string]$t.rng.Worksheet.Name; $t.at = (Addr $t.rng); $t.rng = $null }
     if ($job.inspect) { $doc2 = $doc; $doc = $null

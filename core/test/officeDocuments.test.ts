@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { computeSheet, evaluateFormula, writeDocx, writePptx, writeXlsx } from '../runtime/officeDocuments';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 import { groupsForText } from '../runtime/chatToolSelection';
+import type { OfficeJob } from '../runtime/officeCom';
 
 describe('create_office_document tool', () => {
   const a = createDocumentToolsAdapter({ browserBin: null });
@@ -44,6 +45,30 @@ describe('create_office_document tool', () => {
     expect((await a.run(call({ output: full, blocks }), { cwd: dir } as never)).status).toBe('succeeded');
     expect(fs.existsSync(full)).toBe(true);
   }, 30_000);
+});
+
+describe('formulas only Excel can calculate, in a new workbook (2026-12-22)', () => {
+  const sheets = [{ name: 'Products', rows: [['ID', 'Price'], ['P1', 4.5]] }, { name: 'Orders', rows: [['Product', 'Qty', 'Price'], ['P1', 2, '=VLOOKUP(A2,Products!A:B,2,FALSE)'], ['P9', 1, '=VLOOKUP(A3,Products!A:B,2,FALSE)'], ['Sum', '=SUM(B2:B3)', null]] }];
+  const write = (output: string, officeRun: NonNullable<Parameters<typeof createDocumentToolsAdapter>[0]>['officeRun']) => createDocumentToolsAdapter({ browserBin: null, officeRun }).run({ id: 'c', name: 'create_office_document', arguments: { output, sheets } } as never, { cwd: dir } as never);
+  const answer = (second: unknown) => async (job: OfficeJob) => {
+    expect(job.recalc).toEqual([{ sheet: 'Orders', cell: 'C2' }, { sheet: 'Orders', cell: 'C3' }]);
+    fs.copyFileSync(job.source!, job.output);
+    const cell = (c: string, value: unknown) => ({ sheet: 'Orders', cell: c, kind: 'formula', formula: `=${c}`, value, text: String(value) });
+    return { ok: true, output: '', category: '', result: { ok: true, app: 'excel', steps: [], problems: [], released: true, instance: null, after: { cells: [cell('C2', 4.5), cell('C3', second)] } } };
+  };
+  it('gives the results Excel calculated, and leaves one file', async () => {
+    const r = await write('calc.xlsx', answer(7));
+    expect(r.status).toBe('succeeded');
+    expect(r.output).toMatch(/Orders!B4 =SUM\(B2:B3\) → 3[\s\S]*calculated by Excel and read back: Orders!C2 = 4\.5; Orders!C3 = 7/);
+    expect(r.output).not.toMatch(/not checked/);
+    expect(fs.readdirSync(dir).filter((n) => n.startsWith('calc'))).toEqual(['calc.xlsx']);
+  });
+  it('an error is a problem that names the cell; without an answer from Excel nothing is claimed', async () => {
+    expect((await write('na.xlsx', answer(-2146826246))).output).toMatch(/check FAILED[\s\S]*PROBLEM: Orders!C3 =C3 shows the error #N\/A/);
+    const none = await write('none.xlsx', async () => ({ ok: false, output: 'x', category: 'office_app_timeout', result: null }));
+    expect(none.status).toBe('succeeded');
+    expect(none.output).toMatch(/not checked[^\n]*Orders!C2, Orders!C3[\s\S]*Excel did not answer now, so Excel calculates those cells when the person opens the file: do not state their results/);
+  });
 });
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-office-'));
