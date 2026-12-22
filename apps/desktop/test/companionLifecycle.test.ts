@@ -1,3 +1,4 @@
+import { BUBBLE_ROOM } from '../src/host/companionLayout';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -72,7 +73,7 @@ describe('desktop panda: window lifecycle (Room #388)', () => {
     c.hide(true);
     expect(c.view().open).toBe(false);
     expect(w.focusable).toBe(false); expect(w.focused).toBe(false); expect(w.visible).toBe(false);
-    expect(w.bounds).toMatchObject({ width: 180, height: 240 });
+    expect(w.bounds).toMatchObject({ width: 180, height: 240 + BUBBLE_ROOM });
     expect(views.at(-1)).toMatchObject({ open: false, shown: false });
     vi.advanceTimersByTime(120_000);
     expect(c.view().walking).toBe(false); // no roaming while hidden
@@ -96,7 +97,7 @@ describe('desktop panda: window lifecycle (Room #388)', () => {
       const v = c.view();
       if (v.act) acts.add(v.act.clip);
       const b = fake.wins[0].bounds; spots.add(`${Math.round(b.x / 200)},${Math.round(b.y / 200)}`);
-      expect(b.x).toBeGreaterThanOrEqual(0); expect(b.y).toBeGreaterThanOrEqual(0);
+      expect(b.x).toBeGreaterThanOrEqual(0); expect(b.y + BUBBLE_ROOM).toBeGreaterThanOrEqual(0);
       expect(b.x + b.width).toBeLessThanOrEqual(1920); expect(b.y + b.height).toBeLessThanOrEqual(1032);
     }
     expect(acts.size).toBeGreaterThan(40); // half an hour: dozens of different activities
