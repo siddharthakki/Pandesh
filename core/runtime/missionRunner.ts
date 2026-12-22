@@ -48,7 +48,7 @@ import { completeFromCutOff } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { interactiveLane } from './interactiveLane';
-import { closeItem, freeBytesOf, itemInstructions, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { closeItem, freeBytesOf, itemInstructions, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
 
@@ -105,6 +105,8 @@ export interface MissionRunnerDeps {
   freeBytes?: (folder: string | null) => number | null;
   quietBeforeItemMs?: number;
   noProgressMs?: number;
+  /** Lists: where their readable view is written (Pandesh's own data folder). Without it there is none. */
+  listViewFolder?: string;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); (t as { unref?: () => void }).unref?.(); });
@@ -318,14 +320,15 @@ export class MissionRunner {
     const { db } = this.deps;
     const live = this.running.get(missionId)!;
     live.idle = { ms: 0, since: Date.now(), tick: Date.now() };
-    let openRun: OpenCause[] = [];
     let stopReason: string | null = null;
-    const show = () => { writeListFile(getMission(db, missionId), this.agentName); };
+    const show = () => { writeListFile(getMission(db, missionId), this.agentName, this.deps.listViewFolder); };
     show();
     while (!stopReason) {
       if (this.shuttingDown) return;
       let m = getMission(db, missionId);
       if (m.cancelRequestedAt) break;
+      stopReason = stopAfterOpen(openRunOf(m));
+      if (stopReason) break;
       const next = m.steps.find((s) => s.status === 'pending');
       if (!next) break;
       const needs = openNeeds(m, next);
@@ -346,14 +349,11 @@ export class MissionRunner {
       if (this.shuttingDown) return;
       if (outcome === 'cancelled') break;
       if (outcome === 'succeeded') {
-        openRun = [];
         live.idle = { ms: 0, since: Date.now(), tick: Date.now() };
       } else {
         const cause = this.causeOf(getMission(db, missionId).steps[next.idx]);
         updateMissionStep(db, next.id, { cause });
         this.event(m, 'mission_item_open', { step: next.idx, cause: cause.kind, text: cause.text.slice(0, 200) });
-        openRun.push(cause);
-        stopReason = stopAfterOpen(openRun);
       }
       show();
     }
@@ -538,9 +538,9 @@ export class MissionRunner {
     };
 
     if (this.shuttingDown) return 'failed'; // no new child while Core shuts down (it could never start)
-    const full = mission.list ? listContext(db, mission, step) : resultsForStep(db, mission, step);
+    const full = mission.list ? listContext(db, mission, step, change.compactContext) : resultsForStep(db, mission, step);
     // The reset_context rung: a fresh child with a short summary, not the full hand-off.
-    const context = change.compactContext ? { text: full.text.slice(0, 1_500), privateTexts: full.privateTexts } : full;
+    const context = change.compactContext && !mission.list ? { text: full.text.slice(0, 1_500), privateTexts: full.privateTexts } : full;
     const grant: Grant | null = agent.egress !== 'none' && mission.egressApprovalId ? { egressApprovalId: mission.egressApprovalId } : null;
     // A continued mission runs the step again as a new task: the run mark keeps Core's duplicate check (same parent, same
     // brief) from handing back the earlier, failed one.

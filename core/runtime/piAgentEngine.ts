@@ -1530,7 +1530,7 @@ export interface PiRunContext {
   /** Test seam: runs the fixed printing scripts. Production uses the real PowerShell runner. */
   powerShellRunner?: PowerShellRunner;
   /** Chief → specialist delegation (alpha closure): runs a child attempt Core already scoped. */
-  delegation?: { clientId: string; defaults: { selectedProvider?: string | null; selectedModel?: string | null }; run(attemptId: string): Promise<void>; cancel(attemptId: string): void; missions?: { start(missionId: string): void; cancel(missionId: string): void; knownToolNames?(): string[] } };
+  delegation?: { clientId: string; defaults: { selectedProvider?: string | null; selectedModel?: string | null }; run(attemptId: string): Promise<void>; cancel(attemptId: string): void; missions?: { start(missionId: string): void; cancel(missionId: string): void; listViewFolder?: string; knownToolNames?(): string[] } };
 }
 
 /**

@@ -19,7 +19,7 @@ import {
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
-import { DEFAULT_LIST_WORK_MS, durationWords, isOpen, LIST_FILE, listSummary, MAX_LIST_WORK_MS } from './missionList';
+import { DEFAULT_LIST_WORK_MS, durationWords, isOpen, listSummary, listViewFile, MAX_LIST_WORK_MS } from './missionList';
 
 /**
  * The specialists a mission can use, read from the agent definitions (built-in, overridden or custom): no list is kept
@@ -68,7 +68,7 @@ export interface MissionToolDeps {
   clientId: string;
   workspaceRoot: string | null;
   defaults: { selectedProvider?: string | null; selectedModel?: string | null };
-  runner: { start(missionId: string): void; cancel(missionId: string): void };
+  runner: { start(missionId: string): void; cancel(missionId: string): void; listViewFolder?: string };
   /** Core's hand-off checks for one step (memory the agent may not read, targets outside its scope). Null = allowed. */
   checkStep: (agentId: string, brief: string) => string | null;
   /** One approval card; resolves to the approval id, or a refusal text for the model. */
@@ -281,7 +281,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
     parameters: {
       type: 'object',
       properties: {
-        objective: { type: 'string', description: 'The outcome the user wants, in one or two sentences, including any limit they set (for example: do not publish, do not delete).' },
+        objective: { type: 'string', description: 'The outcome the user wants, in one or two sentences, including every limit they set (for example: do not publish, do not delete). At most 2000 characters.' },
         steps: {
           type: 'array', minItems: 1, maxItems: MAX_LIST_ITEMS,
           items: {
@@ -345,7 +345,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         ? `Its agents may create and change files inside ${grantFolder}, and run commands there, without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Commands run held inside that folder by Windows: they cannot change or delete anything outside it. To let them write there, Pandesh marks the folder with a Low integrity label; if Windows refuses, Pandesh asks for each command instead. Still asked each time: anything outside this folder, installs and network commands, and commands that throw away uncommitted work.`
         : `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`;
       let fileApprovalId: string | null = null;
-      const what = limits ? `Pandesh wants to work through a list of ${steps.length} item${steps.length === 1 ? '' : 's'}: "${objective.slice(0, 200)}".\n${steps.slice(0, 30).map((s, i) => `${i + 1}. ${s.title.slice(0, 80)}`).join('\n')}${steps.length > 30 ? `\n… and ${steps.length - 30} more` : ''}\nIt works for at most ${durationWords(limits.maxWorkMs)}${limits.until ? `, and starts no item after ${limits.until.slice(0, 16).replace('T', ' ')} UTC` : ''}, one item at a time, and gives way when you write.` : `Pandesh wants to start a background mission: "${objective.slice(0, 200)}".`;
+      const what = limits ? `Pandesh wants to work through a list of ${steps.length} item${steps.length === 1 ? '' : 's'}: "${objective.slice(0, 200)}".\n${steps.slice(0, 30).map((s, i) => `${i + 1}. ${s.title.slice(0, 80)}`).join('\n')}${steps.length > 30 ? `\n… and ${steps.length - 30} more` : ''}\nIt works for at most ${durationWords(limits.maxWorkMs)}${limits.until ? `, and starts no item after ${limits.until.slice(0, 16).replace('T', ' ')} UTC` : ''}, one item at a time, and gives way when you write.${deps.runner.listViewFolder ? ` Pandesh keeps a readable copy of the list in its own folder ${deps.runner.listViewFolder}; it puts nothing of its own into your folder.` : ''}` : `Pandesh wants to start a background mission: "${objective.slice(0, 200)}".`;
       if (online.length) {
         const asked = await deps.askInternet(`${what} In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).${wantsFiles ? `\n${filesLine}` : ''}`, online);
         if (!asked.ok) { dropOwnFolder(); return text(asked.text, true); }
@@ -382,7 +382,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       deps.runner.start(mission.id);
       if (mission.list) {
         const items = mission.steps.map((s) => `${s.idx + 1}. ${s.title}`).join('\n');
-        return text(`LIST STARTED in the background (id ${mission.id}): ${mission.steps.length} items, at most ${durationWords(mission.list.maxWorkMs)} of work.\n${items.slice(0, 4_000)}\n${mission.workspaceRoot ? `Folder: ${mission.workspaceRoot}\nThe list with its state: ${path.join(mission.workspaceRoot, LIST_FILE)}\n` : ''}\nThe items run on their own, one after another, and wait while the user is being answered. Progress shows on the card in this conversation; Core posts the report here when the list ends or stops. Your turn is finished: say in two sentences that you started and how many items there are. Do not describe any result: none exists yet.`, false,
+        return text(`LIST STARTED in the background (id ${mission.id}): ${mission.steps.length} items, at most ${durationWords(mission.list.maxWorkMs)} of work.\n${items.slice(0, 4_000)}\n${mission.workspaceRoot ? `Folder: ${mission.workspaceRoot}\n` : ''}${deps.runner.listViewFolder ? `The list with its state (a view only): ${listViewFile(deps.runner.listViewFolder, mission.id)}\n` : ''}\nThe items run on their own, one after another, and wait while the user is being answered. Progress shows on the card in this conversation; Core posts the report here when the list ends or stops. Your turn is finished: say in two sentences that you started and how many items there are. Do not describe any result: none exists yet.`, false,
           { missionId: mission.id, activity: { kind: 'tool', title: `List started: ${mission.steps.length} items`, excerpt: items.slice(0, 1_000) } });
       }
       const plan = mission.steps.map((s) => `${s.idx + 1}. ${usable.get(s.agentId)?.name ?? s.agentId}: ${s.title}`).join('\n');

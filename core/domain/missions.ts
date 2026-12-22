@@ -49,7 +49,12 @@ export interface MissionArtifact { path: string; bytes: number | null; kind: str
 export interface OpenCause { kind: 'item' | 'model' | 'disk' | 'permission' | 'no_progress'; text: string }
 
 /** A mission that is a list (long work): its items are its steps, and these are the person's limits for it. */
-export interface MissionList { maxWorkMs: number; until: string | null }
+export interface MissionList {
+  maxWorkMs: number;
+  until: string | null;
+  /** When the person last continued the list. The items left open before that do not count towards its stop rules any more. */
+  continuedAt?: string;
+}
 
 export interface MissionStep {
   id: string;
@@ -127,6 +132,8 @@ export interface Mission {
 
 export interface MissionStepInput { agentId: string; title: string; brief: string; kind?: MissionStepKind; parallel?: boolean; doneWhen?: string; dependsOn?: number[] }
 
+/** Longer is refused, never cut: the end of it may be the limit the person set. */
+export const MAX_OBJECTIVE_CHARS = 2000;
 export const MAX_MISSION_STEPS = 20;
 /** A list is worked through one item at a time, so it may be long. */
 export const MAX_LIST_ITEMS = 200;
@@ -176,6 +183,7 @@ export function createMission(db: CoreDatabase, input: {
 }): Mission {
   const objective = input.objective.trim();
   if (objective.length < 8) throw new CoreError('invalid_request', 'a mission needs an objective that says what the result should be');
+  if (objective.length > MAX_OBJECTIVE_CHARS) throw new CoreError('invalid_request', `the objective is limited to ${MAX_OBJECTIVE_CHARS} characters and this one has ${objective.length}; keep every limit the user set in it and move details into the briefs`);
   if (!input.steps.length) throw new CoreError('invalid_request', 'a mission needs at least one step');
   if (input.list) checkListItems(input.steps, 0);
   else if (input.steps.length > MAX_MISSION_STEPS) throw new CoreError('invalid_request', `a mission is limited to ${MAX_MISSION_STEPS} steps; merge related work into one step`);
@@ -190,7 +198,7 @@ export function createMission(db: CoreDatabase, input: {
   return db.transaction(() => {
     db.run(`INSERT INTO missions (id, conversationId, parentAttemptId, clientId, objective, status, workspaceRoot, selectedProvider, selectedModel, egressApprovalId, fileGrantApprovalId, fileGrantFolder, fileGrantExpiresAt, cloudGrantApprovalId, cloudGrantProvider, cloudGrantModel, cloudGrantExpiresAt, createdAt, updatedAt, listJson)
             VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, input.conversationId, input.parentAttemptId, input.clientId, objective.slice(0, 2000), input.workspaceRoot ?? null, input.selectedProvider ?? null, input.selectedModel ?? null, input.egressApprovalId ?? null,
+    [id, input.conversationId, input.parentAttemptId, input.clientId, objective, input.workspaceRoot ?? null, input.selectedProvider ?? null, input.selectedModel ?? null, input.egressApprovalId ?? null,
       grant?.approvalId ?? null, grant?.folder ?? null, grant ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null,
       cloud?.approvalId ?? null, cloud?.provider ?? null, cloud?.model ?? null, cloud ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null, now, now, input.list ? JSON.stringify(input.list) : null]);
     input.steps.forEach((s, idx) => insertStep(db, id, idx, s, Boolean(input.list)));
@@ -351,6 +359,10 @@ export function requestMissionCancel(db: CoreDatabase, id: string): Mission {
 /**
  * Makes a stopped mission runnable again: steps that did not succeed go back to pending, the ones that did are kept
  * (their results still feed the later steps). Finished missions are never reopened.
+ *
+ * A list Core continues by itself after a restart goes on where it was: the items that are open with a recorded cause stay open and keep
+ * counting towards the stop rules. When the person continues it, those are tried again and the count starts anew: they have seen the
+ * report and decided.
  */
 export function reopenMission(db: CoreDatabase, id: string, options: { automatic?: boolean } = {}): Mission {
   const m = getMission(db, id);
@@ -358,9 +370,11 @@ export function reopenMission(db: CoreDatabase, id: string, options: { automatic
   if (!canContinueMission(m)) throw new CoreError('invalid_request', `mission is ${m.status}; only a failed, cancelled or interrupted mission can be continued`);
   const active = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM missions WHERE status = 'running'")?.n ?? 0;
   if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running`);
+  const goesOn = m.list !== null && options.automatic === true;
   return db.transaction(() => {
+    if (m.list && !goesOn) db.run('UPDATE missions SET listJson = ? WHERE id = ?', [JSON.stringify({ ...m.list, continuedAt: nowIso() }), id]);
     // The earlier child (childAttemptId) is kept: the re-run links to it so the replay guard sees what it already did.
-    db.run("UPDATE mission_steps SET status = 'pending', error = NULL, handoffId = NULL, childConversationId = NULL, resultText = NULL, evidenceJson = NULL, artifactsJson = NULL, startedAt = NULL, completedAt = NULL, openJson = NULL, causeJson = NULL WHERE missionId = ? AND status NOT IN ('succeeded', 'unverified')", [id]);
+    db.run("UPDATE mission_steps SET status = 'pending', error = NULL, handoffId = NULL, childConversationId = NULL, resultText = NULL, evidenceJson = NULL, artifactsJson = NULL, startedAt = NULL, completedAt = NULL, openJson = NULL, causeJson = NULL WHERE missionId = ? AND status NOT IN ('succeeded', 'unverified') AND NOT (? = 1 AND status = 'failed' AND causeJson IS NOT NULL)", [id, goesOn ? 1 : 0]);
     // The count is written with the reopening, so a second look at the same mission finds it already used.
     if (options.automatic) db.run('UPDATE missions SET autoResumes = autoResumes + 1 WHERE id = ?', [id]);
     return updateMission(db, id, { status: 'running', cancelRequestedAt: null, completedAt: null, resultSummary: null });
