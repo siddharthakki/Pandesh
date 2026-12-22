@@ -8,6 +8,12 @@ describe('readOnlyQueryProblem', () => {
     'Get-PnpDevice -PresentOnly | Where-Object { $_.Class -eq \'AudioEndpoint\' } | Select-Object FriendlyName, Status',
     'Get-Printer | Format-Table -AutoSize',
     'Get-NetAdapter | Sort-Object Name | ConvertTo-Json',
+    // Refused until 2026-12-22, 30 times in production: a calculated column.
+    "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 10 Name, @{N='MB';E={[math]::Round($_.WorkingSet64/1MB,1)}}",
+    "Get-CimInstance Win32_LogicalDisk -Filter \"DriveType=3\" | Select-Object DeviceID, @{Name='FreeGB'; Expression={[Math]::Round(($_.FreeSpace / 1GB), 2)}}, @{Name='Full';Expression={$_.FreeSpace -lt 10GB}} | ConvertTo-Json",
+    "Get-ScheduledTask | Where-Object { -not ($_.State -eq 'Disabled') -and $_.TaskPath -notlike '\\Microsoft\\*' } | Select-Object TaskName, @{n='Runs';e={$_.Actions.Execute}}",
+    "Get-PhysicalDisk | Select-Object FriendlyName, @{N='Volumes';E={(Get-Volume -DiskNumber $_.DeviceId).DriveLetter}}",
+    "Get-Service | Where-Object Status -eq 'Running' | Measure-Object",
   ])('accepts %s', (cmd) => expect(readOnlyQueryProblem(cmd)).toBeNull());
 
   it.each([
@@ -24,6 +30,28 @@ describe('readOnlyQueryProblem', () => {
     ['(Get-Date)', 'must start with a Get'],
     ['[IO.File]::Delete("x")', 'single pipeline'],
     ['', 'empty'],
+    // Nothing may run in the place of a command, however it is written. (Accepted until 2026-12-22.)
+    ['Get-Process | Where-Object { rm C:/x }', 'where a command is read'],
+    ['Get-Process | Where-Object { shutdown /s }', 'where a command is read'],
+    ['Get-Process | Where-Object { 7z x a.zip }', 'where a command is read'],
+    ['Get-Process | Where-Object { % { 1 } }', 'where a command is read'],
+    ['Get-Process | Where-Object { .\\tool.exe }', 'where a command is read'],
+    ["Get-Process | Where-Object { . 'x.ps1' }", 'where a command is read'],
+    ['Get-Process | Where-Object { $_.Id -and (del x) }', 'where a command is read'],
+    ['Get-Process -Name (hostname)', 'where a command is read'],
+    ["Get-Process | Select-Object @{N='a';E={calc}}", 'where a command is read'],
+    ["Get-Process | Select-Object @{N=calc;E={1}}", 'where a command is read'],
+    ["Get-Process | Select-Object @{N='a';E={1; calc}}", 'single pipeline'],
+    ["Get-Process | Select-Object @{N='a';E={Get-Date | calc}}", 'pipeline stage'],
+    ["Get-Process | Where-Object { $_.PriorityClass = 'Idle' }", 'cannot set'],
+    ['Get-Process | Where-Object { $_.Id++ }', 'cannot set'],
+    ["Get-Process | Where-Object { [IO.File]::Delete('x') }", 'not allowed'],
+    ['Get-Process | Where-Object { [IO.File]::Exists }', 'not allowed'],
+    ['Get-Process | Where-Object { $env:SECRET }', 'not known here'],
+    ['Get-Process | Where-Object { "$env:SECRET" }', 'variable inside'],
+    ["Get-Process -Name 'a\u2019; rm x '", 'plain quotes'],
+    ['Get-Process | Where-Object { $_.Id', 'not closed'],
+    ['Get-Process }', 'too many'],
   ])('refuses %s', (cmd, why) => expect(readOnlyQueryProblem(cmd)).toContain(why));
 });
 
@@ -42,6 +70,8 @@ describe('system_query through the capability', () => {
     const bad = await a.run(call('Get-Process | Stop-Process'), ctx);
     expect(bad.status).toBe('failed');
     expect(bad.output).toMatch(/NOT RUN/);
+    const none = await createSystemManagementCapabilityAdapter({ runScript: async () => ({ succeeded: false, output: "Get-PnpDevice : No Win32_PnPEntity objects found with property 'Class' equal to 'Camera'." }) as never }).run(call('Get-PnpDevice -Class Camera'), ctx);
+    expect(none).toMatchObject({ status: 'succeeded', output: '(nothing on this PC matches that filter)' });
     expect(ran).toHaveLength(1);
   });
 });

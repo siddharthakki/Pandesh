@@ -321,6 +321,23 @@ function overlaps(existing: NormalizedEvent, start: CalendarWhen, end: CalendarW
 
 // ───────────────────────────────── tools ────────────────────────────────────
 
+/** A day given as both start and end means that whole day: 65 calls failed on it until 2026-12-12, all "what is on today". */
+function windowEnd(from: CalendarWhen, to: CalendarWhen, tz: string): CalendarWhen {
+  if (whenMs(to, tz) !== whenMs(from, tz)) return to;
+  if (from.date) return { date: addDays(from.date, 1) };
+  const midnight = /^(\d{4}-\d{2}-\d{2})T00:00(?::00(?:\.0+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(from.dateTime ?? '');
+  if (!midnight) return to;
+  return from.timeZone ? { dateTime: `${addDays(midnight[1], 1)}T00:00:00`, timeZone: from.timeZone } : { dateTime: new Date(whenMs(from, tz) + 86_400_000).toISOString() };
+}
+/** The end lies before the start (or the window is empty): said with the call that would work. */
+function windowProblem(tool: string, from: CalendarWhen, to: CalendarWhen, tz: string): string | null {
+  if (whenMs(to, tz) > whenMs(from, tz)) return null;
+  const show = (w: CalendarWhen) => w.date ?? w.dateTime;
+  return whenMs(to, tz) === whenMs(from, tz)
+    ? `${tool}: "from" and "to" are the same moment (${show(from)}). For that whole day call it with {"from": "${String(show(from)).slice(0, 10)}"} and no "to"`
+    : `${tool}: "to" must be after "from". Call it with {"from": "${show(to)}", "to": "${show(from)}"}`;
+}
+
 async function runList(args: Record<string, unknown>, deps: CallDeps, tz: string, nowMs: number): Promise<ToolExecutionResult> {
   const from = args.from === undefined ? { ok: true as const, when: { dateTime: new Date(nowMs).toISOString() } } : parseWhen(args.from, tz, 'from');
   if (!from.ok) return invalidArgs(`calendar_list_events: ${from.reason}`);
@@ -331,7 +348,9 @@ async function runList(args: Record<string, unknown>, deps: CallDeps, tz: string
       ? { ok: true as const, when: { date: addDays(from.when.date, 1) } }
       : { ok: true as const, when: { dateTime: new Date(whenMs(from.when, tz) + DEFAULT_RANGE_DAYS * 86_400_000).toISOString() } };
   if (!to.ok) return invalidArgs(`calendar_list_events: ${to.reason}`);
-  if (whenMs(to.when, tz) <= whenMs(from.when, tz)) return invalidArgs('calendar_list_events: "to" must be after "from"');
+  to.when = windowEnd(from.when, to.when, tz);
+  const problem = windowProblem('calendar_list_events', from.when, to.when, tz);
+  if (problem) return invalidArgs(problem);
   const requested = Number(args.maxResults);
   const maxResults = Number.isFinite(requested) && requested > 0 ? Math.min(Math.floor(requested), MAX_LIST_EVENTS) : DEFAULT_LIST_EVENTS;
   const listed = await listRange(deps, toIsoBoundary(from.when, tz), toIsoBoundary(to.when, tz), maxResults, 'calendar_list_failed');
@@ -424,7 +443,9 @@ async function runAvailability(args: Record<string, unknown>, deps: CallDeps, tz
     ? parseWhen(args.to, tz, 'to')
     : { ok: true as const, when: { dateTime: new Date(whenMs(from.when, tz) + DEFAULT_RANGE_DAYS * 86_400_000).toISOString() } };
   if (!to.ok) return invalidArgs(`calendar_check_availability: ${to.reason}`);
-  if (whenMs(to.when, tz) <= whenMs(from.when, tz)) return invalidArgs('calendar_check_availability: "to" must be after "from"');
+  to.when = windowEnd(from.when, to.when, tz);
+  const problem = windowProblem('calendar_check_availability', from.when, to.when, tz);
+  if (problem) return invalidArgs(problem);
 
   const timeMin = toIsoBoundary(from.when, tz);
   const timeMax = toIsoBoundary(to.when, tz);
