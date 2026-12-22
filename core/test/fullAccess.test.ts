@@ -139,8 +139,26 @@ describe('Full Access: files', () => {
     ['a network share', () => '\\\\server\\share\\a.txt'],
     ['a device path', () => '\\\\?\\C:\\work\\a.txt'],
     ['a relative path with no folder', () => 'a.txt'],
+    ['a PowerShell profile', () => path.join(home, 'Documents', 'WindowsPowerShell', 'Microsoft.PowerShell_profile.ps1')],
+    ['a PowerShell module', () => path.join(home, 'Documents', 'PowerShell', 'Modules', 'x', 'x.psm1')],
+    ['editor tasks', () => path.join(ws, '.vscode', 'tasks.json')],
+    ['agent settings', () => path.join(ws, '.claude', 'settings.json')],
+    ['package-manager settings', () => path.join(ws, '.npmrc')],
+    ['a hidden stream', () => path.join(ws, 'app.py:stream')],
   ])('asks for %s', (_name, target) => {
     expect(covered(turn, 'write_file', { filePath: target() }, { workspaceRoot: null })).toBe(false);
+  });
+
+  it('never writes into Pandesh itself, its install folder or its rollback copies', () => {
+    const real = process.execPath;
+    const install = path.join(dir, 'apps', 'Pandesh');
+    fs.mkdirSync(path.join(install, 'runtime'), { recursive: true });
+    fs.mkdirSync(path.join(install, 'app', 'out'), { recursive: true });
+    try {
+      Object.defineProperty(process, 'execPath', { value: path.join(install, 'runtime', 'node.exe'), configurable: true });
+      for (const p of ['Pandesh/app/out/core.js', 'Pandesh/Launch-Pandesh.cmd', 'Pandesh/updater/x.js', 'Pandesh-rollback/b1/x.js']) expect([p, covered(turn, 'write_file', { filePath: path.join(dir, 'apps', p) })]).toEqual([p, false]);
+      expect(covered(turn, 'write_file', { filePath: path.join(dir, 'apps', 'Other', 'x.txt') })).toBe(true);
+    } finally { Object.defineProperty(process, 'execPath', { value: real, configurable: true }); }
   });
 
   it('follows a junction to where the file really lands', () => {
@@ -219,11 +237,11 @@ describe('Full Access: commands', () => {
     setConfinedRunnerProbe(() => true);
     on();
     turn = submit();
-    fs.writeFileSync(path.join(ws, 'package.json'), JSON.stringify({ scripts: { build: 'x' }, dependencies: { ms: '^2.1.0' } }));
+    fs.writeFileSync(path.join(ws, 'package.json'), JSON.stringify({ scripts: { build: 'tsc && vite build', test: 'vitest run', 'test:unit': 'npm run build && vitest', ship: 'npm run up', up: 'npm publish', postbuild: 'node x.js', clean: 'del out', p: 'git push' }, dependencies: { ms: '^2.1.0' } }));
     fs.writeFileSync(path.join(ws, 'app.py'), 'print(1)');
   });
 
-  it.each(['npm test', 'npm run build', 'npm run build && npm test', 'python app.py --fast', 'python -m pytest -q', 'node --test', 'echo hi > out.txt', 'mkdir docs', 'dir /s'])('covers: %s', (command) => {
+  it.each(['npm test', 'npm run build', 'npm run build && npm test', 'python app.py --fast', 'python -m pytest -q', 'node --test', 'pytest -q', 'mkdir docs', 'dir /s', 'npm run test:unit -- --watch=false', 'python "app.py"'])('covers: %s', (command) => {
     expect(run(command)).toBe(true);
   });
 
@@ -252,7 +270,27 @@ describe('Full Access: commands', () => {
     'iex $x', 'powershell -enc AAAA', 'echo x | cmd', '%COMSPEC% /c x', 'type %USERPROFILE%\\.ssh\\id_rsa', 'powershell -c "gc $env:APPDATA\\x"', 'type ~\\x', 'type ..\\..\\a.txt', 'cd .. && npm test',
     'type C:\\Windows\\win.ini', 'python -c "open(\'C:/Users/x/a\')"', 'python -c "print(open(\'../../a\').read(), 1)"', 'type .env', 'python missing.py', 'python app', 'python < app.py', 'node *.js',
     'npx cowsay', 'npx -y x', 'npm exec x', 'npm publish', 'npm install -g ms', 'npm install ms --prefix C:\\x',
+    // The adversarial review of 2026-12-22: other spellings, other word orders, other folders.
+    'g^it push --force', 'cur^l other.example', 'n^pm publish', 'd^el app.py', 'del/q app.py', 'rd/s/q src', ',del app.py', '(del app.py)', '@del app.py', 'np"m" publish', 'npm test & del app.py', 'npm test | more', 'npm test\ndel app.py',
+    'npm --silent publish', 'npm owner add a b', 'npm access public', 'npm dist-tag add x', 'npm --silent install x', 'npm it x', 'npm in x', 'npm clean-install', 'npm up', 'yarn', 'pnpm up', 'uv sync', 'python -m pip -q install x', 'npm --prefix sub test', 'npm test --prefix sub',
+    'cd sub && npm ci', 'pushd sub && npm test', 'type nul > app.py', 'copy /y app.py b.py', 'echo x > app.py', 'dir ,\\\\server\\share', 'dir a,\\\\server\\share', 'nslookup data.other.example', 'ping x', 'start www.example.com', 'python -m http.server',
+    'python -c "print(1)"', 'node -e "1"', 'powershell -c "gc app.py"', 'tool', 'app.py', 'python app.py:stream', 'python app.py ,\\\\server\\x', 'npm run ship', 'npm run clean', 'npm run p', 'npm run missing', 'cmd /c npm test', 'call npm test', 'for %i in (1) do x',
   ])('asks for: %s', (command) => { expect(run(command)).toBe(false); });
+
+  it('asks when a file of the folder would run instead of the program, or the module', () => {
+    expect(run('npm test')).toBe(true);
+    fs.writeFileSync(path.join(ws, 'npm.cmd'), 'x');
+    expect(run('npm test')).toBe(false);
+    fs.writeFileSync(path.join(ws, 'pytest.py'), 'x');
+    expect(run('python -m pytest')).toBe(false);
+  });
+
+  it('judges the folder the command really runs in', () => {
+    fs.mkdirSync(path.join(ws, 'sub'));
+    fs.writeFileSync(path.join(ws, 'sub', 'app.py'), 'print(2)');
+    const d = decide(turn, 'run_checks', { command: 'python app.py', workingDirectory: path.join(ws, 'sub') });
+    expect(d.boundFiles?.map((f) => f.path)).toEqual([path.join(ws, 'sub', 'app.py')]);
+  });
 
   it('asks outside the project folder and without one', () => {
     expect(run('npm test', { workingDirectory: path.join(home, 'Documents') })).toBe(false);
@@ -323,7 +361,7 @@ describe('Full Access: everything else', () => {
   });
 
   it('asks when their arguments leave that area', () => {
-    for (const url of ['http://localhost:3030/x', 'http://192.168.1.1/', 'http://nas.local/', 'file:///C:/x', 'https://a:b@example.com/', 'javascript:alert(1)', 'nonsense']) {
+    for (const url of ['http://localhost:3030/x', 'http://192.168.1.1/', 'http://nas.local/', 'http://localhost.:3030/', 'http://nas.local./', 'http://fritz.box/', 'file:///C:/x', 'https://a:b@example.com/', 'javascript:alert(1)', 'nonsense']) {
       expect([url, covered(turn, 'browser_open_site', { url })]).toEqual([url, false]);
     }
     expect(covered(turn, 'web_research', { query: 'my bank account password' })).toBe(false);
@@ -333,7 +371,7 @@ describe('Full Access: everything else', () => {
     expect(covered(turn, 'image_generate', { prompt: 'x', checkpoint: 'x', saveTo: 'C:\\Windows' })).toBe(false);
     fs.writeFileSync(path.join(home, 'Documents', 'b.xlsx'), 'x');
     expect(covered(turn, 'create_office_document', { output: path.join(home, 'Documents', 'b.xlsx'), overwrite: true })).toBe(false);
-    expect(covered(turn, 'request_search_permission', { proposedRoots: ['C:\\Windows'] })).toBe(false);
+    for (const root of ['C:\\Windows', 'C:\\', path.join(home, '.ssh'), home, path.dirname(home), path.join(home, 'AppData'), '\\\\localhost\\c$']) expect([root, covered(turn, 'request_search_permission', { proposedRoots: [root] })]).toEqual([root, false]);
   });
 
   it.each(['gmail_send', 'gmail_apply', 'calendar_create_event', 'browser_submit', 'operate_send', 'operate_browser_send', 'operate_open_app', 'system_kill_process', 'stop_service', 'set_scheduled_task',

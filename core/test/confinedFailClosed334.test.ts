@@ -48,7 +48,8 @@ describe('the spawn sites never fall back to a plain shell for a confined comman
     expect(tool.slice(toolGuard, toolPlain)).toContain('return;');
 
     const dispatch = read('domain', 'capabilityDispatch.ts');
-    expect(dispatch).toMatch(/prepareConfinedFolder\(permission\.confinedFolder\)[\s\S]{0,300}confinedRunner: false/);
+    // Both ways it can fail (the folder is not ready; the grant or its files changed meanwhile) decide again without the runner.
+    expect(dispatch).toMatch(/prepareConfinedFolder\(permission\.confinedFolder\)[\s\S]{0,700}sameAuthority\([\s\S]{0,160}confinedRunner: false[\s\S]{0,200}confinedRunner: false/);
   });
 });
 

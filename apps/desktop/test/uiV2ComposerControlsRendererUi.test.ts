@@ -165,8 +165,8 @@ describe('UI v2 composer — Full Access', () => {
     const { onNotice } = mount(withFull(false));
     expect(screen.queryByRole('button', { name: /Full Access/ })).toBeNull();
     const dialog = open();
-    expect(dialog.textContent).toMatch(/Still asks you.*Deleting anything.*Sending or posting.*Payments/s);
-    expect(dialog.textContent).toMatch(/can still read your files and use the internet/);
+    expect(dialog.textContent).toMatch(/Still asks you.*Deleting files itself.*Sending or posting.*Payments/s);
+    expect(dialog.textContent).toMatch(/read your other files and use the internet/);
     expect(document.activeElement?.textContent).toBe('Keep asking me');
     expect(bridge.setFullAccess).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Turn on Full Access' }));

@@ -10,18 +10,18 @@ type Props = { snapshot: Snapshot | null; refresh: () => void; onNotice: (n: Not
 export const FULL_ACCESS_ALLOWS = [
   'Create, change, move and copy files in your ordinary folders, on any drive. A file it replaces is saved first, so you can undo it.',
   'Search and read this PC, and look at your screen.',
-  'Build, test and run code in the folder you picked. Windows keeps those programs from changing anything outside that folder.',
+  'Build, test and run your project’s code in the folder you picked. Windows keeps that code from changing anything outside the folder.',
   'Open apps and public websites, and search the web.',
   'Make documents, pictures, videos and 3D on this PC.',
 ] as const;
 export const FULL_ACCESS_STILL_ASKS = [
-  'Deleting anything, and stopping programs.',
+  'Deleting files itself, stopping programs, and any command that is not a plain build, test or run.',
   'Sending or posting: email, messages, forms, git push.',
   'Payments, calendar changes and signing in.',
   'Installing programs or models, and Windows settings.',
   'System and app folders, passwords, and other people’s files.',
 ] as const;
-export const FULL_ACCESS_RISK = 'Code it runs can still read your files and use the internet. If a web page or document tricks Pandesh, it could make a mess in your folders before you notice.';
+export const FULL_ACCESS_RISK = 'Your project’s code can change or delete files in the folder you picked, read your other files and use the internet. If a web page or document tricks Pandesh, it could make a mess before you notice.';
 
 /** The switch, its explanation and the way back off. Turning it on is confirmed; turning it off never asks. */
 export function useFullAccess({ snapshot, refresh, onNotice, disabled }: Props) {

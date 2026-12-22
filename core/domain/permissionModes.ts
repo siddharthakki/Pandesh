@@ -1034,7 +1034,8 @@ function tokens(command: string): string[] | null {
 
 /** A relative path that stays inside the workspace (no drive, no root, no parent segments). */
 function staysInside(p: string): boolean {
-  return !/^[a-zA-Z]:|^[\\/]|^~/.test(p) && !p.split(/[\\/]/).includes('..');
+  // cmd.exe splits words at , ; and = as well as at spaces: "dir ,\\server\share" and "dir a,\\server\share" open the share.
+  return p.split(/[,;=]/).every((part) => !/^[a-zA-Z]:|^[\\/]|^~/.test(part) && !part.split(/[\\/]/).includes('..'));
 }
 
 const GIT_REV = /^(?:[0-9a-f]{4,40}|HEAD(?:~\d{1,3})?)$/;
@@ -1216,7 +1217,7 @@ export function permissionPromptState(db: CoreDatabase, attemptIds: Array<string
   return { mode: 'auto', authorizations, ...scoped };
 }
 
-const FULL_ACCESS_PROMPT_LINE = 'FULL ACCESS is on (the user switched it on): do ordinary work without asking first. No card for: creating, changing, moving and copying files in ordinary folders on any drive (full paths work), searching and reading this PC, building, testing and running project commands in the selected folder, opening apps and public websites, web searches, looking at the screen, and making documents, images, videos and 3D. Still a card: deleting, sending or posting anything, payments, calendar, signing in, installing programs or models, git push/pull, Windows settings, stopping programs, system and app-data folders, cloud models. Just call the tool; Core decides and shows a card when one is needed.';
+const FULL_ACCESS_PROMPT_LINE = 'FULL ACCESS is on (the user switched it on): do ordinary work without asking first. No card for: creating, changing, moving and copying files in ordinary folders on any drive (full paths work), searching and reading this PC, plain project commands in the selected folder (npm test, npm run x, node or python with a script file, pytest, git add and commit; join them with &&, pick a subfolder with workspacePath instead of cd, no redirects), opening apps and public websites, web searches, looking at the screen, and making documents, images, videos and 3D. Still a card: deleting, sending or posting anything, payments, calendar, signing in, installing programs or models, git push/pull, Windows settings, stopping programs, system and app-data folders, cloud models. Just call the tool; Core decides and shows a card when one is needed.';
 
 /** One prompt line for Auto folders and "search this PC", or ''. */
 function folderScopedPromptLine(current: PermissionPromptState, workspace?: string | null): string {
