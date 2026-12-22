@@ -1,4 +1,4 @@
-import React, { useId, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { useDialogFocus } from './dialogFocus';
 import { api, errorText, type Snapshot } from './bridge';
 import { useFullAccess } from './FullAccess';
@@ -27,6 +27,12 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
   /** A cloud model the person picked but has not confirmed yet. Nothing changes until they do. */
   const [pendingCloud, setPendingCloud] = useState<string | null>(null);
 
+  /**
+   * The model just picked, until the host reports it as selected. Core loads a local model before it accepts the pick, which took
+   * over a minute for a 35B (2026-12-22); without this the menu showed the OLD model all that time and the pick looked refused.
+   */
+  const [picked, setPicked] = useState<string | null>(null);
+
   const permission = snapshot?.permission;
   const mode: PermissionMode = permission?.mode ?? 'ask';
   const chip = permissionChip(permission);
@@ -34,11 +40,18 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
   const rows = grantRows(permission, Boolean(snapshot?.folder));
   const menu = modelMenu(snapshot);
 
-  const run = async (work: () => Promise<unknown>) => {
+  const run = async (work: () => Promise<unknown>): Promise<boolean> => {
     setSaving(true);
     onNotice(null);
-    try { await work(); } catch (err) { onNotice({ text: errorText(err), error: true }); } finally { setSaving(false); refresh(); }
+    try { await work(); return true; } catch (err) { onNotice({ text: errorText(err), error: true }); return false; } finally { setSaving(false); refresh(); }
   };
+
+  const select = async (value: string) => {
+    setPicked(value);
+    // Refused: the menu goes back to the model that stays in use, and the reason is in the notice.
+    if (!(await run(() => api.selectModel(value)))) setPicked(null);
+  };
+  useEffect(() => { if (picked && !saving && menu.selected === picked) setPicked(null); }, [picked, saving, menu.selected]);
 
   const chooseMode = (next: PermissionMode) => {
     if (next === 'auto') { setGranting(true); setTicked([]); setExpiry(60); setGrantError(''); return; }
@@ -72,7 +85,7 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
     // Moving a chat to a cloud model is confirmed with what leaves this PC; going back to this PC never asks.
     if (isCloudValue(value) && value !== snapshot?.cloud?.selectedModel) { setPendingCloud(value); return; }
     setPendingCloud(null);
-    void run(() => api.selectModel(value));
+    void select(value);
   };
 
   const confirmText = pendingCloud ? cloudConfirmation(snapshot, pendingCloud) : null;
@@ -88,7 +101,7 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
       <p className="perm-title" id={`${confirmId}-title`}>{confirmText.title}</p>
       <ul className="perm-items" id={`${confirmId}-lines`}>{confirmText.lines.map((line) => <li key={line}>{line}</li>)}</ul>
       <div className="perm-actions">
-        <button type="button" className="btn primary small" disabled={saving} onClick={() => { const value = pendingCloud; setPendingCloud(null); void run(() => api.selectModel(value)); }}>Use this cloud model</button>
+        <button type="button" className="btn primary small" disabled={saving} onClick={() => { const value = pendingCloud; setPendingCloud(null); void select(value); }}>Use this cloud model</button>
         <button type="button" ref={stayRef} className="btn small" onClick={() => setPendingCloud(null)}>Stay on this PC</button>
       </div>
     </section>
@@ -179,9 +192,10 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
 
   const modelControl = (
     <>
+      {picked && saving && picked !== menu.selected && !isCloudValue(picked) && <span className="ctl-note" role="status">Getting it ready, up to a minute or two. Until then the old model answers.</span>}
       <label className="sr-only" htmlFor="v2-model">Model for your next message</label>
       <select id="v2-model" ref={modelRef} className="ctl-select" title="Model for your next message. Auto lets Pandesh pick for each request; Activity shows which model answered."
-        value={pendingCloud ?? menu.selected} disabled={Boolean(modelLocked)} onChange={(e) => chooseModel(e.target.value)}
+        value={pendingCloud ?? picked ?? menu.selected} disabled={Boolean(modelLocked)} onChange={(e) => chooseModel(e.target.value)}
         onFocus={refreshEngines} onMouseDown={refreshEngines}>
         {menu.options.filter((o) => o.group === 'auto').map((o) => <option key={o.value} value={o.value} disabled={o.disabled} title={o.hint}>{o.label}</option>)}
         {/* Build 249: one group per local engine (Ollama, llama-swap, any configured OpenAI-compatible server). */}

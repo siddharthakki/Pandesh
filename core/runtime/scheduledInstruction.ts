@@ -13,7 +13,7 @@ import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { deriveResultStatus, INTERRUPTED_PREFIX } from '../domain/resultStatus';
 import { verifyGrantRun, verifyRoutineSemantics } from '../domain/routineWriteGrants';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
-import { endRun, holdRun, markSubmitted, runKey, runningRuns, stoppedByPerson, waitingRuns, type ScheduledRun } from '../domain/scheduledRuns';
+import { endRun, holdRun, lastAttemptOf, markSubmitted, runKey, runningRuns, stoppedByPerson, waitingRuns, type ScheduledRun } from '../domain/scheduledRuns';
 import { catchUpWindowMs, getScheduledTask, recordScheduledRun, type ScheduledTaskRecord } from '../domain/scheduledTasks';
 import { submitRequest } from '../domain/submission';
 import { modelSelectionFor } from '../api/modelSelectionRoutes';
@@ -51,9 +51,9 @@ export function currentSelectedModel(db: CoreDatabase, broadcaster: EventBroadca
 
 /** The tools scheduled runs really use to look something up (counted over three weeks of use, 2026-12-22). A name that is not here counts as an effect. */
 const LOOKS_ONLY = /^(?:get|list|read|search|find)_|^(?:system|port)_list_|^(?:web_research|gmail_search|calendar_list_events|system_hardware_telemetry|activity_report|personal_overview)$/;
-/** True when every tool the attempt called looks something up or keeps Pandesh's own records, so doing the run again repeats no effect. */
+/** True when every tool the attempt called looks something up or keeps Pandesh's own records, so doing the run again repeats no effect. Every attempt of the request counts. */
 export function changedNothing(db: CoreDatabase, attemptId: string): boolean {
-  return db.all<{ toolName: string }>('SELECT DISTINCT toolName FROM tool_invocations WHERE attemptId = ?', [attemptId])
+  return db.all<{ toolName: string }>('SELECT DISTINCT toolName FROM tool_invocations WHERE attemptId IN (SELECT id FROM attempts WHERE requestId = (SELECT requestId FROM attempts WHERE id = ?))', [attemptId])
     .every(({ toolName }) => isBookkeepingTool(toolName) || (LOOKS_ONLY.test(toolName) && !isMutatingToolName(toolName)));
 }
 
@@ -169,14 +169,15 @@ export class ScheduledInstructionRunner {
 
   /** An open run of an earlier process: started if its attempt never began, settled if it ended, left alone while it waits for the person. */
   private adopt(run: ScheduledRun): void {
-    const status = this.db.get<{ status: string }>('SELECT status FROM attempts WHERE id = ?', [run.state.attemptId])?.status;
-    if (status === 'created') return this.execute(run, folderOf(getScheduledTask(this.db, run.taskId)));
+    const status = this.db.get<{ status: string }>('SELECT status FROM attempts WHERE id = ?', [lastAttemptOf(this.db, run.state.attemptId!)])?.status;
+    if (status === 'created' && lastAttemptOf(this.db, run.state.attemptId!) === run.state.attemptId) return this.execute(run, folderOf(getScheduledTask(this.db, run.taskId)));
     if (!status || ['completed', 'failed', 'cancelled'].includes(status)) this.settle(run);
   }
 
   private settle(run: ScheduledRun): void {
     const { db } = this;
-    const attemptId = run.state.attemptId!;
+    // Judged by the attempt that ended it: a run whose first model failed and whose second one did the work is done.
+    const attemptId = lastAttemptOf(db, run.state.attemptId!);
     const task = getScheduledTask(db, run.taskId);
     const workspaceRoot = folderOf(task);
     try {
@@ -191,9 +192,8 @@ export class ScheduledInstructionRunner {
       }
     } catch { /* the audit record is best effort; the grant-use rows stay */ }
 
-    const row = db.get<{ status: string; failureReason: string | null; taken: number; tools: number }>(
-      `SELECT status, failureReason, (SELECT COUNT(*) FROM attempts n WHERE n.predecessorAttemptId = a.id) AS taken,
-         (SELECT COUNT(*) FROM tool_invocations t WHERE t.attemptId = a.id) AS tools FROM attempts a WHERE id = ?`, [attemptId]);
+    const row = db.get<{ status: string; failureReason: string | null; tools: number }>(
+      `SELECT status, failureReason, (SELECT COUNT(*) FROM tool_invocations t JOIN attempts x ON x.id = t.attemptId WHERE x.requestId = a.requestId) AS tools FROM attempts a WHERE id = ?`, [attemptId]);
     if (!row) return this.end(run, 'failed', 'Its task is no longer on record.');
     // A run that answered without calling a single tool did nothing (day 5 of the grant evaluation: a routine ended
     // "completed" with no write). Nothing ran, so repeating it once is safe; a second empty run is reported.
@@ -208,7 +208,7 @@ export class ScheduledInstructionRunner {
     }
     // Nothing had happened yet, so the same run is given back and tried again later, at most twice: the model was not up or was
     // busy (half of the failed 07:00 briefings, 2026-12-22), or Pandesh was restarted while the run was only looking things up.
-    if (row.status === 'failed' && row.taken === 0 && run.state.waits < MODEL_WAIT_TRIES) {
+    if (row.status === 'failed' && run.state.waits < MODEL_WAIT_TRIES) {
       const noModel = row.tools === 0 && modelWasUnavailable(row.failureReason);
       const cutOff = !noModel && (row.failureReason ?? '').startsWith(INTERRUPTED_PREFIX) && changedNothing(db, attemptId);
       if (noModel || cutOff) {

@@ -27,6 +27,7 @@ export interface ToolGroup {
 
 import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './makeIntent';
 import { asksWhatIsInFront } from './screenClaims';
+import { appNamedForWork } from './appNames';
 
 /** Drawing in a Windows drawing app ("open paint and draw a house", "draw it in Paint"). */
 export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsoft\s+)?paint\b|paint\s*(?:app|\.exe)\b|mspaint)\b/i;
@@ -44,7 +45,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     short: 'disks, hardware, processes, screen, apps, updates',
     purpose: 'this PC: disks and free space, hardware and GPU, processes, services and listening ports, screen and windows (screenshot, list, click and type in apps), installed software and where an app is, available software updates and what Pandesh can do',
     // Locating an app: "find/where … app|program" (not "write a program"), and a short "where is X?" question.
-    pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|(?<!cloud |online )storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|file explorer|windows explorer|explorer window|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions? (?:of|number)|(?:app|software|windows|driver|program|browser|bios|firmware) versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
+    pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|(?<!cloud |online )storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|(?:open|running) (?:apps?|programs?|windows?)|(?:apps?|programs?) (?:are |is |do i have |have an )?(?:open|running)|connected accounts?|accounts? (?:are )?connected|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|file explorer|windows explorer|explorer window|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions? (?:of|number)|(?:app|software|windows|driver|program|browser|bios|firmware) versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
   },
   controls: {
     short: 'volume, brightness, play music or videos',
@@ -409,6 +410,8 @@ export function groupsForText(text: string): Set<string> {
   const asked = scrubMentions(text);
   for (const [group, spec] of Object.entries(TOOL_GROUPS)) if (spec.pattern.test(MENTION_SENSITIVE.has(group) ? asked : text)) groups.add(group);
   if (asksWhatIsInFront(text)) groups.add('pc');
+  // Any app installed here counts as "this PC", not only the ones the wording above names.
+  if (appNamedForWork(text)) groups.add('pc');
   // Build 255: a page, site or game to build is checked by running it, which lives in the browser group.
   if (BUILD_WEB_REQUEST.test(asked)) groups.add('browser');
   // Owner run 2026-12-03: "open paint and draw a nice mountain scene" got an Image Studio picture instead of a drawing in

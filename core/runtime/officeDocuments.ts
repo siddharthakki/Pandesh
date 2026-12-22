@@ -103,8 +103,9 @@ export function inconsistentFormulas(cells: Array<{ row: number; col: number; fo
 /**
  * Evaluates a formula over one sheet: numbers, cell refs, ranges, + - * / ^, parentheses, SUM/AVERAGE/MIN/MAX/COUNT/
  * PRODUCT and ROUND(x, n). Anything else returns null (Excel computes it on open; Pandesh says it is unchecked).
+ * `value` throws for a cell whose content is not known here: the formula that needs it is then not known either.
  */
-export function evaluateFormula(formula: string, value: (row: number, col: number) => number | null): number | null {
+export function evaluateFormula(formula: string, value: (row: number, col: number, inRange?: boolean) => number | null): number | null {
   const src = formula.replace(/^=/, '').trim();
   let i = 0;
   const peek = () => src[i];
@@ -114,7 +115,7 @@ export function evaluateFormula(formula: string, value: (row: number, col: numbe
     const p = cellRef(a); const q = cellRef(b);
     if (!p || !q) fail();
     const out: number[] = [];
-    for (let r = Math.min(p![0], q![0]); r <= Math.max(p![0], q![0]); r += 1) for (let c = Math.min(p![1], q![1]); c <= Math.max(p![1], q![1]); c += 1) { const v = value(r, c); if (v !== null) out.push(v); }
+    for (let r = Math.min(p![0], q![0]); r <= Math.max(p![0], q![0]); r += 1) for (let c = Math.min(p![1], q![1]); c <= Math.max(p![1], q![1]); c += 1) { const v = value(r, c, true); if (v !== null) out.push(v); }
     return out;
   };
   const args = (): number[] => {
@@ -163,19 +164,26 @@ export function evaluateFormula(formula: string, value: (row: number, col: numbe
   }
 }
 
-/** Every formula's result on a sheet, computed in dependency order (repeated passes; cycles stay null). */
+/**
+ * Every formula's result on a sheet, computed in dependency order (repeated passes). null = not known here: a function or a
+ * sheet Pandesh does not evaluate, a cycle, or a formula that depends on one of those (2026-12-22: such a cell counted as 0,
+ * and a correct workbook with lookups was reported as wrong).
+ */
 export function computeSheet(rows: CellInput[][]): Map<string, number | null> {
   const results = new Map<string, number | null>();
-  const value = (r: number, c: number): number | null => {
+  const unknown = (): never => { throw new Error('not known here'); };
+  const value = (r: number, c: number, inRange = false): number | null => {
     const cell = rows[r - 1]?.[c - 1];
     if (typeof cell === 'number') return cell;
     if (typeof cell === 'string' && /^-?\d+(?:\.\d+)?$/.test(cell.trim())) return Number(cell);
-    if (cell && typeof cell === 'object') return results.get(`${r}:${c}`) ?? null;
+    if (cell && typeof cell === 'object') return results.get(`${r}:${c}`) ?? unknown();
+    // Excel skips text and TRUE/FALSE in a range; in arithmetic text is an error and TRUE is 1, which is Excel's to say.
+    if (!inRange && (typeof cell === 'boolean' || (typeof cell === 'string' && cell !== ''))) return unknown();
     return null;
   };
   const formulas: Array<[number, number, string]> = [];
   rows.forEach((row, r) => row.forEach((cell, c) => { if (cell && typeof cell === 'object' && typeof cell.formula === 'string') formulas.push([r + 1, c + 1, cell.formula]); }));
-  for (let pass = 0; pass < 6; pass += 1) {
+  for (let pass = 0; pass < 50; pass += 1) {
     let changed = false;
     for (const [r, c, f] of formulas) {
       const v = evaluateFormula(f, value);

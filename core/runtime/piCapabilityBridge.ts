@@ -27,6 +27,7 @@ import { groupsForText } from './chatToolSelection';
 import { asksWhatIsInFront } from './screenClaims';
 import { BUILD_WEB_REQUEST } from './makeIntent';
 import type { CapabilityInventory } from './capabilityInventory';
+import { appNamedForWork } from './appNames';
 import type { PublicWebFacts } from '../domain/publicWebRead';
 
 export interface PiCapabilityBridge {
@@ -168,6 +169,9 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
   if (/\b(?:notepad|calculator|rechner|paint|wordpad|microsoft\s+word|excel|powerpoint|outlook|onenote|snipping\s+tool|operate|click(?:ing)?\s+(?:on|the)|type\s+(?:in|into)|my\s+(?:chrome|browser)|in\s+chrome|(?:using|with)\s+chrome)\b/i.test(text)) {
     caps.add('operator');
   }
+
+  // The same for any other app that is really installed here ("cut the first minute in Audacity").
+  if (appNamedForWork(text)) caps.add('operator');
 
   // Image creation / editing / studio
   if (/\b(?:image|photo|picture|artwork|illustration|drawing|render|generate (?:an? )?image|edit (?:the |this )?image)\b/i.test(text)) {

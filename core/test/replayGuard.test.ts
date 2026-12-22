@@ -3,7 +3,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
+import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, unreadEarlierWrite, completeFromCutOff, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
 import { REFUSED_PATTERN } from '../runtime/turnOutcome';
 import { openDatabase } from '../db/connection';
 import { runMigrations } from '../db/migrations';
@@ -45,6 +45,64 @@ describe('resource canonicalisation', () => {
     completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't' } as any);
     expect(findPriorTwin(db, second.id, 'write_file', { content: 'a', filePath: path.join(ws, 'sub', '..', 'sub', 'a.txt') }, ws)?.kind).toBe('done');
     expect(findPriorTwin(db, second.id, 'write_file', { content: 'b', filePath: 'sub/a.txt' }, ws)).toBeNull();
+  });
+});
+
+describe('a file the cut-off attempt had already written', () => {
+  const ws = () => path.join(dir, 'ws'); const file = () => path.join(ws(), 'comparison.md');
+  const wrote = (attemptId: string, tool = 'write_file') => { const inv = startToolInvocation(db, { attemptId, toolName: tool, argsSummary: { filePath: 'comparison.md', content: 'first' }, actor: 't' }); completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't' } as any); };
+  const ask = (id: string) => unreadEarlierWrite(db, id, { filePath: './comparison.md', content: 'second, other words' }, ws());
+  beforeEach(() => { fs.mkdirSync(ws()); fs.writeFileSync(file(), 'first'); });
+  it('must be read before it is written again; after that the write may run', () => {
+    const { first, second } = chain(); wrote(first.id);
+    expect(ask(second.id)).toMatch(/already written.*read_file/);
+    wrote(second.id, 'read_file');
+    expect(ask(second.id)).toBeNull();
+  });
+  it('a document over the storage bound is recognised too: its path is kept, its content is not', () => {
+    const { first, second } = chain(); const big = 'x'.repeat(80_000);
+    const inv = startToolInvocation(db, { attemptId: first.id, toolName: 'write_file', argsSummary: { filePath: 'comparison.md', content: big }, actor: 't' });
+    completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't' } as any);
+    const stored = JSON.parse((db.get('SELECT argsSummary FROM tool_invocations WHERE id = ?', [inv.id]) as { argsSummary: string }).argsSummary);
+    expect(stored).toMatchObject({ truncated: true, filePath: 'comparison.md' }); expect(stored.content).toBeUndefined();
+    expect(ask(second.id)).toMatch(/already written/);
+    expect(findPriorTwin(db, second.id, 'write_file', { content: big, filePath: 'comparison.md' })?.kind).toBe('done'); // the hash still decides
+  });
+  it.each([['NOT DONE: the owner declined this write', null], ['Successfully wrote file: comparison.md', /already written/]])('a write that ended with "%s"', (result, expected) => {
+    const { first, second } = chain(); wrote(first.id);
+    const inv = (db.get('SELECT id FROM tool_invocations WHERE attemptId = ?', [first.id]) as { id: string }).id;
+    db.run('UPDATE tool_execution_journal SET resultText = ? WHERE invocationId = ?', [result, inv]);
+    if (expected) expect(ask(second.id)).toMatch(expected); else expect(ask(second.id)).toBeNull();
+  });
+  it('a file whose text says "declined" still counts as read', () => {
+    const { first, second } = chain(); wrote(first.id); wrote(second.id, 'read_file');
+    const inv = (db.get('SELECT id FROM tool_invocations WHERE attemptId = ?', [second.id]) as { id: string }).id;
+    db.run('UPDATE tool_execution_journal SET resultText = ? WHERE invocationId = ?', ['The offer was declined.', inv]);
+    expect(ask(second.id)).toBeNull();
+  });
+  it('is complete without a name in the brief only when everything the cut-off attempt wrote is still there and was read', () => {
+    const { first, second } = chain(); const brief = 'Create the documents in the folder.';
+    const call = (id: string, tool: string, name: string) => { const inv = startToolInvocation(db, { attemptId: id, toolName: tool, argsSummary: { filePath: name, content: 'x' }, actor: 't' }); completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't' } as any); };
+    const done = () => completeFromCutOff(db, second.id, brief, ws()).map((f) => path.basename(f));
+    wrote(first.id); expect(done()).toEqual([]); // not read yet
+    wrote(second.id, 'read_file'); expect(done()).toEqual(['comparison.md']);
+    fs.writeFileSync(path.join(ws(), 'two.md'), 'x'); call(first.id, 'write_file', 'two.md'); expect(done()).toEqual([]); // the second one not read
+    call(second.id, 'read_file', 'two.md'); expect(done().sort()).toEqual(['comparison.md', 'two.md']);
+    fs.rmSync(path.join(ws(), 'two.md')); expect(done()).toEqual([]); // the second one gone since
+  });
+  it('does not stand in the way of anything else', () => {
+    const { first, second } = chain();
+    expect(ask(second.id)).toBeNull(); // the earlier attempt never wrote it
+    wrote(first.id);
+    expect(ask(first.id)).toBeNull(); // nothing came before
+    expect(unreadEarlierWrite(db, second.id, { filePath: 'other.md' }, ws())).toBeNull();
+    db.run("UPDATE attempts SET failureReason = 'Partly done: still missing x' WHERE id = ?", [first.id]);
+    expect(ask(second.id)).toBeNull(); // judged wrong: it may be done anew
+    db.run("UPDATE attempts SET failureReason = 'Interrupted: restart' WHERE id = ?", [first.id]);
+    fs.utimesSync(file(), new Date(), new Date(Date.now() + 60_000));
+    expect(ask(second.id)).toBeNull(); // changed since (the other rules decide)
+    fs.rmSync(file());
+    expect(ask(second.id)).toBeNull(); // gone
   });
 });
 

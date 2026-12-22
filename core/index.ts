@@ -95,6 +95,8 @@ import { localRerouteEnvironment } from './runtime/autoRerouteRuntime';
 import { localInstalledModels } from './runtime/escalation';
 import { residentModels } from './runtime/ollamaResidency';
 import { warmChatModelOnce } from './runtime/modelWarmup';
+import { appList } from './runtime/appNames';
+import { collectPcNow } from './runtime/pcNow';
 import { KandevClient, stopStartedKandev } from './runtime/kandev/kandevClient';
 import { startWorkerHost } from './runtime/kandev/workerHost';
 import { hasConnectorPermission, setConnectorPermission } from './domain/connectors';
@@ -104,7 +106,7 @@ import { createHouseholdCapabilityAdapter } from './runtime/householdCapability'
 import { createMediaProductionAdapter } from './runtime/mediaProduction';
 import { createBlenderCapabilityAdapter } from './runtime/blenderCapability';
 import { createWindowsControlsCapabilityAdapter } from './runtime/windowsControls';
-import { interruptRunningMissionsOnBoot, missionsToResumeOnBoot, reopenMission } from './domain/missions';
+import { interruptRunningMissionsOnBoot, missionsToResumeOnBoot, reopenMission, reportInterruptedMissions } from './domain/missions';
 import { createWorkshopCapabilityAdapter } from './runtime/workshopCapability';
 import { activeCompanionDeviceCount } from './domain/companionSync';
 import { listHouseholdRoutines } from './domain/householdRoutines';
@@ -387,7 +389,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
 
   // n8n (local, through its instance-level MCP server): four allowlisted tools; runs ask for approval unless the workflow is tagged pandesh-readonly.
   const n8n = createN8nCapabilityAdapter();
-  const registry = new GovernedCapabilityRegistry()
+  const registry: GovernedCapabilityRegistry = new GovernedCapabilityRegistry()
     .register(createWorkspaceCapabilityAdapter())
     .register(research)
     .register(memory)
@@ -420,6 +422,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
   .register(createIntelligenceScoutCapabilityAdapter({ dataDir, db, scout }))
     .register(createCapabilityInventoryAdapter({
       db, connectors,
+      pcNow: () => collectPcNow({ db, connectors, toolHealth: () => ({ total: registry.definitions().length, health: registry.healthSnapshot() }) }),
       companionDevices: () => activeCompanionDeviceCount(db),
       scheduledRoutines: () => listHouseholdRoutines(db, 0).filter((r) => r.enabled).length,
     }))
@@ -676,6 +679,8 @@ async function main(): Promise<void> {
     };
     const warmTimer = setTimeout(() => warm(0), 10_000);
     warmTimer.unref();
+    // The installed apps, read once after start (names only, in memory), so the first "open ..." does not wait for Windows.
+    if (process.platform === 'win32') setTimeout(() => { void appList().catch(() => undefined); }, 15_000).unref();
     // Build 277: start the worker coordinator (Kandev) once after start, so the first Room request does not wait for it and its agent
     // probe ("claude is not usable in Kandev: probing"). Nothing runs in it; a PC without the launcher just logs why.
     if (process.env.KARKEDIKHA_KANDEV_AUTOSTART !== '0') {
@@ -705,6 +710,7 @@ async function main(): Promise<void> {
       try { reopenMission(db, id, { automatic: true }); api.executor.missions().start(id); redactedLog(`boot reconciliation: mission ${id} continues from its first unfinished step (automatic, once)`); }
       catch (err) { redactedLog(`boot reconciliation: mission ${id} was not continued: ${err instanceof Error ? err.message : String(err)}`); }
     }
+    for (const id of reportInterruptedMissions(db)) redactedLog(`boot reconciliation: mission ${id} stays interrupted; the person was told how to continue it`);
   } catch { /* a database from before missions */ }
 
   // Reap host browsers left behind when a previous Core process crashed. Uses
@@ -793,7 +799,7 @@ async function main(): Promise<void> {
   // Not awaited: DPAPI runs in a PowerShell child and took ~50 s on Build 181's first starts. Phone sync starts when it is
   // ready; Core is usable from the moment it listens.
   void companion.apply().catch((err) => redactedLog(`companion: ${err instanceof Error ? err.message : String(err)}`));
-  watchEventLoopStalls(redactedLog, { label: 'core' });
+  watchEventLoopStalls(redactedLog, { label: 'core', explain: true });
   // A freeze is reported while it lasts (from a worker thread), naming the child process that holds the loop.
   // Optional: when a worker cannot be created (low memory, code generation disallowed), Core runs on without it.
   startFrozenLoopWatchdogSafely(redactedLog, { label: 'core' });
