@@ -11,6 +11,10 @@
  *  - the previous turn of this chat did not finish and did not think: the new message is most likely the retry.
  * Thinking is used at most once in a row for a failure: a deep turn that also fails does not make the next one deep,
  * so the cost cannot repeat on a loop of failures.
+ *
+ * The other local engines (OpenAI-compatible: llama-swap, Strata, LocalAI) have no `think` field. There the same decision
+ * picks the request's reasoning_effort: "low" on the fast lane, "medium" on the deep lane, never higher
+ * (piCloudTarget.localEngineReasoningEffort). The lane is recorded for those turns too, so "once in a row" holds there.
  */
 import type { CoreDatabase } from '../db/connection';
 
@@ -39,10 +43,17 @@ export interface ReasoningLaneFacts {
 }
 
 /** An explicit request to think, not a guess at difficulty. Kept to words that ask for thinking itself. */
-const ASKED_TO_THINK = /\b(?:think(?:ing)?\s+(?:it\s+|this\s+|that\s+)?(?:through|over|carefully|hard(?:er)?|deeply|step[- ]by[- ]step)|take\s+your\s+time|reason\s+(?:it\s+|this\s+)?(?:through|out|carefully|step[- ]by[- ]step)|step[- ]by[- ]step|think\s+harder)\b/i;
+const ASKED_TO_THINK = /\b(?:think(?:ing)?\s+(?:it\s+|this\s+|that\s+)?(?:through|over|carefully|hard(?:er)?|deeply|step[- ]by[- ]step)|take\s+your\s+time|reason\s+(?:it\s+|this\s+)?(?:through|out|carefully|step[- ]by[- ]step)|think\s+harder)\b/i;
+/**
+ * "Step by step" asks for thinking only when it belongs to thinking, reasoning or working something out ("work it out
+ * step by step", "solve this step by step", "think about it step by step"). "Give me step-by-step install instructions"
+ * asks for a kind of ANSWER (instructions, a guide, a tutorial, a plan, a recipe, an explanation), not for thinking.
+ */
+const STEPWISE_THINKING = /\b(?:think(?:ing)?|reason(?:ing)?|work(?:ing)?\s+(?:it|this|that|them|things)\s+out|work(?:ing)?\s+through|figur(?:e|ing)\s+(?:it|this|that)\s+out|solv(?:e|ing)|deriv(?:e|ing)|calculat(?:e|ing)|prov(?:e|ing))\b[^.?!\n]{0,40}?\bstep[- ]by[- ]step\b(?!\s+(?:\w+\s+){0,2}(?:instructions?|guides?|tutorials?|plans?|recipes?|explanations?|walk[- ]?throughs?|directions|how[- ]?to|manuals?|checklists?|lists?))/i;
 
 export function askedToThink(text: string): boolean {
-  return ASKED_TO_THINK.test(String(text ?? ''));
+  const said = String(text ?? '');
+  return ASKED_TO_THINK.test(said) || STEPWISE_THINKING.test(said);
 }
 
 export function decideReasoningLane(facts: ReasoningLaneFacts): ReasoningLaneDecision {
