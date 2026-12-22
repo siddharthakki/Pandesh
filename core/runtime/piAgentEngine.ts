@@ -182,6 +182,7 @@ import { checkGrantForWrite, countDirectoryEntries, grantContentDigest, recordGr
 import { AUTHORIZE_MISSION_TOOL,buildWorkspaceWriteEnvelope, createPendingMissionAuthorization, evaluateAuthorizedDispatch, evaluateMissionAction, getMissionAuthorization, markMissionAuthorized, markMissionRejected, protectedWriteReason, recordAuthorizedAction } from './missionAuthorization';
 import { NON_WORKSPACE_MARKERS } from '../domain/taskToolSurface';
 import { readAgentReachConfig, runAgentReach, validateAgentReachCall } from './agentReachTool';
+import { TOOLS_NEED_TEMPLATE_PATTERN } from '../platform/autoReroute';
 import { readSkill, selectSkillsForTurn } from '../platform/skills/skillService';
 import { acceptPromotion, learnFromAttempt, promotionCardText, recordOffer, settleSkillUses, skillLifecycle } from './skillLearning';
 import { takeNextTurnSkill } from '../platform/skills/skillAdmin';
@@ -10587,7 +10588,7 @@ ${screenCorrection}`;
         : lastCall?.status === 'error'
         ? /^no output from Ollama/.test(lastCall.error ?? '')
           ? `The local model (Ollama) stopped responding before a reply was generated: ${lastCall.error}`
-          : /does not support tools|tools? param requires/i.test(lastCall.error ?? '')
+          : /does not support tools/i.test(lastCall.error ?? '') || TOOLS_NEED_TEMPLATE_PATTERN.test(lastCall.error ?? '')
             ? `${selectedModel} cannot use tools, so Ollama refused this turn (the connection was fine): ${lastCall.error}`
           : (() => {
             const failure = describeOllamaCallFailure(lastCall.error);

@@ -135,6 +135,8 @@ describe('provider capability refusal is a reroutable, pre-mutation model failur
     // Ollama 0.40.25, 2026-12-22, word for word; and what the turn then says to the person.
     expect(classifyFailureFingerprint('tools param requires --jinja flag')).toBe('model_capability_unsupported');
     expect(classifyFailureFingerprint('some:model cannot use tools, so Ollama refused this turn (the connection was fine): tools param requires --jinja flag')).toBe('model_capability_unsupported');
+    for (const badCall of ['tool param requires a string', 'tools parameter requires a schema', 'validation failed: run_command tool param requires path'])
+      expect(classifyFailureFingerprint(badCall), badCall).not.toBe('model_capability_unsupported');
     expect(classifyFailureFingerprint('incompatible generation protocol')).toBe('model_capability_unsupported');
     expect(classifyFailureFingerprint('validation failed: tests red')).toBeUndefined();
   });
