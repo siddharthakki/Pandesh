@@ -189,6 +189,10 @@ function ignoringEscapes(text: string, lines: Line[], find: string, replace: str
   if (/[\r\n]/.test(find) || unescapeText(find) === find) return [];
   // A replace with real line breaks AND written escapes may mean the escapes (a string in code): do not guess.
   if (/[\r\n]/.test(replace) && unescapeText(replace) !== replace) return [];
+  // An escape that only the new text has can be meant as it stands: print(\"hi\") becomes print(\"a\\nb\"). Refused, and the model quotes again.
+  const kinds = (s: string) => new Set([...s.matchAll(ESCAPE)].map((m) => m[1]));
+  const quoted = kinds(find);
+  if ([...kinds(replace)].some((k) => !quoted.has(k))) return [];
   return ignoringLineEnds(text, lines, unescapeText(find), unescapeText(replace));
 }
 

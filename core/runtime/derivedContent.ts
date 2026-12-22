@@ -20,6 +20,8 @@ export const FACTS_NOT_CHECKED = 'whether what it says agrees with the files it 
 const DOCUMENT = /\.(?:md|markdown|txt|csv|tsv|rtf|docx|xlsx|xlsm|pptx|odt|ods|pdf|html?)$/i;
 const CODE = /\.(?:m?[jt]sx?|cjs|py|java|kt|cs|cpp|cc?|h|go|rs|rb|php|swift|sh|ps1|sql|css)$/i;
 const CONTENT_READS: ReadonlySet<string> = new Set(['read_file', 'read_file_outside_workspace', 'document_read', 'document_ocr', 'gmail_read_attachment', 'drive_read_file']);
+/** Mails, web pages, the calendar and searches also give figures. They name no file that was read, so they count by what they returned, and only for figures. */
+const OTHER_READS: ReadonlySet<string> = new Set(['gmail_read_thread', 'gmail_search', 'gmail_inbox', 'gmail_analyze_inbox', 'gmail_contract_extraction', 'calendar_list_events', 'drive_search', 'browser_read', 'web_research', 'governed_research', 'search_content', 'search_second_brain']);
 const COMMANDS = /^(?:run_checks|run_command)$/;
 const MAX_TEXT = 2 * 1024 * 1024;
 
@@ -63,12 +65,15 @@ export function notCompared(db: CoreDatabase, attemptId: string, input: { made: 
   const refsOf = (r: Row, roles: string[]) => parse<JournalRef[]>(r.refsJson, []).filter((x) => (x.kind === 'file' || x.kind === 'document') && x.id && roles.includes(x.role)).map((x) => String(x.id));
   const isMade = (f: string) => made.has(key(f)) || (!path.win32.isAbsolute(f) && madeNames.has(path.win32.basename(key(f))));
   const sources = rows.some((r) => CONTENT_READS.has(r.toolName) && refsOf(r, ['read']).some((f) => !isMade(f)));
+  // A search that found a figure only in the document itself was made to find the place to change.
+  const figuresFromElsewhere = !sources && rows.some((r) => OTHER_READS.has(r.toolName) && figuresIn(String(r.resultText ?? '').split('\n')
+    .filter((line) => r.toolName !== 'search_content' || ![...madeNames].some((n) => line.toLowerCase().includes(n))).join('\n')).size > 0);
   // Moving and copying write nothing new.
   const written = rows.filter((r) => r.toolName !== 'move_file' && r.toolName !== 'copy_file').flatMap((r) => refsOf(r, ['created', 'modified'])).map((f) => path.win32.basename(key(f)));
   const own = documents.filter((f) => written.includes(path.win32.basename(key(f))));
   const byCommand = rows.some((r) => COMMANDS.test(r.toolName) && !isNonMutatingShellCommand(String(parse<{ command?: string }>(r.argsJson, {}).command ?? '')))
     ? documents.filter((f) => !rows.some((r) => refsOf(r, ['created', 'modified']).some((x) => path.win32.basename(key(x)) === path.win32.basename(key(f))))) : [];
-  const derived = [...(sources ? own : []), ...byCommand];
+  const derived = [...(sources || figuresFromElsewhere ? own : []), ...byCommand];
   if (!derived.length) return null;
 
   const known = figuresIn(input.requestText);
@@ -87,7 +92,7 @@ export function notCompared(db: CoreDatabase, attemptId: string, input: { made: 
     figures += open.length; if (all.length && !open.length) proven = true;
   }
   if (figures) return FIGURES_NOT_CHECKED;
-  if (codeChecked && !unread) return null;
+  if ((codeChecked || (figuresFromElsewhere && !byCommand.length)) && !unread) return null;
   // All its figures were recomputed or given: then the figures are not the open point; a text without any figure still says something about its sources.
   return proven && !unread && rows.some((r) => r.toolName === 'prove_figures') ? null : FACTS_NOT_CHECKED;
 }

@@ -55,6 +55,7 @@ const REFUSED: Array<[string, string, string, string, 'anchor_not_found' | 'anch
   ['other spacing inside a line', 'a  =  1\n', 'a = 1', 'a = 2', 'anchor_not_found'],
   ['not inside a word', 'max = 1\n', 'x = 1  ', 'x = 2', 'anchor_not_found'],
   ['stray spaces in the quote mean the line ends there', 'return value\n', 'return  ', 'yield', 'anchor_not_found'],
+  ['a written escape only the new text has', 'print("hi")\n', 'print(\\"hi\\")', 'print(\\"a\\nb\\")', 'anchor_not_found'],
   ['written escapes next to real line breaks', 'a\nb\n', 'a\\nb', 'print("\\n")\nb', 'anchor_not_found'],
   ['a new line that cannot be moved the same way', '    a()\n    b()\n', '\t\ta()\n\t\tb()', 'c()', 'anchor_not_found'],
   ['only blanks', 'a\nb\n', '   \n  ', 'x', 'anchor_not_found'],
