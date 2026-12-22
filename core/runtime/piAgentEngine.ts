@@ -258,7 +258,7 @@ import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAcce
 import { buildOpenInMyBrowserUrl } from './openInMyBrowser';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
 import { taughtRoutinesFact, extractTaughtRoutine } from '../domain/taughtRoutines';
-import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
+import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, LIST_START_REASK, LIST_TURN_FACT, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork, wantsListWork } from './missionTools';
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
 import { drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
 import { searchContent, findFiles } from './fastFiles';
@@ -7813,7 +7813,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
       } catch { /* a hint only; the turn runs without it */ }
     }
-    if (backgroundAsked) addTurnFact('BACKGROUND WORK REQUESTED: the user wants this done while they keep talking to you. Plan it now with mission_start (it is the only way to work in the background; your other tools are withheld for this turn so the conversation is not held up), then tell them what you started.');
+    const listAsked = backgroundAsked && wantsListWork(ctx.currentMessage ?? requestText);
+    if (listAsked) addTurnFact(LIST_TURN_FACT);
+    else if (backgroundAsked) addTurnFact('BACKGROUND WORK REQUESTED: the user wants this done while they keep talking to you. Plan it now with mission_start (it is the only way to work in the background; your other tools are withheld for this turn so the conversation is not held up), then tell them what you started.');
     // Personal Context mission: what Core knows about the user (facts with their source, goals, ranked deadlines, failed
     // actions), chosen by relevance to this message, so the user never has to explain it again. Main assistant only;
     // a model that does not run on this PC gets a one-line notice instead of the content.
@@ -9425,7 +9427,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'background_mission_not_started', { model: selectedModel, replyPreview: finalReply.slice(0, 160) }, actor);
       try {
         const floor = agent.state.messages.length;
-        await promptWithinBudget(MISSION_START_REASK);
+        await promptWithinBudget(listAsked ? LIST_START_REASK : MISSION_START_REASK);
         await agent.waitForIdle();
         const retried = lastAssistantTextFrom(floor);
         if (retried) finalReply = retried;

@@ -161,12 +161,28 @@ export function wantsBackgroundWork(request: string | null | undefined, state: {
   const text = String(request ?? '').replace(/\s+/g, ' ').trim();
   if (text.length < 40) return false;
   if (/\b(?:don't|do not|no need to|not)\b[^.?!]{0,30}\b(?:background|meanwhile)\b/i.test(text)) return false;
-  if (ASKS_FOR_BACKGROUND.test(text)) return true;
+  if (ASKS_FOR_BACKGROUND.test(text) || wantsListWork(request)) return true;
   // "While that runs: what is the capital of Japan?" points at work that is already running (Build 180 in production:
   // the question started a second, duplicate mission and was never answered). With a mission running, such a phrase
   // alone asks for nothing new; with none running, it describes how the work in this very message should be done.
   return !state.missionRunning && REFERS_TO_RUNNING_WORK.test(text);
 }
+
+/**
+ * The user gives several numbered jobs and says to work through them, or that they will be away meanwhile. Done in the chat, the first card
+ * would wait for a person who is not there (live 2026-12-22: "work through this list ... I will not be here" stopped after a minute at the card
+ * for the first of twelve files). A list asks once at its start. At least two numbered jobs, each on its own line: a question that contains
+ * the word "list" is none.
+ */
+export function wantsListWork(request: string | null | undefined): boolean {
+  const text = String(request ?? '');
+  if ((text.match(/^[ \t]*(?:\d{1,2}[.)]|[-*])[ \t]+\S.{8,}$/gm) ?? []).length < 2) return false;
+  const words = text.replace(/\s+/g, ' ');
+  if (/\b(?:don't|do not|not)\b[^.?!]{0,30}\b(?:start|begin|do (?:any|it|them) yet|in the background|as a list)\b/i.test(words)) return false;
+  return /\b(?:work|go|get) (?:your way )?through (?:this|these|the|my|the following) (?:\w+ )?(?:list|jobs?|tasks?|items?|points?)\b/i.test(words)
+    || /\bone after (?:another|the other)\b/i.test(words) || AWAY.test(words);
+}
+const AWAY = /\bI(?: am|'m|’m| will be|'ll be|’ll be)? (?:(?:will not|won't|won’t) be (?:here|there|around|at (?:my|the) (?:pc|computer|desk))|(?:going |gone )?(?:away|out|to bed|to sleep|asleep|offline))\b|\bwhile I(?: am|'m|’m)? (?:sleep|asleep|away|out|gone|not here)\b|\bovernight\b|\bwhen I(?: am|'m|’m| get| come) back\b/i;
 
 /** The user's own words for "work on it apart from this conversation". */
 const ASKS_FOR_BACKGROUND = /\b(?:in the background|as a (?:background )?mission|keep (?:talking|chatting|working) (?:to|with) you|keep (?:talking|chatting)\b|continue (?:talking|chatting|our conversation)|carry on (?:talking|chatting))\b|\b(?:meanwhile|in the meantime)\b[^.?!]{0,60}\b(?:talk|chat|ask you|conversation|other things)\b/i;
@@ -210,6 +226,10 @@ export function lastMissionRefusal(calls: ReadonlyArray<{ tool: string; status: 
 
 /** Core's one request to a model that answered a background-work request in words. */
 export const MISSION_START_REASK = 'Pandesh Core: the user asked for this to be done while they keep talking to you, and you have started nothing: this turn contains no mission_start call, so no specialist is working. Do not answer in words. Call mission_start now with the objective and one to three steps (each: agent, title, brief), and review set to true if the user asked for the work to be checked.';
+
+/** The same for a list of jobs. */
+export const LIST_START_REASK = 'Pandesh Core: the user gave you a list of jobs to be worked through without them, and you have started nothing: this turn contains no mission_start call. Do not answer in words. Call mission_start now with list=true, the objective with every limit the user set, and one step for each of their jobs, in their order (each: agent, title, brief, done_when; needs when a job uses the result of an earlier one). Leave out no job, also not one that looks impossible.';
+export const LIST_TURN_FACT = 'A LIST OF JOBS: the user wants these jobs worked through one after another and may not be here meanwhile. Start it now with mission_start and list=true: one step for each of their jobs, in their order, with done_when, and needs when a job uses the result of an earlier one; put every limit they set into the objective. Your other tools are withheld for this turn: done here in the chat, the work would stop at the first question. Then tell them what you started.';
 
 /**
  * Core's own reply when background work was asked for and no mission exists at the end of the turn. It replaces the
