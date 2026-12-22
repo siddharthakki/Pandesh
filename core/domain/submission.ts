@@ -213,7 +213,7 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
     });
 
     // The permission mode and standing authorizations are Core's to freeze; a client-supplied value is discarded.
-    const frozen = freezeRequestPermission(db, { conversationId: input.conversationId, clientPolicy: input.toolPermissionPolicy, actor: input.clientId });
+    const frozen = freezeRequestPermission(db, { conversationId: input.conversationId, clientPolicy: input.toolPermissionPolicy, actor: input.clientId, personOrigin: input.personOrigin === true });
     // How the message was entered and which window sent it come only from explicit fields; client copies inside the
     // policy are dropped.
     const { inputModality: _clientModality, uiSurface: _clientSurface, replyPersona: _clientPersona, ...policy } = frozen.policy;

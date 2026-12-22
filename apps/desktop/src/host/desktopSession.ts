@@ -2944,6 +2944,10 @@ export class DesktopSession {
     return this.attachmentStaging.stageFileOwned(sourcePath);
   }
 
+  /** A message that waits for another chat's task takes its files along, so no other window's message can carry them off. */
+  takeStagedForWaiting(): StagedForSend[] { return this.attachmentStaging.take(); }
+  restoreStaged(staged: StagedForSend[]): void { if (staged.length) this.attachmentStaging.restore(staged); }
+
   /** Deletes owned staged copies the caller no longer needs (its capsule closed or its selection was removed). */
   releaseOwnedAttachments(items: StagedForSend[]): void {
     this.attachmentStaging.release(items);
@@ -4993,6 +4997,7 @@ export class DesktopSession {
         ...this.permission,
         autoFolders: scoped.autoFolders.filter((g) => g.folder).map((g) => ({ id: g.id, folder: g.folder as string })),
         readPc: scoped.readPc,
+        fullAccess: scoped.fullAccess === true,
       };
     }
   }
@@ -5032,6 +5037,13 @@ export class DesktopSession {
 
   async setReadPc(on: boolean): Promise<DesktopSnapshot> {
     await this.requireClient().setReadPc(on);
+    await this.refreshPermission();
+    return this.snapshot();
+  }
+
+  /** Full Access: ordinary work on this PC without cards, for the person's own messages on a local model, until turned off. */
+  async setFullAccess(on: boolean): Promise<DesktopSnapshot> {
+    await this.requireClient().setFullAccess(on);
     await this.refreshPermission();
     return this.snapshot();
   }

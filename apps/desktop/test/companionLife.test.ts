@@ -3,6 +3,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { PANDA_SIZE, type Rect } from '../src/host/companionLayout';
+import { COMPANION_VARIANTS, nextVariant } from '../renderer-v2/src/avatar/companionModel';
 import { GAIT_PX_PER_S, LIFE_ACTIVITIES, LIFE_CLIP_SECONDS, LIFE_NEVER, LIFE_REACTIONS, LIFE_RECENT, WAND_CLIPS, activityMs, gaitFor, lifeSpot, pickFresh, planLife, wayPoint } from '../src/host/companionLife';
 import { parseCompanionSettings, readCompanionSettings, writeCompanionSettings } from '../src/host/companionStore';
 import { lifeClips } from '../renderer-v2/src/avatar/companionModel';
@@ -97,6 +98,7 @@ describe('desktop panda: life on the whole desktop', () => {
     expect(activityMs('press-up', () => 0)).toBe(Math.round(3 * 1.96 * 1000)); // 6 s wanted: 3 loops
     expect(activityMs('dance_01', () => 0.5)).toBe(16_000); // a 23 s dance is cut at 16 s
     expect(activityMs('unknown', () => 0)).toBe(6000);
+    for (const n of LIFE_ACTIVITIES) expect(activityMs(n, () => 0.999), n).toBeLessThanOrEqual(Math.round(3 * LIFE_CLIP_SECONDS[n]! * 1000));
   });
 
   it('the page plays the gait while he moves and the activity while Pandesh is idle, and nothing over a real state', () => {
@@ -116,5 +118,25 @@ describe('desktop panda: life on the whole desktop', () => {
       expect(readCompanionSettings(dir)).toEqual({ life: false });
       expect(parseCompanionSettings({ life: 'yes' })).toEqual({});
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('waiting and thinking', () => {
+  it('never repeats one of the last two moves and keeps an uneven pace', () => {
+    let seed = 7;
+    const random = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+    for (const pool of Object.values(COMPANION_VARIANTS)) {
+      const played: string[] = [];
+      const gaps = new Set<number>();
+      for (let i = 0; i < 200; i += 1) {
+        const next = nextVariant(pool!, played, random);
+        expect(played.slice(-2)).not.toContain(next.clips[0]);
+        expect(next.afterMs).toBeGreaterThanOrEqual(12_000);
+        played.push(next.clips[0]!);
+        gaps.add(next.afterMs);
+      }
+      expect(new Set(played).size).toBe(pool!.length);
+      expect(gaps.size).toBeGreaterThan(100);
+    }
   });
 });

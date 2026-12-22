@@ -227,6 +227,8 @@ export interface DesktopApi {
   disconnectChatgptConnector(): Promise<{ revoked: number; errors: number; view: ChatgptConnectorView }>;
   /** `voiceTurnId` marks a message that was spoken (the transcript of a voice turn). */
   /** `conversationId` (Phase 0): the conversation the sending window shows (null: a new chat); the host puts the message there. */
+  /** Takes back this window's message while it waits for another chat's task (host/sendLine.ts). */
+  takeBackSend?(): Promise<boolean>;
   submitTask(goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: string | null): Promise<{ attemptId: string; requestId: string; model: string; routed?: string }>;
   /** Composer attachments: the host opens the file dialog, stages dropped or pasted bytes, and removes a staged file. */
   pickAttachments(): Promise<{ cancelled: boolean; errors: string[] }>;
@@ -243,6 +245,7 @@ export interface DesktopApi {
   folderAutoMigrationPlan(): Promise<{ folders: string[] } | null>;
   answerFolderAutoMigration(turnOn: boolean): Promise<{ turnedOn: string[]; failed: Array<{ folder: string; error: string }>; snapshot: Snapshot }>;
   setReadPc(on: boolean): Promise<Snapshot>;
+  setFullAccess(on: boolean): Promise<Snapshot>;
   /** Google: the same calls the Classic Google card makes. */
   connectGmail(): Promise<GmailStatus>;
   cancelGoogleConnect(): Promise<GmailStatus>;

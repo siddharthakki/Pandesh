@@ -11,7 +11,7 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, dragHintVisible, quickActionsVisible, sizeScale, WAND_HOLD_MAX_MS, wandCueMs, wandStepMs, settledOutcome, travelYaw, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, nextVariant, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, dragHintVisible, quickActionsVisible, sizeScale, WAND_HOLD_MAX_MS, wandCueMs, wandStepMs, settledOutcome, travelYaw, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
 
 /** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
 const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
@@ -90,12 +90,22 @@ export function CompanionApp() {
     if (mode === 'listening') stopTap(); // never talk into an open microphone
   }, [mode, status, view?.gait, view?.act?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (hidden) stopTap(); }, [hidden]); // eslint-disable-line react-hooks/exhaustive-deps
-  // A long wait or think gets its variant now and then.
+  // A long wait or think gets a different variant now and then.
+  const recentVariants = useRef<string[]>([]);
   useEffect(() => {
     const variant = COMPANION_VARIANTS[mode];
     if (status !== 'ready' || !variant) return;
-    const t = window.setInterval(() => engine.current?.playOnce(variant, `${mode}-variant`), 9000);
-    return () => window.clearInterval(t);
+    let timer = 0;
+    const plan = () => {
+      const next = nextVariant(variant, recentVariants.current);
+      timer = window.setTimeout(() => {
+        recentVariants.current = [...recentVariants.current, next.clips[0]!].slice(-2);
+        engine.current?.playOnce(next.clips, `${mode}-variant`);
+        plan();
+      }, next.afterMs);
+    };
+    plan();
+    return () => window.clearTimeout(timer);
   }, [mode, status]);
   // The host stops walks while Pandesh is busy.
   useEffect(() => { void api.companionSetBusy?.(mode !== 'idle' && mode !== 'roaming').catch(() => undefined); }, [mode]);

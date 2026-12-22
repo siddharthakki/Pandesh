@@ -63,6 +63,8 @@ const desktopApi = {
     ipcRenderer.invoke(DESKTOP_CHANNELS.setWorkspaceAccess, access),
   inspectFolderMention: (text: string): Promise<DesktopFolderMention | null> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.inspectFolderMention, text),
+  /** Takes back this window's message while it waits for another chat's task. */
+  takeBackSend: (): Promise<boolean> => ipcRenderer.invoke(DESKTOP_CHANNELS.takeBackSend),
   submitTask: (goal: string, worker?: string, voiceTurnId?: string, cloudApproved?: boolean, conversationId?: string | null): Promise<DesktopSubmitResult> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.submitTask, goal, worker, voiceTurnId, cloudApproved, conversationId),
   selectWorker: (worker: string): Promise<DesktopSnapshot | null> =>
@@ -190,6 +192,7 @@ const desktopApi = {
   folderAutoMigrationPlan: (): Promise<{ folders: string[] } | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.folderAutoMigrationPlan),
   answerFolderAutoMigration: (turnOn: boolean): Promise<DesktopFolderAutoMigrationAnswer> => ipcRenderer.invoke(DESKTOP_CHANNELS.answerFolderAutoMigration, turnOn),
   setReadPc: (on: boolean): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.setReadPc, on),
+  setFullAccess: (on: boolean): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.setFullAccess, on),
   /** Tells Core whether this window opened the place the assistant asked for (navigate_to). */
   confirmNavigation: (navigationId: string, ok: boolean, detail?: string, surface?: 'v2' | 'classic'): Promise<{ recorded: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.confirmNavigation, navigationId, ok, detail, surface),

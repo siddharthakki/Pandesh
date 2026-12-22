@@ -17,6 +17,7 @@ const bridge = {
   listModels: vi.fn(async () => ['gemma4:12b', 'qwen3:8b']),
   setPermissionMode: vi.fn(async (_mode: string, _grant?: unknown) => ({})),
   revokeAuthorization: vi.fn(async (_id: string) => ({})),
+  setFullAccess: vi.fn(async (_on: boolean) => ({})),
   onEvent: () => () => undefined,
 };
 
@@ -91,7 +92,7 @@ describe('UI v2 composer — Ask / Auto / Plan only', () => {
   it('switches to Plan only and back to Ask without a form', async () => {
     mount(snapshot());
     const mode = screen.getByLabelText('Permission mode') as HTMLSelectElement;
-    expect([...mode.options].map((o) => o.text)).toEqual(['Ask permission', 'Auto (governed)', 'Plan only']);
+    expect([...mode.options].map((o) => o.text)).toEqual(['Ask permission', 'Auto (governed)', 'Plan only', 'Full Access…']);
     fireEvent.change(mode, { target: { value: 'plan' } });
     await waitFor(() => expect(bridge.setPermissionMode).toHaveBeenCalledWith('plan'));
     expect(screen.queryByRole('form', { name: 'Turn on Auto' })).toBeNull();
@@ -153,5 +154,74 @@ describe('UI v2 composer — Ask / Auto / Plan only', () => {
     expect(screen.getByText('Folder: C:\\work\\demo. Everything else still asks you.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     await waitFor(() => expect(bridge.revokeAuthorization).toHaveBeenCalledWith('auth_7'));
+  });
+});
+
+describe('UI v2 composer — Full Access', () => {
+  const withFull = (on: boolean) => { const s = snapshot(); s.permission.fullAccess = on; return s; };
+  const open = () => { fireEvent.change(screen.getByLabelText('Permission mode'), { target: { value: 'full' } }); return screen.getByRole('alertdialog', { name: 'Turn on Full Access?' }); };
+
+  it('explains what it does, what still asks and the risk, and turns on only from its own button', async () => {
+    const { onNotice } = mount(withFull(false));
+    const dialog = open();
+    expect(dialog.textContent).toMatch(/Still asks you.*Deleting files itself.*Sending or posting.*Payments/s);
+    expect(dialog.textContent).toMatch(/read your other files and use the internet/);
+    expect(document.activeElement?.textContent).toBe('Keep asking me');
+    expect(bridge.setFullAccess).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on Full Access' }));
+    await waitFor(() => expect(bridge.setFullAccess).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(onNotice).toHaveBeenCalledWith({ text: 'Full Access is on from your next message.' });
+  });
+
+  it('Escape and "Keep asking me" change nothing', () => {
+    mount(withFull(false));
+    fireEvent.keyDown(open(), { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep asking me' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(bridge.setFullAccess).not.toHaveBeenCalled();
+    expect(bridge.setPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('is one setting: the menu says Full Access while it is on, and picking anything else turns it off, also during a task', async () => {
+    const s = withFull(true);
+    s.running = true;
+    mount(s);
+    const menu = screen.getByLabelText('Permission mode') as HTMLSelectElement;
+    expect(menu.selectedOptions[0].text).toBe('Full Access');
+    expect(menu.disabled).toBe(false);
+    fireEvent.change(menu, { target: { value: 'ask' } });
+    await waitFor(() => expect(bridge.setFullAccess).toHaveBeenCalledWith(false));
+  });
+
+  it('picking Plan only turns it off first, then plans; a chat already in Plan only says so', async () => {
+    mount(withFull(true));
+    fireEvent.change(screen.getByLabelText('Permission mode'), { target: { value: 'plan' } });
+    await waitFor(() => expect(bridge.setPermissionMode).toHaveBeenCalledWith('plan'));
+    expect(bridge.setFullAccess).toHaveBeenCalledWith(false);
+    cleanup();
+    const s = withFull(true);
+    s.permission.mode = 'plan';
+    mount(s);
+    expect((screen.getByLabelText('Permission mode') as HTMLSelectElement).value).toBe('plan');
+  });
+
+  it('when turning it off fails, nothing else changes', async () => {
+    bridge.setFullAccess.mockRejectedValueOnce(new Error('no connection'));
+    const { onNotice } = mount(withFull(true));
+    fireEvent.change(screen.getByLabelText('Permission mode'), { target: { value: 'plan' } });
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ text: 'Full Access was not changed: no connection', error: true }));
+    expect(bridge.setPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('keeps the dialog open and says so when Core refuses', async () => {
+    bridge.setFullAccess.mockRejectedValueOnce(new Error('needs a person'));
+    const { onNotice } = mount(withFull(false));
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on Full Access' }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ text: 'Full Access was not changed: needs a person', error: true }));
+    expect(screen.queryByRole('alertdialog')).not.toBeNull();
   });
 });

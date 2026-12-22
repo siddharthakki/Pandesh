@@ -3,7 +3,7 @@ import { api, errorText, type Snapshot } from './bridge';
 import { Icon } from './ui';
 import {
   ACCESS_LABEL, AUTO_CHECKBOX_LABEL, AUTO_FOLDER_SENTENCE, AUTO_MIGRATION_SENTENCE, AUTO_MIGRATION_TITLE, accessSentence, autoCheckbox, folderChip, folderName, grantNote, isAutoFolder,
-  proposalActions, proposalFor, proposalProblem, recentChoices, wantsAuto,
+  folderCardNotNeeded, proposalActions, proposalFor, proposalProblem, recentChoices, wantsAuto,
   type FolderProposal, type WorkspaceAccess,
 } from './folderModel';
 
@@ -141,6 +141,7 @@ export function useFolderControl(opts: {
    * Returns true when the card is now asking (the caller must not send). A failed check never blocks the message.
    */
   const askAboutMention = async (text: string, voiceTurnId?: string): Promise<boolean> => {
+    if (folderCardNotNeeded(snapshot)) return false;
     let mention: Awaited<ReturnType<typeof api.inspectFolderMention>> = null;
     try { mention = await api.inspectFolderMention(text); } catch { return false; }
     if (!mention) return false;

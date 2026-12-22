@@ -29,6 +29,7 @@ import { buildDashboard } from '../runtime/dashboard';
 import { probeSetupReadiness } from '../runtime/setup/firstRunProbe';
 import { runSetupDoctor } from '../runtime/setup/setupDoctorRun';
 import { connectEngine } from '../runtime/setup/connectEngine';
+import { EngineInstall } from '../runtime/setup/engineInstall';
 import { StarterDownload } from '../runtime/setup/starterDownload';
 import { pickStarterModels } from '../runtime/setup/starterCatalog';
 import { loadUserSkills } from '../platform/skills/skillService';
@@ -154,6 +155,13 @@ export function registerToolHubRoutes(router: Router<ApiContext, ApiResult>, opt
   });
   router.get('/v1/setup/download', async (ctx) => { requireHost(ctx); return ok(downloads.get()); });
   router.post('/v1/setup/download/cancel', async (ctx) => { requireHost(ctx); return ok(downloads.cancel()); });
+
+  /** The recommended engine's install: a card first, then the person's answer to exactly that card. Read progress, stop. */
+  const installs = new EngineInstall(options.dataDir);
+  router.post('/v1/setup/install', async (ctx) => { requireHost(ctx); return ok(installs.propose(String(body(ctx).engine ?? ''))); });
+  router.post('/v1/setup/install/decide', async (ctx) => { requireHost(ctx); const b = body(ctx); return ok(installs.decide({ id: String(b.id ?? ''), approved: b.approved === true })); });
+  router.get('/v1/setup/install', async (ctx) => { requireHost(ctx); return ok(installs.get()); });
+  router.post('/v1/setup/install/cancel', async (ctx) => { requireHost(ctx); return ok(installs.cancel()); });
 
   /** Build 249: the dashboard's one read (engines, GPU, recent turns with model x engine and outcome, last 24 h). Read-only. */
   router.get('/v1/dashboard', async (ctx) => {

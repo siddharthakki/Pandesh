@@ -101,7 +101,8 @@ export function resolvePublicWebUrl(rawUrl: string): BrowserTargetUrl {
   if (parsed.username || parsed.password) {
     return { ok: false, reason: 'URLs with embedded credentials are not allowed' };
   }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  // A trailing dot (localhost.) names the same host.
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   const isIpLiteral = /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(':');
   if (LOOPBACK_BROWSER_HOSTS.includes(host) || host.endsWith('.localhost') || host.endsWith('.local')
     || host.endsWith('.internal') || !host.includes('.') || (isIpLiteral && isNonPublicAddress(host))) {

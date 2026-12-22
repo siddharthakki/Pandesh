@@ -1,6 +1,6 @@
 /**
  * Undo receipts for reversible file actions inside the authorized folder (B3, Room #521):
- * a NEW file created by write_file, a copy, a move/rename. Each effect is journaled with the sha256, size and mtime of the
+ * a NEW file created by write_file, a copy, a move/rename, and (Full Access) a REPLACED file whose previous version was saved first. Each effect is journaled with the sha256, size and mtime of the
  * result; undo is conflict-aware (never overwrites, never deletes a file that changed since) and idempotent.
  *
  * Storage follows spellForge / apps: one small JSON file per receipt under <dataDir>/undo-receipts, written atomically.
@@ -9,8 +9,9 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
+import { renameWithRetrySync } from '../platform/renameRetry';
 
-export type ReceiptKind = 'created' | 'copied' | 'moved';
+export type ReceiptKind = 'created' | 'copied' | 'moved' | 'replaced';
 
 export interface UndoReceipt {
   id: string;
@@ -24,9 +25,17 @@ export interface UndoReceipt {
   size: number;
   mtimeMs: number;
   createdAt: string;
-  status: 'active' | 'undone';
+  /** pending: a Full Access write was announced and not yet settled. conflict: it was interrupted and the file holds something else. */
+  status: 'pending' | 'active' | 'conflict' | 'undone';
   undoneAt?: string;
+  /** Full Access writes: the staging file, and where the replaced version is moved while the new one is put in place. */
+  temp?: string;
+  aside?: string;
+  /** replaced: the saved previous version and its hash. */
+  before?: BeforeImage;
 }
+
+export interface BeforeImage { file: string; sha256: string; size: number }
 
 export const receiptsDir = (dataDir: string): string => path.join(dataDir, 'undo-receipts');
 
@@ -38,11 +47,217 @@ function fingerprint(p: string): { sha256: string; size: number; mtimeMs: number
   } catch { return null; }
 }
 
+export const beforeImagesDir = (dataDir: string): string => path.join(dataDir, 'undo-before');
+const MAX_BEFORE_IMAGE_BYTES = 64 * 1024 * 1024;
+const BEFORE_IMAGE_DAYS = 30;
+const MAX_BEFORE_IMAGES_BYTES = 2 * 1024 ** 3;
+
+/** Saved versions older than 30 days go, and the oldest beyond 2 GB in all; their receipts then say the previous version is no longer kept. */
+function pruneBeforeImages(dir: string, nowMs: number): void {
+  try {
+    const files = fs.readdirSync(dir).filter((name) => /^before_[a-z0-9]+\.bin$/.test(name))
+      .map((name) => { const file = path.join(dir, name); const st = fs.statSync(file); return { file, at: st.mtimeMs, size: st.size }; })
+      .sort((a, b) => b.at - a.at);
+    let total = 0;
+    for (const { file, at, size } of files) {
+      total += size;
+      if (total > MAX_BEFORE_IMAGES_BYTES || nowMs - at > BEFORE_IMAGE_DAYS * 86_400_000) fs.rmSync(file, { force: true });
+    }
+  } catch { /* the next save tries again */ }
+}
+
+/**
+ * Saves the current version of a file before it is replaced: written through to disk and read back. Null when that cannot be
+ * proven (too large, unreadable, disk full, the file changed meanwhile); the caller then asks the person instead.
+ */
+export function saveBeforeImage(dataDir: string, target: string, nowMs = Date.now()): BeforeImage | null {
+  const now = fingerprint(target);
+  if (!now || now.size > MAX_BEFORE_IMAGE_BYTES) return null;
+  const dir = beforeImagesDir(dataDir);
+  const file = path.join(dir, `before_${crypto.randomBytes(8).toString('hex')}.bin`);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    pruneBeforeImages(dir, nowMs);
+    const bytes = fs.readFileSync(target);
+    const fd = fs.openSync(file, 'wx');
+    try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    if (fingerprint(file)?.sha256 === now.sha256) return { file, sha256: now.sha256, size: now.size };
+  } catch { /* not saved */ }
+  try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
+  return null;
+}
+
+export function dropBeforeImage(image: BeforeImage | null | undefined): void {
+  if (image) try { fs.rmSync(image.file, { force: true }); } catch { /* pruned later */ }
+}
+
 function save(dataDir: string, r: UndoReceipt): void {
   fs.mkdirSync(receiptsDir(dataDir), { recursive: true });
   const file = path.join(receiptsDir(dataDir), `${r.id}.json`);
-  fs.writeFileSync(`${file}.tmp`, JSON.stringify(r, null, 2), 'utf8');
-  fs.renameSync(`${file}.tmp`, file);
+  writeThrough(`${file}.tmp`, Buffer.from(JSON.stringify(r, null, 2), 'utf8'), 'w');
+  renameWithRetrySync(`${file}.tmp`, file);
+}
+
+function writeThrough(file: string, bytes: Buffer, flag: 'w' | 'wx'): void {
+  const fd = fs.openSync(file, flag);
+  try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+function removeReceipt(dataDir: string, r: UndoReceipt): void {
+  try { fs.rmSync(path.join(receiptsDir(dataDir), `${r.id}.json`), { force: true }); } catch { /* recovery drops it later */ }
+}
+
+// ------------------------------------------------------------------ strict writes (Full Access)
+
+/** The file steps a strict write is made of; tests make one of them fail or interrupt the write there. */
+export interface StrictIo {
+  writeNew(file: string, bytes: Buffer): void;
+  rename(from: string, to: string): void;
+  /** Puts a file in place only when nothing is there (placeExclusive). */
+  link(from: string, to: string): void;
+  unlink(file: string): void;
+  saveReceipt(dataDir: string, r: UndoReceipt): void;
+}
+
+/**
+ * Puts a copy of `from` at `to`, never over something. A hard link does it in one step; a drive without hard links (exFAT, some
+ * network drives) gets an exclusive copy instead, which also fails when the name is taken. Without that, a replacement on such
+ * a drive would leave the person's file moved aside with no way to put either version under its name.
+ */
+export function placeExclusive(from: string, to: string, link: (a: string, b: string) => void = fs.linkSync): void {
+  try { link(from, to); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw err;
+    fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL);
+  }
+}
+
+export const strictIo: StrictIo = {
+  writeNew: (file, bytes) => writeThrough(file, bytes, 'wx'),
+  rename: (from, to) => renameWithRetrySync(from, to),
+  link: (from, to) => placeExclusive(from, to),
+  unlink: (file) => fs.rmSync(file, { force: true }),
+  saveReceipt: save,
+};
+
+const sibling = (target: string, tag: string): string => path.join(path.dirname(target), `.${path.basename(target)}.pandesh-${process.pid}-${crypto.randomBytes(5).toString('hex')}.${tag}`);
+const why = (err: unknown): string => String((err as Error)?.message ?? err);
+const tryUnlink = (io: StrictIo, file: string): void => { try { io.unlink(file); } catch { /* a leftover sibling, never the person's file */ } };
+
+/** Puts `from` at `to` only when nothing is at `to`. */
+function putIfFree(io: StrictIo, from: string, to: string): boolean {
+  try { io.link(from, to); } catch { return false; }
+  tryUnlink(io, from);
+  return true;
+}
+
+type Placed = { ok: true; kept?: string } | { ok: false; message: string; /** true: the old version is still only at `aside`. */ stranded?: boolean };
+
+/**
+ * Puts the staged file at `target`, never in place and never over something unexpected. For a replacement, whatever is at the
+ * target is first moved aside and then looked at, so a newer version is put back instead of being lost. This is not an atomic
+ * compare-and-swap: the name is empty for an instant, and another program can still act between two steps; what it leaves
+ * there is kept, and what could not be put back stays next to it under `aside`.
+ */
+function place(io: StrictIo, temp: string, target: string, expected: string | null, aside: string): Placed {
+  const name = path.basename(target);
+  const stranded = `its previous version is at ${aside}`;
+  if (expected !== null) {
+    try {
+      if (!(fs.statSync(target).mode & 0o200)) return { ok: false, message: `${name} is read-only.` };
+      if (fs.lstatSync(target).isSymbolicLink()) return { ok: false, message: `${name} is a link to another file.` };
+      io.rename(target, aside);
+    } catch (err) { return { ok: false, message: `${name} could not be replaced (${why(err)}).` }; }
+    if (fingerprint(aside)?.sha256 !== expected) {
+      return putIfFree(io, aside, target)
+        ? { ok: false, message: `${name} changed just now, so that newer version is kept.` }
+        : { ok: false, stranded: true, message: `${name} changed just now and could not be put back under its name; that newer version is at ${aside}.` };
+    }
+  }
+  try { io.link(temp, target); } catch (err) {
+    const taken = (err as NodeJS.ErrnoException).code === 'EEXIST';
+    const problem = taken ? `a file named ${name} appeared just now, and it is kept.` : `${name} could not be put in place (${why(err)}).`;
+    if (expected === null) return { ok: false, message: problem };
+    if (putIfFree(io, aside, target)) return { ok: false, message: problem };
+    return { ok: false, stranded: true, message: `${problem} ${stranded[0].toUpperCase()}${stranded.slice(1)}.` };
+  }
+  if (expected === null) return { ok: true };
+  // Another program may still hold the old file open and write to it: then it is newer work, and it stays.
+  if (fingerprint(aside)?.sha256 !== expected) return { ok: true, kept: aside };
+  tryUnlink(io, aside);
+  return { ok: true };
+}
+
+export type StrictWriteResult =
+  | { ok: true; receipt: UndoReceipt; /** false: the undo record is still the one written before the change. */ finalized: boolean; note?: string }
+  | { ok: false; changed: boolean; /** The saved previous version is still referenced by a record and must not be dropped. */ keepBefore: boolean; message: string };
+
+/**
+ * Writes a file so that it can always be undone: the record naming the target and the saved previous version is on disk before
+ * anything is touched, the text is staged in a new sibling file, there is no in-place fallback, a new file never overwrites, and
+ * the record is settled afterwards from what is really on disk.
+ */
+export function writeFileWithUndo(dataDir: string, input: { attemptId: string; conversationId?: string | null; to: string; text: string; before?: BeforeImage }, io: StrictIo = strictIo): StrictWriteResult {
+  const bytes = Buffer.from(input.text, 'utf8');
+  const name = path.basename(input.to);
+  const temp = sibling(input.to, 'tmp');
+  const aside = sibling(input.to, 'prev');
+  const nothing = (message: string): StrictWriteResult => ({ ok: false, changed: false, keepBefore: false, message: `NOT WRITTEN: ${message} Nothing was changed.` });
+  const intent: UndoReceipt = {
+    id: `rcpt_${crypto.randomBytes(6).toString('hex')}`, attemptId: input.attemptId, conversationId: input.conversationId || null,
+    kind: input.before ? 'replaced' : 'created', from: null, to: input.to,
+    sha256: crypto.createHash('sha256').update(bytes).digest('hex'), size: bytes.length, mtimeMs: 0, createdAt: new Date().toISOString(),
+    status: 'pending', temp, ...(input.before ? { before: input.before, aside } : {}),
+  };
+  try { io.saveReceipt(dataDir, intent); } catch (err) { return nothing(`the undo record for ${name} could not be saved (${why(err)}).`); }
+  const abandon = (message: string): StrictWriteResult => { tryUnlink(io, temp); removeReceipt(dataDir, intent); return nothing(message); };
+  try { io.writeNew(temp, bytes); } catch (err) { return abandon(`${name} could not be staged next to it (${why(err)}).`); }
+  let placed: Placed;
+  try { placed = place(io, temp, input.to, input.before?.sha256 ?? null, aside); } catch (err) {
+    return { ok: false, changed: true, keepBefore: true, message: `NOT VERIFIED: writing ${name} was interrupted (${why(err)}). Check the file; undo record ${intent.id} holds what is needed to recover.` };
+  }
+  if (!placed.ok) {
+    if (!placed.stranded) return abandon(placed.message);
+    tryUnlink(io, temp);
+    return { ok: false, changed: true, keepBefore: true, message: `NOT WRITTEN: ${placed.message} Tell the user exactly this.` };
+  }
+  tryUnlink(io, temp);
+  const note = placed.kept ? `Another program changed the old ${name} while it was being replaced; that version is kept at ${placed.kept}.` : undefined;
+  const now = fingerprint(input.to);
+  if (!now || now.sha256 !== intent.sha256) {
+    return { ok: false, changed: true, keepBefore: true, message: `NOT VERIFIED: ${name} was changed by another program right after it was written; that content is left alone${input.before ? `, and the previous version is kept at ${input.before.file}` : ''}.` };
+  }
+  const receipt: UndoReceipt = { ...intent, ...now, status: 'active' };
+  delete receipt.temp;
+  delete receipt.aside;
+  try { io.saveReceipt(dataDir, receipt); } catch {
+    return { ok: true, receipt: intent, finalized: false, ...(note ? { note } : {}) };
+  }
+  return { ok: true, receipt, finalized: true, ...(note ? { note } : {}) };
+}
+
+/**
+ * Settles records a crash or a failed save left unfinished, from what is on disk: puts a moved-aside file back when its name is
+ * empty, marks a finished write undoable, and forgets a write that never happened. With nothing pending it writes nothing.
+ */
+export function recoverPendingWrites(dataDir: string, io: StrictIo = strictIo): number {
+  let names: string[] = [];
+  try { names = fs.readdirSync(receiptsDir(dataDir)).filter((n) => /^rcpt_[a-z0-9]+\.json$/.test(n)); } catch { return 0; }
+  let settled = 0;
+  for (const n of names) {
+    const r = getReceipt(dataDir, n.slice(0, -5));
+    if (r?.status !== 'pending') continue;
+    try {
+      if (r.aside && fs.existsSync(r.aside) && !fs.existsSync(r.to)) putIfFree(io, r.aside, r.to);
+      if (r.temp) tryUnlink(io, r.temp);
+      const now = fingerprint(r.to);
+      if (now && r.aside && r.before && fingerprint(r.aside)?.sha256 === r.before.sha256) tryUnlink(io, r.aside);
+      if (now?.sha256 === r.sha256) io.saveReceipt(dataDir, { ...r, ...now, status: 'active' });
+      else if (r.before ? now?.sha256 === r.before.sha256 : !now) { removeReceipt(dataDir, r); dropBeforeImage(r.before); }
+      else io.saveReceipt(dataDir, { ...r, status: 'conflict' });
+      settled += 1;
+    } catch { /* stays pending; the next start or undo tries again */ }
+  }
+  return settled;
 }
 
 export function getReceipt(dataDir: string, id: string): UndoReceipt | null {
@@ -51,7 +266,7 @@ export function getReceipt(dataDir: string, id: string): UndoReceipt | null {
 }
 
 /** Journals an effect that has just happened. Returns null when the result cannot be read back (nothing is recorded). */
-export function recordReceipt(dataDir: string, input: { attemptId: string; conversationId?: string | null; kind: ReceiptKind; from?: string | null; to: string }, now = new Date()): UndoReceipt | null {
+export function recordReceipt(dataDir: string, input: { attemptId: string; conversationId?: string | null; kind: ReceiptKind; from?: string | null; to: string; before?: BeforeImage }, now = new Date()): UndoReceipt | null {
   const fp = fingerprint(input.to);
   if (!fp) return null;
   const r: UndoReceipt = {
@@ -64,12 +279,14 @@ export function recordReceipt(dataDir: string, input: { attemptId: string; conve
     ...fp,
     createdAt: now.toISOString(),
     status: 'active',
+    ...(input.before ? { before: input.before } : {}),
   };
   try { save(dataDir, r); } catch { return null; }
   return r;
 }
 
 export function listReceipts(dataDir: string, conversationId: string | null): UndoReceipt[] {
+  recoverPendingWrites(dataDir);
   let names: string[] = [];
   try { names = fs.readdirSync(receiptsDir(dataDir)).filter((n) => /^rcpt_[a-z0-9]+\.json$/.test(n)); } catch { return []; }
   return names.map((n) => getReceipt(dataDir, n.slice(0, -5))).filter((r): r is UndoReceipt => Boolean(r))
@@ -84,8 +301,9 @@ export function receiptLine(r: UndoReceipt, label: string): string {
 export type UndoResult = { ok: boolean; message: string; receipt?: UndoReceipt };
 
 /** Undoes one receipt (default: the latest still-active one of the conversation). Never overwrites; reports exactly what happened. */
-export function undoReceipt(dataDir: string, conversationId: string | null, receiptId?: string | null): UndoResult {
+export function undoReceipt(dataDir: string, conversationId: string | null, receiptId?: string | null, io: StrictIo = strictIo): UndoResult {
   let r: UndoReceipt | null;
+  recoverPendingWrites(dataDir);
   if (receiptId) {
     r = getReceipt(dataDir, receiptId);
     if (!r) return { ok: false, message: `NOT UNDONE: there is no receipt ${receiptId}.` };
@@ -95,6 +313,10 @@ export function undoReceipt(dataDir: string, conversationId: string | null, rece
     if (!r) return { ok: false, message: 'Nothing to undo: no undoable change is recorded in this conversation.' };
   }
   if (r.status === 'undone') return { ok: true, message: `Already undone (receipt ${r.id}); nothing changed this time.`, receipt: r };
+  if (r.status !== 'active') {
+    const kept = [r.before?.file, r.aside].filter((f): f is string => Boolean(f) && fs.existsSync(f!));
+    return { ok: false, message: `NOT UNDONE (receipt ${r.id}): writing ${path.basename(r.to)} was interrupted and the file does not hold what Pandesh was writing, so it is left as it is.${kept.length ? ` The previous version is kept at ${kept.join(' and ')}.` : ''} Nothing was changed.`, receipt: r };
+  }
 
   const done = (message: string): UndoResult => {
     r!.status = 'undone';
@@ -112,6 +334,28 @@ export function undoReceipt(dataDir: string, conversationId: string | null, rece
     if (!unchanged) return refuse(`${name} changed since it was ${r.kind === 'created' ? 'created' : 'copied'}, so it is not removed.`);
     try { fs.unlinkSync(r.to); } catch (err: any) { return refuse(`${name} could not be removed (${String(err?.message ?? err)}).`); }
     return done(`${r.kind === 'created' ? 'Removed the new file' : 'Removed the copy'} ${name}.`);
+  }
+
+  if (r.kind === 'replaced') {
+    // A conflict check, not an atomic compare-and-swap: only the version Pandesh wrote is replaced; a later edit is kept.
+    if (!r.before) return refuse('the receipt has no saved previous version.');
+    if (cur && cur.sha256 === r.before.sha256) return done(`${name} already has its previous contents.`);
+    if (!unchanged) return refuse(`${name} ${cur ? 'changed since Pandesh wrote it, so that newer version is kept' : 'is no longer there'}.`);
+    if (fingerprint(r.before.file)?.sha256 !== r.before.sha256) return refuse('the saved previous version is no longer kept.');
+    const temp = sibling(r.to, 'undo.tmp');
+    const aside = sibling(r.to, 'undo.prev');
+    let kept = '';
+    try {
+      fs.copyFileSync(r.before.file, temp, fs.constants.COPYFILE_EXCL);
+      if (fingerprint(temp)?.sha256 !== r.before.sha256) return refuse('the previous version could not be copied back.');
+      const placed = place(io, temp, r.to, r.sha256, aside);
+      if (!placed.ok) return placed.stranded ? { ok: false, message: `NOT UNDONE (receipt ${r.id}): ${placed.message}`, receipt: r } : refuse(placed.message);
+      if (placed.kept) kept = ` A newer change to the replaced file is kept at ${placed.kept}.`;
+    } catch (err: any) { return refuse(`the previous version could not be put back (${String(err?.message ?? err)}).`); } finally {
+      try { fs.rmSync(temp, { force: true }); } catch { /* best effort */ }
+    }
+    dropBeforeImage(r.before);
+    return done(`Put back the previous version of ${name}.${kept}`);
   }
 
   // moved: put it back only if the moved file is unchanged and the old path is free.

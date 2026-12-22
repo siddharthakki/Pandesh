@@ -53,7 +53,7 @@ export function afterToolResult(call: ScriptedModelCall): string | null {
   return typeof last.content === 'string' ? last.content : JSON.stringify(last.content);
 }
 
-export async function startScriptedOllama(script: (call: ScriptedModelCall) => ScriptedReply): Promise<ScriptedOllama> {
+export async function startScriptedOllama(script: (call: ScriptedModelCall) => ScriptedReply, options: { show?: Record<string, unknown> } = {}): Promise<ScriptedOllama> {
   const calls: ScriptedModelCall[] = [];
   const state = { aborted: 0 };
   const server = http.createServer((req, res) => {
@@ -61,6 +61,8 @@ export async function startScriptedOllama(script: (call: ScriptedModelCall) => S
     req.on('data', (c) => { body += c; });
     req.on('end', () => {
       if (req.url?.startsWith('/api/generate')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); return; }
+      // What real Ollama says about a model stored on this PC (no remote_host): routeLocality.ts asks.
+      if (req.url?.startsWith('/api/show')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ details: { format: 'gguf' }, ...options.show })); return; }
       if (!req.url?.startsWith('/api/chat')) { res.writeHead(404); res.end(); return; }
       const payload = JSON.parse(body);
       const messages = payload.messages as ScriptedModelCall['messages'];
