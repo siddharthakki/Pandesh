@@ -25,6 +25,11 @@ describe('office_app_edit jobs are checked before anything opens', () => {
     expect(OFFICE_COM_SCRIPT).toContain("-replace '\\d', ''");
     expect(OFFICE_COM_SCRIPT).toContain('ReleaseComObject');
   });
+  it('switches macros off before any file is opened, in all three apps', () => {
+    const off = OFFICE_COM_SCRIPT.indexOf('$app.AutomationSecurity = 3');
+    expect(off).toBeGreaterThan(0);
+    expect(off).toBeLessThan(Math.min(...['Documents.Open(', 'Workbooks.Open(', 'Presentations.Open('].map((x) => OFFICE_COM_SCRIPT.indexOf(x))));
+  });
   // Build 326 (computer-use audit 2026-12-16, defect 11): the instance Pandesh started is never force-stopped while it holds
   // other documents. Script text only: nothing is started.
   it('never force-stops the instance Pandesh started while it still holds other documents', () => {
