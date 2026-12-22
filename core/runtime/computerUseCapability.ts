@@ -48,12 +48,22 @@ export interface ComputerUseCapabilityOptions {
   runScript?: typeof runPowerShellScript;
   /** Reads a capture with a vision model on this PC. Absent: captures are never inspected. */
   inspectImage?: ImageInspector;
+  /** Pandesh's own install folder: windows of programs in it are Pandesh's, not what the person is looking at. */
+  ownRoot?: string;
   /** The user's Stop / Pause control; tests inject their own. */
   control?: OperatorControl;
 }
 
 function failure(output: string, category: string): ToolExecutionResult {
   return { status: 'failed', exitCode: null, output, resultCategory: category };
+}
+
+/** The folder this Pandesh runs from: the host names it; a packaged Core is <root>\\runtime\\node.exe. Empty when unknown. */
+function installRoot(): string {
+  const named = process.env.KARKEDIKHA_DESKTOP_PRODUCT_ROOT?.trim();
+  if (named) return path.resolve(named);
+  const dir = path.dirname(process.execPath);
+  return path.basename(dir).toLowerCase() === 'runtime' ? path.dirname(dir) : '';
 }
 
 function psQuote(value: string): string {
@@ -254,13 +264,17 @@ export function createComputerUseCapabilityAdapter(options: ComputerUseCapabilit
     const outputDir = computerUseOutputDir(dataDir);
     const name = `desktop-${Date.now()}.png`;
     const target = path.join(outputDir, name);
+    const windowFile = target.replace(/\.png$/, '-window.png');
+    const ownRoot = options.ownRoot ?? installRoot();
     try {
       fs.mkdirSync(outputDir, { recursive: true });
     } catch (err) {
       return failure(`could not create the screen-evidence directory: ${err instanceof Error ? err.message : String(err)}`, 'computer_capture_unavailable');
     }
     // The window in front is read in the same step as the capture, so the receipt says which window the picture was taken
-    // with (title and pid, tab-separated after the size). A failure to read it leaves the capture itself untouched.
+    // with (title and pid, tab-separated after the size). Clicking the panda or an approval puts Pandesh itself in front: then
+    // it is the next window below Pandesh's own, which is the one the person was looking at. That window is also saved on its
+    // own, for the read. A failure to find it leaves the capture itself untouched.
     const script = String.raw`
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type @"
@@ -271,12 +285,51 @@ public class KkdFg {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int n);
+  [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+  [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr h, int i);
+  [DllImport("user32.dll")] public static extern IntPtr GetTopWindow(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h, uint cmd);
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int n);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  // A window a person can look at: visible, not minimized or cloaked, not a tool window, not the desktop or the taskbar.
+  public static bool Viewable(IntPtr h) {
+    if (h == IntPtr.Zero || !IsWindowVisible(h) || IsIconic(h) || (GetWindowLong(h, -20) & 0x80) != 0) return false;
+    int cloaked; if (DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0) return false;
+    var c = new StringBuilder(64); GetClassName(h, c, 64); var n = c.ToString();
+    if (n == "Progman" || n == "WorkerW" || n == "Shell_TrayWnd" || n == "Shell_SecondaryTrayWnd") return false;
+    RECT r; return GetWindowRect(h, out r) && r.R - r.L > 80 && r.B - r.T > 80;
+  }
+  public static bool TopMost(IntPtr h) { return (GetWindowLong(h, -20) & 8) != 0; }
 }
 "@
+$ownRoot = ${psQuote(ownRoot ? `${ownRoot.replace(/[\\/]+$/, '')}\\` : '')}
+function Test-Own($h) {
+  if (-not $ownRoot) { return $false }
+  $w = 0; [void][KkdFg]::GetWindowThreadProcessId($h, [ref]$w)
+  try { $x = (Get-Process -Id $w -ErrorAction Stop).Path; return [bool]($x -and $x.StartsWith($ownRoot, [StringComparison]::OrdinalIgnoreCase)) } catch { return $false }
+}
+$looked = [IntPtr]::Zero
 $fgPid = ''
 $fgTitle = ''
 try {
   $fg = [KkdFg]::GetForegroundWindow()
+  if (-not [KkdFg]::Viewable($fg) -or (Test-Own $fg)) {
+    # Always-on-top windows (a player, a widget) sit above everything: an ordinary window goes first.
+    $fg = [IntPtr]::Zero; $onTop = [IntPtr]::Zero
+    $h = [KkdFg]::GetTopWindow([IntPtr]::Zero)
+    for ($i = 0; $i -lt 2000 -and $h -ne [IntPtr]::Zero; $i++) {
+      if ([KkdFg]::Viewable($h) -and -not (Test-Own $h)) {
+        if (-not [KkdFg]::TopMost($h)) { $fg = $h; break }
+        if ($onTop -eq [IntPtr]::Zero) { $onTop = $h }
+      }
+      $h = [KkdFg]::GetWindow($h, 2)
+    }
+    if ($fg -eq [IntPtr]::Zero) { $fg = $onTop }
+  }
+  $looked = $fg
   if ($fg -ne [IntPtr]::Zero) {
     $sb = New-Object System.Text.StringBuilder 512
     [void][KkdFg]::GetWindowText($fg, $sb, $sb.Capacity)
@@ -292,6 +345,17 @@ $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
 try {
   $graphics.CopyFromScreen($bounds.Left, $bounds.Top, 0, 0, $bitmap.Size)
   $bitmap.Save(${psQuote(target)}, [System.Drawing.Imaging.ImageFormat]::Png)
+  try {
+    $r = New-Object KkdFg+RECT
+    if ($looked -ne [IntPtr]::Zero -and [KkdFg]::GetWindowRect($looked, [ref]$r)) {
+      $area = [System.Drawing.Rectangle]::Intersect([System.Drawing.Rectangle]::FromLTRB($r.L, $r.T, $r.R, $r.B), $bounds)
+      if ($area.Width -gt 40 -and $area.Height -gt 40) {
+        $area.Offset(-$bounds.Left, -$bounds.Top)
+        $part = $bitmap.Clone($area, $bitmap.PixelFormat)
+        try { $part.Save(${psQuote(windowFile)}, [System.Drawing.Imaging.ImageFormat]::Png) } finally { $part.Dispose() }
+      }
+    }
+  } catch { }
   Write-Output ("$($bounds.Width)x$($bounds.Height)" + [char]9 + $fgPid + [char]9 + $fgTitle)
 } finally {
   $graphics.Dispose()
@@ -328,6 +392,8 @@ try {
     let inspected: { model: string; text: string } | null = null;
     let notInspected = 'the user did not ask what is on the screen, so no model read it';
     let readAfterMs: number | undefined;
+    // A question is about the window in front unless the model says it is about the whole screen.
+    const readWindow = Boolean(question && callArgs.area !== 'screen' && foreground && fs.existsSync(windowFile));
     if (question) {
       if (!options.inspectImage) notInspected = 'this build has no image reader configured';
       else if (windowMatched === false) {
@@ -337,19 +403,22 @@ try {
       } else {
         // The Stop key ends the observation before the picture is handed to the model, and aborts the request once it is running.
         const before = await control.checkpoint(startEpoch);
+        if (before.kind !== 'ok') fs.rmSync(windowFile, { force: true });
         if (before.kind === 'stopped') return failure(`NOT DONE: ${STOPPED_BY_USER}. The capture was saved at ${target}; no model read it.`, 'operator_stopped');
         if (before.kind === 'pause_timeout') return failure(`NOT DONE: ${PAUSED_BY_USER}. The capture was saved at ${target}; no model read it.`, 'operator_paused');
         readAfterMs = Date.now() - capturedAtMs;
-        const read = await options.inspectImage({ kind: 'screenshot', path: target, question, signal: control.linkSignal() });
+        const onlyWindow = readWindow && foreground;
+        const read = await options.inspectImage({ kind: 'screenshot', path: onlyWindow ? windowFile : target, question: onlyWindow ? `${question}\n(The picture is one window: "${foreground.title || 'untitled'}".)` : question, signal: control.linkSignal() });
         if (read.ok) inspected = { model: read.model, text: read.text };
         else notInspected = read.reason;
       }
     }
+    fs.rmSync(windowFile, { force: true });
     return {
       status: 'succeeded',
       exitCode: 0,
       output: inspected
-        ? `${head} Read on this PC by the local vision model ${inspected.model} (nothing was sent off this PC; the picture was handed to the model ${readAfterMs ?? 0} ms after the capture). What it reports is visible on the screen:
+        ? `${head} Read on this PC by the local vision model ${inspected.model} (nothing was sent off this PC; the picture was handed to the model ${readAfterMs ?? 0} ms after the capture). It read ${readWindow ? 'only the window in front, not the rest of the screen' : 'the whole screen'}. What it reports is visible${readWindow ? ' in that window' : ' on the screen'}:
 ${inspected.text}
 ${SCREENSHOT_CONTENTS_NOTE}`
         : `${head} ${NOT_INSPECTED_NOTE} Reason: ${notInspected}. ${SCREENSHOT_CONTENTS_NOTE}`,
@@ -358,7 +427,7 @@ ${SCREENSHOT_CONTENTS_NOTE}`
         path: target, bytes, sha256: digest, inspected: Boolean(inspected), capturedAt,
         ...(foreground ? { foregroundTitle: foreground.title, foregroundPid: foreground.pid } : {}),
         ...(expectedWindow ? { expectedWindow, windowMatched } : {}),
-        ...(readAfterMs !== undefined ? { readAfterMs } : {}),
+        ...(readAfterMs !== undefined ? { readAfterMs, readArea: readWindow ? 'window' : 'screen' } : {}),
         ...(inspected ? { inspectedBy: inspected.model } : {}),
       },
     };
@@ -416,8 +485,8 @@ ${SCREENSHOT_CONTENTS_NOTE}`
     definitions: () => [
       {
         name: 'desktop_screenshot',
-        description: 'Capture the real Windows desktop (every visible window, nothing filtered) as a PNG on this PC and return its path, size and SHA-256. Pass `question` (their own ask, e.g. what is on their screen or to analyze it) and a vision model on this PC reads the capture and reports what it sees; without `question` the image is only saved and not read. Nothing is sent off this PC. Changes nothing, but asks the user first every time. Only when the user asks for a screenshot of their screen; never to find out what Pandesh itself shows.',
-        parameters: { type: 'object', properties: { question: { type: 'string', description: 'What the user wants to know about the screen. Set it only when they asked what is on the screen or to analyze it; it makes a vision model on this PC read the capture.' }, expect_window: { type: 'string', description: 'Part of the title of the window the user means (for example "Notepad"). Set it with `question` when the answer is about one named window: the capture is read only if that window was in front, otherwise the result says which window was.' } }, required: [] },
+        description: 'Capture the real Windows desktop (every visible window, nothing filtered) as a PNG on this PC and return its path, size and SHA-256. Pass `question` (their own ask, e.g. what they are looking at, what is on their screen or to analyze it) and a vision model on this PC reads the capture and reports what it sees; without `question` the image is only saved and not read. Nothing is sent off this PC. Changes nothing, but asks the user first every time. Only when the user asks for a screenshot of their screen; never to find out what Pandesh itself shows.',
+        parameters: { type: 'object', properties: { question: { type: 'string', description: 'What the user wants to know about the screen. Set it only when they asked what is on the screen or to analyze it; it makes a vision model on this PC read the capture.' }, area: { type: 'string', enum: ['window', 'screen'], description: 'What to read: window (default) is only the window in front of the user, Pandesh\'s own windows not counted; screen is everything on all monitors, for a question about the whole screen or several windows.' }, expect_window: { type: 'string', description: 'Part of the title of the window the user means (for example "Notepad"). Set it with `question` when the answer is about one named window: the capture is read only if that window was in front, otherwise the result says which window was.' } }, required: [] },
       },
       {
         name: 'desktop_windows_list',
