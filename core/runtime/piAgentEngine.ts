@@ -61,6 +61,10 @@ export function setMissionHandoffFacts(attemptId: string, facts: { text: string;
   if (facts.text) HANDOFF_FACTS.set(attemptId, facts.text);
   if (facts.privateTexts.length) HANDOFF_PRIVATE_FACTS.set(attemptId, facts.privateTexts);
 }
+/** Chat tools whose card may be skipped for a public web read (publicWebRead.ts). */
+const WEB_READ_CARDS: ReadonlySet<string> = new Set(['web_research', 'governed_research', 'agent_reach']);
+/** Full Access and public web reads judge every search by itself: one yes is never a yes for the next. */
+const judgedOneByOne = (category: string | undefined): boolean => category === 'full_access' || category === PUBLIC_WEB_CATEGORY;
 /** Delegating attempt id -> what each delegated agent actually did (recorded tool calls); Core states the result in the final reply. */
 const DELEGATION_LEDGERS = new Map<string, Array<{ name: string; ledger: EvidenceLedger; requiresEvidence: boolean }>>();
 /** Tools whose arguments are the assistant's own output: never evidence for the values in that output (F13f). */
@@ -162,6 +166,8 @@ import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } 
 import { fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
+import { PUBLIC_WEB_CATEGORY } from '../domain/publicWebRead';
+import { publicWebFacts } from './turnWebFacts';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
@@ -2540,6 +2546,7 @@ export class PiAgentEngine implements EngineAdapter {
         mutating: !READ_ONLY_CONSENT_TOOLS.has(toolName),
         workspaceRoot: selectedWorkspace || null,
         localModelTurn: turnIsLocal(),
+        publicWeb: WEB_READ_CARDS.has(toolName) ? publicWebFacts(db, { conversationId: conversationId || null, attemptId, currentMessage: ctx.currentMessage ?? requestText }) : null,
         ...(opts.withoutConfinement ? { confinedRunner: false } : {}),
       });
       let permission = decide();
@@ -3894,7 +3901,7 @@ export class PiAgentEngine implements EngineAdapter {
                 });
                 if (decision.outcome === 'rejected') webResearchDeclined = true;
                 if (decision.outcome !== 'approved') return { approved: false, message: describeUnansweredApproval(decision) };
-                if (decision.category !== 'full_access') webResearchApproved = true; // Full Access judges every search by itself
+                if (!judgedOneByOne(decision.category)) webResearchApproved = true;
                 return { approved: true };
               },
             }, goal.id, { refreshOffers: args.refreshOffers === true });
@@ -4352,7 +4359,7 @@ export class PiAgentEngine implements EngineAdapter {
               // Say exactly what happened. Only a recorded decision is a refusal.
               return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
             }
-            if (decision.category !== 'full_access') webResearchApproved = true; // Full Access judges every search by itself
+            if (!judgedOneByOne(decision.category)) webResearchApproved = true;
           }
           const result = await runWebResearch(query);
           if (result.status !== 'succeeded') {
@@ -4419,7 +4426,7 @@ export class PiAgentEngine implements EngineAdapter {
             });
             if (decision.outcome === 'rejected') agentReachDeclined = true;
             if (decision.outcome !== 'approved') return { content: [{ type: 'text', text: describeUnansweredApproval(decision) }], isError: true };
-            agentReachApproved = true;
+            if (!judgedOneByOne(decision.category)) agentReachApproved = true;
           }
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'agent_reach_started', { channel: call.channel, action: call.action, targetChars: call.target.length }, actor);
           const result = await runAgentReach(agentReachConfig, call);

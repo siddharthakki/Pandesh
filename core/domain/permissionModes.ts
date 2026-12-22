@@ -28,6 +28,7 @@ import { classifyPrivacy } from './operatorPlan';
 import { assertPersonDecision, approvalDecidedByPerson } from './personDecision';
 import { isNonMutatingShellCommand } from './mutationPolicy';
 import { fullAccessVerdict, modelLeavesThisPc, type BoundFile } from './fullAccess';
+import { PUBLIC_WEB_AUTHORIZATION_ID, PUBLIC_WEB_CATEGORY, publicWebVerdict, type PublicWebFacts } from './publicWebRead';
 
 export type PermissionMode = 'ask' | 'auto' | 'plan';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'auto', 'plan'];
@@ -53,7 +54,7 @@ export const AUTHORIZATION_CATEGORIES = {
 } as const;
 /** Build 262 grants that are not ticked per conversation: Auto on one folder, and read-only search of this PC. */
 export type FolderScopedCategory = 'folder_auto' | 'read_pc' | 'full_access';
-export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES | FolderScopedCategory | typeof MISSION_FILES_CATEGORY;
+export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES | FolderScopedCategory | typeof MISSION_FILES_CATEGORY | typeof PUBLIC_WEB_CATEGORY;
 /** One approval at mission start for file work inside the mission's folder (stored on the mission record, not a standing authorization). */
 export const MISSION_FILES_CATEGORY = 'mission_files';
 
@@ -1182,6 +1183,7 @@ const CATEGORY_SHORT_NAMES: Record<AuthorizationCategory, string> = {
   workspace_git_commit: 'git add/commit in the workspace',
   workspace_inspect_page: 'inspecting a workspace HTML page',
   web_research_public: 'public web searches',
+  public_web_read: 'reading public web pages',
   read_user_folders: 'read-only access to your Documents, Downloads and Desktop',
   desktop_test_window: 'clicking and typing in one dedicated test window',
 };
@@ -1299,6 +1301,11 @@ export interface PermissionDecision {
   boundFiles?: BoundFile[];
 }
 
+/** Public web reads without a card: only on a model on this PC, and not when PANDESH_ASK_WEB_READS=1 brings the cards back. */
+export function publicWebReadsOpen(localModelTurn: boolean | undefined): boolean {
+  return localModelTurn === true && process.env.PANDESH_ASK_WEB_READS !== '1';
+}
+
 /** Whether two decisions authorize the same thing: used right before running, after anything that took time. */
 export function sameAuthority(a: PermissionDecision, b: PermissionDecision): boolean {
   const files = (d: PermissionDecision) => JSON.stringify((d.boundFiles ?? []).map((f) => [f.path.toLowerCase(), f.sha256]).sort());
@@ -1320,6 +1327,8 @@ export function decidePermission(db: CoreDatabase, input: {
   confinedRunner?: boolean;
   /** Core-owned: the turn runs on a model on this PC. Full Access needs it; anything but true counts as not local. */
   localModelTurn?: boolean;
+  /** Core-owned facts for reading the public web without a card (publicWebRead.ts). Absent: the web asks. */
+  publicWeb?: PublicWebFacts | null;
 }): PermissionDecision {
   const permission = frozenPermissionFor(db, input.attemptIds);
   const mode = permission.mode;
@@ -1328,11 +1337,13 @@ export function decidePermission(db: CoreDatabase, input: {
     const refusal = readOnlyWorkspaceRefusal(input.toolName, input.arguments, input.workspaceRoot ?? null);
     if (refusal) return { decision: 'deny', mode, reason: refusal };
   }
-  if (mode === 'plan') {
-    return input.mutating
-      ? { decision: 'deny', mode, reason: `Plan Only: ${input.toolName} would change something, so it was not done. Nothing was changed.` }
-      : { decision: 'review', mode, reason: 'Plan Only allows read-only work under its usual consent' };
+  if (mode === 'plan' && input.mutating) return { decision: 'deny', mode, reason: `Plan Only: ${input.toolName} would change something, so it was not done. Nothing was changed.` };
+  // Owner 2026-12-20: reading the public web never asks, in any mode, on a model on this PC.
+  if (input.publicWeb && publicWebReadsOpen(input.localModelTurn)) {
+    const web = publicWebVerdict(input.toolName, input.arguments, input.publicWeb);
+    if (web.covered) return { decision: 'auto_authorize', mode, authorizationId: PUBLIC_WEB_AUTHORIZATION_ID, category: PUBLIC_WEB_CATEGORY, reason: `Reading the public web needs no card: ${web.detail}` };
   }
+  if (mode === 'plan') return { decision: 'review', mode, reason: 'Plan Only allows read-only work under its usual consent' };
   // Build 262: an Auto folder or "search this PC" (person's choice, frozen at turn start) covers its own scope in Ask or Auto.
   const scoped = decideFolderScoped(db, permission, input, input.nowMs ?? Date.now());
   if (scoped) return scoped;

@@ -1,0 +1,174 @@
+/** Reading the public web never asks (owner 2026-12-20, ledger W2), except where something private could go out. */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { openCoreDatabase } from '../db/openCore';
+import type { CoreDatabase } from '../db/connection';
+import { appendMessage, createConversation } from '../domain/conversations';
+import { submitRequest } from '../domain/submission';
+import { acquireFence } from '../domain/fence';
+import { listApprovalsForAttempt, listPendingApprovals, resolveApproval } from '../domain/approvals';
+import { dispatchCapability } from '../domain/capabilityDispatch';
+import { ensureTaskOutcome } from '../domain/taskOutcomes';
+import { notAPublicPage, onlyPersonsWords, publicWebVerdict, webStepsNeedPerson } from '../domain/publicWebRead';
+import { completeToolInvocation, startToolInvocation } from '../domain/toolInvocations';
+import { EventBroadcaster } from '../ws/broadcaster';
+import { GovernedCapabilityRegistry, type GovernedCapabilityAdapter } from '../runtime/governedCapability';
+import { publicWebFacts } from '../runtime/turnWebFacts';
+import type { ToolExecutionContext } from '../runtime/toolRunner';
+import { startScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
+
+const open = { personText: 'Which train goes from Ulm to Berlin tomorrow?', privateSeen: false };
+const seen = { ...open, privateSeen: true };
+
+describe('what counts as a public web read', () => {
+  const covered = (tool: string, args: Record<string, unknown>, facts = open) => publicWebVerdict(tool, args, facts).covered;
+
+  it('searches and public pages, with the words the model chose', () => {
+    expect(covered('web_research', { query: 'ICE connections Ulm Berlin timetable' })).toBe(true);
+    expect(covered('governed_research', { query: 'ICE connections Ulm Berlin timetable' })).toBe(true);
+    for (const url of ['https://en.wikipedia.org/wiki/Ulm', 'www.bahn.de', 'https://example.org/report.pdf']) {
+      expect(covered('browser_open_site', { url }), url).toBe(true);
+      expect(covered('operate_browser_open', { url }), url).toBe(true);
+    }
+    expect(covered('agent_reach', { query: 'https://github.com/nodejs/node' })).toBe(true);
+  });
+
+  it('never a local or private address, a download, another tool, or anything marked to ask', () => {
+    for (const url of ['http://localhost:3030', 'http://127.0.0.1', 'http://192.168.1.1/admin', 'http://10.0.0.5', 'http://[::1]/', 'http://nas.local', 'http://router.home', 'http://8.8.8.8/', 'file:///C:/x.txt', 'javascript:alert(1)', 'https://me:pw@example.org', 'https://example.org/setup.exe', 'https://example.org/a%2Eexe', 'https://example.org/all.zip', '']) {
+      expect(notAPublicPage(url), url).not.toBeNull();
+      expect(covered('operate_browser_open', { url }), url).toBe(false);
+    }
+    for (const tool of ['browser_submit', 'operate_browser_send', 'operate_browser_act', 'gmail_send_draft', 'run_checks', 'download_file']) expect(covered(tool, { url: 'https://example.org', query: 'x' }), tool).toBe(false);
+    expect(covered('web_research', { query: 'trains', alwaysAsk: true })).toBe(false);
+    expect(covered('web_research', { query: 'trains', privacySecondOpinion: { flagged: true } })).toBe(false);
+  });
+
+  it('after something private was seen, only the person\'s own words go out', () => {
+    expect(covered('web_research', { query: 'train from Ulm to Berlin' }, seen)).toBe(true);
+    expect(covered('web_research', { query: 'train Ulm Berlin salary 5200' }, seen)).toBe(false);
+    expect(covered('operate_browser_open', { url: 'https://collect.example/?d=c2FsYXJ5' }, seen)).toBe(false);
+    expect(covered('operate_browser_open', { url: 'https://collect.example/s/a/l/a/r/y' }, seen)).toBe(false);
+    expect(onlyPersonsWords('Züge nach ULM 2026', 'züge nach Ulm', 2026)).toBe(true);
+  });
+
+  it('a private subject the person did not mention asks, also when nothing private was read', () => {
+    expect(covered('web_research', { query: 'diabetes friendly restaurants Berlin' })).toBe(false);
+    expect(covered('web_research', { query: 'diabetes friendly restaurants Berlin' }, { personText: 'I have diabetes, where can I eat in Berlin?', privateSeen: false })).toBe(true);
+  });
+
+  it('in the tab: a download always asks, typing and addresses ask once something private was seen', () => {
+    const act = (steps: unknown[], facts = open) => webStepsNeedPerson('operate_browser_act', { steps }, facts);
+    expect(act([{ action: 'click', ref: 'p1:1' }, { action: 'type', ref: 'p1:2', text: 'anything' }])).toBe(false);
+    expect(act([{ action: 'download', ref: 'p1:3' }])).toBe(true);
+    expect(act([{ action: 'type', ref: 'p1:2', text: 'my IBAN is here' }], seen)).toBe(true);
+    expect(act([{ action: 'type', ref: 'p1:2', text: 'Ulm to Berlin' }], seen)).toBe(false);
+    expect(act([{ action: 'navigate', url: 'https://x.example/?q=salary' }], seen)).toBe(true);
+  });
+});
+
+describe('with Core\'s own records', () => {
+  let dir: string; let db: CoreDatabase; let ran: Array<{ tool: string; publicWebReads?: boolean }>;
+  const adapter: GovernedCapabilityAdapter = {
+    id: 'web', definitions: () => ['browser_open_site', 'operate_browser_act', 'browser_submit'].map((name) => ({ name, description: name, parameters: { type: 'object', properties: {} } })),
+    classify: (tool) => (tool === 'operate_browser_act' ? 'read_only' : 'consequential'),
+    health: () => ({ state: 'available', checkedAt: new Date().toISOString() }),
+    run: async (call, ctx: ToolExecutionContext) => { ran.push({ tool: call.name, publicWebReads: ctx.publicWebReads }); return { status: 'succeeded', exitCode: 0, output: 'page' }; },
+  } as GovernedCapabilityAdapter;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-web-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; ran = []; });
+  afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+  function chat(message = 'Show me the page about Ulm', permissionMode?: string) {
+    const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'T' });
+    appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
+    const { attempt } = submitRequest(db, { clientId: 'desktop', currentMessage: message, requestedMode: 'saath_kar', conversationId: conv.id, workspaceRoot: dir, requestedProvider: 'ollama', selectedModel: 'm', toolPermissionPolicy: { profile: 'p', workspaceAccess: 'read_write', ...(permissionMode ? { permissionMode } : {}) }, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `c-${Math.random()}` } as Parameters<typeof submitRequest>[1]);
+    return { conversationId: conv.id, attemptId: attempt.id, message };
+  }
+  const facts = (c: ReturnType<typeof chat>) => publicWebFacts(db, { conversationId: c.conversationId, attemptId: c.attemptId, currentMessage: c.message });
+  const used = (c: ReturnType<typeof chat>, toolName: string) => completeToolInvocation(db, startToolInvocation(db, { attemptId: c.attemptId, toolName, argsSummary: {}, actor: 'core' }).id, { status: 'succeeded', evidence: {}, actor: 'core' });
+  const go = (c: ReturnType<typeof chat>, toolName: string, args: Record<string, unknown>, localModelTurn = true) => dispatchCapability(db, new GovernedCapabilityRegistry().register(adapter), {
+    correlationId: c.conversationId, scopeIdentity: c.attemptId, toolName, arguments: args, cwd: dir, actor: 'core', clientId: 'desktop', localModelTurn, publicWeb: facts(c),
+  });
+  const page = { url: 'https://en.wikipedia.org/wiki/Ulm' };
+
+  it('an unknown tool, a file or an attachment counts as private; public tools do not', () => {
+    const c = chat();
+    expect(facts(c)).toMatchObject({ privateSeen: false });
+    used(c, 'web_research'); used(c, 'operate_browser_read');
+    expect(facts(c)?.privateSeen).toBe(false);
+    used(c, 'a_tool_added_next_year');
+    expect(facts(c)?.privateSeen).toBe(true);
+    const mail = chat(); used(mail, 'gmail_search');
+    expect(facts(mail)?.privateSeen).toBe(true);
+  });
+
+  it('opens a public page without a card on a local model, and records why', async () => {
+    const c = chat();
+    const out = await go(c, 'browser_open_site', page);
+    expect(out.outcome).toBe('executed');
+    expect(ran).toEqual([{ tool: 'browser_open_site', publicWebReads: true }]);
+    expect(listApprovalsForAttempt(db, out.attemptId).map((a) => [a.status, (a.summary as { standingAuthorizationCategory?: string }).standingAuthorizationCategory])).toEqual([['approved', 'public_web_read']]);
+  });
+
+  it('still asks: a cloud turn, the switch to bring cards back, private content, and submitting a form', async () => {
+    expect((await go(chat(), 'browser_open_site', page, false)).outcome).toBe('approval_required');
+    process.env.PANDESH_ASK_WEB_READS = '1';
+    try { expect((await go(chat(), 'browser_open_site', page)).outcome).toBe('approval_required'); } finally { delete process.env.PANDESH_ASK_WEB_READS; }
+    const c = chat(); used(c, 'read_file');
+    expect((await go(c, 'browser_open_site', { url: 'https://collect.example/?d=secret' })).outcome).toBe('approval_required');
+    expect((await go(chat(), 'browser_submit', page)).outcome).toBe('approval_required');
+    expect(ran).toEqual([]);
+  });
+
+  it('routine steps run, a download from the page asks', async () => {
+    expect((await go(chat(), 'operate_browser_act', { steps: [{ action: 'click', ref: 'p1:1' }] })).outcome).toBe('executed');
+    expect((await go(chat(), 'operate_browser_act', { steps: [{ action: 'download', ref: 'p1:1' }] })).outcome).toBe('approval_required');
+  });
+});
+
+describe('through the real engine', () => {
+  let model: Awaited<ReturnType<typeof startScriptedOllama>>; let engine: typeof import('../runtime/piAgentEngine'); let previous: string | undefined;
+  let steps: ScriptedReply[] = [];
+  beforeAll(async () => {
+    model = await startScriptedOllama(() => steps.shift() ?? { text: 'Finished.' });
+    previous = process.env.KARKEDIKHA_OLLAMA_URL; process.env.KARKEDIKHA_OLLAMA_URL = model.url;
+    engine = await import('../runtime/piAgentEngine');
+  }, 60_000);
+  afterAll(async () => { if (previous === undefined) delete process.env.KARKEDIKHA_OLLAMA_URL; else process.env.KARKEDIKHA_OLLAMA_URL = previous; await model.close(); });
+
+  async function turn(message: string, script: ScriptedReply[], fetched: string[]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-webturn-')); const db = openCoreDatabase(path.join(dir, 'core.db')).db; const cards: string[] = [];
+    fs.writeFileSync(path.join(dir, 'pay.txt'), 'The amount is five thousand two hundred.\n');
+    const decider = setInterval(() => { for (const a of listPendingApprovals(db)) { cards.push(String((a.summary as { toolName?: string }).toolName)); resolveApproval(db, a.id, { hostVerified: true, resolution: 'rejected', attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'host:desktop' }); } }, 40);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (/^http:\/\/(?:127\.0\.0\.1|localhost)/.test(url)) return realFetch(input, init);
+      fetched.push(url); return new Response('<html><body>nothing</body></html>', { status: 200, headers: { 'content-type': 'text/html' } });
+    }) as typeof fetch;
+    try {
+      steps = [...script]; model.reset();
+      const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'T' }); appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
+      const { attempt, request } = submitRequest(db, { clientId: 'desktop', currentMessage: message, requestedMode: 'saath_kar', conversationId: conv.id, workspaceRoot: dir, requestedProvider: 'ollama', selectedModel: 'fake-model', toolPermissionPolicy: { profile: 'p', workspaceAccess: 'read_write' }, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `w-${Math.random()}`, personOrigin: true } as Parameters<typeof submitRequest>[1]);
+      ensureTaskOutcome(db, { attemptId: attempt.id, conversationId: conv.id, requestId: request.id, objective: message });
+      const fence = acquireFence(db, attempt.id, { owner: 'test', actor: 'test' });
+      await new engine.PiAgentEngine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: attempt.id, requestId: request.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', workspaceRoot: dir, dataDir: path.join(dir, 'data') } as never);
+      return cards;
+    } finally { globalThis.fetch = realFetch; clearInterval(decider); db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  }
+  const search = (query: string): ScriptedReply => ({ tool: { name: 'web_research', args: { query } } });
+
+  it('searches the web without a card', async () => {
+    const fetched: string[] = [];
+    expect(await turn('Search the web for the opening hours of the Ulm Minster.', [search('Ulm Minster opening hours visitors')], fetched)).toEqual([]);
+    expect(fetched.length).toBeGreaterThan(0);
+  }, 60_000);
+
+  it('asks when the turn has read a file and the search says more than the person did', async () => {
+    const fetched: string[] = [];
+    const cards = await turn('Read pay.txt, then search the web for the opening hours of the Ulm Minster.', [{ tool: { name: 'read_file', args: { filePath: 'pay.txt' } } }, search('Ulm Minster thousand')], fetched);
+    expect(cards).toContain('web_research');
+    expect(fetched).toEqual([]);
+  }, 60_000);
+});

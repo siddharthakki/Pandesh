@@ -91,7 +91,7 @@ function fakeShop(opts: { dropsUploader?: boolean; leavesSite?: boolean; unreada
         const elements = receipt
           ? [{ ref: `${p}:1`, role: 'heading', name: 'Upload receipt' }, { ref: `${p}:2`, role: 'statictext', name: 'Upload receipt: U-2001' }, { ref: `${p}:3`, role: 'statictext', name: `File: ${receipt.file}` }, { ref: `${p}:4`, role: 'statictext', name: `Uploader: ${receipt.uploader}` }]
           : [{ ref: `${p}:5`, role: 'textbox', name: 'Uploader name', value: form.uploader }, { ref: `${p}:6`, role: 'button', name: 'Report file', value: form.file || 'No file chosen', actions: ['click', 'upload'] }, { ref: `${p}:7`, role: 'button', name: 'Upload report' }];
-        return ok({ status: 'ok', url: `${site}/upload`, title: receipt ? 'Upload receipt' : 'Upload a report', elements }, `semantic snapshot ${p} of ${site}/upload`);
+        return ok({ status: 'ok', url: tabs[tabs.length - 1].url, title: receipt ? 'Upload receipt' : 'Upload a report', elements }, `semantic snapshot ${p} of ${site}/upload`);
       }
       if (name === 'browser_type') { form.uploader = args.replace ? String(args.text) : form.uploader + String(args.text); return ok({ status: 'ok' }); }
       if (name === 'browser_set_input_files') { form.file = path.basename(String((args.files as string[])[0])); return ok({ status: 'ok' }); }
@@ -107,13 +107,13 @@ function fakeShop(opts: { dropsUploader?: boolean; leavesSite?: boolean; unreada
 const chromeInstalled = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'].some((p) => fs.existsSync(p));
 
 describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFILE)('the mission-pkg16 sequence through operate_browser_act then operate_browser_send', () => {
-  const setup = async (opts: { dropsUploader?: boolean; leavesSite?: boolean; unreadableAfterSend?: boolean } = {}, control?: OperatorControl) => {
+  const setup = async (opts: { dropsUploader?: boolean; leavesSite?: boolean; unreadableAfterSend?: boolean; publicWebReads?: boolean } = {}, control?: OperatorControl) => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'carry-'));
     const file = path.join(ws, 'q4-2026-final.csv');
     fs.writeFileSync(file, 'region,total\nnorth,20000\n');
     const driver = fakeShop(opts);
     const a = createOperatorCapabilityAdapter({ driver: driver as never, dataDir: ws, launchChrome: driver.launchChrome, chromePids: () => [99], ...(control ? { control } : {}) });
-    const ctx = { cwd: ws, correlationId: `carry-${Math.random()}` } as never;
+    const ctx = { cwd: ws, correlationId: `carry-${Math.random()}`, ...(opts.publicWebReads ? { publicWebReads: true } : {}) } as never;
     const run = (name: string, args: Record<string, unknown>) => a.run({ id: name, name, arguments: args } as never, ctx);
     expect((await run('operate_browser_open', { url: 'http://127.0.0.1:8765/upload' })).status).toBe('succeeded');
     expect((await run('operate_browser_read', {})).output).toContain('Uploader name');
@@ -196,6 +196,21 @@ describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFIL
     expect(sent.resultCategory).toBe('operator_site_not_approved');
     expect(driver.posts).toHaveLength(0);
     expect(driver.calls.filter((c) => c.name === 'browser_type' || c.name === 'browser_click' || c.name === 'browser_set_input_files')).toHaveLength(0);
+  });
+
+  // Owner 2026-12-20 (ledger W2): 23 of 25 failed reads were a page that had moved to another public site.
+  it('when public reads need no card, a tab that moved to another public site is read on; a private address is not, and nothing is sent there', async () => {
+    const { driver, file, run } = await setup({ publicWebReads: true });
+    driver.tabs[1].url = 'https://www.example.org/next';
+    const read = await run('operate_browser_read', {});
+    expect(read.status, read.output).toBe('succeeded');
+    expect(read.output).toContain('example.org');
+    const sent = await run('operate_browser_send', { steps: [{ action: 'type', name: 'Uploader name', text: 'Test Buyer' }, { action: 'upload', file, name: 'Report file' }, { action: 'click', name: 'Upload report' }], summary: 'Upload' });
+    expect(sent.resultCategory).toBe('operator_site_not_approved');
+    expect(driver.posts).toHaveLength(0);
+    driver.tabs[1].url = 'http://192.168.1.1/admin';
+    const local = await run('operate_browser_read', {});
+    expect(local.resultCategory, local.output).toBe('operator_site_not_approved');
   });
 
   it('a click that takes the tab off the approved site ends the call: later steps do not run and the page it led to is not read', async () => {

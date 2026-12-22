@@ -27,6 +27,7 @@ import { groupsForText } from './chatToolSelection';
 import { asksWhatIsInFront } from './screenClaims';
 import { BUILD_WEB_REQUEST } from './makeIntent';
 import type { CapabilityInventory } from './capabilityInventory';
+import type { PublicWebFacts } from '../domain/publicWebRead';
 
 export interface PiCapabilityBridge {
   /**
@@ -237,6 +238,8 @@ export interface BuildPiCapabilityBridgeOptions {
   signal?: AbortSignal;
   /** The turn runs on a local model (dispatch then reads ordinary local files without a card). */
   localModelTurn?: boolean | (() => boolean);
+  /** What Core knows before something goes out to the public web; asked again at every call. */
+  publicWeb?: () => PublicWebFacts | null;
   /** The user request text, used to select the small relevant capability set. */
   requestText?: string;
   /**
@@ -321,6 +324,7 @@ export function buildPiCapabilityBridge(options: BuildPiCapabilityBridgeOptions)
       clientId: options.clientId,
       ...(options.signal ? { signal: options.signal } : {}),
       ...((typeof options.localModelTurn === 'function' ? options.localModelTurn() : options.localModelTurn) ? { localModelTurn: true } : {}),
+      ...(options.publicWeb ? { publicWeb: options.publicWeb() } : {}),
     }),
   };
 }

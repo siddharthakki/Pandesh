@@ -182,7 +182,7 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
     },
     {
       name: 'browser_open_site',
-      description: 'Open a public website in a real browser session for this conversation. The user approves each new site once; afterwards use browser_goto/browser_click for pages on that site. Returns the page text, numbered links and controls. Use for research and navigation; to send a form use browser_fill then browser_submit. If the page is already open in this conversation, do not open it again (that asks the user again and clears typed values): use browser_read to look at it.',
+      description: 'Open a public website in a real browser session for this conversation. Reading a public site needs no card (Pandesh asks by itself when one is needed); afterwards use browser_goto/browser_click for pages on that site. Returns the page text, numbered links and controls. Use for research and navigation; to send a form use browser_fill then browser_submit. If the page is already open in this conversation, do not open it again (that asks the user again and clears typed values): use browser_read to look at it.',
       parameters: { type: 'object', properties: urlParam, required: ['url'] },
     },
     {

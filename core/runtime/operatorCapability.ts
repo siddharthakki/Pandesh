@@ -32,6 +32,7 @@ import { changedFraction, checkLooksLike, decodePng, locateTarget } from './visu
 import { notePandeshProcess } from './pandeshProcesses';
 import { CONSEQUENTIAL_CONTROL, clipboardRefusal, foundControlRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
 import { recordStartedChild } from './serviceLaunches';
+import { notAPublicPage } from '../domain/publicWebRead';
 
 const CALL_TIMEOUT_MS = 30_000;
 const DRIVER_SESSION = 'pandesh';
@@ -2141,6 +2142,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   const chromeTabs = new Map<string, ChromeTab>();
   const siteOf = (url: string): string | null => { try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.hostname.toLowerCase().replace(/^www\./, '') : null; } catch { return null; } };
   const onSite = (url: string, site: string) => { const h = siteOf(url); return !!h && (h === site || h.endsWith(`.${site}`)); };
+  /** Where Pandesh may read and follow links: the site it opened and, when reads need no card, any public page. Sending stays on the opened site. */
+  const mayBeOn = (url: string, site: string, ctx?: ToolExecutionContext, sending = false) => onSite(url, site) || (!sending && ctx?.publicWebReads === true && notAPublicPage(url) === null);
   const SEARCH_ENGINES: Record<string, string> = {
     google: 'https://www.google.com/search?q=',
     bing: 'https://www.bing.com/search?q=',
@@ -2317,14 +2320,14 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
 
   function chromeTabOf(ctx?: ToolExecutionContext): ChromeTab | string {
     const t = chromeTabs.get(ctx?.correlationId ?? 'default');
-    if (!t || now() - t.lastUsed > GRANT_IDLE_MS) return 'no Chrome tab is open for Pandesh in this conversation; call operate_browser_open first (the user approves the site)';
+    if (!t || now() - t.lastUsed > GRANT_IDLE_MS) return 'no Chrome tab is open for Pandesh in this conversation; call operate_browser_open first';
     t.lastUsed = now();
     return t;
   }
 
   /** Re-reads the window's tabs: Pandesh's tabs keep their titles and addresses current, and a tab that opened from Pandesh's
    *  own tab since the last look (a link with target=_blank) becomes Pandesh's and current. Tabs that existed before never do. */
-  async function refreshTabs(t: ChromeTab, signal?: AbortSignal): Promise<PandeshTab | string | null> {
+  async function refreshTabs(t: ChromeTab, signal?: AbortSignal, ctx?: ToolExecutionContext): Promise<PandeshTab | string | null> {
     // Pandesh's own tabs, by the ids they were found with: current address and title, or gone when closed.
     const live: PandeshTab[] = [];
     for (const x of t.tabs) {
@@ -2344,7 +2347,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const pool = [...t.tabs.map((x) => x.url), ...t.others];
     const fresh = newTabsSince(pool, b.tabs);
     const grew = b.tabs.length - pool.length;
-    const onSiteFresh = fresh.filter((row) => onSite(String(row.url ?? ''), t.site));
+    const onSiteFresh = fresh.filter((row) => mayBeOn(String(row.url ?? ''), t.site, ctx));
     let adopted: PandeshTab | string | null = null;
     if (grew >= 1 && fresh.length === grew && onSiteFresh.length === 1) {
       const row = onSiteFresh[0];
@@ -2361,26 +2364,27 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
    * Build 326 (audit 2026-12-16, defect 8): where the tab is NOW, read fresh from the browser: a message when it is not on the
    * approved site (null when it is, or when the address cannot be read, as operate_browser_read treats it).
    */
-  async function siteDrift(t: ChromeTab, cur: PandeshTab, signal?: AbortSignal): Promise<string | null> {
+  async function siteDrift(t: ChromeTab, cur: PandeshTab, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<string | null> {
+    const signal = ctx?.signal;
     const r = await driver!.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId }, signal);
     if (r.isError || String(r.structured.status ?? '') === 'refused') return null;
     const url = String(r.structured.url ?? (r.structured.page as Record<string, unknown> | undefined)?.url ?? '');
     if (!url) return null;
     cur.url = url;
-    return onSite(url, t.site) ? null : `the tab is now on ${siteOf(url) ?? url}, which you have not approved; ask with operate_browser_open`;
+    return mayBeOn(url, t.site, ctx, sending) ? null : `the tab is now on ${siteOf(url) ?? url}, which you have not approved; ask with operate_browser_open`;
   }
 
   async function browserRead(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
     const t = chromeTabOf(ctx);
     if (typeof t === 'string') return failure(t, 'operator_not_granted');
-    await refreshTabs(t, ctx?.signal);
+    await refreshTabs(t, ctx?.signal, ctx);
     if (!t.tabs.length) return failure("Pandesh's Chrome tabs were closed; open the page again with operate_browser_open", 'operator_browser_tab_missing');
     const query = String((call.arguments as Record<string, unknown>)?.query ?? '').trim();
     const cur = currentTab(t);
     const r = await driver!.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId, snapshot_format: 'semantic_v2', ...(query ? { query } : {}) }, ctx?.signal);
     if (r.isError || String(r.structured.status ?? '') === 'refused') return failure(`could not read the tab: ${(r.text || JSON.stringify(r.structured)).slice(0, 300)}`, 'operator_read_failed');
     const url = String(r.structured.url ?? (r.structured.page as Record<string, unknown> | undefined)?.url ?? '');
-    if (url && !onSite(url, t.site)) return failure(`the tab is now on ${siteOf(url) ?? url}, which you have not approved; ask with operate_browser_open`, 'operator_site_not_approved');
+    if (url && !mayBeOn(url, t.site, ctx)) return failure(`the tab is now on ${siteOf(url) ?? url}, which you have not approved; ask with operate_browser_open`, 'operator_site_not_approved');
     // Remember each ref's visible name, so a click is judged by what it really is, not by what the model calls it. Reads of the
     // same page add up (chat run 2026-12-13: refs of a full read were refused after a narrower read); a page change clears them.
     // The semantic outline (refs, names, visible text) is in the structured reply; the text part is only a summary line.
@@ -2388,7 +2392,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // line per named element instead.
     const body = `${r.text}\n${outlineLines(r.structured, t.labels, t.refs, t.fields, t.roles, t.links, t.fileInputs).join('\n')}`.trim();
     t.refPage = /\bsnapshot (p\d+)\b/.exec(r.text)?.[1] ?? /^(p\d+):/.exec([...t.refs][0] ?? '')?.[1];
-    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_read', output: `${t.site} (Pandesh's tab): ${tabListText(t)}\n${untrusted(body.slice(0, MAX_TREE_CHARS))}`, normalizedArguments: { site: t.site } };
+    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_read', output: `${(url && siteOf(url)) || t.site} (Pandesh's tab): ${tabListText(t)}\n${untrusted(body.slice(0, MAX_TREE_CHARS))}`, normalizedArguments: { site: t.site } };
   }
 
   /** A file name the link shows ("report-2026-Q4.csv"), made safe; null when the label is not a file name. Exported for tests. */
@@ -2420,7 +2424,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (!['click', 'type', 'navigate', 'switch_tab', 'download', 'upload'].includes(action)) return failure(`unknown action "${action}" (use click, type, navigate, switch_tab, download or upload; to search, navigate to the site's results address)`, 'invalid_arguments');
       if (['click', 'type', 'download', 'upload'].includes(action) && !/^p\d+:\d+$/.test(String(s.ref ?? '')) && !String(s.name ?? '').trim() && !String(s.role ?? '').trim()) return failure(`${action} needs the element's ref from operate_browser_read (e.g. "p3:12") or its name`, 'invalid_arguments');
       if (SECRET_FIELD.test(name)) return failure(`"${name}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those; ask the user to do it`, 'operator_step_forbidden');
-      if (action === 'navigate' && !onSite(String(s.url ?? ''), t.site)) return failure(`only addresses on ${t.site} in this tab; another site needs operate_browser_open`, 'operator_site_not_approved');
+      if (action === 'navigate' && !mayBeOn(String(s.url ?? ''), t.site, ctx, sending)) return failure(`only addresses on ${t.site} in this tab; another site needs operate_browser_open`, 'operator_site_not_approved');
       // A file input opens the system's file dialog on a click, which Pandesh does not drive: the file goes in with upload.
       if (action === 'click' && t.fileInputs.has(String(s.ref ?? ''))) return failure(`"${name}" is a file field: a click only opens a file dialog. Use {action: "upload", ref: "${String(s.ref)}", file: "<full path of the file>"} in operate_browser_send, then the click on the form's submit button, in one call`, 'invalid_arguments');
       // A link named like a file downloads it: Chrome would save it in its own Downloads folder (chat run 2026-12-13: six
@@ -2480,7 +2484,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (action !== 'switch_tab') {
         const now0 = currentTab(t);
         if (now0) {
-          const off = await siteDrift(t, now0, ctx?.signal);
+          const off = await siteDrift(t, now0, ctx, sending);
           if (off) return { status: 'failed', exitCode: 1, resultCategory: 'operator_site_not_approved', output: `NOT DONE: ${[...done, `FAILED: ${action} ${String(s.name ?? s.url ?? s.ref ?? '')} — ${off}; nothing more was clicked, typed or sent`].join('\n')}` };
         }
       }
@@ -2603,14 +2607,14 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (action === 'click') {
         await new Promise((res) => setTimeout(res, 600));
         const urlBefore = cur.url;
-        const opened = await refreshTabs(t, ctx?.signal);
+        const opened = await refreshTabs(t, ctx?.signal, sending ? undefined : ctx);
         if ((currentTab(t)?.url ?? urlBefore) !== urlBefore) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); }
         if (typeof opened === 'string') done.push(opened);
         else if (opened) { t.labels.clear(); t.refs.clear(); t.fields.clear(); t.links.clear(); t.roles.clear(); t.fileInputs.clear(); t.refPage = undefined; done.push(`a new tab opened from it: "${opened.title}" ${opened.url}; Pandesh now works in that tab (switch back with {action: "switch_tab", tab: 1})`); }
         // Build 326 (audit defect 8): a click that took the tab off the approved site ends the call. The click WAS made; no later step
         // runs and the page it led to is not read.
         const landed = currentTab(t);
-        if (landed && landed.url && !onSite(landed.url, t.site)) {
+        if (landed && landed.url && !mayBeOn(landed.url, t.site, ctx, sending)) {
           return { status: 'failed', exitCode: 1, resultCategory: 'operator_site_not_approved', output: `${done.join('\n')}\nSTOPPED: after that click the tab is on ${siteOf(landed.url) ?? landed.url}, which you have not approved, so no further step was run${sending ? ' and the page it led to was not read' : ''}. The click itself WAS made: do not repeat it. Ask with operate_browser_open before going to that site.` };
         }
         // The page the send led to (its receipt) is compared with what was asked to go in, before anyone calls it done.
@@ -2681,12 +2685,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       },
       {
         name: 'operate_browser_open',
-        description: "Only when YOU must read or act on a page (fill, click, collect results): to just show the owner a site, use open_in_my_browser kind 'web' (his own Chrome). Opens a web address in Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins), for a site that blocks automated browsers or needs real Chrome; otherwise prefer browser_open_site; for a plain web search use operate_browser_search. Asks the user once per site. Pandesh then works only in that tab and only on that site. A site that needs the user to be signed in: they sign in there themselves.",
+        description: "Only when YOU must read or act on a page (fill, click, collect results): to just show the owner a site, use open_in_my_browser kind 'web' (his own Chrome). Opens a web address in Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins), for a site that blocks automated browsers or needs real Chrome; otherwise prefer browser_open_site; for a plain web search use operate_browser_search. Reading a public site needs no card; Pandesh asks by itself when one is needed. Pandesh then works only in its own tabs. A site that needs the user to be signed in: they sign in there themselves.",
         parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) address.' } }, required: ['url'] },
       },
       {
         name: 'operate_browser_search',
-        description: "Search Google, Bing or DuckDuckGo in a NEW tab of Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins) and keep that tab for reading the results (operate_browser_read). No card: a plain search is safe. The tab stays on the search engine; opening a result's own site needs operate_browser_open.",
+        description: "Search Google, Bing or DuckDuckGo in a NEW tab of Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins) and keep that tab for reading the results (operate_browser_read). No card: a plain search is safe. Open a result by clicking its link, or with operate_browser_open.",
         parameters: { type: 'object', properties: { query: { type: 'string', description: 'The words to search for.' }, engine: { type: 'string', enum: ['google', 'bing', 'duckduckgo'], description: 'Default google.' } }, required: ['query'] },
       },
       {
@@ -2707,6 +2711,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     ],
     // Opening an app or a site in the user's Chrome, and sending, ask the user; reading and routine steps do not.
     classify: (toolName) => (['operate_open_app', 'operate_send', 'operate_browser_open', 'operate_browser_send'].includes(toolName) ? 'consequential' : 'read_only'),
+    // The site has no card of its own any more, so the card for sending names it.
+    prepare: async (toolName, args, context) => {
+      const site = toolName === 'operate_browser_send' ? chromeTabs.get(context?.correlationId ?? 'default')?.site : undefined;
+      return site ? { ...args, site } : args;
+    },
     // Owner directive 2026-12-15 (CU-1, CU-3): a step that is never run gets no card (a card cannot override ownership).
     precheck: (toolName, args) => {
       if (toolName !== 'operate_send' && toolName !== 'operate_act') return null;

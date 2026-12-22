@@ -123,6 +123,8 @@ export interface ToolExecutionContext {
    * this set runs ONLY through the confined runner (low integrity, held inside this folder); with no launcher it does not run.
    */
   confinedFolder?: string;
+  /** Set by capability dispatch alone: this turn reads public pages without a card, so a tab may be read after it moved to another public site. */
+  publicWebReads?: boolean;
 }
 
 export interface ToolExecutionResult {
