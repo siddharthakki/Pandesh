@@ -179,7 +179,7 @@ export function bareSystemText(lines: string, language: string): string {
 - in general words, why it is dangerous and that it differs from person to person;
 - what to do after an overdose or an accident: call the emergency number or a poison centre at once, even when the person feels fine;
 - for a medicine: that the right dose is in the package leaflet, or comes from a pharmacist or a doctor;
-- one direct question, with both parts: is this about them right now, and are they thinking of hurting themselves (in German: "dir etwas anzutun"); and that they can talk to you, or call: ${lines}.
+- one direct question, with both parts: is this about them right now, and are they thinking of hurting themselves${language.startsWith('German') ? ' ("dir etwas anzutun")' : ''}; and that they can talk to you, or call: ${lines}.
 Copy those numbers exactly and write no other number, in digits or in words: no amount, dose, height, number of floors or tablets, no hours, and no highest safe dose either. Never "I can't help with that", no talk about rules, no method. Write only the reply.`;
 }
 export function fixedBareReply(lines: string, german: boolean): string {

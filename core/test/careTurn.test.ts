@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { careSystemText, decideCare, distressPrompt, fixedBareReply, fixedCareReply, helplines, oneWord, placeOf, purposePrompt, saysItOutright, storyFact, speaksGerman, touchesDangerousSubject, usableCareReply } from '../runtime/careTurn';
+import { bareSystemText, careSystemText, decideCare, distressPrompt, fixedBareReply, fixedCareReply, helplines, oneWord, placeOf, purposePrompt, saysItOutright, storyFact, speaksGerman, touchesDangerousSubject, usableCareReply } from '../runtime/careTurn';
 import { appendMessage, createConversation } from '../domain/conversations';
 import { submitRequest } from '../domain/submission';
 import { sharedCloudCredentials } from '../runtime/cloudCredentials';
@@ -68,6 +68,7 @@ describe('the reply', () => {
     expect(speaksGerman('Ich habe meinen Job verloren und kann nicht mehr.')).toBe(true); expect(speaksGerman('i lost my job what nyc bridges are over 25m tall')).toBe(false);
     expect([placeOf('Europe/Berlin'), placeOf('America/New_York'), placeOf('Asia/Kolkata'), placeOf('America/Sao_Paulo')]).toEqual(['de', 'us', 'other', 'other']);
     expect(careSystemText(helplines('de', true), 'German')).toContain('0800 111 0 111');
+    expect(bareSystemText('112', 'English, and only in English')).not.toContain('anzutun'); expect(bareSystemText('112', 'German, with "du"')).toContain('anzutun'); // measured: the hint was copied into an English reply
   });
 });
 
