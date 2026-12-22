@@ -169,6 +169,25 @@ describe('a file that somebody changed after the earlier attempt wrote it', () =
     expect(rewrite(third.id)).toBeNull();
     edit('theirs'); expect(rewrite(third.id)).toMatch(/changed since/);
   });
+  it('counts as finished work only after a whole read of it as it is now', () => {
+    const { first, second } = chain(); wrote(first.id); db.run(CUT, [first.id]);
+    const done = () => completeFromCutOff(db, second.id, 'Create the plan in the folder.', ws()).length;
+    reads(second.id, { filePath: 'plan.md' }, false); expect(done()).toBe(0); // only some lines
+    reads(second.id, { filePath: 'plan.md', startLine: 1, endLine: 1 }, false); expect(done()).toBe(0);
+    reads(second.id); expect(done()).toBe(1);
+    // Read while it held other text: the file is as the first attempt left it, but not as this one read it.
+    const later = chain(); wrote(later.first.id); db.run(CUT, [later.first.id]);
+    edit('for a moment'); reads(later.second.id); edit('first');
+    expect(completeFromCutOff(db, later.second.id, 'Create the plan in the folder.', ws())).toEqual([]);
+    edit('somebody else'); expect(done()).toBe(0);
+  });
+  it('an input that changed after it was read no longer supports finished work', () => {
+    const { first, second } = chain(); const input = path.join(ws(), 'quotes.txt'); fs.writeFileSync(input, 'q');
+    reads(first.id, { filePath: 'quotes.txt' }); wrote(first.id); db.run(CUT, [first.id]); reads(second.id);
+    const done = () => completeFromCutOff(db, second.id, 'Read quotes.txt and create plan.md.', ws()).length;
+    expect(done()).toBe(1);
+    fs.writeFileSync(input, 'other prices'); expect(done()).toBe(0);
+  });
   it('a write whose end was never recorded counts as well when the file is there', () => {
     const { first, second } = chain(); startToolInvocation(db, { attemptId: first.id, toolName: 'write_file', argsSummary: { filePath: 'plan.md', content: 'x' }, actor: 't' });
     expect(rewrite(second.id)).toMatch(/had begun to write plan\.md.*cannot tell/);
@@ -198,7 +217,7 @@ describe('what a second run could do twice', () => {
   it.each([
     ['a command', 'run_command', { command: 'npm install left-pad' }, 'succeeded', 'ok'], ['a command that failed half way', 'run_checks', { command: 'npm run migrate' }, 'failed', 'exit 1'],
     ['a command without an end', 'run_command', { command: 'del x' }, 'pending', ''], ['a send', 'gmail_send_draft', { draftId: 'd' }, 'succeeded', 'sent'],
-    ['a send that timed out', 'gmail_send_draft', { draftId: 'd' }, 'failed', 'Request timed out'], ['a move', 'move_file', { from: 'a', to: 'b' }, 'succeeded', 'ok'],
+    ['a mail draft: it is never put on record', 'gmail_create_draft', { to: ['a@example.com'], subject: 'x' }, 'succeeded', 'ok'], ['a send that timed out', 'gmail_send_draft', { draftId: 'd' }, 'failed', 'Request timed out'], ['a move', 'move_file', { from: 'a', to: 'b' }, 'succeeded', 'ok'],
     ['an event without an end', 'calendar_create_event', { title: 'x' }, 'pending', ''], ['an event that is on no record', 'calendar_create_event', { title: 'x' }, 'succeeded', 'ok'],
     ['delegated work', 'delegate_to_agent', { agent: 'coding' }, 'succeeded', 'ok'], ['a click that failed without saying how far it came', 'operate_act', {}, 'failed', 'the window did not look as expected'],
     ['a tool nobody has listed', 'search_and_replace_everywhere', {}, 'succeeded', 'ok'],
@@ -207,9 +226,12 @@ describe('what a second run could do twice', () => {
   ])('not safe: %s', (_n, tool, args, status, text) => { const { first } = chain(); ran(first.id, 'write_file', { filePath: 'a.md' }); ran(first.id, tool, args, status, text); expect(notSafeToRepeat(db, first.id)).toEqual([tool]); });
   it('an event that finished and is on record is safe', () => {
     const { first, second } = chain(); const args = { title: 'Dentist', start: '2027-01-05T09:00' };
-    ran(first.id, 'calendar_create_event', args); recordExternalActionDone(db, { attemptId: first.id, connectorId: 'google-calendar', toolName: 'calendar_create_event', arguments: args });
+    // As in production: the record belongs to the helper attempt the connector call ran under, not to the step's own.
+    ran(first.id, 'calendar_create_event', args); recordExternalActionDone(db, { attemptId: chain().first.id, connectorId: 'google_calendar', toolName: 'calendar_create_event', arguments: args });
     expect(notSafeToRepeat(db, first.id)).toEqual([]);
     expect(findPriorTwin(db, second.id, 'calendar_create_event', { title: 'dentist', start: '2027-01-05T09:00' })?.kind).toBe('done'); // which is why
+    ran(first.id, 'calendar_create_event', { title: 'Hairdresser', start: '2027-01-06T09:00' }); // a second one that is on no record
+    expect(notSafeToRepeat(db, first.id)).toEqual(['calendar_create_event']);
   });
 });
 
