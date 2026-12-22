@@ -11,7 +11,7 @@ import type { Router } from './router';
 import { CoreError } from '../domain/errors';
 import { listAgentDefinitions } from '../domain/agents';
 import { listCapabilityActions } from '../domain/capabilityDispatch';
-import { getMission, listMissions, missionStepAttemptIds, reopenMission, requestMissionCancel, type Mission } from '../domain/missions';
+import { getMission, listMissions, missionStepAttemptIds, RENEW_FILES_TOOL, REPEAT_ITEM_TOOL, reopenMission, requestMissionCancel, requestMissionPause, type Mission } from '../domain/missions';
 import { buildOutcomeReceipt } from '../runtime/outcomeReceipt';
 import type { CoreDatabase } from '../db/connection';
 
@@ -50,15 +50,16 @@ export function missionView(db: CoreDatabase, m: Mission, clientId: string): Mis
   const running = m.steps.find((s) => s.status === 'running');
   let liveActivity: MissionView['liveActivity'] = null;
   let pendingApprovals: MissionView['pendingApprovals'] = [];
-  if (m.status === 'running' && running?.childAttemptId) {
-    try {
+  if (m.status === 'running' && (running?.childAttemptId || m.list)) {
+    if (running?.childAttemptId) try {
       const last = db.get<{ toolName: string; status: string; at: string }>('SELECT toolName, status, COALESCE(endedAt, startedAt) AS at FROM tool_invocations WHERE attemptId = ? ORDER BY startedAt DESC LIMIT 1', [running.childAttemptId]);
       if (last) liveActivity = { tool: last.toolName, status: last.status, at: last.at };
     } catch { /* the step list is still correct without the live line */ }
     try {
-      const stepAttempts = new Set(missionStepAttemptIds(db, running));
+      const stepAttempts = new Set(running ? missionStepAttemptIds(db, running) : []);
+      const asksForList = (a: { toolName: string; presentation?: unknown }) => (a.toolName === RENEW_FILES_TOOL || a.toolName === REPEAT_ITEM_TOOL) && (a.presentation as Record<string, unknown> | null)?.missionId === m.id;
       pendingApprovals = listCapabilityActions(db, { correlationId: m.conversationId, clientId }).actions
-        .filter((a) => a.actionable && a.status === 'pending' && stepAttempts.has(a.attemptId))
+        .filter((a) => a.actionable && a.status === 'pending' && (stepAttempts.has(a.attemptId) || asksForList(a)))
         .map((a) => {
           const p = (a.presentation ?? {}) as Record<string, unknown>;
           const args = (a.arguments ?? {}) as Record<string, unknown>;
@@ -70,7 +71,8 @@ export function missionView(db: CoreDatabase, m: Mission, clientId: string): Mis
   }
   // The window reads this every two seconds: a long list goes without the full briefs and reports (they are in the record and in each item's own chat).
   const steps = m.list ? m.steps.map((s) => ({ ...s, brief: s.brief.slice(0, 160), resultText: s.resultText?.slice(0, 200) ?? null })) : m.steps;
-  return { ...m, steps, agentNames: names, liveActivity, pendingApprovals };
+  const list = m.list ? { maxWorkMs: m.list.maxWorkMs, until: m.list.until, ...(m.list.pauseRequested ? { pauseRequested: true } : {}) } : null;
+  return { ...m, list, steps, agentNames: names, liveActivity, pendingApprovals };
 }
 
 export function registerMissionRoutes(router: Router<ApiContext, ApiResult>, options: { runner?: () => RunnerLike }): void {
@@ -90,6 +92,11 @@ export function registerMissionRoutes(router: Router<ApiContext, ApiResult>, opt
     const mission = requestMissionCancel(ctx.db, match.params.id);
     options.runner?.().cancel(mission.id);
     return ok({ mission: missionView(ctx.db, getMission(ctx.db, mission.id), ctx.clientId) });
+  });
+
+  router.post('/v1/missions/:id/pause', (ctx, match) => {
+    requireHost(ctx);
+    return ok({ mission: missionView(ctx.db, requestMissionPause(ctx.db, match.params.id), ctx.clientId) });
   });
 
   router.post('/v1/missions/:id/continue', (ctx, match) => {
