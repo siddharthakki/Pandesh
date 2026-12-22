@@ -15,7 +15,10 @@ import { CONFIRM, get, HOLDOUT, int, put, rng, shuffled, verdict, type ExerciseF
 
 const CITIES = ['Ulm', 'Aalen', 'Bremen', 'Kassel', 'Passau', 'Erfurt', 'Lindau', 'Speyer', 'Worms', 'Fulda', 'Celle', 'Minden', 'Jena', 'Goslar', 'Trier', 'Emden'];
 const QUARTERS = [['January', 'February', 'March'], ['April', 'May', 'June'], ['July', 'August', 'September'], ['October', 'November', 'December']] as const;
-/** The one size of this family (frozen before any skill was written). */
+/**
+ * The one size of this family, frozen before any skill was written. After the first measurement (and still before any skill) one
+ * sentence of the rules was made clearer: a run had read "the monthly file" as not covering a month that comes as phone notes.
+ */
 const BRANCHES = 7;
 
 const plain = (c: number): string => (c / 100).toFixed(2);
@@ -77,7 +80,7 @@ export const messyReport: ExerciseFamily = {
       ['corrections.txt', ['Corrections sent in by the branches', '', ...notes].join('\n')],
       ['costs/north.csv', ['branch,costs_quarter_eur', ...branches.slice(0, half).map((b, i) => `${b},${plain(costs[i]!)}`)].join('\n')],
       ['costs/south.txt', ['Costs for the whole quarter, in thousands of EUR (kEUR)', ...branches.slice(half).map((b, i) => `${b}: ${kilo(costs[half + i]!)}`)].join('\n')],
-      ['readme.txt', ['Which figure counts, when files disagree:', '1. a correction (corrections.txt); of two corrections for the same figure, the one with the later date', '2. the monthly file in sales', '3. never old-export.csv: it is an old copy. Mention where it differs, do not use it.', 'A figure that is in no monthly file and no correction is missing. Do not estimate it.'].join('\n')],
+      ['readme.txt', ['Which figure counts, when files disagree:', '1. a correction (corrections.txt); of two corrections for the same figure, the one with the later date', '2. the file of that month in sales, whether it is a table or phone notes', '3. never old-export.csv: it is an old copy. Mention where it differs, do not use it.', 'A figure that is in no monthly file and no correction is missing. Do not estimate it.'].join('\n')],
     ];
     const rev = branches.map((_, b) => months.map((_x, m) => used.get(key(b, m)) ?? null));
     const revenue = rev.map((row) => row.reduce<number>((n, v) => n + (v ?? 0), 0)); const profit = revenue.map((v, b) => v - costs[b]!);
