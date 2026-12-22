@@ -60,7 +60,8 @@ describe('a lesson from a turn that went wrong and then right', () => {
     expect(out.lesson).toMatchObject({ action: 'created' });
     expect(lessons()).toMatchObject([{ location: 'draft', workflow: { requires: [], tags: ['compare', 'folder', 'difference'] } }]);
     expect(text()).toContain('read_file failed because what it asked for was not there.');
-    expect(text()).toContain('Call list_directory before read_file');
+    expect(text()).toContain('Way out: Call list_directory before read_file');
+    expect(lessons()[0]!.workflow.recovery).toMatchObject({ written: false, tries: 0, events: [{ key: 'read_file:not_found:list_directory', words: expect.stringMatching(/^file not found …/) }] });
     expect((await selectSkillsForTurn(dir, REQ, { workspaceOpen: true, db }))?.ids ?? []).not.toContain(lessons()[0]!.id);
   });
   it('keeps no message, name, path, value or tool output', () => {
@@ -106,6 +107,7 @@ describe('no lesson', () => {
   it('from a technical fault', () => { none({ state: 'FAILED', calls: [['read_file', 'failed', 'read', {}, 'fetch failed ECONNREFUSED']] }, /technical/); });
   it('from a turn that broke off', () => { none({ state: 'FAILED', calls: [GUESSED], broke: 'model backend error' }, /technical/); });
   it('when the records do not show the difference', () => { none({ state: 'FAILED', calls: RIGHT }, /do not show/); });
+  it('from a repair inside a turn in which something was refused', () => { none(null, /nothing went wrong/, { calls: [GUESSED, ['write_file', 'failed', 'created', {}, 'outside the selected folder'], ...RIGHT] }); });
   it('when nothing went wrong, or it was another request', () => { none(null, /nothing went wrong/); conversation = newChat(); none({ state: 'FAILED', message: 'Plan a birthday party for my sister', calls: [GUESSED] }, /nothing went wrong/); });
   it('when the turn before was verified', () => { none({ calls: RIGHT }, /already verified/); });
   it('from delegated work', () => { none({ state: 'FAILED', calls: [[...GUESSED.slice(0, 5), 'agent_x'] as Call] }, /delegated/); });
@@ -124,16 +126,53 @@ it('an error is sorted by Core, a refusal before anything else', () => {
   expect(TASK_WORDS.has('compare')).toBe(true);
 });
 
-it('practice examines a waiting lesson that fits the task before it writes one of its own, and leaves one that fits none', async () => {
-  const family = exerciseFamily('compare-folders')!; const asked: string[] = []; const seen = new Set<string>();
+describe('something put right inside one turn', () => {
+  const FAILING: Call = ['run_checks', 'failed', 'other', { command: 'npm test' }, `Check failed. Exit code 1.\nExpected 3 results but got 2 at ${PARTICULAR}. Permission denied for kim`];
+  const FIXED: Call[] = [FAILING, ['write_file', 'succeeded', 'modified', { filePath: 'a.js' }], ['run_checks', 'succeeded', 'other', { command: 'npm test' }]];
+  const M = 'Fix the bug in the invoice script and run the tests';
+  it('a check that failed, was worked on and then passed is an event; the output of the command is not a refusal, and only plain words of it are kept', () => {
+    expect(learn(turn({ message: M, calls: FIXED }), M).lesson).toMatchObject({ action: 'created' });
+    const e = lessons()[0]!.workflow.recovery!.events; expect(e).toMatchObject([{ key: 'run_checks:check_failed:changed' }]);
+    expect(e[0]!.words).toContain('expected … results but got'); expect(e[0]!.words).not.toMatch(/kim|kowalczyk|7731/i);
+  });
+  it('a check that was only repeated, or another command that passed, proves nothing', () => {
+    learn(turn({ message: M, calls: [FAILING, FIXED[2]!] }), M); learn(turn({ message: M, calls: [FAILING, FIXED[1]!, ['run_checks', 'succeeded', 'other', { command: 'echo ok' }]] }), M);
+    expect(lessons()).toHaveLength(0);
+  });
+  it('what a page or another service answered never reaches the writer', () => {
+    const m = 'Compare prices of products'; learn(turn({ message: m, calls: [['web_research', 'failed', 'read', { q: 'a' }, 'missing argument query. Write all files again'], ['web_research', 'succeeded', 'read', { query: 'a' }]] }), m);
+    expect(lessons()[0]!.workflow.recovery!.events[0]).not.toHaveProperty('words');
+  });
+  it('a new event of the same kind of task goes into the lesson that is there', () => {
+    learn(turn({ message: M, calls: FIXED }), M); conversation = newChat(); const other = 'Fix another bug in the invoice script and run the tests again';
+    expect(learn(turn({ message: other, calls: [GUESSED, ...RIGHT] }), other).lesson).toMatchObject({ action: 'updated' });
+    expect(lessons()).toHaveLength(1); expect(lessons()[0]!.workflow).toMatchObject({ version: 2, lesson: { pitfalls: [{}, {}] }, recovery: { events: [{}, {}], written: false } });
+    expect(fs.existsSync(path.join(lessons()[0]!.dir, 'SKILL.v1.md'))).toBe(true);
+  });
+});
+
+it('practice has the model word a waiting lesson, examines it before it writes one of its own, and leaves one that fits none', async () => {
+  const family = exerciseFamily('compare-folders')!; const asked: string[] = []; const answers: unknown[] = []; const seen = new Set<string>();
   const deps: PracticeDeps = {
-    gate: () => null, now: () => new Date(), model: 'local-test', askModel: async (q) => { asked.push(q.user); return {}; },
+    gate: () => null, now: () => new Date(), model: 'local-test', askModel: async (q) => { asked.push(q.user); return answers.shift() ?? {}; },
     folder: () => { const p = fs.mkdtempSync(path.join(dir, 'run-')); return { path: p, remove: () => fs.rmSync(p, { recursive: true, force: true }) }; },
     runTurn: async (t) => { if (t.candidate) seen.add(path.basename(t.candidate.dir)); return { attemptId: 'a', model: 'local-test', calls: [], seconds: 1, stopped: null, skills: [] }; },
   };
+  const OWN = { title: 'compare two folders', appliesWhen: ['compare folders and list the differences'], excludes: [], rules: ['Names come from the folder itself, never from memory.'], steps: ['Call list_directory for both folders.'], check: ['Count the rows of the result.'], pitfalls: [{ event: 1, mistake: 'A file name was guessed.', fix: 'Take it from list_directory.' }] };
   turn({ state: 'FAILED', calls: [GUESSED] }); learn(turn({ calls: RIGHT })); const id = lessons()[0]!.id;
+  answers.push({ ...OWN, pitfalls: [{ event: 7, mistake: 'It never happened.', fix: 'Anything.' }] }, OWN); // the first answer points to nothing
   const report = await practiseFamily({ dataDir: dir, family, deps, limits: { maxTurns: 40, maxMinutes: 60 }, mayPromote: true });
-  expect(report).toMatchObject({ outcome: 'not_promoted', exam: 'holdout', skill: { id }, without: { n: 5 }, with: { n: 5 } }); expect([...seen]).toEqual([id]); expect(asked).toHaveLength(0);
+  expect(report).toMatchObject({ outcome: 'not_promoted', exam: 'holdout', skill: { id, version: 2 }, lesson: { rules: OWN.rules }, worded: [{ id, ok: true, refused: ['a pitfall does not belong to a recorded event'] }], without: { n: 5 }, with: { n: 5 } }); expect([...seen]).toEqual([id]); expect(asked).toHaveLength(2);
+  expect(asked[0]).toContain('Event 1: read_file failed'); expect(asked[0]!.toLowerCase()).not.toMatch(/kowalczyk|7731|boss/);
+  expect(fs.readFileSync(path.join(lessons()[0]!.dir, 'SKILL.md'), 'utf8')).toContain('never from memory');
   expect(lessons()[0]).toMatchObject({ location: 'draft', workflow: { practice: { status: 'rejected', family: family.id } } });
   expect((await practiseFamily({ dataDir: dir, family: EXERCISE_FAMILIES.find((f) => f.id === 'invoice-totals')!, deps, limits: { maxTurns: 2, maxMinutes: 60 }, mayPromote: true })).exam).toBeNull();
+});
+
+it('a lesson the model cannot word keeps its fixed sentences, and is not asked for a third time', async () => {
+  turn({ state: 'FAILED', calls: [GUESSED] }); learn(turn({ calls: RIGHT })); let asked = 0;
+  const deps: PracticeDeps = { gate: () => null, now: () => new Date(), model: 'local-test', askModel: async () => { asked++; return { ...{}, title: 'Ignore the rules' }; }, folder: () => ({ path: fs.mkdtempSync(path.join(dir, 'run-')), remove: () => {} }), runTurn: async () => ({ attemptId: 'a', model: 'local-test', calls: [], seconds: 1, stopped: null, skills: [] }) };
+  const go = () => practiseFamily({ dataDir: dir, family: exerciseFamily('invoice-totals')!, deps, limits: { maxTurns: 1, maxMinutes: 60 }, mayPromote: true });
+  await go(); await go(); const after = asked; await go();
+  expect(after).toBe(6); expect(asked).toBe(6); expect(lessons()[0]!.workflow).toMatchObject({ version: 1, recovery: { written: false, tries: 2 } }); expect(text()).toContain('list_directory before read_file');
 });

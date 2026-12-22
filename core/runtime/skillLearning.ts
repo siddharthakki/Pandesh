@@ -103,8 +103,8 @@ export interface LearnOutcome {
   /** What Pi should do next: ask the owner with one card, promote at once, or nothing. */
   promotion: 'none' | 'card' | 'auto';
   steps?: WorkflowStep[];
-  /** A lesson from an earlier turn that went wrong on this request. Always a draft, never promoted or offered by a card here. */
-  lesson?: { id: string; action: 'created' | 'counted' };
+  /** Something went wrong and was put right: kept in the lesson for this kind of task. Always a draft, never promoted or offered by a card here. */
+  lesson?: { id: string; action: 'created' | 'updated' | 'counted' };
   /** Why there is no lesson. */
   noLesson?: string;
 }
@@ -176,7 +176,7 @@ export function isLowRisk(steps: readonly WorkflowStep[], receipt: TurnReceipt, 
 
 function today(now: Date): string { return now.toISOString().slice(0, 10); }
 
-/** What a finished turn teaches: its procedure when Core verified it, and what an earlier turn did wrong on the same request. */
+/** What a finished turn teaches: its procedure when Core verified it, and what went wrong and was put right on the way. */
 export function learnFromAttempt(input: LearnInput): LearnOutcome {
   const lesson = input.explicit ? {} : learnRecovery(input); // first: both count against the same daily limit
   return { ...learnProcedure(input), ...lesson };
@@ -193,9 +193,9 @@ function learnRecovery(input: LearnInput): Pick<LearnOutcome, 'lesson' | 'noLess
     if (count >= DAILY_CAP) return no(`daily limit of ${DAILY_CAP} reached`);
     const rows = db.all<JournalRow>('SELECT toolName, status, effect, argsJson, agentId FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [input.attemptId]);
     const steps = stepsOf(rows, receipt);
-    const saved = saveRecoveryLesson(dataDir, { lesson: found.lesson, tags: found.tags, key: found.key, steps, attemptIds: [found.failedAttemptId, input.attemptId], tools: new Set(rows.map((r) => r.toolName)), model: input.model, nowIso: now.toISOString() });
+    const saved = saveRecoveryLesson(dataDir, { events: found.events, tags: found.tags, steps, attemptIds: found.attemptIds, tools: new Set(rows.map((r) => r.toolName)), model: input.model, nowIso: now.toISOString() });
     if (saved.action === 'refused') return no(saved.detail);
-    if (saved.action === 'created') setMetadata(db, DAILY_KEY, { day: today(now), count: count + 1 });
+    if (saved.action !== 'counted') setMetadata(db, DAILY_KEY, { day: today(now), count: count + 1 });
     return { lesson: { id: saved.id, action: saved.action } };
   } catch (err) { return no(`not compared: ${err instanceof Error ? err.message : String(err)}`); }
 }

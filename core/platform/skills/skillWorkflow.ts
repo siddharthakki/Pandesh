@@ -44,9 +44,19 @@ export interface SkillWorkflow {
   promotion: { offers: number };
   /** Set when the ledger sent an active skill back to a draft because it kept failing; cleared when it is turned on again. */
   needsRepair?: { at: string; reason: string };
-  /** Set by an exam (skillExam.ts: the runs that decided about it), and by the practice that wrote the skill (its limits). */
-  practice?: { family: string; appliesWhen?: string[]; excludes?: string[]; status: PracticeStatus; /** The first exam. */ nomination?: PracticeValidation; /** The confirming exam on fresh draws. */ confirmation?: PracticeValidation };
+  /** Set by an exam (skillExam.ts: the runs that decided about it), and by the practice that wrote the skill. */
+  /** A skill in words: the lesson as it was accepted, for the next version to improve. */
+  lesson?: Lesson;
+  /** Only on a lesson from real work: its proven events, and whether the local model has put them into words yet. */
+  recovery?: { events: LessonEvent[]; written: boolean; tries: number };
+  practice?: { family: string; status: PracticeStatus; /** The first exam. */ nomination?: PracticeValidation; /** The confirming exam on fresh draws. */ confirmation?: PracticeValidation };
 }
+
+/** A mistake that really happened, and the way out that really worked. */
+export interface Pitfall { mistake: string; fix: string }
+export interface Lesson { title: string; appliesWhen: string[]; excludes: string[]; rules: string[]; steps: string[]; /** How to prove that it is done. */ check: string[]; pitfalls: Pitfall[] }
+/** One thing Core's records show went wrong and was put right. `words`: the error message, plain working words only (lessonWords.ts). */
+export interface LessonEvent { key: string; mistake: string; fix: string; words?: string }
 
 export type PracticeStatus = 'candidate' | 'nominated' | 'active' | 'rejected';
 /** Pairs of the same task without and with the skill; signTestP is the exact one-sided sign test over wins and losses (ties say nothing). */
