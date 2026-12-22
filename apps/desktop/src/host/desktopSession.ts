@@ -4861,13 +4861,16 @@ export class DesktopSession {
   }
 
   /**
-   * Bounded retry bookkeeping for permission lookups. A failed lookup (Core restart, transient 404 while a
-   * conversation is still being created) must not silence the Auto panel forever: retry at most three times per
-   * conversation with a cooldown between attempts, and wipe the records when a conversation changes or Core
-   * reconnects — so recovery is automatic instead of permanent.
+   * Bounded retry bookkeeping for permission lookups, per conversation ('' = no conversation yet). A failed lookup, or one
+   * that brought no category catalogue, waits 4 s before the next try, and a minute from the third failure on: a broken
+   * Core is never polled in a loop, and the panel still recovers by itself.
    */
   private permissionLookupFailures = new Map<string, { count: number; lastAt: number }>();
-  private permissionRefreshInFlight = false;
+  private permissionRefresh: Promise<void> | null = null;
+  private permissionRefreshQueued: Promise<void> | null = null;
+  private notePermissionFailure(key: string): void {
+    this.permissionLookupFailures.set(key, { count: (this.permissionLookupFailures.get(key)?.count ?? 0) + 1, lastAt: Date.now() });
+  }
   /** The mode the running (or resumed) turn was frozen with, read once from Core's own request record. */
   private activeModeCache: { attemptId: string; mode: DesktopPermissionMode } | null = null;
   private activeModeFetchFor: string | null = null;
@@ -4908,69 +4911,83 @@ export class DesktopSession {
   private permissionFor(conversationId: string | null): DesktopPermissionState {
     const snapshot = { ...this.permission, activeTurnMode: this.activeTurnMode() };
     if (!this.client) return snapshot;
-    const key = conversationId ?? '';
-    const failure = this.permissionLookupFailures.get(key);
-    // Bounded retries: give up after three consecutive failures, but only for four seconds at a time, and the
-    // records are wiped on conversation change or Core reconnect — never a permanent latch.
-    if (failure && (failure.count >= 3 || Date.now() - failure.lastAt < 4000)) return snapshot;
+    if (this.permissionRefresh) return snapshot;
+    const failure = this.permissionLookupFailures.get(conversationId ?? '');
+    if (failure && Date.now() - failure.lastAt < (failure.count >= 3 ? 60_000 : 4_000)) return snapshot;
     // Refresh when the conversation changes, or when the category catalogue is still empty — the folder endpoint
     // serves the catalogue even without a conversation, so the Auto panel cannot stick on "not reported yet".
     const conversationChanged = conversationId !== this.permission.conversationId;
     const categoriesEmpty = Object.keys(this.permission.categories ?? {}).length === 0;
     if (conversationChanged || categoriesEmpty) {
       void this.refreshPermission().catch((err) => {
-        const prev = this.permissionLookupFailures.get(key) ?? { count: 0, lastAt: 0 };
-        this.permissionLookupFailures.set(key, { count: prev.count + 1, lastAt: Date.now() });
-        this.options.log?.(`permission lookup failed for ${key || '(no conversation)'}: ${(err as Error).message}`);
+        this.options.log?.(`permission lookup failed for ${conversationId || '(no conversation)'}: ${(err as Error).message}`);
       });
     }
     return snapshot;
   }
 
   async refreshPermission(): Promise<void> {
-    if (this.permissionRefreshInFlight) return;
-    this.permissionRefreshInFlight = true;
+    // One read at a time. A request that arrives during a read gets a fresh read after it: skipping it would leave the
+    // app showing the old mode after the person changed it.
+    if (this.permissionRefresh) {
+      this.permissionRefreshQueued ??= this.permissionRefresh.catch(() => undefined).then(() => {
+        this.permissionRefreshQueued = null;
+        return this.refreshPermission();
+      });
+      return this.permissionRefreshQueued;
+    }
+    const key = this.selectedConversationId ?? '';
+    const read = this.readPermission();
+    this.permissionRefresh = read;
     try {
-      // The folder endpoint is conversation-independent and carries the category catalogue, so even a fresh chat
-      // without a Core conversation yet can render what Auto may cover.
-      const scoped = this.client && typeof this.client.getFolderPermissions === 'function'
-        ? await this.client.getFolderPermissions().catch(() => null)
-        : null;
-      const conversationId = this.selectedConversationId;
-      if (!conversationId || !this.client) {
-        this.permission = {
-          conversationId: null,
-          mode: this.pendingPermission?.mode ?? 'ask',
-          authorizations: [],
-          categories: scoped?.categories ?? this.permission.categories,
-          pending: Boolean(this.pendingPermission),
-          pendingWorkspaceRoot: this.pendingPermission?.grant ? this.pendingPermission.workspaceRoot : null,
-        };
-      } else {
-        const state = await this.client.getConversationPermission(conversationId);
-        this.permission = {
-          conversationId,
-          mode: state.mode,
-          authorizations: state.authorizations.filter((a) => a.active).map((a) => ({
-            id: a.id, categories: a.categories, workspaceRoot: a.workspaceRoot, expiresAt: a.expiresAt, pinnedScripts: Object.keys(a.pins?.npmScripts ?? {}),
-          })),
-          categories: state.categories,
-          folderGrants: (state.folderGrants ?? []).map((g) => ({ id: g.id, folder: g.folder, expiresAt: g.expiresAt })),
-          pending: false,
-        };
-      }
-      // Build 262: Auto folders and "Search this PC" hold in every chat, with or without a conversation.
-      if (scoped) {
-        this.permission = {
-          ...this.permission,
-          autoFolders: scoped.autoFolders.filter((g) => g.folder).map((g) => ({ id: g.id, folder: g.folder as string })),
-          readPc: scoped.readPc,
-        };
-      }
-      this.permissionLookupFailures.delete(conversationId ?? '');
-      this.emit({ kind: 'status', at: nowIso(), summary: `Permission mode: ${this.permission.mode}` });
+      await read;
+    } catch (err) {
+      this.notePermissionFailure(key);
+      throw err;
     } finally {
-      this.permissionRefreshInFlight = false;
+      this.permissionRefresh = null;
+    }
+    if (Object.keys(this.permission.categories ?? {}).length === 0) this.notePermissionFailure(key);
+    else this.permissionLookupFailures.delete(key);
+    this.emit({ kind: 'status', at: nowIso(), summary: `Permission mode: ${this.permission.mode}` });
+  }
+
+  private async readPermission(): Promise<void> {
+    // The folder endpoint is conversation-independent and carries the category catalogue, so even a fresh chat
+    // without a Core conversation yet can render what Auto may cover.
+    const scoped = this.client && typeof this.client.getFolderPermissions === 'function'
+      ? await this.client.getFolderPermissions().catch(() => null)
+      : null;
+    const conversationId = this.selectedConversationId;
+    if (!conversationId || !this.client) {
+      this.permission = {
+        conversationId: null,
+        mode: this.pendingPermission?.mode ?? 'ask',
+        authorizations: [],
+        categories: scoped?.categories ?? this.permission.categories,
+        pending: Boolean(this.pendingPermission),
+        pendingWorkspaceRoot: this.pendingPermission?.grant ? this.pendingPermission.workspaceRoot : null,
+      };
+    } else {
+      const state = await this.client.getConversationPermission(conversationId);
+      this.permission = {
+        conversationId,
+        mode: state.mode,
+        authorizations: state.authorizations.filter((a) => a.active).map((a) => ({
+          id: a.id, categories: a.categories, workspaceRoot: a.workspaceRoot, expiresAt: a.expiresAt, pinnedScripts: Object.keys(a.pins?.npmScripts ?? {}),
+        })),
+        categories: state.categories,
+        folderGrants: (state.folderGrants ?? []).map((g) => ({ id: g.id, folder: g.folder, expiresAt: g.expiresAt })),
+        pending: false,
+      };
+    }
+    // Build 262: Auto folders and "Search this PC" hold in every chat, with or without a conversation.
+    if (scoped) {
+      this.permission = {
+        ...this.permission,
+        autoFolders: scoped.autoFolders.filter((g) => g.folder).map((g) => ({ id: g.id, folder: g.folder as string })),
+        readPc: scoped.readPc,
+      };
     }
   }
 
@@ -6703,7 +6720,7 @@ export class DesktopSession {
       return;
     }
     if (event.domain === 'authorization' || (event.domain === 'conversation' && event.eventType === 'permission_mode_changed')) {
-      void this.refreshPermission();
+      void this.refreshPermission().catch((err) => this.options.log?.(`permission lookup failed: ${(err as Error).message}`));
       return;
     }
     if (event.domain === 'approval' && (event.eventType === 'approval_requested' || event.eventType === 'approval_resolved' || event.eventType === 'approval_superseded' || event.eventType === 'approval_expired')) {

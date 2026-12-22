@@ -12,7 +12,7 @@ recorded in `dist/archives/ROLLBACK_LOG.md`.
 node apps/desktop/scripts/rollback-portable.mjs --to pandesh-9366d25b
 
 # Full source-level rollback: rebuild from a git ref, then swap it in:
-node apps/desktop/scripts/rollback-portable.mjs --from-git 9366d25b
+node apps/desktop/scripts/rollback-portable.mjs --from-git 9366d25b --allow-worktree
 
 # Preview either without changing anything:
 node apps/desktop/scripts/rollback-portable.mjs --to pandesh-9366d25b --dry-run
@@ -36,7 +36,9 @@ unverified — avoid it.
   **worktree** at that commit in the temp directory (the main working tree is
   never checked out or modified), runs `package-portable.mjs` from the worktree
   into `dist/archives/pandesh-<short-sha>-<date>/`, smoke-tests the result, and
-  swaps it in. The worktree is removed afterwards. The worktree's `node_modules`
+  swaps it in. It needs `--allow-worktree`: worktrees require the owner's
+  approval in this repository. The worktree is removed afterwards, also when the
+  build fails. The worktree's `node_modules`
   are copied from the main tree (same platform, offline, faster than `npm
   install`); if the main tree lacks them, the packaging script runs `npm
   install` itself.
@@ -59,7 +61,7 @@ To roll back to the newest verified tag:
 
 ```bash
 git describe --match "pandesh-verified-*" --abbrev=0
-node apps/desktop/scripts/rollback-portable.mjs --from-git <tag>
+node apps/desktop/scripts/rollback-portable.mjs --from-git <tag> --allow-worktree
 ```
 
 ## Building a fresh verified package (forward fix, not rollback)

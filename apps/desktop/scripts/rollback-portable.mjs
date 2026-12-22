@@ -15,6 +15,7 @@
  *     The main working tree is never checked out or modified.
  *
  * Flags:
+ *   --allow-worktree required by --from-git: it creates a temporary git worktree, which needs the owner's approval
  *   --dry-run        show what would happen, change nothing
  *   --no-smoke       skip the smoke test (NOT recommended; the canonical package
  *                    is replaced without verification)
@@ -42,18 +43,20 @@ const archivesRoot = path.join(distRoot, 'archives');
 const logPath = path.join(archivesRoot, 'ROLLBACK_LOG.md');
 
 function parseArgs(argv) {
-  const args = { to: null, fromGit: null, dryRun: false, noSmoke: false, cdpPort: '9455' };
+  const args = { to: null, fromGit: null, dryRun: false, noSmoke: false, allowWorktree: false, cdpPort: '9455' };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === '--to') args.to = argv[++i];
     else if (a === '--from-git') args.fromGit = argv[++i];
     else if (a === '--dry-run') args.dryRun = true;
+    else if (a === '--allow-worktree') args.allowWorktree = true;
     else if (a === '--no-smoke') args.noSmoke = true;
     else if (a === '--cdp-port') args.cdpPort = argv[++i];
     else throw new Error(`Unknown argument: ${a}`);
   }
   if (!args.to && !args.fromGit) throw new Error('Provide --to <package-dir> or --from-git <git-ref>.');
   if (args.to && args.fromGit) throw new Error('Provide either --to or --from-git, not both.');
+  if (args.fromGit && !args.dryRun && !args.allowWorktree) throw new Error('--from-git creates a temporary git worktree; pass --allow-worktree once the owner has approved it.');
   return args;
 }
 
@@ -171,8 +174,7 @@ async function main() {
         env: { ...process.env, KARKEDIKHA_DESKTOP_PORTABLE_OUT: packageDir },
       });
       if (build.status !== 0 || !looksLikePackage(packageDir)) {
-        log(`ROLLBACK BUILD FAILED ${utcStamp()}: packaging exited ${build.status} for ${origin}.`);
-        process.exit(1);
+        throw new Error(`packaging exited ${build.status} for ${origin}`); // thrown, not exit(): the worktree is still removed below
       }
     } finally {
       spawnSync('git', ['worktree', 'remove', '--force', worktree], { cwd: repoRoot, windowsHide: true });

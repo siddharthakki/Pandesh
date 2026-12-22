@@ -125,7 +125,8 @@ export function createFocusMonitor(deps: FocusMonitorDeps): FocusMonitor {
 
 /**
  * The default Windows probe: foreground window rect vs the primary screen bounds, via one PowerShell call.
- * "Fullscreen" means the window covers >= 97% of the primary screen. Any failure resolves null (fail open).
+ * "Fullscreen" means the window reaches every edge of the primary screen: a maximised window stops at the taskbar, and the
+ * desktop itself (Progman / WorkerW) covers the screen but is not an app. Any failure resolves null (fail open).
  */
 const FOCUS_PROBE_SCRIPT = [
   '$ErrorActionPreference="Stop"',
@@ -135,6 +136,7 @@ const FOCUS_PROBE_SCRIPT = [
   '    public class FW{',
   '      [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();',
   '      [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);',
+  '      [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, System.Text.StringBuilder s, int n);',
   '      [StructLayout(LayoutKind.Sequential)] public struct RECT{ public int L,T,R,B; }',
   '    }\'',
   '  $h = [FW]::GetForegroundWindow()',
@@ -142,8 +144,11 @@ const FOCUS_PROBE_SCRIPT = [
   '  [void][FW]::GetWindowRect($h, [ref]$r)',
   '  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds',
   '  $app = (Get-Process | Where-Object { $_.MainWindowHandle -eq $h } | Select-Object -First 1).ProcessName',
-  '  $cov = if ($b.Width -gt 0 -and $b.Height -gt 0) { (($r.R - $r.L) * ($r.B - $r.T)) / ($b.Width * $b.Height) } else { 0 }',
-  '  @{ app = $app; cov = [math]::Round([double]$cov, 3) } | ConvertTo-Json -Compress',
+  '  $c = New-Object System.Text.StringBuilder 64',
+  '  [void][FW]::GetClassName($h, $c, 64)',
+  '  $desk = @("Progman","WorkerW") -contains $c.ToString()',
+  '  $full = (-not $desk) -and $r.L -le $b.Left -and $r.T -le $b.Top -and $r.R -ge $b.Right -and $r.B -ge $b.Bottom',
+  '  @{ app = $app; full = [bool]$full } | ConvertTo-Json -Compress',
   '} catch { Write-Error $_ }',
 ].join('\n');
 
@@ -156,11 +161,10 @@ export function windowsFocusProbe(timeoutMs = 3000): Promise<FocusProbeResult | 
       (err, stdout) => {
         if (err || !stdout) { resolve(null); return; }
         try {
-          const parsed = JSON.parse(stdout.trim()) as { app?: unknown; cov?: unknown };
-          const cov = typeof parsed.cov === 'number' ? parsed.cov : 0;
+          const parsed = JSON.parse(stdout.trim()) as { app?: unknown; full?: unknown };
           resolve({
             foregroundApp: typeof parsed.app === 'string' && parsed.app.length > 0 ? parsed.app : null,
-            fullscreen: cov >= 0.97,
+            fullscreen: parsed.full === true,
           });
         } catch { resolve(null); }
       },

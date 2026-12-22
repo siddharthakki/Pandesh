@@ -626,6 +626,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, onOpen,
       canOpen={canOpen}
       onOpenCard={(id) => void openTarget(id)}
       onOpenNode={openNode}
+      wakePhrase={snapshot?.wakeWord?.phrase}
       legend={<GalaxyLegend graph={shownGraph} lit={litAll} sources={galaxySources} onRetry={retryGalaxy} retrying={retrying} />}
       matrix={<MatrixPanel rows={matrix} onOpen={(r) => { d({ type: 'read', nodeIds: [r.nodeId] }); void openTarget(r.id); }} />}
       history={showHistory ? history : undefined}

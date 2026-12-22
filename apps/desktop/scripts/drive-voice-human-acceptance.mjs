@@ -344,8 +344,8 @@ async function main() {
   console.log('Wake mic frames are flowing. Voice replies ON. No folder required for chat.');
   console.log('');
   console.log('Do these in order:');
-  console.log('  1) Say:  Hey Pandesh  (alias "Hey Jarvis" also works)');
-  console.log('     → UI should show “Hey Pandesh heard” / Wake acknowledged');
+  console.log('  1) Say:  Hey Jarvis');
+  console.log('     → UI should show “Hey Jarvis heard” / Wake acknowledged');
   console.log('  2) Ask (no folder):  What is two plus two?');
   console.log('  3) When Jarvis speaks, type HEARD or NOT_HEARD here, then Enter');
   console.log('  4) Follow-up:  And what is that times three?');

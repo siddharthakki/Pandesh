@@ -4,7 +4,7 @@
  *
  * Usage (after Desktop is running with wake models + Piper staged):
  *   1. Enable Wake word, confirm indicator shows monitoring (not muted).
- *   2. Say “Hey Pandesh” (alias “Hey Jarvis” also works), then a short question without selecting a repo.
+ *   2. Say “Hey Jarvis”, then a short question without selecting a repo.
  *  3. Confirm transcript appears and an audible Piper answer plays.
  *   4. Ask a contextual follow-up; confirm continuity.
  *   5. Press Stop speaking mid-answer (button interrupt — not spoken barge-in).

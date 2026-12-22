@@ -7,14 +7,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import type { LocalProcessingCapability } from '../../../../core/shared/wireTypes';
-import { WAKE_PHRASE_DEFAULT, WAKE_PHRASE_ALIASES } from './wakeWordConfig';
+import { wakeModelFile, wakeModelVerified, wakePhraseFor } from './wakeWordConfig';
 
 export interface DesktopWakeWordStatus {
   capability: LocalProcessingCapability;
   engine: string | null;
   blocker: string;
   phrase: string;
-  aliases: string[];
   enabled: boolean;
   muted: boolean;
 }
@@ -26,23 +25,6 @@ export interface WakeWordPredictResult {
   detectMs?: number;
 }
 
-/**
- * Product wake phrase. The bundled acoustic detector is the openWakeWord
- * `hey_jarvis_v0.1` model; a tuned `hey_pandesh` model (trained offline,
- * staged under models/openwakeword/) is selected drop-in via the
- * KARKEDIKHA_WAKE_MODEL env var — no UI change needed. Typed/voice commands
- * accept both prefixes (jarvisCommands strips them before matching).
- */
-const PHRASE = WAKE_PHRASE_DEFAULT;
-const ALIASES = WAKE_PHRASE_ALIASES;
-/**
- * Drop-in wake classifier: KARKEDIKHA_WAKE_MODEL selects a trained model file
- * staged under models/openwakeword/ (e.g. the tuned hey_pandesh.onnx);
- * the default keeps the bundled hey_jarvis_v0.1 detector.
- */
-function wakeModelFile(): string {
-  return process.env.KARKEDIKHA_WAKE_MODEL?.trim() || 'hey_jarvis_v0.1.onnx';
-}
 function modelFiles(): string[] {
   return [wakeModelFile(), 'melspectrogram.onnx', 'embedding_model.onnx'];
 }
@@ -86,14 +68,14 @@ export function probeDesktopWakeWord(
   opts: { enabled?: boolean; muted?: boolean } = {},
 ): DesktopWakeWordStatus {
   const dir = openWakeWordModelDir(productRoot);
+  const phrase = wakePhraseFor(wakeModelFile());
   const missing = modelFiles().filter((name) => !fs.existsSync(path.join(dir, name)));
   if (missing.length > 0) {
     return {
       capability: 'unavailable_no_local_engine',
       engine: null,
       blocker: `${WAKE_BLOCKER} Missing: ${missing.join(', ')}.`,
-      phrase: PHRASE,
-      aliases: ALIASES,
+      phrase,
       enabled: false,
       muted: Boolean(opts.muted),
     };
@@ -104,18 +86,16 @@ export function probeDesktopWakeWord(
       capability: 'unavailable_no_local_engine',
       engine: null,
       blocker: `Wake worker script missing (expected under runtime/ or apps/desktop/scripts/).`,
-      phrase: PHRASE,
-      aliases: ALIASES,
+      phrase,
       enabled: false,
       muted: Boolean(opts.muted),
     };
   }
   return {
     capability: 'available',
-    engine: `openWakeWord ${wakeModelFile().replace(/\.onnx$/, '')} (Node child ONNX)`,
+    engine: `openWakeWord ${wakeModelFile().replace(/\.onnx$/, '')} (Node child ONNX${wakeModelVerified(wakeModelFile()) ? '' : ', not verified'})`,
     blocker: '',
-    phrase: PHRASE,
-      aliases: ALIASES,
+    phrase,
     enabled: Boolean(opts.enabled),
     muted: Boolean(opts.muted),
   };
