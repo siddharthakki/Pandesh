@@ -22,7 +22,7 @@ import { CloudCredentialStore } from '../runtime/cloudCredentials';
 import { resolvePiCloudTarget } from '../runtime/piCloudTarget';
 import { isFreeCloudPublicTextAttempt } from '../runtime/attemptModelBackend';
 
-interface CloudCall { auth: string; model: string; messages: Array<{ role: string; content: unknown }>; tools: string[] }
+interface CloudCall { auth: string; model: string; messages: Array<{ role: string; content: unknown }>; tools: string[]; reasoningEffort?: unknown }
 
 let cloud: http.Server;
 let ollama: http.Server;
@@ -31,6 +31,8 @@ let ollamaChatCalls = 0;
 let cloudBase = '';
 let previousUrl: string | undefined;
 let PiAgentEngineCtor: typeof import('../runtime/piAgentEngine').PiAgentEngine;
+
+const TEXT_CALL = '{"name": "resolve_time", "arguments": {"expression": "in 2 days"}}';
 
 function sse(res: http.ServerResponse, delta: Record<string, unknown>, finish: string | null) {
   res.write(`data: ${JSON.stringify({ id: 'c1', object: 'chat.completion.chunk', model: 'glm-free', choices: [{ index: 0, delta, finish_reason: finish }] })}\n\n`);
@@ -43,12 +45,16 @@ beforeAll(async () => {
     req.on('end', () => {
       if (!req.url?.endsWith('/chat/completions')) { res.writeHead(404); res.end(); return; }
       const payload = JSON.parse(body);
-      const call: CloudCall = { auth: String(req.headers.authorization ?? ''), model: payload.model, messages: payload.messages, tools: (payload.tools ?? []).map((t: any) => t.function.name) };
+      const call: CloudCall = { auth: String(req.headers.authorization ?? ''), model: payload.model, messages: payload.messages, tools: (payload.tools ?? []).map((t: any) => t.function.name), reasoningEffort: payload.reasoning_effort };
       cloudCalls.push(call);
       const last = call.messages[call.messages.length - 1];
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const asked = JSON.stringify(last.content);
-      if (last.role !== 'tool' && asked.includes('What date is tomorrow?') && call.tools.includes('resolve_time')) {
+      if (last.role !== 'tool' && asked.includes('date after tomorrow') && call.tools.includes('resolve_time')) {
+        // A tool call written as TEXT: on a cloud provider the transport must pass it on untouched.
+        sse(res, { role: 'assistant', content: TEXT_CALL }, null);
+        sse(res, {}, 'stop');
+      } else if (last.role !== 'tool' && asked.includes('What date is tomorrow?') && call.tools.includes('resolve_time')) {
         sse(res, { role: 'assistant', tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'resolve_time', arguments: '{"expression":"tomorrow"}' } }] }, null);
         sse(res, {}, 'tool_calls');
       } else {
@@ -170,6 +176,26 @@ describe('a whole chat turn on the cloud model', () => {
     expect(JSON.parse(started[0].metadata)).toMatchObject({ provider: 'orcarouter', why: 'picked_before_chat' });
     // The key never lands in the database.
     expect(JSON.stringify(db.all('SELECT metadata FROM runtime_events'))).not.toContain('sk-cloud-test');
+  }, 60_000);
+
+  it('gets neither the local engines\' text-call recovery nor their "medium" thinking', async () => {
+    const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'Cloud chat' });
+    const t = await turn(conv.id, 'Think it through step by step: what is the date after tomorrow?');
+    expect(t.calls.length).toBeGreaterThanOrEqual(1);
+    expect(t.calls[0].tools).toContain('resolve_time');
+    // No reasoning effort chosen by the local lane, and never "medium".
+    for (const c of t.calls) expect(c.reasoningEffort).not.toBe('medium');
+    expect(t.calls.every((c) => c.reasoningEffort === undefined || c.reasoningEffort === "low" || c.reasoningEffort === "none" || c.reasoningEffort === "off")).toBe(true);
+    // The text call was not turned into a call: no tool result went back, nothing ran, nothing was "repaired".
+    expect(t.calls.some((c) => c.messages.some((m) => m.role === 'tool'))).toBe(false);
+    expect(db.get('SELECT 1 FROM tool_invocations WHERE attemptId = ?', [t.attemptId])).toBeUndefined();
+    const events = db.all<{ eventType: string; metadata: string }>('SELECT eventType, metadata FROM runtime_events WHERE entityId = ?', [t.attemptId]);
+    expect(events.some((e) => e.eventType === 'tool_call_repaired')).toBe(false);
+    expect(events.some((e) => e.eventType === 'reasoning_lane')).toBe(false);
+    expect(events.filter((e) => e.eventType === 'model_call').some((e) => 'inlineToolCallsRecovered' in JSON.parse(e.metadata))).toBe(false);
+    // The older rule still holds: the text call is not shown as the answer.
+    expect(events.filter((e) => e.eventType === 'inline_tool_call_corrected')).toHaveLength(1);
+    expect(String(listMessages(db, conv.id).at(-1)?.content)).not.toContain('"resolve_time"');
   }, 60_000);
 
   /** A pending cloud offer, and a "yes" to it; `person` = the "yes" came from the person in the app (the host transport). */

@@ -29,6 +29,7 @@ import type { ModelToolCall } from '../../runtime/modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from '../../runtime/toolRunner';
 import type { RuntimeExecutor } from '../../runtime/executor';
 import { startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './scriptedOllama';
+import type { ScriptedQuestion } from './scriptedOllama';
 
 export type { ScriptedModelCall, ScriptedReply } from './scriptedOllama';
 export { afterToolResult, lastUserText } from './scriptedOllama';
@@ -116,6 +117,8 @@ export function fakeCapability(tools: FakeTool[], id: string = FAKE_CAPABILITY_I
 export type ApprovalAnswer = 'approve' | 'reject' | 'none';
 
 export interface PiHarnessOptions {
+  /** Answers a single question outside the chat (/api/generate), e.g. the care step. Default: no answer. */
+  generate?: (q: ScriptedQuestion) => string | undefined;
   /** The scripted model. Default: always answers "ok". */
   script?: (call: ScriptedModelCall) => ScriptedReply;
   capabilities?: GovernedCapabilityAdapter[];
@@ -162,6 +165,9 @@ export interface PiHarness {
   run(text: string, opts?: { conversationId?: string }): Promise<TurnRecord>;
   /** Stop: POST /v1/attempts/:id/cancel (the route the chat Stop button reaches). */
   stop(attemptId: string): Promise<number>;
+  /** POST to a Core route the way the desktop does; the answer's body. */
+  post(route: string, body: Record<string, unknown>): Promise<Record<string, unknown>>;
+  get(route: string): Promise<Record<string, unknown>>;
   /** Collects the record of an attempt (also while it still runs). */
   collect(attemptId: string, conversationId: string, callsBefore?: number): TurnRecord;
   /** The files in the workspace (relative, sorted): to assert that nothing was written. */
@@ -175,12 +181,12 @@ const TOKEN = generateToken();
 
 // The engine reads the model server's address once, when its module loads, so one scripted server serves every harness of
 // a test file; each harness swaps in its own script and clears the recorded calls. It is unref'd: it never keeps a worker alive.
-let sharedServer: { server: ScriptedOllama; script: (call: ScriptedModelCall) => ScriptedReply } | undefined;
+let sharedServer: { server: ScriptedOllama; script: (call: ScriptedModelCall) => ScriptedReply; generate?: (q: ScriptedQuestion) => string | undefined } | undefined;
 let active = 0;
 async function sharedModel(): Promise<NonNullable<typeof sharedServer>> {
   if (!sharedServer) {
-    const holder = { server: undefined as unknown as ScriptedOllama, script: (() => ({ text: 'ok' })) as (call: ScriptedModelCall) => ScriptedReply };
-    holder.server = await startScriptedOllama((call) => holder.script(call));
+    const holder = { server: undefined as unknown as ScriptedOllama, script: (() => ({ text: 'ok' })) as (call: ScriptedModelCall) => ScriptedReply, generate: undefined as ((q: ScriptedQuestion) => string | undefined) | undefined };
+    holder.server = await startScriptedOllama((call) => holder.script(call), { generate: (q) => holder.generate?.(q) });
     sharedServer = holder;
     process.env.KARKEDIKHA_OLLAMA_URL = holder.server.url;
   }
@@ -193,6 +199,7 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
   const model = shared.server;
   model.reset();
   shared.script = options.script ?? (() => ({ text: 'ok' }));
+  shared.generate = options.generate;
   active += 1;
   // Imported only now: the engine reads the model server's address when its module loads.
   const { RuntimeExecutor: Executor } = await import('../../runtime/executor');
@@ -245,6 +252,11 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
         headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', 'X-Client-Id': 'desktop', 'Idempotency-Key': `stop-${attemptId}-${Math.random()}` },
       });
       return res.status;
+    },
+    async get(route) { return await (await fetch(`http://127.0.0.1:${api.port}${route}`, { headers: { Authorization: `Bearer ${TOKEN}`, 'X-Client-Id': 'desktop' } })).json() as Record<string, unknown>; },
+    async post(route, body) {
+      const res = await fetch(`http://127.0.0.1:${api.port}${route}`, { method: 'POST', body: JSON.stringify(body), headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', 'X-Client-Id': 'desktop', 'Idempotency-Key': `post-${Math.random()}` } });
+      return await res.json() as Record<string, unknown>;
     },
     collect(attemptId, conversationId, callsBefore = 0) {
       const events = db.all<{ domain: string; eventType: string; metadata: string }>('SELECT domain, eventType, metadata FROM runtime_events WHERE entityId = ? ORDER BY rowid', [attemptId])
