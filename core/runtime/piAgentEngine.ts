@@ -91,7 +91,9 @@ import { describeFileMove, isInvalidWindowsFileName, performFileCopy, performFil
 import { applyExistingTextStyle, readExistingTextStyle, writeTextFileAtomic } from './fileWriteStyle';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
-import { launchApp, resolveAppTarget } from './appLaunch';
+import { launchApp } from './appLaunch';
+import { findAppToOpen } from './appNames';
+import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTool } from './instantCommand';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
@@ -152,7 +154,7 @@ import { freePandeshModelsOnOtherEngines, GPU_WAIT_MS, noteUnloadedByPandesh, ol
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
-import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf } from './turnOutcome';
+import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
@@ -1656,18 +1658,32 @@ export class PiAgentEngine implements EngineAdapter {
     warmQueryPrivacy(readQueryPrivacySettings(db));
 
     /** Ends the turn with a reply Core wrote itself (no model ran): the message, the outcome, the attempt's completion. */
-    const finishWithoutModel = (reply: string, performed: string, reason: string): EngineExecutionResult => {
+    const finishWithoutModel = (reply: string, performed: string, reason: string, turn?: { outcome: TurnOutcome; judged: JudgedTurn }): EngineExecutionResult => {
       let assistantMessageRecord: any = null;
+      // A command that did something is judged and gets the turn's normal receipt, stored with the reply.
+      let receipt: TurnReceipt | null = null;
+      if (turn) {
+        try {
+          receipt = buildTurnReceipt({ db, attemptId, requestId, conversationId: conversationId || null, requestText, judged: turn.judged, cancelled: false, withheldClaims: 0, leadLine: false, provider: 'none', durationMs: Date.now() - startTime });
+          // The step IS the request, word for word, so no model is asked whether the person wanted it.
+          receipt = withScopeJudgement(receipt, Object.fromEntries(receipt.dimensions.scope.pending.map((p) => [p.id, 'requested' as const])));
+        } catch (err) { console.warn('[piAgentEngine] receipt build failed:', (err as Error)?.message); }
+      }
       if (conversationId) {
         try {
           mutateWithBroadcast(db, broadcaster, () => {
             assistantMessageRecord = appendMessage(db, conversationId, { role: 'assistant', content: reply, actor });
+            if (receipt) saveTurnReceipt(db, receipt, assistantMessageRecord?.id ?? null);
           });
-        } catch {}
+          if (receipt) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_recorded', { state: receipt.state, scope: receipt.dimensions.scope.result, extras: receipt.dimensions.scope.extras.length, pending: receipt.dimensions.scope.pending.length }, actor);
+        } catch (err) {
+          if (receipt) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_save_failed', { error: String((err as Error)?.message ?? err).slice(0, 300), stage: 'reply' }, actor);
+        }
       }
       try {
         mutateWithBroadcast(db, broadcaster, () => {
-          finalizeTaskOutcome(db, attemptId, { verdict: 'verified', reason, performed: [performed], refused: [], failed: [] }, { answerMessageId: assistantMessageRecord?.id ?? null });
+          if (turn) finalizeTaskOutcome(db, attemptId, turn.outcome, { answerMessageId: assistantMessageRecord?.id ?? null, state: turn.judged.state, stateReason: turn.judged.reason });
+          else finalizeTaskOutcome(db, attemptId, { verdict: 'verified', reason, performed: [performed], refused: [], failed: [] }, { answerMessageId: assistantMessageRecord?.id ?? null });
         });
       } catch {}
       try {
@@ -1926,8 +1942,9 @@ export class PiAgentEngine implements EngineAdapter {
     };
     // Build 247: a plain file request ("find all pdf files in downloads") is answered from the tool; the model loads only if it is needed.
     const directFile = !cloudTarget && !ctx.images?.length ? parseDirectFileRequest(String(ctx.currentMessage ?? prompt)) : null;
-    const modelLoadDeferred = !cloudTarget && (clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null || directFile !== null);
-    if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: directFile ? 'direct_file_request' : 'clear_save_request' }, actor);
+    const instant = !cloudTarget && !ctx.images?.length ? parseInstantCommand(String(ctx.currentMessage ?? prompt)) : null;
+    const modelLoadDeferred = !cloudTarget && (clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null || directFile !== null || instant !== null);
+    if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: instant ? 'instant_command' : directFile ? 'direct_file_request' : 'clear_save_request' }, actor);
     else if (!cloudTarget) {
       const loadFailed = await loadLocalModel();
       if (loadFailed) return loadFailed;
@@ -2074,7 +2091,7 @@ export class PiAgentEngine implements EngineAdapter {
      * Core runs the real read_file tool (same authorization, credential refusal and redaction) on documents the model
      * skipped, recorded as tool invocations, so the completeness check is tool execution, not a model saying it checked.
      */
-    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files' | 'drive_read_file', args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
+    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files' | 'drive_read_file' | InstantTool, args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
       const tool = tools.find((t) => t.name === toolName);
       if (!tool || signal?.aborted) return { ok: false, text: `the ${toolName} tool is not available` };
       let invId: string | undefined;
@@ -5270,13 +5287,10 @@ export class PiAgentEngine implements EngineAdapter {
           const raw = String(args?.name ?? '').trim();
           if (process.platform !== 'win32') return fail('NOT AVAILABLE: opening an app by name works on Windows only.', 'not Windows');
           if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return fail('NOT DONE (Plan Only mode): nothing is started in Plan Only. Describe this step in the plan instead.', 'Plan Only');
-          let target = resolveAppTarget(raw, null);
-          if (!target.ok && target.reason === 'not looked up') {
-            const query = validAppQuery(raw);
-            if (!query) return fail('NOT OPENED: give the app name only (letters, digits, spaces, dots, dashes; 2-60 characters). Nothing was opened.', 'not an app name');
-            try { target = resolveAppTarget(query, await findInstalledApp(query)); } catch (err: any) {
-              return fail(`NOT OPENED: Windows did not answer the installed-app lookup: ${err?.message ?? String(err)}. Nothing was opened.`, 'lookup failed');
-            }
+          if (raw.length < 2 || raw.length > 60 || /[\\/:*?"<>|\r\n]/.test(raw)) return fail('NOT OPENED: give the app name only (2-60 characters, no path). Nothing was opened.', 'not an app name');
+          let target: Awaited<ReturnType<typeof findAppToOpen>>;
+          try { target = await findAppToOpen(raw); } catch (err: any) {
+            return fail(`NOT OPENED: Windows did not answer the installed-app lookup: ${err?.message ?? String(err)}. Nothing was opened.`, 'lookup failed');
           }
           if (!target.ok) return fail(target.text, target.reason);
           let approvalId: string | null = null;
@@ -8668,6 +8682,22 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           return finishWithoutModel(ran.ok ? formatDirectAnswer(directFile.tool, ran.text) : ran.text, directFile.tool, ran.ok ? 'Answered directly from a read-only file tool' : 'The file request was refused or unanswered');
         }
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'direct_file_request_fell_through', { tool: directFile.tool }, actor);
+      }
+      // A clear command (volume, media keys, open a named app or site) runs its own tool at once: same card, same refusals, same record.
+      if (instant && !agentScope && !requestedSpecialist && !signal?.aborted) {
+        const command = await settleInstantCommand(instant).catch(() => null);
+        if (command && tools.some((t) => t.name === command.tool)) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'instant_command', { tool: command.tool }, actor);
+          const ran = await coreRunTool(command.tool, command.args, 'core_instant_command');
+          if (signal?.aborted) return settleCancelled();
+          const outcome = evaluateTurnOutcome(toolCallsRecorded);
+          const judged = judgeTurn({
+            calls: toolCallsRecorded, legacy: outcome, unanswered: false, requestKind: 'action', asksOrDeclines: false, withheldCount: 0, missingDeliverables: 0,
+            otherWork: ran.ok, otherFailed: ran.ok ? [] : [command.tool],
+          });
+          return finishWithoutModel(instantReply(ran.text), command.tool, 'Done directly, no model needed', { outcome, judged });
+        }
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'instant_command_fell_through', { tool: instant.tool }, actor);
       }
       // Deterministic save (P1, 2026-12-01): a clear "Note: …" or "Remember that …" on a local lead turn skips the model
       // call. With no tool call recorded, Core's own save below runs at once: the same create_note / memory_remember
