@@ -8,8 +8,12 @@ export interface StepView {
   id: string; idx: number; agentId: string; kind: 'work' | 'review'; title: string; brief: string;
   status: 'pending' | 'running' | 'succeeded' | 'unverified' | 'failed' | 'skipped' | 'cancelled';
   resultText: string | null; evidence: StepEvidence | null; artifacts: MissionFile[]; error: string | null; startedAt: string | null; completedAt: string | null;
+  /** List items: what stays open, and why an item is open. */
+  open?: string[]; cause?: { kind: string; text: string } | null;
 }
 export interface MissionView {
+  /** Set when the mission is a list that is worked through item by item. */
+  list?: { maxWorkMs: number; until: string | null } | null;
   id: string; conversationId: string; objective: string;
   status: 'running' | 'completed' | 'completed_with_issues' | 'failed' | 'cancelled' | 'interrupted';
   workspaceRoot: string | null; resultSummary: string | null; reportMessageId: string | null; cancelRequestedAt: string | null;
@@ -42,8 +46,29 @@ export function missionHeartbeatMs(m: MissionView, now: number): number {
   return Math.max(0, now - Date.parse(m.updatedAt));
 }
 
+const isOpenItem = (s: StepView) => s.status === 'failed' || (s.status === 'skipped' && Boolean(s.cause));
+
+/** Where a list stands: "7 of 23 done, 1 open, working on: Sort the invoices". Null for an ordinary mission. */
+export function listProgressLine(m: MissionView): string | null {
+  if (!m.list) return null;
+  const { done, total } = missionProgress(m);
+  const unchecked = m.steps.filter((s) => s.status === 'unverified').length;
+  const open = m.steps.filter(isOpenItem).length;
+  const now = m.steps.find((s) => s.status === 'running');
+  return [`${done} of ${total} done`, unchecked ? `${unchecked} not checked` : '', open ? `${open} open` : '',
+    m.status !== 'running' ? '' : m.cancelRequestedAt ? 'stopping' : now ? `working on: ${now.title}` : 'waiting to go on'].filter(Boolean).join(', ');
+}
+
+export function canContinue(m: MissionView): boolean {
+  return m.status === 'failed' || m.status === 'cancelled' || m.status === 'interrupted' || (Boolean(m.list) && m.status === 'completed_with_issues' && m.steps.some((s) => !DONE.has(s.status)));
+}
+
 /** The card's first words: the phase the mission is in, never a guess about its content. */
 export function missionHeadline(m: MissionView): string {
+  if (m.list) {
+    if (m.status === 'running') return m.pendingApprovals.length ? 'List · waiting for your OK' : m.cancelRequestedAt ? 'List · stopping' : 'List · working';
+    return { completed: 'List finished · every item checked', completed_with_issues: 'List worked through · points left', cancelled: 'List stopped by you', interrupted: 'List interrupted', failed: 'List stopped' }[m.status];
+  }
   if (m.status === 'running') {
     if (m.pendingApprovals.length) return 'Mission · waiting for your OK';
     if (m.cancelRequestedAt) return 'Mission · stopping';
@@ -93,15 +118,17 @@ export function describeStep(step: StepView, mission: MissionView, now: number):
       return { agent, state, sub: tools ? `ran ${tools}` : 'done', mark: 'done' };
     }
     case 'unverified':
+      if (mission.list) return { agent, state: 'not checked', sub: step.open?.[0] ?? 'no check compared the result with what was asked', mark: 'warn' };
       return { agent, state: 'not verified', sub: tools ? `ran ${tools}; part of its report is not backed by a tool call` : 'no tool call backs its report: treat it as opinion', mark: 'warn' };
     case 'failed':
+      if (mission.list) return { agent, state: 'open', sub: step.cause?.text ?? step.error ?? 'did not finish', mark: 'fail' };
       return { agent, state: 'failed', sub: step.error ?? 'did not finish', mark: 'fail' };
     case 'cancelled':
       return { agent, state: 'cancelled', sub: step.error ?? 'stopped', mark: 'warn' };
     case 'skipped':
       return { agent, state: 'not started', sub: step.error ?? 'an earlier step did not finish', mark: 'wait' };
     default:
-      return { agent, state: 'waiting', sub: step.kind === 'review' ? 'checks the result independently' : 'starts when the step before it is done', mark: 'wait' };
+      return { agent, state: 'waiting', sub: mission.list ? 'its turn comes' : step.kind === 'review' ? 'checks the result independently' : 'starts when the step before it is done', mark: 'wait' };
   }
 }
 

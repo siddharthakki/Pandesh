@@ -3,8 +3,7 @@
  * Handles and program names only; window titles are never read. A Store app's window belongs to the shared
  * ApplicationFrameHost, so its own program is taken from the app window inside it.
  */
-import { execFile } from 'node:child_process';
-import { createSanitizedChildEnvironment } from '../security/childEnvironment';
+import { runPowerShellScript } from './windowsShellExec';
 import type { CallVerification } from './turnOutcome';
 
 /** A visible top-level window: the program that owns it (for a Store app its own program, not the shared host). */
@@ -66,16 +65,13 @@ const programName = (p: string) => p.replace(/\.exe$/i, '').trim();
  * The windows now, or (with `since`) as soon as one of these programs has a new window or one in front, at the latest after
  * `waitMs`. Null when Windows did not answer: then nothing is claimed.
  */
-export function readAppWindows(wait?: { programs: readonly string[]; since: AppWindows; waitMs?: number }): Promise<AppWindows | null> {
-  if (process.platform !== 'win32') return Promise.resolve(null);
+export async function readAppWindows(wait?: { programs: readonly string[]; since: AppWindows; waitMs?: number }): Promise<AppWindows | null> {
+  if (process.platform !== 'win32') return null;
   const names = (wait?.programs ?? []).map(programName).filter((n) => /^[\w .+-]{1,64}$/.test(n));
   const script = SCRIPT.replace('__PROGRAMS__', names.map((n) => `'${n}'`).join(',')).replace('__KNOWN__', (wait?.since.windows ?? []).map((w) => `'${Math.trunc(w.hwnd)}'`).join(','))
     .replace('__FRONT__', String(Math.trunc(wait?.since.front ?? 0))).replace('__WAIT__', String(wait ? Math.min(wait.waitMs ?? 5_000, 10_000) : 0));
-  return new Promise((resolve) => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, timeout: 20_000, env: createSanitizedChildEnvironment() }, (err, stdout) => {
-      const [front, ...rows] = String(stdout ?? '').trim().split(/\r?\n/);
-      if (err || !/^\d+$/.test(front ?? '')) { resolve(null); return; }
-      resolve({ front: Number(front), windows: rows.map((r) => r.split('|')).filter((r) => r.length === 2).map(([h, exe]) => ({ hwnd: Number(h), exe })) });
-    });
-  });
+  const r = await runPowerShellScript(script, { timeoutMs: 20_000, maxOutputChars: 100_000 });
+  const [front, ...rows] = r.output.trim().split(/\r?\n/);
+  if (!r.succeeded || !/^\d+$/.test(front ?? '')) return null;
+  return { front: Number(front), windows: rows.map((x) => x.split('|')).filter((x) => x.length === 2).map(([h, exe]) => ({ hwnd: Number(h), exe })) };
 }

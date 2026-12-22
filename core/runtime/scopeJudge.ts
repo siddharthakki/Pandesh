@@ -10,6 +10,10 @@ import { isNonOllamaLocalRef, parseLocalModelRef } from './inference/engineRegis
 import type { ScopeCandidate, ScopeJudge } from './turnReceipt';
 
 const TIMEOUT_MS = 20_000;
+/** Enough for the answers of one question (about ten tokens each) when the model answers at once. */
+const ANSWER_TOKENS = 200;
+/** The one more try, for a model that reasons although it was asked not to, or an engine that refuses the field: room for both. */
+const ANSWER_TOKENS_WITH_THINKING = 1_500;
 /** Actions per question; longer lists are asked in batches (review R.43), at most MAX_BATCHES of them. */
 const MAX_CANDIDATES = 12;
 const MAX_BATCHES = 4;
@@ -57,7 +61,13 @@ export function localModelScopeJudge(modelRef: string, opts: { cloud: boolean; o
       const answers: Record<string, 'requested' | 'needed' | 'unrequested'> = {};
       for (let b = 0; b < Math.min(MAX_BATCHES, Math.ceil(candidates.length / MAX_CANDIDATES)); b++) {
         const batch = candidates.slice(b * MAX_CANDIDATES, (b + 1) * MAX_CANDIDATES);
-        const r = await adapter.infer(model, scopeJudgePrompt(request, batch), { maxTokens: 200, timeoutMs: TIMEOUT_MS, signal });
+        const until = Date.now() + TIMEOUT_MS;
+        const prompt = scopeJudgePrompt(request, batch);
+        let r = await adapter.infer(model, prompt, { maxTokens: ANSWER_TOKENS, timeoutMs: TIMEOUT_MS, signal, think: false });
+        // Live 2026-12-22: Qwen4 on Strata spent the whole budget reasoning in 24 of 90 judgements, and the turn stayed "not assessed".
+        // One more try, inside the same time limit; a question never takes longer than before.
+        const cut = r.outcome === 'truncated'; const refused = r.outcome === 'unsupported' || r.outcome === 'engine_error';
+        if ((cut || refused) && !signal?.aborted && until - Date.now() > 2_000) r = await adapter.infer(model, prompt, { maxTokens: ANSWER_TOKENS_WITH_THINKING, timeoutMs: until - Date.now(), signal, ...(refused ? {} : { think: false as const }) });
         if (r.outcome !== 'ok' || !r.text) { opts.onIssue?.(`engine answered ${r.outcome}${r.text ? '' : ' with no text'}${'detail' in r && r.detail ? `: ${String(r.detail).slice(0, 160)}` : ''}`); continue; }
         const parsed = parseScopeAnswer(r.text, batch);
         if (!parsed) { opts.onIssue?.(`unparsable answer: ${r.text.slice(0, 160)}`); continue; }

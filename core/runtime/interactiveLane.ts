@@ -13,6 +13,8 @@
 
 export const DEFAULT_MAX_YIELD_MS = 60_000;
 export const DEFAULT_MAX_TOOL_YIELD_MS = 30_000;
+/** Work that runs for hours can wait longer for the person than a task somebody waits for; still bounded, so a stuck turn cannot stop it. */
+export const PATIENT_MAX_YIELD_MS = 10 * 60_000;
 
 export type AttemptLane = 'interactive' | 'background';
 
@@ -36,6 +38,19 @@ export class InteractiveLane {
   private yields = 0;
   private waitedMsTotal = 0;
   private timeouts = 0;
+  private lastBusyAt = 0;
+  private readonly patientAttempts = new Set<string>();
+
+  /** Lets a background attempt wait longer for the person (an item of a long list). The returned release is idempotent. */
+  patient(attemptId: string): () => void {
+    this.patientAttempts.add(attemptId);
+    return () => { this.patientAttempts.delete(attemptId); };
+  }
+
+  /** How long no interactive attempt has been active. */
+  quietForMs(now = Date.now()): number {
+    return this.active.size ? 0 : now - this.lastBusyAt;
+  }
 
   /** Marks an interactive attempt active; the returned release is idempotent. */
   begin(attemptId: string): () => void {
@@ -43,6 +58,7 @@ export class InteractiveLane {
     return () => {
       if (!this.active.delete(attemptId)) return;
       if (this.active.size === 0) {
+        this.lastBusyAt = Date.now();
         const pending = [...this.waiters];
         this.waiters.clear();
         for (const wake of pending) wake();
@@ -59,7 +75,7 @@ export class InteractiveLane {
   }
 
   /** Resolves immediately unless an interactive attempt is active; then waits (bounded) for the lane to clear. */
-  async yieldToInteractive(attemptId: string, signal?: AbortSignal, maxWaitMs = DEFAULT_MAX_YIELD_MS): Promise<YieldResult> {
+  async yieldToInteractive(attemptId: string, signal?: AbortSignal, maxWaitMs = this.patientAttempts.has(attemptId) ? PATIENT_MAX_YIELD_MS : DEFAULT_MAX_YIELD_MS): Promise<YieldResult> {
     if (this.active.size === 0 || this.active.has(attemptId)) return { waitedMs: 0, timedOut: false };
     const startedAt = Date.now();
     let timedOut = false;
@@ -85,6 +101,7 @@ export class InteractiveLane {
 
   /** Yield at tool-call boundary with a shorter timeout for responsive tool queuing. */
   async yieldToInteractiveAtTool(attemptId: string, signal?: AbortSignal, maxWaitMs = DEFAULT_MAX_TOOL_YIELD_MS): Promise<YieldResult> {
+    if (this.patientAttempts.has(attemptId)) maxWaitMs = PATIENT_MAX_YIELD_MS;
     if (this.active.size === 0 || this.active.has(attemptId)) return { waitedMs: 0, timedOut: false };
     const startedAt = Date.now();
     let timedOut = false;
