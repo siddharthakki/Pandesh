@@ -35,6 +35,7 @@ import { otherLiveAttemptExists, releaseEscalationModel } from './inference/engi
 import { localOtherEngineModels, maybeEscalate, nextStrongerLocalModel, startAcceptedCloudOffer, type InstalledModel, type ResidentModel } from './escalation';
 import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import { getAttemptContext } from '../domain/attemptContext';
+import { modelLeavesThisPc } from '../domain/fullAccess';
 import { MAX_EXECUTION_EPOCHS, buildEpochCheckpoint } from './executionEpoch';
 import { announcesUnperformedAction, conditionalMutationDirective, hasAffirmativeMutationIntent } from '../domain/actionIntent';
 import { MUTATION_DENIED_NOTICE, checkToolCallAgainstMutationPolicy, deriveMutationPolicy, isFileChangingShellCommand, isToolExposedUnderMutationPolicy, objectiveHash, type ToolRiskLookup } from '../domain/mutationPolicy';
@@ -5061,7 +5062,7 @@ export class RuntimeExecutor {
       signal,
       connectors: this.buildPiConnectorBridge(request.conversationId || attemptId, request.clientId, workspaceRoot, signal, request.currentMessage, attemptId),
       memory: this.buildPiMemoryBridge(request.conversationId || attemptId, request.clientId, workspaceRoot, signal, attemptId),
-      capabilities: this.buildPiCapabilityBridge(request.conversationId || attemptId, request.clientId, workspaceRoot, signal, attemptId, request.currentMessage, (context.selectedProvider ?? 'ollama') === 'ollama'),
+      capabilities: this.buildPiCapabilityBridge(request.conversationId || attemptId, request.clientId, workspaceRoot, signal, attemptId, request.currentMessage, !modelLeavesThisPc(context.selectedProvider, context.selectedModel)),
       delegation: {
         clientId: request.clientId,
         defaults: { selectedProvider: context.selectedProvider, selectedModel: context.selectedModel },

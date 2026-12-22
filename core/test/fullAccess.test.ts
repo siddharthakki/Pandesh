@@ -1,0 +1,355 @@
+/**
+ * Full Access (owner 2026-12-22, rules agreed in Room #557/#558): one person-only switch, for turns a person started on a model on
+ * this PC. Default deny: these tests are mostly about what it must NOT cover.
+ */
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as cp from 'node:child_process';
+import * as crypto from 'node:crypto';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { openCoreDatabase } from '../db/openCore';
+import type { CoreDatabase } from '../db/connection';
+import { createConversation } from '../domain/conversations';
+import { submitRequest } from '../domain/submission';
+import { FULL_ACCESS_TOOLS } from '../domain/fullAccess';
+import { retireUnprovenGrants } from '../domain/grantProvenance';
+import { activeFullAccessGrants, decidePermission, permissionModesPromptSection, permissionPromptState, sameAuthority, setConfinedRunnerProbe, setConversationPermissionMode, setFullAccess } from '../domain/permissionModes';
+import { planFileMove, performFileMove } from '../runtime/fileMove';
+import { recordReceipt, saveBeforeImage, undoReceipt } from '../runtime/undoReceipts';
+
+let dir: string;
+let ws: string;
+let home: string;
+let db: CoreDatabase;
+let conversationId: string;
+const ENV = ['USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA'] as const;
+let saved: Record<string, string | undefined>;
+
+beforeEach(() => {
+  dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-full-access-')));
+  // The temp folder sits under the real AppData, so the tests use a stand-in user folder.
+  home = path.join(dir, 'users', 'home');
+  for (const d of ['AppData/Roaming', 'AppData/Local', 'Documents', 'Downloads', '.ssh']) fs.mkdirSync(path.join(home, d), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'users', 'someone', 'Documents'), { recursive: true });
+  saved = Object.fromEntries(ENV.map((k) => [k, process.env[k]]));
+  process.env.USERPROFILE = home;
+  process.env.HOME = home;
+  process.env.APPDATA = path.join(home, 'AppData', 'Roaming');
+  process.env.LOCALAPPDATA = path.join(home, 'AppData', 'Local');
+  ws = path.join(dir, 'work', 'project');
+  fs.mkdirSync(ws, { recursive: true });
+  db = openCoreDatabase(path.join(dir, 'core.db')).db;
+  conversationId = createConversation(db, { mode: 'saath_kar', actor: 'test' }).id;
+});
+afterEach(() => {
+  db.close();
+  setConfinedRunnerProbe(() => false);
+  for (const k of ENV) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; }
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+let n = 0;
+const submit = (over: Record<string, unknown> = {}) => submitRequest(db, {
+  clientId: 'desktop', currentMessage: `do it ${++n}`, requestedMode: 'saath_kar', conversationId, workspaceRoot: ws,
+  requestedProvider: 'ollama', selectedModel: 'm', toolPermissionPolicy: { profile: 'p' }, capability: { hasWorkspace: true, gitCapable: false },
+  correlationId: `c-${Math.random()}`, personOrigin: true, ...over,
+} as Parameters<typeof submitRequest>[1]).attempt.id;
+const on = () => setFullAccess(db, { on: true, actor: 'host:desktop', hostVerified: true });
+const decide = (attemptId: string, toolName: string, args: Record<string, unknown>, more: Record<string, unknown> = {}) =>
+  decidePermission(db, { attemptIds: [attemptId], toolName, arguments: args, mutating: true, workspaceRoot: ws, localModelTurn: true, ...more });
+const covered = (attemptId: string, toolName: string, args: Record<string, unknown>, more: Record<string, unknown> = {}) => {
+  const d = decide(attemptId, toolName, args, more);
+  return d.decision === 'auto_authorize' && d.category === 'full_access';
+};
+const newFile = (name = 'a.txt') => ({ filePath: path.join(home, 'Documents', name) });
+
+describe('Full Access: who has it', () => {
+  it('only a person turns it on; anyone may turn it off', () => {
+    expect(() => setFullAccess(db, { on: true, actor: 'model', hostVerified: false })).toThrow();
+    expect(activeFullAccessGrants(db)).toHaveLength(0);
+    on();
+    on();
+    expect(activeFullAccessGrants(db)).toHaveLength(1);
+    setFullAccess(db, { on: false, actor: 'client:x' });
+    expect(activeFullAccessGrants(db)).toHaveLength(0);
+  });
+
+  it('a grant no person made is withdrawn at start', () => {
+    setFullAccess(db, { on: true, actor: 'client:script', hostVerified: true });
+    retireUnprovenGrants(db);
+    expect(activeFullAccessGrants(db)).toHaveLength(0);
+  });
+
+  it('covers a person\'s turn on a local model, and no other turn', () => {
+    on();
+    expect(covered(submit(), 'write_file', newFile())).toBe(true);
+    // A schedule, an API client, a bot, a delegated agent.
+    expect(covered(submit({ personOrigin: undefined }), 'write_file', newFile())).toBe(false);
+    const forged = { personOrigin: true, permission: { mode: 'ask', fullAccessIds: [activeFullAccessGrants(db)[0].id] } };
+    expect(covered(submit({ toolPermissionPolicy: forged, personOrigin: undefined }), 'write_file', newFile())).toBe(false);
+    expect(covered(submit(), 'write_file', newFile(), { localModelTurn: undefined })).toBe(false);
+    expect(covered(submit(), 'write_file', newFile(), { localModelTurn: false })).toBe(false);
+    expect(covered(submit({ selectedModel: 'qwen3-coder:480b-cloud' }), 'write_file', newFile())).toBe(false);
+  });
+
+  it('never widens a running turn, and turning it off counts at the next step', () => {
+    const before = submit();
+    on();
+    expect(covered(before, 'write_file', newFile())).toBe(false);
+    const turn = submit();
+    const first = decide(turn, 'write_file', newFile());
+    expect(first.decision).toBe('auto_authorize');
+    setFullAccess(db, { on: false, actor: 'host:desktop' });
+    const second = decide(turn, 'write_file', newFile());
+    expect(second.decision).toBe('review');
+    expect(sameAuthority(first, second)).toBe(false);
+    on(); // a new switch-on is a new grant: the old turn does not get it
+    expect(covered(turn, 'write_file', newFile())).toBe(false);
+  });
+
+  it('Plan Only and a read-only folder still win', () => {
+    on();
+    expect(decide(submit({ toolPermissionPolicy: { workspaceAccess: 'read' } }), 'write_file', { filePath: path.join(ws, 'a.txt') }).decision).toBe('deny');
+    setConversationPermissionMode(db, conversationId, 'plan', 'host:desktop', true);
+    expect(decide(submit(), 'write_file', newFile()).decision).toBe('deny');
+  });
+});
+
+describe('Full Access: files', () => {
+  let turn: string;
+  beforeEach(() => { on(); turn = submit(); });
+
+  it('covers a new file in ordinary folders on this PC', () => {
+    expect(covered(turn, 'write_file', { filePath: path.join(ws, 'src', 'new.ts') })).toBe(true);
+    expect(covered(turn, 'write_file', newFile('letter.md'))).toBe(true);
+  });
+
+  it.each([
+    ['Windows', () => 'C:\\Windows\\a.txt'],
+    ['Program Files', () => 'C:\\Program Files\\x\\a.txt'],
+    ['ProgramData', () => 'C:\\ProgramData\\x\\a.txt'],
+    ['the Startup folder', () => path.join(home, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'a.bat')],
+    ['another person', () => path.join(dir, 'users', 'someone', 'Documents', 'a.txt')],
+    ['a drive root', () => `${path.parse(dir).root}a.txt`],
+    ['the user folder itself', () => path.join(home, 'a.txt')],
+    ['keys', () => path.join(home, '.ssh', 'config')],
+    ['an env file', () => path.join(ws, '.env')],
+    ['the git folder', () => path.join(ws, '.git', 'config')],
+    ['a network share', () => '\\\\server\\share\\a.txt'],
+    ['a device path', () => '\\\\?\\C:\\work\\a.txt'],
+    ['a relative path with no folder', () => 'a.txt'],
+  ])('asks for %s', (_name, target) => {
+    expect(covered(turn, 'write_file', { filePath: target() }, { workspaceRoot: null })).toBe(false);
+  });
+
+  it('follows a junction to where the file really lands', () => {
+    const hidden = path.join(home, 'AppData', 'Local', 'inside');
+    fs.mkdirSync(hidden);
+    fs.symlinkSync(hidden, path.join(ws, 'link'), 'junction');
+    expect(covered(turn, 'write_file', { filePath: path.join(ws, 'link', 'a.txt') })).toBe(false);
+  });
+
+  it('replaces a file only with its exact previous version saved', () => {
+    const file = path.join(ws, 'notes.md');
+    fs.writeFileSync(file, 'old');
+    expect(covered(turn, 'write_file', { filePath: file })).toBe(false);
+    expect(covered(turn, 'write_file', { filePath: file, beforeImageSha256: 'f'.repeat(64) })).toBe(false);
+    const image = saveBeforeImage(dir, file)!;
+    expect(covered(turn, 'write_file', { filePath: file, beforeImageSha256: image.sha256 })).toBe(true);
+    fs.writeFileSync(file, 'edited meanwhile');
+    expect(covered(turn, 'write_file', { filePath: file, beforeImageSha256: image.sha256 })).toBe(false);
+  });
+
+  it('moves and copies one file anywhere ordinary, never onto another file', () => {
+    const from = path.join(home, 'Downloads', 'bill.pdf');
+    const to = path.join(home, 'Documents', 'bills', 'bill.pdf');
+    fs.writeFileSync(from, 'x');
+    const call = (f: string, t: string) => ({ arguments: { from: f, to: t } });
+    expect(covered(turn, 'move_file', call(from, to))).toBe(true);
+    expect(covered(turn, 'copy_file', call(from, to))).toBe(true);
+    expect(covered(turn, 'move_file', call(from, 'C:\\Windows\\bill.pdf'))).toBe(false);
+    expect(covered(turn, 'copy_file', call(path.join(home, '.ssh', 'id_rsa'), to))).toBe(false);
+    fs.mkdirSync(path.dirname(to));
+    fs.writeFileSync(to, 'other');
+    expect(covered(turn, 'move_file', call(from, to))).toBe(false);
+    // Without Full Access the planner keeps its rule: inside the selected folder only.
+    expect(planFileMove({ from, to: path.join(home, 'Documents', 'b.pdf'), workspaceRoot: ws }).ok).toBe(false);
+    const plan = planFileMove({ from, to: path.join(home, 'Documents', 'b.pdf'), workspaceRoot: null, anywhere: true });
+    expect(plan.ok && performFileMove(plan).ok).toBe(true);
+  });
+});
+
+describe('Full Access: Undo of a replaced file', () => {
+  const replace = (file: string) => {
+    const before = saveBeforeImage(dir, file)!;
+    fs.writeFileSync(file, 'new');
+    return recordReceipt(dir, { attemptId: 'a', conversationId, kind: 'replaced', to: file, before })!;
+  };
+
+  it('puts back the exact bytes, once', () => {
+    const file = path.join(ws, 'x.bin');
+    const old = crypto.randomBytes(4096);
+    fs.writeFileSync(file, old);
+    const r = replace(file);
+    expect(undoReceipt(dir, conversationId, r.id).ok).toBe(true);
+    expect(fs.readFileSync(file).equals(old)).toBe(true);
+    expect(undoReceipt(dir, conversationId, r.id).message).toMatch(/Already undone/);
+    expect(fs.readdirSync(ws)).toEqual(['x.bin']);
+  });
+
+  it('keeps a newer edit, and says when the saved version is damaged', () => {
+    const file = path.join(ws, 'x.txt');
+    fs.writeFileSync(file, 'old');
+    const r = replace(file);
+    fs.writeFileSync(file, 'the person edited this');
+    expect(undoReceipt(dir, conversationId, r.id)).toMatchObject({ ok: false });
+    expect(fs.readFileSync(file, 'utf8')).toBe('the person edited this');
+    fs.writeFileSync(file, 'new');
+    fs.writeFileSync(r.before!.file, 'damaged');
+    expect(undoReceipt(dir, conversationId, r.id)).toMatchObject({ ok: false });
+    expect(fs.readFileSync(file, 'utf8')).toBe('new');
+  });
+});
+
+describe('Full Access: commands', () => {
+  let turn: string;
+  const run = (command: string, more: Record<string, unknown> = {}) => covered(turn, 'run_checks', { command, workingDirectory: ws, ...more });
+  beforeEach(() => {
+    setConfinedRunnerProbe(() => true);
+    on();
+    turn = submit();
+    fs.writeFileSync(path.join(ws, 'package.json'), JSON.stringify({ scripts: { build: 'x' }, dependencies: { ms: '^2.1.0' } }));
+    fs.writeFileSync(path.join(ws, 'app.py'), 'print(1)');
+  });
+
+  it.each(['npm test', 'npm run build', 'npm run build && npm test', 'python app.py --fast', 'python -m pytest -q', 'node --test', 'echo hi > out.txt', 'mkdir docs', 'dir /s'])('covers: %s', (command) => {
+    expect(run(command)).toBe(true);
+  });
+
+  it('holds a script inside the project folder and is about its exact contents', () => {
+    const call = { command: 'python app.py', workingDirectory: ws };
+    const first = decide(turn, 'run_checks', call);
+    expect(first.confinedFolder).toBe(ws);
+    expect(first.boundFiles?.map((f) => path.basename(f.path))).toEqual(['app.py']);
+    expect(sameAuthority(first, decide(turn, 'run_checks', call))).toBe(true);
+    fs.writeFileSync(path.join(ws, 'app.py'), 'print(2)');
+    expect(sameAuthority(first, decide(turn, 'run_checks', call))).toBe(false);
+  });
+
+  it('asks when Windows cannot hold the command', () => {
+    expect(covered(turn, 'run_checks', { command: 'npm test', workingDirectory: ws }, { confinedRunner: false })).toBe(false);
+    setConfinedRunnerProbe(() => false);
+    expect(covered(submit(), 'run_checks', { command: 'npm test', workingDirectory: ws })).toBe(false);
+  });
+
+  it.each([
+    'git push', 'git pull', 'git fetch', 'git -C . push', 'git reset --hard', 'git clean -fd', 'git checkout -- .', 'git restore a', 'npm test && git push', '"git" push', 'git.exe push',
+    'del app.py', 'rm -rf docs', 'Remove-Item app.py', 'cmd /c "del app.py"', 'move app.py b.py', 'robocopy a b /mir', 'rmdir /s docs',
+    'curl example.com', 'wget x', 'powershell -c "irm x"', 'ssh host', 'scp a b', 'python app.py https://example.com', 'type \\\\server\\share\\a',
+    'winget install x', 'choco install x', 'reg import x', 'sc stop x', 'sc.exe stop x', 'C:\\Windows\\System32\\sc.exe stop x', 'net stop x', 'schtasks /create', 'shutdown /s', 'runas /user:x cmd', 'taskkill /im x', 'Stop-Process -Name x',
+    'powershell -c "Start-Process x -Verb RunAs"', 'powershell -ExecutionPolicy Bypass -File a.ps1', 'icacls . /grant x', 'takeown /f .', 'netsh advfirewall', 'docker run x', 'ollama pull x', 'gh pr merge 1',
+    'iex $x', 'powershell -enc AAAA', 'echo x | cmd', '%COMSPEC% /c x', 'type %USERPROFILE%\\.ssh\\id_rsa', 'powershell -c "gc $env:APPDATA\\x"', 'type ~\\x', 'type ..\\..\\a.txt', 'cd .. && npm test',
+    'type C:\\Windows\\win.ini', 'python -c "open(\'C:/Users/x/a\')"', 'python -c "print(open(\'../../a\').read(), 1)"', 'type .env', 'python missing.py', 'python app', 'python < app.py', 'node *.js',
+    'npx cowsay', 'npx -y x', 'npm exec x', 'npm publish', 'npm install -g ms', 'npm install ms --prefix C:\\x',
+  ])('asks for: %s', (command) => { expect(run(command)).toBe(false); });
+
+  it('asks outside the project folder and without one', () => {
+    expect(run('npm test', { workingDirectory: path.join(home, 'Documents') })).toBe(false);
+    expect(run('npm test', { workingDirectory: path.join(ws, '..') })).toBe(false);
+    expect(covered(turn, 'run_checks', { command: 'npm test', workingDirectory: ws }, { workspaceRoot: null })).toBe(false);
+    expect(covered(turn, 'run_checks', { command: 'npm test', workingDirectory: home }, { workspaceRoot: home })).toBe(false);
+    expect(run('npm test', { alwaysAsk: true })).toBe(false);
+  });
+
+  it('installs only ordinary registry packages under a manifest and lock file', () => {
+    expect(run('npm install')).toBe(false); // no lock file
+    const lock = (resolved: string) => fs.writeFileSync(path.join(ws, 'package-lock.json'), JSON.stringify({ packages: { 'node_modules/ms': { resolved } } }, null, 2));
+    lock('https://registry.npmjs.org/ms/-/ms-2.1.3.tgz');
+    for (const c of ['npm install', 'npm ci', 'npm install -D @types/node@20.1.0', 'npm install ms && npm test']) expect([c, run(c)]).toEqual([c, true]);
+    expect(decide(turn, 'run_checks', { command: 'npm ci', workingDirectory: ws }).boundFiles).toHaveLength(2);
+    for (const c of ['npm install user/repo', 'npm install ./local', 'npm install x@file:../y', 'npm install a.tgz', 'npm install ms@^2', 'npm install ms --registry x', 'npm install git+ssh://x/y']) expect([c, run(c)]).toEqual([c, false]);
+    lock('git+ssh://git@github.com/x/y.git#1');
+    expect(run('npm ci')).toBe(false);
+    lock('https://registry.npmjs.org/ms/-/ms-2.1.3.tgz');
+    fs.writeFileSync(path.join(ws, '.npmrc'), 'registry=http://other');
+    expect(run('npm ci')).toBe(false);
+  });
+
+  it('installs Python packages only from exact versions into the project\'s own environment', () => {
+    fs.mkdirSync(path.join(ws, '.venv', 'Scripts'), { recursive: true });
+    fs.writeFileSync(path.join(ws, '.venv', 'Scripts', 'python.exe'), '');
+    fs.writeFileSync(path.join(ws, 'requirements.txt'), '# deps\nrequests==2.32.3\n');
+    expect(run('.venv\\Scripts\\python.exe -m pip install -r requirements.txt')).toBe(true);
+    expect(run('.venv\\Scripts\\python.exe -m pip install requests')).toBe(false);
+    expect(run('pip install -r requirements.txt')).toBe(false);
+    fs.writeFileSync(path.join(ws, 'requirements.txt'), 'requests>=2\n--index-url http://other\n');
+    expect(run('.venv\\Scripts\\python.exe -m pip install -r requirements.txt')).toBe(false);
+  });
+
+  it('clones only plainly, from a known host, into a new folder of the project', () => {
+    expect(run('git clone https://github.com/a/b')).toBe(true);
+    expect(run('git clone --depth 1 https://gitlab.com/a/b.git copy')).toBe(true);
+    for (const c of ['git clone http://github.com/a/b', 'git clone https://other.example/a/b', 'git clone git@github.com:a/b', 'git clone -c core.hooksPath=x https://github.com/a/b', 'git clone --recurse-submodules https://github.com/a/b',
+      'git clone https://github.com/a/b ..\\x', 'git clone https://github.com/a/b && npm test', 'git clone https://user:pw@github.com/a/b', 'git clone https://github.com.other.example/a/b']) expect([c, run(c)]).toEqual([c, false]);
+    fs.mkdirSync(path.join(ws, 'b'));
+    fs.writeFileSync(path.join(ws, 'b', 'x'), '');
+    expect(run('git clone https://github.com/a/b')).toBe(false);
+  });
+
+  it('commits without hooks or repository programs, and asks otherwise', () => {
+    cp.execFileSync('git', ['init', '-q', '--template=', ws]);
+    expect(run('git add -A')).toBe(true);
+    expect(run('git commit -m "x"')).toBe(true);
+    fs.mkdirSync(path.join(ws, '.git', 'hooks'), { recursive: true });
+    fs.writeFileSync(path.join(ws, '.git', 'hooks', 'pre-commit'), 'x');
+    expect(run('git commit -m "x"')).toBe(false);
+  });
+});
+
+describe('Full Access: everything else', () => {
+  let turn: string;
+  beforeEach(() => { on(); turn = submit(); });
+
+  it('covers looking, public websites, public searches, apps and local makers', () => {
+    expect(covered(turn, 'desktop_screenshot', {})).toBe(true);
+    expect(covered(turn, 'desktop_windows_list', {})).toBe(true);
+    expect(covered(turn, 'browser_open_site', { url: 'https://www.example.com/news?q=weather' })).toBe(true);
+    expect(covered(turn, 'web_research', { query: 'best local vision models 2026' })).toBe(true);
+    expect(covered(turn, 'open_app', { arguments: { name: 'Obsidian', file: 'C:\\Program Files\\Obsidian\\Obsidian.exe' } })).toBe(true);
+    expect(covered(turn, 'image_generate', { prompt: 'a panda', checkpoint: 'x' })).toBe(true);
+    expect(covered(turn, 'create_office_document', { output: path.join(home, 'Documents', 'budget.xlsx') })).toBe(true);
+    expect(covered(turn, 'request_search_permission', { proposedRoots: [path.join(home, 'Documents')] })).toBe(true);
+  });
+
+  it('asks when their arguments leave that area', () => {
+    for (const url of ['http://localhost:3030/x', 'http://192.168.1.1/', 'http://nas.local/', 'file:///C:/x', 'https://a:b@example.com/', 'javascript:alert(1)', 'nonsense']) {
+      expect([url, covered(turn, 'browser_open_site', { url })]).toEqual([url, false]);
+    }
+    expect(covered(turn, 'web_research', { query: 'my bank account password' })).toBe(false);
+    expect(covered(turn, 'web_research', { query: 'weather', privacySecondOpinion: { flagged: true } })).toBe(false);
+    expect(covered(turn, 'open_app', { arguments: { name: 'x', file: 'C:\\x\\setup.msi' } })).toBe(false);
+    expect(covered(turn, 'open_app', { arguments: { name: 'x', file: 'ms-settings:privacy' } })).toBe(false);
+    expect(covered(turn, 'image_generate', { prompt: 'x', checkpoint: 'x', saveTo: 'C:\\Windows' })).toBe(false);
+    fs.writeFileSync(path.join(home, 'Documents', 'b.xlsx'), 'x');
+    expect(covered(turn, 'create_office_document', { output: path.join(home, 'Documents', 'b.xlsx'), overwrite: true })).toBe(false);
+    expect(covered(turn, 'request_search_permission', { proposedRoots: ['C:\\Windows'] })).toBe(false);
+  });
+
+  it.each(['gmail_send', 'gmail_apply', 'calendar_create_event', 'browser_submit', 'operate_send', 'operate_browser_send', 'operate_open_app', 'system_kill_process', 'stop_service', 'set_scheduled_task',
+    'pc_install_utility', 'ollama_pull', 'ollama_delete_model', 'memory_write', 'memory_delete', 'routine_create', 'bot_create', 'n8n_run_workflow', 'delegate_to_opencode', 'delegate_to_coding_agent', 'delegate_to_agent',
+    'dev_stories_cloud_dispatch', 'hermes_invoke_skill', 'blender_run', 'comfyui_run_workflow', 'download_file', 'media_download', 'print_test_page', 'authorize_mission', 'propose_file_change', 'github_comment_on_issue',
+    'connect_network_drive', 'jugaad_send', 'a_tool_nobody_has_written_yet'])('asks for %s', (tool) => {
+    expect(covered(turn, tool, { command: 'npm test', url: 'https://example.com', query: 'x', filePath: path.join(ws, 'a.txt') })).toBe(false);
+  });
+
+  it('the list says exactly what is covered: a new entry needs a rule here', () => {
+    expect([...FULL_ACCESS_TOOLS].sort()).toEqual(['browser_decline_cookies', 'browser_open_site', 'build_3d_model', 'build_scene', 'copy_file', 'create_design', 'create_office_document', 'create_simulation', 'create_video',
+      'desktop_screenshot', 'desktop_windows_list', 'export_document_pdf', 'governed_research', 'image_generate', 'move_file', 'open_app', 'request_search_permission', 'run_checks', 'run_command', 'video_generate', 'web_research', 'write_file'].sort());
+  });
+
+  it('the prompt says it is on only for a turn that may use it', () => {
+    expect(permissionModesPromptSection(permissionPromptState(db, [turn], Date.now(), true), undefined, { brief: true })).toMatch(/FULL ACCESS is on/);
+    expect(permissionModesPromptSection(permissionPromptState(db, [turn], Date.now(), false), undefined, { brief: true })).not.toMatch(/FULL ACCESS is on/);
+  });
+});

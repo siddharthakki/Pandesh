@@ -30,15 +30,17 @@ function clean(value: unknown): string {
 }
 
 /** Where the file would go, or why it must not. Reads the disk, changes nothing. */
-export function planFileMove(input: { from: unknown; to: unknown; workspaceRoot: string | null }): FileMovePlan {
+export function planFileMove(input: { from: unknown; to: unknown; workspaceRoot: string | null; anywhere?: boolean }): FileMovePlan {
   const no = (reason: string, detail: string): FileMovePlan => ({ ok: false, reason, text: `NOT MOVED: ${detail} Nothing was changed.` });
   const fromRaw = clean(input.from);
   const toRaw = clean(input.to);
   if (!fromRaw || !toRaw) return no('missing argument', 'move_file needs the file (from) and its new name or place (to).');
-  if (!input.workspaceRoot) return no('no folder selected', 'no folder is selected for this conversation, so there is no file Pandesh may rename or move.');
-  const root = path.resolve(input.workspaceRoot);
+  // Full Access: full paths outside the selected folder are planned too; the caller decides whether they are covered.
+  const anywhere = input.anywhere === true;
+  if (!input.workspaceRoot && !(anywhere && path.isAbsolute(fromRaw))) return no('no folder selected', 'no folder is selected for this conversation, so there is no file Pandesh may rename or move.');
+  const root = path.resolve(input.workspaceRoot || path.dirname(fromRaw));
   const from = path.resolve(root, fromRaw);
-  const relFrom = inside(root, from);
+  const relFrom = inside(root, from) ?? (anywhere ? from : null);
   if (!relFrom) return no('source outside the selected folder', `${fromRaw} is outside the selected folder ${root}.`);
   let stat: fs.Stats;
   try { stat = fs.lstatSync(from); } catch { return no('source does not exist', `${relFrom} does not exist in ${root}. Use list_directory to see the real file names.`); }
@@ -52,7 +54,7 @@ export function planFileMove(input: { from: unknown; to: unknown; workspaceRoot:
   let toIsFolder = /[\\/]$/.test(toRaw);
   try { if (fs.statSync(to).isDirectory()) toIsFolder = true; } catch { /* not there yet */ }
   if (toIsFolder) to = path.join(to, path.basename(from));
-  const relTo = inside(root, to);
+  const relTo = inside(root, to) ?? (anywhere ? to : null);
   if (!relTo) return no('destination outside the selected folder', `${toRaw} is outside the selected folder ${root}. Pandesh only renames or moves files inside it.`);
   const name = path.basename(to);
   if (isInvalidWindowsFileName(name)) return no('invalid file name', `"${name}" is not a valid file name on this PC.`);

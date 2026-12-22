@@ -27,6 +27,7 @@ import { getAttemptContext } from './attemptContext';
 import { classifyPrivacy } from './operatorPlan';
 import { assertPersonDecision, approvalDecidedByPerson } from './personDecision';
 import { isNonMutatingShellCommand } from './mutationPolicy';
+import { fullAccessVerdict, modelLeavesThisPc, type BoundFile } from './fullAccess';
 
 export type PermissionMode = 'ask' | 'auto' | 'plan';
 export const PERMISSION_MODES: readonly PermissionMode[] = ['ask', 'auto', 'plan'];
@@ -51,7 +52,7 @@ export const AUTHORIZATION_CATEGORIES = {
   read_user_folders: 'Read-only search and reading of file names and files inside your own Documents, Downloads and Desktop folders (nothing is written, moved or sent anywhere)',
 } as const;
 /** Build 262 grants that are not ticked per conversation: Auto on one folder, and read-only search of this PC. */
-export type FolderScopedCategory = 'folder_auto' | 'read_pc';
+export type FolderScopedCategory = 'folder_auto' | 'read_pc' | 'full_access';
 export type AuthorizationCategory = keyof typeof AUTHORIZATION_CATEGORIES | FolderScopedCategory | typeof MISSION_FILES_CATEGORY;
 /** One approval at mission start for file work inside the mission's folder (stored on the mission record, not a standing authorization). */
 export const MISSION_FILES_CATEGORY = 'mission_files';
@@ -88,6 +89,8 @@ export interface FrozenPermission {
   /** Build 262: folder Auto and "search this PC" grants active when the turn started (any mode but Plan Only uses them). */
   folderAutoIds?: string[];
   readPcIds?: string[];
+  /** The Full Access grant, frozen only on a turn a person started in the app (fullAccess.ts). */
+  fullAccessIds?: string[];
   /**
    * Build 334: whether the confined command runner (low integrity, held inside the approved folder by Windows) was ready when
    * the turn started. Only ever set to true. With it, an Auto folder and a mission folder cover commands that the wording
@@ -256,7 +259,7 @@ function dependenciesAboveWorkspace(workspaceRoot: string): string | null {
  * symbolic links, subst drives), the rest appended, case-folded. A file that no longer exists still resolves through
  * its folder.
  */
-function canonicalPathSpelling(p: string): string {
+export function canonicalPathSpelling(p: string): string {
   const tail: string[] = [];
   let current = path.resolve(p);
   for (;;) {
@@ -446,6 +449,7 @@ export function revokeStandingAuthorization(db: CoreDatabase, id: string, actor:
  */
 export const FOLDER_AUTO_CATEGORY = 'folder_auto';
 export const READ_PC_CATEGORY = 'read_pc';
+export const FULL_ACCESS_CATEGORY = 'full_access';
 /** Stored outside any conversation, so switching a chat's mode never revokes them. */
 const GLOBAL_GRANT_CONVERSATION = '*';
 const UNTIL_TURNED_OFF = '9999-12-31T00:00:00.000Z';
@@ -476,8 +480,11 @@ export function activeFolderAutoGrants(db: CoreDatabase, nowMs = Date.now()): Fo
 export function activeReadPcGrants(db: CoreDatabase, nowMs = Date.now()): FolderScopedGrant[] {
   return scopedGrants(db, READ_PC_CATEGORY, nowMs);
 }
+export function activeFullAccessGrants(db: CoreDatabase, nowMs = Date.now()): FolderScopedGrant[] {
+  return scopedGrants(db, FULL_ACCESS_CATEGORY, nowMs);
+}
 
-function underPath(p: string, base: string): boolean {
+export function underPath(p: string, base: string): boolean {
   const rel = path.relative(base.toLowerCase(), p.toLowerCase());
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
 }
@@ -564,6 +571,52 @@ export function setReadPc(db: CoreDatabase, input: { on: boolean; actor: string;
     recordRuntimeEvent(db, { domain: 'authorization', entityId: id, eventType: 'standing_authorization_granted', actor: input.actor, metadata: { categories: [READ_PC_CATEGORY], expiresAt: UNTIL_TURNED_OFF } });
     return { on: true, grant: { id, folder: null, createdAt, createdBy: input.actor }, revoked: [] };
   });
+}
+
+/**
+ * Turns Full Access on or off (fullAccess.ts says what it covers). On is a person's decision on a device; anyone may turn it off,
+ * and that counts from the next step of a turn that is already running.
+ */
+export function setFullAccess(db: CoreDatabase, input: { on: boolean; actor: string; hostVerified?: boolean }): { on: boolean; grant: FolderScopedGrant | null; revoked: string[] } {
+  if (!input.on) {
+    const revoked = activeFullAccessGrants(db).map((g) => revokeStandingAuthorization(db, g.id, input.actor, 'Full Access turned off').id);
+    return { on: false, grant: null, revoked };
+  }
+  assertPersonDecision(input.hostVerified, 'Turning on Full Access');
+  return db.transaction(() => {
+    const existing = activeFullAccessGrants(db)[0];
+    if (existing) return { on: true, grant: existing, revoked: [] };
+    const id = newId('sauth');
+    const createdAt = nowIso();
+    db.run(
+      `INSERT INTO standing_authorizations (id, conversationId, workspaceRoot, categoriesJson, pinsJson, createdAt, createdBy, expiresAt)
+       VALUES (?, ?, NULL, ?, '{}', ?, ?, ?)`,
+      [id, GLOBAL_GRANT_CONVERSATION, JSON.stringify([FULL_ACCESS_CATEGORY]), createdAt, input.actor, UNTIL_TURNED_OFF],
+    );
+    recordRuntimeEvent(db, { domain: 'authorization', entityId: id, eventType: 'standing_authorization_granted', actor: input.actor, metadata: { categories: [FULL_ACCESS_CATEGORY], expiresAt: UNTIL_TURNED_OFF } });
+    return { on: true, grant: { id, folder: null, createdAt, createdBy: input.actor }, revoked: [] };
+  });
+}
+
+/**
+ * The Full Access grant this turn may use right now, or null: frozen when a person started the turn, still on, and the turn runs
+ * on a model on this PC. The model is read from Core's own record of the attempt; `localModelTurn` is the caller's own fact and
+ * must agree (an unknown caller counts as not local).
+ */
+export function fullAccessGrantFor(db: CoreDatabase, attemptIds: Array<string | null | undefined>, localModelTurn: boolean | undefined, nowMs = Date.now()): FolderScopedGrant | null {
+  if (localModelTurn !== true) return null;
+  const permission = frozenPermissionFor(db, attemptIds);
+  if (permission.mode === 'plan' || !(permission.fullAccessIds ?? []).length) return null;
+  for (const id of attemptIds) {
+    if (!id) continue;
+    try {
+      const context = getAttemptContext(db, id);
+      if (modelLeavesThisPc(context.selectedProvider, context.selectedModel)) return null;
+    } catch (err) {
+      if (!isContextMissing(err)) return null;
+    }
+  }
+  return activeFullAccessGrants(db, nowMs).find((g) => permission.fullAccessIds!.includes(g.id)) ?? null;
 }
 
 /** The tools an Auto folder covers: they work on files in a folder or run a command there. */
@@ -656,7 +709,7 @@ const VENV_ACTIVATE = /^["']?\.?[/\\]?(?:\.venv|venv)[/\\]Scripts[/\\]activate(?
  * virtual environment (its python or pip by path, or after activating it). A bare "pip install" in a fresh shell targets
  * the system Python even when a .venv folder exists, so it is not local.
  */
-function isProjectLocalInstall(segment: string, where: string, venvActive: boolean): boolean {
+export function isProjectLocalInstall(segment: string, where: string, venvActive: boolean): boolean {
   if (/[\x60$()<>%^]/.test(segment)) return false; // substitution, redirection or expansion: not one plain install
   const tokens = segment.trim().split(/\s+/);
   if (tokens.slice(1).some((t) => INSTALL_ELSEWHERE_FLAG.test(t))) return false;
@@ -688,7 +741,7 @@ function withoutLocalInstalls(command: string, where: string | null | undefined)
 const VERB_PREFIX = /^(?:(?:cmd(?:\.exe)?\s+\/[ck]|(?:powershell|pwsh)(?:\.exe)?(?:\s+-\w+)*?\s+-c(?:ommand)?)\s+)?["']?(?:&\s*)?/i;
 const ABSOLUTE_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)/;
 
-function commandTokens(segment: string): string[] {
+export function commandTokens(segment: string): string[] {
   return [...segment.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map((m) => m[1] ?? m[2] ?? m[3]);
 }
 
@@ -916,6 +969,8 @@ export function freezeRequestPermission(db: CoreDatabase, input: {
   conversationId: string | null | undefined;
   clientPolicy: Record<string, unknown> | undefined;
   actor: string;
+  /** A person typed or spoke this message in the app (the API's verified host transport). Only such a turn may carry Full Access. */
+  personOrigin?: boolean;
   /** Build 334: whether the confined runner is ready (tests); defaults to what Core reports. */
   confinedRunner?: boolean;
 }): { policy: Record<string, unknown>; permission: FrozenPermission; strippedKeys: string[] } {
@@ -935,6 +990,7 @@ export function freezeRequestPermission(db: CoreDatabase, input: {
     mode, authorizationIds, conversationId, frozenAt: nowIso(),
     folderAutoIds: mode === 'plan' ? [] : activeFolderAutoGrants(db).map((g) => g.id),
     readPcIds: activeReadPcGrants(db).map((g) => g.id),
+    ...(input.personOrigin === true && mode !== 'plan' && activeFullAccessGrants(db).length ? { fullAccessIds: activeFullAccessGrants(db).map((g) => g.id) } : {}),
     ...((input.confinedRunner ?? confinedRunnerFact()) ? { confinedRunner: true } : {}),
   };
   return { policy: { ...clientPolicy, permission }, permission, strippedKeys };
@@ -948,7 +1004,7 @@ export function frozenPermissionFor(db: CoreDatabase, attemptIds: Array<string |
       const p = (getAttemptContext(db, id).approvalPolicy as Record<string, unknown> | undefined)?.permission as FrozenPermission | undefined;
       if (p && PERMISSION_MODES.includes(p.mode)) {
         const ids = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
-        return { ...ASK, ...p, authorizationIds: ids(p.authorizationIds), folderAutoIds: ids(p.folderAutoIds), readPcIds: ids(p.readPcIds) };
+        return { ...ASK, ...p, authorizationIds: ids(p.authorizationIds), folderAutoIds: ids(p.folderAutoIds), readPcIds: ids(p.readPcIds), fullAccessIds: ids(p.fullAccessIds) };
       }
     } catch (err) {
       // No frozen context for this identity (e.g. a capability anchor): keep looking.
@@ -1047,7 +1103,7 @@ function gitConfigIsPlain(workspaceRoot: string): { ok: boolean; reason?: string
  * Windows cmd.exe looks for a command in the working directory before PATH, so a `git.bat` or `npm.cmd` in the
  * workspace would run instead of the real tool.
  */
-function shadowedInWorkspace(bin: string, workspaceRoot: string): string | null {
+export function shadowedInWorkspace(bin: string, workspaceRoot: string): string | null {
   if (process.platform !== 'win32') return null;
   const exts = (process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC').toLowerCase().split(';').filter(Boolean);
   try {
@@ -1118,6 +1174,7 @@ export const ALWAYS_ASKS_PHRASES: readonly string[] = [
 const CATEGORY_SHORT_NAMES: Record<AuthorizationCategory, string> = {
   folder_auto: 'everything inside an Auto folder',
   read_pc: 'read-only search of this PC',
+  full_access: 'ordinary work anywhere on this PC (Full Access)',
   mission_files: 'file work inside a mission\'s own folder',
   workspace_read_commands: 'read-only workspace commands',
   workspace_validation: 'the pinned validation scripts',
@@ -1135,15 +1192,17 @@ export interface PermissionPromptState {
   /** Build 262: Auto folders and "search this PC" frozen on this turn. */
   autoFolders?: string[];
   readPc?: boolean;
+  /** Full Access is on and this turn may use it. */
+  fullAccess?: boolean;
 }
 
 /** The mode this turn was frozen with and the authorizations it carries that are still active. */
-export function permissionPromptState(db: CoreDatabase, attemptIds: Array<string | null | undefined>, nowMs = Date.now()): PermissionPromptState {
+export function permissionPromptState(db: CoreDatabase, attemptIds: Array<string | null | undefined>, nowMs = Date.now(), localModelTurn = false): PermissionPromptState {
   const frozen = frozenPermissionFor(db, attemptIds);
   // Only present when in force, so a turn without them looks exactly as before.
   const autoFolders = activeFolderAutoGrants(db, nowMs).filter((g) => frozen.folderAutoIds?.includes(g.id) && g.folder).map((g) => g.folder!);
   const readPc = activeReadPcGrants(db, nowMs).some((g) => frozen.readPcIds?.includes(g.id));
-  const scoped = { ...(autoFolders.length ? { autoFolders } : {}), ...(readPc ? { readPc: true } : {}) };
+  const scoped = { ...(autoFolders.length ? { autoFolders } : {}), ...(readPc ? { readPc: true } : {}), ...(fullAccessGrantFor(db, attemptIds, localModelTurn, nowMs) ? { fullAccess: true } : {}) };
   if (frozen.mode !== 'auto') return { mode: frozen.mode, authorizations: [], ...scoped };
   const authorizations: PermissionPromptState['authorizations'] = [];
   for (const id of frozen.authorizationIds) {
@@ -1157,9 +1216,12 @@ export function permissionPromptState(db: CoreDatabase, attemptIds: Array<string
   return { mode: 'auto', authorizations, ...scoped };
 }
 
+const FULL_ACCESS_PROMPT_LINE = 'FULL ACCESS is on (the user switched it on): do ordinary work without asking first. No card for: creating, changing, moving and copying files in ordinary folders on any drive (full paths work), searching and reading this PC, building, testing and running project commands in the selected folder, opening apps and public websites, web searches, looking at the screen, and making documents, images, videos and 3D. Still a card: deleting, sending or posting anything, payments, calendar, signing in, installing programs or models, git push/pull, Windows settings, stopping programs, system and app-data folders, cloud models. Just call the tool; Core decides and shows a card when one is needed.';
+
 /** One prompt line for Auto folders and "search this PC", or ''. */
 function folderScopedPromptLine(current: PermissionPromptState, workspace?: string | null): string {
   const parts: string[] = [];
+  if (current.fullAccess) parts.push(FULL_ACCESS_PROMPT_LINE);
   // Build 310: in the brief form only the Auto folders around the selected folder are listed (enforcement is in code either way); the full form lists all.
   const folders = workspace === undefined ? current.autoFolders : (current.autoFolders ?? []).filter((f) => !!workspace && (underPath(workspace, f) || underPath(f, workspace)));
   if (folders?.length) parts.push(`Auto folders (the user set these; inside them you may create, change, move, copy files and run commands without a card; installs, network commands, permanent deletes, sending and anything outside the folder still ask): ${folders.join('; ')}.`);
@@ -1200,7 +1262,7 @@ export function permissionModesPromptSection(current: PermissionPromptState, for
 - A read-only folder is a separate setting, not a mode: the user allowed reading there and nothing else. Only the folder menu next to the message box changes it ("Allow writing"). Auto does not; never suggest Auto, or any mode, for a read-only folder.
 - This conversation, for this message: ${now}
 - A folder can also be set to Auto by the user (folder menu next to the message box, until they turn it off): inside it, files and commands need no card; installs, network commands, permanent deletes, sending and anything outside it still ask. "Search this PC" (Settings) lets read-only searches run anywhere except Windows, program, app-data and other people's folders.
-- When the user wants fewer approvals ("auto mode", "stop asking me every time"), explain Auto and Auto folders with these facts and say where the switches are. There are no other modes or settings for this.${folderScopedPromptLine(current)}`;
+- When the user wants fewer approvals ("auto mode", "stop asking me every time"), explain Auto and Auto folders with these facts and say where the switches are. "Full Access" (the permission menu, or Settings) goes further: ordinary work on this PC without cards, for messages the user types or says themselves on a local model, until they turn it off; deleting, sending, paying, installing programs, Windows settings and cloud models still ask. There are no other modes or settings for this.${folderScopedPromptLine(current)}`;
 }
 
 /** Actions that always need the human, whatever the mode or authorization says (requirement: explicit approval). */
@@ -1232,6 +1294,14 @@ export interface PermissionDecision {
    * this folder (which gets the Low label), or not run in a plain shell at all: the spawn site asks the person instead.
    */
   confinedFolder?: string;
+  /** Full Access: the exact files this approval is about (scripts, lock files). If one changes before it runs, the approval does not stand. */
+  boundFiles?: BoundFile[];
+}
+
+/** Whether two decisions authorize the same thing: used right before running, after anything that took time. */
+export function sameAuthority(a: PermissionDecision, b: PermissionDecision): boolean {
+  const files = (d: PermissionDecision) => JSON.stringify((d.boundFiles ?? []).map((f) => [f.path.toLowerCase(), f.sha256]).sort());
+  return b.decision === 'auto_authorize' && a.authorizationId === b.authorizationId && a.category === b.category && a.confinedFolder === b.confinedFolder && files(a) === files(b);
 }
 
 /**
@@ -1247,6 +1317,8 @@ export function decidePermission(db: CoreDatabase, input: {
   nowMs?: number;
   /** Build 334: `false` decides as if the confined runner did not exist (the spawn site could not confine this command). */
   confinedRunner?: boolean;
+  /** Core-owned: the turn runs on a model on this PC. Full Access needs it; anything but true counts as not local. */
+  localModelTurn?: boolean;
 }): PermissionDecision {
   const permission = frozenPermissionFor(db, input.attemptIds);
   const mode = permission.mode;
@@ -1266,6 +1338,19 @@ export function decidePermission(db: CoreDatabase, input: {
   // Build 333: a mission's one approval for file work in its own folder (never a command), in Ask or Auto.
   const missionFiles = decideMissionFiles(db, permission, input, input.nowMs ?? Date.now());
   if (missionFiles) return missionFiles;
+  // Full Access: the owner's one switch for ordinary work on this PC. Everything it does not name asks as before.
+  const fullAccess = fullAccessGrantFor(db, input.attemptIds, input.localModelTurn, input.nowMs ?? Date.now());
+  if (fullAccess) {
+    const verdict = fullAccessVerdict({ toolName: input.toolName, arguments: input.arguments, workspaceRoot: input.workspaceRoot ?? null, confinedReady: permission.confinedRunner === true && input.confinedRunner !== false });
+    if (verdict.covered) {
+      return {
+        decision: 'auto_authorize', mode, authorizationId: fullAccess.id, category: FULL_ACCESS_CATEGORY,
+        ...(verdict.confinedFolder ? { confinedFolder: verdict.confinedFolder } : {}), ...(verdict.boundFiles?.length ? { boundFiles: verdict.boundFiles } : {}),
+        reason: `Full Access (${fullAccess.id}), which the person set until they turn it off: ${verdict.detail}`,
+      };
+    }
+    if (mode !== 'auto') return { decision: 'review', mode, reason: `Full Access does not cover this: ${verdict.reason}` };
+  }
   if (mode !== 'auto') return { decision: 'review', mode, reason: 'Ask mode: this needs your approval' };
   const escalate = alwaysEscalateReason(input.toolName, input.arguments);
   if (escalate) return { decision: 'review', mode, reason: escalate };

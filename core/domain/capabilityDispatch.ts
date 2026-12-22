@@ -53,7 +53,7 @@ import { isCredentialFilePath } from '../platform/credentialStore';
 import { confinedLauncherForUse, prepareConfinedFolder } from '../runtime/confinedRunner';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ExecutionGrant } from '../security/types';
-import { decidePermission, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
+import { decidePermission, recordPermissionDecision, sameAuthority, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
 import { agentScopeForAttempt, allowedMemoryScopes, checkEgress, checkMemoryArguments, checkPathArguments, getAgentDefinition, isToolAllowed, recordScopeRefusal } from './agents';
 import { MEMORY_SCOPE_FILTER_ARG } from './memory';
 import { getMemoryLearningPolicy, mayLearnWithoutCard } from './memoryLearning';
@@ -971,6 +971,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     arguments: input.arguments,
     mutating: risk !== 'read_only',
     workspaceRoot: envelope.workspaceRoot,
+    localModelTurn: input.localModelTurn === true,
   };
   let permission = decidePermission(db, permissionInput);
   if (permission.decision === 'deny') {
@@ -1108,8 +1109,12 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   let confinedFolder: string | undefined;
   if (!existing && permission.decision === 'auto_authorize' && permission.confinedFolder) {
     const prepared = await prepareConfinedFolder(permission.confinedFolder);
-    if (prepared.ok && confinedLauncherForUse()) confinedFolder = permission.confinedFolder;
-    else permission = decidePermission(db, { ...permissionInput, confinedRunner: false });
+    if (prepared.ok && confinedLauncherForUse()) {
+      confinedFolder = permission.confinedFolder;
+      // Preparing a folder can take minutes: the grant must still be on, and the files it was about unchanged.
+      const again = decidePermission(db, permissionInput);
+      if (!sameAuthority(permission, again)) { confinedFolder = undefined; permission = decidePermission(db, { ...permissionInput, confinedRunner: false }); }
+    } else permission = decidePermission(db, { ...permissionInput, confinedRunner: false });
   }
 
   // Auto: an active standing authorization that was in force when the turn started matches this exact action.
@@ -1123,6 +1128,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
         policyReason: permission.reason,
         standingAuthorizationId: permission.authorizationId,
         standingAuthorizationCategory: permission.category,
+        ...(permission.boundFiles ? { boundFiles: permission.boundFiles } : {}),
       },
       ...(actionArguments ? { actionArguments } : {}),
       presentation: input.proposal
