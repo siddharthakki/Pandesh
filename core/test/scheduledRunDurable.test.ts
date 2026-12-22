@@ -68,7 +68,7 @@ describe('a crash at another moment', () => {
     mode = 'ok'; restart(); await pass(120_000); expect(ran).toHaveLength(1); expect(runs()).toEqual(['succeeded']);
   });
   it('while it was only looking things up: done again, nothing reported', async () => {
-    daily(); mode = 'hang'; tools = ['get_briefing_data']; begin(); await pass(120_000); expect(ran).toHaveLength(1);
+    daily(); mode = 'hang'; tools = ['update_task_outcome', 'request_tools', 'get_briefing_data', 'gmail_search']; begin(); await pass(120_000); expect(ran).toHaveLength(1);
     mode = 'ok'; restart(); await pass(180_000); expect(ran).toHaveLength(2); expect(runs()).toEqual(['succeeded']); expect(told()).toEqual([]);
   });
   it.each(['write_file', 'operate_act', 'some_new_tool'])('after %s: never repeated, reported once', async (tool) => {

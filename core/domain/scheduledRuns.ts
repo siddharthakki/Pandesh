@@ -11,7 +11,6 @@
  */
 import type { CoreDatabase } from '../db/connection';
 import { newId, nowIso } from './ids';
-import { isMutatingToolName } from './mutationPolicy';
 import { claimDueScheduledTasks, type ScheduledTaskRecord } from './scheduledTasks';
 
 /** `routine_runs.routine` of a plain instruction (a Core routine has its own name there). */
@@ -85,13 +84,6 @@ export function stoppedByPerson(db: CoreDatabase, task: ScheduledTaskRecord): bo
 /** The scheduler still has this attempt's run open and will repeat it or report it; nobody else needs to. */
 export function scheduledRunIsOpen(db: CoreDatabase, attemptId: string): boolean {
   return runningRuns(db).some((r) => r.state.attemptId === attemptId);
-}
-
-const LOOKS_ONLY = /^(?:get|list|read|search|find)_|^(?:web_research|web_search|web_fetch|gmail_search|gmail_read|calendar_list_events|memory_recall|system_query|declare_execution_plan|execution_plan_status)$/;
-/** True when every tool the attempt called only looks something up, so doing the run again repeats no effect. An unknown tool counts as an effect. */
-export function changedNothing(db: CoreDatabase, attemptId: string): boolean {
-  return db.all<{ toolName: string }>('SELECT DISTINCT toolName FROM tool_invocations WHERE attemptId = ?', [attemptId])
-    .every(({ toolName }) => LOOKS_ONLY.test(toolName) && !isMutatingToolName(toolName));
 }
 
 /** Lines for the list of scheduled tasks: a one-time task that waits is no longer "active" there, yet can still be cancelled. */

@@ -13,12 +13,14 @@ import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { deriveResultStatus, INTERRUPTED_PREFIX } from '../domain/resultStatus';
 import { verifyGrantRun, verifyRoutineSemantics } from '../domain/routineWriteGrants';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
-import { changedNothing, endRun, holdRun, markSubmitted, runKey, runningRuns, stoppedByPerson, waitingRuns, type ScheduledRun } from '../domain/scheduledRuns';
+import { endRun, holdRun, markSubmitted, runKey, runningRuns, stoppedByPerson, waitingRuns, type ScheduledRun } from '../domain/scheduledRuns';
 import { catchUpWindowMs, getScheduledTask, recordScheduledRun, type ScheduledTaskRecord } from '../domain/scheduledTasks';
 import { submitRequest } from '../domain/submission';
 import { modelSelectionFor } from '../api/modelSelectionRoutes';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import type { RuntimeExecutor } from './executor';
+import { isMutatingToolName } from '../domain/mutationPolicy';
+import { isBookkeepingTool } from './bookkeepingTools';
 import { scheduledRunMessage } from './scheduledRequest';
 
 const ACTOR = SCHEDULER_CLIENT_ID;
@@ -45,6 +47,14 @@ export function currentSelectedModel(db: CoreDatabase, broadcaster: EventBroadca
     const ref = modelSelectionFor(db, { broadcaster, dataDir: dataDir ?? null }).effectiveRef({ conversationId });
     return ref && !ref.includes('::') ? ref : undefined;
   } catch { return undefined; }
+}
+
+/** The tools scheduled runs really use to look something up (counted over three weeks of use, 2026-12-22). A name that is not here counts as an effect. */
+const LOOKS_ONLY = /^(?:get|list|read|search|find)_|^(?:system|port)_list_|^(?:web_research|gmail_search|calendar_list_events|system_hardware_telemetry|activity_report|personal_overview)$/;
+/** True when every tool the attempt called looks something up or keeps Pandesh's own records, so doing the run again repeats no effect. */
+export function changedNothing(db: CoreDatabase, attemptId: string): boolean {
+  return db.all<{ toolName: string }>('SELECT DISTINCT toolName FROM tool_invocations WHERE attemptId = ?', [attemptId])
+    .every(({ toolName }) => isBookkeepingTool(toolName) || (LOOKS_ONLY.test(toolName) && !isMutatingToolName(toolName)));
 }
 
 const log = (text: string): void => console.log(`[karkedikha-core ${new Date().toISOString()}] ${text}`);
