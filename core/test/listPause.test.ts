@@ -15,12 +15,13 @@ import { newId, nowIso } from '../domain/ids';
 import { createApproval, getApproval, listPendingApprovals, resolveApproval } from '../domain/approvals';
 import { listCapabilityActions } from '../domain/capabilityDispatch';
 import { missionFileGrantFor, missionGrantFolder } from '../domain/permissionModes';
-import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, missionsToResumeOnBoot, renewFileGrant, reopenMission, requestMissionCancel, requestMissionPause, RENEW_FILES_TOOL, type MissionStepInput } from '../domain/missions';
+import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, missionsToResumeOnBoot, renewFileGrant, reopenMission, requestMissionCancel, requestMissionPause, RENEW_FILES_TOOL, REPEAT_ITEM_TOOL, type MissionStepInput } from '../domain/missions';
 import { askToRenewFiles } from '../domain/missionRenewal';
 import { MIN_FREE_BYTES, seeFiles } from '../runtime/missionList';
 import { recordJournalEntry } from '../domain/toolJournal';
 import { interactiveLane } from '../runtime/interactiveLane';
 import { MissionRunner } from '../runtime/missionRunner';
+import { findPriorTwin } from '../runtime/replayGuard';
 import { buildMissionTools } from '../runtime/missionTools';
 import { missionView } from '../api/missionRoutes';
 import { saveTurnReceipt, type ReceiptState, type TurnReceipt } from '../runtime/turnReceipt';
@@ -420,9 +421,9 @@ describe('what stops a list at once', () => {
     const unknown = cut(); call(unknown, 'gmail_send_draft', 'outcome_unknown');
     const a = await goOn(unknown);
     expect(a.ran).toEqual([]); expect(a.end.status).toBe('paused'); expect(a.end.steps[1].cause?.kind).toBe('unknown');
-    // The person has looked and continues: it goes on.
-    reopenMission(db, unknown.id); const again = runner(done); again.r.start(unknown.id); await settle(again.r, unknown.id);
-    expect(again.ran).toEqual(['cut', 'c']);
+    // The person continues: the others go on, that one is not begun again.
+    reopenMission(db, unknown.id); const again = runner(done, { renewAnswerMs: 30 }); again.r.start(unknown.id); await settle(again.r, unknown.id);
+    expect(again.ran).toEqual(['c']);
 
     const changed = cut(); fs.writeFileSync(out('a.txt'), 'my own words');
     const b = await goOn(changed);
@@ -436,6 +437,120 @@ describe('what stops a list at once', () => {
     const held = cut(); call(held, 'run_checks', 'outcome_unknown', '{"command":"node test.mjs"}');
     db.run("INSERT INTO approvals (id, attemptId, kind, status, requestedAt, summary, envelopeVersion, expectedAttemptRevision, expectedAttemptStatus, requestedActionDigest, frozenContextHash, revision) VALUES (?, ?, 'mutation', 'approved', ?, ?, 1, 1, 'running', 'd', 'h', 1)", [newId('appr'), held.parentAttemptId, new Date(Date.now() + 5).toISOString(), JSON.stringify({ toolName: 'run_checks', command: 'node test.mjs', standingAuthorizationCategory: 'mission_files' })]);
     expect((await goOn(held)).ran).toEqual(['cut', 'c']);
+  });
+});
+
+describe('an item that may have sent something', () => {
+  const repeatCard = () => listPendingApprovals(db).find((a) => (a.summary as Record<string, unknown>).toolName === REPEAT_ITEM_TOOL);
+  const SEND = { to: ['anna@example.test'], subject: 'Invoice 7' };
+  let sent: number;
+  beforeEach(() => { sent = 0; });
+  /** Item "send" sends a mail and its end is not seen the first time; "after" needs it. */
+  const world = () => {
+    const m = granted([item('a'), item('send'), item('b'), item('after', { dependsOn: [1] })], 20 * HOUR);
+    const run = (extra = {}, second: Partial<Outcome> = { state: 'VERIFIED' }) => runner((t) => {
+      if (t !== 'send') return { state: 'VERIFIED' };
+      sent += 1;
+      return sent === 1 ? { state: 'BLOCKED', reason: 'no answer', tools: [{ name: 'gmail_send_draft', status: 'outcome_unknown', args: SEND }] } : { ...second, tools: [{ name: 'gmail_send_draft', args: SEND }] };
+    }, { renewAnswerMs: 30, ...extra });
+    return { m, run };
+  };
+  const paused = async () => { const w = world(); const x = w.run(); x.r.start(w.m.id); expect((await settle(x.r, w.m.id)).status).toBe('paused'); reopenMission(db, w.m.id); return w; };
+
+  it('"continue" is no yes: the call is made once, the others go on, what needs it stays open', async () => {
+    const { m, run } = await paused();
+    const x = run(); x.r.start(m.id);
+    const end = await settle(x.r, m.id);
+    expect(sent).toBe(1);
+    expect(x.ran).toEqual(['b']);
+    expect(end.status).toBe('completed_with_issues');
+    expect(statuses(end)).toEqual(['succeeded', 'failed', 'succeeded', 'skipped']);
+    expect(end.steps[1].cause?.kind).toBe('unknown');
+    expect(repeatCard()).toBeUndefined(); // nobody answered: no dead card stays behind
+    // Also not after its end, and not after a restart in between.
+    reopenMission(db, m.id); interruptRunningMissionsOnBoot(db); reopenMission(db, m.id);
+    const y = run(); y.r.start(m.id); await settle(y.r, m.id);
+    expect(sent).toBe(1);
+  });
+
+  it('a yes in the app to the card that names it: done again, and then what needs it', async () => {
+    const { m, run } = await paused();
+    const x = run({ renewAnswerMs: 5_000 }); x.r.start(m.id);
+    await wait(() => Boolean(repeatCard()));
+    const card = repeatCard()!;
+    expect((card.summary as { cardText: string }).cardText).toMatch(/item 2 \(send\).*gmail send draft \(to: anna@example\.test; subject: Invoice 7\)/);
+    expect(missionView(db, getMission(db, m.id), 'test-client').pendingApprovals.map((a) => a.approvalId)).toEqual([card.id]);
+    // The replay guard of the item's next try lets this call through after the yes, and only then.
+    const first = getMission(db, m.id).steps[1].childAttemptId!;
+    const next = lead().attemptId; db.run('UPDATE attempts SET predecessorAttemptId = ? WHERE id = ?', [first, next]);
+    expect(findPriorTwin(db, next, 'gmail_send_draft', SEND)?.kind).toBe('unknown');
+    answer(card.id);
+    expect(findPriorTwin(db, next, 'gmail_send_draft', SEND)).toBeNull();
+    const end = await settle(x.r, m.id);
+    expect(sent).toBe(2);
+    expect(x.ran.sort()).toEqual(['after', 'b', 'send']);
+    expect(end.status).toBe('completed');
+  });
+
+  it.each([['a no', 'rejected', true], ['a yes that no person gave', 'approved', false]] as const)('%s: not done again', async (_n, resolution, person) => {
+    const { m, run } = await paused();
+    const x = run({ renewAnswerMs: 5_000 }); x.r.start(m.id);
+    await wait(() => Boolean(repeatCard()));
+    try { answer(repeatCard()!.id, resolution, person); } catch { requestMissionCancel(db, m.id); } // refused at the door is as good
+    await settle(x.r, m.id);
+    expect(sent).toBe(1);
+  });
+
+  it('when the second try has no known end either, the list pauses again and asks again', async () => {
+    const { m, run } = await paused();
+    const x = runner((t) => { if (t === 'send') sent += 1; return t === 'send' ? { state: 'BLOCKED', reason: 'x', tools: [{ name: 'gmail_send_draft', status: 'outcome_unknown', args: SEND }] } : { state: 'VERIFIED' }; }, { renewAnswerMs: 5_000 });
+    x.r.start(m.id); await wait(() => Boolean(repeatCard())); answer(repeatCard()!.id);
+    expect((await settle(x.r, m.id)).status).toBe('paused');
+    reopenMission(db, m.id); const y = run(); y.r.start(m.id); await settle(y.r, m.id);
+    expect(sent).toBe(2);
+  });
+
+  it('a person who continues after a crash: the item that was cut off in a send is not begun again', async () => {
+    const m = granted([item('a'), item('b')], 20 * HOUR);
+    db.run('UPDATE mission_steps SET childAttemptId = ? WHERE id = ?', [m.parentAttemptId, m.steps[0].id]);
+    db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, 'gmail_send_draft', '{}', 'outcome_unknown', ?, ?, '{}')", [newId('tinv'), m.parentAttemptId, nowIso(), nowIso()]);
+    db.run("UPDATE mission_steps SET status = 'running' WHERE id = ?", [m.steps[0].id]);
+    interruptRunningMissionsOnBoot(db); reopenMission(db, m.id);
+    const x = runner(done, { renewAnswerMs: 30 }); x.r.start(m.id);
+    const end = await settle(x.r, m.id);
+    expect(x.ran).toEqual(['b']);
+    expect(end.steps[0].cause?.kind).toBe('unknown');
+  });
+});
+
+describe('the report and the end are one write', () => {
+  const reports = (id: string) => listMessages(db, getMission(db, id).conversationId).filter((x) => x.role === 'assistant' && /^\*\*(?:List|Mission)/.test(x.content)).length;
+  const plain = () => { const l = lead(); return createMission(db, { conversationId: l.conversationId, parentAttemptId: l.attemptId, clientId: 'test-client', objective: 'One ordinary mission', steps: [item('x')] }); };
+  /** The database refuses one kind of write, as if Core had died at that point. */
+  const refuse = (on: string) => db.raw.exec(`CREATE TRIGGER cut BEFORE ${on} BEGIN SELECT RAISE(ABORT, 'cut off here'); END`);
+  const works = () => db.raw.exec('DROP TRIGGER cut');
+
+  it.each([
+    ['the message', "INSERT ON conversation_messages WHEN NEW.content LIKE '**%'"],
+    ['the state', "UPDATE OF status ON missions WHEN NEW.status LIKE 'completed%'"],
+  ])('%s cannot be written: neither is there; continuing brings one report and does no work twice', async (_n, on) => {
+    for (const make of [() => granted([item('a')], 20 * HOUR), plain]) {
+      const m = make(); const x = runner(done);
+      refuse(on); x.r.start(m.id); const held = await settle(x.r, m.id); works();
+      expect(held.status).toBe('interrupted');
+      expect(held.resultSummary).toMatch(/report could not be written/);
+      expect(held.reportMessageId).toBeNull();
+      expect(reports(m.id)).toBe(0);
+      reopenMission(db, m.id); const y = runner(done); y.r.start(m.id);
+      const end = await settle(y.r, m.id);
+      expect(y.ran).toEqual([]);
+      expect(end.status).toMatch(/^completed/);
+      expect(end.reportMessageId).not.toBeNull();
+      expect(reports(m.id)).toBe(1);
+      // Starting an ended mission's runner again posts nothing.
+      const z = runner(done); z.r.start(m.id); await settle(z.r, m.id); await wait(() => !z.r.isRunning(m.id));
+      expect(reports(m.id)).toBe(1);
+    }
   });
 });
 

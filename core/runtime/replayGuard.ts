@@ -17,6 +17,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { externalActionDone, externalActionFingerprint } from '../domain/externalActionGuard';
+import { repeatAllowed } from '../domain/missions';
 import { deliverableLedger, fileNamesIn } from './deliverableLedger';
 import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
 import { isBookkeepingTool } from './bookkeepingTools';
@@ -196,7 +197,9 @@ export function findPriorTwin(db: CoreDatabase, attemptId: string, toolName: str
       WHERE ti.attemptId IN (${chain.map(() => '?').join(',')}) AND ti.toolName = ? AND ti.status IN ('succeeded','pending','outcome_unknown')
       ORDER BY ti.startedAt DESC`,
     [...chain, toolName],
-  ).filter((r) => !(includeCurrent && r.attemptId === attemptId && r.status !== 'succeeded'));
+  ).filter((r) => !(includeCurrent && r.attemptId === attemptId && r.status !== 'succeeded'))
+    // The person was shown this very call and said that it may be done again.
+    .filter((r) => r.status === 'succeeded' || !repeatAllowed(db, r.id));
   const wanted = canonical(normalizeArgs(args, workspaceRoot));
   const wantedRaw = argsHash(args);
   let unknown: PriorTwin | null = null;
@@ -458,12 +461,12 @@ export function notSafeToRepeat(db: CoreDatabase, attemptId: string): string[] {
   }));
 }
 
-interface ChangingCall { toolName: string; status: string; startedAt: string; argsSummary: string; command: string; said: string }
+interface ChangingCall { id: string; toolName: string; status: string; startedAt: string; argsSummary: string; command: string; said: string }
 const namesOf = (calls: ChangingCall[]) => [...new Set(calls.map((r) => r.toolName))];
 /** The calls of an attempt that changed something, or may have, and that Core can neither look up nor settle by itself. Refused calls are left out. */
 function changingCalls(db: CoreDatabase, attemptId: string): ChangingCall[] {
-  return db.all<{ toolName: string; status: string; startedAt: string; argsSummary: string; evidence: string | null; result: string | null }>(
-    `SELECT ti.toolName, ti.status, ti.startedAt, ti.argsSummary, ti.evidence, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
+  return db.all<{ id: string; toolName: string; status: string; startedAt: string; argsSummary: string; evidence: string | null; result: string | null }>(
+    `SELECT ti.id, ti.toolName, ti.status, ti.startedAt, ti.argsSummary, ti.evidence, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
       WHERE ti.attemptId = ? ORDER BY ti.startedAt`, [attemptId]).flatMap((r) => {
     const tool = r.toolName;
     if (isBookkeepingTool(tool) || READ_TOOLS.has(tool) || RECONCILABLE_TOOLS.has(tool) || OWN_RECORD_TOOLS.has(tool)) return [];
@@ -474,7 +477,7 @@ function changingCalls(db: CoreDatabase, attemptId: string): ChangingCall[] {
       try { command = String((JSON.parse(r.argsSummary) as { command?: unknown }).command ?? ''); } catch { /* too long to be kept: not known to read */ }
       if (isNonMutatingShellCommand(command)) return [];
     }
-    return [{ toolName: tool, status: r.status, startedAt: r.startedAt, argsSummary: r.argsSummary, command, said: `${said}\n${r.evidence ?? ''}` }];
+    return [{ id: r.id, toolName: tool, status: r.status, startedAt: r.startedAt, argsSummary: r.argsSummary, command, said: `${said}\n${r.evidence ?? ''}` }];
   });
 }
 
@@ -483,17 +486,26 @@ function changingCalls(db: CoreDatabase, attemptId: string): ChangingCall[] {
  * seen (a send that timed out). `cardAttemptIds` are the attempts its approval cards sit on. Not counted:
  *  - a call that never ran, because its card was not answered or was refused;
  *  - a command that Windows held inside the mission's own folder (approved under the mission's file permission): it can have changed only
- *    files there, and those are looked at anyway; and a command that ran into its time limit, which was ended and says so.
+ *    files there, and those are looked at anyway; and a command that ran into its time limit, which was ended and says so;
+ *  - a call the person allowed to be done again (repeatAllowed).
  */
-export function unknownOutcomes(db: CoreDatabase, attemptId: string, cardAttemptIds: readonly string[] = [attemptId]): string[] {
+export const unknownOutcomes = (db: CoreDatabase, attemptId: string, cardAttemptIds: readonly string[] = [attemptId]): string[] => namesOf(unknownCalls(db, attemptId, cardAttemptIds));
+export function unknownCalls(db: CoreDatabase, attemptId: string, cardAttemptIds: readonly string[] = [attemptId]): ChangingCall[] {
   const calls = changingCalls(db, attemptId).filter((r) => ['pending', 'running', 'outcome_unknown', 'cancelled'].includes(r.status) || (r.status === 'failed' && !COMMAND_TOOLS.has(r.toolName) && END_NOT_SEEN.test(r.said)));
   if (!calls.length) return [];
   const ids = [...new Set([attemptId, ...cardAttemptIds])];
   const cards = db.all<{ status: string; requestedAt: string; summary: string | null }>(`SELECT status, requestedAt, summary FROM approvals WHERE attemptId IN (${ids.map(() => '?').join(',')})`, ids)
     .map((c) => { let s: Record<string, unknown> = {}; try { s = JSON.parse(c.summary ?? '{}') as Record<string, unknown>; } catch { /* no facts on it */ } return { ...c, s }; });
-  return namesOf(calls.filter((r) => {
+  return calls.filter((r) => {
+    if (repeatAllowed(db, r.id)) return false;
     const own = cards.filter((c) => c.s.toolName === r.toolName && c.requestedAt >= r.startedAt);
     if (own.length && own.every((c) => c.status !== 'approved')) return false;
     return !(COMMAND_TOOLS.has(r.toolName) && r.command && own.some((c) => c.status === 'approved' && c.s.standingAuthorizationCategory === 'mission_files' && c.s.command === r.command));
-  }));
+  });
+}
+/** One call in words for the person: what it was, and the short facts in it (to whom, which file, which command). */
+export function callInWords(r: Pick<ChangingCall, 'toolName' | 'argsSummary'>): string {
+  let args: Record<string, unknown> = {}; try { args = JSON.parse(r.argsSummary) as Record<string, unknown>; } catch { /* only its name then */ }
+  const facts = ['to', 'subject', 'title', 'name', 'app', 'command', 'path', 'filePath', 'from', 'target', 'draftId'].flatMap((k) => { const v = args[k]; const t = Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : ''; return t.trim() ? [`${k}: ${t.replace(/\s+/g, ' ').trim().slice(0, 100)}`] : []; });
+  return `${r.toolName.replace(/_/g, ' ')}${facts.length ? ` (${facts.slice(0, 4).join('; ')})` : ''}`;
 }

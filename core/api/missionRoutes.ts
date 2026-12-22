@@ -11,7 +11,7 @@ import type { Router } from './router';
 import { CoreError } from '../domain/errors';
 import { listAgentDefinitions } from '../domain/agents';
 import { listCapabilityActions } from '../domain/capabilityDispatch';
-import { getMission, listMissions, missionStepAttemptIds, RENEW_FILES_TOOL, reopenMission, requestMissionCancel, requestMissionPause, type Mission } from '../domain/missions';
+import { getMission, listMissions, missionStepAttemptIds, RENEW_FILES_TOOL, REPEAT_ITEM_TOOL, reopenMission, requestMissionCancel, requestMissionPause, type Mission } from '../domain/missions';
 import { buildOutcomeReceipt } from '../runtime/outcomeReceipt';
 import type { CoreDatabase } from '../db/connection';
 
@@ -57,7 +57,7 @@ export function missionView(db: CoreDatabase, m: Mission, clientId: string): Mis
     } catch { /* the step list is still correct without the live line */ }
     try {
       const stepAttempts = new Set(running ? missionStepAttemptIds(db, running) : []);
-      const asksForList = (a: { toolName: string; presentation?: unknown }) => a.toolName === RENEW_FILES_TOOL && (a.presentation as Record<string, unknown> | null)?.missionId === m.id;
+      const asksForList = (a: { toolName: string; presentation?: unknown }) => (a.toolName === RENEW_FILES_TOOL || a.toolName === REPEAT_ITEM_TOOL) && (a.presentation as Record<string, unknown> | null)?.missionId === m.id;
       pendingApprovals = listCapabilityActions(db, { correlationId: m.conversationId, clientId }).actions
         .filter((a) => a.actionable && a.status === 'pending' && (stepAttempts.has(a.attemptId) || asksForList(a)))
         .map((a) => {

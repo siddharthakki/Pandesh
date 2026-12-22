@@ -90,7 +90,7 @@ export function stopAfterOpen(run: readonly OpenCause[]): string | null {
   if (last.kind === 'model') return `the local model is not available (${last.text}). The list is paused; continue it when the model is back`;
   if (last.kind === 'disk') return `the disk is full (${last.text})`;
   if (last.kind === 'no_progress') return last.text;
-  if (last.kind === 'unknown') return `${last.text}. Look whether it happened, then continue the list`;
+  if (last.kind === 'unknown') return `${last.text}. Look whether it happened, then continue the list: that item is not done again without your yes`;
   const tail = run.slice(-SAME_CAUSE_IN_A_ROW);
   if (tail.length === SAME_CAUSE_IN_A_ROW && tail.every((c) => sameKey(c) === sameKey(last))) return `${SAME_CAUSE_IN_A_ROW} items in a row are open for the same reason: ${last.text}`;
   if (run.length >= ANY_CAUSE_IN_A_ROW) return `${ANY_CAUSE_IN_A_ROW} items in a row are open`;

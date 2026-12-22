@@ -353,6 +353,17 @@ export function pendingStepApproval(db: CoreDatabase, step: Pick<MissionStep, 'c
 /** The tool name on the card that asks for a list's file permission again. Nothing can be dispatched under it. */
 export const RENEW_FILES_TOOL = 'mission_files_renew';
 
+/** The tool name on the card that asks whether an item may be done again although something it did may have happened. Nothing can be dispatched under it. */
+export const REPEAT_ITEM_TOOL = 'mission_item_repeat';
+
+/** Whether a person said yes, in the app, to doing this very call again although nobody knows whether it happened. Only a card that names the call counts. */
+export function repeatAllowed(db: CoreDatabase, invocationId: string): boolean {
+  if (!invocationId) return false;
+  return db.all<{ id: string }>(
+    "SELECT ap.id FROM approvals ap, json_each(ap.summary, '$.invocationIds') j WHERE ap.status = 'approved' AND json_extract(ap.summary, '$.toolName') = ? AND j.value = ?", [REPEAT_ITEM_TOOL, invocationId])
+    .some((a) => approvalDecidedByPerson(db, a.id));
+}
+
 /** Puts the new permission on the list: only a card for exactly this list and folder that a person approved in the app. */
 export function renewFileGrant(db: CoreDatabase, id: string, approvalId: string): boolean {
   const m = getMission(db, id);
@@ -364,11 +375,11 @@ export function renewFileGrant(db: CoreDatabase, id: string, approvalId: string)
   return true;
 }
 
-/** Retires the list's renewal cards nobody answered and closes the anchors they sat on. */
-export function closeRenewalCards(db: CoreDatabase, missionId: string, reason: string): void {
+/** Retires the cards of the list itself (not of an item) that nobody answered and closes the anchors they sat on. */
+export function closeListCards(db: CoreDatabase, missionId: string, reason: string, tools: readonly string[] = [RENEW_FILES_TOOL, REPEAT_ITEM_TOOL]): void {
   const rows = db.all<{ id: string; attemptId: string; status: string }>(
     `SELECT ap.id, ap.attemptId, ap.status FROM approvals ap JOIN attempts a ON a.id = ap.attemptId
-      WHERE a.status NOT IN ('completed', 'failed', 'cancelled') AND json_extract(ap.summary, '$.toolName') = ? AND json_extract(ap.summary, '$.missionId') = ?`, [RENEW_FILES_TOOL, missionId]);
+      WHERE a.status NOT IN ('completed', 'failed', 'cancelled') AND json_extract(ap.summary, '$.toolName') IN (${tools.map(() => '?').join(',')}) AND json_extract(ap.summary, '$.missionId') = ?`, [...tools, missionId]);
   for (const r of rows) {
     if (r.status === 'pending') expireApproval(db, r.id, { actor: 'core:mission', reason });
     if (!isTerminalAttemptStatus(getAttempt(db, r.attemptId).status)) settleCancelledAttempt(db, r.attemptId, { actor: 'core:mission' });
@@ -444,6 +455,8 @@ export function reopenItems(db: CoreDatabase, stepIds: readonly string[]): void 
  *  - continued by the person after a pause or a restart: items open for a reason of their own stay open until the list has come to its end;
  *    those that waited for the person, the model or the disk are tried again.
  *  - continued by the person after its end or a stop: every open item is tried again.
+ * Never by any of these: an item of which nobody knows whether something it did happened (a send that timed out). "Continue the list" is no
+ * yes to doing that twice; the runner asks on a card that names it (repeatAllowed).
  * Whenever the person continues it, the counts and the time limit start anew: they have seen the report and decided.
  */
 export function reopenMission(db: CoreDatabase, id: string, options: { automatic?: boolean } = {}): Mission {
@@ -454,7 +467,7 @@ export function reopenMission(db: CoreDatabase, id: string, options: { automatic
   if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running`);
   const restart = options.automatic === true;
   const goesOn = m.list !== null && (restart || m.status === 'paused' || m.status === 'interrupted');
-  const again = m.steps.filter((s) => !isItemDone(s) && !(goesOn && s.status === 'failed' && s.cause && (restart || s.cause.kind === 'item')));
+  const again = m.steps.filter((s) => !isItemDone(s) && !(s.status === 'failed' && s.cause?.kind === 'unknown') && !(goesOn && s.status === 'failed' && s.cause && (restart || s.cause.kind === 'item')));
   return db.transaction(() => {
     reopenItems(db, again.map((s) => s.id));
     if (m.list) {
@@ -525,7 +538,7 @@ export function interruptRunningMissionsOnBoot(db: CoreDatabase, why = 'Pandesh 
   const rows = db.all<{ id: string }>("SELECT id FROM missions WHERE status = 'running'");
   const now = nowIso();
   for (const r of rows) {
-    try { closeRenewalCards(db, r.id, `${why} while the list waited for this answer`); } catch { /* the card expires on its own */ }
+    try { closeListCards(db, r.id, `${why} while the list waited for this answer`); } catch { /* the card expires on its own */ }
     for (const step of db.all<{ childAttemptId: string | null; childConversationId: string | null }>("SELECT childAttemptId, childConversationId FROM mission_steps WHERE missionId = ? AND status = 'running'", [r.id])) {
       try { expireStepApprovals(db, step, `${why} while the mission step that asked was running`); } catch { /* the card expires with its attempt */ }
     }

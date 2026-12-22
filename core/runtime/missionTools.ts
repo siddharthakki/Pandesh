@@ -465,7 +465,8 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         try { mission = reopenMission(db, mission.id); } catch (err) { return text(`NOT DONE: ${err instanceof Error ? err.message : String(err)}`, true); }
         deps.record('mission_continued', { missionId: mission.id });
         deps.runner.start(mission.id);
-        return text(`MISSION CONTINUED in the background from its first unfinished step.\n${describeMission(db, mission)}\nTell the user it is running again; do not describe results that do not exist yet.`);
+        const unknown = mission.steps.filter((s) => s.status === 'failed' && s.cause?.kind === 'unknown').map((s) => s.idx + 1);
+        return text(`MISSION CONTINUED in the background from its first unfinished step.\n${describeMission(db, mission)}\n${unknown.length ? `Item ${unknown.join(', ')} is NOT done again by this: something it did may have happened. A card asks the user about it; only their yes there repeats it. Say so.\n` : ''}Tell the user it is running again; do not describe results that do not exist yet.`);
       }
       return text(`${describeMission(db, mission)}\n\nThis is the live record. Report it as it is; a step that is not "done" has produced nothing yet.`);
     },

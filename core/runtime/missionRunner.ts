@@ -34,10 +34,10 @@ import { appendMessage } from '../domain/conversations';
 import { formatMissionOutcome } from './outcomeLog';
 import { delegationOutcome, isTerminalAttemptStatus, startDelegation } from '../domain/delegation';
 import {
-  addWorkMs, closeRenewalCards, expireStepApprovals, missionStepAttemptIds, pendingStepApproval, personSeenSince, renewFileGrant, reopenItems, updateList, MISSION_FILE_GRANT_HOURS, getMission, isItemDone, liveCloudGrant, missionForAttempt, restoreAutoResume, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
+  addWorkMs, closeListCards, expireStepApprovals, missionStepAttemptIds, pendingStepApproval, personSeenSince, renewFileGrant, RENEW_FILES_TOOL, reopenItems, updateList, MISSION_FILE_GRANT_HOURS, getMission, isItemDone, liveCloudGrant, missionForAttempt, restoreAutoResume, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
   type Mission, type MissionArtifact, type MissionStep, type MissionStepEvidence, type OpenCause,
 } from '../domain/missions';
-import { askToRenewFiles } from '../domain/missionRenewal';
+import { askToRenewFiles, askToRepeatItem } from '../domain/missionRenewal';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { nowIso } from '../domain/ids';
 import { getAttemptContext } from '../domain/attemptContext';
@@ -46,7 +46,7 @@ import { classifyRequestKind } from './makeIntent';
 import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
-import { completeFromCutOff, notSafeToRepeat, unknownOutcomes } from './replayGuard';
+import { completeFromCutOff, notSafeToRepeat, unknownCalls, callInWords, unknownOutcomes } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { interactiveLane } from './interactiveLane';
@@ -218,9 +218,14 @@ export function reviewFoundProblems(report: string): boolean {
   return false;
 }
 
+/** A chat message holds 100,000 characters. */
+const MAX_REPORT_CHARS = 95_000;
+
+interface ListCard { approvalId: string; askedAt: number; release: () => void }
+
 export class MissionRunner {
   /** idle: lists only, the time without a finished item or a change, counted while the list could work. */
-  private readonly running = new Map<string, { children: Set<string>; idle?: { ms: number; since: number; tick: number }; renewal?: { approvalId: string; askedAt: number; release: () => void } }>();
+  private readonly running = new Map<string, { children: Set<string>; idle?: { ms: number; since: number; tick: number }; renewal?: ListCard; repeats?: Map<string, ListCard & { open: boolean }> }>();
   constructor(private readonly deps: MissionRunnerDeps) {}
 
   isRunning(missionId: string): boolean { return this.running.has(missionId); }
@@ -242,7 +247,7 @@ export class MissionRunner {
       this.deps.log?.(`mission ${missionId} runner error: ${err instanceof Error ? err.message : String(err)}`);
       try {
         const m = getMission(this.deps.db, missionId);
-        closeRenewalCards(this.deps.db, missionId, 'the list ended before this was answered');
+        closeListCards(this.deps.db, missionId, 'the list ended before this was answered');
         if (!TERMINAL_MISSION_STATUSES.has(m.status)) this.finish(m, 'failed', `Pandesh hit an internal error while running this mission: ${err instanceof Error ? err.message : String(err)}`);
       } catch { /* the record is gone or the database is closing */ }
     }).finally(() => { this.running.delete(missionId); });
@@ -341,9 +346,12 @@ export class MissionRunner {
       const openRun = openRunOf(m);
       stopReason = stopAfterOpen(openRun);
       if (stopReason) { paused = isPause(openRun.at(-1)); break; }
+      const repeat = this.askAboutUnknown(m);
+      if (repeat === 'reopened') continue;
       const next = m.steps.find((s) => s.status === 'pending');
       if (!next) {
         const again = this.worthAnotherTry(m);
+        if (!again.length && repeat === 'waiting' && !m.list?.pauseRequested) { await sleep(this.deps.pollMs ?? 1000); continue; } // everything else is done: a moment for the answer
         if (!again.length) break;
         reopenItems(db, again);
         continue;
@@ -385,8 +393,9 @@ export class MissionRunner {
       show();
     }
     live.renewal?.release();
+    for (const c of live.repeats?.values() ?? []) c.release();
     if (this.shuttingDown) return; // the shutdown retires the card
-    try { closeRenewalCards(db, missionId, 'the list ended or paused before this was answered'); } catch { /* the card expires on its own */ }
+    try { closeListCards(db, missionId, 'the list ended or paused before this was answered'); } catch { /* the card expires on its own */ }
     const m = getMission(db, missionId);
     const rest = m.steps.filter((s) => s.status === 'pending');
     if (m.cancelRequestedAt) {
@@ -421,24 +430,61 @@ export class MissionRunner {
   /**
    * What has to be right before a list goes on at all. After a restart Core looks at the item that was cut off: if something it did may or
    * may not have happened, or a file of the list is not as the list left it, the person looks first. When the person starts or continues the
-   * list, what is there now is what counts.
+   * list, what is there now is what counts; but an item that may have done something is not begun again on that word alone: it stays open and the
+   * list goes on with the others.
    */
   private lookBeforeGoingOn(missionId: string): string | null {
     const { db } = this.deps;
     const m = getMission(db, missionId);
-    if (!m.list?.byItself) { updateList(db, missionId, { files: seeFiles(Object.keys(m.list?.files ?? {})) }); return null; }
+    const byItself = m.list?.byItself === true;
+    if (!byItself) updateList(db, missionId, { files: seeFiles(Object.keys(m.list?.files ?? {})) });
     for (const s of m.steps.filter((x) => x.status === 'pending' && x.childAttemptId)) {
       const unknown = this.unknownIn(s);
       if (!unknown) {
+        if (!byItself) continue;
         // What the cut-off item itself wrote is its own work, not somebody else's. Files only it has made are looked at when it runs again.
         const files = getMission(db, missionId).list?.files ?? {};
         updateList(db, missionId, { files: Object.fromEntries(Object.entries(filesAfterItem(db, files, s, [], m.workspaceRoot)).filter(([p]) => p in files)) });
         continue;
       }
-      updateMissionStep(db, s.id, { status: 'failed', error: unknown.text, cause: unknown, completedAt: nowIso() });
-      return stopAfterOpen([unknown]);
+      updateMissionStep(db, s.id, { status: 'failed', error: unknown.text, cause: unknown, completedAt: byItself ? nowIso() : m.list?.continuedAt ?? nowIso() }); // what was open when the person continued does not count again
+      if (byItself) return stopAfterOpen([unknown]);
     }
     return null;
+  }
+
+  /**
+   * The items of which nobody knows whether something they did happened: one card each, which names the action. Yes, given in the app: the
+   * item runs again (as the successor of its last try, so everything that is known to be done is not repeated). No, or no answer: it stays
+   * open, and so do the items that need it. The list works on meanwhile.
+   */
+  private askAboutUnknown(m: Mission): 'reopened' | 'waiting' | null {
+    const { db } = this.deps;
+    const asked = (this.running.get(m.id)!.repeats ??= new Map());
+    let waiting = false;
+    for (const s of m.steps.filter((x) => x.status === 'failed' && x.cause?.kind === 'unknown' && x.childAttemptId)) {
+      try {
+        let card = asked.get(s.id);
+        if (!card) {
+          const calls = unknownCalls(db, s.childAttemptId!, missionStepAttemptIds(db, s));
+          if (!calls.length) { reopenItems(db, [s.id]); return 'reopened'; } // answered with yes just before a stop
+          const approvalId = askToRepeatItem(db, m, s.idx, calls.map((c) => c.id), `Do item ${s.idx + 1} (${s.title.slice(0, 120)}) again? It is not known whether this happened the last time: ${calls.map(callInWords).join('; ')}. Please look first. Yes: Pandesh does the item again, this included, so it could happen twice. No: the item stays open.`);
+          card = { approvalId, askedAt: Date.now(), release: holdAwaitedApproval(approvalId), open: true };
+          asked.set(s.id, card);
+          this.event(m, 'mission_item_repeat_asked', { step: s.idx, approvalId });
+        }
+        if (!card.open) continue;
+        const status = getApproval(db, card.approvalId).status;
+        if (status === 'pending') { waiting ||= Date.now() - card.askedAt < (this.deps.renewAnswerMs ?? RENEW_ANSWER_MS); continue; }
+        card.open = false; card.release();
+        const calls = unknownCalls(db, s.childAttemptId!, missionStepAttemptIds(db, s));
+        if (status !== 'approved' || calls.length) continue; // a yes that did not come from a person covers nothing: the calls are still there
+        reopenItems(db, [s.id]);
+        this.event(m, 'mission_item_repeat_allowed', { step: s.idx, approvalId: card.approvalId });
+        return 'reopened';
+      } catch (err) { this.deps.log?.(`mission ${m.id}: item ${s.idx + 1} could not be asked about: ${err instanceof Error ? err.message : String(err)}`); }
+    }
+    return waiting ? 'waiting' : null;
   }
 
   private unknownIn(step: MissionStep): OpenCause | null {
@@ -498,7 +544,7 @@ export class MissionRunner {
         if (status === 'approved' && renewFileGrant(db, missionId, live.renewal.approvalId)) {
           this.event(m, 'mission_files_renewed', { approvalId: live.renewal.approvalId });
           settled();
-          try { closeRenewalCards(db, missionId, 'answered'); } catch { /* only the anchor stays open */ }
+          try { closeListCards(db, missionId, 'answered', [RENEW_FILES_TOOL]); } catch { /* only the anchor stays open */ }
           return waited ? 'again' : null; // after a wait the other limits are looked at again
         }
       }
@@ -826,18 +872,29 @@ ${change.lesson}` : '';
     if (this.shuttingDown) return;
     const { db } = this.deps;
     const fresh = getMission(db, mission.id);
-    const report = (fresh.list ? renderListReport : renderMissionReport)({ ...fresh, status }, this.agentName, note);
-    let reportMessageId: string | null = null;
-    try {
-      const before = latestRuntimeSequence(db);
-      reportMessageId = appendMessage(db, fresh.conversationId, { role: 'assistant', content: report, actor: ACTOR }).id;
-      if (this.deps.broadcaster) for (const e of listRuntimeEventsAfter(db, before, 50)) this.deps.broadcaster.publishRuntime(e);
-    } catch (err) {
-      this.deps.log?.(`mission ${mission.id}: report could not be written to the conversation: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    if (fresh.status !== 'running') return; // it has ended, and its report is there
+    let report = (fresh.list ? renderListReport : renderMissionReport)({ ...fresh, status }, this.agentName, note);
+    if (report.length > MAX_REPORT_CHARS) report = `${report.slice(0, MAX_REPORT_CHARS)}\n\n(The report is longer than a chat message can be; the rest is on the card.)`;
     const open = openCaveats(fresh.steps);
     const summary = fresh.list ? `${listSummary(fresh)}.${note ? ` ${note}` : ''}` : note ?? (status === 'completed' ? 'All steps finished and each is backed by recorded tool calls.' : open.length ? `Finished, but not everything was checked or delivered: ${open[0].slice(0, 200)}${open.length > 1 ? ` (and ${open.length - 1} more)` : ''}` : 'Finished, with points that need your attention.');
-    const done = updateMission(db, mission.id, { status, resultSummary: summary, reportMessageId, completedAt: status === 'paused' ? null : nowIso() });
+    // The report and the end are one write: a crash leaves both or neither, so no report comes twice and no mission ends without one.
+    let done: Mission;
+    let reportMessageId: string;
+    try {
+      const before = latestRuntimeSequence(db);
+      [done, reportMessageId] = db.transaction(() => {
+        const id = appendMessage(db, fresh.conversationId, { role: 'assistant', content: report, actor: ACTOR }).id;
+        return [updateMission(db, mission.id, { status, resultSummary: summary, reportMessageId: id, completedAt: status === 'paused' ? null : nowIso() }), id] as [Mission, string];
+      });
+      if (this.deps.broadcaster) for (const e of listRuntimeEventsAfter(db, before, 50)) this.deps.broadcaster.publishRuntime(e);
+    } catch (err) {
+      // Not ended without its report: it stands as interrupted and says why. Continuing it does what is left, at least the report.
+      const why = err instanceof Error ? err.message : String(err);
+      this.deps.log?.(`mission ${mission.id}: its report could not be written, so it is not marked as ended: ${why}`);
+      const held = updateMission(db, mission.id, { status: 'interrupted', resultSummary: `The work stopped here, but its report could not be written to the chat (${why.slice(0, 200)}). Continue it to get the report. State: ${summary}` });
+      this.event(held, 'mission_report_failed', { wanted: status });
+      return;
+    }
     // A mission that finished clean is a procedure that worked: leave it as an inactive draft the owner can adopt.
     if (status === 'completed' && !fresh.list) { try { this.deps.recordExperience?.(done); } catch (err) { this.deps.log?.(`mission ${mission.id}: experience not recorded: ${err instanceof Error ? err.message : String(err)}`); } }
     this.event(done, 'mission_finished', { status, reportMessageId, summary: summary.slice(0, 300) });
