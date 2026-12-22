@@ -20,7 +20,10 @@ export const FACTS_NOT_CHECKED = 'whether what it says agrees with the files it 
 const DOCUMENT = /\.(?:md|markdown|txt|csv|tsv|rtf|docx|xlsx|xlsm|pptx|odt|ods|pdf|html?)$/i;
 const CODE = /\.(?:m?[jt]sx?|cjs|py|java|kt|cs|cpp|cc?|h|go|rs|rb|php|swift|sh|ps1|sql|css)$/i;
 const CONTENT_READS: ReadonlySet<string> = new Set(['read_file', 'read_file_outside_workspace', 'document_read', 'document_ocr', 'gmail_read_attachment', 'drive_read_file']);
+/** Mails, web pages, the calendar and searches also give figures. They name no file that was read, so they count by what they returned, and only for figures. */
+const OTHER_READS: ReadonlySet<string> = new Set(['gmail_read_thread', 'gmail_search', 'gmail_analyze_inbox', 'calendar_list_events', 'drive_search', 'browser_read', 'operate_browser_read', 'get_weather', 'web_research', 'governed_research', 'search_content', 'search_second_brain']);
 const COMMANDS = /^(?:run_checks|run_command)$/;
+const OFFICE = /\.(?:pdf|docx|xlsx|xlsm|pptx|odt|ods)$/i;
 const MAX_TEXT = 2 * 1024 * 1024;
 
 /** The values of the numbers in a text. "1.234,50", "1,234.50" and "1234.5" are the same; one that can be read two ways gives both. Dates, years and list numbers are no figures. */
@@ -51,6 +54,23 @@ interface Row { toolName: string; argsJson: string; refsJson: string; resultText
 const parse = <T>(s: string | null | undefined, none: T): T => { try { return (JSON.parse(s ?? '') as T) ?? none; } catch { return none; } };
 const key = (p: string) => path.win32.normalize(p.replace(/\//g, '\\')).replace(/\\+$/, '').toLowerCase();
 
+/** The found lines of a content search ("path:line: text" under a line that counts them) that are not in the documents made here. */
+const hitsElsewhere = (result: string, madeNames: ReadonlySet<string>): string => result.split('\n').flatMap((line) => {
+  const hit = /^(.+?):\d+: ?(.*)$/.exec(line);
+  return hit && !madeNames.has(path.win32.basename(key(hit[1]!))) ? [hit[2]!] : [];
+}).join('\n');
+/** The words and numbers that the calls put into a document, or null when they show none (a command made it). */
+function givenTo(rows: Row[]): string | null {
+  const out: string[] = [];
+  const walk = (v: unknown, name: string): void => {
+    if (typeof v === 'number') out.push(String(v));
+    else if (typeof v === 'string') { if (!/^(?:output|source|path|filePath|cell|range|formula|image)$/i.test(name)) out.push(v); }
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, Array.isArray(v) ? name : k);
+  };
+  for (const r of rows) walk(parse<Record<string, unknown>>(r.argsJson, {}), '');
+  return out.length ? out.join('\n') : null;
+}
+
 /** What nobody compared, in words that follow "Not checked:", or null when there is nothing of the kind. */
 export function notCompared(db: CoreDatabase, attemptId: string, input: { made: string[]; requestText: string; checks: ReadonlyArray<{ name: string; ok: boolean }> }): string | null {
   const documents = input.made.filter((f) => DOCUMENT.test(f));
@@ -63,12 +83,14 @@ export function notCompared(db: CoreDatabase, attemptId: string, input: { made: 
   const refsOf = (r: Row, roles: string[]) => parse<JournalRef[]>(r.refsJson, []).filter((x) => (x.kind === 'file' || x.kind === 'document') && x.id && roles.includes(x.role)).map((x) => String(x.id));
   const isMade = (f: string) => made.has(key(f)) || (!path.win32.isAbsolute(f) && madeNames.has(path.win32.basename(key(f))));
   const sources = rows.some((r) => CONTENT_READS.has(r.toolName) && refsOf(r, ['read']).some((f) => !isMade(f)));
+  // A search that found a figure only in the document itself was made to find the place to change.
+  const figuresFromElsewhere = !sources && rows.some((r) => OTHER_READS.has(r.toolName) && figuresIn(r.toolName === 'search_content' ? hitsElsewhere(String(r.resultText ?? ''), madeNames) : String(r.resultText ?? '')).size > 0);
   // Moving and copying write nothing new.
   const written = rows.filter((r) => r.toolName !== 'move_file' && r.toolName !== 'copy_file').flatMap((r) => refsOf(r, ['created', 'modified'])).map((f) => path.win32.basename(key(f)));
   const own = documents.filter((f) => written.includes(path.win32.basename(key(f))));
   const byCommand = rows.some((r) => COMMANDS.test(r.toolName) && !isNonMutatingShellCommand(String(parse<{ command?: string }>(r.argsJson, {}).command ?? '')))
     ? documents.filter((f) => !rows.some((r) => refsOf(r, ['created', 'modified']).some((x) => path.win32.basename(key(x)) === path.win32.basename(key(f))))) : [];
-  const derived = [...(sources ? own : []), ...byCommand];
+  const derived = [...(sources || figuresFromElsewhere ? own : []), ...byCommand];
   if (!derived.length) return null;
 
   const known = figuresIn(input.requestText);
@@ -79,15 +101,17 @@ export function notCompared(db: CoreDatabase, attemptId: string, input: { made: 
   }
   let figures = 0; let proven = false; let unread = false;
   for (const f of derived) {
-    if (/\.(?:xlsx|xlsm|ods)$/i.test(f)) return FIGURES_NOT_CHECKED;
-    let text: string | null = null;
-    try { const st = fs.statSync(f); if (st.isFile() && st.size <= MAX_TEXT && !/\.(?:docx|pptx|odt|pdf)$/i.test(f)) text = fs.readFileSync(f, 'utf8'); } catch { /* gone or not readable */ }
+    if (sources && /\.(?:xlsx|xlsm|ods)$/i.test(f)) return FIGURES_NOT_CHECKED;
+    // With no file read, an Office file is judged by what was put into it: a thank-you letter after reading a mail has no open figure.
+    let text: string | null = !sources && OFFICE.test(f) ? givenTo(rows.filter((r) => refsOf(r, ['created', 'modified']).some((x) => path.win32.basename(key(x)) === path.win32.basename(key(f))))) : null;
+    if (text === null && /\.(?:xlsx|xlsm|ods)$/i.test(f)) return FIGURES_NOT_CHECKED;
+    if (text === null) try { const st = fs.statSync(f); if (st.isFile() && st.size <= MAX_TEXT && !/\.(?:docx|pptx|odt|pdf)$/i.test(f)) text = fs.readFileSync(f, 'utf8'); } catch { /* gone or not readable */ }
     if (text === null) { unread = true; continue; }
     const all = [...figuresIn(text)]; const open = all.filter((v) => !known.has(v));
     figures += open.length; if (all.length && !open.length) proven = true;
   }
   if (figures) return FIGURES_NOT_CHECKED;
-  if (codeChecked && !unread) return null;
+  if ((codeChecked || (figuresFromElsewhere && !byCommand.length)) && !unread) return null;
   // All its figures were recomputed or given: then the figures are not the open point; a text without any figure still says something about its sources.
   return proven && !unread && rows.some((r) => r.toolName === 'prove_figures') ? null : FACTS_NOT_CHECKED;
 }
