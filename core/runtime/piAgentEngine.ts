@@ -234,7 +234,7 @@ import { buildTurnReceipt, getTurnReceipt, judgementSettled, saveTurnReceipt, sc
 import { localModelScopeJudge } from './scopeJudge';
 import { CARE_FIRST_RULE } from './careFirst';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
-import { askLocalModel, CARE_EVENT, CARE_RELEASED_FACT, careLook, storyFact, localModelForCare, runCareStep } from './careTurn';
+import { askLocalForCloudChat, askLocalModel, askResidentModel, CARE_CLEARED_FACT, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AskLocal, type CareStep } from './careTurn';
 import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
@@ -1634,9 +1634,7 @@ export class PiAgentEngine implements EngineAdapter {
 
     // The person before the question (careTurn.ts): only a message a person wrote to Pandesh itself, never a routine or a specialist's brief.
     const care = fromScheduler || (agentScopeForAttempt(db, attemptId)?.depth ?? 0) > 0 ? null : careLook(db, conversationId, ctx.currentMessage ?? prompt);
-    let careReleased = false;
-    // Core decides (careTurn.ts), so the long rule is in the prompt only where it did not: no clear answer, or a model outside this PC.
-    let careRule = modelLeavesThisPc(ctx.provider, selectedModel) ? CARE_FIRST_RULE : '';
+    let careResult: CareStep['result'] | null = null;
     safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_start', {
       step: 1,
       engine: 'pi',
@@ -1689,6 +1687,20 @@ export class PiAgentEngine implements EngineAdapter {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_finish', { step: 1, engine: 'pi', durationMs: Date.now() - startTime, outcome: 'completed' }, actor);
       return { success: true, reply };
     };
+
+    /** The care step: true when this turn ended with its reply. */
+    const careEnds = async (ask: AskLocal | null): Promise<EngineExecutionResult | null> => {
+      const step = await runCareStep(db, care!, ask, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}), ...(step.serious ? { serious: true } : {}) }, actor);
+      careResult = step.result;
+      return step.reply && !signal?.aborted ? finishWithoutModel(step.reply, 'care_reply', 'The person came first') : null;
+    };
+    const careLocalModel = modelLeavesThisPc(ctx.provider, selectedModel) ? AUTO_PRIMARY_MODEL : selectedModel;
+    if (care?.outright && !signal?.aborted) {
+      // Said outright: nothing is loaded, waited for or handed on. A model that is there writes the reply; otherwise the fixed text is said.
+      const ended = await careEnds(await askResidentModel(careLocalModel, { numCtx: resolveOllamaChatControls({ profile: 'pi', model: careLocalModel }).numCtx ?? PI_CONTEXT_WINDOW, signal }));
+      if (ended) return ended;
+    }
 
     // Fast nonblocking delegation for long-running Gmail contract extraction or control queries
     const routing = routeBackgroundTaskIntent(db, conversationId, requestText);
@@ -1944,14 +1956,10 @@ export class PiAgentEngine implements EngineAdapter {
       const loadFailed = await loadLocalModel();
       if (loadFailed) return loadFailed;
     }
-    if (care && !signal?.aborted) {
+    if (care && !care.outright && !signal?.aborted) {
       // Decided here, before this turn has tools, a prompt or a cloud model. A chat on a cloud model asks the local one.
-      const careModel = cloudTarget || modelLeavesThisPc(ctx.provider, selectedModel) ? await localModelForCare(attemptId, AUTO_PRIMARY_MODEL, PI_CONTEXT_WINDOW) : selectedModel;
-      const step = await runCareStep(db, care, careModel ? askLocalModel(careModel, { numCtx: careModel === selectedModel ? baseNumCtx : PI_CONTEXT_WINDOW, signal }) : async () => null, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}) }, actor);
-      if (step.reply && !signal?.aborted) return finishWithoutModel(step.reply, 'care_reply', 'The person came first');
-      if (step.result === 'unclear') careRule = CARE_FIRST_RULE;
-      careReleased = step.result === 'released' || (step.result === 'normal' && care.state.releasedAtSeq > 0);
+      const ended = await careEnds(careLocalModel === selectedModel ? askLocalModel(selectedModel, { numCtx: baseNumCtx, signal }) : await askLocalForCloudChat(attemptId, careLocalModel, { numCtx: PI_CONTEXT_WINDOW, signal }));
+      if (ended) return ended;
     }
     const ollamaRoot = this.defaultUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '');
     /** Every model call of this turn, local (Ollama metrics) or cloud (Build 246: counted too, so step_finish is true). */
@@ -6790,6 +6798,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_sandbox_assigned', { provider: cloudTarget.provider, model: selectedModel, sandbox: cloudSandboxRef?.dir ?? null, provenance: cloudRunProvenance({ provider: cloudTarget.provider, model: String(selectedModel), label: cloudTarget.label, sandbox: cloudSandboxRef }) }, actor);
     }
+    // The care step reached no decision: nothing the person wrote becomes a search query, here or through another agent.
+    if (careResult === 'unclear') { const kept = tools.filter((x) => !leavesTheChat(x.name)); tools.length = 0; tools.push(...kept); }
     if (cloudTarget) {
       // Build 249: in a folder the person chose, the write/open tools too (receipts only, approvals unchanged).
       const { allowed, withheld } = partitionCloudTools(tools, { workspace: Boolean(selectedWorkspace) });
@@ -7536,7 +7546,7 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
       console.warn('[piAgentEngine] permission prompt section unavailable:', err);
     }
 
-    const simpleSystemPrompt = `You are Pandesh, the personal AI assistant for KarkeDikha (KKD). Assistant Name: Pandesh. Active model: ${engineModel} via ${runtimeProvider}. Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${engineModel}' via ${runtimeProvider}. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.${careRule ? `\n\n${careRule}` : ''}`;
+    const simpleSystemPrompt = `You are Pandesh, the personal AI assistant for KarkeDikha (KKD). Assistant Name: Pandesh. Active model: ${engineModel} via ${runtimeProvider}. Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${engineModel}' via ${runtimeProvider}. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.\n\n${CARE_FIRST_RULE}`;
 
     // Build 310 (lean context): each rule block below is emitted only when the tool it governs is offered in this call, so a
     // chat turn does not pay for rules about tools it does not have (and the model is not told to call tools it cannot see).
@@ -7597,7 +7607,7 @@ ${TURN_STATE_PROMPT_RULE}
 
 ${LATEST_REQUEST_AUTHORITATIVE}
 
-${careRule}
+${CARE_FIRST_RULE}
 
 HOW YOU DECIDE (keep it simple):
 ${decideLines}
@@ -7670,7 +7680,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
-    if (careReleased && !cloudTarget) addTurnFact(CARE_RELEASED_FACT);
+    if (careResult === 'cleared' || careResult === 'released') addTurnFact(CARE_CLEARED_FACT);
     addTurnFact(storyFact(requestText));
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');

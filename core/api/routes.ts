@@ -97,6 +97,7 @@ import * as permissionModes from '../domain/permissionModes';
 import { cancelBackgroundTaskWorker, resumeBackgroundTask } from '../runtime/backgroundWorker';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { isTerminalAttemptStatus } from '../domain/attemptTransitions';
+import { careLook } from '../runtime/careTurn';
 import { isMemorySaveIntent, steerPiAttempt } from '../runtime/piAgentEngine';
 import { measuredRoutingInputFor } from '../runtime/routing/measuredRoutingInput';
 import { residentModels } from '../runtime/ollamaResidency';
@@ -1628,9 +1629,11 @@ export function buildRouter(
           return { status: 200, body: { accepted: false, reason: 'That task has already finished.' } };
         }
         const correction = body.correction === true;
+        const request = requests.getRequest(ctx.db, attempt.requestId);
+        // The person before the question (careTurn.ts): such a message is never fed into a running task. The caller sends it as a turn of its own.
+        if (careLook(ctx.db, request.conversationId, text)) return { status: 200, body: { accepted: false, ownTurn: true, reason: 'This message gets an answer of its own.' } };
         const result = steerPiAttempt(match.params.id, text, { correction });
         if (!result.accepted) return { status: 200, body: result };
-        const request = requests.getRequest(ctx.db, attempt.requestId);
         if (request.conversationId) {
           conversations.appendMessage(ctx.db, request.conversationId, { role: 'user', content: text, actor: ctx.actor, clientId: ctx.clientId });
         }

@@ -76,6 +76,7 @@ import { reapOrphanedBrowsers } from '../../../../core/runtime/browserSession';
 import { redactSecrets } from '../../../../core/platform/credentialStore';
 import { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL } from '../../../../core/domain/modelRouting';
 import { isApprovedLocalModel } from '../../../../core/shared/approvedModels';
+import { saysItOutright, touchesDangerousSubject } from '../../../../core/runtime/careWords';
 import { getOrCreateDesktopClientId, getOrCreateDesktopToken, getOrCreateHostToken } from './desktopToken';
 import {
   checkWorkspaceFolder, clearWorkspaceRecord, folderInside, isWorkspaceAccess, readRecentWorkspaces, readWorkspaceRecord,
@@ -3556,6 +3557,8 @@ export class DesktopSession {
       this.emit({ kind: 'status', at: nowIso(), summary: 'Ignored a duplicate of a request that is already running or queued', eventType: 'composer_duplicate_ignored' });
       return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'duplicate' };
     }
+    // Somebody who says that they want to die never waits behind a running task, whatever model the task runs on.
+    if (saysItOutright(text)) return this.submitSideQuestion(text, active, this.canAnswerAlongside() ? undefined : AUTO_PRIMARY_MODEL);
     // What the person typed decides: adjust the running task, ask something alongside it, or start something after it.
     const route = routeSendWhileRunning(text);
     if (route === 'correct') {
@@ -3571,6 +3574,8 @@ export class DesktopSession {
         this.emit({ kind: 'status', at: nowIso(), summary: `Added to the running task: "${text.slice(0, 50)}${text.length > 50 ? '…' : ''}"`, eventType: 'composer_instruction_steered' });
         return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'steered' };
       }
+      // An answer to Pandesh's own question about how the person is (an open care): now, not after the task.
+      if (steered.ownTurn && !touchesDangerousSubject(text) && this.canAnswerAlongside()) return this.submitSideQuestion(text, active);
       // The run cannot take it (not on the live agent, or it just finished): fall through to the queue, never drop it.
     } else if (route === 'side_question' && this.canAnswerAlongside()) {
       return this.submitSideQuestion(text, active);
@@ -3634,9 +3639,9 @@ export class DesktopSession {
    * at its next model/tool boundary. The running task is not touched: not stopped, not restarted, not re-queued.
    * The host's single "active" slot stays with the long task, so Stop and the task card keep meaning that task.
    */
-  private async submitSideQuestion(text: string, active: ActiveTurn): Promise<DesktopSubmitResult> {
+  private async submitSideQuestion(text: string, active: ActiveTurn, localModel?: string): Promise<DesktopSubmitResult> {
     const client = this.requireClient();
-    const model = this.activeModel as string;
+    const model = localModel ?? this.activeModel as string;
     const submission = await client.submit({
       currentMessage: text,
       ...(this.selectedAgentId ? { agentId: this.selectedAgentId } : {}),

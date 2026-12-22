@@ -813,7 +813,7 @@ export class CoreClient {
   }
 
   /** Hands an instruction to a task that is still working. `accepted: false` says why it could not be (finished, not steerable). */
-  async steerAttempt(attemptId: string, text: string, options: { correction?: boolean } = {}): Promise<{ accepted: boolean; reason?: string; mode?: 'superseded' | 'steered' }> {
+  async steerAttempt(attemptId: string, text: string, options: { correction?: boolean } = {}): Promise<{ accepted: boolean; /** Core wants this message as a turn of its own (careTurn.ts). */ ownTurn?: boolean; reason?: string; mode?: 'superseded' | 'steered' }> {
     return this.request(`/v1/attempts/${encodeURIComponent(attemptId)}/steer`, { method: 'POST', body: options.correction ? { text, correction: true } : { text } });
   }
 
