@@ -484,7 +484,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     // A folder that does not exist yet is created when the document is written (runOffice), as write_file does. Refusing here
     // failed "create docs/launch-summary.docx" in every live acceptance run (2026-12-07 and 2026-12-08): the model then wrote
     // the file somewhere else or gave up.
-    if (fs.existsSync(file) && args.overwrite !== true) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
+    if (fs.existsSync(file) && args.overwrite !== true && !failedHere.has(fileKey(file))) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
     const need = kind === 'docx' ? 'blocks' : kind === 'xlsx' ? 'sheets' : 'slides';
     if (!Array.isArray(args[need]) || !(args[need] as unknown[]).length) return { error: failure(`a .${kind} needs "${need}" (see the tool description)`, 'invalid_arguments') };
     return { file, kind };
@@ -565,12 +565,14 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       const deckTitle = title ?? heading;
       if (deckTitle && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
     }
+    const existed = fs.existsSync(file) && !failedHere.has(fileKey(file));
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
         : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(file, args.sheets as SheetInput[]), signal)
           : await writePptx(file, title, args.slides as SlideInput[]);
       const output = formatOfficeReport(report);
+      if (report.verified) failedHere.delete(fileKey(file)); else if (!existed && fs.existsSync(file)) failedHere.add(fileKey(file));
       return report.verified
         ? { status: 'succeeded', exitCode: 0, output, resultCategory: 'office_document_verified', normalizedArguments: { output: file, kind } }
         : { status: 'failed', exitCode: 1, output: `NOT VERIFIED: ${output}`, resultCategory: 'office_document_check_failed', normalizedArguments: { output: file, kind } };

@@ -49,7 +49,11 @@ describe('create_office_document tool', () => {
 
 describe('formulas only Excel can calculate, in a new workbook (2026-12-22)', () => {
   const sheets = [{ name: 'Products', rows: [['ID', 'Price'], ['P1', 4.5]] }, { name: 'Orders', rows: [['Product', 'Qty', 'Price'], ['P1', 2, '=VLOOKUP(A2,Products!A:B,2,FALSE)'], ['P9', 1, '=VLOOKUP(A3,Products!A:B,2,FALSE)'], ['Sum', '=SUM(B2:B3)', null]] }];
-  const write = (output: string, officeRun: NonNullable<Parameters<typeof createDocumentToolsAdapter>[0]>['officeRun']) => createDocumentToolsAdapter({ browserBin: null, officeRun }).run({ id: 'c', name: 'create_office_document', arguments: { output, sheets } } as never, { cwd: dir } as never);
+  // One adapter, as in the app: it remembers which new file failed its check.
+  let respond: (job: OfficeJob) => Promise<never>;
+  const adapter = createDocumentToolsAdapter({ browserBin: null, officeRun: (job) => respond(job) });
+  const adapterWith = (run: unknown) => { respond = run as typeof respond; return adapter; };
+  const write = (output: string, officeRun: NonNullable<Parameters<typeof createDocumentToolsAdapter>[0]>['officeRun']) => adapterWith(officeRun).run({ id: 'c', name: 'create_office_document', arguments: { output, sheets } } as never, { cwd: dir } as never);
   const answer = (second: unknown) => async (job: OfficeJob) => {
     expect(job.recalc).toEqual([{ sheet: 'Orders', cell: 'C2' }, { sheet: 'Orders', cell: 'C3' }]);
     fs.copyFileSync(job.source!, job.output);
@@ -65,6 +69,7 @@ describe('formulas only Excel can calculate, in a new workbook (2026-12-22)', ()
   });
   it('an error is a problem that names the cell; without an answer from Excel nothing is claimed', async () => {
     expect((await write('na.xlsx', answer(-2146826246))).output).toMatch(/check FAILED[\s\S]*PROBLEM: Orders!C3 =C3 shows the error #N\/A/);
+    expect((await write('na.xlsx', answer(7))).status).toBe('succeeded'); // corrected under the same name
     const none = await write('none.xlsx', async () => ({ ok: false, output: 'x', category: 'office_app_timeout', result: null }));
     expect(none.status).toBe('succeeded');
     expect(none.output).toMatch(/not checked[^\n]*Orders!C2, Orders!C3[\s\S]*Excel did not answer now, so Excel calculates those cells when the person opens the file: do not state their results/);
