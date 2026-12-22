@@ -59,6 +59,27 @@ describe('a file the cut-off attempt had already written', () => {
     wrote(second.id, 'read_file');
     expect(ask(second.id)).toBeNull();
   });
+  it('a document over the storage bound is recognised too: its path is kept, its content is not', () => {
+    const { first, second } = chain(); const big = 'x'.repeat(80_000);
+    const inv = startToolInvocation(db, { attemptId: first.id, toolName: 'write_file', argsSummary: { filePath: 'comparison.md', content: big }, actor: 't' });
+    completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't' } as any);
+    const stored = JSON.parse((db.get('SELECT argsSummary FROM tool_invocations WHERE id = ?', [inv.id]) as { argsSummary: string }).argsSummary);
+    expect(stored).toMatchObject({ truncated: true, filePath: 'comparison.md' }); expect(stored.content).toBeUndefined();
+    expect(ask(second.id)).toMatch(/already written/);
+    expect(findPriorTwin(db, second.id, 'write_file', { content: big, filePath: 'comparison.md' })?.kind).toBe('done'); // the hash still decides
+  });
+  it.each([['NOT DONE: the owner declined this write', null], ['Successfully wrote file: comparison.md', /already written/]])('a write that ended with "%s"', (result, expected) => {
+    const { first, second } = chain(); wrote(first.id);
+    const inv = (db.get('SELECT id FROM tool_invocations WHERE attemptId = ?', [first.id]) as { id: string }).id;
+    db.run('UPDATE tool_execution_journal SET resultText = ? WHERE invocationId = ?', [result, inv]);
+    if (expected) expect(ask(second.id)).toMatch(expected); else expect(ask(second.id)).toBeNull();
+  });
+  it('a file whose text says "declined" still counts as read', () => {
+    const { first, second } = chain(); wrote(first.id); wrote(second.id, 'read_file');
+    const inv = (db.get('SELECT id FROM tool_invocations WHERE attemptId = ?', [second.id]) as { id: string }).id;
+    db.run('UPDATE tool_execution_journal SET resultText = ? WHERE invocationId = ?', ['The offer was declined.', inv]);
+    expect(ask(second.id)).toBeNull();
+  });
   it('does not stand in the way of anything else', () => {
     const { first, second } = chain();
     expect(ask(second.id)).toBeNull(); // the earlier attempt never wrote it

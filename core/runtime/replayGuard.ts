@@ -234,9 +234,12 @@ const CUT_OFF = /^Interrupted:|ECONNREFUSED|Lost the connection to the local mod
 export function unreadEarlierWrite(db: CoreDatabase, attemptId: string, args: Record<string, unknown>, workspaceRoot: string | null): string | null {
   const wanted = canonicalPath(String(args.filePath ?? ''), workspaceRoot);
   if (!wanted) return null;
-  const touches = (id: string, tool: string): Array<{ endedAt: string | null; startedAt: string }> => db.all<{ argsSummary: string; endedAt: string | null; startedAt: string }>(
-    "SELECT argsSummary, endedAt, startedAt FROM tool_invocations WHERE attemptId = ? AND toolName = ? AND status = 'succeeded' ORDER BY startedAt DESC", [id, tool],
-  ).filter((r) => { try { return canonicalPath(String((JSON.parse(r.argsSummary) as { filePath?: unknown }).filePath ?? ''), workspaceRoot) === wanted; } catch { return false; } });
+  const touches = (id: string, tool: string): Array<{ endedAt: string | null; startedAt: string }> => db.all<{ argsSummary: string; endedAt: string | null; startedAt: string; result: string | null }>(
+    `SELECT ti.argsSummary, ti.endedAt, ti.startedAt, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
+      WHERE ti.attemptId = ? AND ti.toolName = ? AND ti.status = 'succeeded' ORDER BY ti.startedAt DESC`, [id, tool],
+    // A write Core or the owner refused is stored 'succeeded' too, but nothing was written (as in findPriorTwin). Not asked of a read:
+    // its result starts with the file's own name and text, and a file about something "declined" would never count as read.
+  ).filter((r) => { if (tool === 'write_file' && REFUSED_PATTERN.test(String(r.result ?? '').split('\n')[0])) return false; try { return canonicalPath(String((JSON.parse(r.argsSummary) as { filePath?: unknown }).filePath ?? ''), workspaceRoot) === wanted; } catch { return false; } });
   for (const id of predecessorChain(db, attemptId)) {
     const wrote = touches(id, 'write_file')[0];
     if (!wrote) continue;
