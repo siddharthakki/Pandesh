@@ -634,7 +634,7 @@ function contextWasExhausted(db: CoreDatabase, attemptId: string): boolean {
 }
 
 export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Promise<AttemptRecord | undefined> {
-  if (practiceTurn(attemptId)) return undefined; // Academy practice measures this one model: what it could not do is the result
+  if (practiceTurn(attemptId)?.onlyModel) return undefined; // the practice run measures this one model: what it could not do is the result
   const { db } = deps;
   try {
     const attempt = getAttempt(db, attemptId);

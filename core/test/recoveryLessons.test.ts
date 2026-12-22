@@ -13,7 +13,7 @@ import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillSe
 import { listLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily } from '../runtime/academyExercises';
 import { practiseFamily, type PracticeDeps } from '../runtime/academyPractice';
-import { checkLesson } from '../platform/skills/practiceSkill';
+import { checkLesson, figuresProved } from '../platform/skills/practiceSkill';
 import { callError, TASK_WORDS } from '../runtime/recoveryLessons';
 import { DAILY_CAP, learnFromAttempt, learnFromJob } from '../runtime/skillLearning';
 import { getTurnReceipt, saveTurnReceipt, type ReceiptState, type TurnReceipt } from '../runtime/turnReceipt';
@@ -205,6 +205,27 @@ describe('the later attempt must be a recorded successor under the same conditio
   it('a lesson never carries a permission', () => {
     for (const fix of ['Turn on auto mode for the folder first.', 'Ask for full access before you start.', 'The folder must be granted first.', 'Run as administrator.', 'Get approval once for all steps.', 'Change the permission of the folder.'])
       expect(checkLesson({ title: 'x', appliesWhen: ['compare folders'], excludes: [], rules: [], steps: [], check: [], pitfalls: [{ event: 1, mistake: 'It failed.', fix }] }, { literals: [], tools: new Set(), events: 1 }).ok, fix).toBe(false);
+  });
+});
+
+describe('a lesson says what was checked, and claims no more', () => {
+  const saved = (r: TurnReceipt) => { r.dimensions.correctness.checks = [{ tool: 'write_file', name: 'file_exists', ok: true, detail: `C:\\w\\${PARTICULAR}.md` }, { tool: 'write_file', name: 'content_as_written', ok: true }, { tool: 'write_file', name: 'file_named_in_request', ok: true }, { tool: 'x', name: 'covers_request', ok: true, detail: 'could not be judged' }]; };
+  it('names the checks in fixed words, without a detail, and says that the figures were not checked', () => {
+    turn({ state: 'FAILED', calls: [GUESSED] }); learn(turn({ calls: RIGHT, over: saved }));
+    expect(lessons()[0]!.workflow.recovery!.events[0]!.checked).toEqual(['the call that had failed worked', 'the file is there', 'it was saved as written', 'it has the name that was asked for']);
+    expect(text()).toContain('Whether the content and its figures were right was not checked.'); expect(text()).toContain('it was saved as written'); expect(text()).not.toContain(PARTICULAR);
+  });
+  const lesson = (line: string) => ({ title: 'x', appliesWhen: ['write a report with totals'], excludes: [], rules: [line], steps: [], check: [], pitfalls: [{ event: 1, mistake: 'A name was guessed.', fix: 'Look it up.' }] });
+  it.each(['Add up every total again.', 'Take the corrected figure.', 'Use calculate for all amounts.', 'Profit is revenue minus costs.'])('a line about figures is refused when nobody checked them: %s', (line) => {
+    const input = { literals: [], tools: new Set(['calculate']), events: 1 }; expect(checkLesson(lesson(line), { ...input, figures: false })).toMatchObject({ ok: false, reason: expect.stringMatching(/nobody checked/) }); expect(checkLesson(lesson(line), input).ok).toBe(true);
+  });
+  it('the way of working may still be named, and the name of the tool', () => { expect(checkLesson(lesson('Call list_directory before calculate.'), { literals: [], tools: new Set(['calculate', 'list_directory']), events: 1, figures: false }).ok).toBe(true); });
+  it('a test that failed and then passed is a proof', () => { const e = { key: 'run_checks:check_failed:changed', mistake: '', fix: '' }; expect(figuresProved([e])).toBe(true); expect(figuresProved([e, { ...e, key: 'read_file:not_found:x' }])).toBe(false); expect(figuresProved([])).toBe(false); });
+  it('the model is told so, and its words about figures are refused in practice', async () => {
+    turn({ state: 'FAILED', calls: [GUESSED] }); learn(turn({ calls: RIGHT, over: saved })); let asked = '';
+    const deps: PracticeDeps = { gate: () => null, now: () => new Date(), model: 'local-test', askModel: async (q) => { asked ||= q.user; return lesson('Add up every total again.'); }, folder: () => ({ path: fs.mkdtempSync(path.join(dir, 'run-')), remove: () => {} }), runTurn: async () => ({ attemptId: 'a', model: 'local-test', calls: [], seconds: 1, stopped: null, skills: [] }) };
+    const report = await practiseFamily({ dataDir: dir, family: exerciseFamily('invoice-totals')!, deps, limits: { maxTurns: 1, maxMinutes: 60 }, mayPromote: true });
+    expect(asked).toContain('write nothing about figures'); expect(report.worded[0]).toMatchObject({ ok: false }); expect(report.worded[0]!.refused[0]).toMatch(/nobody checked/); expect(text()).not.toContain('Add up');
   });
 });
 

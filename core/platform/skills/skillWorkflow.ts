@@ -58,7 +58,7 @@ export interface SkillWorkflow {
 export interface Pitfall { mistake: string; fix: string }
 export interface Lesson { title: string; appliesWhen: string[]; excludes: string[]; rules: string[]; steps: string[]; /** How to prove that it is done. */ check: string[]; pitfalls: Pitfall[] }
 /** One thing Core's records show went wrong and was put right. `words`: the error message, plain working words only (lessonWords.ts). */
-export interface LessonEvent { key: string; mistake: string; fix: string; words?: string }
+export interface LessonEvent { key: string; mistake: string; fix: string; words?: string; /** What Core really checked once it was put right, in fixed words. "Verified" alone says less than it sounds: a file can be saved exactly as written and be wrong. */ checked?: string[] }
 
 export type PracticeStatus = 'candidate' | 'nominated' | 'active' | 'rejected';
 /** Pairs of the same task without and with the skill; signTestP is the exact one-sided sign test over wins and losses (ties say nothing). */

@@ -18,6 +18,8 @@
  *   - The conditions must be the same: folder, rights, model, inputs, checks, and no help from the person (lessonConditions.ts). A
  *     correction by the person is therefore not learned from here.
  *   - When the records do not show what made the difference, there is no event.
+ *   - "Verified" means only that the checks Core has for a tool passed. Every event says which (checkedIn), and none of them compares a
+ *     figure, so a lesson from here may say nothing about figures (practiceSkill.ts) unless a test the work had to pass did pass.
  *
  * The result is only a nomination: a draft (practiceSkill.ts saveRecoveryLesson). It is never offered by itself: it waits for the exam, or for the person.
  */
@@ -142,7 +144,7 @@ export function jobEvents(input: { db: CoreDatabase; job: Job } & Tools): Recove
   const c = conditions(db, job.attemptIds, calls); const events = repairsIn(calls, refusalTimes(db, job.attemptIds), input, c.cause).slice(0, 6);
   if (!events.length) return { none: c.reason() ?? 'nothing went wrong and was put right in this job' };
   const tags = [...wordsOf(job.task)].filter((t) => TASK_WORDS.has(t)).slice(0, 8);
-  return tags.length < 2 ? { none: 'the task has too few task words to recognise a later one by' } : { events, tags, attemptIds: [...job.attemptIds] };
+  return tags.length < 2 ? { none: 'the task has too few task words to recognise a later one by' } : { events: events.map((e) => withChecks(e, [])), tags, attemptIds: [...job.attemptIds] };
 }
 
 const low = (p: string): string => path.win32.normalize(p).toLowerCase();
@@ -155,6 +157,18 @@ function sameChecks(bad: TurnReceipt, good: TurnReceipt): string | null {
 }
 
 const REFUSED_LATER = 'something was refused on the way to what worked: that may be a way around it';
+/** What each check of callVerifiers.ts shows, in plain words. A check that is not listed is not mentioned. */
+const SHOWS: Record<string, string> = {
+  file_exists: 'the file is there', destination_exists: 'the file is there', content_as_written: 'it was saved as written', body_as_written: 'it was saved as written', texts_saved: 'it was saved as written', value_as_written: 'it was saved as written',
+  file_named_in_request: 'it has the name that was asked for', named_in_request: 'it has the name that was asked for', parses: 'it can be opened', opens_as_package: 'it can be opened', pdf_header: 'it can be opened', same_content: 'the copy is like the original', row_exists: 'the entry is there', due_matches_call: 'the time was saved as given', time_as_requested: 'the time is the one asked for',
+};
+function checkedIn(r: TurnReceipt): string[] {
+  const checks = r.dimensions.correctness.checks.filter((c) => c.ok && !/redacted|not comparable|not judged|could not be judged|not measured/.test(c.detail ?? ''));
+  return [...new Set(checks.flatMap((c) => (Object.hasOwn(SHOWS, c.name) ? [SHOWS[c.name]!] : [])))].slice(0, 5);
+}
+/** An event with what was checked about it: a test that had failed passed, or a call that had failed worked, and the checks of the turn. */
+const withChecks = (e: LessonEvent, turn: readonly string[]): LessonEvent => ({ ...e, checked: [...(e.key.startsWith('result:') ? [] : [/^run_checks:check_failed:/.test(e.key) ? 'the test that had failed passed' : 'the call that had failed worked']), ...turn] });
+
 /** What the records of a turn that went wrong and of a later one that did not say made the difference. */
 export function compareTurns(bad: { calls: Call[]; receipt: TurnReceipt }, good: { calls: Call[]; receipt: TurnReceipt }, tools: Tools): { findings: LessonEvent[]; why: string } {
   const failed = bad.calls.filter((c) => c.error);
@@ -196,7 +210,7 @@ export function recoveryOf(input: { db: CoreDatabase; attemptId: string; request
   if (!events.length) return { none: c.reason() ?? ('none' in before ? before.none : 'the records do not show what made the difference') };
   const tags = [...wordsOf(input.requestText)].filter((t) => TASK_WORDS.has(t)).slice(0, 8);
   if (tags.length < 2) return { none: 'the request has too few task words to recognise a later one by' };
-  return { events, tags, attemptIds: ['none' in before ? null : before.attemptId, input.attemptId].filter((x): x is string => x !== null) };
+  return { events: events.map((e) => withChecks(e, checkedIn(input.receipt))), tags, attemptIds: ['none' in before ? null : before.attemptId, input.attemptId].filter((x): x is string => x !== null) };
 }
 
 /** The nearest attempt before this one, in the recorded line of the same request, that went wrong, and what this one did differently. */

@@ -91,7 +91,7 @@ describe('maybeEscalate / maybeAutoReroute by cause (Build 242)', () => {
 
   it('an Academy practice turn stays with its model; the same turn outside practice is handed on', async () => {
     const a = submit('Write the summary to report.md', G12); unfinished(a);
-    const end = beginPracticeTurn(a, { candidateDir: null, supersedes: null }); const before = chat().length;
+    const end = beginPracticeTurn(a, { candidateDir: null, supersedes: null, onlyModel: G12 }); const before = chat().length;
     try { expect(await maybeAutoReroute(rerouteDeps('on'), a)).toBeUndefined(); expect(await maybeEscalate(deps(), a)).toBeUndefined(); } finally { end(); }
     expect(chat()).toHaveLength(before); expect(await maybeEscalate(deps(), a)).toBeTruthy();
   });

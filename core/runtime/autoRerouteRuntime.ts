@@ -90,7 +90,7 @@ export interface AutoRerouteDeps {
 
 /** Returns the successor attempt to run, or undefined when no reroute is permitted. Never throws. */
 export async function maybeAutoReroute(deps: AutoRerouteDeps, attemptId: string): Promise<AttemptRecord | undefined> {
-  if (practiceTurn(attemptId)) return undefined; // measures this one model (see maybeEscalate)
+  if (practiceTurn(attemptId)?.onlyModel) return undefined; // measures this one model (see maybeEscalate)
   try {
     const attempt = getAttempt(deps.db, attemptId);
     if (attempt.status !== 'failed' || !attempt.failureReason) return undefined;
