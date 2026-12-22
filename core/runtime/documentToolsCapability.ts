@@ -19,7 +19,7 @@
  * is present to approve a file; they are deliberately not a second gate on a
  * read a person already approved.
  */
-import { closeShownOfficeFile, officeAppOf, officeFileBusy, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
+import { closeShownOfficeFile, checkOfficeResult, officeAppOf, officeExePath, officeFileBusy, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -40,7 +40,7 @@ import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderRep
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
-import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
+import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -486,7 +486,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     // A folder that does not exist yet is created when the document is written (runOffice), as write_file does. Refusing here
     // failed "create docs/launch-summary.docx" in every live acceptance run (2026-12-07 and 2026-12-08): the model then wrote
     // the file somewhere else or gave up.
-    if (fs.existsSync(file) && args.overwrite !== true) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
+    if (fs.existsSync(file) && args.overwrite !== true && !failedHere.has(fileKey(file))) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
     const need = kind === 'docx' ? 'blocks' : kind === 'xlsx' ? 'sheets' : 'slides';
     if (!Array.isArray(args[need]) || !(args[need] as unknown[]).length) return { error: failure(`a .${kind} needs "${need}" (see the tool description)`, 'invalid_arguments') };
     return { file, kind };
@@ -521,7 +521,30 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     return { status: 'succeeded', exitCode: 0, output: `${measured}${expected ? ' It matches the expected SHA-256.' : ''}`, resultCategory: 'download_completed', normalizedArguments: { url, output: file } };
   }
 
-  async function runOffice(call: ModelToolCall, cwd?: string): Promise<ToolExecutionResult> {
+  /**
+   * Formulas Pandesh cannot evaluate itself (lookups, other sheets): Excel, when it is installed, calculates and saves the new
+   * file, and the results are read back. Without Excel, or when it does not answer, the file stays as written and says so.
+   */
+  async function calculateWithExcel(report: OfficeReport, signal?: AbortSignal): Promise<OfficeReport> {
+    const open = report.unchecked ?? [];
+    if (!report.verified || !open.length) return report;
+    // A function Pandesh does not know is Excel's to judge; when Excel does not, it is reported, never taken as fine.
+    const strange = (report.unknown ?? []).slice(0, 8).map((u) => `${u}: not an Excel function or name Pandesh knows, and stored as written (Excel shows #NAME? when it does not know it either)`);
+    const later = (why: string): OfficeReport => ({ ...report, ...(strange.length ? { verified: false, problems: strange } : {}), facts: [...report.facts, `${why}, so Excel calculates ${open.length === 1 ? 'that cell' : 'those cells'} when the person opens the file: do not state ${open.length === 1 ? 'its result' : 'their results'}`] });
+    if (!options.officeRun && !officeExePath('excel')) return later('Excel is not installed on this PC');
+    const file = path.resolve(report.file); const temp = nextVersionOf(file);
+    try {
+      fs.rmSync(temp, { force: true });
+      const job: OfficeJob = { app: 'excel', source: file, output: temp, operations: [], recalc: open.slice(0, 400).map((a) => { const cut = a.lastIndexOf('!'); return { sheet: a.slice(0, cut), cell: a.slice(cut + 1) }; }) };
+      const r = await (options.officeRun ?? runOfficeJob)(job, { signal, timeoutMs: 90_000 });
+      if (!r.result?.after || !fs.existsSync(temp)) return later('Excel did not answer now');
+      const check = checkOfficeResult(job, r.result);
+      renameWithRetrySync(temp, file);
+      return { ...report, bytes: fs.statSync(file).size, verified: check.problems.length === 0, problems: check.problems.length ? [...check.problems, ...strange] : [], facts: [...report.facts.filter((f) => !f.startsWith('not checked')), ...check.facts] };
+    } catch (e) { return later(`Excel could not calculate the file (${e instanceof Error ? e.message : String(e)})`); } finally { try { fs.rmSync(temp, { force: true }); } catch { /* replaced by the next write */ } }
+  }
+
+  async function runOffice(call: ModelToolCall, cwd?: string, signal?: AbortSignal): Promise<ToolExecutionResult> {
     const args = call.arguments ?? {};
     const checked = validateOffice(args, cwd);
     if ('error' in checked) return checked.error;
@@ -546,12 +569,14 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       const deckTitle = title ?? heading;
       if (deckTitle && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
     }
+    const existed = fs.existsSync(file) && !failedHere.has(fileKey(file));
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
-        : kind === 'xlsx' ? await writeXlsx(file, args.sheets as SheetInput[])
+        : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(file, args.sheets as SheetInput[], title), signal)
           : await writePptx(file, title, args.slides as SlideInput[]);
       const output = formatOfficeReport(report);
+      if (report.verified) failedHere.delete(fileKey(file)); else if (!existed && fs.existsSync(file)) failedHere.add(fileKey(file));
       return report.verified
         ? { status: 'succeeded', exitCode: 0, output, resultCategory: 'office_document_verified', normalizedArguments: { output: file, kind } }
         : { status: 'failed', exitCode: 1, output: `NOT VERIFIED: ${output}`, resultCategory: 'office_document_check_failed', normalizedArguments: { output: file, kind } };
@@ -785,7 +810,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
   async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string }): Promise<ToolExecutionResult> {
     const signal = ctx?.signal;
     if (call.name === 'create_office_document') {
-      const r = await runOffice(call, ctx?.cwd);
+      const r = await runOffice(call, ctx?.cwd, signal);
       const raw = String(((call.arguments ?? {}) as Record<string, unknown>).output ?? '').trim();
       if (r.status === 'succeeded' && raw) { const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : ''; if (full && fs.existsSync(full)) ownIn(ctx?.correlationId ?? 'default').set(fileKey(full), { shown: false }); }
       // Verified completion: the saved file is opened again from disk, independently of the writer's own report.
@@ -867,9 +892,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
           type: 'object',
           properties: {
             output: { type: 'string', description: 'The file to write (.docx, .xlsx or .pptx); relative to the selected folder or a full path.' },
-            title: { type: 'string', description: 'Document or deck title (Word, PowerPoint).' },
+            title: { type: 'string', description: 'Document or deck title. For Excel it is saved with the file: the rows stay in the cells the person named, and no row is added for the title.' },
             blocks: { type: 'array', description: 'Word content in order. Each: {type: heading|paragraph|bullets|numbered|table, text?, level? (1-3, headings), items? (bullets/numbered), rows? (table: first row is the header)}.', items: { type: 'object' } },
-            sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions are computed by Excel on open). Row 1 is the header.', items: { type: 'object' } },
+            sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions and other sheets, such as VLOOKUP(A2,Products!A:C,3,FALSE), are calculated by Excel when it is installed, and the results are in the answer; a formula that fills several cells, such as SORT or FILTER, needs the cells under and beside it empty). Row 1 is the header.', items: { type: 'object' } },
             slides: { type: 'array', description: 'PowerPoint slides. Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },
             overwrite: { type: 'boolean', description: 'Replace an existing file; only when the person asked to.' },
           },
