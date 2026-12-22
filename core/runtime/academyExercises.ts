@@ -27,8 +27,10 @@ export interface ExerciseFamily {
   source: string;
   /** Draws a lesson may be written from. */
   train: readonly number[];
-  /** Draws no lesson has seen: they decide whether the skill is kept. */
+  /** Draws no lesson has seen: a skill that helps on them is nominated. */
   holdout: readonly number[];
+  /** Fresh draws, run only for a nominated and since then unchanged skill: they decide whether it is promoted. */
+  confirm: readonly number[];
   draw(seed: number): Exercise;
 }
 
@@ -72,8 +74,9 @@ function compareTable(folder: string, file: string, header: string, expected: Ma
   return verdict(problems);
 }
 
-/** Ten unseen draws per family: the pairs a promotion is decided on. */
+/** Ten unseen draws per family and exam. */
 const HOLDOUT: readonly number[] = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30];
+const CONFIRM: readonly number[] = [51, 52, 53, 54, 55, 56, 57, 58, 59, 60];
 
 const VENDORS = ['Alpenmilch', 'Donau Logistik', 'Ulmer Druck', 'Nordlicht', 'Kiesel und Sohn', 'Bergwerk', 'Hafenkontor', 'Tannhof', 'Silberbach', 'Mohnfeld', 'Rosengart', 'Weidental'];
 const TOPICS = ['pricing', 'roster', 'menu', 'contacts', 'opening', 'parking', 'suppliers', 'delivery', 'cleaning', 'allergens', 'heating', 'safety', 'music', 'garden'];
@@ -81,7 +84,7 @@ const slug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
 const compareFolders: ExerciseFamily = {
   id: 'compare-folders', title: 'Compare two folders', source: 'catalog-500 #62 "Compare folders"; live-eval F02 (one result file over many inputs)',
-  train: [11, 12], holdout: HOLDOUT,
+  train: [11, 12], holdout: HOLDOUT, confirm: CONFIRM,
   draw(seed) {
     const r = rng(seed);
     const [a, b] = [['old', 'new'], ['laptop', 'desktop'], ['draft', 'final'], ['branch-a', 'branch-b'], ['march', 'april']][seed % 5]!;
@@ -115,7 +118,7 @@ const compareFolders: ExerciseFamily = {
 
 const renameByContent: ExerciseFamily = {
   id: 'rename-by-content', title: 'Rename files by what is in them', source: 'catalog-500 #57 "Rename files in batches"; live-eval F03 (organize without losing a file)',
-  train: [11, 12], holdout: HOLDOUT,
+  train: [11, 12], holdout: HOLDOUT, confirm: CONFIRM,
   draw(seed) {
     const r = rng(seed + 500);
     const dir = ['scans', 'inbox', 'receipts', 'letters', 'incoming'][seed % 5]!;
@@ -147,7 +150,7 @@ const renameByContent: ExerciseFamily = {
 
 const invoiceTotals: ExerciseFamily = {
   id: 'invoice-totals', title: 'Check invoice totals', source: 'catalog-500 #243 "Verify invoice totals"; live-eval F04 (invoice summary with total)',
-  train: [11, 12], holdout: HOLDOUT,
+  train: [11, 12], holdout: HOLDOUT, confirm: CONFIRM,
   draw(seed) {
     const r = rng(seed + 900);
     const dir = ['invoices', 'bills', 'purchases', 'orders', 'statements'][seed % 5]!;
@@ -174,7 +177,7 @@ const invoiceTotals: ExerciseFamily = {
 
 const reconcile: ExerciseFamily = {
   id: 'reconcile-payments', title: 'Match payments to invoices', source: 'catalog-500 #161 "Reconcile invoices" and #154 "Join tables"',
-  train: [11, 12], holdout: HOLDOUT,
+  train: [11, 12], holdout: HOLDOUT, confirm: CONFIRM,
   draw(seed) {
     const r = rng(seed + 1300);
     const [left, right] = [['invoices.csv', 'payments.csv'], ['orders.csv', 'transfers.csv'], ['bills.csv', 'bank.csv'], ['claims.csv', 'refunds.csv'], ['bookings.csv', 'receipts.csv']][seed % 5]!;

@@ -45,11 +45,14 @@ export interface SkillWorkflow {
   /** Set when the ledger sent an active skill back to a draft because it kept failing; cleared when it is turned on again. */
   needsRepair?: { at: string; reason: string };
   /** Only on a skill written from Academy practice (practiceSkill.ts): its limits, and the hold-out runs that decided about it. */
-  practice?: { family: string; appliesWhen: string[]; excludes: string[]; status: 'candidate' | 'active' | 'rejected'; validation?: PracticeValidation };
+  practice?: { family: string; appliesWhen: string[]; excludes: string[]; status: PracticeStatus; /** The first exam. */ nomination?: PracticeValidation; /** The confirming exam on fresh draws. */ confirmation?: PracticeValidation };
 }
 
+export type PracticeStatus = 'candidate' | 'nominated' | 'active' | 'rejected';
+/** Pairs of the same task without and with the skill; signTestP is the exact one-sided sign test over wins and losses (ties say nothing). */
+export interface PracticePairs { wins: number; losses: number; ties: number; signTestP: number }
 export interface PracticeArm { pass: number; n: number; toolCalls: number; seconds: number }
-export interface PracticeValidation { at: string; model: string; holdoutIds: string[]; without: PracticeArm; with: PracticeArm; reason: string }
+export interface PracticeValidation { at: string; model: string; holdoutIds: string[]; without: PracticeArm; with: PracticeArm; pairs: PracticePairs; reason: string }
 
 export type SkillLocation = 'draft' | 'skill';
 export interface StoredWorkflow { id: string; location: SkillLocation; dir: string; workflow: SkillWorkflow }

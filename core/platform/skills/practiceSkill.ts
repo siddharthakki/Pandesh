@@ -4,7 +4,7 @@
  *
  *   - the lesson has a fixed shape and size, and is refused (never repaired) when it carries an address, a path, a file name, a
  *     command line, a particular of the exercise it came from, a tool outside the practice set, or a word against the rules;
- *   - what is saved is a draft. It is offered to nobody until the hold-out runs show that it helps (decidePromotion) and it takes
+ *   - what is saved is a draft. It is offered to nobody until two exams on unseen tasks show that it helps (judgePairs), and it takes
  *     no request away from a skill that is already there (collisions).
  *
  * A skill stays advice: `requires` is always empty.
@@ -14,7 +14,8 @@ import * as path from 'node:path';
 import { draftsDir, proposeSkill } from './skillCatalog';
 import { parseSkillMarkdown, resolveSkills, scanSkillText, SkillRegistry, tokens, type SkillManifest } from './skillRuntime';
 import { SKILL_MIN_SCORE, skillsDir } from './skillService';
-import { listLearned, readWorkflowFile, signatureOf, WORKFLOW_FILE, WORKFLOW_SCHEMA, type PracticeValidation, type SkillWorkflow, type StoredWorkflow, type WorkflowStep } from './skillWorkflow';
+import { assessSkillText } from './skillCandidates';
+import { listLearned, readWorkflowFile, signatureOf, WORKFLOW_FILE, WORKFLOW_SCHEMA, type PracticePairs, type PracticeStatus, type PracticeValidation, type SkillWorkflow, type StoredWorkflow, type WorkflowStep } from './skillWorkflow';
 
 export interface Lesson { title: string; appliesWhen: string[]; excludes: string[]; steps: string[]; traps: string[] }
 
@@ -117,21 +118,51 @@ export function savePracticeSkill(dataDir: string, input: PracticeSkillInput): P
   return { ok: saved.ok, id, version, dir: path.join(draftsDir(dataDir), id), supersedes: active?.id ?? null, detail: saved.text };
 }
 
-export function recordValidation(dir: string, validation: PracticeValidation, status: 'candidate' | 'active' | 'rejected'): void {
+export function recordExam(dir: string, exam: 'nomination' | 'confirmation', result: PracticeValidation, status: PracticeStatus): void {
   const w = readWorkflowFile(dir);
-  if (w?.practice) fs.writeFileSync(path.join(dir, WORKFLOW_FILE), `${JSON.stringify({ ...w, practice: { ...w.practice, status, validation } }, null, 2)}\n`, 'utf8');
+  if (w?.practice) fs.writeFileSync(path.join(dir, WORKFLOW_FILE), `${JSON.stringify({ ...w, practice: { ...w.practice, status, [exam]: result } }, null, 2)}\n`, 'utf8');
 }
 
-/** Ten pairs, four more passes with the skill than without: a skill that does nothing gets through about one time in sixteen. */
+/** Every candidate, whoever wrote it, enters through the same assessment as an outside skill (skillCandidates.ts). Null = it may be examined. */
+export async function refusesCandidate(dir: string): Promise<string | null> {
+  let text = ''; try { text = fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'); } catch { return 'the draft cannot be read'; }
+  const a = await assessSkillText(text, { origin: path.join(dir, 'SKILL.md'), kind: 'local-repository', dir });
+  return a.verdict === 'avoid' ? `the draft did not pass the assessment: ${a.lines.at(-1) ?? ''}` : null;
+}
+
+/** After ten candidates in three kinds of task without one confirmed, writing more is guessing: the Academy then only measures. */
+export const CREATION_LIMIT = { candidates: 10, families: 3 } as const;
+export interface CandidateEntry { id: string; version: number; family: string; at: string; confirmed: boolean }
+const candidateLog = (dataDir: string): string => path.join(dataDir, 'academy', 'practice-candidates.json');
+export function listCandidates(dataDir: string): CandidateEntry[] { try { const v = JSON.parse(fs.readFileSync(candidateLog(dataDir), 'utf8')) as unknown; return Array.isArray(v) ? v as CandidateEntry[] : []; } catch { return []; } }
+export function noteCandidate(dataDir: string, entry: CandidateEntry): void {
+  const all = [...listCandidates(dataDir).filter((c) => !(c.id === entry.id && c.version === entry.version)), entry];
+  fs.mkdirSync(path.dirname(candidateLog(dataDir)), { recursive: true });
+  fs.writeFileSync(candidateLog(dataDir), `${JSON.stringify(all.slice(-200), null, 2)}\n`, 'utf8');
+}
+export function creationStopped(all: readonly CandidateEntry[]): boolean {
+  const since = all.slice(all.map((c) => c.confirmed).lastIndexOf(true) + 1);
+  return since.length >= CREATION_LIMIT.candidates && new Set(since.map((c) => c.family)).size >= CREATION_LIMIT.families;
+}
+
+/** Exact one-sided sign test: how likely at least this many wins are among the decided pairs if the skill changes nothing and the pairs are independent. */
+export function countPairs(pairs: ReadonlyArray<{ without: boolean; with: boolean }>): PracticePairs {
+  const wins = pairs.filter((p) => p.with && !p.without).length; const losses = pairs.filter((p) => p.without && !p.with).length;
+  const n = wins + losses; let term = 1; let sum = 0; // term = C(n, k)
+  for (let k = 0; k <= n; k++) { if (k >= wins) sum += term; term = (term * (n - k)) / (k + 1); }
+  return { wins, losses, ties: pairs.length - n, signTestP: Math.round((sum / 2 ** n) * 1e4) / 1e4 };
+}
+
+/** One exam: ten pairs, four more passes with the skill than without. Passing the first nominates, passing a second on fresh draws promotes. */
 export const PROMOTION_PAIRS = 10;
 export const PROMOTION_MARGIN = 4;
 export const SCREEN_PAIRS = 5;
 
 /** 'more' = keep running; the decision needs every pair, except when it can no longer be reached or the first five show nothing. */
-export function decidePromotion(pairs: ReadonlyArray<{ without: boolean; with: boolean }>): { decision: 'promote' | 'reject' | 'more'; margin: number; reason: string } {
+export function judgePairs(pairs: ReadonlyArray<{ without: boolean; with: boolean }>): { decision: 'pass' | 'reject' | 'more'; margin: number; reason: string } {
   const n = pairs.length; const w = pairs.filter((p) => p.with).length; const o = pairs.filter((p) => p.without).length; const margin = w - o;
   const said = `${w} of ${n} with the skill, ${o} of ${n} without`;
-  if (n >= PROMOTION_PAIRS) return margin >= PROMOTION_MARGIN ? { decision: 'promote', margin, reason: said } : { decision: 'reject', margin, reason: `${said}: not ${PROMOTION_MARGIN} more` };
+  if (n >= PROMOTION_PAIRS) return margin >= PROMOTION_MARGIN ? { decision: 'pass', margin, reason: said } : { decision: 'reject', margin, reason: `${said}: not ${PROMOTION_MARGIN} more` };
   if (n >= SCREEN_PAIRS && margin <= 0) return { decision: 'reject', margin, reason: `${said}: no gain in the first ${n}` };
   if (margin + (PROMOTION_PAIRS - n) < PROMOTION_MARGIN) return { decision: 'reject', margin, reason: `${said}: ${PROMOTION_MARGIN} more can no longer be reached` };
   return { decision: 'more', margin, reason: said };
