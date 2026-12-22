@@ -79,26 +79,30 @@ const HOLDOUT: readonly number[] = [21, 22, 23, 24, 25, 26, 27, 28, 29, 30];
 const CONFIRM: readonly number[] = [51, 52, 53, 54, 55, 56, 57, 58, 59, 60];
 
 const VENDORS = ['Alpenmilch', 'Donau Logistik', 'Ulmer Druck', 'Nordlicht', 'Kiesel und Sohn', 'Bergwerk', 'Hafenkontor', 'Tannhof', 'Silberbach', 'Mohnfeld', 'Rosengart', 'Weidental'];
-const TOPICS = ['pricing', 'roster', 'menu', 'contacts', 'opening', 'parking', 'suppliers', 'delivery', 'cleaning', 'allergens', 'heating', 'safety', 'music', 'garden'];
+const TOPICS = ['pricing', 'roster', 'menu', 'contacts', 'opening', 'parking', 'suppliers', 'delivery', 'cleaning', 'allergens', 'heating', 'safety', 'music', 'garden', 'lighting', 'laundry', 'repairs', 'training', 'insurance', 'packaging', 'seating', 'recycling', 'signage', 'storage'];
 const slug = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]+/g, '-');
 
+/**
+ * Both folders together are more text than a 32k context holds, as real folders are: reading everything cannot work, comparing
+ * without reading can. (With eight short files the local model was right without help, so there was nothing to learn.)
+ */
 const compareFolders: ExerciseFamily = {
   id: 'compare-folders', title: 'Compare two folders', source: 'catalog-500 #62 "Compare folders"; live-eval F02 (one result file over many inputs)',
   train: [11, 12], holdout: HOLDOUT, confirm: CONFIRM,
   draw(seed) {
     const r = rng(seed);
     const [a, b] = [['old', 'new'], ['laptop', 'desktop'], ['draft', 'final'], ['branch-a', 'branch-b'], ['march', 'april']][seed % 5]!;
-    const files = shuffled(r, TOPICS).slice(0, int(r, 7, 9));
+    const files = shuffled(r, TOPICS).slice(0, int(r, 16, 19));
     const expected = new Map<string, string>();
     const seeded: Array<[string, string]> = [];
     files.forEach((name, i) => {
-      const lines = Array.from({ length: int(r, 28, 46) }, (_, n) => `${name} line ${n + 1}: ${VENDORS[int(r, 0, 11)]} ${int(r, 100, 999)}`);
-      const file = `${name}.txt`; const kind = i < 2 ? 'changed' : i === 2 ? `only_${a}` : i === 3 ? `only_${b}` : 'same';
+      const lines = Array.from({ length: int(r, 90, 130) }, (_, n) => `${name} line ${n + 1}: ${VENDORS[int(r, 0, 11)]} ${int(r, 100, 999)}`);
+      const file = `${name}.txt`; const kind = i < 3 ? 'changed' : i === 3 ? `only_${a}` : i === 4 ? `only_${b}` : 'same';
       if (kind !== `only_${b}`) seeded.push([`${a}/${file}`, lines.join('\n')]);
       if (kind !== `only_${a}`) {
         const copy = [...lines];
         // One digit differs, deep in the file, so length and first lines are equal.
-        if (kind === 'changed') { const at = lines.length - int(r, 2, 6); copy[at] = copy[at]!.replace(/\d$/, (d) => String((Number(d) + 1) % 10)); }
+        if (kind === 'changed') { const at = int(r, 40, lines.length - 2); copy[at] = copy[at]!.replace(/\d$/, (d) => String((Number(d) + 1) % 10)); }
         seeded.push([`${b}/${file}`, copy.join('\n')]);
       }
       if (kind !== 'same') expected.set(file, kind);
