@@ -250,10 +250,11 @@ describe('Full Access: commands', () => {
     on();
     turn = submit();
     fs.writeFileSync(path.join(ws, 'package.json'), JSON.stringify({ scripts: { build: 'tsc && vite build', test: 'vitest run', 'test:unit': 'npm run build && vitest', ship: 'npm run up', up: 'npm publish', postbuild: 'node x.js', clean: 'del out', p: 'git push', start: 'react-scripts start', tidy: 'rm -rf dist && tsc', env: 'cross-env NODE_ENV=production vite build',
-      s1: 'npm run --silent up', s2: 'npm run -s up', s3: 'npm run "up"', s4: 'node --run up', s5: 'run-s up', s6: 'concurrently "npm:up"', s7: 'gh-pages -d dist', s8: 'surge dist', s9: 'cross-env X=1 git push', s10: 'tsc & git push', s11: 'rm -rf ../..', s12: 'playwright install' }, dependencies: { ms: '^2.1.0' } }));
+      s1: 'npm run --silent up', s2: 'npm run -s up', s3: 'npm run "up"', s4: 'node --run up', s5: 'run-s up', s6: 'concurrently "npm:up"', s7: 'gh-pages -d dist', s8: 'surge dist', s9: 'cross-env X=1 git push', s10: 'tsc & git push', s11: 'rm -rf ../..', s12: 'playwright install',
+      s13: 'nyc npm publish', s14: 'npm run build --prefix sub', s15: 'npm run build -w packages/a', s16: 'yarn run build --cwd sub', s17: '..\\..\\x\\tsc.cmd', s18: '\\\\server\\share\\tsc.exe', s19: 'C:\\x\\node.exe app.js', s20: 'tsup --onSuccess "git push"', s21: 'eslint --init', s22: 'vitest init browser' }, dependencies: { ms: '^2.1.0' } }));
     fs.writeFileSync(path.join(ws, 'app.py'), 'print(1)');
     fs.mkdirSync(path.join(ws, 'node_modules', '.bin'), { recursive: true });
-    for (const bin of ['tsc', 'vitest', 'jest', 'cross-env', 'concurrently', 'nodemon', 'gh-pages', 'nx', 'playwright']) fs.writeFileSync(path.join(ws, 'node_modules', '.bin', `${bin}.cmd`), '');
+    for (const bin of ['tsc', 'vitest', 'jest', 'cross-env', 'concurrently', 'c8', 'eslint', 'tsup', 'nodemon', 'gh-pages', 'nx', 'playwright']) fs.writeFileSync(path.join(ws, 'node_modules', '.bin', `${bin}.cmd`), '');
   });
 
   it.each(['npm test', 'npm run build', 'npm run build && npm test', 'python app.py --fast', 'python -m pytest -q', 'node --test', 'pytest -q', 'mkdir docs', 'dir /s', 'npm run test:unit -- --watch=false', 'python "app.py"', 'npm start', 'npm -v', 'npm ls', 'npm run tidy', 'npm run env', 'pnpm build', 'yarn build', 'python -u app.py', 'py -3 app.py', 'python -m venv .venv', 'ruff check .', 'mypy .', 'black .', 'pytest app.py::test_x', 'python -m coverage run -m pytest', 'npx tsc --noEmit', 'npx vitest run src/a'])('covers: %s', (command) => {
@@ -287,7 +288,7 @@ describe('Full Access: commands', () => {
     'npx cowsay', 'npx -y x', 'npm exec x', 'npm publish', 'npm install -g ms', 'npm install ms --prefix C:\\x',
     // Its second round: covered tools that run or send something else.
     'npx cross-env X=1 git push', 'npx concurrently "git push"', 'npx nodemon --exec "git push"', 'npx gh-pages -d dist', 'npx nx release publish', 'npx playwright install', 'npx jest -c..\\..\\j.js',
-    'npm run s1', 'npm run s2', 'npm run s3', 'npm run s4', 'npm run s5', 'npm run s6', 'npm run s7', 'npm run s8', 'npm run s9', 'npm run s10', 'npm run s11', 'npm run s12', 'npm run -s up',
+    'npm run s1', 'npm run s2', 'npm run s3', 'npm run s4', 'npm run s5', 'npm run s6', 'npm run s7', 'npm run s8', 'npm run s9', 'npm run s10', 'npm run s11', 'npm run s12', ...Array.from({ length: 10 }, (_, i) => `npm run s${i + 13}`), 'npx c8 git push', 'npx eslint --init', 'npx vitest init browser', 'npx tsup --onSuccess x', 'npm run -s up',
     'pytest --pastebin=all', 'pytest --paste=all', 'python -m coverage run -m twine upload x', 'python -m coverage run -m pip install x', 'python -m mypy --install-types app.py', 'mkdir a,\\\\server\\share\\x', '\\.venv\\Scripts\\python.exe app.py',
     'pytest -c..\\..\\x\\pytest.ini', 'pytest -c ..\\..\\pytest.ini', 'npm\u00a0test', 'npm\u000btest',
     // The adversarial review of 2026-12-22: other spellings, other word orders, other folders.
@@ -332,6 +333,8 @@ describe('Full Access: commands', () => {
     lock('https://registry.npmjs.org/ms/-/ms-2.1.3.tgz');
     fs.writeFileSync(path.join(ws, 'package.json'), JSON.stringify({ scripts: { postinstall: 'curl x' }, dependencies: { ms: '^2.1.0' } }));
     expect(run('npm ci')).toBe(false); // an install runs the project's own install scripts
+    fs.writeFileSync(path.join(ws, 'package.json'), JSON.stringify({ scripts: { dependencies: 'git push' }, dependencies: { ms: '^2.1.0' } }));
+    expect(run('npm ci')).toBe(false);
     expect(run('npm ci --ignore-scripts')).toBe(true);
     fs.writeFileSync(path.join(ws, '.npmrc'), 'registry=http://other');
     expect(run('npm ci --ignore-scripts')).toBe(false);

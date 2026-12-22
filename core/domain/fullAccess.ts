@@ -169,14 +169,17 @@ function cloneVerdict(command: string, where: string, folder: string): FullAcces
   return yes(`a clone from ${new URL(m[1]).hostname} into ${dest}`, { confinedFolder: folder });
 }
 
-/** Build, test and format tools that work on the project's own files. Runners of other commands (concurrently, nodemon, npm-run-all) and publishers are not here on purpose. */
-const PROJECT_TOOLS = /^(?:tsc|vue-tsc|vitest|jest|mocha|ava|c8|nyc|eslint|prettier|stylelint|biome|vite|esbuild|rollup|webpack|tsup|swc|babel|tsx|ts-node|next|nuxt|astro|svelte-kit|svelte-check|react-scripts|playwright|rimraf)$/;
+/** Build, test and format tools that work on the project's own files. Runners of other commands (concurrently, nodemon, npm-run-all, c8, nyc) and publishers are not here on purpose. */
+const PROJECT_TOOLS = /^(?:tsc|vue-tsc|vitest|jest|mocha|ava|eslint|prettier|stylelint|biome|vite|esbuild|rollup|webpack|tsup|swc|babel|tsx|ts-node|next|nuxt|astro|svelte-kit|svelte-check|react-scripts|playwright|rimraf)$/;
 /** Of the tools above, those with subcommands that leave the project (telemetry, deploys, downloads): only these subcommands count. */
 const TOOL_SUBCOMMANDS: Record<string, RegExp> = { playwright: /^test$/, next: /^(?:build|dev|start|lint)$/, nuxt: /^(?:build|dev|generate|preview|typecheck)$/, astro: /^(?:build|dev|check|preview|sync)$/, 'react-scripts': /^(?:start|build|test)$/, biome: /^(?:check|lint|format|ci)$/, 'svelte-kit': /^sync$/ };
 const PYTHON_TOOLS = /^(?:pytest|mypy|ruff|black|isort|flake8|pylint)$/;
 /** Options that send results away or install something, also when shortened. */
-const REACHES_OUT_FLAG = /^--(?:pa|inst|upl|publ)/i;
-const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
+const REACHES_OUT_FLAG = /^--(?:pa|inst|upl|publ|onsuc|on-suc|init|exec)/i;
+/** First words that make a build tool set something up, sign in or publish instead of working on the project. */
+const NOT_PROJECT_WORK = /^(?:init|create|add|install|migrate|upgrade|update|login|link|telemetry|publish|deploy)$/i;
+const projectTool = (program: string, first: string | undefined): boolean => PROJECT_TOOLS.test(program) && !NOT_PROJECT_WORK.test(first ?? '') && (TOOL_SUBCOMMANDS[program]?.test(first ?? '') ?? true);
+const LIFECYCLE = ['predependencies', 'dependencies', 'postdependencies', 'preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
 /** The only modules `python -m` runs without asking. */
 const PYTHON_MODULES = /^(?:pytest|unittest|compileall|mypy|ruff|black|isort|flake8|pylint|coverage|venv)$/;
 const NODE_RUN_FLAGS = /^(?:-s|--silent|--if-present)$/;
@@ -264,18 +267,23 @@ function scriptsNeedPerson(names: string[], where: string): string | null {
     for (const segment of body.split('&&')) {
       let words = commandTokens(segment.trim().replace(/\\"/g, '"'));
       while (words.length && (/^[A-Za-z_]\w*=/.test(words[0]) || /^cross-env$/.test(words[0]))) words = words.slice(1);
-      const program = programName(words[0] ?? '');
+      // A bare name only: a path could be any program at all.
+      if (!/^[\w-]+(?:\.exe|\.cmd)?$/i.test(words[0] ?? '')) return asks;
+      const program = programName(words[0]);
       const rest = words.slice(1);
       if (rest.some((w) => /\.\.[\\/]\.\.|^[\\/]{2}|^[A-Za-z]:[\\/]|:\/\//.test(w) || (w.startsWith('--') && REACHES_OUT_FLAG.test(w)))) return asks;
       if (program === 'npm' || program === 'pnpm' || program === 'yarn') {
         const called = calledScript(program, rest, scripts);
         if (!called) return asks;
+        // --prefix, --cwd, -w: another package's script would run than the one read here.
+        const own = called.rest.includes('--') ? called.rest.slice(0, called.rest.indexOf('--')) : called.rest;
+        if (own.some((w) => !NODE_RUN_FLAGS.test(w))) return asks;
         queue.push(`pre${called.name}`, called.name, `post${called.name}`);
       } else if (program === 'node' || program === 'python') {
         if (!SCRIPT_FILE.test(rest[0] ?? '') && rest[0] !== '--test') return asks;
       } else if (program === 'rm') {
         if (!rest.every((w) => /^-[rf]+$/.test(w) || /^(?!\.\.?$)[\w.][\w./-]*$/.test(w))) return asks;
-      } else if (program !== 'echo' && !PYTHON_TOOLS.test(program) && !(PROJECT_TOOLS.test(program) && (TOOL_SUBCOMMANDS[program]?.test(rest[0] ?? '') ?? true))) return asks;
+      } else if (program !== 'echo' && !PYTHON_TOOLS.test(program) && !projectTool(program, rest[0])) return asks;
     }
   }
   return null;
@@ -347,7 +355,7 @@ function commandVerdict(args: Record<string, unknown>, workspaceRoot: string | n
     } else if (program === 'npx') {
       const bin = rest[0] ?? '';
       if (!/^[\w-]+$/.test(bin) || !fs.existsSync(path.join(where, 'node_modules', '.bin', `${bin}.cmd`))) return no('npx would download and run a package');
-      if (!PROJECT_TOOLS.test(bin) || TOOL_SUBCOMMANDS[bin]?.test(rest[1] ?? '') === false) return no(`npx ${bin} is not one of the covered build and test tools`);
+      if (!projectTool(bin, rest[1])) return no(`npx ${bin} is not one of the covered build and test tools`);
       paths = rest.slice(1);
     } else if (program === 'node' || program === 'python' || program === 'python3' || program === 'py') {
       while (program !== 'node' && /^-(?:u|B|3(?:\.\d+)?)$/.test(rest[0] ?? '')) rest.shift();
