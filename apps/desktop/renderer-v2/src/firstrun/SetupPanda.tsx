@@ -12,8 +12,11 @@ import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
 import type { Motion } from './unboxingModel';
 
-/** entrance: wand up, a cast, a greeting. raise: something the person asked for has begun. cast / fail: how it ended. */
-export type PandaCue = 'entrance' | 'raise' | 'cast' | 'fail' | 'goodbye';
+/**
+ * entrance: wand up, a cast, a greeting. begin: wand up and a cast, because something the person asked for has begun.
+ * payoff / triumph: it is really done (a cast, then a heart, or a cheer for the last one). fail: it is not.
+ */
+export type PandaCue = 'entrance' | 'begin' | 'payoff' | 'triumph' | 'fail' | 'goodbye';
 export interface PandaProps {
   motion: Motion;
   /** What he does between cues: waiting for the person, watching a scan, or minding a long job. */
@@ -75,7 +78,9 @@ export function SetupPanda({ motion, idle, cue, onKind }: PandaProps) {
     const raise = wandPlan('wand_start', e.clips); const cast = wandPlan('wand', e.clips);
     const plan: Array<readonly string[]> = cue.name === 'goodbye' ? [COMPANION_CLIPS.goodbye]
       : cue.name === 'entrance' ? [...raise.map((c) => [c]), ...cast.slice(0, 1).map((c) => [c]), COMPANION_CLIPS.greeting]
-        : (cue.name === 'raise' ? raise : cue.name === 'cast' ? cast : wandPlan('wand_fail', e.clips)).map((c) => [c]);
+        : cue.name === 'begin' ? [...raise, ...cast].map((c) => [c])
+          : cue.name === 'fail' ? wandPlan('wand_fail', e.clips).map((c) => [c])
+            : [...cast.slice(0, 1).map((c) => [c]), cue.name === 'triumph' ? COMPANION_CLIPS.celebrating : ['heart_pose', ...COMPANION_CLIPS.celebrating]];
     let at = 0;
     for (const clips of plan) {
       const play = () => e.playOnce(clips, cue.name);

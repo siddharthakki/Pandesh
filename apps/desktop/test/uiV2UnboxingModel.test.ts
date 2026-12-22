@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SetupReadiness } from '../renderer-v2/src/firstRunModel';
-import { AWAKENING, actFor, beatAt, farewell, installElapsed, milestones, motionFor, newlyDone, openingAct, scanAnnouncement, scanRows, stepSatisfied, tooSlow, troublesFor } from '../renderer-v2/src/firstrun/unboxingModel';
-import { chimeNotes, createSetupSound, SIGNATURE } from '../renderer-v2/src/firstrun/signature';
+import { AWAKENING, actFor, beatAt, farewell, installElapsed, milestones, motionFor, newlyDone, quarterOf, questOf, openingAct, scanAnnouncement, scanRows, stepSatisfied, tooSlow, troublesFor } from '../renderer-v2/src/firstrun/unboxingModel';
+import { createSetupSound, payoffNotes, SIGNATURE } from '../renderer-v2/src/firstrun/signature';
 
 const engine = { id: 'ollama', label: 'Ollama', baseUrl: '', reachable: true, timedOut: false, models: ['a', 'b'], registered: true };
 const base = (over: Partial<SetupReadiness> = {}): SetupReadiness => ({
@@ -59,6 +59,18 @@ describe('milestones move only on facts', () => {
   it('a step without its result is "continue without this"', () => { expect(stepSatisfied('engine', base())).toBe(false); expect(stepSatisfied('engine', base({ engines: [engine] }))).toBe(true); expect(stepSatisfied('workspace', base())).toBe(false); });
 });
 
+describe('a spell runs only while something really runs', () => {
+  const off = { quick: null, install: null, download: null, task: null }; const dl = { model: 'm', completedBytes: 0, totalBytes: 1, message: null };
+  it('names what is running and takes the percentage from the work itself', () => {
+    expect(questOf(off)).toBeNull();
+    expect(questOf({ ...off, download: { ...dl, state: 'running', percent: 41 } })).toEqual({ id: 'model', percent: 41 });
+    for (const state of ['done', 'failed', 'cancelled', 'interrupted'] as const) expect(questOf({ ...off, download: { ...dl, state, percent: 41 } })).toBeNull();
+    expect(questOf({ ...off, install: { state: 'running', card: null, cause: null, message: null, startedAt: null, approvedAt: null } })).toEqual({ id: 'engine', percent: null });
+    expect(questOf({ ...off, task: { kind: 'waiting_approval', text: '' } })).toBeNull();
+    expect([null, 0, 24, 25, 50, 99, 100].map(quarterOf)).toEqual([0, 0, 0, 1, 2, 3, 3]);
+  });
+});
+
 describe('every trouble has a next step', () => {
   const none = { online: true, probeError: null, install: null, download: null };
   const failed = { state: 'failed' as const, model: 'm', completedBytes: 0, totalBytes: 1, percent: null, message: 'No space.' };
@@ -77,12 +89,13 @@ describe('every trouble has a next step', () => {
 });
 
 describe('the signature', () => {
-  it('each completed step plays the next note of the same motif, and the last one resolves it', () => {
-    expect([0, 1, 2, 3].map((n) => chimeNotes(n, false)[0].hz)).toEqual(SIGNATURE.slice(0, 4).map((n) => n.hz));
-    expect(chimeNotes(3, true).map((n) => n.hz)).toEqual(SIGNATURE.slice(4).map((n) => n.hz));
+  it('each completed step takes the motif one note further, and the last one plays it whole', () => {
+    const tune = SIGNATURE.map((n) => n.hz);
+    expect([0, 1, 2, 3].map((n) => payoffNotes(n, false).map((x) => x.hz))).toEqual([1, 2, 3, 4].map((n) => tune.slice(0, n)));
+    expect(payoffNotes(3, true).map((n) => n.hz)).toEqual(tune);
   });
   it('a PC without a sound device is silent, not broken', () => {
     const s = createSetupSound(false, () => { throw new Error('no device'); });
-    expect(() => { s.signature(); s.tick(0); s.cast(0, false); s.trouble(); s.setMuted(true); s.hush(); s.dispose(); }).not.toThrow();
+    expect(() => { s.signature(); s.tick(0); s.begin(); s.hold(true); s.payoff(0, false); s.hold(false); s.trouble(); s.setMuted(true); s.hush(); s.dispose(); }).not.toThrow();
   });
 });

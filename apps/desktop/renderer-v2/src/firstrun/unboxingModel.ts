@@ -118,6 +118,33 @@ export const CELEBRATION: Record<MilestoneId, string> = {
   first_task: 'First task done and checked.',
 };
 
+// ---- The drama ----
+
+/** What is really being worked on now: a spell runs exactly as long as this is not null. `percent` only where the work reports one. */
+export interface Quest { id: MilestoneId; percent: number | null }
+export function questOf(o: { quick: MilestoneId | null; install: InstallStatus | null; download: DownloadStatus | null; task: FirstTaskView | null }): Quest | null {
+  if (o.task?.kind === 'running') return { id: 'first_task', percent: null };
+  if (o.install?.state === 'running') return { id: 'engine', percent: null };
+  if (o.download?.state === 'running') return { id: 'model', percent: o.download.percent };
+  return o.quick ? { id: o.quick, percent: null } : null;
+}
+/** The quarter a real percentage has passed (0 to 3): each new one is worth a wave of the wand. */
+export const quarterOf = (percent: number | null): number => (percent === null ? 0 : Math.min(3, Math.floor(percent / 25)));
+
+/** From the wand going up to its light leaving (ms): the length of the raise clip plus the first beat of the cast. */
+export const CAST_LEAVES_MS = 1400;
+/** How often he casts again while something long is running. */
+export const CHANNEL_EVERY_MS = 6500;
+export const PAYOFF_MS = 4400;
+
+/** His lines. They carry the mood and never a fact: what is done, and how far, is said by CELEBRATION and the panel. */
+export const LINES: Record<MilestoneId, { begin: string; during: readonly string[]; done: string }> = {
+  engine: { begin: 'Engine… hear my call.', during: ['Stay with me…', 'Still casting…', 'Don’t look away now…'], done: 'It lives.' },
+  model: { begin: 'And now… a mind.', during: ['Piece by piece…', 'Still casting…', 'Stay with me…'], done: 'I can think.' },
+  workspace: { begin: 'A home for everything we make.', during: ['Almost…'], done: 'We have a home.' },
+  first_task: { begin: 'Watch closely. This one is for you.', during: ['Concentrating…', 'Hold your breath…'], done: 'Our very first one.' },
+};
+
 /** Whether the step on screen has what it is for, so its button can say "Next" or, honestly, "Continue without this". */
 export function stepSatisfied(step: StepId, r: SetupReadiness | null): boolean {
   if (!r) return false;

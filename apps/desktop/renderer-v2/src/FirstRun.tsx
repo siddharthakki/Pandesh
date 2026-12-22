@@ -9,11 +9,12 @@ import {
   DEFERRED_PERMISSIONS_NOTE, micCheckResultText, voiceCheckLine, type MicCheckState,
 } from './firstRunModel';
 import {
-  AWAKENING, CELEBRATION, HANDOVER_MS, INTRODUCTION, OLLAMA_DOWNLOAD_URL, SCAN_LABELS, actFor, beatAt, engineRoute, farewell, installElapsed, milestones, motionFor, newlyDone, openingAct, reached,
-  scanAnnouncement, scanRows, scanVerdict, skipsStarter, stepSatisfied, tooSlow, troublesFor, type Act, type Beat, type InstallReply, type InstallStatus, type Milestone, type Motion,
+  AWAKENING, CAST_LEAVES_MS, CELEBRATION, CHANNEL_EVERY_MS, HANDOVER_MS, LINES, PAYOFF_MS, quarterOf, questOf, INTRODUCTION, OLLAMA_DOWNLOAD_URL, SCAN_LABELS, actFor, beatAt, engineRoute, farewell, installElapsed, milestones, motionFor, newlyDone, openingAct, reached,
+  scanAnnouncement, scanRows, scanVerdict, skipsStarter, stepSatisfied, tooSlow, troublesFor, type Act, type Beat, type InstallReply, type InstallStatus, type Milestone, type MilestoneId, type Motion,
 } from './firstrun/unboxingModel';
 import { createMagicField, type FieldScene, type MagicField } from './firstrun/magicField';
 import { createSetupSound, readMuted, writeMuted, type SetupSound } from './firstrun/signature';
+import { createSpellLayer, type Point, type SpellLayer } from './firstrun/spellLayer';
 import { SetupPanda, type PandaCue } from './firstrun/SetupPanda';
 import { UNBOXING_CSS } from './firstrun/unboxingStyles';
 import { micProblem } from './wake';
@@ -21,8 +22,8 @@ import { micProblem } from './wake';
 const MOTION_KEY = 'pandesh.setup.motion';
 const savedMotion = (): string | null => { try { return localStorage.getItem(MOTION_KEY); } catch { return null; } };
 const systemReduced = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-/** The tip of the wand inside the panda's box (fractions), where the sparks come from. */
-const WAND_TIP = { real: { x: 0.33, y: 0.4 }, drawn: { x: 0.86, y: 0.36 } } as const;
+/** The tip of the wand inside the panda's box (fractions): as he casts, and while he holds it up. */
+const WAND_TIP = { real: { x: 0.33, y: 0.4 }, realUp: { x: 0.33, y: 0.235 }, drawn: { x: 0.86, y: 0.36 } } as const;
 
 const HEADINGS: Record<StepId, { title: string; lead: string }> = {
   pc: { title: 'Let me look at your PC', lead: 'Only a look. Nothing is changed and nothing leaves this PC.' },
@@ -82,17 +83,31 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     return () => { window.removeEventListener('resize', onSize); f?.dispose(); field.current = null; };
   }, [motion]);
 
+  // The spells have a canvas of their own, above the glass (firstrun/spellLayer.ts).
+  const spellCanvas = useRef<HTMLCanvasElement | null>(null);
+  const spells = useRef<SpellLayer | null>(null);
+  useEffect(() => {
+    if (!spellCanvas.current) return;
+    const s = createSpellLayer(spellCanvas.current, motion); spells.current = s;
+    const onSize = () => s?.resize(); window.addEventListener('resize', onSize);
+    return () => { window.removeEventListener('resize', onSize); s?.dispose(); spells.current = null; };
+  }, [motion]);
+
   const [cue, setCue] = useState<{ name: PandaCue; n: number } | null>(null);
   const perform = (name: PandaCue) => setCue((c) => ({ name, n: (c?.n ?? 0) + 1 }));
   const [realPanda, setRealPanda] = useState(false);
   const later = useRef<number[]>([]);
   const after = (ms: number, fn: () => void) => { later.current.push(window.setTimeout(fn, ms)); };
   useEffect(() => () => later.current.forEach((t) => window.clearTimeout(t)), []);
-  const spark = (strength: number) => {
-    const b = pandaBox.current?.getBoundingClientRect(); if (!b) return;
-    const tip = realPanda ? WAND_TIP.real : WAND_TIP.drawn;
-    field.current?.burst(b.left + b.width * tip.x, b.top + b.height * tip.y, strength);
+  const wandTip = (up = false): Point | null => {
+    const b = pandaBox.current?.getBoundingClientRect(); if (!b || !b.width) return null;
+    const tip = realPanda ? (up ? WAND_TIP.realUp : WAND_TIP.real) : WAND_TIP.drawn;
+    return { x: b.left + b.width * tip.x, y: b.top + b.height * tip.y };
   };
+  const tipRef = useRef(wandTip); tipRef.current = wandTip;
+  const middleOf = (selector: string): Point | null => { const b = panel.current?.querySelector(selector)?.getBoundingClientRect(); return b && b.width ? { x: b.left + b.width / 2, y: b.top + b.height / 2 } : null; };
+  const starOf = (id: MilestoneId) => middleOf(`[data-star="${id}"] .ub-star`);
+  const spark = (strength: number) => { const p = wandTip(); if (p) field.current?.burst(p.x, p.y, strength); };
 
   const sparkRef = useRef(spark); sparkRef.current = spark;
 
@@ -138,7 +153,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   const [shown, setShown] = useState(0);
   const [announce, setAnnounce] = useState('');
   const scan = useCallback(async () => {
-    setScanning(true); setShown(0); setAnnounce('Scanning this PC.');
+    setScanning(true); setShown(0); setAnnounce('Scanning this PC.'); perform('begin');
     const x = await look();
     if (!alive.current) return;
     setScanning(false);
@@ -151,6 +166,8 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     if (act !== 'discovery' || shown === 0) return;
     if (motion === 'still') { if (shown < SCAN_LABELS.length) setShown(SCAN_LABELS.length); return; }
     sound.current?.tick(shown - 1);
+    const tip = tipRef.current(); const row = middleOf(`[data-row="${SCAN_LABELS[shown - 1].id}"] .k`);
+    if (tip && row) spells.current?.bolt(tip, row, 0.35);
     if (shown >= SCAN_LABELS.length) return;
     const t = window.setTimeout(() => setShown((n) => n + 1), 430);
     return () => window.clearTimeout(t);
@@ -163,25 +180,41 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   }, [act, scanning, motion]);
 
   // ---- Act 3: the steps ----
-  const useModel = async (ref: string) => {
-    setBusy(true); setNotice(null); perform('raise');
-    try { await api.selectModel(ref); await look(); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) setBusy(false); }
+
+  // Every one of them starts with a wave of the wand: light gathers at its tip, then flies to the star of what was asked for.
+  const [line, setLine] = useState<string | null>(null);
+  const [quick, setQuick] = useState<MilestoneId | null>(null);
+  const leaves = useRef(0);
+  const flight = useRef(0);
+  const begin = (id: MilestoneId, say: string = LINES[id].begin) => {
+    perform('begin'); setLine(say); window.clearTimeout(flight.current);
+    if (motion === 'still') return;
+    leaves.current = Date.now() + CAST_LEAVES_MS + 450;
+    const tip = wandTip(true); if (tip) spells.current?.charge(tip, CAST_LEAVES_MS);
+    flight.current = window.setTimeout(() => { const a = tipRef.current(); const b = starOf(id); if (a && b) spells.current?.bolt(a, b); field.current?.burst(a?.x ?? 0, a?.y ?? 0, a ? 0.35 : 0); }, CAST_LEAVES_MS);
+  };
+  const cast = (id: MilestoneId) => { sound.current?.begin(); begin(id); };
+  useEffect(() => () => window.clearTimeout(flight.current), []);
+  /** `ofDownload`: the last beat of a download that already had its spell, so no second one starts. */
+  const useModel = async (ref: string, ofDownload = false) => {
+    setBusy(true); setNotice(null); if (!ofDownload) { setQuick('model'); cast('model'); }
+    try { await api.selectModel(ref); await look(); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) { setBusy(false); setQuick(null); } }
   };
   const useDocumentsFolder = async () => {
     if (!r) return;
-    setBusy(true); setNotice(null); perform('raise');
+    setBusy(true); setNotice(null); setQuick('workspace'); cast('workspace');
     try {
       const folder = await api.createDefaultWorkspaceFolder();
       await api.useWorkspace(folder, { read: true, write: true }, 'picker');
       await look();
-    } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) setBusy(false); }
+    } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) { setBusy(false); setQuick(null); } }
   };
   const pickOther = async () => {
     setBusy(true); setNotice(null);
     try {
       const picked = await api.chooseFolder({ title: 'Choose a folder for Pandesh', purpose: 'workspace' });
-      if (picked) { await api.useWorkspace(picked.folder, { read: true, write: true }, 'picker'); await look(); }
-    } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) setBusy(false); }
+      if (picked) { setQuick('workspace'); cast('workspace'); await api.useWorkspace(picked.folder, { read: true, write: true }, 'picker'); await look(); }
+    } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) { setBusy(false); setQuick(null); } }
   };
 
   // Roadmap R6 — progressive permissions: the microphone prompt happens here, only when the user runs the voice check.
@@ -197,8 +230,8 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   };
 
   const connect = async (e: { id: string; label: string; baseUrl: string }) => {
-    setBusy(true); setNotice(null); perform('raise');
-    try { const res = await api.setupCall('/v1/setup/engines', 'POST', { id: e.id, baseUrl: e.baseUrl, label: e.label }) as ConnectResult; setNotice(connectNotice(e.label, res)); await look(); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) setBusy(false); }
+    setBusy(true); setNotice(null); setQuick('engine'); cast('engine');
+    try { const res = await api.setupCall('/v1/setup/engines', 'POST', { id: e.id, baseUrl: e.baseUrl, label: e.label }) as ConnectResult; setNotice(connectNotice(e.label, res)); await look(); } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) { setBusy(false); setQuick(null); } }
   };
 
   // Setup Doctor: what is missing and a safe way forward. Null while it looks.
@@ -241,7 +274,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     try { const res = await api.setupCall(path, 'POST', body) as InstallReply; setInstall(res.status); setNow(Date.now()); if (!res.ok && res.status.state !== 'failed' && res.reason) setNotice({ text: res.reason, error: true }); }
     catch (err) { setNotice({ text: errorText(err), error: true }); } finally { if (alive.current) setBusy(false); }
   };
-  const answerInstall = (approved: boolean) => { if (approved) perform('raise'); if (install?.card) void installCall('/v1/setup/install/decide', { id: install.card.id, approved }); };
+  const answerInstall = (approved: boolean) => { if (approved) cast('engine'); if (install?.card) void installCall('/v1/setup/install/decide', { id: install.card.id, approved }); };
   const stopInstall = async () => { try { setInstall(await api.setupCall('/v1/setup/install/cancel', 'POST') as InstallStatus); } catch (err) { setNotice({ text: errorText(err), error: true }); } };
 
   const [starters, setStarters] = useState<StarterModel[] | null>(null);
@@ -261,20 +294,20 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
         // The person chose this model to download; with no working model chosen yet, it is the one to use.
         const seen = await look();
         const mine = seen && !seen.model.usable ? seen.usableModels.find((m) => m.model === d.model) : undefined;
-        if (mine) await useModel(mine.ref);
+        if (mine) await useModel(mine.ref, true);
       }).catch(() => undefined);
     }, 1500);
     return () => window.clearInterval(t);
   }, [dl?.state, look]); // eslint-disable-line react-hooks/exhaustive-deps
   const startDownload = async (model: string) => {
-    setNotice(null); perform('raise');
+    setNotice(null); cast('model');
     try { const res = await api.setupCall('/v1/setup/download', 'POST', { model, approved: true }) as { started: boolean; reason?: string; status: DownloadStatus }; setDl(res.status); if (!res.started && res.reason && res.status.state !== 'failed') setNotice({ text: res.reason, error: true }); } catch (err) { setNotice({ text: errorText(err), error: true }); }
   };
   const cancelDownload = async () => { try { setDl(await api.setupCall('/v1/setup/download/cancel', 'POST') as DownloadStatus); } catch (err) { setNotice({ text: errorText(err), error: true }); } };
 
   const [task, setTask] = useState<FirstTaskView | null>(null);
   const tryIt = async () => {
-    setTask({ kind: 'running', text: 'Sending the request…' }); perform('raise');
+    setTask({ kind: 'running', text: 'Sending the request…' }); cast('first_task');
     try {
       const sent = await api.submitTask(firstTaskGoal(new Date().toISOString().slice(0, 10)));
       for (let i = 0; i < 200; i += 1) {
@@ -289,22 +322,54 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     } catch (err) { setTask({ kind: 'not_verified', text: errorText(err) }); }
   };
 
-  // ---- A spell for each step that really completed ----
+  // ---- While something really runs, the spell holds: light flows to its star, and he casts again now and then ----
+  const quest = questOf({ quick, install, download: dl, task });
+  const questId = act === 'magic' ? quest?.id ?? null : null;
+  const long = questId !== null && quick === null;
+  useEffect(() => {
+    if (!long || !questId) return;
+    sound.current?.hold(true);
+    const flow = window.setTimeout(() => spells.current?.stream({ from: () => tipRef.current(), to: () => starOf(questId) }), motion === 'still' ? 0 : CAST_LEAVES_MS + 300);
+    let n = 0; const again = window.setInterval(() => { const say = LINES[questId].during; begin(questId, say[n % say.length]); n += 1; }, CHANNEL_EVERY_MS);
+    return () => { window.clearTimeout(flow); window.clearInterval(again); spells.current?.stream(null); sound.current?.hold(false); };
+  }, [long, questId, motion]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Each real quarter of a download earns a wave of its own.
+  const quarter = long ? quarterOf(quest?.percent ?? null) : 0;
+  const lastQuarter = useRef(0);
+  useEffect(() => { if (questId && quarter > lastQuarter.current) begin(questId, quarter === 2 ? 'Halfway there…' : quarter === 3 ? 'Nearly…' : 'It’s coming…'); lastQuarter.current = quarter; }, [quarter]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- A payoff for each step that really completed ----
   const marks = useMemo(() => milestones(r, task), [r, task]);
   const seen = useRef<Milestone[] | null>(null);
-  const [fresh, setFresh] = useState<string | null>(null);
+  const [payoff, setPayoff] = useState<{ title: string; fact: string } | null>(null);
+  /** Done, but the light he sent is still on its way: the star waits for it (a second at most). Screen readers are told at once. */
+  const [landing, setLanding] = useState<readonly MilestoneId[]>([]);
   useEffect(() => {
     if (!r) return;
     // What the scan finds was here already: it is lit, without applause.
     if (act !== 'magic') { seen.current = marks; return; }
     const done = newlyDone(seen.current, marks); seen.current = marks;
     if (!done.length) return;
-    const text = done.map((id) => CELEBRATION[id]).join(' ');
-    setFresh(text); setAnnounce(text);
-    perform('cast'); sound.current?.cast(marks.filter((m) => m.done).length - 1, marks.every((m) => m.done));
-    after(motion === 'still' ? 0 : 420, () => sparkRef.current(1));
+    const fact = done.map((id) => CELEBRATION[id]).join(' '); const id = done[done.length - 1];
+    const count = marks.filter((m) => m.done).length; const last = count === marks.length;
+    setAnnounce(fact); setLanding(done);
+    after(motion === 'still' ? 0 : Math.max(0, leaves.current - Date.now()), () => {
+      perform(last ? 'triumph' : 'payoff'); sound.current?.payoff(count - 1, last); setLine(null); setPayoff({ title: LINES[id].done, fact });
+      if (motion === 'still') { setLanding([]); return; }
+      after(420, () => { sparkRef.current(1); const star = starOf(id); const tip = tipRef.current(); if (star && tip) spells.current?.bolt(tip, star, 1.3); });
+      after(880, () => { setLanding([]); const star = starOf(id); if (star) spells.current?.burst(star, last ? 120 : 60); });
+    });
   }, [marks, act]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (!fresh) return; const t = window.setTimeout(() => setFresh(null), 5200); return () => window.clearTimeout(t); }, [fresh]);
+  // The scene ends by itself, or with the first click or key: it never makes anyone wait.
+  useEffect(() => {
+    if (!payoff) return;
+    const end = () => setPayoff(null); const t = window.setTimeout(end, PAYOFF_MS);
+    window.addEventListener('pointerdown', end, true); window.addEventListener('keydown', end, true);
+    return () => { window.clearTimeout(t); window.removeEventListener('pointerdown', end, true); window.removeEventListener('keydown', end, true); };
+  }, [payoff]);
+  useEffect(() => { if (!line || questId) return; const t = window.setTimeout(() => setLine(null), 3200); return () => window.clearTimeout(t); }, [line, questId]);
+  /** The spell comes apart: nothing more flies, and he shrugs. */
+  const fizzle = () => { window.clearTimeout(flight.current); leaves.current = 0; setLine(null); const p = tipRef.current(); if (p) spells.current?.fizzle(p); sound.current?.trouble(); perform('fail'); };
 
   // ---- Trouble: said once, with its next step ----
   const [online, setOnline] = useState(() => navigator.onLine !== false);
@@ -313,11 +378,11 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   const troubleIds = troubles.map((t) => t.id).join();
   const lastTrouble = useRef('');
   useEffect(() => {
-    if (troubleIds && troubleIds !== lastTrouble.current) { sound.current?.trouble(); perform('fail'); }
+    if (troubleIds && troubleIds !== lastTrouble.current) fizzle();
     lastTrouble.current = troubleIds;
   }, [troubleIds]);
 
-  useEffect(() => { if (notice?.error || task?.kind === 'not_verified') { sound.current?.trouble(); perform('fail'); } }, [notice, task?.kind]);
+  useEffect(() => { if (notice?.error || task?.kind === 'not_verified') fizzle(); }, [notice, task?.kind]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- Leaving ----
   const skip = () => { sound.current?.hush(); void api.markSetupComplete(true).catch(() => undefined); onClose(false); };
@@ -326,11 +391,12 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   const finish = async () => {
     try { await api.markSetupComplete(true); } catch { /* the wizard still closes */ }
     if (!alive.current) return;
-    setNotice(null); setAct('handover'); show('leave'); perform('goodbye'); sound.current?.cast(3, true);
+    setNotice(null); setAct('handover'); show('leave'); perform('goodbye'); sound.current?.payoff(3, true); setPayoff(null); setLine(null);
     after(motion === 'still' ? 1200 : HANDOVER_MS, close);
   };
   const onEscape = () => {
     if (act === 'awakening') leaveIntro();
+    else if (payoff && act === 'magic') setPayoff(null);
     else if (act === 'handover') close();
     else if (step === 'engine' && install?.state === 'proposed') answerInstall(false);
     else skip();
@@ -356,7 +422,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   const introOn = act === 'awakening';
 
   return (
-    <div ref={panel} className={`unbox act-${act} m-${motion}${introOn ? beatClass(beat) : ''}`} data-act={act} data-motion={motion} role="dialog" aria-modal="true" aria-labelledby="firstrun-title">
+    <div ref={panel} className={`unbox act-${act} m-${motion}${introOn ? beatClass(beat) : ''}${payoff && act === 'magic' ? ' payoff' : ''}`} data-act={act} data-motion={motion} role="dialog" aria-modal="true" aria-labelledby="firstrun-title">
       <style>{UNBOXING_CSS}</style>
       <div className="ub-sky" aria-hidden="true"><i /><i /><i /></div>
       <canvas ref={canvas} className="ub-field" aria-hidden="true" />
@@ -387,7 +453,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
       {(act === 'discovery' || act === 'magic') && (
         <main className="ub-glass" key={act}>
           <ol className="ub-path" aria-label="What is set up">
-            {marks.map((m) => <li key={m.id} className={m.done ? 'done' : ''}><span className="ub-star" aria-hidden="true" /><span>{m.label}<span className="sr-only">{m.done ? ': done' : ': not yet'}</span></span></li>)}
+            {marks.map((m) => <li key={m.id} data-star={m.id} className={m.done && !landing.includes(m.id) ? 'done' : questId === m.id || landing.includes(m.id) ? 'casting' : ''}>{questId === m.id && <span className={`ub-ring${quest?.percent === null ? ' turns' : ''}`} style={{ '--p': quest?.percent ?? 0 } as React.CSSProperties} aria-hidden="true" />}<span className="ub-star" aria-hidden="true" /><span>{m.label}<span className="sr-only">{m.done ? ': done' : ': not yet'}</span></span></li>)}
           </ol>
           <div className="ub-body" key={step}>
             <p className="ub-step">Step {idx + 1} of {STEPS.length}: {STEPS[idx].label}</p>
@@ -556,7 +622,9 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
           </div>
         </main>
       )}
-      {fresh && act === 'magic' && <p className="ub-cheer" aria-hidden="true">{fresh}</p>}
+      {line && !payoff && act === 'magic' && <p className="ub-line" key={line} aria-hidden="true">“{line}”</p>}
+      {payoff && act === 'magic' && <p className="ub-title" aria-hidden="true"><b>{payoff.title}</b><span>{payoff.fact}</span></p>}
+      <canvas ref={spellCanvas} className="ub-spells" aria-hidden="true" />
 
       {act !== 'handover' && (
         <div className="ub-bar" role="group" aria-label="Setup controls">

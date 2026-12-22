@@ -63,7 +63,10 @@ const press = async (name: string | RegExp) => { fireEvent.click(screen.getByRol
 const stage = () => screen.getByRole('dialog').dataset.act;
 const lit = () => screen.getAllByRole('listitem').filter((l) => l.textContent?.endsWith(': done')).map((l) => l.textContent!.replace(': done', ''));
 const said = () => screen.getByTestId('unbox-announce').textContent;
-const cast = () => document.querySelector('.ub-drawn')?.classList.contains('do-cast') ?? false;
+const does = (cue: string) => document.querySelector('.ub-drawn')?.classList.contains(`do-${cue}`) ?? false;
+const cast = () => does('payoff') || does('triumph');
+const dialog = () => screen.getByRole('dialog');
+const casting = () => [...document.querySelectorAll('.ub-path .casting')].map((e) => (e as HTMLElement).dataset.star);
 async function open(startStep?: StepId) { const onClose = vi.fn(); render(React.createElement(FirstRun, { initial: null, startStep, onClose })); await pass(0); return onClose; }
 
 describe('act 1: the awakening', () => {
@@ -169,14 +172,14 @@ describe('act 3: the magic', () => {
     download = { ...download, state: 'failed', message: 'Connection reset.' }; await pass(2000);
     expect(screen.getByRole('alert').textContent).toContain('Connection reset.'); expect(lit()).toEqual(['Engine']);
     await press('Continue download'); pc.models = ['small:4b']; download = { ...download, state: 'done', percent: 100 }; await pass(2000);
-    expect(bridge.selectModel).toHaveBeenCalledWith('small:4b'); expect(lit()).toEqual(['Engine', 'Model']); expect(cast()).toBe(true);
+    expect(bridge.selectModel).toHaveBeenCalledWith('small:4b'); await pass(1000); expect(lit()).toEqual(['Engine', 'Model']); expect(cast()).toBe(true);
   });
   it('what this PC already had is lit without a spell', async () => {
     pc = { ...pc, engine: true, models: ['m'], selected: 'm' };
     await open(); await press('Skip intro'); await pass(3000); await press('Next');
     expect(lit()).toEqual(['Engine', 'Model']); expect(cast()).toBe(false);
     await press('Next'); expect(screen.getByText(/Step 4 of 6/)).toBeTruthy(); // the starter download is passed over
-    await press('Use Documents\\Pandesh'); expect(lit()).toEqual(['Engine', 'Model', 'Folder']); expect(cast()).toBe(true);
+    await press('Use Documents\\Pandesh'); expect(does('begin')).toBe(true); await pass(3000); expect(lit()).toEqual(['Engine', 'Model', 'Folder']); expect(cast()).toBe(true);
   });
   it('the first task lights only when it was verified; then the handover ends in the chat', async () => {
     pc = { engine: true, models: ['m'], selected: 'm', folder: 'C:\\x', gpu: true };
@@ -184,9 +187,30 @@ describe('act 3: the magic', () => {
     judged = { status: 'completed', outcome: { state: 'executed_unverified', cause: null, reason: 'No file.' } }; await pass(1600);
     expect(screen.getByText(/Not checked/)).toBeTruthy(); expect(lit()).not.toContain('First task');
     judged = { status: 'completed', outcome: { state: 'verified', cause: null, reason: null } }; await press('Try it again'); await pass(1600);
-    expect(lit()).toContain('First task');
+    expect(lit()).toContain('First task'); await pass(2500); expect(does('triumph')).toBe(true);
     await press('Start using Pandesh'); expect(stage()).toBe('handover'); expect(bridge.markSetupComplete).toHaveBeenCalledWith(true); expect(onClose).not.toHaveBeenCalled();
     await pass(4000); expect(onClose).toHaveBeenCalledTimes(1); expect(onClose).toHaveBeenCalledWith(true);
+  });
+  it('the wand starts the work, the ring is the real percentage, each real quarter earns a wave, and the scene ends at a key', async () => {
+    pc.engine = true; const onClose = await open('starter'); await pass(0); await press(/Download small:4b/);
+    expect(does('begin')).toBe(true); expect(casting()).toEqual(['model']); expect(dialog().classList.contains('payoff')).toBe(false);
+    const ring = () => (document.querySelector('.ub-ring') as HTMLElement).style.getPropertyValue('--p'); const line = () => document.querySelector('.ub-line')?.textContent;
+    expect(ring()).toBe('38'); await pass(60_000); expect(ring()).toBe('38'); expect(casting()).toEqual(['model']); // however long the show runs, nothing advances
+    download = { ...download, percent: 55 }; await pass(1600); expect(ring()).toBe('55'); expect(line()).toContain('Halfway');
+    pc.models = ['small:4b']; download = { ...download, state: 'done', percent: 100 }; await pass(3400);
+    expect(said()).toBe('A model is ready to think with.'); expect(dialog().classList.contains('payoff')).toBe(true); expect(casting()).toEqual([]);
+    fireEvent.keyDown(window, { key: 'Escape' }); await pass(0);
+    expect(dialog().classList.contains('payoff')).toBe(false); expect(onClose).not.toHaveBeenCalled(); expect(stage()).toBe('magic');
+  });
+  it('an install shows no percentage, and a failure ends the spell without a payoff', async () => {
+    await open('engine'); await pass(0); await press(/Set up Ollama/); expect(casting()).toEqual([]); await press(/^Install Ollama/); await pass(8000);
+    expect(document.querySelector('.ub-ring.turns')).toBeTruthy(); expect(casting()).toEqual(['engine']);
+    install = { ...install, state: 'failed', message: 'No.' }; await pass(6000);
+    expect(casting()).toEqual([]); expect(does('fail')).toBe(true); expect(dialog().classList.contains('payoff')).toBe(false);
+  });
+  it('without effects the same work is started, shown and finished, with nothing in between', async () => {
+    reduced = true; pc = { ...pc, engine: true, models: ['m'], selected: 'm' }; await open('workspace'); await press('Use Documents\\Pandesh'); await pass(10);
+    expect(lit()).toContain('Folder'); expect(document.querySelector('.ub-title')?.textContent).toContain('Your folder is set.');
   });
   it('without a model it cannot pretend to be finished', async () => {
     await open('try'); expect((screen.getByRole('button', { name: 'Start using Pandesh' }) as HTMLButtonElement).disabled).toBe(true); expect(screen.getByText(/needs a model first/)).toBeTruthy();

@@ -44,11 +44,13 @@ export const UNBOXING_CSS = `
 .m-full .ub-drawn-eyes{animation:ub-blink 5.2s infinite;transform-origin:150px 121px}
 @keyframes ub-blink{0%,95%,100%{transform:none}97.5%{transform:scaleY(.08)}}
 .ub-drawn-wand{transform-origin:214px 226px}
-.m-full .do-cast .ub-drawn-wand,.m-light .do-cast .ub-drawn-wand{animation:ub-cast 1.2s cubic-bezier(.3,.7,.2,1)}
+.m-full .do-payoff .ub-drawn-wand,.m-light .do-payoff .ub-drawn-wand,.m-full .do-triumph .ub-drawn-wand,.m-light .do-triumph .ub-drawn-wand{animation:ub-cast 1.2s cubic-bezier(.3,.7,.2,1),ub-wave 1.4s ease-in-out 1.5s 2}
+.m-full .do-triumph,.m-light .do-triumph,.m-full .do-payoff,.m-light .do-payoff{animation:ub-hop .7s cubic-bezier(.3,.6,.3,1) 1.2s 2}
+@keyframes ub-hop{40%{transform:translateY(-20px)}}
 @keyframes ub-cast{25%{transform:rotate(30deg)}48%{transform:rotate(-46deg) scale(1.05)}70%{transform:rotate(-34deg)}}
 .m-full .do-entrance .ub-drawn-wand,.m-light .do-entrance .ub-drawn-wand{animation:ub-cast 1.4s cubic-bezier(.3,.7,.2,1) .9s,ub-wave 1.6s ease-in-out 2.5s}
-.m-full .do-raise .ub-drawn-wand,.m-light .do-raise .ub-drawn-wand{animation:ub-raise 1s ease-out}
-@keyframes ub-raise{50%,80%{transform:rotate(-24deg)}}
+.m-full .do-begin .ub-drawn-wand,.m-light .do-begin .ub-drawn-wand{animation:ub-call 2.3s cubic-bezier(.4,.1,.2,1)}
+@keyframes ub-call{12%{transform:rotate(22deg)}30%{transform:rotate(-20deg)}42%{transform:rotate(-8deg)}54%{transform:rotate(-26deg)}62%{transform:rotate(44deg) scale(1.06)}78%{transform:rotate(34deg)}}
 .m-full .do-goodbye .ub-drawn-wand,.m-light .do-goodbye .ub-drawn-wand{animation:ub-wave 1.6s ease-in-out}
 @keyframes ub-wave{20%,60%{transform:rotate(-20deg)}40%,80%{transform:rotate(9deg)}}
 .m-full .do-fail .ub-drawn-wand,.m-light .do-fail .ub-drawn-wand{animation:ub-droop 1.4s ease-in-out}
@@ -90,6 +92,31 @@ export const UNBOXING_CSS = `
 .ub-path li.done .ub-star{background:linear-gradient(140deg,#fff,#7ef7e6 45%,#a48bff);animation:ub-light 1.1s cubic-bezier(.2,.9,.2,1) backwards}
 .ub-path li.done::after{content:"";position:absolute;top:-9px;left:50%;width:38px;height:38px;margin-left:-19px;border-radius:50%;background:radial-gradient(circle,rgba(64,232,214,.42),rgba(64,232,214,0) 68%)}
 @keyframes ub-light{from{transform:scale(.2) rotate(-90deg)}45%{transform:scale(1.9) rotate(20deg)}}
+
+/* A spell in progress: the ring is the work's own percentage where it reports one, else it only turns. */
+.ub-ring{position:absolute;top:-9px;left:50%;width:38px;height:38px;margin-left:-19px;border-radius:50%;background:conic-gradient(var(--teal),var(--violet) calc(var(--p)*1%),rgba(150,175,255,.2) calc(var(--p)*1%));-webkit-mask:radial-gradient(circle,transparent 15px,#000 16px);mask:radial-gradient(circle,transparent 15px,#000 16px)}
+.ub-ring.turns{background:conic-gradient(rgba(64,232,214,0),var(--teal))}
+.m-full .ub-ring.turns,.m-light .ub-ring.turns{animation:ub-turn 1.6s linear infinite}
+@keyframes ub-turn{to{transform:rotate(1turn)}}
+.ub-path li.casting{color:var(--ink)}
+.ub-path li.casting .ub-star{background:linear-gradient(140deg,#cfd6ff,#8f7bff)}
+.m-full .ub-path li.casting .ub-star{animation:ub-throb 1.3s ease-in-out infinite}
+@keyframes ub-throb{50%{transform:scale(1.45)}}
+
+/* The payoff: the frame narrows like a film, the page steps back, and he has the scene. Any click or key ends it. */
+.ub-spells{position:absolute;inset:0;width:100%;height:100%;z-index:8;pointer-events:none}
+.unbox::before,.unbox::after{content:"";position:absolute;z-index:9;left:0;right:0;height:6.2vh;background:#000;pointer-events:none;transition:transform .7s cubic-bezier(.3,.7,.2,1)}
+.unbox::before{top:0;transform:translateY(-101%)}.unbox::after{bottom:0;transform:translateY(101%)}
+.unbox.payoff::before,.unbox.payoff::after{transform:none}
+.ub-body,.ub-nav,.ub-bar{transition:opacity .6s}
+.payoff .ub-body{opacity:.1}.payoff .ub-nav{opacity:0}.payoff .ub-bar{opacity:0}
+.ub-panda{transition:transform 3.6s cubic-bezier(.15,.6,.2,1)}
+.payoff .ub-panda{transform:scale(1.13)}
+.ub-title{position:absolute;z-index:10;left:0;right:0;bottom:10vh;margin:0!important;text-align:center;pointer-events:none;text-shadow:0 2px 30px #04050d,0 0 60px #04050d}
+.ub-title b{display:block;font-size:clamp(34px,5.2vw,74px);font-weight:250;line-height:1.1;letter-spacing:-.02em;color:#fff;text-shadow:0 0 34px rgba(255,170,214,.65),0 2px 40px #04050d}
+.ub-title span{display:block;margin-top:8px;font-size:17px;color:#d8fff9}
+.ub-title b{animation:ub-reveal 1.5s cubic-bezier(.15,.7,.2,1) .4s backwards}.ub-title span{animation:ub-reveal 1s ease 1.2s backwards}
+@keyframes ub-reveal{from{opacity:0;letter-spacing:.14em;filter:blur(12px)}}
 
 /* Buttons */
 .ub-btn{font:inherit;font-size:14.5px;color:var(--ink);background:rgba(150,175,255,.1);border:1px solid rgba(150,175,255,.26);border-radius:12px;padding:9px 18px;cursor:pointer;transition:background .2s,border-color .2s,box-shadow .2s,transform .12s}
@@ -149,7 +176,7 @@ export const UNBOXING_CSS = `
 .ub-list{margin:0;padding:0;list-style:none}.ub-list li{padding:7px 0;border-bottom:1px solid rgba(150,175,255,.1);color:var(--soft)}
 .ub-list strong{color:var(--ink);font-weight:560}.ub-list .ok strong{color:#a9f7ea}.ub-list .need strong{color:#ffdca6}
 .ub-more{margin-top:14px;color:var(--soft);font-size:14px}.ub-more summary{cursor:pointer;color:var(--ink);padding:4px 0}.ub-more ul{padding-left:18px}.ub-more li{margin-bottom:8px}
-.ub-cheer{position:absolute;z-index:6;left:calc(23vw - 170px);width:340px;bottom:5vh;margin:0!important;text-align:center;font-size:18px;color:#d8fff9;text-shadow:0 0 24px rgba(64,232,214,.7);animation:ub-arrive .7s cubic-bezier(.2,.8,.2,1) .35s backwards}
+.ub-line{position:absolute;z-index:6;left:calc(23vw - 170px);width:340px;bottom:5vh;margin:0!important;text-align:center;font-size:19px;font-style:italic;color:#e9e4ff;text-shadow:0 0 24px rgba(150,120,255,.9);animation:ub-arrive .7s cubic-bezier(.2,.8,.2,1) backwards}
 
 /* The handover: he waves, then heads for the corner of the screen. */
 .act-handover .ub-panda-at{transform-origin:50% 100%}
@@ -158,7 +185,7 @@ export const UNBOXING_CSS = `
 
 @media (max-width:900px),(max-height:560px){
   .ub-glass{left:18px;right:18px;top:64px;bottom:18px;max-width:none}
-  .act-discovery .ub-panda-at,.act-magic .ub-panda-at,.ub-cheer{display:none}
+  .act-discovery .ub-panda-at,.act-magic .ub-panda-at,.ub-line{display:none}
   .act-discovery .ub-word,.act-magic .ub-word{display:none}
   .ub-body,.ub-nav,.ub-path{padding-left:20px;padding-right:20px}
 }
