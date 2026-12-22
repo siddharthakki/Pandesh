@@ -40,6 +40,13 @@ describe('a real workbook as text', () => {
       '## Sheet: Hidden (hidden in Excel) (rows 1-1, 1 column)', 'row 1: kept', '', '## Sheet: Empty (empty)', '',
     ]);
   });
+  it('numbers with the 15 digits Excel shows', async () => {
+    const text = await xlsxToText(await book('digits.xlsx', (wb) => {
+      wb.addWorksheet('N').addRow([94.94999999999999, { formula: '0.1+0.2', result: 0.30000000000000004 }, 123456789012345, -0.05, 1e-7]);
+    }));
+    expect(text).toContain('row 1: 94.95\t0.3\t123456789012345\t-0.05\t1e-7');
+  });
+
   it('a merged area gives its value once', async () => {
     const text = await xlsxToText(await book('merged.xlsx', (wb) => { const s = wb.addWorksheet('M'); s.getCell('A1').value = 'Total'; s.mergeCells('A1:C2'); s.getCell('D2').value = 7; }));
     expect(text).toContain('row 1: Total\nrow 2: \t\t\t7');

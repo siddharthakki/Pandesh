@@ -64,7 +64,8 @@ function cellText(v: unknown): string {
     if (o.text !== undefined) return cellText(o.text);
     return '';
   }
-  const text = String(v).replace(/[\t\r\n]+/g, ' ');
+  // Excel keeps 15 significant digits: 94.95, not the 94.94999999999999 the file holds.
+  const text = (typeof v === 'number' ? String(Number(v.toPrecision(15))) : String(v)).replace(/[\t\r\n]+/g, ' ');
   return text.length > MAX_CELL_CHARS ? `${text.slice(0, MAX_CELL_CHARS)}… [${text.length - MAX_CELL_CHARS} more characters]` : text;
 }
 
