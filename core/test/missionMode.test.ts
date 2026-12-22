@@ -30,5 +30,17 @@ describe('the user gives a list of jobs to be worked through', () => {
   it.each([
     'What do you think of these three jobs?' + JOBS, 'Do not start yet, I only want to show you the list:' + JOBS + '\nWork through this list tomorrow.', 'Translate this list into German:' + JOBS,
     'Work through this list with me.', 'I am out of milk. Which shop is open?', 'Compare the hotels one after another and tell me which is best.', 'Explain step by step what overnight oats are.', '',
+    // Questions with points under them: the answer was lost to "a list of jobs" (review of 2026-12-22).
+    'I am out of ideas for the party. Which is better?\n- a barbecue in the garden\n- a dinner at the new Italian place',
+    'Remind me of these when I get back:\n- call the plumber about the leak\n- pay the electricity bill', 'Remind me of these when I get back:\n- clean the car inside\n- fix the shelf in the hall',
+    'What does "overnight oats" need?\n- how much milk per portion\n- can I use frozen berries',
+    'Here is my packing list, anything missing? I am going away on Friday.\n1. passport and tickets\n2. charger and adapter', "I'm going away on Friday, check my packing list:\n1. passport and tickets\n2. charger and adapter",
+    'Explain these two one after another, please:\n- what a mutex is in an OS\n- what a semaphore is in an OS', 'What should I do first when I am back?\n- clean the car inside\n- fix the shelf in the hall',
+    'I am out of milk and eggs, what can I cook?\n- write me something quick\n- make it without meat',
   ])('no: %s', (text) => { expect(wantsListWork(text)).toBe(false); });
+
+  it.each([
+    "I'm out tonight.\n- sort the photos by year\n- put the invoices into a workbook", 'While I am away, do these:\n- the invoices of November\n- the summary for the tax office',
+    'Overnight, please:\n1. **Convert** the videos to mp4\n2. **Rename** them by date', 'One after another, please:\n- summarise report.docx\n- translate the summary into German',
+  ])('yes, the lines are the jobs: %s', (text) => { expect(wantsListWork(text)).toBe(true); });
 });

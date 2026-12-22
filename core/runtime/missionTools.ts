@@ -185,17 +185,33 @@ export function wantsBackgroundWork(request: string | null | undefined, state: {
  * The user gives several numbered jobs and says to work through them, or that they will be away meanwhile. Done in the chat, the first card
  * would wait for a person who is not there (live 2026-12-22: "work through this list ... I will not be here" stopped after a minute at the card
  * for the first of twelve files). A list asks once at its start. At least two numbered jobs, each on its own line: a question that contains
- * the word "list" is none.
+ * the word "list" is none. That the person is away, or wants things "one after another", counts only when there is work: lines that are jobs, or
+ * "do these". Otherwise "what does overnight oats need?" with two points lost its answer (review of 2026-12-22).
  */
 export function wantsListWork(request: string | null | undefined): boolean {
   const text = String(request ?? '');
-  if ((text.match(/^[ \t]*(?:\d{1,2}[.)]|[-*])[ \t]+\S.{8,}$/gm) ?? []).length < 2) return false;
+  const items = [...text.matchAll(LIST_ITEM)].map((m) => m[1]);
+  if (items.length < 2) return false;
   const words = text.replace(/\s+/g, ' ');
   if (/\b(?:don't|do not|not)\b[^.?!]{0,30}\b(?:start|begin|do (?:any|it|them) yet|in the background|as a list)\b/i.test(words)) return false;
   return /\b(?:work|go|get) (?:your way )?through (?:this|these|the|my|the following) (?:\w+ )?(?:list|jobs?|tasks?|items?|points?)\b/i.test(words)
-    || /\bone after (?:another|the other)\b/i.test(words) || AWAY.test(words);
+    || ((/\bone after (?:another|the other)\b/i.test(words) || AWAY.test(words)) && givesJobs(text, items));
 }
-const AWAY = /\bI(?: am|'m|’m| will be|'ll be|’ll be)? (?:(?:will not|won't|won’t) be (?:here|there|around|at (?:my|the) (?:pc|computer|desk))|(?:going |gone )?(?:away|out|to bed|to sleep|asleep|offline))\b|\bwhile I(?: am|'m|’m)? (?:sleep|asleep|away|out|gone|not here)\b|\bovernight\b|\bwhen I(?: am|'m|’m| get| come) back\b/i;
+const LIST_ITEM = /^[ \t]*(?:\d{1,2}[.)]|[-*])[ \t]+(\S.{8,})$/gm;
+/** The lines are jobs for Pandesh. Not: things to be reminded of, or points of a question ("what should I do when I am back?"). */
+function givesJobs(text: string, items: readonly string[]): boolean {
+  const before = text.slice(0, text.search(/^[ \t]*(?:\d{1,2}[.)]|[-*])[ \t]+\S/m)).replace(/\s+/g, ' ');
+  if (/\bremind me\b/i.test(before) || /(?:^|[.!:,]\s*)(?:what|which|who|why|how|when|where|should|shall)\b[^.!?]*\?/i.test(before)) return false;
+  if (/\b(?:do|handle|finish|complete|get through|take care of) (?:all (?:of )?)?(?:this|these|them|those|the following|the jobs|the tasks)\b/i.test(text.replace(LIST_ITEM, ' '))) return true;
+  return items.filter((i) => !/\?\s*$/.test(i) && GIVES_WORK.test(i.replace(/^[*_]+/, ''))).length >= 2;
+}
+const AWAY = /\bI(?: am|'m|’m| will be|'ll be|’ll be)? (?:(?:will not|won't|won’t) be (?:here|there|around|at (?:my|the) (?:pc|computer|desk))|(?:going |gone )?(?:away|to bed|to sleep|asleep|offline)|(?:going |gone )?out(?= (?:tonight|today|tomorrow|now|all|for the|until|till|this|of the (?:office|house))\b|[.,;:!]|$))\b|\bwhile I(?: am|'m|’m)? (?:sleep|asleep|away|out(?! of (?!the (?:office|house)\b))|gone|not here)\b|\b(?:do|run|work|finish|complete|leave|let)\b[^.?!]{0,60}\bovernight\b|(?:^|[.!:] ?)overnight\s*[,:]|\bwhen I(?: am|'m|’m| get| come) back\b/i;
+
+/** A work order: a verb of doing at the start of a sentence or clause, or after "please", "can you", "I want you to". Not "what should I prepare?". */
+const GIVES_WORK = new RegExp(`(?:^|[.;:!?,\\n]\\s*|\\b(?:and|then|also|please|(?:can|could|would|will) you|(?:want|need|like) you to|go and)\\s+)(?:(?:and|then|also|please|now|just|first|meanwhile)\\s+){0,3}(?:${[
+  'find', 'check', 'research', 'search', 'look (?:for|into|through|up|at)', 'go through', 'work (?:on|through|out)', 'do (?:this|these|that|it|the|all|some)', 'build', 'make', 'create', 'write', 'draft', 'prepare', 'produce', 'generate', 'render', 'design',
+  'sort', 'organi[sz]e', 'clean', 'tidy', 'rename', 'move', 'copy', 'back up', 'collect', 'gather', 'extract', 'convert', 'translate', 'transcribe', 'summari[sz]e', 'compare', 'analy[sz]e', 'inspect', 'review', 'audit', 'investigate', 'diagnose', 'measure', 'count', 'calculate',
+  'fix', 'repair', 'refactor', 'implement', 'test', 'run', 'scan', 'monitor', 'watch', 'update', 'install', 'download', 'list', 'read', 'plan', 'start', 'finish', 'complete', 'optimi[sz]e', 'put', 'save', 'merge', 'split', 'delete'].join('|')})\\b`, 'i');
 
 /** The user's own words for "work on it apart from this conversation". */
 const ASKS_FOR_BACKGROUND = /\b(?:in the background|as a (?:background )?mission|keep (?:talking|chatting|working) (?:to|with) you|keep (?:talking|chatting)\b|continue (?:talking|chatting|our conversation)|carry on (?:talking|chatting))\b|\b(?:meanwhile|in the meantime)\b[^.?!]{0,60}\b(?:talk|chat|ask you|conversation|other things)\b/i;
