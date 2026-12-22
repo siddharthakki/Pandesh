@@ -796,7 +796,7 @@ export function createGwsCalendarExecutor(config: GwsCalendarAdapterConfig): Con
   };
 }
 
-const NO_MAIL_LINE = 'Google will not email the attendees, as you asked. The change can still show in their own calendars.';
+const NO_MAIL_LINE = 'Google will NOT email the attendees, because your message says that something is not to be sent or told. The change can still show in their calendars. If they should get mail, decline this and say "and notify them".';
 function eventCard(event: NormalizedEvent, tz: string): string[] {
   return [
     `“${event.title}”`,

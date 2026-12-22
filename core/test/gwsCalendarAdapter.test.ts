@@ -488,7 +488,7 @@ describe('Calendar through Core governed dispatch (permission -> approval -> exe
     const call = { ...base, toolName, requestText, arguments: { eventId: 'ev1', ...extra } };
     const requested = await dispatchConnectorAction(db, reg, connectors as never, call);
     if (requested.outcome !== 'approval_required') throw new Error('expected approval_required, got ' + JSON.stringify(requested).slice(0, 300));
-    expect(String(requested.approval.presentation?.cardText)).toMatch(sendUpdates === 'none' ? /Google will not email the attendees, as you asked/ : /Google will notify the attendees/);
+    expect(String(requested.approval.presentation?.cardText)).toMatch(sendUpdates === 'none' ? /Google will NOT email the attendees, because your message says/ : /Google will notify the attendees/);
     resolveCapabilityApproval(db, decisionFrom(requested.approval));
     expect((await dispatchConnectorAction(db, reg, connectors as never, call)).outcome).toBe('executed');
     expect(fake.calls.find((c) => c.method === method)!.params.sendUpdates).toBe(sendUpdates);

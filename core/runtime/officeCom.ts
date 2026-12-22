@@ -259,7 +259,7 @@ function changesFile(requestText: string, name: string): boolean {
   const before = requestText.slice(0, Math.max(0, at)).split(/[.!?:;\n]\s/).pop() ?? '';
   // "Create next.xlsx from sales.xlsx and update the rent": the new file is the old one with a change.
   const after = requestText.slice(at + name.length).split(/[.!?;\n]\s/)[0] ?? '';
-  if (at >= 0 && /\b(?:from|out of|based on)\s+(?:the\s+)?(?:file\s+)?$/i.test(before) && /\b(?:update|change|modify|adjust|replace)\b/i.test(after)) return true;
+  if (at >= 0 && /\b(?:from|out of|based on)\s+(?:the\s+)?(?:file\s+)?$/i.test(before) && (/\b(?:update|change|modify|adjust|replace|but)\b/i.test(after) || /\bwith\b[^]{0,60}\b(?:set|changed|raised|lowered)\s+to\b/i.test(after))) return true;
   return /\b(?:update|change|modify|adjust|replace|take|fix|correct|extend)\b(?![^]*\.(?:docx|xlsx|pptx)\b)/i.test(before);
 }
 
@@ -270,7 +270,7 @@ function changesFile(requestText: string, name: string): boolean {
  * plain numbers and the turn was recorded complete). Returns the refusal, or null. Exported for tests.
  */
 export function officeRebuildRefusal(requestText: string, workspace: string | null, outputPath?: string | null): string | null {
-  const edits = /\b(?:open|opens|edit|change|update|modify|add|insert|replace|in (?:microsoft )?(?:word|excel|powerpoint))\b/i.test(requestText);
+  const edits = /\b(?:open|opens|edit|change|update|modify|add|insert|replace|(?:set|changed|raised|lowered) to|in (?:microsoft )?(?:word|excel|powerpoint))\b/i.test(requestText);
   const found: string[] = [];
   for (const m of requestText.matchAll(/[A-Za-z]:[\\/][^\n"'<>|?*:]*?\.(?:docx|xlsx|pptx)\b|(?<![\w.\\/:-])[\w.\\/-]+\.(?:docx|xlsx|pptx)\b/gi)) {
     const raw = m[0].trim();

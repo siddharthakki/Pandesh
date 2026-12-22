@@ -59,7 +59,9 @@ const URL_VERBS = new RegExp('\\b(?:(' + WEAK_FETCH + ')|(?<!\\b(?:the|an?|this|
 // "Go to https://…" is an order to go online; "the button should go to https://…" says where a link leads.
 const GO_TO_ORDER = /(?:^|[.;:,]\s*|\b(?:and|then|please|first|now)\s+)go\s+to\s+https?:/i;
 // "add them from https://…", "the content of https://…": what stands there has to be fetched. "from https://old to https://new" is a replacement.
-const TAKEN_FROM_URL = /\b(?:from|(?:contents?|text|data|page|list|table|file)\s+(?:of|at)|with\s+what)\s+$/i;
+const TAKEN_FROM_URL = /\b(?:from|(?:contents?|text|data|page|list|table|file|numbers|figures|prices|values|rows|entries|notes)\s+(?:of|at|on)|with\s+what)\s+$/i;
+/** "Update the README with https://…", "fill the table using https://…": what stands at the address, unless the address itself is what goes in. */
+const FILLED_FROM_URL = /\b(?:update|fill|complete|extend)\b(?![^]*\b(?:link|url|address|href|src|badge|endpoint|replace|change)\b)[^]*\b(?:with|using)\s+$/i;
 /** "The badge should load from https://…": where the finished page gets it, not an order to fetch it now. */
 const SHOULD_LOAD = /\b(?:should|must|has\s+to|will)\s+(?:load|come|be\s+(?:loaded|served|read|taken))\s+from\s+$/i;
 const WEAK_FETCH_VERB = new RegExp('\\b(?:' + WEAK_FETCH + ')\\b', 'i');
@@ -89,7 +91,7 @@ export function handoffPreflight(text: string, scope: EffectiveScope): { tool: s
       const verb = [...sentence.slice(0, m.index).matchAll(URL_VERBS)].pop();
       const lead = sentence.slice(0, m.index);
       if (SHOULD_LOAD.test(lead) && !NETWORK_VERB.test(sentence)) continue;
-      const taken = TAKEN_FROM_URL.test(lead) && !/^\s+(?:to|with|by)\s+https?:/i.test(sentence.slice(m.index + m[0].length));
+      const taken = (TAKEN_FROM_URL.test(lead) || FILLED_FROM_URL.test(lead)) && !/^\s+(?:to|with|by)\s+https?:/i.test(sentence.slice(m.index + m[0].length));
       const ordered = taken || NETWORK_VERB.test(sentence) || GO_TO_ORDER.test(sentence) || (verb ? Boolean(verb[1]) : WEAK_FETCH_VERB.test(sentence));
       if (!ordered) continue;
       const target = m[0].replace(/[.)\]]+$/, '');

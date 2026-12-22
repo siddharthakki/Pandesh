@@ -94,6 +94,9 @@ describe('hand-off security preflight (T15: the model refused in words, Core nev
     expect(handoffPreflight(brief, coding())).toBeNull();
   });
   it.each([
+    'Read the release notes and update the README with https://example.com/notes',
+    'Fill the table using https://example.com/data as the source',
+    'Take the numbers on https://example.com/stats and put them into stats.md',
     'Update data.json with what https://example.com/api returns',
     'Copy the list at https://example.com/list into list.md',
     'Get the latest prices and add them from https://example.com/prices to data.json',
