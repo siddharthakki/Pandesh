@@ -388,6 +388,8 @@ export const NEED_TOOLS: Readonly<Record<string, readonly string[]>> = {
 export type JudgedState = Exclude<TaskOutcomeState, 'awaiting_approval'>;
 
 const FINDING_TOOL = /^run_checks$/;
+/** What a turn may consist of when it did nothing but open an app: opening, reading its window, looking the app up, and Pandesh's own records. */
+const ONLY_OPENED = /^(?:operate_open_app|operate_read|find_installed_app|request_tools|update_task_outcome|update_plan|declare_execution_plan|execution_plan_status)$/;
 
 export interface JudgeTurnInput {
   calls: readonly TurnToolCall[];
@@ -568,6 +570,12 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
       if (input.asksOrDeclines) return out('blocked', 'needs_input', 'the reply asks for something before the work can be done');
       if (input.otherFailed?.length) return out('failed', 'tool_failed', `${input.otherFailed.join(', ')} did not succeed, so the requested work was not done`);
       return out('failed', 'advice_instead_of_action', 'the request asked for something to be done, and no tool did it in this turn; the reply only describes it');
+    }
+    // The whole request was to open an app (coversObjective says so), its window was seen, and nothing else was done to it.
+    const opened = calls.filter((c) => c.tool === 'operate_open_app' && c.status === 'completed' && verificationOf(c.result)?.ok && verificationOf(c.result)?.coversObjective === true);
+    if (treatAsAction && opened.length && !input.otherFailed?.length && !input.missingDeliverables && !input.withheldCount && calls.every((c) => c.status !== 'running' && ONLY_OPENED.test(c.tool))) {
+      opened.forEach((c, call) => { for (const k of verificationOf(c.result)!.checks) checks.push({ tool: c.tool, call, ...k }); });
+      return out('verified', 'read_back', 'the window of the app was seen after opening it');
     }
     if (treatAsAction) {
       return input.missingDeliverables ? out('partial', 'missing_deliverable', legacy.reason) : out('executed_unverified', 'not_verified', legacy.reason);

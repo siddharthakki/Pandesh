@@ -156,7 +156,9 @@ import { freePandeshModelsOnOtherEngines, GPU_WAIT_MS, noteUnloadedByPandesh, ol
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
-import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type JudgedTurn, type TurnOutcome } from './turnOutcome';
+import { readAppWindows } from './appWindows';
+import { asksOnlyToOpen, verifyAppWindow, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
+import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
@@ -4305,7 +4307,9 @@ export class PiAgentEngine implements EngineAdapter {
             const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, ...(turnStartedAt ? { createdSince: turnStartedAt } : {}) });
             if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${existing.repeat === 'daily' ? `every day at ${existing.dailyTime} ${existing.timezone}` : 'once'}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
             const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, timezone: localTimeZone, model: scheduleModelForAttempt(db, attemptId), scope });
-            return { content: [{ type: 'text', text: `Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.${scope ? ` Tell the person this too: when it runs, it will ask before it changes a file in ${scope.workspaceRoot}, each time. To let it write there on its own, they can turn on its standing write permission under Automations.` : ''}` }] };
+            const verification = verifySchedule(db, t.id, { title: String(args.title), instruction: String(args.instruction), ...(args.dailyTime ? { dailyTime: String(args.dailyTime) } : {}), ...(runAt ? { runAt } : {}) }, requestText, Date.now(), selectedWorkspace || null);
+            if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'schedule_task', scheduleId: t.id, detail: verification.detail, checks: verification.checks }, actor);
+            return { details: { scheduleId: t.id, verification }, content: [{ type: 'text', text: `${verification.ok ? '' : `${verification.detail}. Tell the user exactly this; do not create another schedule unless they confirm.\n`}Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.${scope ? ` Tell the person this too: when it runs, it will ask before it changes a file in ${scope.workspaceRoot}, each time. To let it write there on its own, they can turn on its standing write permission under Automations.` : ''}` }] };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not schedule: ${err.message}` }], isError: true }; }
         },
       },
@@ -5296,6 +5300,8 @@ export class PiAgentEngine implements EngineAdapter {
           if (process.platform !== 'win32') return fail('NOT AVAILABLE: opening an app by name works on Windows only.', 'not Windows');
           if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return fail('NOT DONE (Plan Only mode): nothing is started in Plan Only. Describe this step in the plan instead.', 'Plan Only');
           if (raw.length < 2 || raw.length > 60 || /[\\/:*?"<>|\r\n]/.test(raw)) return fail('NOT OPENED: give the app name only (2-60 characters, no path). Nothing was opened.', 'not an app name');
+          // The windows before the launch are read while the app is looked up, so checking costs the person no wait.
+          let windowsBefore = readAppWindows();
           let target: Awaited<ReturnType<typeof findAppToOpen>>;
           try { target = await findAppToOpen(raw); } catch (err: any) {
             return fail(`NOT OPENED: Windows did not answer the installed-app lookup: ${err?.message ?? String(err)}. Nothing was opened.`, 'lookup failed');
@@ -5312,14 +5318,21 @@ export class PiAgentEngine implements EngineAdapter {
             if (outcome.outcome === 'rejected') return fail(`Not opened: the user did not approve opening ${target.name}. Nothing was opened.`, 'the user declined');
             if (outcome.outcome !== 'approved') return fail(`Not opened: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was opened.`, `approval ${outcome.outcome}`);
             approvalId = outcome.approvalId ?? null;
+            windowsBefore = readAppWindows(); // the card may have waited for minutes
           }
           // Test runs record what this launch started (new processes, or new windows of a running one) so the scratch stop ends
           // exactly that (2026-12-13: Excel and Word opened by open_app stayed after the run). Production records nothing.
           const programs = [target.process ?? (target.builtin ? target.start : path.basename(target.file))].filter((p): p is string => !!p && /\.exe$|^[\w.-]+$/i.test(p));
+          const shownBefore = await windowsBefore;
           const { result } = await withLaunchLedger(programs, () => launchApp(target), { source: 'open_app' });
+          // The evidence that it is open: a window of that program that was not there before, or that came to the front.
+          const program = target.process ?? (target.builtin && /\.exe$/i.test(target.start) ? target.start : null);
+          const shownAfter = result.opened && program && shownBefore ? await readAppWindows({ programs: [program], since: shownBefore }) : null;
+          const verification = program ? verifyAppWindow([program], shownBefore, shownAfter, asksOnlyToOpen(requestText, [raw, target.name])) : undefined;
+          if (verification && !result.verified) { result.verified = true; result.text = `Opened ${target.name} on the user's screen (checked: its window is there).`; }
           safeRecordRuntimeEvent(db, broadcaster, attemptId, result.opened ? 'app_opened' : 'app_open_refused', { name: target.name, builtin: target.builtin, file: target.builtin ? null : target.file, verified: result.verified, processesBefore: result.before, processesAfter: result.after, approvalId, ...(result.opened ? {} : { reason: 'no process appeared' }) }, actor);
           if (!result.opened) return { content: [{ type: 'text', text: result.text }], details: { success: false, error: 'no process appeared' }, isError: true };
-          return { content: [{ type: 'text', text: result.text }], details: { success: true, verified: result.verified, activity: { kind: 'tool', title: `Opened ${target.name}` } } };
+          return { content: [{ type: 'text', text: result.text }], details: { success: true, verified: result.verified, ...(verification ? { verification } : {}), activity: { kind: 'tool', title: `Opened ${target.name}` } } };
         },
       },
       {
@@ -6476,13 +6489,17 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           const output = typeof evidence.output === 'string' ? evidence.output : JSON.stringify(evidence);
           // The capability's own workspace view (page, screenshot, artifact) travels with the result.
           // Verified completion: the capability's read-back (e.g. export_document_pdf) reaches judgeTurn in details.verification.
-          const details = evidence.activity || evidence.verification
-            ? { ...(evidence.activity ? { activity: evidence.activity } : {}), ...(evidence.verification ? { verification: evidence.verification } : {}) }
+          const verification = outcome.toolInvocation.status === 'succeeded' ? await verifyCapabilityResult(toolName, args, requestText, evidence.verification as CallVerification | undefined) : evidence.verification as CallVerification | undefined;
+          const notAsMade = Boolean(verification && !verification.ok && /^(?:create_office_document|download_file)$/.test(toolName));
+          if (verification && notAsMade) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: toolName, detail: verification.detail, checks: verification.checks }, actor);
+          const details = evidence.activity || verification
+            ? { ...(evidence.activity ? { activity: evidence.activity } : {}), ...(verification ? { verification } : {}) }
             : undefined;
           if (outcome.toolInvocation.status !== 'succeeded') {
             return { ...connectorText(`NOT DONE (${String(evidence.resultCategory ?? outcome.toolInvocation.status)}): ${output}`, true), ...(details ? { details } : {}) };
           }
-          return { ...connectorText(output), ...(details ? { details } : {}) };
+          const mismatch = notAsMade && verification?.detail ? `\nNOT VERIFIED: ${verification.detail}. Tell the user exactly this.` : '';
+          return { ...connectorText(`${output}${mismatch}`), ...(details ? { details } : {}) };
         }
         case 'approval_required':
           return connectorText('This action is still awaiting approval. Nothing was done yet.', true);

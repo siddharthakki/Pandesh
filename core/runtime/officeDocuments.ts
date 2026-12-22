@@ -238,7 +238,7 @@ export async function writeDocx(file: string, title: string | undefined, blocks:
   return { file, kind: 'docx', bytes: fs.statSync(file).size, verified: problems.length === 0, problems, facts: [`${expected.length} text items read back`, `${headingCount} heading(s)`, `${tables} table(s)`] };
 }
 
-export async function writeXlsx(file: string, sheets: SheetInput[]): Promise<OfficeReport> {
+export async function writeXlsx(file: string, sheets: SheetInput[], title?: string): Promise<OfficeReport> {
   const ExcelJS = (await import('exceljs')).default ?? (await import('exceljs'));
   const wb = new (ExcelJS as unknown as { Workbook: new () => any }).Workbook();
   const expected = new Map<string, Map<string, number | null>>();
@@ -261,6 +261,8 @@ export async function writeXlsx(file: string, sheets: SheetInput[]): Promise<Off
   // A formula that breaks its column's pattern is refused before anything is written.
   const pattern = sheets.flatMap((s) => inconsistentFormulas(s.rows.slice(0, MAX_ROWS).flatMap((row, r) => row.map((cell, c) => (cell && typeof cell === 'object' ? { row: r + 1, col: c + 1, formula: cell.formula, addr: `${String(s.name || 'Sheet')}!${colName(c + 1)}${r + 1}` } : null)).filter((x): x is { row: number; col: number; formula: string; addr: string } => x !== null))));
   if (pattern.length) return { file, kind: 'xlsx', bytes: 0, verified: false, problems: pattern.map((p) => `NOT SAVED (nothing was written): ${p}`), facts: [] };
+  // A workbook has no title line of its own: a title given for it is kept as the file's title (File > Info), never dropped in silence.
+  if (title) wb.title = title;
   wb.calcProperties = { fullCalcOnLoad: true };
   await wb.xlsx.writeFile(file);
   // Read back from disk with a fresh workbook: every value and formula is where it was put, and each formula's stored
@@ -289,6 +291,8 @@ export async function writeXlsx(file: string, sheets: SheetInput[]): Promise<Off
       } else if (cell !== null && cell !== undefined && cell !== '' && String(got ?? '') !== String(cell)) problems.push(`${addr} is "${String(got ?? '')}", expected "${String(cell)}"`);
     }));
   }
+  if (title && back.title !== title) problems.push('the title is not in the saved file');
+  if (title) facts.push('the title is the workbook\'s title (File > Info), not a cell');
   facts.unshift(`${sheets.length} sheet(s), ${formulas} formula(s), ${checked} formula result(s) recomputed by Pandesh and matching`);
   if (unchecked.length) facts.push(`not checked (Excel computes these when the file opens): ${unchecked.slice(0, 6).join(', ')}${unchecked.length > 6 ? ' …' : ''}`);
   return { file, kind: 'xlsx', bytes: fs.statSync(file).size, verified: problems.length === 0, problems: problems.slice(0, 12), facts };
