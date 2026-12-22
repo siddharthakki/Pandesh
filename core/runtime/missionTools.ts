@@ -224,11 +224,6 @@ const NAMES_THE_BACKGROUND = /\b(?:in the background|as a (?:background )?missio
 const ASKS_TO_KEEP_TALKING = /\b(?:keep (?:talking|chatting|working) (?:to|with) you|keep (?:talking|chatting)\b|continue (?:talking|chatting|our conversation)|carry on (?:talking|chatting))\b|\b(?:meanwhile|in the meantime)\b[^.?!]{0,60}\b(?:talk|chat|ask you|conversation|other things)\b/i;
 /** "Let's continue our conversation", "can we keep chatting about": the talk is what is asked for. */
 const ONLY_TALK = /(?<!\b(?:meanwhile|in the meantime),? )\b(?:let['’]?s|let us|(?:can|could|shall|may) (?:we|I)|I(?:['’]d| would) (?:like|love) to|please)\s+(?:keep (?:talking|chatting)|continue (?:talking|chatting|our conversation)|carry on (?:talking|chatting))\b/gi;
-/** A work order: a verb of doing at the start of a sentence or clause, or after "please", "can you", "I want you to". Not "what should I prepare?". */
-const GIVES_WORK = new RegExp(`(?:^|[.;:!?,\\n]\\s*|\\b(?:and|then|also|please|(?:can|could|would|will) you|(?:want|need|like) you to|go and)\\s+)(?:(?:and|then|also|please|now|just|first|meanwhile)\\s+){0,3}(?:${[
-  'find', 'check', 'research', 'search', 'look (?:for|into|through|up|at)', 'go through', 'work (?:on|through|out)', 'do (?:this|these|that|it|the|all|some)', 'build', 'make', 'create', 'write', 'draft', 'prepare', 'produce', 'generate', 'render', 'design',
-  'sort', 'organi[sz]e', 'clean', 'tidy', 'rename', 'move', 'copy', 'back up', 'collect', 'gather', 'extract', 'convert', 'translate', 'transcribe', 'summari[sz]e', 'compare', 'analy[sz]e', 'inspect', 'review', 'audit', 'investigate', 'diagnose', 'measure', 'count', 'calculate',
-  'fix', 'repair', 'refactor', 'implement', 'test', 'run', 'scan', 'monitor', 'watch', 'update', 'install', 'download', 'list', 'read', 'plan', 'start', 'finish', 'complete', 'optimi[sz]e'].join('|')})\\b`, 'i');
 /** Words that point at work in progress: a request for background work only when nothing is running yet. */
 const REFERS_TO_RUNNING_WORK = /\bwhile (?:you|that|it|this) (?:works?|runs?|is running|is working)\b/i;
 
