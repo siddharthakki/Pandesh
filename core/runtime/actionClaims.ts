@@ -390,7 +390,7 @@ const COMPILED = CATEGORIES.map((category) => ({ ...category, claim: category.cl
 
 export interface ActionClaimResult {
   text: string;
-  withheld: Array<{ kind: string; claim: string }>;
+  withheld: Array<{ kind: string; claim: string; /** Corrected in the text; nothing the person asked for is missing. */ putRight?: true }>;
 }
 
 const MAX_ECHO = 160;
@@ -486,10 +486,12 @@ export function isInstallCommand(command: unknown): boolean {
 /** The name a completed call supports claims under: run_checks with an install command also counts as an installation. */
 export const RUN_CHECKS_INSTALL = 'run_checks:install';
 
+export const KEPT_IN_CHAT = 'I have this in our conversation; I did not save it to memory.';
+
 export function withholdUnsupportedActionClaims(message: string, succeededTools: readonly string[], options: ActionClaimOptions = {}): ActionClaimResult {
   const withheld: ActionClaimResult['withheld'] = [];
   const out: string[] = [];
-  let inFence = false;
+  let inFence = false; let chatOnly = false;
   for (const line of message.split('\n')) {
     if (/^\s*```/.test(line)) { inFence = !inFence; out.push(line); continue; }
     // An open box is something to check, not a claim: an acceptance checklist lost half its lines to notices (22 Dec 2026).
@@ -509,12 +511,20 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
       const category = unsupportedActionClaim(sentence, succeededTools, options);
       if (!category) return sentence;
       changed = true;
+      // Nobody asked for a memory change: the wrong claim is put right in a few words ("Keep these details in mind" for a trip,
+      // answered "I have updated your preferences", became two notices and nothing else, 22 Dec 2026).
+      if (options.memoryOperationInScope === false && category.kind === 'memory' && category.label === 'memory change' && !/\b(?:forg[eo]t\w*|delet\w*|remov\w*|eras\w*)\b/i.test(sentence)) {
+        const said = chatOnly; chatOnly = true;
+        withheld.push({ kind: category.kind, claim: echo(sentence), putRight: true });
+        return said ? '' : KEPT_IN_CHAT;
+      }
       withheld.push({ kind: category.kind, claim: echo(sentence) });
       return `[Not done: no ${category.label} was performed — no tool confirmed it.]`;
     });
-    out.push(changed ? kept.join(' ') : line);
+    out.push(changed ? kept.filter(Boolean).join(' ') : line);
   }
   if (withheld.length === 0) return { text: message, withheld };
+  if (withheld.every((w) => w.putRight)) return { text: out.join('\n'), withheld };
   const performed = succeededTools.length > 0 ? `Tools that actually succeeded this turn: ${[...new Set(succeededTools)].join(', ')}.` : 'No tool ran this turn.';
   // Re-run T6c: "so nothing changed" was false when other tools had really changed things.
   const consequence = succeededTools.some((t) => !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate)$|^memory_recall$|^(?:read|list|get|search)_/.test(t))

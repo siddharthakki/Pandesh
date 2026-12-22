@@ -10490,8 +10490,9 @@ ${screenCorrection}`;
       const memoryOperationInScope = isMemorySaveIntent(requestText) || clearSaveRequest(requestText) !== null
         || toolCallsRecorded.some((t) => isMemoryOperationTool(t.tool));
       const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [], memoryOperationInScope });
-      for (const w of guarded.withheld) withheldKinds.add(w.kind);
-      withheldCount += guarded.withheld.length;
+      const missed = guarded.withheld.filter((w) => !w.putRight);
+      for (const w of missed) withheldKinds.add(w.kind);
+      withheldCount += missed.length;
       if (guarded.withheld.length > 0) {
         finalReply = guarded.text;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: guarded.withheld }, actor);
