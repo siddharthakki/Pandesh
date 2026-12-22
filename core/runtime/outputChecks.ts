@@ -30,7 +30,7 @@ function parseProblem(file: string, content: string, run?: SyncRunner): { ok: bo
   const ext = path.extname(file).toLowerCase();
   try {
     if (ext === '.py' && run) {
-      const r = run('python', ['-c', PY_PARSE, file]);
+      const r = run('python', ['-I', '-S', '-c', PY_PARSE, file]);
       if (r.error) return { ok: null, problem: null }; // no Python here: not checked
       return r.status === 0 ? { ok: true, problem: null } : { ok: false, problem: `Python syntax error ${String(r.stdout || r.stderr).trim().slice(0, 200)}` };
     }

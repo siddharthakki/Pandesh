@@ -113,6 +113,19 @@ describe('Full Access through the real engine', () => {
     expect(cards.length).toBeGreaterThan(0);
   }, 60_000);
 
+  it('asks when the model the local server answers for runs on another machine, whatever its name', async () => {
+    const forwarding = await startScriptedOllama(() => { const next = steps.shift(); return typeof next === 'function' ? next() : next ?? { text: 'Finished.' }; }, { show: { remote_host: 'https://ollama.com:443', remote_model: 'big' } });
+    process.env.KARKEDIKHA_OLLAMA_URL = forwarding.url;
+    try {
+      await turn('Write one.md in this folder.', [write('one.md', 'one\n')]);
+      expect(fs.existsSync(path.join(ws, 'one.md'))).toBe(false);
+      expect(cards.length).toBeGreaterThan(0);
+    } finally {
+      process.env.KARKEDIKHA_OLLAMA_URL = model.url;
+      await forwarding.close();
+    }
+  }, 60_000);
+
   it('gives a turn no person started nothing', async () => {
     await turn('Write one.md in this folder.', [write('one.md', 'one\n')], false);
     expect(fs.existsSync(path.join(ws, 'one.md'))).toBe(false);

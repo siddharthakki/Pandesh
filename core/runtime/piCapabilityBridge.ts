@@ -236,7 +236,7 @@ export interface BuildPiCapabilityBridgeOptions {
   inventory?: CapabilityInventory | null;
   signal?: AbortSignal;
   /** The turn runs on a local model (dispatch then reads ordinary local files without a card). */
-  localModelTurn?: boolean;
+  localModelTurn?: boolean | (() => boolean);
   /** The user request text, used to select the small relevant capability set. */
   requestText?: string;
   /**
@@ -320,7 +320,7 @@ export function buildPiCapabilityBridge(options: BuildPiCapabilityBridgeOptions)
       actor: options.actor,
       clientId: options.clientId,
       ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.localModelTurn ? { localModelTurn: true } : {}),
+      ...((typeof options.localModelTurn === 'function' ? options.localModelTurn() : options.localModelTurn) ? { localModelTurn: true } : {}),
     }),
   };
 }

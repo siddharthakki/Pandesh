@@ -36,6 +36,7 @@ import { localOtherEngineModels, maybeEscalate, nextStrongerLocalModel, startAcc
 import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
+import { turnRouteIsLocal } from './inference/routeLocality';
 import { MAX_EXECUTION_EPOCHS, buildEpochCheckpoint } from './executionEpoch';
 import { announcesUnperformedAction, conditionalMutationDirective, hasAffirmativeMutationIntent } from '../domain/actionIntent';
 import { MUTATION_DENIED_NOTICE, checkToolCallAgainstMutationPolicy, deriveMutationPolicy, isFileChangingShellCommand, isToolExposedUnderMutationPolicy, objectiveHash, type ToolRiskLookup } from '../domain/mutationPolicy';
@@ -5062,7 +5063,7 @@ export class RuntimeExecutor {
       signal,
       connectors: this.buildPiConnectorBridge(request.conversationId || attemptId, request.clientId, workspaceRoot, signal, request.currentMessage, attemptId),
       memory: this.buildPiMemoryBridge(request.conversationId || attemptId, request.clientId, workspaceRoot, signal, attemptId),
-      capabilities: this.buildPiCapabilityBridge(request.conversationId || attemptId, request.clientId, workspaceRoot, signal, attemptId, request.currentMessage, !modelLeavesThisPc(context.selectedProvider, context.selectedModel)),
+      capabilities: this.buildPiCapabilityBridge(request.conversationId || attemptId, request.clientId, workspaceRoot, signal, attemptId, request.currentMessage, () => !modelLeavesThisPc(context.selectedProvider, context.selectedModel) && turnRouteIsLocal(attemptId)),
       delegation: {
         clientId: request.clientId,
         defaults: { selectedProvider: context.selectedProvider, selectedModel: context.selectedModel },
@@ -5096,7 +5097,7 @@ export class RuntimeExecutor {
     signal: AbortSignal,
     ownerAttemptId: string,
     requestText?: string,
-    localModelTurn = false,
+    localModelTurn: () => boolean = () => false,
   ): PiCapabilityBridge | undefined {
     const registry = this.governedCapabilities;
     if (!registry) return undefined;

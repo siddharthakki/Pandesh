@@ -125,7 +125,7 @@ import { acceptWishOrder, addWishOrderEvent, authorizeWishBusiness, createWishOr
 import { completeReminder, createNote, createReminder, listReminders } from '../domain/everydayTools';
 import { createApp } from './personalApps';
 import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
-import { dropBeforeImage, recordReceipt, saveBeforeImage, undoReceipt, type BeforeImage } from './undoReceipts';
+import { dropBeforeImage, recordReceipt, saveBeforeImage, undoReceipt, writeFileWithUndo, type BeforeImage, type StrictWriteResult } from './undoReceipts';
 import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
 import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
 import { proveClaims, validateClaims } from './proofVision';
@@ -265,7 +265,9 @@ import {
   getLatestBackgroundTask,
   updateBackgroundTask,
 } from '../domain/backgroundTasks';
-import { defaultOllamaUrl } from './inference/gatewayConfig';
+import { defaultOllamaUrl, gatewayAuthHeaders, gatewayModeEnabled, gatewayUrl } from './inference/gatewayConfig';
+import { settleTurnRoute, turnRouteIsLocal, type InferenceRoute } from './inference/routeLocality';
+import { LlamaSwapAdapter } from './inference/engineAdapters';
 
 const dynamicImport = new Function('specifier', 'return import(specifier)');
 
@@ -1781,6 +1783,14 @@ export class PiAgentEngine implements EngineAdapter {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, REASONING_LANE_EVENT, { lane: reasoningLane.lane, reason: reasoningLane.reason, model: selectedModel }, actor);
     }
     let modelResidentOk = false;
+    // Where this turn's model calls really go. "On this PC" (Full Access, reading anywhere through a capability) rests on
+    // this one fact, not on the model's name; asked again after the load, because llama-swap only says once it is loaded.
+    const inferenceRoute: InferenceRoute = cloudTarget ? { kind: 'cloud' }
+      : otherEngine ? { kind: otherEngine instanceof LlamaSwapAdapter ? 'llama-swap' : 'openai', baseUrl: otherEngine.baseUrl, model: engineModel }
+        : gatewayModeEnabled() ? { kind: 'llama-swap', baseUrl: gatewayUrl(), model: engineModel, headers: gatewayAuthHeaders() }
+          : { kind: 'ollama', baseUrl: this.defaultUrl, model: engineModel };
+    const settleRoute = async (): Promise<void> => { if (!otherEngineId || otherEngine) await settleTurnRoute(attemptId, inferenceRoute); };
+    await settleRoute();
     // Loads the local model (GPU lease admission, then residency). A clear save (clearSaveRequest) defers it: the save
     // needs no model, and the 2026-12-01 scratch smoke spent 18.3 s loading before a 2 s deterministic save. If the save
     // turns out not to apply, the same load runs right before the first model call.
@@ -1889,7 +1899,7 @@ export class PiAgentEngine implements EngineAdapter {
     };
     const loadLocalModel = async (): Promise<{ success: false; reply: string } | null> => {
       const t0 = Date.now();
-      try { return await loadLocalModelOnce(); } finally { turnTiming.modelLoadMs += Date.now() - t0; }
+      try { const failed = await loadLocalModelOnce(); if (!failed) await settleRoute(); return failed; } finally { turnTiming.modelLoadMs += Date.now() - t0; }
     };
     // Build 247: a plain file request ("find all pdf files in downloads") is answered from the tool; the model loads only if it is needed.
     const directFile = !cloudTarget && !ctx.images?.length ? parseDirectFileRequest(String(ctx.currentMessage ?? prompt)) : null;
@@ -2186,8 +2196,8 @@ export class PiAgentEngine implements EngineAdapter {
      * junction inside the workspace that pointed elsewhere was authorized by its spelling, so its target was read
      * without asking). Another spelling of an authorized folder (an 8.3 name, a junction to it) stays authorized.
      */
-    /** The turn runs on a model on this PC (not a cloud provider, not one of Ollama's cloud-hosted models). */
-    function turnIsLocal(): boolean { return !cloudTarget && !modelLeavesThisPc(null, selectedModel); }
+    /** The turn's model calls were established to stay on this PC (routeLocality.ts); unknown counts as not local. */
+    function turnIsLocal(): boolean { return !cloudTarget && !modelLeavesThisPc(null, selectedModel) && turnRouteIsLocal(attemptId); }
     /** Full Access is on and this turn may use it, asked afresh each time (turning it off counts at once). */
     function fullAccessNow(): boolean { return fullAccessGrantFor(db, [attemptId], turnIsLocal()) !== null; }
     /** Whether Full Access covers this exact call, without creating anything. */
@@ -2698,8 +2708,9 @@ export class PiAgentEngine implements EngineAdapter {
       const bytes = Buffer.byteLength(content, 'utf8');
       // Full Access: this one write, judged by itself (no folder envelope that would outlive the switch). An existing file is
       // covered only once its previous version is saved; when that fails, or the place is not covered, the ordinary path asks.
-      if (fullAccessNow()) {
-        const before = fs.existsSync(full) && ctx.dataDir ? saveBeforeImage(ctx.dataDir, full) : null;
+      // Without a data folder there is nowhere to keep the undo record, so the ordinary path asks.
+      if (ctx.dataDir && fullAccessNow()) {
+        const before = fs.existsSync(full) ? saveBeforeImage(ctx.dataDir, full) : null;
         const summary = { toolName: 'write_file', filePath: full, arguments: { path: full, bytes, contentSha256: crypto.createHash('sha256').update(content).digest('hex') }, workspaceRoot: selectedWorkspace || null, ...(before ? { beforeImageSha256: before.sha256 } : {}) };
         if (fullAccessCovers(summary)) {
           const outcome = await requestToolApproval({ ...summary, cardText: `Pandesh wants to write ${full} (${bytes} bytes).` });
@@ -4921,7 +4932,16 @@ export class PiAgentEngine implements EngineAdapter {
             // Build 326: a whole rewrite keeps the existing file's BOM and line endings; the text goes through a sibling temp
             // file and a rename, so a crash mid-write cannot truncate the file. `writtenText` is what is on disk and what is checked.
             const writtenText = existedBefore ? applyExistingTextStyle(args.content, readExistingTextStyle(full)) : String(args.content);
-            writeTextFileAtomic(full, writtenText);
+            // Full Access has no card to stand on: the strict, journaled write, with no in-place fallback.
+            let strict: Extract<StrictWriteResult, { ok: true }> | null = null;
+            if (grant.source === 'full_access') {
+              const result = writeFileWithUndo(ctx.dataDir!, { attemptId, conversationId, to: full, text: writtenText, before: grant.before });
+              if (!result.ok) {
+                if (!result.keepBefore) dropBeforeImage(grant.before);
+                return refuse(result.message, result.changed ? 'the write could not be completed or verified' : 'the file was not written');
+              }
+              strict = result;
+            } else writeTextFileAtomic(full, writtenText);
             folderLedger.noteWritten(full);
             if (!existedBefore) folderLedger.noteCreated(full);
             // A write made under a standing permission is read back and checked by Core itself, and recorded per use.
@@ -5002,9 +5022,12 @@ export class PiAgentEngine implements EngineAdapter {
             const verification = verifyFileWrite(full, writtenText, outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
-            const newFileReceipt = !existedBefore && ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'created', to: full }) : null;
-            const replacedReceipt = existedBefore && grant.before && ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'replaced', to: full, before: grant.before }) : null;
-            const receiptNote = newFileReceipt ? `\nCreated ${path.basename(full)} — undo available (receipt ${newFileReceipt.id}).` : replacedReceipt ? `\nReplaced ${path.basename(full)}; its previous version is saved — undo available (receipt ${replacedReceipt.id}).` : '';
+            const newFileReceipt = !strict && !existedBefore && ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'created', to: full }) : null;
+            const replaced = strict?.receipt.kind === 'replaced';
+            const receiptNote = strict ? `${!strict.finalized
+              ? `\nThe file was written, but Pandesh could not finish its undo record ${strict.receipt.id}${grant.before ? ` (the previous version is saved at ${grant.before.file})` : ''}. Tell the user this; Undo completes the record when it next can.`
+              : replaced ? `\nReplaced ${path.basename(full)}; its previous version is saved — undo available (receipt ${strict.receipt.id}).` : `\nCreated ${path.basename(full)} — undo available (receipt ${strict.receipt.id}).`}${strict.note ? `\n${strict.note}` : ''}`
+              : newFileReceipt ? `\nCreated ${path.basename(full)} — undo available (receipt ${newFileReceipt.id}).` : '';
             return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
