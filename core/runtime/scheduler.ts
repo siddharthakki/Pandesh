@@ -1,9 +1,10 @@
 import type { CoreDatabase } from '../db/connection';
+import { scheduledRunMessage } from './scheduledRequest';
 import { isEverythingStopped } from '../security/kernel';
 import { createConversation } from '../domain/conversations';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { verifyGrantRun, verifyRoutineSemantics } from '../domain/routineWriteGrants';
-import { claimDueScheduledTasks, recordScheduledRun } from '../domain/scheduledTasks';
+import { claimDueScheduledTasks, getScheduledTask, recordScheduledRun } from '../domain/scheduledTasks';
 import { submitRequest } from '../domain/submission';
 import { enqueueNotification } from '../domain/notificationOutbox';
 import { deriveResultStatus } from '../domain/resultStatus';
@@ -56,6 +57,14 @@ export interface ScheduledTaskLoopOptions {
   scout?: IntelligenceScout;
 }
 
+/** A scheduled run whose model was not up, was busy or never answered waits this long and tries again, at most this often. */
+export const MODEL_WAIT_MS = 10 * 60_000;
+export const MODEL_WAIT_TRIES = 2;
+/** The run failed before it began because the local model could not be used (the reasons Core itself writes). */
+export function modelWasUnavailable(reason: string | null): boolean {
+  return /timed out loading|ECONNREFUSED|local engine .* is not answering|local model \([^)]*\) stopped responding before a reply|Lost the connection to the local model server/i.test(reason ?? '');
+}
+
 /**
  * Fires due scheduled tasks as ordinary Core attempts in each task's own
  * conversation, so the result shows up in Panda (desktop and mobile) like any
@@ -72,6 +81,8 @@ export function startScheduledTaskLoop(
   intervalMs = 30_000,
   options: ScheduledTaskLoopOptions = {},
 ): () => void {
+  /** Runs that wait for their model, with how to report each one if it never gets its turn. */
+  const waiting = new Map<ReturnType<typeof setTimeout>, () => void>();
   try {
     const settled = settleInterruptedRuns(db);
     if (settled) console.log(`[karkedikha-core ${new Date().toISOString()}] ${settled} household routine run(s) interrupted by the last shutdown recorded as failed`);
@@ -186,11 +197,11 @@ export function startScheduledTaskLoop(
           console.error(`[karkedikha-core ${new Date().toISOString()}] scheduled task ${task.id} not run: its folder ${workspaceRoot} is gone`);
           continue;
         }
-        const fire = (retry: boolean): void => {
-        const runKey = retry ? `sched:${task.id}:${Date.now()}` : key;
+        const fire = (retry: boolean, waits = 0): void => {
+        const runKey = waits ? `${key}:wait${waits}` : retry ? `sched:${task.id}:${Date.now()}` : key;
         const result = submitRequest(db, {
           clientId: ACTOR,
-          currentMessage: `[Scheduled task${workspaceRoot ? '' : ` "${task.title}"`}${late ? ', running late because KarkeDikha was not running at the scheduled time' : ''}]${retry ? ' YOUR PREVIOUS ANSWER CALLED NO TOOL, SO NOTHING WAS DONE. Call the tool now.' : ''} This is the scheduled run itself, not a request to set up a schedule. Earlier runs in this conversation that were declined, blocked or failed do not apply to this one: every run is a new request, and the owner's current permission is decided by Core, not by that history, so attempt the write again: carry out the task now with your tools, every time, even if the result looks the same as last time: do not answer from memory. Call the tool that does the work (for a file: write_file with the exact required text; an UNCHANGED answer means it is already right, which is success), then report what it returned. ${task.instruction}`,
+          currentMessage: scheduledRunMessage({ instruction: task.instruction, title: workspaceRoot ? null : task.title, late, retry }),
           requestedMode: 'saath_kar',
           conversationId,
           requestedProvider: 'ollama',
@@ -234,6 +245,25 @@ export function startScheduledTaskLoop(
               }
             } catch { /* fall through to the ordinary outcome check */ }
             try {
+              // Half of the failed 07:00 briefings met a model that was not up yet or was busy, once, and the day was lost (2026-12-22).
+              // Nothing had run, so the same run is tried again later, at most twice; the outcome of the last try is reported below.
+              const row = db.get<{ status: string; failureReason: string | null; taken: number; tools: number }>(
+                `SELECT status, failureReason, (SELECT COUNT(*) FROM attempts n WHERE n.predecessorAttemptId = a.id) AS taken,
+                   (SELECT COUNT(*) FROM tool_invocations t WHERE t.attemptId = a.id) AS tools FROM attempts a WHERE id = ?`, [attemptId]);
+              if (row && row.status === 'failed' && row.taken === 0 && row.tools === 0 && waits < MODEL_WAIT_TRIES && modelWasUnavailable(row.failureReason)) {
+                console.log(`[karkedikha-core ${new Date().toISOString()}] scheduled task ${task.id} attempt ${attemptId}: the model was not available; trying again in ${MODEL_WAIT_MS / 60_000} min (${waits + 1}/${MODEL_WAIT_TRIES})`);
+                const notRun = (why: string) => { enqueueNotification(db, { kind: 'task_failed', sourceId: `sched-run:${attemptId}`, title: `Routine "${task.title}" did not run`, body: `The model was not available, and ${why}. Nothing was changed.` }); };
+                const again = setTimeout(() => {
+                  waiting.delete(again);
+                  // A one-time routine is switched off when it is claimed; any other one that is off now was cancelled by the person.
+                  try { if (task.repeat === 'once' || getScheduledTask(db, task.id).enabled) fire(false, waits + 1); }
+                  catch (err) { notRun(`trying again failed (${(err instanceof Error ? err.message : String(err)).slice(0, 200)})`); }
+                }, MODEL_WAIT_MS);
+                again.unref?.(); waiting.set(again, () => notRun('Pandesh was closed before it could try again'));
+                return;
+              }
+            } catch { /* fall through to the ordinary outcome check */ }
+            try {
               const outcome = deriveResultStatus(db, attemptId);
               if (outcome.status !== 'completed' && outcome.status !== 'running' && outcome.status !== 'cancelled') {
                 enqueueNotification(db, { kind: outcome.status === 'blocked' ? 'task_blocked' : 'task_failed', sourceId: `sched-run:${attemptId}`, title: `Routine "${task.title}" ${outcome.status === 'partial' ? 'did part of its work' : outcome.status === 'blocked' ? 'is waiting' : outcome.status === 'interrupted' ? 'was interrupted' : 'failed'}`, body: outcome.reason ?? 'It did not finish; open the conversation for details.' });
@@ -259,5 +289,10 @@ export function startScheduledTaskLoop(
   const timer = setInterval(tick, intervalMs);
   timer.unref?.();
   setTimeout(tick, 5_000).unref?.();
-  return () => clearInterval(timer);
+  return () => {
+    clearInterval(timer);
+    // Pandesh closes while a run waits for its model: that run will not come, so it is reported instead of vanishing.
+    for (const [t, tell] of waiting) { clearTimeout(t); try { tell(); } catch { /* best effort at shutdown */ } }
+    waiting.clear();
+  };
 }

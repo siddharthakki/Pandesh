@@ -231,6 +231,9 @@ function classifyFinishedCall(tool: string, call: TurnToolCall): 'refused' | 'fa
   // which may say "Permission denied" about its subject without the tool having refused anything (Build 334 run: a confined write
   // that Windows refused made a later-recovered run_checks "did not happen").
   const text = tool === 'delegate_to_agent' || tool === 'run_checks' || !errored ? full.split('\n')[0] : full;
+  // The task record repeats the request after its status: a briefing whose request says "runs that were declined, blocked or failed"
+  // was judged "did not happen" on several mornings although it was done (2026-12-22). Only its own words count.
+  if (!errored && tool === 'update_task_outcome' && /^Task record updated \(/.test(text.trim())) return 'bookkeeping';
   if (!declaredSuccess && !(tool === 'write_file' && /^UNCHANGED:/i.test(text.trim())) && REFUSED_PATTERN.test(text)) return 'refused';
   if (errored) return 'failed';
   // Writing "in progress" into the task record, or asking for more tools, changed nothing the person asked for
