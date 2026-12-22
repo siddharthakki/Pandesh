@@ -16,6 +16,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
+import { deliverableLedger, fileNamesIn } from './deliverableLedger';
 import { REFUSED_PATTERN } from './turnOutcome';
 
 export interface PriorTwin {
@@ -240,6 +241,10 @@ function filesOf(db: CoreDatabase, attemptId: string, tool: string, workspaceRoo
  * failure (its work may be done anew), and without the files somebody changed or removed since.
  */
 function leftByCutOff(db: CoreDatabase, attemptId: string, workspaceRoot: string | null): string[] {
+  return earlierWrites(db, attemptId, workspaceRoot).left;
+}
+/** `left`: as above. `lost`: files an earlier attempt wrote that are changed, gone, or from a judged failure. */
+function earlierWrites(db: CoreDatabase, attemptId: string, workspaceRoot: string | null): { left: string[]; lost: string[] } {
   const left = new Set<string>(); const seen = new Set<string>();
   for (const id of predecessorChain(db, attemptId)) {
     const cutOff = CUT_OFF.test(db.get<{ f: string | null }>('SELECT failureReason AS f FROM attempts WHERE id = ?', [id])?.f ?? '');
@@ -249,7 +254,7 @@ function leftByCutOff(db: CoreDatabase, attemptId: string, workspaceRoot: string
       try { if (cutOff && fs.statSync(w.file).mtimeMs <= w.at + 2_000) left.add(w.file); } catch { /* gone */ }
     }
   }
-  return [...left];
+  return { left: [...left], lost: [...seen].filter((f) => !left.has(f)) };
 }
 
 /**
@@ -264,10 +269,22 @@ export function unreadEarlierWrite(db: CoreDatabase, attemptId: string, args: Re
   return `Not written: ${path.basename(wanted)} was already written by this same task before it was cut off, and it is still on disk as it was left. Call read_file on it now and check it against what was asked. If it is right, do not write it again: say it is there and go on. Only if something is missing or wrong, write the corrected file.`;
 }
 
-/** Files written before the cut, unchanged on disk, and read again by this attempt: work that is there although this attempt wrote nothing. */
-export function keptFromCutOff(db: CoreDatabase, attemptId: string, workspaceRoot: string | null): string[] {
+/**
+ * The files that make a continued attempt's work complete although it wrote nothing itself, or none. All of it must hold: everything the
+ * cut-off attempt wrote is unchanged on disk and was read again by this attempt; every file the brief names is one of those, or was
+ * read (an input); and the deliverable ledger misses nothing. The names are checked besides the ledger, because it takes only the first
+ * file of "create a.md and b.md". In doubt none: the step then stays "not done" and is shown with that caveat.
+ */
+export function completeFromCutOff(db: CoreDatabase, attemptId: string, brief: string, workspaceRoot: string | null): string[] {
+  const { left, lost } = earlierWrites(db, attemptId, workspaceRoot);
+  if (!workspaceRoot || !left.length || lost.length) return [];
   const read = new Set(filesOf(db, attemptId, 'read_file', workspaceRoot).map((x) => x.file));
-  return leftByCutOff(db, attemptId, workspaceRoot).filter((f) => read.has(f));
+  if (!left.every((f) => read.has(f))) return [];
+  for (const id of predecessorChain(db, attemptId)) for (const x of filesOf(db, id, 'read_file', workspaceRoot)) read.add(x.file);
+  const known = new Set([...left, ...read].map((f) => path.basename(f).toLowerCase()));
+  if (!fileNamesIn(brief).every((name) => known.has(path.basename(name).toLowerCase()))) return [];
+  const ledger = deliverableLedger({ requestText: brief, workspace: workspaceRoot, writtenFiles: left, unchangedFiles: left, turnStartMs: Date.now() });
+  return ledger.missing.length ? [] : left;
 }
 
 export function replayRefusal(twin: PriorTwin, toolName: string): string {

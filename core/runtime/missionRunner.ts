@@ -44,7 +44,7 @@ import { classifyRequestKind } from './makeIntent';
 import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
-import { keptFromCutOff } from './replayGuard';
+import { completeFromCutOff } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
@@ -496,9 +496,9 @@ ${change.lesson}` : '';
       // Build 326 (audit C1): the child's own judged outcome and own tool results, not just that its lifecycle ended.
       let receiptState: string | null = null;
       try { receiptState = getTurnReceipt(db, childAttemptId)?.state ?? null; } catch { receiptState = null; }
-      // A continued step that found its file already written, read it and left it alone did its work, although "no tool did it in this turn".
+      // A continued step that found its file already written, read it and left it alone did its work, although "no tool did it in this turn": when nothing the brief asks for is missing.
       // Only that verdict is lifted; a failed call of its own, or a write of its own, is judged as always.
-      const kept = receiptState !== 'FAILED' || records.some((rec) => (rec.toolName === 'write_file' ? rec.status === 'succeeded' : rec.status !== 'succeeded' && !isBookkeepingTool(rec.toolName))) ? [] : keptFromCutOff(db, childAttemptId, mission.workspaceRoot ?? null);
+      const kept = receiptState !== 'FAILED' || records.some((rec) => (rec.toolName === 'write_file' ? rec.status === 'succeeded' : rec.status !== 'succeeded' && !isBookkeepingTool(rec.toolName))) ? [] : completeFromCutOff(db, childAttemptId, step.brief, mission.workspaceRoot ?? null);
       if (kept.length) {
         out.answer = `Written before the interruption, still on disk unchanged, and read again now (checked by Pandesh Core): ${kept.map((f) => path.basename(f)).join(', ')}.\n\n${out.answer.replace(/^\*\*NOT DONE\*\* \(checked by Pandesh Core\):[^\n]*\n+/, '').replace(/^\[Not done:[^\]\n]*\]\n+/, '')}`;
         receiptState = null;

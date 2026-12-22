@@ -760,6 +760,29 @@ describe('mission failure ladder (missionRecovery.ts)', () => {
     expect(done.steps[0].resultText).toMatch(/^Written before the interruption.*comparison\.md/); expect(done.steps[0].resultText).not.toMatch(/NOT DONE|Not done/);
   });
 
+  it.each([
+    ['one file asked for', 'Create a.md with the table.', ['a.md'], ['a.md'], true],
+    ['two named files, cut after the first', 'Create a file named a.md with the table. Create a file named b.md with the summary.', ['a.md'], ['a.md'], false],
+    ['two named files in one breath, cut after the first', 'Create a.md and b.md with the table and the summary.', ['a.md'], ['a.md'], false],
+    ['two files, both written, both read', 'Create a.md and b.md with the table and the summary.', ['a.md', 'b.md'], ['a.md', 'b.md'], true],
+    ['two files, both written, only one read again', 'Create a.md and b.md with the table and the summary.', ['a.md', 'b.md'], ['a.md'], false],
+    ['an input it read, one file made', 'Read quotes.txt and create a.md with a table.', ['a.md'], ['quotes.txt', 'a.md'], true],
+  ] as Array<[string, string, string[], string[], boolean]>)('kept work counts only when nothing asked for is missing: %s', async (_name, brief, wrote, reads, done) => {
+    fs.writeFileSync(path.join(dir, 'quotes.txt'), 'q');
+    const m = mission([{ agentId: 'coding', brief }]); let runs = 0;
+    const { r } = runner(({ attemptId }) => {
+      runs += 1;
+      if (runs === 1) { for (const f of wrote) fs.writeFileSync(path.join(dir, f), 'text'); return { status: 'failed', failureReason: 'Interrupted: Pandesh restarted while this task was running.', tools: wrote.map((f) => ({ name: 'write_file', args: JSON.stringify({ filePath: f }) })) }; }
+      db.run("INSERT INTO attempt_receipts (attemptId, state, dimensionsJson, evidenceJson, schemaVersion, judgedAt, updatedAt) VALUES (?, 'FAILED', '{}', '{}', 1, ?, ?)", [attemptId, nowIso(), nowIso()]);
+      return { answer: 'Both are there and right.', tools: reads.map((f) => ({ name: 'read_file', args: JSON.stringify({ filePath: f }) })) };
+    });
+    r.start(m.id); await settle(r, m.id);
+    reopenMission(db, m.id); r.start(m.id);
+    const end = await settle(r, m.id);
+    expect(end.steps[0].status === 'succeeded').toBe(done);
+    if (!done) expect(end.status).not.toBe('completed');
+  });
+
   it('a runner shutting down starts no recovery', async () => {
     const m = mission([{ agentId: 'operations' }]);
     const { r, executor } = runner(() => ({ status: 'failed', failureReason: 'tool call was malformed (protocol)' }), { nextLocalModel: async () => 'omega:27b' });

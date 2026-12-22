@@ -3,7 +3,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, unreadEarlierWrite, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
+import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, unreadEarlierWrite, completeFromCutOff, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
 import { REFUSED_PATTERN } from '../runtime/turnOutcome';
 import { openDatabase } from '../db/connection';
 import { runMigrations } from '../db/migrations';
@@ -79,6 +79,16 @@ describe('a file the cut-off attempt had already written', () => {
     const inv = (db.get('SELECT id FROM tool_invocations WHERE attemptId = ?', [second.id]) as { id: string }).id;
     db.run('UPDATE tool_execution_journal SET resultText = ? WHERE invocationId = ?', ['The offer was declined.', inv]);
     expect(ask(second.id)).toBeNull();
+  });
+  it('is complete without a name in the brief only when everything the cut-off attempt wrote is still there and was read', () => {
+    const { first, second } = chain(); const brief = 'Create the documents in the folder.';
+    const call = (id: string, tool: string, name: string) => { const inv = startToolInvocation(db, { attemptId: id, toolName: tool, argsSummary: { filePath: name, content: 'x' }, actor: 't' }); completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't' } as any); };
+    const done = () => completeFromCutOff(db, second.id, brief, ws()).map((f) => path.basename(f));
+    wrote(first.id); expect(done()).toEqual([]); // not read yet
+    wrote(second.id, 'read_file'); expect(done()).toEqual(['comparison.md']);
+    fs.writeFileSync(path.join(ws(), 'two.md'), 'x'); call(first.id, 'write_file', 'two.md'); expect(done()).toEqual([]); // the second one not read
+    call(second.id, 'read_file', 'two.md'); expect(done().sort()).toEqual(['comparison.md', 'two.md']);
+    fs.rmSync(path.join(ws(), 'two.md')); expect(done()).toEqual([]); // the second one gone since
   });
   it('does not stand in the way of anything else', () => {
     const { first, second } = chain();
