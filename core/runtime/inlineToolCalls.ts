@@ -150,14 +150,31 @@ function validateArguments(tool: ModelToolDefinition, args: Record<string, unkno
   });
 }
 
-function toCall(parsed: unknown): { name: unknown; args: unknown } | null {
+/**
+ * The call an object IS, or null. An object is a call only when it is nothing but a call: exactly a name key (`name` or
+ * `tool`) and an arguments key (`arguments` or `parameters`), or exactly one `tool_call` key wrapping such an object.
+ * JSON that merely contains those keys beside others is data (a fixture, a package file, an example with a note) and
+ * is never run; a name with no arguments key at all is not a call either. The two labels that models put on a call
+ * themselves do not count as other keys: a text `id` (Mistral) and `type: "function"` (Llama 3.1).
+ */
+export function exactToolCallShape(parsed: unknown): { name: unknown; args: unknown } | null {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const obj = parsed as Record<string, unknown>;
-  const inner = obj.tool_call && typeof obj.tool_call === 'object' ? obj.tool_call as Record<string, unknown> : obj;
-  const name = inner.name ?? inner.tool;
-  if (name === undefined) return null;
-  return { name, args: inner.arguments ?? inner.parameters ?? {} };
+  let obj = parsed as Record<string, unknown>;
+  let keys = Object.keys(obj);
+  if (keys.length === 1 && keys[0] === 'tool_call') {
+    const inner = obj.tool_call;
+    if (!inner || typeof inner !== 'object' || Array.isArray(inner)) return null;
+    obj = inner as Record<string, unknown>;
+    keys = Object.keys(obj);
+  }
+  keys = keys.filter((k) => !(k === 'id' && typeof obj[k] === 'string') && !(k === 'type' && obj[k] === 'function'));
+  if (keys.length !== 2) return null;
+  const nameKey = keys.find((k) => k === 'name' || k === 'tool');
+  const argsKey = keys.find((k) => k === 'arguments' || k === 'parameters');
+  if (!nameKey || !argsKey || obj[argsKey] === undefined || obj[argsKey] === null) return null;
+  return { name: obj[nameKey], args: obj[argsKey] };
 }
+const toCall = exactToolCallShape;
 
 /**
  * Parses every inline tool object in `content`. XML `<function=...>` replies are not handled here

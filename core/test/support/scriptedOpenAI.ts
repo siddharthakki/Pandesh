@@ -9,7 +9,7 @@ import type { ScriptedModelCall, ScriptedReply } from './scriptedOllama';
  */
 export interface ScriptedOpenAI {
   url: string;
-  calls: Array<ScriptedModelCall & { model: string; maxTokens?: number }>;
+  calls: Array<ScriptedModelCall & { model: string; maxTokens?: number; reasoningEffort?: string }>;
   /** Slice 332: 1-token load probes seen, /running requests seen, and what /running answers (404 when unset). */
   probes: number;
   runningRequests: number;
@@ -37,7 +37,7 @@ export interface ScriptedOpenAIOptions {
 }
 
 export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply | ScriptedHttpError | ScriptedThoughtOnly, options: ScriptedOpenAIOptions = {}): Promise<ScriptedOpenAI> {
-  const calls: Array<ScriptedModelCall & { model: string; maxTokens?: number }> = [];
+  const calls: Array<ScriptedModelCall & { model: string; maxTokens?: number; reasoningEffort?: string }> = [];
   const state = { probes: 0, runningRequests: 0 };
   const handle: { running?: ScriptedOpenAI['running'] } = {};
   const server = http.createServer((req, res) => {
@@ -82,6 +82,7 @@ export async function startScriptedOpenAI(models: string[], script: (call: Scrip
         messages: messages.filter((m) => m.role !== 'system' && m.role !== 'developer'),
         tools: (payload.tools ?? []).map((t: any) => t.function.name),
         maxTokens: typeof payload.max_tokens === 'number' ? payload.max_tokens : typeof payload.max_completion_tokens === 'number' ? payload.max_completion_tokens : undefined,
+        ...(typeof payload.reasoning_effort === 'string' ? { reasoningEffort: payload.reasoning_effort } : {}),
       };
       // The engine's own load probe (1 token, not streamed) is not a model call of the turn.
       const isProbe = payload.max_tokens === 1 && !payload.stream;
