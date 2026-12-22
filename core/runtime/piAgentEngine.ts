@@ -1088,14 +1088,18 @@ export function inspectPageArgs(args: Record<string, unknown>, workspaceRoot: st
   return { ...args, path: rel.split(path.sep).join('/') };
 }
 
-/** Files Pandesh may open in the person's default app (browser, PDF or image viewer) with open_local_file. */
-export const OPENABLE_EXTENSIONS = new Set(['.html', '.htm', '.pdf', '.png', '.jpg', '.jpeg', '.gif', '.svg', '.webp', '.txt', '.md']);
-
 /**
  * Outside the selected folder only viewer files open: never a page or an SVG (they run scripts in a browser), never
- * anything executable. Owner's chat 2026-12-18 (Room #488): a found PDF in Documents was refused for scope alone.
+ * anything executable. Office files only in the formats that cannot hold macros (.docx, not .docm or .doc). Owner's chat 2026-12-18 (Room #488): a found PDF in Documents was refused for scope alone.
  */
-export const VIEWER_ONLY_EXTENSIONS = new Set(['.pdf', '.png', '.jpg', '.jpeg', '.gif', '.webp', '.txt', '.md']);
+export const VIEWER_ONLY_EXTENSIONS = new Set([
+  '.pdf', '.txt', '.md', '.rtf', '.docx', '.xlsx', '.pptx', '.odt', '.ods', '.odp', '.csv',
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.heic',
+  '.mp3', '.wav', '.m4a', '.flac', '.ogg', '.mp4', '.mov', '.mkv', '.webm', '.avi',
+]);
+
+/** Files Pandesh may open in the person's default app (browser, viewer, Office, player) with open_local_file. */
+export const OPENABLE_EXTENSIONS = new Set(['.html', '.htm', '.svg', ...VIEWER_ONLY_EXTENSIONS]);
 
 /**
  * Where open_local_file would open `requested`, or why it must not. An existing file inside the selected folder; or an
@@ -5502,7 +5506,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'open_local_file',
         label: 'open_local_file',
-        description: `Open a file on the user's screen in its default app: an .html page in their web browser, a .pdf, image, .txt or .md in its viewer. Use it when the user asks to open, show or see a file, including a file find_files just found (pass its full path). Inside the selected folder: ${[...OPENABLE_EXTENSIONS].join(' ')}. Outside it, by full path, only viewer files (${[...VIEWER_ONLY_EXTENSIONS].join(' ')}) in folders Pandesh may read. Nothing is copied, moved or changed.`,
+        description: `Open a file on the user's screen in its default app: an .html page in their web browser, a PDF, picture, letter, spreadsheet, presentation, song or video in its own app. Use it when the user asks to open, show or see a file, including a file find_files just found (pass its full path). File types: ${[...VIEWER_ONLY_EXTENSIONS].join(' ')}, by full path also outside the selected folder where Pandesh may read; .html .htm .svg only inside it. Nothing is copied, moved or changed.`,
         parameters: {
           type: 'object',
           properties: { path: { type: 'string', description: 'The file, relative to the selected folder (e.g. dashboard.html) or its absolute path inside that folder.' } },
@@ -7515,7 +7519,7 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
     // The prompt-only security sentences stay (see the comments on each); nothing here weakens a code-enforced rule.
     const has = (name: string) => availableToolNames.has(name);
     const toolPointers = [
-      has('open_local_file') ? " To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, an image), call 'open_local_file'." : '',
+      has('open_local_file') ? " To show the user a file from the selected folder on their screen (an HTML page in their browser, a PDF, a picture, a document, a song), call 'open_local_file'." : '',
       has('open_app') ? " To open an app (Notepad, Calculator, an installed program) call 'open_app'; never claim you opened something unless that tool succeeded." : '',
       has('move_file') || has('copy_file') ? " To rename or move a file in the selected folder call 'move_file'; to COPY one call 'copy_file' (never move_file for a copy, never write a new file in its place)." : '',
       has('pdf_merge') || has('pdf_extract_pages') || has('pdf_annotate') ? " To merge PDFs, copy pages of a PDF into a new PDF, or highlight a phrase / add a note in a PDF, call 'pdf_merge', 'pdf_extract_pages' or 'pdf_annotate' (never write_file for a PDF: it writes text, not a PDF)." : '',
@@ -8242,7 +8246,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
         if (toolName === 'open_app' || toolName === 'open_local_file') {
-          const reopen = officeReopenRefusal(toolName, (args ?? {}) as Record<string, unknown>, toolCallsRecorded);
+          const reopen = officeReopenRefusal(toolName, (args ?? {}) as Record<string, unknown>, toolCallsRecorded, requestText);
           if (reopen) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_reopen_redirected', { toolName }, actor);
             return { block: true, reason: reopen };
