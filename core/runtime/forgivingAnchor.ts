@@ -184,15 +184,29 @@ function ignoringIndentation(lines: Line[], find: string, replace: string): Trie
 const ESCAPE = /(?<!\\)\\([nt"])/g;
 const unescapeText = (s: string): string => s.replace(ESCAPE, (_m, c: string) => (c === 'n' ? '\n' : c === 't' ? '\t' : '"'));
 
+/**
+ * True when the new text has a written \n or \t inside a string of code: print(\"a\nb\"). There it can be meant as it stands, and a real
+ * line break would break the line. Between the strings ("… = \"hi\"\nprint(x)") it is a new line.
+ */
+function breakInsideString(s: string): boolean {
+  let open = '';
+  for (let i = 0; i < s.length; i += 1) {
+    const esc = s[i] === '\\' && s[i - 1] !== '\\' ? s[i + 1] : undefined;
+    if (esc === 'n' || esc === 't') { if (open) return true; i += 1; continue; }
+    const c = esc === '"' ? '"' : s[i];
+    if (esc === '"') i += 1;
+    if (c === open) open = '';
+    else if (!open && (c === '"' || c === '`' || (c === "'" && !WORD.test(s[i - 1] ?? '')))) open = c;
+  }
+  return false;
+}
+
 /** Try 3: the model sent line breaks, tabs and quotes as written escapes. */
 function ignoringEscapes(text: string, lines: Line[], find: string, replace: string): Tried {
   if (/[\r\n]/.test(find) || unescapeText(find) === find) return [];
   // A replace with real line breaks AND written escapes may mean the escapes (a string in code): do not guess.
   if (/[\r\n]/.test(replace) && unescapeText(replace) !== replace) return [];
-  // An escape that only the new text has can be meant as it stands: print(\"hi\") becomes print(\"a\\nb\"). Refused, and the model quotes again.
-  const kinds = (s: string) => new Set([...s.matchAll(ESCAPE)].map((m) => m[1]));
-  const quoted = kinds(find);
-  if ([...kinds(replace)].some((k) => !quoted.has(k))) return [];
+  if (breakInsideString(replace)) return [];
   return ignoringLineEnds(text, lines, unescapeText(find), unescapeText(replace));
 }
 

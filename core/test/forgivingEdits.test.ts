@@ -37,6 +37,9 @@ const EDITS: Array<[string, string, string, string, string, AnchorMatchKind]> = 
   ['written \\n', 'a()\nb()\nc()\n', 'a()\\nb()', 'a()\\nd()', 'a()\nd()\nc()\n', 'escapes'],
   ['written \\n, CRLF', 'a()\r\nb()\r\n', 'a()\\nb()', 'x()\\ny()', 'x()\r\ny()\r\n', 'escapes'],
   ['written \\t', 'k:\n\tv = 1\n', 'k:\\n\\tv = 1', 'k:\\n\\tv = 2', 'k:\n\tv = 2\n', 'escapes'],
+  ['a line added after a quoted string', 'msg = "hi"\n', 'msg = \\"hi\\"', 'msg = \\"hi\\"\\nprint(msg)', 'msg = "hi"\nprint(msg)\n', 'escapes'],
+  ['a quoted string added between lines', 'a\nb\n', 'a\\nb', 'a\\nprint(\\"x\\")\\nb', 'a\nprint("x")\nb\n', 'escapes'],
+  ['an apostrophe is no string', 'a\nb\n', 'a\\nb', "# don't\\na\\nb", "# don't\na\nb\n", 'escapes'],
   ['written \\"', 'print("hi")\n', 'print(\\"hi\\")', 'print(\\"bye\\")', 'print("bye")\n', 'escapes'],
   ['a \\n that is in the file stays exact', 'print("a\\n")\n', 'print("a\\n")', 'print("b\\n")', 'print("b\\n")\n', 'exact'],
 ];
@@ -55,7 +58,7 @@ const REFUSED: Array<[string, string, string, string, 'anchor_not_found' | 'anch
   ['other spacing inside a line', 'a  =  1\n', 'a = 1', 'a = 2', 'anchor_not_found'],
   ['not inside a word', 'max = 1\n', 'x = 1  ', 'x = 2', 'anchor_not_found'],
   ['stray spaces in the quote mean the line ends there', 'return value\n', 'return  ', 'yield', 'anchor_not_found'],
-  ['a written escape only the new text has', 'print("hi")\n', 'print(\\"hi\\")', 'print(\\"a\\nb\\")', 'anchor_not_found'],
+  ['a written \\n inside a string of the new text', 'print("hi")\n', 'print(\\"hi\\")', 'print(\\"a\\nb\\")', 'anchor_not_found'],
   ['written escapes next to real line breaks', 'a\nb\n', 'a\\nb', 'print("\\n")\nb', 'anchor_not_found'],
   ['a new line that cannot be moved the same way', '    a()\n    b()\n', '\t\ta()\n\t\tb()', 'c()', 'anchor_not_found'],
   ['only blanks', 'a\nb\n', '   \n  ', 'x', 'anchor_not_found'],

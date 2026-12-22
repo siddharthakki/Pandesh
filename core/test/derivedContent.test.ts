@@ -83,15 +83,20 @@ describe('figures and facts taken from other files', () => {
     const thread: Call = ['gmail_read_thread', { threadId: 't1' }, 'Invoice from Nord: 410,00 EUR'];
     expect(open(receipt('Write the invoice total to total.md', [thread, write('total.md', 'Total 401.00 EUR')]))).toBe(FIGURES_NOT_CHECKED);
     expect(open(receipt('Write the price to price.md', [['web_research', { query: 'price' }, 'The bridge toll is 12.50'], write('price.md', 'Toll: 12.50')]))).toBe(FIGURES_NOT_CHECKED);
-    expect(open(receipt('Sum up in sum.md', [['search_content', { pattern: 'total' }, 'a.csv:3: total 800'], write('sum.md', 'Total 900')]))).toBe(FIGURES_NOT_CHECKED);
-    const book: Call = ['create_office_document', { output: at('mail.xlsx'), sheets: [] }, 'ok', { path: at('mail.xlsx') }];
+    expect(open(receipt('Sum up in sum.md', [['search_content', { pattern: 'total' }, '1 matching line(s) in 1 file(s):\na.csv:3: total 800'], write('sum.md', 'Total 900')]))).toBe(FIGURES_NOT_CHECKED);
+    const book: Call = ['create_office_document', { output: at('mail.xlsx'), sheets: [{ name: 'A', rows: [['Nord', 401]] }] }, 'ok', { path: at('mail.xlsx') }];
     expect(open(receipt('Put the invoices from my mail into mail.xlsx', [thread, book]))).toBe(FIGURES_NOT_CHECKED);
     expect(open(receipt('Write the invoice total to total.md', [thread, proof('410 EUR'), write('total.md', 'Total 410.00 EUR')]))).toBeUndefined();
   });
 
   it('a mail or a search does not make every text open', () => {
     expect(open(receipt('Write a thank-you note to note.md', [['gmail_read_thread', { threadId: 't1' }, 'It cost 410,00 EUR'], write('note.md', 'Thank you, it was a lovely evening.')]))).toBeUndefined();
-    expect(open(receipt('Change 12 to 13 in note.txt', [['search_content', { pattern: 'Total' }, 'note.txt:1: Total 12'], write('note.txt', 'Total 13, from 40 people')]))).toBeUndefined();
+    expect(open(receipt('Change 12 to 13 in note.txt', [['search_content', { pattern: 'Total' }, '1 matching line(s) in 1 file(s):\nnote.txt:1: Total 12'], write('note.txt', 'Total 13, from 40 people')]))).toBeUndefined();
+    expect(open(receipt('Note who is in the team in who.txt', [['search_content', { pattern: 'team' }, '2 matching line(s) in 1 file(s):\nlist.txt:3: team Anna\nlist.txt:14: team Ben'], write('who.txt', 'Room 5: Anna, Ben')]))).toBeUndefined();
+    const letter = (text: string): Call => ['create_office_document', { output: at('letter.docx'), title: 'Thanks', paragraphs: [{ text }] }, 'ok', { path: at('letter.docx') }];
+    const mails: Call = ['gmail_search', { query: 'x' }, 'Found 2 threads: dinner, 410,00 EUR'];
+    expect(open(receipt('Write a thank-you letter to letter.docx', [mails, letter('It was a lovely evening.')]))).toBeUndefined();
+    expect(open(receipt('Write the price into letter.docx', [mails, letter('It cost 401 EUR.')]))).toBe(FIGURES_NOT_CHECKED);
     expect(open(receipt('Write 13 to note.txt', [['gmail_search', { query: 'x' }, 'No mails.'], write('note.txt', 'Total 13 of 40')]))).toBeUndefined();
   });
 
