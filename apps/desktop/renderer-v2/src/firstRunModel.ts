@@ -13,10 +13,12 @@ export interface SetupReadiness {
     gpu: { vendor: string; name: string | null; vramMb: number | null };
     ramTotalMb: number; ramFreeMb: number; diskFreeBytes: number | null; cpuLogicalCores: number; cpuOnly: boolean;
   };
-  engines: Array<{ id: string; label: string; baseUrl: string; reachable: boolean; timedOut: boolean; models: string[]; registered: boolean }>;
+  engines: Array<{ id: string; label: string; baseUrl: string; reachable: boolean; timedOut: boolean; models: string[]; registered: boolean; kind?: string }>;
+  tools?: Array<{ id: string; label: string; state: 'running' | 'installed' }>;
+  installedEngines?: Array<{ id: string; label: string }>;
   usableModels: Array<{ ref: string; engine: string; engineLabel: string; model: string; note?: string }>;
   model: { selected: string | null; usable: boolean; auto: boolean };
-  workspace: { folder: string | null; exists: boolean; suggested: string };
+  workspace: { folder: string | null; exists: boolean; suggested: string; suggestedExists?: boolean };
   computerControl: { driverFound: boolean };
   voice: { state: 'ready' | 'missing' | 'unknown' };
   items: Array<{ id: string; severity: 'blocker' | 'advice'; title: string; detail: string; fix: FixAction }>;
@@ -141,8 +143,8 @@ export function findingRows(findings: readonly SetupFinding[]): FindingRow[] {
 export function commandOf(text: string): string { return text.replace(/\s+\(.*$/s, '').replace(/\.$/, '').trim(); }
 
 /** Engines that answer but that Pandesh is not connected to yet: each gets a "Use this engine" button. */
-export function connectableEngines(r: SetupReadiness): Array<{ id: string; label: string; baseUrl: string; models: number }> {
-  return r.engines.filter((e) => e.reachable && !e.registered).map((e) => ({ id: e.id, label: e.label, baseUrl: e.baseUrl, models: e.models.length }));
+export function connectableEngines(r: SetupReadiness): Array<{ id: string; label: string; baseUrl: string; models: number; kind?: string }> {
+  return r.engines.filter((e) => e.reachable && !e.registered).map((e) => ({ id: e.id, label: e.label, baseUrl: e.baseUrl, models: e.models.length, ...(e.kind ? { kind: e.kind } : {}) }));
 }
 
 export interface ConnectResult { connected: boolean; changed: boolean; restartNeeded: boolean; reason?: string }
@@ -192,7 +194,8 @@ export type FirstTaskView = { kind: 'running' | 'waiting_approval' | 'verified' 
 /** "Done and checked" only when Core judged the attempt verified; anything else shows Core's own reason. */
 export function judgeFirstTask(j: Judgement | null): FirstTaskView {
   if (j?.outcome?.state === 'verified') return { kind: 'verified', text: 'Done and checked. Pandesh created the note and verified it.' };
-  if (j?.outcome?.state === 'awaiting_approval') return { kind: 'waiting_approval', text: 'Pandesh is waiting for your OK in the chat. Close this window, answer there, then open "Set up Pandesh again" to see the result.' };
+  // The status says it first: the turn stands still at the card and has no outcome yet (live 2026-12-22, the setup waited forever).
+  if (j?.outcome?.state === 'awaiting_approval' || (!j?.outcome && j?.status === 'waiting_for_approval')) return { kind: 'waiting_approval', text: 'Pandesh is waiting for your OK in the chat. Close this window, answer there, then open "Set up Pandesh again" to see the result.' };
   if (j?.outcome) return { kind: 'not_verified', text: `Not checked: Pandesh judged this as "${j.outcome.state.replace(/_/g, ' ')}".${j.outcome.reason ? ` ${j.outcome.reason}` : ''}` };
   if (j && ['failed', 'cancelled', 'blocked'].includes(j.status)) return { kind: 'not_verified', text: `The request ended as "${j.status}" without a check.` };
   return { kind: 'running', text: 'Working on it…' };

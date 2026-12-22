@@ -35,7 +35,11 @@ interface Found extends Omit<AvatarEntry, 'clipSet'> { clipSet: AvatarEntry['cli
 
 export function avatarRoot(env: NodeJS.ProcessEnv = process.env, home = os.homedir()): string {
   const configured = env.PANDESH_AVATAR_DIR?.trim();
-  return configured ? path.resolve(configured) : path.join(home, 'PandeshPrivate', 'avatar', 'pandesh-21');
+  if (configured) return path.resolve(configured);
+  const own = path.join(home, 'PandeshPrivate', 'avatar', 'pandesh-21');
+  // Every other PC: panda #21 ships with the installed app (package-portable.mjs), so nobody meets a stand-in.
+  const shipped = env.KARKEDIKHA_DESKTOP_PRODUCT_ROOT?.trim() ? path.join(path.resolve(env.KARKEDIKHA_DESKTOP_PRODUCT_ROOT.trim()), 'panda', 'avatars') : null;
+  return shipped && !fs.existsSync(own) && fs.existsSync(shipped) ? shipped : own;
 }
 
 async function scan(root: string): Promise<Found[]> {

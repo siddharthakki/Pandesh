@@ -8,8 +8,8 @@ import type { Motion } from './unboxingModel';
 
 export type Point = { x: number; y: number };
 export interface SpellLayer {
-  /** Light gathers at a point for this long. */
-  charge(at: Point, ms: number): void;
+  /** Light gathers for this long at a place that is asked for in every frame: the wand moves while it does. */
+  charge(at: () => Point | null, ms: number): void;
   /** A bolt from the wand to its target. */
   bolt(from: Point, to: Point, strength?: number): void;
   /** Light flows from one place to another until called with null. The places are asked for again and again: a panel may move. */
@@ -40,7 +40,7 @@ export function createSpellLayer(canvas: HTMLCanvasElement, motion: Motion): Spe
   const rich = motion === 'full'; const dpr = Math.min(window.devicePixelRatio || 1, rich ? 1.5 : 1);
   let w = 1; let h = 1; let raf = 0; let last = 0; let gone = false; let slow = 0; let owed = 0;
   let motes: Mote[] = []; let bits: Bit[] = []; let petals: Petal[] = []; let rings: Ring[] = [];
-  let flow: Parameters<SpellLayer['stream']>[0] = null; let gather: { at: Point; left: number; all: number } | null = null;
+  let flow: Parameters<SpellLayer['stream']>[0] = null; let gather: { from: () => Point | null; at: Point; left: number; all: number } | null = null;
   const rnd = (a: number, b: number) => a + Math.random() * (b - a);
   const dots = RGB.map((rgb) => {
     const c = document.createElement('canvas'); c.width = 32; c.height = 32; const k = c.getContext('2d');
@@ -53,7 +53,7 @@ export function createSpellLayer(canvas: HTMLCanvasElement, motion: Motion): Spe
   const splash = (at: Point, n: number, fast: number, life: number, gravity: number) => { for (let i = 0; i < n; i += 1) { const a = Math.random() * Math.PI * 2; const v = fast * Math.random() ** 0.6; bits.push({ x: at.x, y: at.y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, s: rnd(3, 12), c: Math.floor(Math.random() * 4), life: 0, max: rnd(life * 0.45, life), g: gravity }); } };
 
   const step = (dt: number) => {
-    if (gather) {
+    if (gather) { gather.at = gather.from() ?? gather.at;
       gather.left -= dt; const k = 1 - Math.max(0, gather.left) / gather.all; owed += dt * (rich ? 130 : 40) * (0.3 + k);
       while (owed > 1) { owed -= 1; const a = Math.random() * Math.PI * 2; const d = rnd(70, 210); motes.push({ a: { x: gather.at.x + Math.cos(a) * d, y: gather.at.y + Math.sin(a) * d }, b: gather.at, bend: rnd(-0.5, 0.5), t: 0, speed: rnd(1.6, 2.6), s: rnd(2, 6), c: Math.floor(Math.random() * 3), wob: 0 }); }
       if (gather.left <= 0) gather = null;
@@ -93,7 +93,7 @@ export function createSpellLayer(canvas: HTMLCanvasElement, motion: Motion): Spe
   const wake = () => { if (!raf && !gone) raf = requestAnimationFrame(tick); };
 
   return {
-    charge(at, ms) { gather = { at, left: ms / 1000, all: ms / 1000 }; wake(); },
+    charge(from, ms) { const at = from(); if (!at) return; gather = { from, at, left: ms / 1000, all: ms / 1000 }; wake(); },
     bolt(from, to, strength = 1) {
       const n = Math.round((rich ? 90 : 26) * strength); const bend = rnd(0.16, 0.26);
       for (let i = 0; i < n; i += 1) { const k = i / n; motes.push({ a: from, b: to, bend: bend + rnd(-0.03, 0.03) * k, t: 0.001, speed: 3.1 - k * 1.7, s: (12 - k * 9) * (0.6 + strength * 0.4), c: i < n * 0.2 ? 2 : i % 3, wob: k * 14 }); }

@@ -53,6 +53,8 @@ export interface AvatarEngine {
   setMaxFps(fps: number): void;
   /** Whether the canvas pixel under this point (CSS px, canvas-relative) belongs to the panda. Needs hitTest. */
   opaqueAt(x: number, y: number): boolean;
+  /** Where the tip of what he holds is on the canvas now (0..1 from the top left), or null while his paw is empty. */
+  tipAt(): { x: number; y: number } | null;
   resize(): void;
   dispose(): void;
 }
@@ -305,6 +307,12 @@ export async function createAvatarEngine(canvas: HTMLCanvasElement, bytes: Uint8
       if (gx < 0 || gy < 0 || gx >= canvas.width || gy >= canvas.height) return false;
       gl.readPixels(gx, gy, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
       return px[3]! > 24;
+    },
+    tipAt() {
+      if (!held || !held.item.shown()) return null;
+      turn.updateMatrixWorld(true); camera.updateMatrixWorld();
+      const p = held.item.tip.getWorldPosition(new THREE.Vector3()).project(camera);
+      return { x: (p.x + 1) / 2, y: (1 - p.y) / 2 };
     },
     resize: frame,
     dispose() {

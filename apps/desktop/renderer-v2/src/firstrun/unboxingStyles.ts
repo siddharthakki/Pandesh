@@ -30,31 +30,17 @@ export const UNBOXING_CSS = `
 /* The panda keeps one size, so his 3D canvas is never rebuilt; only the box he stands in moves. */
 .ub-panda-at{position:absolute;z-index:3;left:50%;bottom:27vh;width:min(46vw,540px);height:53vh;transform:translate3d(-50%,0,0);transition:transform 1.1s cubic-bezier(.22,.8,.2,1);pointer-events:none}
 .act-discovery .ub-panda-at,.act-magic .ub-panda-at{transform:translate3d(calc(-50% - 27vw),12vh,0) scale(1.06)}
-.ub-panda,.ub-panda canvas,.ub-drawn{position:absolute;inset:0;width:100%;height:100%}
+.ub-panda,.ub-panda canvas,.ub-still{position:absolute;inset:0;width:100%;height:100%}
 .ub-panda canvas[hidden]{display:none}
-.ub-panda canvas{z-index:1}.ub-drawn{z-index:1}
-.is-real canvas,.ub-drawn{animation:ub-arrive 1.2s cubic-bezier(.2,.8,.2,1) backwards}
+.ub-panda canvas{z-index:1}.ub-still{z-index:1;display:grid;place-items:center}.ub-still img{height:78%;aspect-ratio:1;border-radius:50%;object-fit:cover;box-shadow:0 0 0 3px rgba(110,255,236,.5),0 0 60px rgba(126,110,255,.5)}
+.is-real canvas,.ub-still{animation:ub-arrive 1.2s cubic-bezier(.2,.8,.2,1) backwards}
 @keyframes ub-arrive{from{opacity:0;transform:translate3d(0,26px,0) scale(.94)}}
 .ub-panda-light{position:absolute;left:50%;bottom:-40%;width:130%;height:165%;transform:translateX(-50%);background:radial-gradient(ellipse 36% 46% at 50% 48%,rgba(126,110,255,.36),rgba(126,110,255,0) 100%),radial-gradient(ellipse 30% 24% at 50% 74%,rgba(64,232,214,.3),rgba(64,232,214,0) 100%)}
 .ub-panda-floor{position:absolute;left:50%;bottom:-5%;width:74%;height:13%;transform:translateX(-50%);border-radius:50%;background:radial-gradient(closest-side,rgba(110,255,236,.5),rgba(120,110,255,.24) 52%,rgba(120,110,255,0))}
 .m-full .is-waking .ub-panda-light{animation:ub-breathe 2.6s ease-in-out infinite}
 @keyframes ub-breathe{50%{opacity:.35}}
-.m-full .ub-drawn-head{animation:ub-nod 5s ease-in-out infinite;transform-origin:150px 200px}
-@keyframes ub-nod{50%{transform:translateY(-3px) rotate(1.4deg)}}
-.m-full .ub-drawn-eyes{animation:ub-blink 5.2s infinite;transform-origin:150px 121px}
-@keyframes ub-blink{0%,95%,100%{transform:none}97.5%{transform:scaleY(.08)}}
-.ub-drawn-wand{transform-origin:214px 226px}
-.m-full .do-payoff .ub-drawn-wand,.m-light .do-payoff .ub-drawn-wand,.m-full .do-triumph .ub-drawn-wand,.m-light .do-triumph .ub-drawn-wand{animation:ub-cast 1.2s cubic-bezier(.3,.7,.2,1),ub-wave 1.4s ease-in-out 1.5s 2}
 .m-full .do-triumph,.m-light .do-triumph,.m-full .do-payoff,.m-light .do-payoff{animation:ub-hop .7s cubic-bezier(.3,.6,.3,1) 1.2s 2}
 @keyframes ub-hop{40%{transform:translateY(-20px)}}
-@keyframes ub-cast{25%{transform:rotate(30deg)}48%{transform:rotate(-46deg) scale(1.05)}70%{transform:rotate(-34deg)}}
-.m-full .do-entrance .ub-drawn-wand,.m-light .do-entrance .ub-drawn-wand{animation:ub-cast 1.4s cubic-bezier(.3,.7,.2,1) .9s,ub-wave 1.6s ease-in-out 2.5s}
-.m-full .do-begin .ub-drawn-wand,.m-light .do-begin .ub-drawn-wand{animation:ub-call 2.3s cubic-bezier(.4,.1,.2,1)}
-@keyframes ub-call{12%{transform:rotate(22deg)}30%{transform:rotate(-20deg)}42%{transform:rotate(-8deg)}54%{transform:rotate(-26deg)}62%{transform:rotate(44deg) scale(1.06)}78%{transform:rotate(34deg)}}
-.m-full .do-goodbye .ub-drawn-wand,.m-light .do-goodbye .ub-drawn-wand{animation:ub-wave 1.6s ease-in-out}
-@keyframes ub-wave{20%,60%{transform:rotate(-20deg)}40%,80%{transform:rotate(9deg)}}
-.m-full .do-fail .ub-drawn-wand,.m-light .do-fail .ub-drawn-wand{animation:ub-droop 1.4s ease-in-out}
-@keyframes ub-droop{40%,70%{transform:rotate(42deg)}}
 
 /* Act 1. Before its beat a part waits, unseen; after it, it is simply there. */
 .ub-intro{position:absolute;z-index:6;left:0;right:0;bottom:6.5vh;display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center;padding:0 24px}
@@ -81,6 +67,9 @@ export const UNBOXING_CSS = `
 .ub-lead{color:var(--soft);margin-bottom:18px!important}
 .ub-nav{display:flex;gap:10px;align-items:center;padding:14px 32px 20px;border-top:1px solid rgba(150,175,255,.12)}
 .ub-nav .grow{flex:1}
+.ub-big{flex-wrap:wrap}.ub-big .ub-btn:not(.link){min-height:46px;padding:11px 24px;font-size:16px}.ub-big .ub-btn.link{min-height:44px}
+.ub-easy{font-size:16px}.ub-easy dl{display:grid;grid-template-columns:auto 1fr;gap:6px 18px}.ub-easy dt{color:#98a4c4}.ub-easy dd{margin:0;min-width:0}
+.ub-todo li{color:var(--ink);font-size:17px}
 
 /* What is set up: four stars on a line. A star lights only for a fact. */
 .ub-path{list-style:none;display:flex;margin:0;padding:20px 32px 14px}
@@ -161,6 +150,19 @@ export const UNBOXING_CSS = `
 .ub-card progress{display:block;width:100%;height:10px;margin:12px 0;appearance:none;border:0;border-radius:9px;overflow:hidden;background:rgba(150,175,255,.16)}
 .ub-card progress::-webkit-progress-bar{background:rgba(150,175,255,.16)}
 .ub-card progress::-webkit-progress-value{background:linear-gradient(90deg,var(--teal),var(--violet));border-radius:9px;transition:width .6s}
+.ub-total{display:flex;align-items:flex-end;gap:12px;margin-bottom:8px}.ub-pull{position:relative;flex:1;padding:76px 74px 0 0}.ub-card .ub-pull progress{margin:0}
+.ub-tug{position:absolute;bottom:-7px;width:74px;height:100px;opacity:0;transition:left .6s,opacity .5s}.ub-tug.is-here{opacity:1}.ub-tug canvas{position:absolute;left:-13px;bottom:0;width:100px;height:100px}
+.ub-tug i{position:absolute;left:0;bottom:22px;width:34px;height:2px;border-radius:2px;background:linear-gradient(90deg,var(--violet),#e6c98a);transform:rotate(-36deg);transform-origin:0 100%;bottom:9px}.m-full .ub-tug.is-here i{animation:ub-taut .5s ease-in-out infinite}
+@keyframes ub-taut{50%{transform:rotate(-33deg) scaleX(1.05)}}
+.ub-total>span{line-height:1}
+.ub-total>span{min-width:3.2em;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+.ub-card .ub-count{font-size:13px;margin:0 0 8px;font-variant-numeric:tabular-nums}
+.ub-live{list-style:none;margin:0 0 12px;padding:0}.ub-live li{display:grid;grid-template-columns:14px 1fr auto;gap:2px 10px;align-items:center;padding:5px 0;color:#8f9bbd}
+.ub-live li>i{width:9px;height:9px;border-radius:50%;border:1.5px solid rgba(150,175,255,.5)}.ub-live [data-state=done]>i{background:var(--teal);border-color:var(--teal)}.ub-live [data-state=now]>i{border-color:var(--violet);background:var(--violet);box-shadow:0 0 12px var(--violet)}
+.m-full .ub-live [data-state=now]>i{animation:ub-breathe 1.4s ease-in-out infinite}.ub-live [data-state=done]{color:var(--soft)}.ub-live [data-state=now]{color:var(--ink)}
+.ub-live time{font-size:13px;font-variant-numeric:tabular-nums}.ub-live small{grid-column:2/-1;font-size:13px;color:var(--soft);overflow-wrap:anywhere}.ub-live progress{grid-column:2/-1;height:6px;margin:4px 0}
+.ub-live em{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.ub-log ol{list-style:none;margin:6px 0 0;padding:0;max-height:150px;overflow:auto;font-size:12.5px}.ub-log li{padding:1px 0;overflow-wrap:anywhere}.ub-log time{color:#8f9bbd;font-variant-numeric:tabular-nums;margin-right:6px}
 .ub-flow{height:4px;margin:12px 0;border-radius:4px;overflow:hidden;background:rgba(150,175,255,.16)}
 .ub-flow i{display:block;width:34%;height:100%;border-radius:4px;background:linear-gradient(90deg,transparent,var(--teal),var(--violet),transparent)}
 .m-full .ub-flow i,.m-light .ub-flow i{animation:ub-flow 1.9s ease-in-out infinite}
@@ -183,6 +185,14 @@ export const UNBOXING_CSS = `
 .m-full.act-handover .ub-panda-at,.m-light.act-handover .ub-panda-at{animation:ub-home .95s cubic-bezier(.6,0,.75,.4) 1.6s forwards}
 @keyframes ub-home{to{transform:translate3d(calc(-50% + 43vw),20vh,0) scale(.12);opacity:0}}
 
+/* A short window: the scan in two columns, so all six finds are in view above the button. */
+@media (max-height:820px) and (min-width:901px){
+  .ub-scan{display:grid;grid-template-columns:1fr 1fr;column-gap:18px;margin-bottom:8px}
+  .ub-scan li:not(.ub-beam){display:flex;flex-direction:column;align-items:flex-start;min-height:0;padding:6px 2px}
+  .ub-scan strong{font-size:17px}
+  .ub-scan+.ub-verdict{font-size:14.5px;margin-bottom:4px}
+  .ub-easy{font-size:14.5px}.ub-todo li{font-size:15px;padding:5px 0}.ub-easy h2{margin:12px 0 4px}.ub-easy p{margin-bottom:7px}.ub-easy .ub-lead{margin-bottom:8px!important}
+}
 @media (max-width:900px),(max-height:560px){
   .ub-glass{left:18px;right:18px;top:64px;bottom:18px;max-width:none}
   .act-discovery .ub-panda-at,.act-magic .ub-panda-at,.ub-line{display:none}

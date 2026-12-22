@@ -21,6 +21,7 @@ import { Workspace, type SpaceId } from './Workspaces';
 import { Connections } from './Connections';
 import { Settings } from './Settings';
 import { FirstRun } from './FirstRun';
+import { readConsent } from './firstrun/EasySetup';
 import { initialStep, shouldShowWizard, type SetupReadiness, type StepId } from './firstRunModel';
 import { Bots } from './Bots';
 import { Room } from './Room';
@@ -69,7 +70,7 @@ export function App() {
   useEffect(() => {
     if (snapshot?.coreState !== 'connected' || firstRunChecked.current) return;
     firstRunChecked.current = true;
-    Promise.resolve().then(() => api.getSetupReadiness()).then(({ readiness, setupCompletedAt, isNewProfile }) => { if (shouldShowWizard(readiness, setupCompletedAt, isNewProfile)) setFirstRun({ readiness, step: initialStep(readiness, isNewProfile) }); }).catch(() => undefined);
+    Promise.resolve().then(() => api.getSetupReadiness()).then(({ readiness, setupCompletedAt, isNewProfile }) => { if (shouldShowWizard(readiness, setupCompletedAt, isNewProfile) || readConsent()) setFirstRun({ readiness, step: initialStep(readiness, isNewProfile) }); }).catch(() => undefined);
   }, [snapshot?.coreState]);
   const [stageWake, setStageWake] = useState<{ id: number } | null>(null);
   const stageOpenRef = useRef(false); stageOpenRef.current = stageOpen;

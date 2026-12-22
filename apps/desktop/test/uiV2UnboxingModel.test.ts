@@ -31,14 +31,19 @@ describe('acts and motion', () => {
 describe('the scan shows only what the probe returned', () => {
   it('reports the values as given', () => {
     const rows = scanRows(base({ engines: [engine] }));
-    expect(rows.map((r) => r.value)).toEqual(['RTX 4090', '32 GB', '16 threads', '200 GB', 'Ollama']);
-    expect(rows[4].detail).toBe('Running, with 2 models'); expect(rows.every((r) => r.tone === 'found')).toBe(true);
+    expect(rows.map((r) => r.value)).toEqual(['RTX 4090', '32 GB', '16 things at once', '200 GB', 'Ollama', 'None yet']);
+    expect(rows[4].detail).toBe('Running, with 2 brains to think with'); expect(rows.slice(0, 5).every((r) => r.tone === 'found')).toBe(true); expect(rows[5].tone).toBe('absent');
   });
   it('unknown, absent and timed out are three different things', () => {
     const hw = base().hardware;
     expect(scanRows(base({ hardware: { ...hw, gpu: { vendor: 'unknown', name: null, vramMb: null }, diskFreeBytes: null } })).filter((r) => r.tone === 'unknown').map((r) => r.id)).toEqual(['gpu', 'disk']);
     expect(scanRows(base({ hardware: { ...hw, gpu: { vendor: 'none', name: null, vramMb: null } } }))[0].tone).toBe('absent');
     expect(scanRows(base({ engines: [{ ...engine, reachable: false, timedOut: true }] }))[4].value).toContain('did not answer in time');
+  });
+  it('lists the creative tools it can work with, and a program that is here but not open', () => {
+    const rows = scanRows(base({ tools: [{ id: 'blender', label: 'Blender', state: 'installed' }, { id: 'comfyui', label: 'ComfyUI', state: 'running' }], installedEngines: [{ id: 'lm-studio', label: 'LM Studio' }] }));
+    expect(rows[5]).toMatchObject({ label: 'Creative tools', value: 'Blender, ComfyUI', detail: 'I can work with these', tone: 'found' });
+    expect(rows[4]).toMatchObject({ value: 'LM Studio', detail: 'Here, but not open' });
   });
   it('a screen reader gets every row in one sentence', () => { for (const r of scanRows(base())) expect(scanAnnouncement(base())).toContain(r.value); });
 });

@@ -117,5 +117,11 @@ describe('panda avatar: the host library', () => {
   it('the folder comes from PANDESH_AVATAR_DIR, else the private avatar folder', () => {
     expect(avatarRoot({ PANDESH_AVATAR_DIR: dir }, 'C:/home')).toBe(path.resolve(dir));
     expect(avatarRoot({}, 'C:/home')).toBe(path.join('C:/home', 'PandeshPrivate', 'avatar', 'pandesh-21'));
+    // A PC without the owner's folder uses the panda that shipped with the app; the owner's own folder still wins.
+    const app = { KARKEDIKHA_DESKTOP_PRODUCT_ROOT: dir }; const home = path.join(dir, 'home');
+    expect(avatarRoot(app, home)).toBe(path.join(home, 'PandeshPrivate', 'avatar', 'pandesh-21'));
+    fs.mkdirSync(path.join(dir, 'panda', 'avatars'), { recursive: true }); expect(avatarRoot(app, home)).toBe(path.join(dir, 'panda', 'avatars'));
+    fs.mkdirSync(path.join(home, 'PandeshPrivate', 'avatar', 'pandesh-21'), { recursive: true });
+    expect(avatarRoot(app, home)).toBe(path.join(home, 'PandeshPrivate', 'avatar', 'pandesh-21'));
   });
 });
