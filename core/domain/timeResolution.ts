@@ -117,12 +117,104 @@ export function parseClock(text: string): { time: string | null; rest: string } 
   return { time, rest: rest.replace(/\bat\b/g, ' ').replace(/\s+/g, ' ').trim() };
 }
 
+/** "utc", "europe/berlin", "berlin" -> the IANA zone, when exactly one is meant. */
+function zoneNamed(name: string): string | null {
+  const n = name.trim().replace(/ /g, '_').toLowerCase();
+  if (/^(?:utc|gmt|z)$/.test(n)) return 'UTC';
+  const all = (Intl as unknown as { supportedValuesOf?: (key: string) => string[] }).supportedValuesOf?.('timeZone') ?? [];
+  const hits = all.filter((z) => z.toLowerCase() === n || z.toLowerCase().split('/').pop() === n);
+  return hits.length === 1 ? hits[0] : null;
+}
+
+/** The moment `ms` as a result in `timeZone`. */
+function resolvedAt(ms: number, timeZone: string, basis: string): ResolvedTime {
+  const p = zonedParts(ms, timeZone); const date = `${pad(p.year, 4)}-${pad(p.month)}-${pad(p.day)}`; const time = `${pad(p.hour)}:${pad(p.minute)}`;
+  return { date, weekday: WEEKDAYS[p.weekday], time, timeZone, iso: `${date}T${time}:00${utcOffsetLabel(ms, timeZone)}`, utc: new Date(ms).toISOString(), utcOffset: utcOffsetLabel(ms, timeZone), basis };
+}
+
+const FIXED_DAYS: Record<string, string> = { 'new years day': '1 january', 'new year': '1 january', 'new years eve': '31 december', 'christmas eve': '24 december', christmas: '25 december', 'christmas day': '25 december' };
+
 /**
  * Resolve a natural relative date/time expression against `nowMs` in `timeZone`.
  * Returns an error string for anything it cannot resolve unambiguously, so the
- * caller can ask the user instead of guessing.
+ * caller can ask the user instead of guessing. What a longer expression adds to a plain day or time (another zone, "+ 35 minutes",
+ * "first Monday of", a date with no year) is worked out here and handed on; `basis` says how it was read.
  */
 export function resolveTimeExpression(expression: string, nowMs: number, timeZone: string): ResolvedTime | { error: string } {
+  if (!isValidTimeZone(timeZone)) return { error: `unknown time zone '${timeZone}'` };
+  const text = expression.toLowerCase().replace(/[’']/g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+  const again = (e: string, zone = timeZone) => resolveTimeExpression(e, nowMs, zone);
+  const because = (r: ResolvedTime | { error: string }, how: string) => ('error' in r ? r : { ...r, basis: `${how}; ${r.basis}` });
+
+  // A full timestamp: 2026-12-28T12:00:00, with or without an offset.
+  const stamp = /^(\d{4}-\d{2}-\d{2})t(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(z|[+-]\d{2}:?\d{2})?$/.exec(text);
+  if (stamp) {
+    if (!stamp[3]) return again(`${stamp[1]} ${stamp[2]}`);
+    const ms = Date.parse(expression.trim());
+    return Number.isFinite(ms) ? resolvedAt(ms, timeZone, `the moment ${expression.trim()} shown in ${timeZone}`) : { error: `${expression.trim()} is not a real date and time` };
+  }
+
+  // "14:00 - 35 minutes", "now + 2 hours", "tomorrow + 3 days".
+  const shift = /^(.+?)\s+([+-]|plus|minus)\s*(\d{1,5})\s*(minutes?|mins?|hours?|hrs?|h|days?|weeks?)$/.exec(text.replace(/(\S)\+/g, '$1 +'));
+  if (shift) {
+    const base = again(shift[1]); if ('error' in base) return base;
+    const n = Number(shift[3]) * (/^(?:-|minus)$/.test(shift[2]) ? -1 : 1); const how = `${shift[1]} ${n < 0 ? '-' : '+'} ${Math.abs(n)} ${shift[4]}`;
+    if (/^[dw]/.test(shift[4])) return because(again(`${addDaysYmd(base.date, n * (shift[4].startsWith('w') ? 7 : 1))}${base.time ? ` ${base.time}` : ''}`), how);
+    if (!base.utc) return { error: `"${shift[1]}" has no time to count from; give one, for example "${shift[1]} 14:00"` };
+    return resolvedAt(Date.parse(base.utc) + n * (shift[4].startsWith('h') ? 3_600_000 : 60_000), timeZone, how);
+  }
+
+  // A time in another zone, shown in the person's own: "18:00 UTC", "9:00 today in Berlin".
+  const away = /^(.*?)\s+(?:in\s+)?(utc|gmt|[a-z_]+\/[a-z_/]+)$/.exec(text) ?? /^(.*\d.*?)\s+in\s+([a-z][a-z ]+)$/.exec(text);
+  const zone = away ? zoneNamed(away[2]) : null;
+  if (away && zone) {
+    const there = again(away[1].trim(), zone); if ('error' in there) return there;
+    return there.utc ? resolvedAt(Date.parse(there.utc), timeZone, `${there.time} on ${there.date} in ${zone}, shown in ${timeZone}`) : there;
+  }
+
+  // Written with dots: 28.12.2026, and "5.45 today".
+  const dotted = /^(.*?)\b(\d{1,2})\.(\d{1,2})\.(\d{4})\b(.*)$/.exec(text);
+  if (dotted) return again(`${dotted[1]}${dotted[4]}-${pad(Number(dotted[3]))}-${pad(Number(dotted[2]))}${dotted[5]}`);
+  const dotTime = /^(?:(today|tomorrow|tonight)\s+(?:at\s+)?)?([01]?\d|2[0-3])\.([0-5]\d)(?:\s+(today|tomorrow|tonight))?$/.exec(text);
+  if (dotTime && (dotTime[1] || dotTime[4])) return again(`${dotTime[1] ?? dotTime[4]} ${dotTime[2]}:${dotTime[3]}`);
+
+  const now = zonedParts(nowMs, timeZone); const today = `${pad(now.year, 4)}-${pad(now.month)}-${pad(now.day)}`;
+  const fixed = /^(new years day|new year|new years eve|christmas eve|christmas day|christmas)(?:\s+(\d{4}))?$/.exec(text);
+  if (fixed) return again(`${FIXED_DAYS[fixed[1]]}${fixed[2] ? ` ${fixed[2]}` : ''}`);
+
+  // A date with no year is the next one: "4 January", "next January 4th at 10:00".
+  const clock = parseClock(text); const day = 'error' in clock ? '' : clock.rest;
+  const noYear = /^(?:(?:on|the|next)\s+)*(?:(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3,9})|([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?)$/.exec(day);
+  if (noYear && MONTH_NAME.test(noYear[2] ?? noYear[3])) {
+    const md = `${pad(MONTHS.indexOf((noYear[2] ?? noYear[3]).slice(0, 3)) + 1)}-${pad(Number(noYear[1] ?? noYear[4]))}`;
+    const year = `${pad(now.year, 4)}-${md}` >= today ? now.year : now.year + 1;
+    return because(again(`${pad(year, 4)}-${md}${!('error' in clock) && clock.time ? ` ${clock.time}` : ''}`), 'no year given, so the next one');
+  }
+
+  // "first Monday of the month", "last day of February 2028", "end of next month".
+  const part = /^(?:the\s+)?(first|second|third|fourth|last|end)\s*(day|sunday|monday|tuesday|wednesday|thursday|friday|saturday)?\s*(?:of|in)\s+(?:(?:(the|this|next|last)\s+)?month|([a-z]{3,9})(?:\s+(\d{4}))?)$/.exec(day);
+  if (part && (part[1] === 'end' ? !part[2] : part[2]) && (!part[4] || MONTH_NAME.test(part[4]))) {
+    let y = now.year; let m = now.month;
+    if (part[4]) { m = MONTHS.indexOf(part[4].slice(0, 3)) + 1; y = part[5] ? Number(part[5]) : m >= now.month ? now.year : now.year + 1; } else if (part[3] === 'next') m += 1; else if (part[3] === 'last') m -= 1;
+    const first = new Date(Date.UTC(y, m - 1, 1)).toISOString().slice(0, 10); const last = new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
+    const nth = ['first', 'second', 'third', 'fourth'].indexOf(part[1]); const wd = WEEKDAYS.indexOf(part[2] ?? '');
+    const ymd = wd < 0 ? (nth < 0 ? last : addDaysYmd(first, nth)) : nth < 0 ? addDaysYmd(last, -((weekdayOfYmd(last) - wd + 7) % 7)) : addDaysYmd(first, ((wd - weekdayOfYmd(first) + 7) % 7) + 7 * nth);
+    return because(again(`${ymd}${!('error' in clock) && clock.time ? ` ${clock.time}` : ''}`), `${day}: the month runs from ${first} to ${last}`);
+  }
+
+  // A whole week or month: its first day, with the last one named.
+  const span = /^(this|next|last)\s+(week|month)$/.exec(day);
+  if (span && !('error' in clock) && !clock.time) {
+    const by = { this: 0, next: 1, last: -1 }[span[1] as 'this' | 'next' | 'last'];
+    const from = span[2] === 'week' ? addDaysYmd(today, -((now.weekday + 6) % 7) + 7 * by) : new Date(Date.UTC(now.year, now.month - 1 + by, 1)).toISOString().slice(0, 10);
+    const to = span[2] === 'week' ? addDaysYmd(from, 6) : new Date(Date.UTC(now.year, now.month + by, 0)).toISOString().slice(0, 10);
+    return because(again(from), `"${day}" is ${from} to ${to}; its first day is given`);
+  }
+  return resolvePlainTime(expression, nowMs, timeZone);
+}
+
+/** A plain day, clock time or both. */
+function resolvePlainTime(expression: string, nowMs: number, timeZone: string): ResolvedTime | { error: string } {
   if (!isValidTimeZone(timeZone)) return { error: `unknown time zone '${timeZone}'` };
   const raw = expression.toLowerCase().replace(/[,]/g, ' ').replace(/\s+/g, ' ').trim();
   if (!raw) return { error: 'empty expression' };
@@ -240,7 +332,7 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
     return finish();
   }
 
-  return { error: `could not resolve "${expression}" deterministically; ask the user for an exact date (YYYY-MM-DD)` };
+  return { error: `could not resolve "${expression}" deterministically. If you know the date, call again with it, for example "2026-12-28 14:00", "28 December 2026", "first Monday of March" or "tomorrow 14:00 + 2 hours"; ask the user only when the date itself is not clear` };
 }
 
 /** Short deterministic calendar the model can read instead of counting days. */

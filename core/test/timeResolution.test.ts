@@ -47,6 +47,24 @@ describe('resolveTimeExpression', () => {
     expect(localWallTimeToIso('2026-11-02', '09:00', LA)).toBe('2026-11-02T17:00:00.000Z');
     expect(localWallTimeToIso('2026-10-30', '09:00', LA)).toBe('2026-10-30T16:00:00.000Z');
   });
+  // Each of these shapes failed in production until 2026-12-22 (the words are the model's, the dates are not).
+  it.each([
+    ['5.45 today', '2026-12-22T05:45:00+01:00'], ['2026-12-28T12:00:00', '2026-12-28T12:00:00+01:00'], ['2026-12-28T12:00:00Z', '2026-12-28T13:00:00+01:00'],
+    ['18:00 UTC', '2026-12-22T19:00:00+01:00'], ['today at 18:00 UTC', '2026-12-22T19:00:00+01:00'], ['9:00 today in Tokyo', '2026-12-23T01:00:00+01:00'], ['9:00 today in America/New_York', '2026-12-22T15:00:00+01:00'],
+    ['14:00 - 35 minutes', '2026-12-22T13:25:00+01:00'], ['now + 2 minutes', '2026-12-22T18:02:00+01:00'], ['tomorrow 14:00 + 2 hours', '2026-12-23T16:00:00+01:00'], ['23:30 + 45 minutes', '2026-12-23T00:15:00+01:00'],
+    ['next January 4th', '2027-01-04'], ['24 December at 10:00', '2026-12-24T10:00:00+01:00'], ['3 March', '2027-03-03'], ["New Year's Day 2027", '2027-01-01'], ['28.12.2026 at 10:15', '2026-12-28T10:15:00+01:00'],
+    ['first monday of the month', '2026-12-07'], ['last friday of next month', '2027-01-29'], ['last day of February 2028', '2028-02-29'], ['end of the month', '2026-12-31'], ['third Thursday of March 2027 at 15:00', '2027-03-18T15:00:00+01:00'],
+    ['next week', '2026-12-28'], ['this week', '2026-12-21'], ['next month', '2027-01-01'], ['tomorrow + 3 days', '2026-12-26'],
+  ])('%s', (expression, want) => {
+    const r = ok(expression, Date.parse('2026-12-22T17:00:00Z'), 'Europe/Berlin');
+    expect(r.iso ?? r.date).toBe(want);
+    expect(r.timeZone).toBe('Europe/Berlin');
+  });
+  it('counts across the DST change, says how a week was read, and still refuses what is not clear', () => {
+    expect(ok('28 March 2027 01:30 + 1 hour', MON, 'Europe/Berlin').iso).toBe('2027-03-28T03:30:00+02:00');
+    expect(ok('next week').basis).toContain('2026-10-26 to 2026-11-01');
+    for (const e of ['5.45', '12.10', '31 February', 'today - 35 minutes', '9:00 in nowhere', 'end of friday', '2026-13-01T10:00:00Z']) expect(resolveTimeExpression(e, MON, LA), e).toHaveProperty('error');
+  });
   it('rejects ambiguity and impossible dates', () => {
     expect(resolveTimeExpression('whenever', MON, LA)).toHaveProperty('error');
     expect(() => localWallTimeToIso('2026-02-30', '09:00', LA)).toThrow();
