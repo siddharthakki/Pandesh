@@ -8626,7 +8626,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const cancelledReceipt = buildTurnReceipt({
           db, attemptId, requestId, conversationId: conversationId || null, requestText: String(ctx.currentMessage ?? prompt ?? ''),
           judged: { state: 'unknown', cause: 'cancelled', reason: 'stopped by the user', checks: [] }, cancelled: true, withheldClaims: 0, leadLine: false,
-          model: selectedModel, provider: cloudTarget?.provider ?? 'local', durationMs: Date.now() - startTime,
+          selectedFolder: selectedWorkspace, model: selectedModel, provider: cloudTarget?.provider ?? 'local', durationMs: Date.now() - startTime,
         });
         saveTurnReceipt(db, cancelledReceipt, null);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_recorded', { state: cancelledReceipt.state, scope: cancelledReceipt.dimensions.scope.result, extras: cancelledReceipt.dimensions.scope.extras.length, pending: 0 }, actor);
@@ -10684,7 +10684,7 @@ ${screenCorrection}`;
         db, attemptId, requestId, conversationId: conversationId || null, requestText,
         judged, cancelled: Boolean(signal?.aborted), withheldClaims: withheldCount, leadLine: leadAdded,
         ...(deliverables ? { deliverables: { expected: [...deliverables.present, ...deliverables.missing], present: [...deliverables.present], missing: [...deliverables.missing] } } : {}),
-        model: selectedModel, provider: cloudTarget?.provider ?? 'local', durationMs: Date.now() - startTime,
+        selectedFolder: selectedWorkspace, model: selectedModel, provider: cloudTarget?.provider ?? 'local', durationMs: Date.now() - startTime,
       });
       const note = scopeNote(receipt);
       if (note && finalReply && !signal?.aborted) finalReply = `${finalReply}\n\n${note}`;
