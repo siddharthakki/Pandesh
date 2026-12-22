@@ -729,7 +729,7 @@ describe('mission failure ladder (missionRecovery.ts)', () => {
     expect(executor.started.slice(1).map((id) => db.get<{ p: string }>('SELECT predecessorAttemptId AS p FROM attempts WHERE id = ?', [id])!.p)).toEqual(executor.started.slice(0, 3));
   });
   it.each([
-    ['a command', 'run_command', '{"command":"npm install"}'], ['a send without an end', 'gmail_send_draft', '{"draftId":"d"}'], ['a delete', 'move_file', '{"from":"a","to":"bin"}'],
+    ['a command', 'run_command', '{"command":"npm install"}'], ['a send without an end', 'gmail_send_draft', '{"draftId":"d"}'], ['a delete', 'move_file', '{"from":"a","to":"bin"}'], ['a click', 'operate_act', '{}'], ['an install', 'pc_install_utility', '{}'],
   ])('is not run again by itself after %s: the step ends at once and says why', async (_n, name, args) => {
     const m = mission([{ agentId: 'operations' }]);
     // isMutatingTool as in production: it does not know every tool that changes something.
@@ -740,7 +740,20 @@ describe('mission failure ladder (missionRecovery.ts)', () => {
     expect(done.status).toBe('failed');
     expect(done.steps[0].error).toContain(`It is not tried again by itself: it had already used ${name.replace(/_/g, ' ')}, and Pandesh cannot make sure`);
     expect(events(m.id, 'mission_step_recovery')).toEqual([]);
-    expect(events(m.id, 'mission_step_recovery_stopped')).toMatchObject([{ step: 0, cause: 'side_effect_applied', tools: [name] }]);
+    expect(events(m.id, 'mission_step_recovery_stopped')).toMatchObject([{ step: 0, cause: 'engine_down', tools: [name] }]);
+  });
+  it.each([
+    ['out of memory', 'the model could not run (oom)'], ['a model partly outside the GPU', 'the model could not run (partial_offload)'], ['a slow load', 'the model could not run (load_timeout)'],
+    ['a busy GPU', 'the model could not run (lease_wait)'], ['a refused GPU', 'the model could not run (refused_no_lease)'],
+  ])('after %s the step is waited for when it only looked, and not when it ran a command', async (_n, failureReason) => {
+    for (const [tool, args, runs] of [['read_file', '{"filePath":"a.md"}', 4], ['run_checks', '{"command":"npm run migrate"}', 1]] as Array<[string, string, number]>) {
+      const m = mission([{ agentId: 'operations' }]);
+      const { r, executor } = runner(() => ({ status: 'failed', failureReason, tools: [{ name: tool, args }] }), { recoveryWaitMs: 1, isMutatingTool: () => false });
+      r.start(m.id);
+      const done = await settle(r, m.id);
+      expect(executor.started, tool).toHaveLength(runs);
+      if (runs === 1) expect(done.steps[0].error).toContain('it had already used run checks');
+    }
   });
   it('cancel ends the wait for the model at once', async () => {
     const m = mission([{ agentId: 'operations' }, { agentId: 'coding' }]);

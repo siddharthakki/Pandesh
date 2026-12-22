@@ -200,16 +200,16 @@ describe('what a second run could do twice', () => {
     ['a command without an end', 'run_command', { command: 'del x' }, 'pending', ''], ['a send', 'gmail_send_draft', { draftId: 'd' }, 'succeeded', 'sent'],
     ['a send that timed out', 'gmail_send_draft', { draftId: 'd' }, 'failed', 'Request timed out'], ['a move', 'move_file', { from: 'a', to: 'b' }, 'succeeded', 'ok'],
     ['an event without an end', 'calendar_create_event', { title: 'x' }, 'pending', ''], ['an event that is on no record', 'calendar_create_event', { title: 'x' }, 'succeeded', 'ok'],
-    ['delegated work', 'delegate_to_agent', { agent: 'coding' }, 'succeeded', 'ok'],
+    ['delegated work', 'delegate_to_agent', { agent: 'coding' }, 'succeeded', 'ok'], ['a click that failed without saying how far it came', 'operate_act', {}, 'failed', 'the window did not look as expected'],
+    ['a tool nobody has listed', 'search_and_replace_everywhere', {}, 'succeeded', 'ok'],
+    ...['desktop_act', 'browser_click', 'browser_fill', 'operate_act', 'operate_browser_act', 'operate_draw', 'printer_print_document', 'pc_install_utility', 'google_tasks_complete', 'github_comment_on_issue', 'disconnect_network_drive',
+      'hermes_invoke_skill', 'mission_start', 'media_produce_video', 'build_scene', 'ollama_unload_model', 'whatsapp_send_message', 'office_app_edit'].map((t) => ['named in the review: ' + t, t, {}, 'succeeded', 'ok'] as [string, string, Record<string, unknown>, string, string]),
   ])('not safe: %s', (_n, tool, args, status, text) => { const { first } = chain(); ran(first.id, 'write_file', { filePath: 'a.md' }); ran(first.id, tool, args, status, text); expect(notSafeToRepeat(db, first.id)).toEqual([tool]); });
-  it('an event that finished and is on record is safe; a tool only Core knows to change something is not', () => {
+  it('an event that finished and is on record is safe', () => {
     const { first, second } = chain(); const args = { title: 'Dentist', start: '2027-01-05T09:00' };
     ran(first.id, 'calendar_create_event', args); recordExternalActionDone(db, { attemptId: first.id, connectorId: 'google-calendar', toolName: 'calendar_create_event', arguments: args });
     expect(notSafeToRepeat(db, first.id)).toEqual([]);
     expect(findPriorTwin(db, second.id, 'calendar_create_event', { title: 'dentist', start: '2027-01-05T09:00' })?.kind).toBe('done'); // which is why
-    ran(first.id, 'some_plugin_tool');
-    expect(notSafeToRepeat(db, first.id)).toEqual([]);
-    expect(notSafeToRepeat(db, first.id, (t) => t === 'some_plugin_tool')).toEqual(['some_plugin_tool']);
   });
 });
 

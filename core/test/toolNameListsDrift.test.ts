@@ -12,8 +12,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { ONCE_PER_TURN_TOOLS, RECONCILABLE_TOOLS } from '../runtime/replayGuard';
-import { CONSEQUENTIAL_PI_TOOLS } from '../runtime/turnOutcome';
-import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from '../runtime/bookkeepingTools';
+import { READ_TOOLS } from '../runtime/readTools';
+import { CONSEQUENTIAL_PI_TOOLS, isConsequentialTool } from '../runtime/turnOutcome';
+import { isBookkeepingTool, PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from '../runtime/bookkeepingTools';
 import { BASE_TOOLS, NATIVE_GROUP } from '../runtime/chatToolSelection';
 import { HELPER_TOOLS } from '../runtime/missionRunner';
 import { CATEGORIES } from '../runtime/actionClaims';
@@ -62,6 +63,27 @@ function exactNamesIn(pattern: RegExp): string[] {
   return [...out];
 }
 
+/** The names that are tools for certain: their definition goes on with a label, a description or a connector tier (check names and events do not). */
+function definedToolNames(): Set<string> {
+  const names = new Set<string>();
+  for (const file of sourceFiles(CORE)) for (const m of fs.readFileSync(file, 'utf8').matchAll(/\bname:\s*'([a-z][a-z0-9]*(?:_[a-z0-9]+)+)',\s*(?:label:\s*'[^']*',\s*)?(?:description|tier):/g)) names.add(m[1]);
+  return names;
+}
+
+/**
+ * Tools that change something, or may, although neither classifyEffect nor CONSEQUENTIAL_PI_TOOLS says so. A new tool goes here or into
+ * READ_TOOLS; in doubt here. (Moving a browser is here too: a page can act on being opened.)
+ */
+const ALSO_CHANGES = new Set<string>([
+  'bot_ask', 'browser_back', 'browser_click', 'browser_decline_cookies', 'browser_fill', 'browser_goto', 'browser_open_site', 'browser_scroll', 'browser_stop', 'navigate_to', 'open_in_my_browser', 'open_local_file',
+  'desktop_act', 'operate_act', 'operate_browser_act', 'operate_browser_open', 'operate_browser_search', 'operate_draw', 'operate_open_app', 'office_app_edit',
+  'build_3d_model', 'build_scene', 'media_produce_video', 'workshop_edit', 'workshop_export', 'workshop_view', 'forge_spell', 'preview_alternatives', 'prove_figures', 'record_decision',
+  'disconnect_network_drive', 'pc_install_utility', 'ollama_delete_model', 'ollama_unload_model', 'set_voice_engine', 'household_allow_document_reading', 'run_check',
+  'github_comment_on_issue', 'google_tasks_complete', 'google_tasks_create', 'whatsapp_send_message', 'whatsapp_draft_message', 'printer_prepare_job', 'printer_print_document',
+  'hermes_invoke_skill', 'mission_start', 'mission_manage', 'dev_stories_stop_all', 'n8n_run_readonly_workflow', 'sandbox_export', 'sandbox_import', 'sandbox_write',
+  'scout_research_repo', 'scout_run_all', 'scout_run_watch', 'wish_owner_decision', 'gmail_task_next_batch',
+]);
+
 describe('hand-kept tool-name lists name tools that exist', () => {
   const registered = registeredToolNames();
   const missing = (names: Iterable<string>) => [...names].filter((n) => !registered.has(n)).sort();
@@ -74,6 +96,19 @@ describe('hand-kept tool-name lists name tools that exist', () => {
   it('ONCE_PER_TURN_TOOLS and RECONCILABLE_TOOLS (replayGuard)', () => {
     expect(missing(ONCE_PER_TURN_TOOLS)).toEqual([]);
     expect(missing(RECONCILABLE_TOOLS)).toEqual([]);
+  });
+
+  it('READ_TOOLS (readTools): real tools, none of them known to change something', () => {
+    expect(missing(READ_TOOLS)).toEqual([]);
+    expect([...READ_TOOLS].filter((n) => isConsequentialTool(n) || ALSO_CHANGES.has(n))).toEqual([]);
+  });
+
+  it('every tool is known to read or known to change something (a mission step may run again only after tools that read)', () => {
+    const defined = [...definedToolNames()];
+    expect(defined.length).toBeGreaterThan(150);
+    expect(defined).toEqual(expect.arrayContaining(['write_file', 'operate_act', 'printer_print_document', 'google_tasks_complete', 'pc_install_utility'])); // every way a tool is defined is seen
+    expect(defined.filter((n) => !READ_TOOLS.has(n) && !isBookkeepingTool(n) && !isConsequentialTool(n) && !ALSO_CHANGES.has(n)).sort()).toEqual([]);
+    expect(missing(ALSO_CHANGES)).toEqual([]);
   });
 
   it('CONSEQUENTIAL_PI_TOOLS (turnOutcome)', () => {

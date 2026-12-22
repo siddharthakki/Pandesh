@@ -19,7 +19,8 @@ import type { CoreDatabase } from '../db/connection';
 import { deliverableLedger, fileNamesIn } from './deliverableLedger';
 import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
 import { isBookkeepingTool } from './bookkeepingTools';
-import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
+import { READ_TOOLS } from './readTools';
+import { REFUSED_PATTERN } from './turnOutcome';
 
 export interface PriorTwin {
   kind: 'done' | 'unknown';
@@ -415,33 +416,37 @@ const OWN_RECORD_TOOLS: ReadonlySet<string> = new Set(['create_reminder', 'creat
 /** External actions that are recognised in other words too (semanticallySame), so a finished one on record is not repeated by a reworded call. */
 const RECOGNISED_EXTERNAL_TOOLS: ReadonlySet<string> = new Set(['gmail_create_draft', 'calendar_create_event']);
 const COMMAND_TOOLS: ReadonlySet<string> = new Set(['run_checks', 'run_command']);
-/** A failure that does not say whether the action happened. */
-const FAILED_UNCLEAR = /timed? ?out|timeout|ECONNRESET|ECONNABORTED|EPIPE|socket hang up|connection (?:was )?(?:lost|reset|closed)|aborted/i;
+/** A failure whose text says that nothing was done: something it needed was not there, or the call itself was not valid. */
+const NOTHING_DONE = /not found|does not exist|no such (?:file|tool)|ENOENT|\b(?:is|are) (?:required|missing|invalid)\b|invalid (?:argument|request|path)|not connected|NOT (?:DONE|WRITTEN|OPENED|MOVED|SENT|RUN)\b/i;
+/** ... unless it also says that the end was not seen. */
+const END_NOT_SEEN = /timed? ?out|timeout|ECONNRESET|ECONNABORTED|EPIPE|socket hang up|connection (?:was )?(?:lost|reset|closed)|aborted/i;
 
 /**
  * The tools of this attempt whose effect a second run could repeat or leave half done, because Core can neither check it against real
- * state nor recognise its repeat. Empty means: the task may be run again by itself. In doubt a tool is named here.
+ * state nor recognise its repeat. Empty means: the task may be run again by itself. Safe is only what is known to be safe; every other
+ * tool is named here, also one nobody has listed (a custom agent's, a new one).
+ *  - tools that only look (READ_TOOLS) and Pandesh's own bookkeeping;
  *  - file writes and Core's own records: Core looks at the real state, whatever the journal says;
  *  - a draft or an event that finished and is on record (externalActionGuard): its repeat is refused, also in other words;
  *  - a command: only one that is known to read (isNonMutatingShellCommand);
- *  - everything else that changes something (sends, installs, moves, deletes, clicks, delegated work): never. The same call would be
- *    refused, but a model words it differently the second time. One that failed clearly changed nothing and does not count.
+ *  - everything else (sends, installs, moves, deletes, clicks, delegated work): never. The same call would be refused, but a model words
+ *    it differently the second time. One that was refused, or whose failure says that nothing was done, does not count.
  */
-export function notSafeToRepeat(db: CoreDatabase, attemptId: string, isMutatingTool: (tool: string) => boolean = () => false): string[] {
+export function notSafeToRepeat(db: CoreDatabase, attemptId: string): string[] {
   const rows = db.all<{ toolName: string; status: string; argsSummary: string; evidence: string | null; result: string | null }>(
     `SELECT ti.toolName, ti.status, ti.argsSummary, ti.evidence, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
       WHERE ti.attemptId = ? ORDER BY ti.startedAt`, [attemptId]);
   const recorded = (tool: string) => Boolean(db.get("SELECT 1 AS n FROM mutation_ledger WHERE attemptId = ? AND toolName = ? AND status = 'applied' AND path LIKE 'connector:%' LIMIT 1", [attemptId, tool]));
   const unsafe = rows.filter((r) => {
     const tool = r.toolName;
-    if (isBookkeepingTool(tool) || !(isConsequentialTool(tool) || isMutatingTool(tool))) return false;
+    if (isBookkeepingTool(tool) || READ_TOOLS.has(tool)) return false;
     if (RECONCILABLE_TOOLS.has(tool) || OWN_RECORD_TOOLS.has(tool)) return false;
     const said = String(r.result ?? '');
     if (r.status === 'succeeded' && REFUSED_PATTERN.test(said.split('\n')[0])) return false; // refused: nothing happened
     if (COMMAND_TOOLS.has(tool)) {
       try { return !isNonMutatingShellCommand(String((JSON.parse(r.argsSummary) as { command?: unknown }).command ?? '')); } catch { return true; }
     }
-    if (r.status === 'failed') return FAILED_UNCLEAR.test(`${said}\n${r.evidence ?? ''}`);
+    if (r.status === 'failed') { const why = `${said}\n${r.evidence ?? ''}`; return !NOTHING_DONE.test(why) || END_NOT_SEEN.test(why); }
     return !(r.status === 'succeeded' && RECOGNISED_EXTERNAL_TOOLS.has(tool) && recorded(tool));
   });
   return [...new Set(unsafe.map((r) => r.toolName))];

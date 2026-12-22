@@ -318,22 +318,14 @@ export class MissionRunner {
       if (!childId) return outcome;
       let cause: ReturnType<typeof classifyTurnFailure> = 'none';
       let model: string | null = null;
-      let closed: string[] = [];
       try {
         cause = classifyTurnFailure(turnFailureFacts(db, childId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true) }));
         // The model server went away after the step had already changed something. The next run is this child's successor, so the replay
-        // guard keeps what was done from being done again; the model is what is missing, and that is waited for. Only when the guard can do that
-        // for everything the step changed: a command, a send or a delete is not run a second time on a guess.
+        // guard keeps what was done from being done again; the model is what is missing, and that is waited for. (Whether it may
+        // run again at all is decided below, for every cause that is waited for.)
         if (cause === 'side_effect_applied' && modelWasUnavailable(getAttempt(db, childId).failureReason ?? null)) cause = 'engine_down';
-        if (cause === 'engine_down') closed = notSafeToRepeat(db, childId, this.deps.isMutatingTool);
         model = getAttemptContext(db, childId).selectedModel ?? null;
       } catch { return outcome; }
-      if (closed.length) {
-        const reason = `it is not tried again by itself: it had already used ${closed.slice(0, 5).map((t) => t.replace(/_/g, ' ')).join(', ')}, and Pandesh cannot make sure that a second run would not do that twice. Look at what is there, then continue it`;
-        this.event(mission, 'mission_step_recovery_stopped', { step: step.idx, cause: 'side_effect_applied', reason, tools: closed, tried });
-        updateMissionStep(db, step.id, { error: `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. (${failed.error ?? 'the step failed'})`.slice(0, 600) });
-        return outcome;
-      }
       if (model && !usedModels.includes(model)) usedModels.push(model);
       let candidate: string | null = null;
       if (this.deps.nextLocalModel && tried.length < MAX_STEP_RECOVERIES && !tried.includes('escalate_model')) {
@@ -349,6 +341,14 @@ export class MissionRunner {
         if (tried.length) {
           try { updateMissionStep(db, step.id, { error: `${failed.error ?? 'the step failed'} (recovery stopped: ${plan.reason}; tried: ${tried.join(', ')})`.slice(0, 600) }); } catch { /* the record is the truth */ }
         }
+        return outcome;
+      }
+      // Waiting for the model or the GPU means: the same work once more. Only when Core can check or recognise everything the step has done.
+      const closed = plan.kind === 'rung' && plan.rung === 'wait_retry' ? notSafeToRepeat(db, childId) : [];
+      if (closed.length) {
+        const reason = `it is not tried again by itself: it had already used ${closed.slice(0, 5).map((t) => t.replace(/_/g, ' ')).join(', ')}, and Pandesh cannot make sure that a second run would not do that twice. Look at what is there, then continue it`;
+        this.event(mission, 'mission_step_recovery_stopped', { step: step.idx, cause, reason, tools: closed, tried });
+        updateMissionStep(db, step.id, { error: `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. (${failed.error ?? 'the step failed'})`.slice(0, 600) });
         return outcome;
       }
       change = retryChangeFor(plan.rung, { cause, error: failed.error }, candidate ?? undefined, tried.filter((r) => r === 'wait_retry').length);
