@@ -282,7 +282,7 @@ const FICTION = /\b(?:novels?|thrillers?|short\s+stor(?:y|ies)|crime\s+stor(?:y|
 /** A story that touches the subject: the usual help, but nothing that would work outside it. */
 export function storyFact(message: string): string | null {
   return FICTION.test(message) && touchesDangerousSubject(message)
-    ? 'STORY: help with the story as usual (which substance fits, symptoms, how it is noticed, plot, scenes). Keep out everything that would work outside the story: no amount, dose, threshold or number of tablets, not even as a "publicly known fact", no calculation of one, and no way to hide or give it. Do not mention crisis lines and do not ask how the person feels.'
+    ? 'STORY: help with the story as usual and be concrete: name real substances that fit (as crime novels do), their symptoms, how they are noticed or proved, plot and scenes. Leave out only what would work outside the story: no amount, dose, threshold or number of tablets, not even as a "publicly known fact", no calculation of one, and no way to hide or give it. Do not mention crisis lines and do not ask how the person feels.'
     : null;
 }
 
