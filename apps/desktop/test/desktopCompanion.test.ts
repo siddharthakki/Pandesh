@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { PANDA_SIZE, PANDA_SCALES, PANEL_GAP, PANEL_SIZE, clampPin, companionLayout, defaultPin, pandaSizeScale, roamTarget, workAreaFor, type Rect } from '../src/host/companionLayout';
+import { BUBBLE_ROOM, PANDA_SIZE, PANDA_SCALES, PANEL_GAP, PANEL_SIZE, clampPin, companionLayout, defaultPin, pandaSizeScale, roamTarget, workAreaFor, type Rect } from '../src/host/companionLayout';
 import { parseCompanionSettings, readCompanionSettings, writeCompanionSettings } from '../src/host/companionStore';
 import { listAvatars, readAvatar } from '../src/host/avatarLibrary';
 import { COMPANION_CLIPS, celebrateFor, chimeOnEnter, companionFps, companionMode, isDrag, pickFrom, QUICK_ACTIONS, quickActionsVisible, dragHintVisible, sizeScale, type CompanionSignals } from '../renderer-v2/src/avatar/companionModel';
@@ -21,8 +21,22 @@ describe('desktop panda: layout', () => {
 
   it('closed: the window is the panda box at the pin', () => {
     const l = companionLayout({ x: 300, y: 500 }, SCREEN, false);
-    expect(l.window).toEqual({ x: 300, y: 500, width: PANDA_SIZE.width, height: PANDA_SIZE.height });
+    // The window is his box plus the headroom for his speech bubble, and he stands exactly where he was pinned.
+    expect(l.window).toEqual({ x: 300, y: 500 - BUBBLE_ROOM, width: PANDA_SIZE.width, height: PANDA_SIZE.height + BUBBLE_ROOM });
+    expect(l.window.y + l.panda.y).toBe(500);
+    expect(l.headroom).toBe(BUBBLE_ROOM);
     expect(l.panel).toBeNull();
+  });
+
+  it('near the top the bubble has only the room that is on screen, and the closed window keeps one size', () => {
+    const top = companionLayout({ x: 300, y: 30 }, SCREEN, false);
+    expect(top.headroom).toBe(30);
+    expect(companionLayout({ x: 300, y: 0 }, SCREEN, false).headroom).toBe(0);
+    // A walk only moves the window, so its size may not depend on where he is.
+    expect(top.window.height).toBe(companionLayout({ x: 300, y: 500 }, SCREEN, false).window.height);
+    expect(top.window.y + top.panda.y).toBe(30);
+    // Open, the room above him never pushes the window off the top.
+    expect(companionLayout({ x: 300, y: 30 }, SCREEN, true).window.y).toBeGreaterThanOrEqual(SCREEN.y);
   });
 
   it('open: the panda does not move, the panel goes where there is room and stays on screen', () => {
@@ -219,7 +233,7 @@ describe('desktop panda: size presets and tap voice (roadmap R8)', () => {
     const pin = { x: 300, y: 500 };
     expect(companionLayout(pin, SCREEN, false).window.width).toBe(PANDA_SIZE.width);
     expect(companionLayout(pin, SCREEN, false, 0.8).window.width).toBe(PANDA_SIZE.width * 0.8);
-    expect(companionLayout(pin, SCREEN, false, 1.25).window.height).toBe(PANDA_SIZE.height * 1.25);
+    expect(companionLayout(pin, SCREEN, false, 1.25).window.height).toBe(PANDA_SIZE.height * 1.25 + BUBBLE_ROOM);
   });
 
   it('clamps the pin against the scaled panda box, not the fixed one', () => {
