@@ -2,6 +2,7 @@
 import * as net from 'node:net';
 import { probeSetupReadiness, type ProbeInput, type ProbeDeps } from './firstRunProbe';
 import { detectTools, detectToolSync, OLLAMA_SPEC, type DetectDeps } from './toolDetect';
+import { resolveExecutable } from '../capabilityInventory';
 import { setupDiagnosis, type PortFact, type SetupFinding, type SetupProbe } from './setupDoctor';
 
 export function tcpListening(port: number, ms = 800): Promise<boolean> {
@@ -14,7 +15,7 @@ export function tcpListening(port: number, ms = 800): Promise<boolean> {
   });
 }
 
-export interface DoctorDeps { probe?: ProbeDeps; detect?: DetectDeps; listening?: (port: number) => Promise<boolean> }
+export interface DoctorDeps { probe?: ProbeDeps; detect?: DetectDeps; listening?: (port: number) => Promise<boolean>; winget?: () => string | null }
 
 export async function runSetupDoctor(input: ProbeInput = {}, deps: DoctorDeps = {}): Promise<{ findings: SetupFinding[]; probe: SetupProbe }> {
   const readiness = await probeSetupReadiness(input, deps.probe);
@@ -28,7 +29,9 @@ export async function runSetupDoctor(input: ProbeInput = {}, deps: DoctorDeps = 
   const probe: SetupProbe = {
     readiness, tools, ports: ports.filter((p) => p.port > 0),
     ollamaInstalled: detectToolSync(OLLAMA_SPEC, deps.detect).found,
-    hasWinget: detectToolSync({ id: 'winget', label: 'winget', exes: ['winget.exe'], dirs: [], why: '', url: '' }, deps.detect).found,
+    // winget is an App Execution Alias: existsSync says false for it on every ordinary PC, so the plain tool detection would
+    // never offer the install. resolveExecutable knows about aliases and is what the installer itself uses.
+    hasWinget: (deps.winget ?? (() => resolveExecutable(['winget'])))() !== null,
   };
   return { findings: setupDiagnosis(probe), probe };
 }

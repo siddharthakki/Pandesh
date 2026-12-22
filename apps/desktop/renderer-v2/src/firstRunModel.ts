@@ -41,20 +41,7 @@ export function initialStep(r: SetupReadiness | null, isNewProfile: boolean): St
 export function nextStep(step: StepId): StepId { const i = STEPS.findIndex((s) => s.id === step); return STEPS[Math.min(i + 1, STEPS.length - 1)].id; }
 export function prevStep(step: StepId): StepId { const i = STEPS.findIndex((s) => s.id === step); return STEPS[Math.max(i - 1, 0)].id; }
 
-const gb = (mb: number) => `${(mb / 1024).toFixed(mb >= 10 * 1024 ? 0 : 1)} GB`;
 const VENDOR: Record<string, string> = { nvidia: 'NVIDIA', amd: 'AMD', intel: 'Intel', apple: 'Apple', other: '' };
-
-/** The hardware lines for "This PC". Missing facts are said to be unknown, never guessed. */
-export function hardwareLines(r: SetupReadiness): string[] {
-  const h = r.hardware;
-  const lines: string[] = [];
-  if (h.gpu.name) lines.push(`Graphics: ${h.gpu.name}${h.gpu.vramMb ? `, ${gb(h.gpu.vramMb)} video memory` : ''}`);
-  else lines.push(h.gpu.vendor === 'unknown' ? 'Graphics: could not be read' : 'Graphics: no dedicated graphics card found');
-  lines.push(`Memory: ${gb(h.ramTotalMb)} (${gb(h.ramFreeMb)} free right now)`);
-  lines.push(`Processor: ${h.cpuLogicalCores} threads`);
-  lines.push(h.diskFreeBytes === null ? 'Free disk space: could not be read' : `Free disk space: ${gb(h.diskFreeBytes / 1048576)}`);
-  return lines;
-}
 
 /** An honest note on speed. A PC without a usable graphics card is a normal case, not a failure. */
 export function speedNote(r: SetupReadiness): string {
@@ -83,7 +70,7 @@ export function modelOffers(r: SetupReadiness, limit = 4): ModelOffer[] {
   return r.usableModels.slice(0, limit).map((m) => ({ ref: m.ref, label: `Use ${m.model} on ${m.engineLabel}`, ...(m.note ? { note: m.note } : {}) }));
 }
 
-/** What to show when nothing usable was found: two plain options, nothing is installed by the wizard. */
+/** What to show when nothing usable was found and Setup Doctor could not say more: two plain options. */
 export function noEngineHelp(r: SetupReadiness): { title: string; options: Array<{ title: string; text: string }> } | null {
   if (r.usableModels.length > 0) return null;
   const running = r.engines.filter((e) => e.reachable);
@@ -94,7 +81,7 @@ export function noEngineHelp(r: SetupReadiness): { title: string; options: Array
     title: 'Pandesh did not find a model engine on this PC.',
     options: [
       { title: 'Option 1: use an engine you already have', text: 'If you use Ollama, LM Studio, llama.cpp, Jan or a similar program, start it and add a chat model to it, then choose "Check again".' },
-      { title: 'Option 2: get an engine', text: 'Install one engine and one small chat model. Pandesh does not install anything in this step: the help page lists the choices, including ones for PCs without a graphics card.' },
+      { title: 'Option 2: get an engine', text: 'Install one engine and one small chat model. Pandesh does not install anything unless you approve it: the help page lists the choices, including ones for PCs without a graphics card.' },
     ],
   };
 }
@@ -124,8 +111,8 @@ export function canFinish(r: SetupReadiness | null): boolean { return Boolean(r 
 
 /**
  * Setup Doctor findings (mirrored from core/runtime/setup/setupDoctor.ts, which owns the Ollama entry and the model tiers;
- * nothing is duplicated here). The renderer never runs an install: a finding with `needsApproval` is shown as the exact
- * command with a Copy button, and Pandesh installs through its governed pc_install_utility flow only after approval in chat.
+ * nothing is duplicated here). The renderer never runs an install: the recommended engine goes through Core's install card
+ * (core/runtime/setup/engineInstall.ts); any other finding is shown as the exact command with a Copy button.
  */
 export interface SetupFinding {
   id: string; severity: 'blocker' | 'advice' | 'info'; what: string; why: string;
@@ -152,20 +139,6 @@ export function findingRows(findings: readonly SetupFinding[]): FindingRow[] {
 
 /** `winget install ... (about 1 GB). Pandesh asks before installing.` -> `winget install ...`; `ollama pull x (recommended ...)` -> `ollama pull x`. */
 export function commandOf(text: string): string { return text.replace(/\s+\(.*$/s, '').replace(/\.$/, '').trim(); }
-
-/** The "Install Ollama" offer: present only when Core found no engine (finding `no_engine`) and gave a command (winget exists). */
-export function engineInstallOffer(findings: readonly SetupFinding[]): { label: string; command: string; text: string } | null {
-  const f = findings.find((x) => x.id === 'no_engine');
-  if (!f || f.fix?.kind !== 'command') return null;
-  return { label: 'Install Ollama', command: commandOf(f.fix.text), text: f.fix.text };
-}
-
-/** The pull suggestion for this PC (finding `model_recommendation`), or null. */
-export function modelPullSuggestion(findings: readonly SetupFinding[]): { label: string; why: string; command: string } | null {
-  const f = findings.find((x) => x.id === 'model_recommendation');
-  if (!f || f.fix?.kind !== 'command') return null;
-  return { label: f.what, why: f.why, command: commandOf(f.fix.text) };
-}
 
 /** Engines that answer but that Pandesh is not connected to yet: each gets a "Use this engine" button. */
 export function connectableEngines(r: SetupReadiness): Array<{ id: string; label: string; baseUrl: string; models: number }> {

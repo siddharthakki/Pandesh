@@ -188,6 +188,7 @@ describe('B-05: the spawn sites keep their sanitizing (guards against a later re
     ['core/runtime/mediaProduction.ts', 'env: createSanitizedChildEnvironment()'],
     ['core/runtime/narratedVideo.ts', 'env: createSanitizedChildEnvironment()'],
     ['core/runtime/capabilityInventory.ts', 'env: createSanitizedChildEnvironment()'],
+    ['core/runtime/setup/engineInstall.ts', 'env: createSanitizedChildEnvironment()'],
     ['core/runtime/fastFiles.ts', 'env: createSanitizedChildEnvironment()'],
     ['core/runtime/mail/outlookConnector.ts', 'env: createSanitizedChildEnvironment()'],
     ['core/runtime/bots/botSources.ts', 'env: createSanitizedChildEnvironment()'],

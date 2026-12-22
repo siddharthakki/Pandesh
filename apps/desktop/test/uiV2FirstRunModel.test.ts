@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { commandOf, engineInstallOffer, findingRows, modelPullSuggestion, type SetupFinding, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterQuery, initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep,  readyRows, shouldShowWizard, speedNote, type SetupReadiness,
+import { commandOf, findingRows, type SetupFinding, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterQuery, initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, modelOffers, nextStep, noEngineHelp, prevStep,  readyRows, shouldShowWizard, speedNote, type SetupReadiness,
   DEFERRED_PERMISSIONS_NOTE, micCheckResultText, voiceCheckLine, type MicCheckState } from '../renderer-v2/src/firstRunModel';
+import { engineRoute, scanRows } from '../renderer-v2/src/firstrun/unboxingModel';
 
 const base = (over: Partial<SetupReadiness> = {}): SetupReadiness => ({
   at: '', verdict: 'not_ready',
@@ -66,15 +67,15 @@ describe('first-run wizard model', () => {
     expect(speedNote(cpu)).toMatch(/processor/);
     expect(speedNote(cpu)).toMatch(/slow/);
     expect(speedNote(cpu)).toMatch(/Nothing is wrong/);
-    expect(hardwareLines(cpu)).toContain('Graphics: no dedicated graphics card found');
-    expect(hardwareLines(cpu)).toContain('Free disk space: could not be read');
+    expect(scanRows(cpu)[0]).toMatchObject({ value: 'No graphics card found', tone: 'absent' });
+    expect(scanRows(cpu)[3]).toMatchObject({ value: 'Could not be read', tone: 'unknown' });
     expect(speedNote(base())).toMatch(/quickly/);
   });
 
   it('a non-NVIDIA graphics card is named and still treated as processor speed', () => {
     const amd = base({ hardware: { gpu: { vendor: 'amd', name: 'AMD Radeon RX 7800', vramMb: null }, ramTotalMb: 16384, ramFreeMb: 8000, diskFreeBytes: 50 * 1024 ** 3, cpuLogicalCores: 12, cpuOnly: true } });
     expect(speedNote(amd)).toMatch(/AMD graphics card/);
-    expect(hardwareLines(amd)[0]).toBe('Graphics: AMD Radeon RX 7800');
+    expect(scanRows(amd)[0]).toMatchObject({ value: 'AMD Radeon RX 7800', detail: 'Video memory could not be read' });
   });
 
   it('ready check lists each problem and lets the person finish only with a usable model', () => {
@@ -144,15 +145,11 @@ describe('first-run phase 2 model', () => {
       expect(rows[1].copyCommand).toBeNull(); expect(rows[1].fixText).toBe('Open Ollama.');
     });
     it('offers the Ollama install only when Core found no engine and winget exists', () => {
-      expect(engineInstallOffer([noEngine])).toEqual({ label: 'Install Ollama', command: 'winget install --id Ollama.Ollama -e', text: noEngine.fix!.text });
-      expect(engineInstallOffer([f('no_engine', 'blocker', { kind: 'download', text: 'Download Ollama from https://ollama.com/download' })])).toBeNull();
-      expect(engineInstallOffer([f('no_model', 'blocker', { kind: 'command', text: 'ollama pull x' })])).toBeNull();
-      expect(engineInstallOffer([])).toBeNull();
-    });
-    it('model pull suggestion comes from the model_recommendation finding', () => {
-      const m = { ...f('model_recommendation', 'info', { kind: 'command', text: 'ollama pull gemma4:12b' }), what: 'Recommended model: Gemma 4 12B.' };
-      expect(modelPullSuggestion([noEngine, m])).toEqual({ label: 'Recommended model: Gemma 4 12B.', why: 'w', command: 'ollama pull gemma4:12b' });
-      expect(modelPullSuggestion([noEngine])).toBeNull();
+      expect(engineRoute([noEngine])).toBe('install');
+      expect(engineRoute([f('no_engine', 'blocker', { kind: 'download', text: 'Download Ollama from https://ollama.com/download' })])).toBe('download_page');
+      expect(engineRoute([f('engine_not_running', 'blocker', { kind: 'action', text: 'Open Ollama' })])).toBe('start_it');
+      expect(engineRoute([f('no_model', 'blocker', { kind: 'command', text: 'ollama pull x' })])).toBe('none');
+      expect(engineRoute([])).toBe('none');
     });
   });
 
