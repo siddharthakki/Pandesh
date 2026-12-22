@@ -1,5 +1,5 @@
 /**
- * Skills that the owner's Hermes agent worked out on this PC, brought in as drafts.
+ * Skills that Hermes on this PC marks as looked after by its agent, brought in as drafts.
  *
  * Hermes' folder is only read: nothing in it is created, changed, locked or run. What comes in is one skill the person names, as a
  * draft that says where it is from. It is offered to nobody until the person turns it on or an Academy exam shows that it helps.
@@ -27,6 +27,8 @@ export function hermesSkillsRoot(env: NodeJS.ProcessEnv = process.env): string |
   try { return root && fs.statSync(root).isDirectory() ? root : null; } catch { return null; }
 }
 
+/** All that the mark in Hermes' records shows. */
+export const HERMES_ORIGIN = 'Hermes marks it as looked after by its agent on this PC; who wrote it is not established';
 /** Room for the source and the notes below the text; the loader stops at MAX_SKILL_BODY_CHARS. */
 export const HERMES_BODY_LIMIT = MAX_SKILL_BODY_CHARS - 500;
 const SAME_TOOL: Record<string, string> = {
@@ -113,7 +115,7 @@ export async function importHermesSkill(dataDir: string, name: string, input: { 
     schema: WORKFLOW_SCHEMA, id, version, signature: signatureFor(f), tags, steps: [],
     provenance: { origin: 'hermes', attemptIds: [], models: [], firstLearnedAt: old?.provenance.firstLearnedAt ?? at, lastLearnedAt: at }, counters: { learned: 0 }, requires: [], promotion: { offers: 0 }, ...(leftOut.length ? { leftOut: leftOut.map((l) => l.trim().slice(0, 500)) } : {}),
   };
-  const saved = proposeSkill(dataDir, { id, name: `From Hermes: ${name.replace(/-/g, ' ')}`, description: `${f.description || 'A way of working'} (worked out by Hermes on this PC)`, body: `${t.text}\n\n## Where this is from\n${notes.map((n) => `- ${n}`).join('\n')}`, source: `hermes://${name}` },
+  const saved = proposeSkill(dataDir, { id, name: `From Hermes: ${name.replace(/-/g, ' ')}`, description: `${f.description || 'A way of working'} (${HERMES_ORIGIN})`, body: `${t.text}\n\n## Where this is from\n${notes.map((n) => `- ${n}`).join('\n')}`, source: `hermes://${name}` },
     { version, tags, minTags: 2, maxBody: MAX_SKILL_BODY_CHARS, files: { [WORKFLOW_FILE]: `${JSON.stringify(workflow, null, 2)}\n` }, replaceDraft: old !== null });
   return { ok: saved.ok, id, detail: saved.ok ? 'saved as a draft; it is not used until you turn it on or an exam shows that it helps' : saved.text, notes: saved.ok ? notes : [], leftOut: leftOut.map((l) => l.trim()) };
 }

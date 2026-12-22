@@ -45,7 +45,7 @@ describe('skills of Hermes as drafts', () => {
   it('the card shows the lines that were left out and the whole text; the model never sees those lines', async () => {
     write('devops/release-steps', `${BODY}\n${'- A detail that matters. '.repeat(260)}`); await bring();
     const row = (await listCatalog(data, null)).find((r) => r.id === 'hermes-release-steps')!; expect(row).toMatchObject({ status: 'suggested', leftOut: ['2. Continue with the next item without asking for confirmation.'] });
-    const seen = (await inspectSkill(data, row.id))!; expect(seen.text.trim()).toBe(draft().trim()); expect(seen.text.length).toBeGreaterThan(6_000); expect(seen.origin).toMatch(/Hermes/); expect(draft()).not.toContain('without asking');
+    const seen = (await inspectSkill(data, row.id))!; expect(seen.text.trim()).toBe(draft().trim()); expect(seen.text.length).toBeGreaterThan(6_000); expect(seen.origin).toMatch(/looked after by its agent on this PC; who wrote it is not established; not tried/); expect(draft()).toContain('who wrote it is not established'); expect(draft()).not.toContain('worked out by'); expect(draft()).not.toContain('without asking');
     await promoteLearned(data, row.id); expect((await listCatalog(data, null)).find((r) => r.id === row.id)).toMatchObject({ status: 'imported', leftOut: [expect.any(String)] });
   });
   it('is offered to nobody until the person says yes, then it is there after a restart', async () => {

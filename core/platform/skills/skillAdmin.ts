@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../../db/connection';
 import { getMetadata, setMetadata } from '../../db/metadata';
 import { BUILTIN_SKILLS } from './builtinSkills';
+import { HERMES_ORIGIN } from './hermesSkillDrafts';
 import { draftsDir } from './skillCatalog';
 import { skillsDir, resetSkillCache } from './skillService';
 import { parseSkillMarkdown } from './skillRuntime';
@@ -146,7 +147,7 @@ export async function inspectSkill(dataDir: string | undefined, id: string, db: 
   return {
     id, name: row.name, status: row.status, text: (readSkillText(dir) ?? '').slice(0, MAX_TEXT), versions,
     steps: (w?.steps ?? []).map((s) => ({ tool: s.tool, params: s.params.map((p) => p.name), checks: s.checks, asksFirst: s.consequential })),
-    origin: w?.provenance.origin === 'hermes' ? 'worked out by Hermes on this PC; not tried in Pandesh yet' : w ? `learned from ${w.counters.learned} verified run(s)` : null,
+    origin: w?.provenance.origin === 'hermes' ? `${HERMES_ORIGIN}; not tried in Pandesh yet` : w ? `learned from ${w.counters.learned} verified run(s)` : null,
   };
 }
 
