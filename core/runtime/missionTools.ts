@@ -15,10 +15,11 @@ import type { CoreDatabase } from '../db/connection';
 import { getAgentDefinition, listAgentDefinitions } from '../domain/agents';
 import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
-  MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, RESUMABLE_MISSION_STATUSES, type Mission, type MissionStepInput,
+  addListItems, canContinueMission, isItemDone, MAX_LIST_ITEMS, MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, type Mission, type MissionList, type MissionStepInput,
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
+import { DEFAULT_LIST_WORK_MS, durationWords, isOpen, listSummary, listViewFile, MAX_LIST_WORK_MS } from './missionList';
 
 /**
  * The specialists a mission can use, read from the agent definitions (built-in, overridden or custom): no list is kept
@@ -67,7 +68,7 @@ export interface MissionToolDeps {
   clientId: string;
   workspaceRoot: string | null;
   defaults: { selectedProvider?: string | null; selectedModel?: string | null };
-  runner: { start(missionId: string): void; cancel(missionId: string): void };
+  runner: { start(missionId: string): void; cancel(missionId: string): void; listViewFolder?: string };
   /** Core's hand-off checks for one step (memory the agent may not read, targets outside its scope). Null = allowed. */
   checkStep: (agentId: string, brief: string) => string | null;
   /** One approval card; resolves to the approval id, or a refusal text for the model. */
@@ -117,9 +118,24 @@ const text = (t: string, isError = false, details?: Record<string, unknown>): To
 
 const STEP_WORD: Record<string, string> = { pending: 'waiting', running: 'RUNNING', succeeded: 'done', unverified: 'done (not verified)', failed: 'FAILED', skipped: 'not started', cancelled: 'cancelled' };
 
+/** A list can be long: finished items are counted, and what is open, running or next is named. */
+function describeList(m: Mission, detail: 'line' | 'full'): string {
+  const current = m.steps.find((s) => s.status === 'running');
+  const head = `List ${m.id.slice(0, 12)} "${m.objective.slice(0, 120)}": ${m.status.replace(/_/g, ' ')} (${listSummary(m)}, started ${m.createdAt.slice(11, 16)} UTC)${current ? `; now: item ${current.idx + 1}, ${current.title}` : ''}`;
+  if (detail === 'line') return head;
+  const lines = [head];
+  for (const s of m.steps.filter(isOpen).slice(0, 20)) lines.push(`  OPEN ${s.idx + 1}. ${s.title}: ${(s.cause?.text ?? s.error ?? 'did not finish').slice(0, 200)}`);
+  for (const s of m.steps.filter((x) => isItemDone(x)).slice(-10)) lines.push(`  ${s.idx + 1}. ${s.title}: ${s.status === 'succeeded' ? 'done and checked' : `done, not checked (${(s.open[0] ?? '').slice(0, 120)})`}`);
+  const next = m.steps.find((s) => s.status === 'pending');
+  if (next) lines.push(`  next: ${next.idx + 1}. ${next.title}`);
+  if (m.resultSummary) lines.push(`  Outcome: ${m.resultSummary}`);
+  return lines.join('\n');
+}
+
 export function describeMission(db: CoreDatabase, m: Mission, detail: 'line' | 'full' = 'full'): string {
   const name = (id: string) => { try { return getAgentDefinition(db, id).name; } catch { return id; } };
   const done = m.steps.filter((s) => s.status === 'succeeded' || s.status === 'unverified').length;
+  if (m.list) return describeList(m, detail);
   const head = `Mission ${m.id.slice(0, 12)} "${m.objective.slice(0, 120)}": ${m.status.replace(/_/g, ' ')} (${done}/${m.steps.length} steps done, started ${m.createdAt.slice(11, 16)} UTC)`;
   if (detail === 'line') {
     const current = m.steps.find((s) => s.status === 'running');
@@ -231,6 +247,27 @@ export function missionTurnFact(db: CoreDatabase, conversationId: string | null,
   return parts.length ? parts.join('\n') : null;
 }
 
+interface ListItemArgs { doneWhen?: string; dependsOn?: number[] }
+/** "done_when" and "needs" of one item; items are numbered from 1 for the model. */
+function listItemArgs(s: Record<string, unknown>): ListItemArgs {
+  const needs = (Array.isArray(s.needs) ? s.needs : []).map(Number).filter(Number.isInteger).map((n) => n - 1);
+  return { doneWhen: String(s.done_when ?? '').trim(), ...(needs.length ? { dependsOn: needs } : {}) };
+}
+
+/** The person's limits for a list. An end time in the past or an unreadable one is refused, not ignored. */
+export function listLimits(args: { hours?: unknown; until?: unknown }, now = Date.now()): MissionList | { problem: string } {
+  const hours = args.hours === undefined || args.hours === null || args.hours === '' ? null : Number(args.hours);
+  if (hours !== null && !(hours > 0)) return { problem: '"hours" must be a number above 0' };
+  let until: string | null = null;
+  if (typeof args.until === 'string' && args.until.trim()) {
+    const at = /[zZ]$|[+-]\d\d:?\d\d$/.test(args.until.trim()) ? Date.parse(args.until.trim()) : NaN;
+    if (!Number.isFinite(at)) return { problem: '"until" must be an ISO date-time with its offset, e.g. 2026-12-23T07:00:00+01:00' };
+    if (at <= now) return { problem: `"until" (${args.until.trim()}) is in the past` };
+    until = new Date(at).toISOString();
+  }
+  return { maxWorkMs: Math.min(MAX_LIST_WORK_MS, hours === null ? DEFAULT_LIST_WORK_MS : Math.round(hours * 3_600_000)), until };
+}
+
 export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; label: string; description: string; parameters: Record<string, unknown>; execute: (toolCallId: string, args: any) => Promise<ToolResult> }> {
   const { db } = deps;
   const roster = () => missionRoster(db, deps.knownToolNames?.());
@@ -240,13 +277,13 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const start = {
     name: 'mission_start',
     label: 'mission_start',
-    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and use as many steps as the work really has, one outcome per step, up to ${MAX_MISSION_STEPS - 1} (a reviewer step may be added): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding when code has to be read, changed or run, and for any step that must run a program, a script or a command-line tool (live run 2026-12-10: a Blender step went to a specialist that had no way to run commands and nothing was made). Only a specialist marked [can run programs and commands] can do that. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
+    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and use as many steps as the work really has, one outcome per step, up to ${MAX_MISSION_STEPS - 1} (a reviewer step may be added): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding when code has to be read, changed or run, and for any step that must run a program, a script or a command-line tool (live run 2026-12-10: a Blender step went to a specialist that had no way to run commands and nothing was made). Only a specialist marked [can run programs and commands] can do that. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. LIST: when the user gives a list of separate jobs to work through ("work through this list", "do these one after another", also for hours), set list=true: each job is one step with done_when, up to ${MAX_LIST_ITEMS} items; one runs at a time, a job that cannot be done is left open with its reason and the next one starts. Keep the user's jobs and their order, add none, and never drop one because it looks impossible. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
     parameters: {
       type: 'object',
       properties: {
-        objective: { type: 'string', description: 'The outcome the user wants, in one or two sentences, including any limit they set (for example: do not publish, do not delete).' },
+        objective: { type: 'string', description: 'The outcome the user wants, in one or two sentences, including every limit they set (for example: do not publish, do not delete). At most 2000 characters.' },
         steps: {
-          type: 'array', minItems: 1, maxItems: MAX_MISSION_STEPS - 1,
+          type: 'array', minItems: 1, maxItems: MAX_LIST_ITEMS,
           items: {
             type: 'object',
             properties: {
@@ -254,10 +291,15 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
               title: { type: 'string', description: 'Three to six words naming the step.' },
               brief: { type: 'string', description: 'For a specialist that has not seen this chat: what to do, the facts it needs, what to return, what done looks like. Your own words only.' },
               parallel: { type: 'boolean', description: 'true: this step does not need the result of the step before it and may run at the same time (independent work only).' },
+              done_when: { type: 'string', description: 'list=true, required: what must be true for this job to be done, so that it can be checked (a file with its name and content, a test that passes).' },
+              needs: { type: 'array', items: { type: 'number' }, description: 'list=true: the numbers (from 1) of the earlier jobs whose results this one needs. Leave out when it needs none.' },
             },
             required: ['agent', 'title', 'brief'],
           },
         },
+        list: { type: 'boolean', description: 'true: the steps are a list of separate jobs, worked through one at a time.' },
+        hours: { type: 'number', description: 'list=true: the most hours to work, only when the user named one (default 8).' },
+        until: { type: 'string', description: 'list=true: stop at this time, only when the user named one; ISO date-time with offset.' },
         review: { type: 'boolean', description: 'true: an independent Reviewer checks the result at the end.' },
       },
       required: ['objective', 'steps'],
@@ -266,6 +308,8 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       if (!deps.conversationId) return text('NOT DONE: a mission needs a conversation to report into.', true);
       const objective = String(args?.objective ?? '').trim();
       const raw: unknown[] = Array.isArray(args?.steps) ? args.steps : [];
+      const limits = args?.list === true ? listLimits(args) : null;
+      if (limits && 'problem' in limits) return text(`NOT DONE: ${limits.problem}. Nothing was started.`, true);
       const usable = new Map(available().map((a) => [a.id, a]));
       const steps: MissionStepInput[] = [];
       for (const [i, r] of raw.entries()) {
@@ -276,9 +320,10 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const brief = String(s.brief ?? '').trim();
         const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools) ?? deps.checkStep(agentId, brief);
         if (refusal) return text(`NOT DONE (refused by Pandesh Core before anything started): step ${i + 1} for the ${agent.name} agent: ${refusal}. Nothing was started. Tell the user exactly that; fix the plan only if the refusal says how.`, true);
-        steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true });
+        steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s) : {}) });
       }
-      if ((args?.review === true || deps.forceReview === true) && usable.has('reviewer') && steps.length && steps[steps.length - 1].agentId !== 'reviewer') {
+      // In a list every item is checked on its own; one review of everything at the end would add nothing Core can use.
+      if (!limits && (args?.review === true || deps.forceReview === true) && usable.has('reviewer') && steps.length && steps[steps.length - 1].agentId !== 'reviewer') {
         steps.push({
           agentId: 'reviewer', kind: 'review', title: 'Independent review',
           brief: `Independently check the result of this mission against its objective: "${objective.slice(0, 600)}". The mission context lists the files the earlier steps left on disk and their reports. Inspect the real output with your tools (list_directory and read_file for text; media_inspect for a video, audio or image file, with a question naming what must be visible when the content of the pictures matters); do not rely on what the earlier agents say they did. Say which parts you measured, which you looked at, and which you could not check; list anything the objective asked for that is missing or empty. Report the verdict first (ready, fix first, or cannot verify), then each problem with the file it is in, then what you could not check. Change nothing.`,
@@ -300,13 +345,14 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         ? `Its agents may create and change files inside ${grantFolder}, and run commands there, without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Commands run held inside that folder by Windows: they cannot change or delete anything outside it. To let them write there, Pandesh marks the folder with a Low integrity label; if Windows refuses, Pandesh asks for each command instead. Still asked each time: anything outside this folder, installs and network commands, and commands that throw away uncommitted work.`
         : `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`;
       let fileApprovalId: string | null = null;
+      const what = limits ? `Pandesh wants to work through a list of ${steps.length} item${steps.length === 1 ? '' : 's'}: "${objective.slice(0, 200)}".\n${steps.slice(0, 30).map((s, i) => `${i + 1}. ${s.title.slice(0, 80)}`).join('\n')}${steps.length > 30 ? `\n… and ${steps.length - 30} more` : ''}\nIt works for at most ${durationWords(limits.maxWorkMs)}${limits.until ? `, and starts no item after ${limits.until.slice(0, 16).replace('T', ' ')} UTC` : ''}, one item at a time, and gives way when you write.${deps.runner.listViewFolder ? ` Pandesh keeps a readable copy of the list in its own folder ${deps.runner.listViewFolder}; it puts nothing of its own into your folder.` : ''}` : `Pandesh wants to start a background mission: "${objective.slice(0, 200)}".`;
       if (online.length) {
-        const asked = await deps.askInternet(`Pandesh wants to start a background mission: "${objective.slice(0, 200)}". In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).${wantsFiles ? `\n${filesLine}` : ''}`, online);
+        const asked = await deps.askInternet(`${what} In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).${wantsFiles ? `\n${filesLine}` : ''}`, online);
         if (!asked.ok) { dropOwnFolder(); return text(asked.text, true); }
         egressApprovalId = asked.approvalId;
         if (wantsFiles) fileApprovalId = asked.approvalId;
       } else if (wantsFiles) {
-        const asked = await deps.askFiles!(`Pandesh wants to start a background mission: "${objective.slice(0, 200)}".\n${filesLine}`, grantFolder!);
+        const asked = await deps.askFiles!(`${what}\n${filesLine}`, grantFolder!);
         if (!asked.ok) { dropOwnFolder(); return text(asked.text, true); }
         fileApprovalId = asked.approvalId;
       }
@@ -326,7 +372,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
           conversationId: deps.conversationId, parentAttemptId: deps.attemptId, clientId: deps.clientId, objective, steps,
           workspaceRoot: deps.workspaceRoot ?? ownFolder, selectedProvider: deps.defaults.selectedProvider ?? null, selectedModel: deps.defaults.selectedModel ?? null, egressApprovalId,
           fileGrant: fileApprovalId && grantFolder ? { approvalId: fileApprovalId, folder: grantFolder } : null,
-          cloudGrant,
+          cloudGrant, list: limits,
         });
       } catch (err) {
         dropOwnFolder();
@@ -334,6 +380,11 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       }
       deps.record('mission_created', { missionId: mission.id, cloudGrant: mission.cloudGrantApprovalId ? { approvalId: mission.cloudGrantApprovalId, provider: mission.cloudGrantProvider, model: mission.cloudGrantModel } : null, fileGrant: mission.fileGrantApprovalId ? { approvalId: mission.fileGrantApprovalId, folder: mission.fileGrantFolder, expiresAt: mission.fileGrantExpiresAt } : null, steps: mission.steps.map((s) => ({ agent: s.agentId, title: s.title, kind: s.kind })) });
       deps.runner.start(mission.id);
+      if (mission.list) {
+        const items = mission.steps.map((s) => `${s.idx + 1}. ${s.title}`).join('\n');
+        return text(`LIST STARTED in the background (id ${mission.id}): ${mission.steps.length} items, at most ${durationWords(mission.list.maxWorkMs)} of work.\n${items.slice(0, 4_000)}\n${mission.workspaceRoot ? `Folder: ${mission.workspaceRoot}\n` : ''}${deps.runner.listViewFolder ? `The list with its state (a view only): ${listViewFile(deps.runner.listViewFolder, mission.id)}\n` : ''}\nThe items run on their own, one after another, and wait while the user is being answered. Progress shows on the card in this conversation; Core posts the report here when the list ends or stops. Your turn is finished: say in two sentences that you started and how many items there are. Do not describe any result: none exists yet.`, false,
+          { missionId: mission.id, activity: { kind: 'tool', title: `List started: ${mission.steps.length} items`, excerpt: items.slice(0, 1_000) } });
+      }
       const plan = mission.steps.map((s) => `${s.idx + 1}. ${usable.get(s.agentId)?.name ?? s.agentId}: ${s.title}`).join('\n');
       return text(`MISSION STARTED in the background (id ${mission.id}).\n${plan}\n${mission.workspaceRoot ? `Working folder (files the mission makes go here): ${mission.workspaceRoot}\n` : ''}\nThe steps run on their own now, one after another. Progress shows on the mission card in this conversation, anything that needs the user's OK appears there, and Core posts a full report here when it ends. Your turn is finished: tell the user in two or three sentences what you started and who does what, and that they can keep talking to you meanwhile. Do not wait for it, do not call mission_manage now, and do not describe any result: none exists yet.`, false,
         { missionId: mission.id, activity: { kind: 'tool', title: `Mission started: ${mission.steps.length} steps`, excerpt: plan } });
@@ -343,10 +394,10 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const manage = {
     name: 'mission_manage',
     label: 'mission_manage',
-    description: 'Look at or control a background mission. action "status": progress of each step, the tools that really ran and any failure (use it whenever the user asks how the work is going; never answer that from memory). "cancel": stop it now; finished steps are kept. "continue": pick up a failed, cancelled or interrupted mission from its first unfinished step. Leave "mission" empty for the most recent one.',
+    description: 'Look at or control a background mission. action "status": progress of each step, the tools that really ran and any failure (use it whenever the user asks how the work is going; never answer that from memory). "cancel": stop it now; finished steps are kept. "continue": pick up a failed, cancelled or interrupted mission from its first unfinished step. "add": put more jobs at the end of a list that is running (items: agent, title, brief, done_when, needs). A list that ended with open items can be continued too: only those run again. Leave "mission" empty for the most recent one.',
     parameters: {
       type: 'object',
-      properties: { action: { type: 'string', enum: ['status', 'cancel', 'continue'] }, mission: { type: 'string', description: 'A mission id (msn_…); empty = the most recent one.' } },
+      properties: { action: { type: 'string', enum: ['status', 'cancel', 'continue', 'add'] }, items: { type: 'array', description: 'action add only.', items: { type: 'object', properties: { agent: { type: 'string', enum: rosterNow.filter((r) => r.ready).map((r) => r.id) }, title: { type: 'string' }, brief: { type: 'string' }, done_when: { type: 'string' }, needs: { type: 'array', items: { type: 'number' } } }, required: ['agent', 'title', 'brief', 'done_when'] } }, mission: { type: 'string', description: 'A mission id (msn_…); empty = the most recent one.' } },
       required: ['action'],
     },
     execute: async (_toolCallId: string, args: any): Promise<ToolResult> => {
@@ -361,9 +412,9 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const all = listMissions(db, { limit: 20 });
         // Build 326 (audit C2): "continue" and "cancel" without an id act on a mission of THIS conversation only. Another
         // conversation's mission is never resumed or stopped by a guess; the reply names it and asks for its id.
-        const changes = (action === 'continue' || action === 'cancel') && Boolean(deps.conversationId);
+        const changes = (action === 'continue' || action === 'cancel' || action === 'add') && Boolean(deps.conversationId);
         if (changes) {
-          const qualifies = (m: Mission) => (action === 'continue' ? RESUMABLE_MISSION_STATUSES.has(m.status) : m.status === 'running');
+          const qualifies = (m: Mission) => (action === 'continue' ? canContinueMission(m) : m.status === 'running' && (action !== 'add' || m.list !== null));
           const elsewhere = all.find((m) => m.conversationId !== deps.conversationId && qualifies(m));
           mission = here.find(qualifies) ?? null;
           if (!mission && elsewhere) {
@@ -372,10 +423,29 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
           mission = mission ?? here.find((m) => m.status === 'running') ?? here[0] ?? null;
           if (!mission) return text('There are no missions in this conversation: nothing is running in the background here and none has run.');
         } else {
-          mission = (action === 'continue' ? [...here, ...all].find((m) => RESUMABLE_MISSION_STATUSES.has(m.status)) : null)
+          mission = (action === 'continue' ? [...here, ...all].find((m) => canContinueMission(m)) : null)
             ?? here.find((m) => m.status === 'running') ?? all.find((m) => m.status === 'running') ?? here[0] ?? all[0] ?? null;
           if (!mission) return text('There are no missions yet: nothing is running in the background and none has run.');
         }
+      }
+      if (action === 'add') {
+        const ready = new Map(available().map((a) => [a.id, a]));
+        const items: MissionStepInput[] = [];
+        for (const [i, r] of (Array.isArray(args?.items) ? args.items : []).entries()) {
+          const s = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+          const agentId = String(s.agent ?? '').trim().toLowerCase();
+          const agent = ready.get(agentId);
+          if (!agent) return text(`NOT DONE: new item ${i + 1} names the agent "${agentId}", which does not exist or is turned off. Nothing was added.`, true);
+          // The person's one yes covered the agents they saw: an item that would go online on a list without that yes needs its own list.
+          if (agent.egress !== 'none' && !mission.egressApprovalId) return text(`NOT DONE: new item ${i + 1} needs the internet, and this list was allowed without it. Nothing was added; start it as a list of its own.`, true);
+          const brief = String(s.brief ?? '').trim();
+          const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools) ?? deps.checkStep(agentId, brief);
+          if (refusal) return text(`NOT DONE (refused by Pandesh Core): new item ${i + 1}: ${refusal}. Nothing was added.`, true);
+          items.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} item`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', ...listItemArgs(s) });
+        }
+        try { mission = addListItems(db, mission.id, items); } catch (err) { return text(`NOT DONE: ${err instanceof Error ? err.message : String(err)}. Nothing was added.`, true); }
+        deps.record('mission_items_added', { missionId: mission.id, items: items.length });
+        return text(`ADDED ${items.length} item${items.length === 1 ? '' : 's'} to the end of the list.\n${describeMission(db, mission, 'line')}`);
       }
       if (action === 'cancel') {
         if (mission.status !== 'running') return text(`Nothing to cancel: ${describeMission(db, mission, 'line')}.`);
@@ -385,7 +455,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         return text(`CANCEL REQUESTED for mission ${mission.id}. The step that is running is being stopped; steps that already finished are kept. Tell the user it is stopping; Core posts the final state in this conversation.\n${describeMission(db, getMission(db, mission.id))}`);
       }
       if (action === 'continue') {
-        if (!RESUMABLE_MISSION_STATUSES.has(mission.status)) return text(`NOT DONE: ${describeMission(db, mission, 'line')}. Only a failed, cancelled or interrupted mission can be continued.`, true);
+        if (!canContinueMission(mission)) return text(`NOT DONE: ${describeMission(db, mission, 'line')}. Only a failed, cancelled or interrupted mission, or a list with open items, can be continued.`, true);
         try { mission = reopenMission(db, mission.id); } catch (err) { return text(`NOT DONE: ${err instanceof Error ? err.message : String(err)}`, true); }
         deps.record('mission_continued', { missionId: mission.id });
         deps.runner.start(mission.id);

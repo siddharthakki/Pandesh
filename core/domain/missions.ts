@@ -45,6 +45,17 @@ export interface MissionStepEvidence {
 
 export interface MissionArtifact { path: string; bytes: number | null; kind: string; exists: boolean }
 
+/** Why a list item is open. `item`: the reason lies in the item itself; the others would stop the next item too. */
+export interface OpenCause { kind: 'item' | 'model' | 'disk' | 'permission' | 'no_progress'; text: string }
+
+/** A mission that is a list (long work): its items are its steps, and these are the person's limits for it. */
+export interface MissionList {
+  maxWorkMs: number;
+  until: string | null;
+  /** When the person last continued the list. The items left open before that do not count towards its stop rules any more. */
+  continuedAt?: string;
+}
+
 export interface MissionStep {
   id: string;
   missionId: string;
@@ -65,6 +76,15 @@ export interface MissionStep {
   error: string | null;
   startedAt: string | null;
   completedAt: string | null;
+  /** List items: what has to be true for the item to be done. */
+  doneWhen: string | null;
+  /** List items: the items (idx) whose results this one needs. */
+  dependsOn: number[];
+  /** List items: what was not checked or is still missing. */
+  open: string[];
+  cause: OpenCause | null;
+  /** List items: time worked over all tries. */
+  workMs: number;
 }
 
 export interface Mission {
@@ -105,12 +125,18 @@ export interface Mission {
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
+  /** Set for a list mission. */
+  list: MissionList | null;
   steps: MissionStep[];
 }
 
-export interface MissionStepInput { agentId: string; title: string; brief: string; kind?: MissionStepKind; parallel?: boolean }
+export interface MissionStepInput { agentId: string; title: string; brief: string; kind?: MissionStepKind; parallel?: boolean; doneWhen?: string; dependsOn?: number[] }
 
+/** Longer is refused, never cut: the end of it may be the limit the person set. */
+export const MAX_OBJECTIVE_CHARS = 2000;
 export const MAX_MISSION_STEPS = 20;
+/** A list is worked through one item at a time, so it may be long. */
+export const MAX_LIST_ITEMS = 200;
 export const MAX_ACTIVE_MISSIONS = 3;
 /** A mission's file permission ends with the mission, and at the latest after this long. */
 export const MISSION_FILE_GRANT_HOURS = 24;
@@ -126,6 +152,7 @@ function rowToStep(r: Record<string, unknown>): MissionStep {
     handoffId: (r.handoffId as string) ?? null, childAttemptId: (r.childAttemptId as string) ?? null, childConversationId: (r.childConversationId as string) ?? null,
     resultText: (r.resultText as string) ?? null, evidence: parse<MissionStepEvidence | null>(r.evidenceJson, null), artifacts: parse<MissionArtifact[]>(r.artifactsJson, []),
     error: (r.error as string) ?? null, startedAt: (r.startedAt as string) ?? null, completedAt: (r.completedAt as string) ?? null,
+    doneWhen: (r.doneWhen as string) ?? null, dependsOn: parse<number[]>(r.dependsOnJson, []), open: parse<string[]>(r.openJson, []), cause: parse<OpenCause | null>(r.causeJson, null), workMs: Number(r.workMs ?? 0),
   };
 }
 
@@ -140,7 +167,7 @@ function rowToMission(db: CoreDatabase, r: Record<string, unknown>): Mission {
     cloudGrantApprovalId: (r.cloudGrantApprovalId as string) ?? null, cloudGrantProvider: (r.cloudGrantProvider as string) ?? null, cloudGrantModel: (r.cloudGrantModel as string) ?? null,
     cloudGrantExpiresAt: (r.cloudGrantExpiresAt as string) ?? null, cloudGrantRevokedAt: (r.cloudGrantRevokedAt as string) ?? null, autoResumes: Number(r.autoResumes ?? 0), reportMessageId: (r.reportMessageId as string) ?? null,
     resultSummary: (r.resultSummary as string) ?? null, cancelRequestedAt: (r.cancelRequestedAt as string) ?? null,
-    createdAt: String(r.createdAt), updatedAt: String(r.updatedAt), completedAt: (r.completedAt as string) ?? null, steps,
+    createdAt: String(r.createdAt), updatedAt: String(r.updatedAt), completedAt: (r.completedAt as string) ?? null, list: parse<MissionList | null>(r.listJson, null), steps,
   };
 }
 
@@ -151,15 +178,16 @@ export function createMission(db: CoreDatabase, input: {
   fileGrant?: { approvalId: string; folder: string } | null;
   /** The approved cloud card and the model it named. Stored only when a person approved that card in the app. */
   cloudGrant?: { approvalId: string; provider: string; model: string } | null;
+  /** A list: its items run one at a time, and an item that cannot be done does not end it. */
+  list?: MissionList | null;
 }): Mission {
   const objective = input.objective.trim();
   if (objective.length < 8) throw new CoreError('invalid_request', 'a mission needs an objective that says what the result should be');
+  if (objective.length > MAX_OBJECTIVE_CHARS) throw new CoreError('invalid_request', `the objective is limited to ${MAX_OBJECTIVE_CHARS} characters and this one has ${objective.length}; keep every limit the user set in it and move details into the briefs`);
   if (!input.steps.length) throw new CoreError('invalid_request', 'a mission needs at least one step');
-  if (input.steps.length > MAX_MISSION_STEPS) throw new CoreError('invalid_request', `a mission is limited to ${MAX_MISSION_STEPS} steps; merge related work into one step`);
-  for (const [i, s] of input.steps.entries()) {
-    if (s.brief.trim().length < 8) throw new CoreError('invalid_request', `step ${i + 1} needs a brief that states what to do and what to return`);
-    if (s.brief.length > 3000) throw new CoreError('invalid_request', `step ${i + 1}: a brief is limited to 3000 characters`);
-  }
+  if (input.list) checkListItems(input.steps, 0);
+  else if (input.steps.length > MAX_MISSION_STEPS) throw new CoreError('invalid_request', `a mission is limited to ${MAX_MISSION_STEPS} steps; merge related work into one step`);
+  checkBriefs(input.steps);
   const active = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM missions WHERE status = 'running'")?.n ?? 0;
   if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running; wait for one to finish or cancel one`);
   const id = newId('msn');
@@ -168,19 +196,60 @@ export function createMission(db: CoreDatabase, input: {
   const grant = input.fileGrant && path.isAbsolute(input.fileGrant.folder) && approvalDecidedByPerson(db, input.fileGrant.approvalId) ? input.fileGrant : null;
   const cloud = input.cloudGrant && input.cloudGrant.provider && input.cloudGrant.model && approvalDecidedByPerson(db, input.cloudGrant.approvalId) ? input.cloudGrant : null;
   return db.transaction(() => {
-    db.run(`INSERT INTO missions (id, conversationId, parentAttemptId, clientId, objective, status, workspaceRoot, selectedProvider, selectedModel, egressApprovalId, fileGrantApprovalId, fileGrantFolder, fileGrantExpiresAt, cloudGrantApprovalId, cloudGrantProvider, cloudGrantModel, cloudGrantExpiresAt, createdAt, updatedAt)
-            VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, input.conversationId, input.parentAttemptId, input.clientId, objective.slice(0, 2000), input.workspaceRoot ?? null, input.selectedProvider ?? null, input.selectedModel ?? null, input.egressApprovalId ?? null,
+    db.run(`INSERT INTO missions (id, conversationId, parentAttemptId, clientId, objective, status, workspaceRoot, selectedProvider, selectedModel, egressApprovalId, fileGrantApprovalId, fileGrantFolder, fileGrantExpiresAt, cloudGrantApprovalId, cloudGrantProvider, cloudGrantModel, cloudGrantExpiresAt, createdAt, updatedAt, listJson)
+            VALUES (?, ?, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, input.conversationId, input.parentAttemptId, input.clientId, objective, input.workspaceRoot ?? null, input.selectedProvider ?? null, input.selectedModel ?? null, input.egressApprovalId ?? null,
       grant?.approvalId ?? null, grant?.folder ?? null, grant ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null,
-      cloud?.approvalId ?? null, cloud?.provider ?? null, cloud?.model ?? null, cloud ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null, now, now]);
-    input.steps.forEach((s, idx) => {
-      // The first step has nothing to run beside, and a review always waits for the work it checks.
-      const parallel = idx > 0 && s.parallel === true && s.kind !== 'review' ? 1 : 0;
-      db.run(`INSERT INTO mission_steps (id, missionId, idx, agentId, kind, title, brief, parallel, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')`,
-        [newId('mst'), id, idx, s.agentId, s.kind === 'review' ? 'review' : 'work', s.title.trim().slice(0, 120) || `Step ${idx + 1}`, s.brief.trim(), parallel]);
-    });
+      cloud?.approvalId ?? null, cloud?.provider ?? null, cloud?.model ?? null, cloud ? new Date(Date.parse(now) + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString() : null, now, now, input.list ? JSON.stringify(input.list) : null]);
+    input.steps.forEach((s, idx) => insertStep(db, id, idx, s, Boolean(input.list)));
     return getMission(db, id);
   });
+}
+
+function insertStep(db: CoreDatabase, missionId: string, idx: number, s: MissionStepInput, isList: boolean): void {
+  // The first step has nothing to run beside, a review always waits for the work it checks, and a list runs one item at a time.
+  const parallel = !isList && idx > 0 && s.parallel === true && s.kind !== 'review' ? 1 : 0;
+  db.run(`INSERT INTO mission_steps (id, missionId, idx, agentId, kind, title, brief, parallel, status, doneWhen, dependsOnJson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`,
+    [newId('mst'), missionId, idx, s.agentId, s.kind === 'review' ? 'review' : 'work', s.title.trim().slice(0, 120) || `Step ${idx + 1}`, s.brief.trim(), parallel, isList ? s.doneWhen!.trim() : null, isList && s.dependsOn?.length ? JSON.stringify([...new Set(s.dependsOn)]) : null]);
+}
+
+/** A list item says when it is done, and needs only items before it (so there is always an order that works). */
+function checkListItems(items: readonly MissionStepInput[], existing: number): void {
+  if (existing + items.length > MAX_LIST_ITEMS) throw new CoreError('invalid_request', `a list is limited to ${MAX_LIST_ITEMS} items`);
+  for (const [i, s] of items.entries()) {
+    const nr = existing + i + 1;
+    const done = s.doneWhen?.trim() ?? '';
+    if (done.length < 8) throw new CoreError('invalid_request', `item ${nr} does not say when it is done (done_when)`);
+    if (done.length > 500) throw new CoreError('invalid_request', `item ${nr}: "done when" is limited to 500 characters`);
+    if ((s.dependsOn ?? []).some((d) => !Number.isInteger(d) || d < 0 || d >= nr - 1)) throw new CoreError('invalid_request', `item ${nr} can only need items before it`);
+  }
+}
+
+/** Adds items to the end of a list, also while it runs. */
+export function addListItems(db: CoreDatabase, id: string, items: MissionStepInput[]): Mission {
+  return db.transaction(() => {
+    const m = getMission(db, id);
+    if (!m.list) throw new CoreError('invalid_request', 'items can only be added to a list');
+    if (m.status !== 'running' || m.cancelRequestedAt) throw new CoreError('invalid_request', `this list is ${m.cancelRequestedAt ? 'stopping' : m.status.replace(/_/g, ' ')}; items can only be added while it runs`);
+    if (!items.length) throw new CoreError('invalid_request', 'no item was given');
+    checkBriefs(items, m.steps.length);
+    checkListItems(items, m.steps.length);
+    items.forEach((s, i) => insertStep(db, id, m.steps.length + i, s, true));
+    return updateMission(db, id, {});
+  });
+}
+
+function checkBriefs(steps: readonly MissionStepInput[], existing = 0): void {
+  for (const [i, s] of steps.entries()) {
+    if (s.brief.trim().length < 8) throw new CoreError('invalid_request', `step ${existing + i + 1} needs a brief that states what to do and what to return`);
+    if (s.brief.length > 3000) throw new CoreError('invalid_request', `step ${existing + i + 1}: a brief is limited to 3000 characters`);
+  }
+}
+
+export const isItemDone = (s: Pick<MissionStep, 'status'>): boolean => s.status === 'succeeded' || s.status === 'unverified';
+/** A list that came to its end with open items may be continued: only those items run again. */
+export function canContinueMission(m: Mission): boolean {
+  return RESUMABLE_MISSION_STATUSES.has(m.status) || (m.list !== null && m.status === 'completed_with_issues' && m.steps.some((s) => !isItemDone(s)));
 }
 
 export function getMission(db: CoreDatabase, id: string): Mission {
@@ -213,12 +282,14 @@ export function updateMission(db: CoreDatabase, id: string, patch: Partial<Pick<
   return getMission(db, id);
 }
 
-export function updateMissionStep(db: CoreDatabase, stepId: string, patch: Partial<Pick<MissionStep, 'status' | 'handoffId' | 'childAttemptId' | 'childConversationId' | 'resultText' | 'error' | 'startedAt' | 'completedAt'>> & { evidence?: MissionStepEvidence | null; artifacts?: MissionArtifact[] }): void {
+export function updateMissionStep(db: CoreDatabase, stepId: string, patch: Partial<Pick<MissionStep, 'status' | 'handoffId' | 'childAttemptId' | 'childConversationId' | 'resultText' | 'error' | 'startedAt' | 'completedAt'>> & { evidence?: MissionStepEvidence | null; artifacts?: MissionArtifact[]; open?: string[]; cause?: OpenCause | null }): void {
   const sets: string[] = [];
   const args: unknown[] = [];
   for (const [k, v] of Object.entries(patch)) {
     if (k === 'evidence') { sets.push('evidenceJson = ?'); args.push(v ? JSON.stringify(v) : null); }
     else if (k === 'artifacts') { sets.push('artifactsJson = ?'); args.push(JSON.stringify(v ?? [])); }
+    else if (k === 'open') { sets.push('openJson = ?'); args.push(Array.isArray(v) && v.length ? JSON.stringify(v) : null); }
+    else if (k === 'cause') { sets.push('causeJson = ?'); args.push(v ? JSON.stringify(v) : null); }
     else { sets.push(`${k} = ?`); args.push(v ?? null); }
   }
   if (!sets.length) return;
@@ -288,16 +359,22 @@ export function requestMissionCancel(db: CoreDatabase, id: string): Mission {
 /**
  * Makes a stopped mission runnable again: steps that did not succeed go back to pending, the ones that did are kept
  * (their results still feed the later steps). Finished missions are never reopened.
+ *
+ * A list Core continues by itself after a restart goes on where it was: the items that are open with a recorded cause stay open and keep
+ * counting towards the stop rules. When the person continues it, those are tried again and the count starts anew: they have seen the
+ * report and decided.
  */
 export function reopenMission(db: CoreDatabase, id: string, options: { automatic?: boolean } = {}): Mission {
   const m = getMission(db, id);
   if (options.automatic && (m.status !== 'interrupted' || m.autoResumes >= MAX_AUTO_RESUMES)) throw new CoreError('invalid_request', 'this mission is not continued automatically');
-  if (!RESUMABLE_MISSION_STATUSES.has(m.status)) throw new CoreError('invalid_request', `mission is ${m.status}; only a failed, cancelled or interrupted mission can be continued`);
+  if (!canContinueMission(m)) throw new CoreError('invalid_request', `mission is ${m.status}; only a failed, cancelled or interrupted mission can be continued`);
   const active = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM missions WHERE status = 'running'")?.n ?? 0;
   if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running`);
+  const goesOn = m.list !== null && options.automatic === true;
   return db.transaction(() => {
+    if (m.list && !goesOn) db.run('UPDATE missions SET listJson = ? WHERE id = ?', [JSON.stringify({ ...m.list, continuedAt: nowIso() }), id]);
     // The earlier child (childAttemptId) is kept: the re-run links to it so the replay guard sees what it already did.
-    db.run("UPDATE mission_steps SET status = 'pending', error = NULL, handoffId = NULL, childConversationId = NULL, resultText = NULL, evidenceJson = NULL, artifactsJson = NULL, startedAt = NULL, completedAt = NULL WHERE missionId = ? AND status NOT IN ('succeeded', 'unverified')", [id]);
+    db.run("UPDATE mission_steps SET status = 'pending', error = NULL, handoffId = NULL, childConversationId = NULL, resultText = NULL, evidenceJson = NULL, artifactsJson = NULL, startedAt = NULL, completedAt = NULL, openJson = NULL, causeJson = NULL WHERE missionId = ? AND status NOT IN ('succeeded', 'unverified') AND NOT (? = 1 AND status = 'failed' AND causeJson IS NOT NULL)", [id, goesOn ? 1 : 0]);
     // The count is written with the reopening, so a second look at the same mission finds it already used.
     if (options.automatic) db.run('UPDATE missions SET autoResumes = autoResumes + 1 WHERE id = ?', [id]);
     return updateMission(db, id, { status: 'running', cancelRequestedAt: null, completedAt: null, resultSummary: null });
@@ -369,6 +446,11 @@ export function interruptRunningMissionsOnBoot(db: CoreDatabase, why = 'Pandesh 
     db.run("UPDATE missions SET status = 'interrupted', resultSummary = ?, updatedAt = ? WHERE id = ?", [`${why} while this mission was running. Nothing after the interrupted step ran; it can be continued.`, now, r.id]);
   }
   return rows.map((r) => r.id);
+}
+
+/** Adds the time one try of a list item worked. */
+export function addWorkMs(db: CoreDatabase, stepId: string, ms: number): void {
+  if (ms > 0) db.run('UPDATE mission_steps SET workMs = workMs + ? WHERE id = ?', [Math.round(ms), stepId]);
 }
 
 /** The mission a delegated attempt belongs to (a step's child), if any. */

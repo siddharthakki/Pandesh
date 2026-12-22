@@ -151,25 +151,31 @@ const LIST_ITEM = /^\s*(?:[-*•]|\d+[.)])\s+/;
 const TOTAL_LINE = /\b(?:total|sum|altogether|in\s+total|overall|grand\s+total|insgesamt|gesamt(?:summe|betrag)?|summe)\b/i;
 const NOT_A_SUM = /\b(?:profit|net|margin|balance|difference|remaining|left|average|mean|per\b|each|unit|rate|vat|tax|discount|saving|change|minus|less)\b/i;
 
+/** A line of the list that is not a part of the total: what came in, a price per piece, an estimate, a calculation. */
+const NOT_A_PART = /\b(?:revenue|income|turnover|sales|price|paid|budget|deposit|refund|between|approx\w*|about|roughly|around|einnahmen|umsatz|preis)\b|[~≈×*=]|(?:€|\$|£)\s?\d[\d.,]*\s*(?:-|–|to|bis)\s*\d|\d\s*(?:-|–|to|bis)\s*\d[\d.,]*\s*(?:€|\$|£|EUR|USD)|(?:€|EUR|\d)\s*\/\s*[a-z]/i;
+
 export interface TotalCorrection { stated: string; computed: string; items: string[] }
 
 /**
  * Re-adds every list of single-amount items that is directly followed (within two lines) by a "total" line holding one
- * amount in the same currency, and corrects the stated total when it differs.
+ * amount in the same currency, and corrects the stated total when it differs. It speaks only when every line of the list is
+ * plainly a part of that total. One line it cannot place makes the whole list none of its business: it used to leave such a line
+ * out and "corrected" right totals to wrong ones (3 of 3 in a measured run, 22 Dec 2026: revenue and unit price added up as costs).
  */
+const plain = (line: string) => line.replace(/\*\*|__|`/g, '');
 export function checkStatedTotals(reply: string): { text: string; corrections: TotalCorrection[] } {
   const lines = reply.split('\n');
   const corrections: TotalCorrection[] = [];
   let inFence = false;
   let run: Array<{ amount: ParsedAmount }> = [];
-  let sinceRun = 0;
+  let sinceRun = 0; let unclear = false;
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (/^\s*```/.test(line)) { inFence = !inFence; run = []; continue; }
-    if (inFence || /^\s*\|/.test(line)) { run = []; continue; }
+    if (/^\s*```/.test(line)) { inFence = !inFence; run = []; unclear = false; continue; }
+    if (inFence || /^\s*\|/.test(line)) { run = []; unclear = false; continue; }
     const amounts = amountsIn(line);
     const isTotal = TOTAL_LINE.test(line) && !NOT_A_SUM.test(line);
-    if (isTotal && amounts.length >= 1 && run.length >= 2 && sinceRun <= 2) {
+    if (isTotal && amounts.length === 1 && !NOT_A_PART.test(plain(line).replace(LIST_ITEM, '')) && run.length >= 2 && !unclear && sinceRun <= 2) {
       const stated = amounts[amounts.length - 1];
       const currency = run[0].amount.currency;
       if (run.every((r) => r.amount.currency === currency) && stated.currency === currency) {
@@ -182,15 +188,21 @@ export function checkStatedTotals(reply: string): { text: string; corrections: T
           corrections.push({ stated: stated.raw, computed: fixedRaw, items: run.map((r) => r.amount.raw) });
         }
       }
-      run = [];
+      run = []; unclear = false;
       continue;
     }
-    if (LIST_ITEM.test(line) && amounts.length === 1 && !TOTAL_LINE.test(line)) {
-      run.push({ amount: amounts[0] }); sinceRun = 0; continue;
+    if (LIST_ITEM.test(line)) {
+      // A list that starts after other text is a new one.
+      if (sinceRun > 0) { run = []; unclear = false; }
+      sinceRun = 0;
+      const text = plain(line).replace(LIST_ITEM, '');
+      if (amounts.length === 1 && !TOTAL_LINE.test(line) && !NOT_A_SUM.test(text) && !NOT_A_PART.test(text)) run.push({ amount: amounts[0] });
+      else if (amounts.length || /\d/.test(text)) unclear = true;
+      continue;
     }
-    if (run.length && line.trim()) {
+    if ((run.length || unclear) && line.trim()) {
       sinceRun += 1;
-      if (sinceRun > 2) run = [];
+      if (sinceRun > 2) { run = []; unclear = false; }
     }
   }
   if (!corrections.length) return { text: reply, corrections };

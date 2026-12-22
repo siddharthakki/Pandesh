@@ -37,7 +37,8 @@ export interface EngineAdapter {
   /** Asks the engine to drop the model. Verification of the freed memory is the coordinator's job (status read). */
   unload(model: string, opts?: { signal?: AbortSignal }): Promise<EngineOpResult>;
   /** One short generation, for qualification and health. */
-  infer(model: string, prompt: string, opts?: { numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number }): Promise<EngineOpResult & { text?: string; outputTokens?: number; firstTokenMs?: number; thoughtOnly?: boolean }>;
+  /** `think: false` asks for the answer without reasoning first. Ollama is always asked that way; other engines only when the caller says so. */
+  infer(model: string, prompt: string, opts?: { numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number; think?: false }): Promise<EngineOpResult & { text?: string; outputTokens?: number; firstTokenMs?: number; thoughtOnly?: boolean }>;
 }
 
 /**
@@ -233,10 +234,10 @@ export class OpenAICompatibleAdapter implements EngineAdapter {
     return { outcome: 'unsupported', engine: this.id, model, latencyMs: 0, detail: 'this engine has no unload API' };
   }
 
-  async infer(model: string, prompt: string, opts: { maxTokens?: number; signal?: AbortSignal; timeoutMs?: number } = {}) {
+  async infer(model: string, prompt: string, opts: { maxTokens?: number; signal?: AbortSignal; timeoutMs?: number; think?: false } = {}) {
     const r = await bounded(`${this.baseUrl}/v1/chat/completions`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], max_tokens: opts.maxTokens ?? 32, stream: false }),
+      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], max_tokens: opts.maxTokens ?? 32, stream: false, ...(opts.think === false ? { chat_template_kwargs: { enable_thinking: false } } : {}) }), // the llama.cpp / vLLM field; Strata knows it too
       signal: opts.signal, timeoutMs: opts.timeoutMs ?? 120_000,
     });
     if (!r.res?.ok) return { outcome: classifyEngineFailure({ status: r.res?.status, text: r.text, errorCode: r.errorCode, timedOut: r.timedOut }), engine: this.id, model, latencyMs: r.ms, detail: r.text.slice(0, 300) };
