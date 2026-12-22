@@ -48,7 +48,8 @@ describe('openWakeWord probe', () => {
     const status = probeDesktopWakeWord(repoRoot);
     if (fs.existsSync(path.join(repoRoot, 'models', 'openwakeword', 'hey_jarvis_v0.1.onnx'))) {
       expect(status.capability).toBe('available');
-      expect(status.phrase).toMatch(/Hey Jarvis/i);
+      expect(status.phrase).toMatch(/Hey Pandesh/i);
+      expect(status.aliases).toContain('Hey Jarvis');
       expect(status.enabled).toBe(false);
     } else {
       expect(status.capability).toBe('unavailable_no_local_engine');

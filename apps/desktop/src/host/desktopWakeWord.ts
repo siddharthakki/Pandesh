@@ -28,21 +28,27 @@ export interface WakeWordPredictResult {
 
 /**
  * Product wake phrase. The bundled acoustic detector is the openWakeWord
- * `hey_jarvis_v0.1` model, so "Hey Jarvis" keeps working as a spoken alias;
- * a tuned `hey_pandesh` model can later replace it under models/openwakeword/
- * without any UI change. Typed/voice commands accept both prefixes
- * (jarvisCommands strips them before matching).
+ * `hey_jarvis_v0.1` model; a tuned `hey_pandesh` model (trained offline,
+ * staged under models/openwakeword/) is selected drop-in via the
+ * KARKEDIKHA_WAKE_MODEL env var — no UI change needed. Typed/voice commands
+ * accept both prefixes (jarvisCommands strips them before matching).
  */
 const PHRASE = WAKE_PHRASE_DEFAULT;
 const ALIASES = WAKE_PHRASE_ALIASES;
-const MODEL_FILES = [
-  'hey_jarvis_v0.1.onnx',
-  'melspectrogram.onnx',
-  'embedding_model.onnx',
-] as const;
+/**
+ * Drop-in wake classifier: KARKEDIKHA_WAKE_MODEL selects a trained model file
+ * staged under models/openwakeword/ (e.g. the tuned hey_pandesh.onnx);
+ * the default keeps the bundled hey_jarvis_v0.1 detector.
+ */
+function wakeModelFile(): string {
+  return process.env.KARKEDIKHA_WAKE_MODEL?.trim() || 'hey_jarvis_v0.1.onnx';
+}
+function modelFiles(): string[] {
+  return [wakeModelFile(), 'melspectrogram.onnx', 'embedding_model.onnx'];
+}
 
 const WAKE_BLOCKER = [
-  'openWakeWord hey_jarvis models are not staged.',
+  'openWakeWord wake models are not staged.',
   'Run: node scripts/fetch-openwakeword-models.mjs',
   'Expected files under models/openwakeword/.',
 ].join(' ');
@@ -80,7 +86,7 @@ export function probeDesktopWakeWord(
   opts: { enabled?: boolean; muted?: boolean } = {},
 ): DesktopWakeWordStatus {
   const dir = openWakeWordModelDir(productRoot);
-  const missing = MODEL_FILES.filter((name) => !fs.existsSync(path.join(dir, name)));
+  const missing = modelFiles().filter((name) => !fs.existsSync(path.join(dir, name)));
   if (missing.length > 0) {
     return {
       capability: 'unavailable_no_local_engine',
@@ -106,7 +112,7 @@ export function probeDesktopWakeWord(
   }
   return {
     capability: 'available',
-    engine: 'openWakeWord hey_jarvis_v0.1 (Node child ONNX)',
+    engine: `openWakeWord ${wakeModelFile().replace(/\.onnx$/, '')} (Node child ONNX)`,
     blocker: '',
     phrase: PHRASE,
       aliases: ALIASES,

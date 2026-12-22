@@ -85,7 +85,19 @@ const SESSION_OPTIONS = {
 };
 const mel = await ort.InferenceSession.create(path.join(modelDir, 'melspectrogram.onnx'), SESSION_OPTIONS);
 const emb = await ort.InferenceSession.create(path.join(modelDir, 'embedding_model.onnx'), SESSION_OPTIONS);
-const wake = await ort.InferenceSession.create(path.join(modelDir, 'hey_jarvis_v0.1.onnx'), SESSION_OPTIONS);
+// Drop-in wake classifier override: KARKEDIKHA_WAKE_MODEL selects a trained
+// model file staged under models/openwakeword/ (e.g. the tuned hey_pandesh.onnx);
+// the default keeps the bundled hey_jarvis_v0.1 detector.
+const WAKE_MODEL_FILE = process.env.KARKEDIKHA_WAKE_MODEL?.trim() || 'hey_jarvis_v0.1.onnx';
+const wake = await ort.InferenceSession.create(path.join(modelDir, WAKE_MODEL_FILE), SESSION_OPTIONS);
+// Graph I/O names vary across exports (hey_jarvis: 'x.1' -> '53';
+// hey_pandesh: 'onnx::Flatten_0' -> '39'). Derive them from session
+// metadata so any drop-in classifier wires up without code changes.
+const MEL_INPUT = mel.inputNames?.[0] ?? 'input';
+const EMB_INPUT = emb.inputNames?.[0] ?? 'input_1';
+const EMB_OUTPUT = emb.outputNames?.[0] ?? 'conv2d_19';
+const WAKE_INPUT = wake.inputNames?.[0] ?? 'x.1';
+const WAKE_OUTPUT = wake.outputNames?.[0] ?? '53';
 
 let raw = [];
 let remainder = [];
@@ -137,7 +149,7 @@ async function pushInt16(pcm) {
     // Match openWakeWord: last n_samples + 160*3 context samples.
     const window = raw.slice(-(nSamples + 480));
     const melTensor = new ort.Tensor('float32', Float32Array.from(window), [1, window.length]);
-    const melOut = await mel.run({ input: melTensor });
+    const melOut = await mel.run({ [MEL_INPUT]: melTensor });
     const melData = Array.from(melOut.output.data).map((v) => v / 10 + 2);
     const nFrames = melOut.output.dims[2];
     for (let f = 0; f < nFrames; f += 1) {
@@ -154,8 +166,8 @@ async function pushInt16(pcm) {
       const flat = new Float32Array(76 * 32);
       for (let r = 0; r < 76; r += 1) flat.set(take[r], r * 32);
       const embIn = new ort.Tensor('float32', flat, [1, 76, 32, 1]);
-      const embOut = await emb.run({ input_1: embIn });
-      featureBuf.push(Array.from(embOut.conv2d_19.data));
+      const embOut = await emb.run({ [EMB_INPUT]: embIn });
+      featureBuf.push(Array.from(embOut[EMB_OUTPUT].data));
       embeddingsAdded += 1;
     }
     if (featureBuf.length > 120) featureBuf = featureBuf.slice(-120);
@@ -170,8 +182,8 @@ async function pushInt16(pcm) {
         const wflat = new Float32Array(16 * 96);
         for (let i = 0; i < 16; i += 1) wflat.set(last16[i], i * 96);
         const win = new ort.Tensor('float32', wflat, [1, 16, 96]);
-        const wout = await wake.run({ 'x.1': win });
-        const score = Number(wout['53'].data[0] ?? 0);
+        const wout = await wake.run({ [WAKE_INPUT]: win });
+        const score = Number(wout[WAKE_OUTPUT]?.data?.[0] ?? 0);
         if (score > best) best = score;
         wakeRan = true;
       }

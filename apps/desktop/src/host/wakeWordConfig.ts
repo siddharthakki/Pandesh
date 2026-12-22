@@ -5,9 +5,9 @@ export const WAKE_WARMUP_EMBEDDINGS = 16;
 /** Frames @ 80ms that approximate warmup for UI (16 embeddings). */
 export const WAKE_WARMUP_AUDIO_FRAMES = 16;/**
  * Product wake phrases. The bundled acoustic detector is the openWakeWord
- * `hey_jarvis_v0.1` model, so "Hey Jarvis" keeps working as a spoken alias;
- * a tuned `hey_pandesh` model can later replace it under models/openwakeword/
- * without any UI change. Typed/voice commands accept both prefixes
+ * `hey_jarvis_v0.1` model; a tuned `hey_pandesh` model (trained offline,
+ * staged under models/openwakeword/) is selected drop-in via the
+ * KARKEDIKHA_WAKE_MODEL env var — no UI change needed. Typed/voice commands
  * (jarvisCommands strips them before matching).
  */
 export const WAKE_PHRASE_DEFAULT = 'Hey Pandesh';
