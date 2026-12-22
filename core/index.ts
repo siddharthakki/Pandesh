@@ -106,7 +106,7 @@ import { createHouseholdCapabilityAdapter } from './runtime/householdCapability'
 import { createMediaProductionAdapter } from './runtime/mediaProduction';
 import { createBlenderCapabilityAdapter } from './runtime/blenderCapability';
 import { createWindowsControlsCapabilityAdapter } from './runtime/windowsControls';
-import { interruptRunningMissionsOnBoot, missionsToResumeOnBoot, reopenMission } from './domain/missions';
+import { interruptRunningMissionsOnBoot, missionsToResumeOnBoot, reopenMission, reportInterruptedMissions } from './domain/missions';
 import { createWorkshopCapabilityAdapter } from './runtime/workshopCapability';
 import { activeCompanionDeviceCount } from './domain/companionSync';
 import { listHouseholdRoutines } from './domain/householdRoutines';
@@ -710,6 +710,7 @@ async function main(): Promise<void> {
       try { reopenMission(db, id, { automatic: true }); api.executor.missions().start(id); redactedLog(`boot reconciliation: mission ${id} continues from its first unfinished step (automatic, once)`); }
       catch (err) { redactedLog(`boot reconciliation: mission ${id} was not continued: ${err instanceof Error ? err.message : String(err)}`); }
     }
+    for (const id of reportInterruptedMissions(db)) redactedLog(`boot reconciliation: mission ${id} stays interrupted; the person was told how to continue it`);
   } catch { /* a database from before missions */ }
 
   // Reap host browsers left behind when a previous Core process crashed. Uses

@@ -62,6 +62,11 @@ export function folderNamedFor(sentence: string, fileName: string): string | nul
   return hit;
 }
 
+/** Every file name a text mentions, input or output. */
+export function fileNamesIn(text: string): string[] {
+  return [...new Set([...text.matchAll(FILE_TOKEN)].map((m) => m[1].replace(/\\/g, '/')).filter((t) => !/[<>*{}]/.test(t) && !/^https?:/i.test(t) && !JS_LIBRARY_NAME.test(t)))];
+}
+
 export function namedOutputFiles(requestText: string): string[] {
   const found: string[] = [];
   for (const sentence of requestText.split(/(?<=[.!?])\s+|\n+/)) {

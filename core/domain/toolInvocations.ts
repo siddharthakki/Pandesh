@@ -45,7 +45,9 @@ function bounded(value: Record<string, unknown> | undefined): string {
       const keptJson = JSON.stringify(kept);
       if (Buffer.byteLength(keptJson, 'utf8') <= MAX_BOUNDED_JSON_BYTES) return keptJson;
     }
-    return JSON.stringify({ truncated: true, originalBytes: Buffer.byteLength(json, 'utf8'), argsHash: argsHashOf(value ?? {}) });
+    // Which file a large write was about stays on record (the path, never the content): a continued task must recognise its own file.
+    const filePath = typeof value?.filePath === 'string' && value.filePath.length <= 1_024 ? { filePath: value.filePath } : {};
+    return JSON.stringify({ truncated: true, originalBytes: Buffer.byteLength(json, 'utf8'), argsHash: argsHashOf(value ?? {}), ...filePath });
   }
   return json;
 }

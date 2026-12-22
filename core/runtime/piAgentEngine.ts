@@ -160,7 +160,7 @@ import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
-import { fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal } from './replayGuard';
+import { fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
@@ -8335,6 +8335,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             if (own.state === 'happened') twin = { ...twin, kind: 'done', resultExcerpt: `a matching record already exists (id ${own.id})` };
             else if (own.state === 'not_happened') twin = null;
           }
+          const readFirst = resumed && !twin && toolName === 'write_file' ? unreadEarlierWrite(db, attemptId, args, selectedWorkspace ?? null) : null;
+          if (readFirst) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: 'read_first' }, actor);
+            return { block: true, reason: readFirst };
+          }
           // Everything else that cannot be checked by Core fails closed: an 'unknown' call is never repeated automatically.
           if (twin) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: twin.kind, inPlace, earlierAttemptId: twin.attemptId, earlierInvocationId: twin.invocationId }, actor);
@@ -9899,7 +9904,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // A file found and read or opened OUTSIDE the folder is not missing either (owner 2026-12-19 scratch check: "I could not
       // find zebra-ticket-check.txt in the selected folder" was put in front of "Found and opened it").
       const readOk = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|read_document|document_ocr|read_file_outside_workspace|open_local_file)$/.test(t.tool));
-      const absent = unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
+      // A turn that started a mission handed the files over with it: they are the mission's to read and to make (live 2026-12-22).
+      const absent = missionStartedThisTurn ? [] : unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
       if (absent.length) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'named_input_missing_reported', { files: absent }, actor);
         finalReply = `I could not find ${absent.join(', ')} in the selected folder, so I did not read or summarize ${absent.length > 1 ? 'them' : 'it'}. Tell me where the file is, or attach it, and I will do it.\n\n${finalReply}`;
@@ -10034,6 +10040,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       };
       const judge = () => {
         const ledger = deliverableLedger({ requestText, workspace: selectedWorkspace, writtenFiles: [...priorWrites, ...writtenFilesNow(), ...unchangedFilesNow(), ...movedFilesNow()], unchangedFiles: [...unchangedFilesNow(), ...movedFilesNow()], turnStartMs: chainStartMs });
+        // Likewise a mission's: a good start ended "Partly done: still missing comparison.md" and a second model took the turn over.
+        // And a reviewer makes nothing: "check the newly created comparison.md" was read as an order to create it, four times over.
+        if (missionStartedThisTurn || agentScope?.agentId === 'reviewer') return { ...ledger, missing: [] };
         return scheduledHere().length > 0 ? { ...ledger, missing: ledger.missing.filter((m) => !scheduleWillMake(m)) } : ledger;
       };
       try {
