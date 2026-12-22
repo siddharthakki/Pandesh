@@ -163,6 +163,21 @@ export function classifyRequestKind(text: string, options: RequestKindOptions = 
   return 'answer';
 }
 
+/** Opening a web page: a page, site or address after "open", in the same clause; never a ticket, file, app or account. */
+const OPENS_WEB_PAGE = /\bopen(?:\s+up)?\b(?!\s+(?:(?:a|an|the|my|new|another)\s+)*(?:issue|ticket|account|pull\s+request|pr|case|claim|position|order|file|folder|project|app|document)s?\b)(?=[^!?;\n]{0,160}?(?:https?:\/\/|\bwww\.|\b[\w-]+\.(?:com|org|net|de|io|dev|eu|gov|edu|co\.uk|wiki)\b|\b(?:web\s*)?(?:page|site)s?\b|\bwikipedia\b|\bbrowser\b))/gi;
+
+/**
+ * The only thing the request wants done is to have a web page opened ("Open the Wikipedia page about bamboo and tell me its
+ * first sentence"). Live 2026-12-22: the page was open and the answer right, yet the turn was recorded as "nothing was
+ * built", stamped NOT DONE and handed to two more models, which kept every later chat waiting for minutes. With anything
+ * else to do in the same request (download, save, send, book ...) this is false: the open page is then only the way there.
+ */
+export function onlyOpensAWebPage(text: string): boolean {
+  const t = withoutPastedData(String(text ?? ''));
+  const rest = t.replace(OPENS_WEB_PAGE, 'look at');
+  return rest !== t && !asksToMakeSomething(rest) && classifyRequestKind(rest) === 'answer';
+}
+
 /** "Just show me a reply to the email here", "draft only": the destination is the reply after all. */
 const NEGATED_REPLY_ACTION = new RegExp(REPLY_DESTINATION.source + '|\\b(?:here\\s+in\\s+(?:the\\s+)?chat|in\\s+this\\s+chat|i\\s+can\\s+(?:paste|copy))\\b', 'i');
 
