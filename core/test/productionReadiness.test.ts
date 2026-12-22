@@ -82,6 +82,8 @@ describe('hand-off security preflight (T15: the model refused in words, Core nev
   // 2026-12-22: a URL that is only content of a coding or file task stopped the hand-off.
   it.each([
     'Ask Coding to change the API base URL to https://api.example.com/v2 and check that the tests pass',
+    'Make the help button in index.html go to https://example.com/help',
+    'The logo should go to https://example.com when clicked; change the header',
     'list every line that starts with https://www.youtube.com/',
     'Read links.txt and list every line that starts with https://www.youtube.com/',
     'Open config.ts and replace http://old.example.com with https://new.example.com, then run the tests',
