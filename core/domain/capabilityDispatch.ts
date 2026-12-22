@@ -908,13 +908,13 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   }
 
   // An action that cannot happen (the file to read does not exist) gets no approval card: the model is told at once.
-  const impossible = registry.precheck(input.toolName, input.arguments);
+  const envelope = resolveDispatchEnvelope(db, input, attemptId);
+  const impossible = registry.precheck(input.toolName, input.arguments, { cwd: envelope.workspaceRoot });
   if (impossible) return { outcome: 'denied', attemptId, reason: `${impossible} Nothing was done and no approval was asked.` };
 
-  const envelope = resolveDispatchEnvelope(db, input, attemptId);
   // Reading one document inside the folder the user selected is like read_file there: no card (acceptance 507, 129).
   // Owner 2026-12-19 ("reads never ask"): on a local-model turn, reading an ordinary file anywhere on the PC is the same.
-  const readTargetPath = classification.risk !== 'read_only' ? registry.readTarget(input.toolName, input.arguments) : null;
+  const readTargetPath = classification.risk !== 'read_only' ? registry.readTarget(input.toolName, input.arguments, { cwd: envelope.workspaceRoot }) : null;
   // A site opened without a card has nobody's OK for saving a file from it or typing something private there.
   const webAsks = classification.risk === 'read_only' && Boolean(input.publicWeb) && publicWebReadsOpen(input.localModelTurn) && webStepsNeedPerson(input.toolName, input.arguments, input.publicWeb!);
   const risk = webAsks ? 'consequential' : classification.risk !== 'read_only' && (readsInsideWorkspace(readTargetPath, envelope.workspaceRoot) || readsAnywhereLocally(readTargetPath, input.localModelTurn === true)) ? 'read_only' : classification.risk;
