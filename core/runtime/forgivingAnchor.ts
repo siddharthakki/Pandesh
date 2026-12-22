@@ -189,6 +189,8 @@ const unescapeText = (s: string): string => s.replace(ESCAPE, (_m, c: string) =>
  * line break would break the line. Between the strings ("… = \"hi\"\nprint(x)") it is a new line.
  */
 function breakInsideString(s: string): boolean {
+  // A pattern (split(/\r?\n/)) or a Windows path (C:\new\table).
+  if (/\/[^\/\s"']*\\[nt][^\/\s"']*\/[gimsuy]*\s*[,.);]/.test(s) || /(?<![A-Za-z0-9_])[A-Z]:\\[nt][A-Za-z]/.test(s)) return true;
   let open = '';
   for (let i = 0; i < s.length; i += 1) {
     const esc = s[i] === '\\' && s[i - 1] !== '\\' ? s[i + 1] : undefined;
@@ -196,7 +198,7 @@ function breakInsideString(s: string): boolean {
     const c = esc === '"' ? '"' : s[i];
     if (esc === '"') i += 1;
     if (c === open) open = '';
-    else if (!open && (c === '"' || c === '`' || (c === "'" && !WORD.test(s[i - 1] ?? '')))) open = c;
+    else if (!open && (c === '"' || c === '`' || (c === "'" && (!WORD.test(s[i - 1] ?? '') || /(?<![A-Za-z0-9_])[rfbu]{1,2}$/i.test(s.slice(Math.max(0, i - 3), i)))))) open = c;
   }
   return false;
 }

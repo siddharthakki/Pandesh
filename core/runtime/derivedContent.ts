@@ -23,7 +23,7 @@ const CONTENT_READS: ReadonlySet<string> = new Set(['read_file', 'read_file_outs
 /** Mails, web pages, the calendar and searches also give figures. They name no file that was read, so they count by what they returned, and only for figures. */
 const OTHER_READS: ReadonlySet<string> = new Set(['gmail_read_thread', 'gmail_search', 'gmail_analyze_inbox', 'calendar_list_events', 'drive_search', 'browser_read', 'operate_browser_read', 'get_weather', 'web_research', 'governed_research', 'search_content', 'search_second_brain']);
 const COMMANDS = /^(?:run_checks|run_command)$/;
-const OFFICE = /\.(?:docx|xlsx|xlsm|pptx|odt|ods)$/i;
+const OFFICE = /\.(?:pdf|docx|xlsx|xlsm|pptx|odt|ods)$/i;
 const MAX_TEXT = 2 * 1024 * 1024;
 
 /** The values of the numbers in a text. "1.234,50", "1,234.50" and "1234.5" are the same; one that can be read two ways gives both. Dates, years and list numbers are no figures. */
