@@ -2,7 +2,7 @@
  * What this PC offers right now, in one place: installed apps, apps with an open window, connected accounts, models on disk
  * and loaded, and which of Pandesh's tools cannot run. Every fact says when it was read and whether that is still recent.
  *
- * Nothing here is a new probe where one existed: it joins appNames, modelAwareness, the connector records and the tools' own
+ * Nothing here is a new probe where one existed: it joins appNames, the model picker's own list (modelChoices.ts), the connector records and the tools' own
  * health. Names only. No window titles (they name documents and people), no account addresses, no paths, no file contents, and
  * nothing is stored on disk.
  */
@@ -11,15 +11,17 @@ import type { ConnectorId } from '../shared/wireTypes';
 import type { ConnectorAdapter } from './connectors/connectorCapability';
 import { listConnectorStatuses } from '../domain/connectors';
 import { appList, isOpenable, type AppList } from './appNames';
-import { snapshotModels, type ModelSnapshot } from './modelAwareness';
+import { listModelChoices, type ModelChoices } from './modelChoices';
 import { runPowerShellScript } from './windowsShellExec';
 
 export interface PcFact<T> { value: T | null; readAt: number | null; goodForMs: number; error?: string }
+/** One local engine; `loaded` is null when it does not say what is loaded, which is not the same as nothing. */
+export interface EngineModels { engine: string; answers: boolean; loaded: string[] | null; available: string[] }
 export interface PcNow {
   apps: PcFact<string[]>;
   openApps: PcFact<string[]>;
   accounts: PcFact<Array<{ service: string; connected: boolean }>>;
-  models: PcFact<{ available: string[]; loaded: string[] }>;
+  models: PcFact<EngineModels[]>;
   tools: PcFact<{ total: number; notUsable: Array<{ capability: string; why: string }> }>;
 }
 
@@ -30,7 +32,7 @@ export interface PcNowDeps {
   connectors?: Map<ConnectorId, ConnectorAdapter>;
   toolHealth?: () => ToolHealth;
   apps?: () => Promise<AppList>;
-  models?: () => Promise<ModelSnapshot>;
+  models?: () => Promise<Pick<ModelChoices, 'at' | 'engines' | 'choices'>>;
   runScript?: typeof runPowerShellScript;
   now?: () => number;
 }
@@ -61,9 +63,16 @@ export async function collectPcNow(deps: PcNowDeps = {}): Promise<PcNow> {
       return { value: listConnectorStatuses(deps.db, deps.connectors).map((s) => ({ service: s.id, connected: s.state === 'connected' })) };
     }),
     fact(60_000, now, async () => {
-      const s = await (deps.models ?? (() => snapshotModels()))();
-      if (!s.available) throw new Error('the model server did not answer');
-      return { value: { available: s.models.map((m) => m.name), loaded: s.models.filter((m) => m.loaded).map((m) => m.name) }, readAt: Date.parse(s.at) || undefined };
+      // The same list the model picker shows, so every configured engine counts, not only Ollama.
+      const c = await (deps.models ?? (() => listModelChoices()))();
+      if (!c.engines.length) throw new Error('no local engine is configured');
+      return {
+        value: c.engines.map((e) => ({
+          engine: e.label || e.id, answers: e.reachable, loaded: e.reachable && e.residency !== 'unknown' ? [...e.loaded] : null,
+          available: c.choices.filter((m) => m.engine === e.id && m.code !== 'not_servable').map((m) => m.model),
+        })),
+        readAt: Date.parse(c.at) || undefined,
+      };
     }),
     fact(60_000, now, async () => {
       if (!deps.toolHealth) throw new Error('not known in this run');
@@ -89,7 +98,7 @@ export function renderPcNow(p: PcNow, now = Date.now()): string {
     line('Apps with an open window', p.openApps, (v) => some(v, 30)),
     line('Installed apps', p.apps, (v) => `${v.length}: ${some(v, 120)}`),
     line('Accounts', p.accounts, (v) => `connected: ${some(v.filter((a) => a.connected).map((a) => a.service), 20)}; not connected: ${some(v.filter((a) => !a.connected).map((a) => a.service), 20)}`),
-    line('Local models', p.models, (v) => `loaded: ${some(v.loaded, 10)}; on disk: ${some(v.available, 40)}`),
+    line('Local models', p.models, (v) => v.map((e) => (e.answers ? `${e.engine}: loaded: ${e.loaded ? some(e.loaded, 10) : 'not known'}, available: ${some(e.available, 40)}` : `${e.engine}: not known (it does not answer)`)).join('; ')),
     line('Pandesh tools', p.tools, (v) => `${v.total} in all; cannot run now: ${v.notUsable.length ? v.notUsable.map((n) => `${n.capability} (${n.why})`).join('; ') : 'none'}`),
   ].join('\n');
 }

@@ -558,7 +558,7 @@ export function createCapabilityInventoryAdapter(deps: InventoryProbeDeps): Gove
       },
       ...(deps.pcNow ? [{
         name: 'pc_right_now',
-        description: 'What this PC offers right now, in one quick read: apps with an open window (names, not titles), installed apps, connected accounts, local models loaded and on disk, and Pandesh tools that cannot run and why. Each line says how old it is. Use it for "which apps are open / installed", "which accounts are connected", "what is loaded".',
+        description: 'What this PC offers right now, in one quick read: apps with an open window (names, not titles), installed apps, connected accounts, local models loaded and available on every engine, and Pandesh tools that cannot run and why. Each line says how old it is. Use it for "which apps are open / installed", "which accounts are connected", "what is loaded".',
         parameters: { type: 'object', properties: {} },
       }] : []),
       {
