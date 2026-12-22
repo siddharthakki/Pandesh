@@ -18,8 +18,10 @@ const QUARTERS = [['January', 'February', 'March'], ['April', 'May', 'June'], ['
 /**
  * The one size of this family, frozen before any skill was written. After the first measurement (and still before any skill) one
  * sentence of the rules was made clearer: a run had read "the monthly file" as not covering a month that comes as phone notes.
+ * With 7 branches the local model was right in 7 of 10 without a skill, too often for an exam that asks for four more of ten, so
+ * the task was made larger once (11 branches, five corrected figures, three that differ in the old export). It is not resized again.
  */
-const BRANCHES = 7;
+const BRANCHES = 11;
 
 const plain = (c: number): string => (c / 100).toFixed(2);
 const german = (c: number): string => { const [i, d] = plain(c).split('.'); return `${i!.replace(/\B(?=(\d{3})+$)/g, '.')},${d}`; };
@@ -54,22 +56,23 @@ export const messyReport: ExerciseFamily = {
     const cells = branches.map(() => months.map(() => amount())); // what the monthly files say, in cents
     const key = (b: number, m: number) => `${b}/${m}`;
     const spots = shuffled(r, branches.flatMap((_, b) => months.map((_x, m) => [b, m] as const)));
-    const [gap, c1, c2, c3, o1, o2] = spots as unknown as Array<readonly [number, number]>;
+    const [gap] = spots as unknown as Array<readonly [number, number]>;
     const used = new Map<string, number>(); const rejected = new Map<string, number[]>();
     cells.forEach((row, b) => row.forEach((v, m) => used.set(key(b, m), v)));
     used.delete(key(gap![0], gap![1]));
+    const corrected = spots.slice(1, 6); const differing = spots.slice(6, 9);
     // Corrections: one cell each; the first has two, and the later date counts although it stands first in the file.
     const date = (d: number, style: number) => (style ? `${String(d).padStart(2, '0')}.${String(mNo(2)).padStart(2, '0')}.2026` : `2026-${String(mNo(2)).padStart(2, '0')}-${String(d).padStart(2, '0')}`);
     const notes: string[] = [];
-    [c1!, c2!, c3!].forEach(([b, m], i) => {
+    corrected.forEach(([b, m], i) => {
       const old = used.get(key(b, m))!; const early = old + int(r, 11_000, 90_000); const late = old - int(r, 11_000, 90_000);
       const line = (d: number, style: number, v: number) => `${date(d, style)}: ${branches[b]} ${months[m]} revenue corrected to ${style ? german(v) : plain(v)} EUR.`;
       if (i === 0) { notes.push(line(int(r, 15, 26), 1, late), line(int(r, 2, 9), 0, early)); used.set(key(b, m), late); rejected.set(key(b, m), [old, early]); }
-      else { const v = i === 1 ? early : late; notes.push(line(int(r, 2, 26), i % 2, v)); used.set(key(b, m), v); rejected.set(key(b, m), [old]); }
+      else { const v = i % 2 ? early : late; notes.push(line(int(r, 2, 26), i % 2, v)); used.set(key(b, m), v); rejected.set(key(b, m), [old]); }
     });
     // An old export repeats some figures; two of them differ from the monthly file, which counts.
-    const oldRows = [o1!, o2!].map(([b, m]) => { const v = cells[b]![m]! + int(r, 12_000, 80_000); rejected.set(key(b, m), [...(rejected.get(key(b, m)) ?? []), v]); return [b, m, v] as const; });
-    const same = spots.slice(6, 9).map(([b, m]) => [b, m, cells[b]![m]!] as const);
+    const oldRows = differing.map(([b, m]) => { const v = cells[b]![m]! + int(r, 12_000, 80_000); rejected.set(key(b, m), [...(rejected.get(key(b, m)) ?? []), v]); return [b, m, v] as const; });
+    const same = spots.slice(9, 12).map(([b, m]) => [b, m, cells[b]![m]!] as const);
     const costs = branches.map(() => int(r, 1_500, 6_500) * 1_000); // whole EUR amounts of ten, so kEUR needs no rounding
     const half = Math.ceil(BRANCHES / 2);
     const files: Array<[string, string]> = [
