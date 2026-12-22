@@ -143,6 +143,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   // Build 326: the pending "Sending…" bubble and the notice belong to the chat they were made in (see chatModel.carryAcross).
   const [pendingUserS, setPendingUserS] = useState<Scoped<string> | null>(null);
   /** Files that go with the message being sent (the host clears its staging once Core has them). */
+  const [waitsForOther, setWaitsForOther] = useState(false);
+  /** The chat the pending message was sent from: it goes there, whatever this window shows meanwhile. */
+  const [sentFrom, setSentFrom] = useState<string | null>(null);
   const [pendingFiles, setPendingFiles] = useState<NonNullable<Snapshot['stagedAttachments']>>([]);
   const [noticeS, setNoticeS] = useState<Scoped<{ text: string; error?: boolean }> | null>(null);
   const [text, setText] = useState('');
@@ -283,6 +286,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const runningHere = Boolean(snapshot?.running) && (snapshot?.activeConversationId ?? null) === convId;
   // Build 309: the turn ends before the saved reply has loaded. The streamed text of this chat's last task stays on
   // screen until the transcript load that replaces it clears it, so the answer is swapped in place, with no blank gap.
+  // This window's message stands in line behind another chat's task until the host lets it in.
+  const otherWorks = Boolean(snapshot?.running) && !runningHere;
+  useEffect(() => { if (!busy || !pendingUser) setWaitsForOther(false); else if (otherWorks) setWaitsForOther(true); }, [busy, pendingUser, otherWorks]);
   const settling = !runningHere && Boolean(live.text) && live.attemptId != null && live.attemptId === snapshot?.attemptId && (snapshot?.activeConversationId ?? null) === convId;
 
   // Open the conversation the user picked so the next send goes there.
@@ -415,6 +421,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     setNotice(null);
     setDeclined(false);
     setPendingUser(typed);
+    setSentFrom(convId);
     follow.stick();
     setPendingFiles(snapshot?.stagedAttachments ?? []);
     setText('');
@@ -433,7 +440,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       // Build 326: the typed text goes back only if the composer is still empty; otherwise it stays in the notice.
       const restored = !textNow.current.trim();
       setText((cur) => restoreAfterFailedSend(cur, typed));
-      setNotice({ text: notSentNotice(errorText(err), typed, restored), error: true });
+      const why = errorText(err);
+      if (/^Taken back before it was sent/.test(why)) setNotice({ text: restored ? 'Taken back. Your message is in the box again.' : `Taken back: "${typed}"` });
+      else setNotice({ text: notSentNotice(why, typed, restored), error: true });
     } finally {
       setBusy(false);
       textarea.current?.focus();
@@ -784,7 +793,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                     )}
                 </React.Fragment>
               ))}
-              {pendingUser && <div className="msg-user"><span className="sr-only">Sending: </span>{pendingUser}{pendingFiles.length ? <AttachmentChips items={pendingFiles} /> : null}</div>}
+              {pendingUser && !(waitsForOther && sentFrom !== convId) && <div className="msg-user"><span className="sr-only">Sending: </span>{pendingUser}{pendingFiles.length ? <AttachmentChips items={pendingFiles} /> : null}</div>}
+              {pendingUser && waitsForOther && (
+                <div className="notice" role="status">Waiting for the task in another chat. This starts by itself when that one ends.{sentFrom !== convId ? ` It goes to the chat you sent it from: “${pendingUser.slice(0, 60)}”.` : ''} <button type="button" className="btn link" onClick={() => void api.takeBackSend?.()}>Take it back</button></div>
+              )}
               {receipt && (
                 <div style={{ margin: '16px 0' }}>
                   <OutcomeReceipt receipt={receipt} onDetails={() => openActivity()} />

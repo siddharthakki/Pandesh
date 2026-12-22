@@ -44,8 +44,8 @@ export function findBundledPiper(productRoot: string): { exe: string; model: str
 export function probeDesktopLocalSpeechResponse(
   productRoot: string,
   env: NodeJS.ProcessEnv = process.env,
-  /** 'voicestudio' is probed by the session (it is a network service); here it reports the Piper fallback. */
-  preferred: 'piper' | 'pocket' | 'voicestudio' = 'piper',
+  /** 'voicestudio' and 'kokoro' are probed by the session; here they report the Piper fallback. */
+  preferred: 'piper' | 'pocket' | 'voicestudio' | 'kokoro' = 'piper',
 ): DesktopLocalSpeechResponseStatus {
   if (preferred === 'pocket') {
     const pocket = probePocketTts(productRoot);

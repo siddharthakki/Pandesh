@@ -5,12 +5,14 @@
  *   always-on-top pill that shows the task's live state. Either way it is a window of the same app: the same preload,
  *   its own entry document (renderer/v2/capsule.html, `?capsule=<id>`), and every IPC call passes the same sender check.
  * - It is never a duplicate: opening a conversation that already has a capsule brings that window forward.
- * - It survives a restart (`capsules.json`): the open capsules come back where they were, in the mode they were in.
+ * - It survives a restart (`capsules.json`). A window the person placed by hand comes back exactly there; the others are arranged
+ *   (capsuleLayout.ts), and past MAX_OPEN_AT_START they come back as pills instead of a wall of windows.
  * - Close hides and forgets the window. It never touches the conversation or the task: Core keeps working.
  */
 import { BrowserWindow, screen } from 'electron';
 import { randomBytes } from 'node:crypto';
 import type { SelectionRef } from '../../../../core/shared/selectionRef';
+import { capacity, covers, freeSpot, tile } from './capsuleLayout';
 import { workAreaFor, type Point, type Rect } from './companionLayout';
 import { CAPSULE_APP_ID, CAPSULE_CONVERSATION_ID, CAPSULE_PANELS, MAX_CAPSULES, readCapsules, writeCapsules, type CapsuleMode, type CapsulePanel, type CapsuleRecord } from './capsuleStore';
 
@@ -35,6 +37,10 @@ export interface CapsuleDeps {
   log: (line: string) => void;
   /** Sends a capsule's view to its own page. */
   sendState: (win: BrowserWindow, view: CapsuleView) => void;
+  /** The main window's rectangle while it is on screen: new windows stay clear of it when there is room. */
+  mainBounds?: () => Rect | null;
+  /** Whether windows may glide to their place (off: they jump). */
+  glide?: () => boolean;
 }
 
 export const CAPSULE_DEFAULT_SIZE = { width: 560, height: 680 } as const;
@@ -42,11 +48,15 @@ export const CAPSULE_MIN_SIZE = { width: 420, height: 360 } as const;
 export const PILL_SIZE = { width: 260, height: 52 } as const;
 const PILL_MARGIN = 16;
 const SAVE_DEBOUNCE_MS = 400;
+export const MAX_OPEN_AT_START = 4;
+const GLIDE_MS = 220;
+const GLIDE_STEP_MS = 16;
 
 export class CapsuleWindows {
   private readonly records = new Map<string, CapsuleRecord>();
   private readonly wins = new Map<string, BrowserWindow>();
   private readonly timers = new Map<string, NodeJS.Timeout>();
+  private readonly glides = new Map<string, NodeJS.Timeout>();
   private lastText: string | undefined;
   private quitting = false;
 
@@ -170,6 +180,7 @@ export class CapsuleWindows {
 
   /** Closes the window and forgets it. The conversation, and any task running in it, are untouched. */
   close(id: string): void {
+    this.stopGlide(id);
     const t = this.timers.get(id); if (t) { clearTimeout(t); this.timers.delete(id); }
     const win = this.wins.get(id);
     this.wins.delete(id);
@@ -194,6 +205,11 @@ export class CapsuleWindows {
 
   /** At start: every stored capsule comes back in its stored mode. */
   async restoreAll(): Promise<void> {
+    // The newest few come back open; the rest wait as pills. One placed by hand stays as it was.
+    const loose = [...this.records.values()].filter((r) => r.mode === 'open' && !r.byHand);
+    for (const rec of loose.slice(0, Math.max(0, loose.length - MAX_OPEN_AT_START))) rec.mode = 'pill';
+    this.arrange();
+    this.save();
     for (const rec of [...this.records.values()]) {
       try { await this.create(rec, false); } catch (err) { this.deps.log(`capsule ${rec.id} could not be restored: ${(err as Error).message}`); }
     }
@@ -204,6 +220,8 @@ export class CapsuleWindows {
     this.quitting = true;
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    for (const t of this.glides.values()) clearInterval(t);
+    this.glides.clear();
     for (const w of this.wins.values()) if (!w.isDestroyed()) { w.removeAllListeners(); w.destroy(); }
     this.wins.clear();
   }
@@ -252,11 +270,66 @@ export class CapsuleWindows {
   }
 
   private expandedBounds(rec: CapsuleRecord): Rect {
-    if (rec.bounds) return this.fit(rec.bounds);
-    const area = screen.getPrimaryDisplay().workArea;
-    const n = [...this.records.keys()].indexOf(rec.id);
-    const step = 32 * (Math.max(0, n) % 8);
-    return this.fit({ x: area.x + Math.round((area.width - CAPSULE_DEFAULT_SIZE.width) / 2) + step, y: area.y + Math.round((area.height - CAPSULE_DEFAULT_SIZE.height) / 2) + step, ...CAPSULE_DEFAULT_SIZE });
+    if (!rec.bounds) this.place(rec);
+    return this.fit(rec.bounds!);
+  }
+
+  /** The work area windows are arranged in: the display the main window is on. */
+  private homeArea(): Rect {
+    const main = this.deps.mainBounds?.();
+    return main ? workAreaFor({ x: main.x + main.width / 2, y: main.y + main.height / 2 }, this.areas()) : screen.getPrimaryDisplay().workArea;
+  }
+
+  private loose(): CapsuleRecord[] { return [...this.records.values()].filter((r) => r.mode === 'open' && !r.byHand); }
+  private byHand(): Rect[] { return [...this.records.values()].filter((r) => r.mode === 'open' && r.byHand && r.bounds).map((r) => this.window(r.id)?.getBounds() ?? r.bounds!); }
+  private fixed(): Rect[] {
+    const main = this.deps.mainBounds?.();
+    return [...(main ? [main] : []), ...this.byHand()];
+  }
+
+  /** A place for a window that has none: a free spot, or else everybody the person has not placed moves up a little. */
+  private place(rec: CapsuleRecord): void {
+    const taken = [...this.fixed(), ...this.loose().filter((r) => r.id !== rec.id && r.bounds).map((r) => this.window(r.id)?.getBounds() ?? r.bounds!)];
+    const spot = freeSpot(this.homeArea(), taken, CAPSULE_DEFAULT_SIZE);
+    if (spot) rec.bounds = spot; else this.arrange(rec.id);
+  }
+
+  /** Gives every window the person has not placed its cell of the grid; the ones on screen glide there. */
+  private arrange(newId?: string): void {
+    const area = this.homeArea();
+    const hand = this.byHand();
+    // No room for all of them even at their smallest: the oldest become pills, still there and still live.
+    let loose = this.loose();
+    const extra = loose.filter((r) => r.id !== newId).slice(0, Math.max(0, loose.length - capacity(area, hand, CAPSULE_MIN_SIZE)));
+    for (const rec of extra) { rec.mode = 'pill'; const win = this.window(rec.id); if (win) { this.stopGlide(rec.id); this.applyMode(rec, win); this.push(rec.id); } }
+    loose = this.loose();
+    // Clear of the main window when possible; over it rather than over each other or a hand-placed window.
+    let spots = tile(area, loose.length, this.fixed(), CAPSULE_DEFAULT_SIZE, CAPSULE_MIN_SIZE);
+    if (spots.some((s) => covers(s, this.fixed()) > 0)) spots = tile(area, loose.length, hand, CAPSULE_DEFAULT_SIZE, CAPSULE_MIN_SIZE);
+    loose.forEach((rec, i) => {
+      rec.bounds = spots[i]!;
+      const win = this.window(rec.id);
+      if (win && rec.id !== newId) this.glideTo(rec.id, win, spots[i]!);
+    });
+  }
+
+  private stopGlide(id: string): void { const t = this.glides.get(id); if (t) { clearInterval(t); this.glides.delete(id); } }
+
+  private glideTo(id: string, win: BrowserWindow, to: Rect): void {
+    this.stopGlide(id);
+    const from = win.getBounds();
+    if (this.deps.glide?.() !== true) { win.setBounds(to); return; }
+    const start = Date.now();
+    const timer = setInterval(() => {
+      if (win.isDestroyed()) { this.stopGlide(id); return; }
+      const p = Math.min(1, (Date.now() - start) / GLIDE_MS);
+      const k = 1 - (1 - p) ** 3;
+      const mix = (a: number, b: number) => Math.round(a + (b - a) * k);
+      win.setBounds(p === 1 ? to : { x: mix(from.x, to.x), y: mix(from.y, to.y), width: mix(from.width, to.width), height: mix(from.height, to.height) });
+      if (p === 1) this.stopGlide(id);
+    }, GLIDE_STEP_MS);
+    timer.unref?.();
+    this.glides.set(id, timer);
   }
 
   private pillBounds(rec: CapsuleRecord): Rect {
@@ -311,8 +384,13 @@ export class CapsuleWindows {
     const later = () => this.saveSoon(rec.id);
     win.on('move', later);
     win.on('resize', later);
+    // Windows sends these two only when the PERSON drags or resizes: from then on this window is theirs to place.
+    const hand = () => { if (rec.mode !== 'open') return; this.stopGlide(rec.id); if (!rec.byHand) { rec.byHand = true; this.save(); } };
+    win.on('will-move', hand);
+    win.on('will-resize', hand);
     // The owner closed it some other way (Alt+F4, the taskbar): same as Close, unless the whole app is quitting.
     win.on('closed', () => {
+      this.stopGlide(rec.id);
       if (this.wins.get(rec.id) === win) this.wins.delete(rec.id);
       const t = this.timers.get(rec.id); if (t) { clearTimeout(t); this.timers.delete(rec.id); }
       if (!this.quitting && this.records.delete(rec.id)) this.save();
@@ -331,7 +409,7 @@ export class CapsuleWindows {
     this.timers.set(id, setTimeout(() => {
       this.timers.delete(id);
       const rec = this.records.get(id); const win = this.window(id);
-      if (!rec || !win || win.isMinimized()) return;
+      if (!rec || !win || win.isMinimized() || this.glides.has(id)) return;
       const b = win.getBounds();
       if (rec.mode === 'pill') { const at = point(b); if (!rec.pillAt || rec.pillAt.x !== at.x || rec.pillAt.y !== at.y) { rec.pillAt = at; this.save(); } }
       else { const next = rect(b); const cur = rec.bounds; if (!cur || cur.x !== next.x || cur.y !== next.y || cur.width !== next.width || cur.height !== next.height) { rec.bounds = next; this.save(); } }
