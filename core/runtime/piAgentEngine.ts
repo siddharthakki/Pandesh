@@ -160,7 +160,7 @@ import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './result
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
-import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
+import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { canonicalPath, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -219,8 +219,9 @@ import type { ModelToolDefinition } from './modelBackend';
 import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
-import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
-import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
+import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, localEngineReasoningEffort, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
+import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
+import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
@@ -233,12 +234,17 @@ import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import { coreLogLine, formatTurnVerdict } from './outcomeLog';
 import { buildTurnReceipt, getTurnReceipt, judgementSettled, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
+import { CARE_FIRST_RULE } from './careFirst';
+import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
+import { warmChatModelOnce } from './modelWarmup';
+import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AskLocal, type CareStep } from './careTurn';
 import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
+import { argumentsWereTheProblem, expectedParametersHint, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
@@ -260,7 +266,7 @@ import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAcce
 import { buildOpenInMyBrowserUrl } from './openInMyBrowser';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
 import { taughtRoutinesFact, extractTaughtRoutine } from '../domain/taughtRoutines';
-import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork } from './missionTools';
+import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, LIST_START_REASK, LIST_TURN_FACT, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork, wantsListWork } from './missionTools';
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
 import { drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
 import { searchContent, findFiles } from './fastFiles';
@@ -926,12 +932,16 @@ export function commandRunDirs(calls: ReadonlyArray<{ tool: string; args?: unkno
     .map((p) => (path.isAbsolute(p) ? p : path.join(workspaceRoot, p)));
 }
 
+/** One event per model reply in which Core put a small slip in a tool call right: counts and kinds, never what the model wrote. */
+export const TOOL_CALL_REPAIRED_EVENT = 'tool_call_repaired';
+
 /** Consecutive calls to tools that do not exist this turn before the turn is stopped. */
 export const UNKNOWN_TOOL_STREAK_LIMIT = 6;
 
 /** pi-agent-core's result for a call to a tool that is not offered this turn. */
 export function isUnknownToolResult(text: string): boolean {
-  return /^Tool \S+ not found$/.test(text.trim());
+  // Also the same result after Core added the closest offered tools to it (toolCallRepair.unknownToolHint).
+  return /^Tool \S+ not found(?:$|\. )/.test(text.trim());
 }
 
 /** pi-ai's result when a call's arguments fail the tool's schema (`Validation failed for tool "x": ...`). Build 326: counted in
@@ -1652,10 +1662,13 @@ export class PiAgentEngine implements EngineAdapter {
       });
     } catch {}
 
+    // The person before the question (careTurn.ts): only a message a person wrote to Pandesh itself, never a routine or a specialist's brief.
+    const care = fromScheduler || (agentScopeForAttempt(db, attemptId)?.depth ?? 0) > 0 ? null : careLook(db, conversationId, ctx.currentMessage ?? prompt);
+    let careResult: CareStep['result'] | null = null;
     safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_start', {
       step: 1,
       engine: 'pi',
-      prompt: prompt.slice(0, 300),
+      prompt: care ? '' : prompt.slice(0, 300),
       workspace: selectedWorkspace || 'none',
       appInstallDir,
       processCwd,
@@ -1704,6 +1717,27 @@ export class PiAgentEngine implements EngineAdapter {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_finish', { step: 1, engine: 'pi', durationMs: Date.now() - startTime, outcome: 'completed' }, actor);
       return { success: true, reply };
     };
+
+    /** The care step: true when this turn ended with its reply. */
+    const careEnds = async (ask: AskLocal | null, mustAnswer = false): Promise<EngineExecutionResult | null> => {
+      const step = await runCareStep(db, care!, ask, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', mustAnswer);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}), ...(step.serious ? { serious: true } : {}) }, actor);
+      careResult = step.result;
+      if (!step.reply || signal?.aborted) return null;
+      const done = finishWithoutModel(step.reply, 'care_reply', 'The person came first');
+      // No model was there. It is loaded for the next message, by the usual rules: only when nothing runs and the card is free for it.
+      if (!ask) setTimeout(() => { void warmChatModelOnce(db).catch(() => undefined); }, 0).unref();
+      return done;
+    };
+    const careLocalModel = modelLeavesThisPc(ctx.provider, selectedModel) ? AUTO_PRIMARY_MODEL : selectedModel;
+    // Said outright: nothing is loaded, waited for or handed on. A model that is there writes the reply; otherwise the fixed text is said.
+    // The same for any message in an open care while another task holds the graphics card.
+    const cardIsBusy = Boolean(care?.state.open) && otherRunningAttemptExists(db, attemptId);
+    if (care && (care.outright || cardIsBusy) && !signal?.aborted) {
+      const there = [careLocalModel, ...pandeshModelRefs()].filter((ref) => !modelLeavesThisPc(null, ref));
+      const ended = await careEnds(await askAnyResident(there, { numCtx: resolveOllamaChatControls({ profile: 'pi', model: careLocalModel }).numCtx ?? PI_CONTEXT_WINDOW, signal }), cardIsBusy);
+      if (ended) return ended;
+    }
 
     // Fast nonblocking delegation for long-running Gmail contract extraction or control queries
     const routing = routeBackgroundTaskIntent(db, conversationId, requestText);
@@ -1828,8 +1862,9 @@ export class PiAgentEngine implements EngineAdapter {
     const baseNumCtx = controls.numCtx ?? PI_CONTEXT_WINDOW;
     // Build 315 (W2): thinking off by default; the model's own thinking only when asked for or retrying an unfinished turn.
     const reasoningLane = decideReasoningLane(reasoningLaneFacts(db, { attemptId, requestId, conversationId, userText: requestText, envThink: controls.think }));
-    if (!cloudTarget && !otherEngine) {
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, REASONING_LANE_EVENT, { lane: reasoningLane.lane, reason: reasoningLane.reason, model: selectedModel }, actor);
+    // Recorded for every local engine: "at most once in a row" reads this event back, whichever engine the earlier turn used.
+    if (!cloudTarget) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, REASONING_LANE_EVENT, { lane: reasoningLane.lane, reason: reasoningLane.reason, model: selectedModel, ...(otherEngine ? { engine: otherEngine.id, reasoningEffort: localEngineReasoningEffort(reasoningLane.lane) } : {}) }, actor);
     }
     let modelResidentOk = false;
     // Where this turn's model calls really go. "On this PC" (Full Access, reading anywhere through a capability) rests on
@@ -1953,11 +1988,16 @@ export class PiAgentEngine implements EngineAdapter {
     // Build 247: a plain file request ("find all pdf files in downloads") is answered from the tool; the model loads only if it is needed.
     const directFile = !cloudTarget && !ctx.images?.length ? parseDirectFileRequest(String(ctx.currentMessage ?? prompt)) : null;
     const instant = !cloudTarget && !ctx.images?.length ? parseInstantCommand(String(ctx.currentMessage ?? prompt)) : null;
-    const modelLoadDeferred = !cloudTarget && (clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null || directFile !== null || instant !== null);
+    const modelLoadDeferred = !cloudTarget && !care && (clearSaveRequest(String(ctx.currentMessage ?? prompt)) !== null || directFile !== null || instant !== null);
     if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: instant ? 'instant_command' : directFile ? 'direct_file_request' : 'clear_save_request' }, actor);
     else if (!cloudTarget) {
       const loadFailed = await loadLocalModel();
       if (loadFailed) return loadFailed;
+    }
+    if (care && careResult === null && !signal?.aborted) {
+      // Decided here, before this turn has tools, a prompt or a cloud model. A chat on a cloud model asks the local one.
+      const ended = await careEnds(careLocalModel === selectedModel ? askLocalModel(selectedModel, { numCtx: baseNumCtx, signal }) : await askLocalForCloudChat(attemptId, careLocalModel, { numCtx: PI_CONTEXT_WINDOW, signal }));
+      if (ended) return ended;
     }
     const ollamaRoot = this.defaultUrl.replace(/\/v1\/?$/, '').replace(/\/$/, '');
     /** Every model call of this turn, local (Ollama metrics) or cloud (Build 246: counted too, so step_finish is true). */
@@ -1997,7 +2037,10 @@ export class PiAgentEngine implements EngineAdapter {
       silenceLimitMs: LOCAL_ENGINE_SILENCE_LIMIT_MS,
       idleLimitMs: LOCAL_ENGINE_IDLE_LIMIT_MS,
       toolIdleLimitMs: LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS,
-      defaultReasoningEffort: LOCAL_ENGINE_REASONING_EFFORT,
+      // "low" by default; "medium" on the deep lane (asked for, or the one retry after an unfinished turn). Never higher.
+      defaultReasoningEffort: localEngineReasoningEffort(reasoningLane.lane),
+      // A reply that is nothing but a tool call written as text becomes that call, as on the Ollama transport.
+      recoverTextToolCalls: true,
       onStall: (info) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_stalled', { waitedMs: info.waitedMs, retrying: false, engine: otherEngine.id, model: selectedModel, phase: info.phase, message: `The model did not answer for ${Math.round(info.waitedMs / 1000)} s ${info.midReply ? 'in the middle of its reply' : 'after the request was sent'}. Stop here and try again, or check ${otherEngine.id}.` }, actor),
       onCall: (call) => {
         // Build 326: the same per-call line the Ollama path prints; counts and timings only (no message text, no error text, no URL).
@@ -2008,6 +2051,7 @@ export class PiAgentEngine implements EngineAdapter {
           toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars, maxTokens: call.maxTokens,
         });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, engine: otherEngine.id, ...call }, actor);
+        if (call.inlineToolCallsRecovered) safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { calls: call.inlineToolCallsRecovered, repairedCalls: call.inlineToolCallsRecovered, textCallsRecovered: call.inlineToolCallsRecovered, engine: otherEngine.id }, actor);
         enforceStepCeiling();
       },
     }) : createPiOllamaFetch({
@@ -6800,6 +6844,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cloud_sandbox_assigned', { provider: cloudTarget.provider, model: selectedModel, sandbox: cloudSandboxRef?.dir ?? null, provenance: cloudRunProvenance({ provider: cloudTarget.provider, model: String(selectedModel), label: cloudTarget.label, sandbox: cloudSandboxRef }) }, actor);
     }
+    // The care step reached no decision: nothing the person wrote becomes a search query, here or through another agent.
+    if (careResult === 'unclear') { const kept = tools.filter((x) => !leavesTheChat(x.name)); tools.length = 0; tools.push(...kept); }
     if (cloudTarget) {
       // Build 249: in a folder the person chose, the write/open tools too (receipts only, approvals unchanged).
       const { allowed, withheld } = partitionCloudTools(tools, { workspace: Boolean(selectedWorkspace) });
@@ -6957,7 +7003,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
             for (const n of added) activeToolNames.add(n);
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_groups_added', { groups: known, unknown, added, reason: String(args?.reason ?? '').slice(0, 200) }, actor);
             if (added.length === 0) {
-              if (unknown.length === 0) return { content: [{ type: 'text', text: 'Those groups are already available: their tools are in your list. Use them now.' }] };
+              const have = toolsInGroups(tools.map((t) => t.name), known, capabilityMarks).filter((n) => activeToolNames.has(n));
+              if (unknown.length === 0) return { content: [{ type: 'text', text: have.length ? `Already in your list from ${known.join(', ')}: ${have.join(', ')}. Use them now.` : `There is no tool from ${known.join(', ')} that you may use in this task. Work with the tools you have, and say what is missing.` }] };
               return { content: [{ type: 'text', text: `Nothing added (unknown group: ${unknown.join(', ')}). Groups you can add: ${describedGroups.join(', ')}.` }], isError: known.length === 0 };
             }
             // The memory rules ship with the memory tools: the system prompt was written before this group joined, so they go with the result.
@@ -7546,7 +7593,7 @@ ${availableToolNames.has('update_plan') ? `- For a request with 3 or more distin
       console.warn('[piAgentEngine] permission prompt section unavailable:', err);
     }
 
-    const simpleSystemPrompt = `You are Pandesh, the personal AI assistant for KarkeDikha (KKD). Assistant Name: Pandesh. Active model: ${engineModel} via ${runtimeProvider}. Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${engineModel}' via ${runtimeProvider}. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.`;
+    const simpleSystemPrompt = `You are Pandesh, the personal AI assistant for KarkeDikha (KKD). Assistant Name: Pandesh. Active model: ${engineModel} via ${runtimeProvider}. Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${engineModel}' via ${runtimeProvider}. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.\n\n${CARE_FIRST_RULE}`;
 
     // Build 310 (lean context): each rule block below is emitted only when the tool it governs is offered in this call, so a
     // chat turn does not pay for rules about tools it does not have (and the model is not told to call tools it cannot see).
@@ -7606,6 +7653,8 @@ ${toolPointers ? `\nTOOLS ON HAND:${toolPointers}\n` : ''}
 ${TURN_STATE_PROMPT_RULE}
 
 ${LATEST_REQUEST_AUTHORITATIVE}
+
+${CARE_FIRST_RULE}
 
 HOW YOU DECIDE (keep it simple):
 ${decideLines}
@@ -7678,6 +7727,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
+    if (careResult === 'cleared' || careResult === 'released') addTurnFact(CARE_CLEARED_FACT);
+    addTurnFact(storyFact(requestText));
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
@@ -7701,7 +7752,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (asksAboutOfficeFile(requestText)) addTurnFact('OFFICE FILE: read_file opens .xlsx, .xlsm and .docx files itself (every sheet, values and formulas), also outside the selected folder. Call it with the path from the request, then answer from what it returns.');
     if (!cloudTarget && availableToolNames.has('operate_draw') && /\bpaint\b/i.test(requestText) && /\b(?:draw|sketch)\b/i.test(requestText)) addTurnFact('PAINT DRAWING: draw with operate_draw {app: "paint", strokes}: each stroke is a list of [x, y] points in PERCENT of the canvas, drawn as connected lines (a square = [[30,60],[70,60],[70,90],[30,90],[30,60]], a roof = [[25,60],[50,35],[75,60]]). Do not click shape tools (they need a drag on the canvas that a click does not make). Then save with one operate_act step {action: "save_as", text: "<full path>.png"}.');
     // Chat runs 2026-12-13: "Use File Explorer: ... copy ... rename" was answered "I cannot use File Explorer" or done with file tools.
-    if (!cloudTarget && availableToolNames.has('operate_open_app') && /\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: {action: "select", name: "<file>"} selects one file (a click would open it), click "Copy", {action: "open_folder", text: "<full path>"} goes to another folder, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
+    if (!cloudTarget && availableToolNames.has('operate_open_app') && explorerWorkOrdered(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: {action: "select", name: "<file>"} selects one file (a click would open it), click "Copy", {action: "open_folder", text: "<full path>"} goes to another folder, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
     if (tools.some((t) => t.name === 'update_plan') && multiStepRequest(requestText)) addTurnFact(`SEVERAL STEPS: this request has ${multiStepRequest(requestText)} distinct steps. Call update_plan FIRST with one short step per part, then advance it as each part is done. The person watches the list.`);
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
@@ -7834,7 +7885,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
       } catch { /* a hint only; the turn runs without it */ }
     }
-    if (backgroundAsked) addTurnFact('BACKGROUND WORK REQUESTED: the user wants this done while they keep talking to you. Plan it now with mission_start (it is the only way to work in the background; your other tools are withheld for this turn so the conversation is not held up), then tell them what you started.');
+    const listAsked = backgroundAsked && wantsListWork(ctx.currentMessage ?? requestText);
+    if (listAsked) addTurnFact(LIST_TURN_FACT);
+    else if (backgroundAsked) addTurnFact('BACKGROUND WORK REQUESTED: the user wants this done while they keep talking to you. Plan it now with mission_start (it is the only way to work in the background; your other tools are withheld for this turn so the conversation is not held up), then tell them what you started.');
     // Personal Context mission: what Core knows about the user (facts with their source, goals, ranked deadlines, failed
     // actions), chosen by relevance to this message, so the user never has to explain it again. Main assistant only;
     // a model that does not run on this PC gets a one-line notice instead of the content.
@@ -8198,7 +8251,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       },
       // Every tool stays executable (same approvals and receipts); the model is offered the active set only, which
       // request_tools (or a call to a hidden tool) grows during the turn. Pi declares tools on system messages.
-      streamFn: (model: any, context: any, streamOptions: any) => (conversationId && !agentScope && !cloudTarget ? rememberToolOrder(conversationId, activeToolNames) : undefined, models.streamSimple(model, simpleInteractive || modelWithoutTools ? context : offerActiveTools(context, activeToolNames), { ...streamOptions, fetch: piFetch })),
+      // A small slip in a call (the name's case or separators, a list sent as JSON text) is put right in the model's finished
+      // message, before the loop looks the tool up: the repaired call then meets every check below like any other call.
+      streamFn: (model: any, context: any, streamOptions: any) => (conversationId && !agentScope && !cloudTarget ? rememberToolOrder(conversationId, activeToolNames) : undefined, simpleInteractive || modelWithoutTools
+        ? models.streamSimple(model, context, { ...streamOptions, fetch: piFetch })
+        : withRepairedToolCalls(models.streamSimple(model, offerActiveTools(context, activeToolNames), { ...streamOptions, fetch: piFetch }), {
+            tools: () => tools,
+            offered: () => activeToolNames,
+            onRepair: (record) => safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { ...record }, actor),
+          })),
       getApiKey: () => piApiKey,
       // Runs before every model call of the loop: the cooperative yield point for the interactive lane.
       transformContext: async (messages: any[], ctxSignal?: AbortSignal) => {
@@ -8278,7 +8339,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
         if (toolName === 'open_app' || toolName === 'copy_file' || toolName === 'move_file') {
-          const explorer = explorerRequestRefusal(toolName, (args ?? {}) as Record<string, unknown>, requestText, toolCallsRecorded);
+          const explorer = explorerRequestRefusal(toolName, (args ?? {}) as Record<string, unknown>, requestText, toolCallsRecorded, availableToolNames.has('operate_open_app'));
           if (explorer) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName, app: 'explorer' }, actor);
             return { block: true, reason: explorer };
@@ -8299,7 +8360,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
         if (toolName === 'create_office_document') {
-          const rebuild = officeRebuildRefusal(requestText, selectedWorkspace ?? null);
+          const rebuild = officeRebuildRefusal(requestText, selectedWorkspace ?? null, typeof (args as Record<string, unknown> | undefined)?.output === 'string' ? String((args as Record<string, unknown>).output) : null);
           if (rebuild) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_rebuild_refused', { toolName }, actor);
             return { block: true, reason: rebuild };
@@ -8553,6 +8614,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A model that keeps calling tools this turn does not have can never finish; stop it instead of spending minutes of GPU
     // time on "Tool X not found" (live demo 2026-11-09: 519 such calls in 6.7 minutes before the turn failed).
     let unknownToolStreak = 0;
+    /** The arguments each running call was sent with, by call id (names only are ever reported back). */
+    const sentArguments = new Map<string, unknown>();
     // Build 248: a hard ceiling per turn. Production 2026-12-01: one turn ran 221 model calls and 218 tool calls. At the
     // ceiling the turn stops and says honestly how far it got, instead of looping on.
     // Live-activity signals: counts and phase names only, never model text, reasoning or tool arguments. One event per
@@ -8594,8 +8657,28 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           else if (t === 'text_delta') { passTextChars += typeof event.assistantMessageEvent.delta === 'string' ? event.assistantMessageEvent.delta.length : 0; passPhaseOnce('writing'); }
           else if (t === 'toolcall_start') { passToolCalls += 1; passPhaseOnce('selecting_tool'); }
         }
+        if (event.type === 'tool_execution_start' && sentArguments.size < 64) sentArguments.set(String(event.toolCallId ?? ''), event.args);
         if (event.type === 'tool_execution_end') {
           const resultText = String(event.result?.content?.[0]?.text ?? '');
+          // A call to a tool that does not exist still fails, but the model is told which offered tools are closest and how to
+          // get one that is not offered. The result object is the one the loop keeps, so the model reads this text.
+          if (event.isError && !simpleInteractive && !modelWithoutTools) {
+            // A tool that exists but is not offered already runs when called by its exact name (the hidden-tool rule in
+            // beforeToolCall, through every check), so a slip of exactly one such name is answered with the exact name.
+            const hint = unknownToolHint(resultText, tools.filter((t) => activeToolNames.has(t.name)).map((t) => String(t.name)), tools.filter((t) => !activeToolNames.has(t.name)).map((t) => String(t.name)));
+            const first = event.result?.content?.[0];
+            if (hint && first && typeof first === 'object') { first.text = hint; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_named', { offered: activeToolNames.size }, actor); }
+          }
+          // A call that failed on its arguments (validation, or the tool's own "x is required") is told the tool's parameters in
+          // one line. Never after a refusal (Plan Only, a rejected card, scope, a rule of Core): that would invite a retry.
+          const sentArgs = sentArguments.get(String(event.toolCallId ?? ''));
+          sentArguments.delete(String(event.toolCallId ?? ''));
+          if (event.isError && !resultText.includes('Expected parameters:') && argumentsWereTheProblem(resultText)) {
+            const failedTool = tools.find((t) => t.name === event.toolName);
+            const first = event.result?.content?.[0];
+            const line = failedTool && first && typeof first === 'object' && typeof first.text === 'string' ? expectedParametersHint(failedTool.parameters, sentArgs, true) : null;
+            if (line) first.text = `${first.text}\n${line}`;
+          }
           unknownToolStreak = event.isError && (isUnknownToolResult(resultText) || isInvalidArgumentsResult(resultText)) ? unknownToolStreak + 1 : 0;
           if (unknownToolStreak >= UNKNOWN_TOOL_STREAK_LIMIT) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_loop_stopped', { toolName: String(event.toolName ?? ''), streak: unknownToolStreak }, actor);
@@ -9448,7 +9531,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'background_mission_not_started', { model: selectedModel, replyPreview: finalReply.slice(0, 160) }, actor);
       try {
         const floor = agent.state.messages.length;
-        await promptWithinBudget(MISSION_START_REASK);
+        await promptWithinBudget(listAsked ? LIST_START_REASK : MISSION_START_REASK);
         await agent.waitForIdle();
         const retried = lastAssistantTextFrom(floor);
         if (retried) finalReply = retried;
@@ -9500,7 +9583,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       finalReply = `${finalReply.trimEnd()}\n\n**Not fully compared:** ${evidenceLimits.join('; ')}.`;
     }
     // A file the request names as its output ("a note called rice_order.txt") must really exist at the end of the turn.
-    if (wholeFolderRequest && selectedWorkspace && !signal?.aborted) {
+    // (A mission started in this turn makes its files later; saying "not written" here would contradict the list that was just started.)
+    if (wholeFolderRequest && selectedWorkspace && !signal?.aborted && !missionStartedThisTurn) {
       const outputsMissing = () => requestedOutputFiles(requestText).filter((name) => (
         !folderLedger.writtenFiles().some((f) => path.basename(f).toLowerCase() === name.toLowerCase())
         && !fs.existsSync(path.join(selectedWorkspace, name))
@@ -10233,6 +10317,13 @@ ${screenCorrection}`;
             const cleaned = withoutWrongRemedy(finalReply, block);
             finalReply = `${cleaned.text}\n\n${permissionBlockNotice(block)}`;
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'permission_block_reported', { block, wrongRemedySentencesRemoved: cleaned.removed }, actor);
+          } else {
+            // One of Core's own fixed rules left it undone: the person reads that reason, not a guess about models.
+            const rule = coreRuleRefusalOf(db, attemptId);
+            if (rule) {
+              finalReply = `${finalReply}\n\n${coreRuleNotice(rule)}`;
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'permission_block_reported', { block: rule, coreRule: true }, actor);
+            }
           }
         } catch { /* the reply stands as it is */ }
       }

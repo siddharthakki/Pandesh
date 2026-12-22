@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { CoreDatabase } from '../db/connection';
 import { openCoreDatabase } from '../db/openCore';
-import { turnFailureFacts } from '../runtime/routing/turnFailureFacts';
+import { CORE_RULE_REFUSALS, coreRuleRefusalOf, turnFailureFacts } from '../runtime/routing/turnFailureFacts';
 import { causeAllowsStrongerModel, classifyTurnFailure } from '../runtime/routing/failureCause';
 
 let dir: string;
@@ -63,6 +63,42 @@ describe('turn failure facts from Core records (Build 242)', () => {
     tool(id, 'update_task_outcome', 'succeeded');
     expect(causeOf(id)).toBe('tool_selection_error');
     expect(causeOf(id, true)).toBe('permission_block');
+  });
+
+  // 2026-12-22: Core's own fixed rules. A bigger model meets the same rule, but only when the rule is what left the work undone.
+  it.each(Object.keys(CORE_RULE_REFUSALS))('%s with nothing done after it is a policy block, with the true reason', (eventType) => {
+    const id = attempt('completed');
+    tool(id, 'read_file', 'succeeded');
+    event(id, eventType, { toolName: 'x' });
+    event(id, 'turn_unfinished', { reason: 'nothing_built' });
+    tool(id, 'update_task_outcome', 'succeeded'); // bookkeeping is not "went on another way"
+    expect(coreRuleRefusalOf(db, id)).toBe(CORE_RULE_REFUSALS[eventType]);
+    expect(causeOf(id)).toBe('policy_block');
+    expect(causeAllowsStrongerModel(causeOf(id))).toBe(false);
+  });
+  it('a turn that was refused once and then went on another way is not blocked by the rule', () => {
+    const id = attempt('completed');
+    event(id, 'office_rebuild_refused', { toolName: 'create_office_document' });
+    tool(id, 'office_app_edit', 'succeeded');
+    event(id, 'turn_unfinished', { reason: 'nothing_built' });
+    expect(coreRuleRefusalOf(db, id)).toBeNull();
+    expect(causeOf(id)).not.toBe('policy_block');
+    // A later call that failed is not another way; a second refusal after the success counts again.
+    const failed = attempt('completed');
+    event(failed, 'operator_bypass_refused', { toolName: 'write_file' });
+    tool(failed, 'operate_act', 'failed');
+    expect(coreRuleRefusalOf(db, failed)).toBe(CORE_RULE_REFUSALS.operator_bypass_refused);
+    const again = attempt('completed');
+    event(again, 'unasked_action_refused', { tool: 'write_file' });
+    tool(again, 'read_file', 'succeeded');
+    event(again, 'unasked_action_refused', { tool: 'write_file' });
+    expect(coreRuleRefusalOf(db, again)).toBe(CORE_RULE_REFUSALS.unasked_action_refused);
+    expect(coreRuleRefusalOf(db, attempt('completed'))).toBeNull();
+  });
+  it('a refused mission plan carries the reason Core gave', () => {
+    const id = attempt('completed');
+    event(id, 'mission_plan_refused', { step: 1, agentId: 'coding', reason: 'step 1 for the Coding agent: D:\\Other is outside the folders allowed' });
+    expect(coreRuleRefusalOf(db, id)).toBe('Pandesh refused the plan for the background work before anything started: step 1 for the Coding agent: D:\\Other is outside the folders allowed');
   });
 
   it('a policy refusal, a rejected card and an exhausted context stop the ladder', () => {

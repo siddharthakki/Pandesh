@@ -23,6 +23,13 @@ describe('decideReasoningLane', () => {
       expect(decideReasoningLane({ ...base, userText })).toEqual({ lane: 'deep', think: undefined, reason: 'asked' });
     }
     expect(askedToThink('I think the meeting is at 3')).toBe(false);
+    // "Step by step" asks for thinking only when it belongs to thinking or working something out.
+    for (const asks of ['Work it out step by step', 'Solve this step by step please', 'think about it step-by-step', 'Reason about the tax rule step by step', 'calculate the total step by step', 'Figure it out step by step']) expect(askedToThink(asks), asks).toBe(true);
+    for (const wants of [
+      'give me step-by-step install instructions', 'Give me step by step instructions for the router', 'write a step-by-step guide to sourdough', 'a step by step tutorial on git rebase',
+      'I need a step-by-step plan for the move', 'step by step recipe for dal', 'explain step by step how DNS works', 'Step by step, how do I install Node?', 'show me how to do it step by step',
+      'I think you should give me step-by-step instructions', 'solve my problem with a step-by-step guide',
+    ]) expect(askedToThink(wants), wants).toBe(false);
     expect(askedToThink('What do you think of this?')).toBe(false);
   });
 

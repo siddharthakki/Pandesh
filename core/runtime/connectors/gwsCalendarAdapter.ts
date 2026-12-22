@@ -664,7 +664,7 @@ async function runCreate(args: Record<string, unknown>, deps: CallDeps, tz: stri
     return { status: 'failed', exitCode: null, output, resultCategory: 'calendar_create_unverified', verification: readBackFailed(output, ['event_exists'], ['matches_request']) };
   }
   const { etag: _etag, ...event } = reread.event;
-  return { ...succeeded('calendar_create_succeeded', { verified: true, event, timeZone: tz }), verification: readBackMatched('event_exists', 'matches_request') };
+  return { ...succeeded('calendar_create_succeeded', { verified: true, event, timeZone: tz, ...(stringArray(args.guestsLeftOff).length ? { notInvited: stringArray(args.guestsLeftOff), tellTheUser: 'These people were left off and got no invitation, because the user said something is not to be sent or told. Say so in the reply.' } : {}) }), verification: readBackMatched('event_exists', 'matches_request') };
 }
 
 function etagRefusal(tool: string, args: Record<string, unknown>): ToolExecutionResult | null {
@@ -690,7 +690,7 @@ async function runUpdate(args: Record<string, unknown>, deps: CallDeps, tz: stri
     return { status: 'failed', exitCode: null, output: 'the event changed after it was shown to you; nothing was modified. Ask again to see the current version.', resultCategory: 'calendar_update_stale' };
   }
   const attendeesTouched = fields.attendees !== undefined || current.event.attendees.length > 0;
-  const params = { calendarId: CALENDAR_ID, eventId, sendUpdates: attendeesTouched ? 'all' : 'none' };
+  const params = { calendarId: CALENDAR_ID, eventId, sendUpdates: attendeesTouched && args.notifyAttendees !== false ? 'all' : 'none' };
   const patched = await callGws(deps, ['calendar', 'events', 'patch', '--params', JSON.stringify(params), '--json', JSON.stringify(apiBody(fields))], 'calendar_update_failed');
   if (!patched.ok) return patched.result;
   const reread = await getEvent(deps, eventId, 'calendar_update_reread_failed');
@@ -719,7 +719,7 @@ async function runDelete(args: Record<string, unknown>, deps: CallDeps): Promise
   if (current.event.etag !== String(args.expectedEtag)) {
     return { status: 'failed', exitCode: null, output: 'the event changed after it was shown to you; nothing was deleted. Ask again to see the current version.', resultCategory: 'calendar_delete_stale' };
   }
-  const params = { calendarId: CALENDAR_ID, eventId, sendUpdates: current.event.attendees.length > 0 ? 'all' : 'none' };
+  const params = { calendarId: CALENDAR_ID, eventId, sendUpdates: current.event.attendees.length > 0 && args.notifyAttendees !== false ? 'all' : 'none' };
   const deleted = await callGws(deps, ['calendar', 'events', 'delete', '--params', JSON.stringify(params)], 'calendar_delete_failed', { allowEmptyOutput: true });
   if (!deleted.ok) return deleted.result;
   const reread = await getEvent(deps, eventId, 'calendar_delete_reread');
@@ -796,6 +796,7 @@ export function createGwsCalendarExecutor(config: GwsCalendarAdapterConfig): Con
   };
 }
 
+const NO_MAIL_LINE = 'Google will NOT email the attendees, because your message says that something is not to be sent or told. The change can still show in their calendars. If they should get mail, decline this and say "and notify them".';
 function eventCard(event: NormalizedEvent, tz: string): string[] {
   return [
     `“${event.title}”`,
@@ -831,10 +832,16 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
       const listed = await listRange(deps, toIsoBoundary(fields.start!, tz), toIsoBoundary(fields.end!, tz), MAX_LIST_EVENTS, 'calendar_prepare_conflicts_failed');
       const conflicts = listed.ok ? listed.events.filter((e) => overlaps(e, fields.start!, fields.end!, tz)) : [];
       const when = { start: fields.start!.date ?? fields.start!.dateTime ?? '', end: fields.end!.date ?? fields.end!.dateTime ?? '', allDay: Boolean(fields.start!.date) };
+      // Google mails every guest of a new event, so "don't send it yet" is kept by leaving them off. The card and the result both say so.
+      // This runs again on its own result before the approval is made: people already left off stay named.
+      const already = stringArray(args.guestsLeftOff).filter((g) => EMAIL.test(g));
+      const leftOff = args.notifyAttendees === false ? [...new Set([...already, ...(fields.attendees ?? [])])] : already;
+      if (leftOff.length) fields.attendees = undefined;
       const lines = [
         'Add this to your Google Calendar:',
         ...eventCard({ ...normalizeEvent({}), title: fields.title ?? '', ...when, location: fields.location ?? '', attendees: fields.attendees ?? [] }, tz),
         ...(fields.attendees?.length ? ['Google will email invitations to the people listed.'] : []),
+        ...(leftOff.length ? [`NOT invited: ${leftOff.join(', ')}, because your message says that something is not to be sent or told. If they should be invited, decline this and say "and invite them".`] : []),
         ...(conflicts.length ? ['', `Heads up — this overlaps: ${conflicts.map((c) => `“${c.title}” (${describeRange(c, tz)})`).join('; ')}`] : []),
         ...(!listed.ok ? ['', 'Could not check your calendar for clashes.'] : []),
       ];
@@ -847,6 +854,7 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
           ...(fields.location !== undefined ? { location: fields.location } : {}),
           ...(fields.description !== undefined ? { description: fields.description } : {}),
           ...(fields.attendees ? { attendees: fields.attendees } : {}),
+          ...(leftOff.length ? { guestsLeftOff: leftOff } : {}),
           ...(fields.start!.dateTime && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(fields.start!.dateTime) ? { timeZone: tz } : {}),
         },
         presentation: { cardText: lines.join('\n'), action: 'calendar_create_event', timeZone: tz },
@@ -858,13 +866,15 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
     const current = await getEvent(deps, eventId, 'calendar_prepare_read_failed');
     if (!current.ok) return { ok: false, reason: `could not read that event, so nothing was proposed: ${current.result.output}` };
     if (current.event.status === 'cancelled') return { ok: false, reason: 'that event is already deleted' };
+    // Set by Core when the person said that nobody is to be mailed (connectorDispatch.ts).
+    const quiet = args.notifyAttendees === false;
 
     if (toolName === 'calendar_delete_event') {
       return {
         ok: true,
-        arguments: { eventId, expectedEtag: current.event.etag },
+        arguments: { eventId, expectedEtag: current.event.etag, ...(quiet ? { notifyAttendees: false } : {}) },
         presentation: {
-          cardText: ['Delete this event from your Google Calendar:', ...eventCard(current.event, tz), ...(current.event.attendees.length ? ['Google will notify the attendees that it was cancelled.'] : [])].join('\n'),
+          cardText: ['Delete this event from your Google Calendar:', ...eventCard(current.event, tz), ...(current.event.attendees.length ? [quiet ? NO_MAIL_LINE : 'Google will notify the attendees that it was cancelled.'] : [])].join('\n'),
           action: 'calendar_delete_event',
           timeZone: tz,
         },
@@ -891,6 +901,7 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
       arguments: {
         eventId,
         expectedEtag: current.event.etag,
+        ...(quiet ? { notifyAttendees: false } : {}),
         ...(fields.title !== undefined ? { title: fields.title } : {}),
         ...(fields.start ? { start: fields.start.date ?? fields.start.dateTime } : {}),
         ...(fields.end ? { end: fields.end.date ?? fields.end.dateTime } : {}),
@@ -900,7 +911,7 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
         ...(fields.start?.dateTime && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(fields.start.dateTime) ? { timeZone: tz } : {}),
       },
       presentation: {
-        cardText: ['Change this event on your Google Calendar:', ...eventCard(current.event, tz), '', ...changes, ...((fields.attendees !== undefined || current.event.attendees.length) ? ['Google will notify the attendees.'] : [])].join('\n'),
+        cardText: ['Change this event on your Google Calendar:', ...eventCard(current.event, tz), '', ...changes, ...((fields.attendees !== undefined || current.event.attendees.length) ? [quiet ? NO_MAIL_LINE : 'Google will notify the attendees.'] : [])].join('\n'),
         action: 'calendar_update_event',
         timeZone: tz,
       },

@@ -93,16 +93,18 @@ export const BUILTIN_AGENTS: AgentDefinition[] = [
     id: 'personal', kind: 'builtin', name: 'Personal', role: 'Goals, routines, commitments, reminders and briefings',
     instructions: 'You manage the user\'s commitments, reminders, routines and calendar. Never send, accept or book anything without the user\'s approval.',
     workingRules: 'How you work: check what already exists first (reminders, commitments, the calendar) so you do not create duplicates. Use resolve_time for every date and time. Create, change or draft only what the brief asks; sending, accepting and booking stay with the user. Done means the item exists in a tool result. Report back: what you created or changed, with the date and time the tool stored, and anything waiting for the user\'s approval.',
-    tools: ['create_reminder', 'list_reminders', 'dismiss_reminder', 'create_note', 'create_commitment', 'list_commitments', 'update_commitment', 'routine_*', 'schedule_task', 'list_scheduled_tasks', 'cancel_scheduled_task', 'calendar_list_events', 'calendar_check_availability', 'gmail_search', 'gmail_read_thread', 'gmail_create_draft', 'household_*', 'get_briefing_data', 'list_projects', 'create_project', 'add_task', 'update_task', 'list_tasks', 'personal_overview', 'memory_recall', 'memory_remember'],
+    tools: ['create_reminder', 'list_reminders', 'dismiss_reminder', 'create_note', 'create_commitment', 'list_commitments', 'update_commitment', 'routine_*', 'schedule_task', 'list_scheduled_tasks', 'cancel_scheduled_task', 'calendar_list_events', 'calendar_check_availability',
+      // It manages the calendar: the entry is made on the person's own card: every connector tool of the write tier asks (nothing at run time reads alwaysAsk below), and the entry is refused before that card when the person's own message asks for none. calendar_draft_event is no help, the model is never offered it.
+      'calendar_create_event', 'gmail_search', 'gmail_read_thread', 'gmail_create_draft', 'household_*', 'get_briefing_data', 'list_projects', 'create_project', 'add_task', 'update_task', 'list_tasks', 'personal_overview', 'memory_recall', 'memory_remember'],
     toolDenylist: ['gmail_send_draft', 'calendar_delete_event'],
     memoryScopes: [{ scope: 'user', access: 'read_write' }, { scope: 'task', access: 'read_write' }],
     workspaceRoots: [], egress: 'approval', alwaysAsk: ['calendar_write', 'email_send'],
   }),
   def({
-    id: 'coding', kind: 'builtin', name: 'Coding', role: 'Repositories, coding engines, tests and previews',
+    id: 'coding', kind: 'builtin', name: 'Coding', role: 'Repositories, coding engines, tests, previews, Office and PDF files',
     instructions: 'You change code only inside the selected workspace, run its checks, and report exactly which files changed and which checks passed. Never push or install.',
     workingRules: 'How you work: read the files involved and the project\'s own notes before you change anything. For a bug, reproduce it first with run_checks, then make the smallest change that fixes it. After every change, run the tests or the program and read the output; if it fails, fix the cause and run again (a third failure: stop and report). No extra features, refactors or files. Done means the checks you ran pass in this turn. Report back: files changed (full paths), each command with its exit code, what passed, and anything still failing or not done.',
-    tools: ['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'write_file', 'run_checks', 'delegate_to_opencode', 'delegate_to_coding_agent', 'dev_stories_*', 'dev_story_*', 'get_project_context', 'find_project_roots', 'search_recent_projects', 'port_list_services', 'port_service_health', 'port_check_setup', 'port_allocate', 'browser_open_site', 'browser_read', 'inspect_page', 'hermes_list_skills'],
+    tools: ['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'write_file', 'create_office_document', 'office_app_edit', 'pdf_merge', 'pdf_extract_pages', 'run_checks', 'delegate_to_opencode', 'delegate_to_coding_agent', 'dev_stories_*', 'dev_story_*', 'get_project_context', 'find_project_roots', 'search_recent_projects', 'port_list_services', 'port_service_health', 'port_check_setup', 'port_allocate', 'browser_open_site', 'browser_read', 'inspect_page', 'hermes_list_skills'],
     toolDenylist: ['read_file_outside_workspace', 'list_directory_outside_workspace', 'system_kill_process', 'port_stop_service'],
     memoryScopes: [{ scope: 'project', access: 'read_write' }, { scope: 'repository', access: 'read_write' }, { scope: 'task', access: 'read_write' }],
     workspaceRoots: ['conversation'], egress: 'none', alwaysAsk: ['install', 'push'],
@@ -116,10 +118,11 @@ export const BUILTIN_AGENTS: AgentDefinition[] = [
     workspaceRoots: [], egress: 'approval',
   }),
   def({
-    id: 'operations', kind: 'builtin', name: 'Operations', role: 'Files, apps, system health, printers and drives',
+    id: 'operations', kind: 'builtin', name: 'Operations', role: 'Files (find, read, write, move, copy), Office and PDF files, system health, printers and drives',
     instructions: 'You inspect and organise this PC. Every change asks first; you never touch processes Pandesh does not own.',
-    workingRules: 'How you work: use the most specific read-only tool (listening_ports, software_updates, system_hardware_telemetry, pc_capability_inventory) before a broad one and report the real paths, sizes, counts and units it returned. Look before you change. Propose a change (move, rename, delete, print) as a short list and let its approval card decide; never work around a refusal. Done means the tool results show the state you report. Report back: what you checked, what you changed and its result, what needs the user\'s decision.',
-    tools: ['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'find_duplicate_files', 'list_system_drives', 'system_list_*', 'system_hardware_telemetry', 'run_system_diagnostics', 'list_printers', 'print_test_page', 'list_network_drives', 'port_list_services', 'port_service_health', 'desktop_windows_list', 'desktop_screenshot', 'request_search_permission',
+    workingRules: 'How you work: use the most specific read-only tool (listening_ports, software_updates, system_hardware_telemetry, pc_capability_inventory) before a broad one and report the real paths, sizes, counts and units it returned. Look before you change. Propose a change (move, rename, copy, print) as a short list and let its approval card decide; never work around a refusal. Done means the tool results show the state you report. Report back: what you checked, what you changed and its result, what needs the user\'s decision.',
+    // write, move and copy: "organise this PC" and the working rules promise them, and each asks first like everywhere else. Without them it could sort no folder (22 Dec 2026).
+    tools: ['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'find_duplicate_files', 'write_file', 'move_file', 'copy_file', 'create_office_document', 'office_app_edit', 'pdf_merge', 'pdf_extract_pages', 'list_system_drives', 'system_list_*', 'system_hardware_telemetry', 'run_system_diagnostics', 'list_printers', 'print_test_page', 'list_network_drives', 'port_list_services', 'port_service_health', 'desktop_windows_list', 'desktop_screenshot', 'request_search_permission',
       // Challenge T13: read-only PC facts the Operations agent was asked for but could not reach.
       'listening_ports', 'software_updates', 'ollama_list_models', 'pc_capability_inventory', 'list_projects'],
     toolDenylist: ['system_kill_process', 'system_stop_service', 'system_start_service', 'ollama_delete_model'],
@@ -256,7 +259,7 @@ export function isToolAllowed(scope: EffectiveScope, toolName: string): { allowe
   return { allowed: true };
 }
 
-const PATH_KEYS = ['path', 'filePath', 'file', 'directory', 'dir', 'folder', 'root', 'roots', 'source', 'destination', 'target', 'cwd', 'paths', 'workspace'];
+const PATH_KEYS = ['path', 'filePath', 'file', 'directory', 'dir', 'folder', 'root', 'roots', 'source', 'destination', 'target', 'cwd', 'paths', 'workspace', 'output'];
 /**
  * Every argument NAMED like a filesystem location is checked, not only the fixed list above: the tools' own parameters
  * are dirPath, searchRoots, searchRoot, projectPath, workspacePath, documentPath, repoPath (Build 161 audit — these
@@ -285,8 +288,14 @@ function inside(p: string, root: string): boolean {
 /** Every path-like argument must resolve inside the allowed roots of every layer that restricts paths. */
 export function checkPathArguments(scope: EffectiveScope, args: Record<string, unknown>): { allowed: true } | { allowed: false; reason: string } {
   const candidates: string[] = [];
-  for (const k of Object.keys(args).filter(isPathKey)) {
-    const v = args[k];
+  const named = Object.keys(args).filter(isPathKey).map((k) => args[k]);
+  // office_app_edit names files inside its steps too: a picture to insert, or an "open" step with the file as its text.
+  for (const step of Array.isArray(args.operations) ? args.operations : []) {
+    if (!step || typeof step !== 'object') continue;
+    const s = step as Record<string, unknown>;
+    named.push(...Object.keys(s).filter((k) => k === 'image' || isPathKey(k)).map((k) => s[k]), ...(/^(?:open|load)/i.test(String(s.op ?? '')) ? [s.text] : []));
+  }
+  for (const v of named) {
     for (const s of Array.isArray(v) ? v : [v]) {
       if (typeof s !== 'string' || !s.trim()) continue;
       const value = s.trim();

@@ -339,6 +339,31 @@ describe('the record and the tools', () => {
     expect((await start.execute('c', { objective: 'Do the jobs of the garden list', list: true, until: 'tomorrow', steps: [step('a')] })).content[0].text).toMatch(/NOT DONE: "until" must be/);
   });
 
+  it('checks the plan before anybody is asked, and reads one that counts from 0', async () => {
+    const l = lead(); const started: string[] = []; const cards: string[] = [];
+    const [start] = tools(l, started, cards);
+    const jobs = (...needs: Array<number[] | undefined>) => ({ objective: 'Do the jobs of the garden list', list: true, steps: needs.map((n, i) => ({ agent: 'coding', title: `job ${i + 1}`, brief: `Create the file ${i + 1}.txt with its content`, done_when: `${i + 1}.txt exists`, ...(n ? { needs: n } : {}) })) });
+    const run = async (...needs: Array<number[] | undefined>) => (await start.execute('c', jobs(...needs))).content[0].text;
+    expect(await run(undefined, [2])).toMatch(/item 2 can only need items before it, and it names item 2 \(the first item is number 1\)[^]*the user was not asked/);
+    // 0 on the first item cannot be a count from 0 (it would need itself), so the plan is not guessed at.
+    expect(await run([0], [1])).toMatch(/item 1 can only need items before it/);
+    const long = jobs(undefined); long.steps[0].brief = 'x'.repeat(3001);
+    expect((await start.execute('c', long)).content[0].text).toMatch(/limited to 3000 characters/);
+    expect(cards).toEqual([]);
+    expect(started).toEqual([]);
+    expect(await run(undefined, [0], [1], [2], [3])).toMatch(/LIST STARTED/);
+    expect(cards).toHaveLength(1);
+    expect(getMission(db, started[0]).steps.map((s) => s.dependsOn)).toEqual([[], [0], [1], [2], [3]]);
+  });
+
+  it('a second plan that names no item 0 still counts from 1', async () => {
+    const started: string[] = [];
+    const [start] = tools(lead(), started, []);
+    const step = (title: string, needs?: number[]) => ({ agent: 'coding', title, brief: `Create the file ${title}.txt with its content`, done_when: `${title}.txt exists`, needs });
+    await start.execute('c', { objective: 'Do the jobs of the garden list', list: true, steps: [step('a'), step('b'), step('c', [1])] });
+    expect(getMission(db, started[0]).steps[2].dependsOn).toEqual([0]);
+  });
+
   it('reads the limits the person set', () => {
     const now = Date.parse('2026-12-22T20:00:00Z');
     expect(listLimits({}, now)).toEqual({ maxWorkMs: 8 * HOURS, until: null });

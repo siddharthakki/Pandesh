@@ -4,7 +4,7 @@
  * second when asked directly with the setting.
  */
 import { describe, expect, it } from 'vitest';
-import { createPiCloudFetch, LOCAL_ENGINE_REASONING_EFFORT, withDefaultReasoningEffort } from '../runtime/piCloudTarget';
+import { createPiCloudFetch, LOCAL_ENGINE_REASONING_EFFORT, localEngineReasoningEffort, withDefaultReasoningEffort } from '../runtime/piCloudTarget';
 
 const chat = (extra: Record<string, unknown> = {}) => JSON.stringify({ model: 'm', messages: [{ role: 'user', content: 'hi' }], stream: false, ...extra });
 
@@ -13,6 +13,12 @@ describe('reasoning effort for local engines', () => {
     expect(JSON.parse(withDefaultReasoningEffort(chat(), 'low') as string).reasoning_effort).toBe('low');
     expect(JSON.parse(withDefaultReasoningEffort(chat({ reasoning_effort: 'high' }), 'low') as string).reasoning_effort).toBe('high');
     expect(JSON.parse(withDefaultReasoningEffort(chat({ reasoning_effort: 'none' }), 'low') as string).reasoning_effort).toBe('none');
+  });
+
+  it('the deep lane asks for medium, the fast lane for low, and nothing asks for more', () => {
+    expect(localEngineReasoningEffort('fast')).toBe('low');
+    expect(localEngineReasoningEffort('deep')).toBe('medium');
+    expect(LOCAL_ENGINE_REASONING_EFFORT).toBe('low');
   });
 
   it('leaves anything that is not a chat request exactly as it was', () => {
