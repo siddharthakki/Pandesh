@@ -249,7 +249,7 @@ export function checkExcelResult(job: OfficeJob, r: OfficeComResult): { facts: s
         wanted.set(key(got.sheet, got.cell), { plan: c.want, got, single: false });
       }));
       // A small block is given with its results, so the answer can state them.
-      const lines = block.rows > 15 ? [] : Array.from({ length: block.rows }, (_, y) => block.values.slice(y * block.cols, (y + 1) * block.cols).slice(0, 12).map((v) => excelErrorOf(v) ?? (typeof v === 'number' ? String(Number(v.toPrecision(15))) : String(v ?? ''))).join(' | '));
+      const lines = block.rows > 15 ? [] : Array.from({ length: block.rows }, (_, y) => block.values.slice(y * block.cols, (y + 1) * block.cols).slice(0, 12).map((v, x) => excelErrorOf(v) ?? plan.cells[y]?.[block.columns ? block.columns.indexOf(top[1] + x) : x]?.date ?? (typeof v === 'number' ? String(Number(v.toPrecision(15))) : String(v ?? ''))).join(' | '));
       facts.push(`${op.op === 'append_rows' ? 'added' : 'wrote'} ${plan.cells.length} row(s): ${block.sheet}!${block.cell}:${colName(top[1] + block.cols - 1)}${top[0] + block.rows - 1}${lines.length ? `, which now show: ${lines.join(' ; ')}` : ''}`);
     }
   }

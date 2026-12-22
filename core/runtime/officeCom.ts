@@ -343,7 +343,7 @@ function Release($o) { if ($null -ne $o) { try { [void][System.Runtime.InteropSe
 $procName = @{ word = 'WINWORD'; excel = 'EXCEL'; powerpoint = 'POWERPNT' }[$job.app]
 $progId = @{ word = 'Word.Application'; excel = 'Excel.Application'; powerpoint = 'PowerPoint.Application' }[$job.app]
 $before = @(Get-Process -Name $procName -ErrorAction SilentlyContinue | ForEach-Object { $_.Id })
-$app = $null; $doc = $null; $doc2 = $null; $ownedPid = $null; $owned = $false
+$app = $null; $doc = $null; $doc2 = $null; $security = $null; $ownedPid = $null; $owned = $false
 try {
   $app = New-Object -ComObject $progId
   Start-Sleep -Milliseconds 400
@@ -351,6 +351,9 @@ try {
   if ($new.Count -eq 1) { $owned = $true; $ownedPid = $new[0] }
   $res.instance = [ordered]@{ owned = $owned; pid = $ownedPid; sharedWithUser = (-not $owned) }
   Save-Status @{ owned = $owned; pid = $ownedPid }
+  # Macros of a file opened here never run (3 = disabled without asking). Started this way, Office runs them without asking
+  # (checked 2026-12-22 with a workbook whose Workbook_Open writes a file).
+  $security = $app.AutomationSecurity; $app.AutomationSecurity = 3
 
   if ($job.app -eq 'word') {
     if ($owned) { $app.Visible = [bool]$job.visible; $app.DisplayAlerts = 0 }
@@ -400,8 +403,7 @@ try {
 
   elseif ($job.app -eq 'excel') {
     if ($owned) { $app.Visible = [bool]$job.visible; $app.DisplayAlerts = $false }
-    # Macros of a workbook opened here never run (3 = disabled without asking).
-    $security = $app.AutomationSecurity; $events = $app.EnableEvents; $app.AutomationSecurity = 3; $app.EnableEvents = $false
+    $events = $app.EnableEvents; $app.EnableEvents = $false
     try {
     if ($job.source) { $doc = $app.Workbooks.Open([string]$job.source, 0, $true); $res.steps += "COM: opened $($job.source) read-only in Excel (workbook object bound by full path)" }
     else { $doc = $app.Workbooks.Add(); $res.steps += 'COM: new Excel workbook' }
@@ -617,7 +619,7 @@ try {
     $res.after = $after
     $res.steps += $(if ($job.inspect) { "COM: read $($cells.Count) cells (nothing changed or saved)" } else { "COM: reopened $($job.output) read-only and read what was written" })
     $doc2.Close($false); Release $doc2; $doc2 = $null
-    } finally { try { $app.AutomationSecurity = $security; $app.EnableEvents = $events } catch {} }
+    } finally { try { $app.EnableEvents = $events } catch {} }
   }
 
   elseif ($job.app -eq 'powerpoint') {
@@ -672,6 +674,7 @@ try {
       try { $left = if ($job.app -eq 'word') { $app.Documents.Count } elseif ($job.app -eq 'excel') { $app.Workbooks.Count } else { $app.Presentations.Count } } catch {}
       if ($left -eq 0) { try { $app.Quit() } catch {} } else { $res.problems += "the instance Pandesh started holds $left other document(s); it was left open" }
     }
+    if ($null -ne $security) { try { $app.AutomationSecurity = $security } catch {} }
     Release $app; $app = $null
   }
   [GC]::Collect(); [GC]::WaitForPendingFinalizers(); [GC]::Collect()
@@ -740,6 +743,8 @@ export async function runOfficeJob(job: OfficeJob, opts: { signal?: AbortSignal;
       return { ok: okRead, output: `${okRead ? '' : `NOT DONE: ${r.problems.join('; ') || 'the instance was not released'}\n`}Performed by: COM (${({ word: 'Word.Application', excel: 'Excel.Application', powerpoint: 'PowerPoint.Application' } as const)[job.app]}), ${r.instance?.owned ? `in an instance Pandesh started (pid ${r.instance.pid}); quit and released afterwards` : `in the ${job.app} you already had running; your windows were not touched`}. No clicks or keystrokes in the app's window.\nOpened ${job.source} read-only and read it; nothing was changed or saved.\nIt holds:\n${holds.slice(0, 120).map((h) => `- ${h}`).join('\n')}`, category: okRead ? 'office_app_read' : 'office_app_failed', result: r };
     }
     const check = r.ok ? checkOfficeResult(job, r) : { facts: [], problems: [] };
+    // .xlsx, .docx and .pptx cannot hold macros, so a copy in that format is without them.
+    if (r.ok && /\.(?:xlsm|docm|pptm)$/i.test(job.source ?? '') && !/m$/i.test(job.output)) check.facts.push(`the macros of ${path.basename(job.source!)} are NOT in this copy (a ${path.extname(job.output)} file cannot hold them)${job.app === 'excel' ? '; save as .xlsm to keep them' : ''}. Say so`);
     const sourceSame = !job.source || (sourceHash !== null && sha256(job.source) === sourceHash);
     const problems = [...r.problems, ...check.problems, ...(sourceSame ? [] : [`the source file ${job.source} changed`]), ...(r.released ? [] : ['the instance Pandesh started is still running'])];
     const progId = { word: 'Word.Application', excel: 'Excel.Application', powerpoint: 'PowerPoint.Application' }[job.app];

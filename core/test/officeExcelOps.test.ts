@@ -47,6 +47,10 @@ describe('the reopened workbook is compared with every cell asked for', () => {
   const NA = -2146826246;
   const run = (operations: unknown[], after: OfficeComResult['after'], more: Partial<OfficeComResult> = {}) => checkOfficeResult({ app: 'excel', source: 'a', output: 'b', operations: operations as OfficeOp[] } as OfficeJob, { ok: true, app: 'excel', steps: [], problems: [], released: true, instance: null, after, ...more });
   const rows = { op: 'append_rows', sheet: 'Orders', rows: [{ Qty: 3, Order: 'O5' }] };
+  it('a date is given back as a date, not as the number Excel stores', () => {
+    const block = { i: 0, sheet: 'Orders', cell: 'A6', rows: 1, cols: 2, columns: [2, 1], formulas: ['46082', '3'], values: [46082, 3] };
+    expect(run([{ ...rows, rows: [{ Qty: 3, Day: '2026-03-01' }] }], { cells: [], blocks: [block] }).facts[0]).toMatch(/now show: 2026-03-01 \| 3$/);
+  });
   it('added rows: values by column title, the formula of the column kept, and the results elsewhere', () => {
     const block = { i: 0, sheet: 'Orders', cell: 'A6', rows: 1, cols: 3, columns: [2, 1], formulas: ['O5', '3', '=B6*2'], values: ['O5', 3, 6] };
     const c = run([rows], { cells: [], blocks: [block], fills: [{ sheet: 'Orders', range: 'C5:C6', formula: '=B5*2', uniform: true }], results: [{ sheet: 'Summary', cell: 'B1', value: 16, text: '16' }] }, { resultsBefore: [{ sheet: 'Summary', cell: 'B1', value: 10, text: '10' }] });
