@@ -87,6 +87,19 @@ describe('engine install', () => {
     expect(signal?.aborted).toBe(true); expect(e.get().state).toBe('cancelled');
   });
 
+  it('a stopped install that ends late neither overlaps nor writes onto the next one', async () => {
+    let present = false; let active = 0; let most = 0; const ends: Array<(r: ReturnType<typeof result>) => void> = [];
+    const { e, exec } = make({ installed: () => present, exec: () => { active += 1; most = Math.max(most, active); return new Promise((r) => ends.push((x) => { active -= 1; r(x); })); } });
+    e.decide({ id: e.propose('ollama').status.card!.id, approved: true }); e.cancel();
+    const early = e.propose('ollama'); // winget has not exited yet
+    expect(early).toMatchObject({ ok: false, reason: expect.stringContaining('still stopping'), status: { state: 'cancelled' } }); expect(exec).toHaveBeenCalledTimes(1);
+    const first = e.idle(); ends[0](result(5, 'late failure')); await first; expect(e.get().state).toBe('cancelled');
+    const second = e.propose('ollama').status.card!.id; e.decide({ id: second, approved: true });
+    expect(e.get()).toMatchObject({ state: 'running', cause: null, card: { id: second } });
+    present = true; const last = e.idle(); ends[1](result(0)); await last;
+    expect(e.get()).toMatchObject({ state: 'done', card: { id: second } }); expect(most).toBe(1); expect(exec).toHaveBeenCalledTimes(2);
+  });
+
   it('after a restart a running install is "interrupted", an open card is gone, and reading writes nothing', async () => {
     const dir = tmp(); const file = path.join(dir, 'setup-install.json');
     const { e } = make({ dir, exec: () => new Promise(() => undefined) });

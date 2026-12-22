@@ -105,6 +105,8 @@ export class EngineInstall {
   propose(engine: string): InstallReply {
     const refuse = (reason: string): InstallReply => ({ ok: false, reason, status: this.get() });
     if (this.status.state === 'running') return refuse('An install is already running.');
+    // Stopped, but winget has not exited yet: a second one next to it could install twice.
+    if (this.job) return refuse('The last install is still stopping. Try again in a moment.');
     const inst = ENGINE_INSTALLERS.find((e) => e.id === engine);
     const packageId = inst ? PACKAGE_ID[inst.id] : undefined;
     if (!inst || !packageId) return refuse('That is not an engine Pandesh can install.');
@@ -128,7 +130,7 @@ export class EngineInstall {
     const at = (this.deps.now ?? (() => new Date()))().toISOString();
     this.abort = new AbortController();
     this.set({ state: 'running', startedAt: at, approvedAt: at, cause: null, message: null });
-    this.job = this.run(winget, card, this.abort.signal).catch(() => undefined);
+    this.job = this.run(winget, card, this.abort.signal).catch(() => undefined).finally(() => { this.job = null; });
     return { ok: true, status: this.get() };
   }
 
@@ -144,7 +146,8 @@ export class EngineInstall {
     let r: ExecResult;
     try { r = await (this.deps.exec ?? defaultExec)(winget, wingetInstallArgs(card.packageId), timeoutMs, signal); }
     catch (err) { r = { code: null, stdout: '', stderr: err instanceof Error ? err.message : String(err) }; }
-    if (this.status.state !== 'running') return; // cancel() already recorded it
+    // This result belongs to this run only: a stopped run says nothing more, and never speaks for a later card.
+    if (signal.aborted || this.status.state !== 'running' || this.status.card?.id !== card.id) return;
     if (this.installed(card.engine)) { this.set({ state: 'done', message: `${card.label} is installed. Pandesh found it on this PC.` }); return; }
     const cause: InstallCause = r.code === 0 ? 'not_found_after' : r.code === null && Date.now() - began >= timeoutMs ? 'timeout' : installCause(r);
     const said = cause === 'other' ? `${r.stdout}\n${r.stderr}`.split(/[\r\n]+/).map((l) => l.trim()).filter((l) => /[A-Za-z]{3}/.test(l)).pop()?.slice(0, 200) : undefined;
