@@ -134,10 +134,10 @@ describe('screenshot capture and analysis through the real turn', () => {
       inspectImage: createLocalVisionInspector(),
       runScript: async (script: string) => {
         if (captureFails) return { succeeded: false, exitCode: 1, output: 'CopyFromScreen failed: the screen is locked' };
-        const target = /Save\('((?:[^']|'')+)'/.exec(script)?.[1]?.replace(/''/g, "'");
-        if (!target) return { succeeded: false, exitCode: 1, output: 'no target' };
-        fs.writeFileSync(target, syntheticPng());
-        return { succeeded: true, exitCode: 0, output: '1920x1080' };
+        const targets = [...script.matchAll(/Save\('((?:[^']|'')+)'/g)].map((m) => m[1].replace(/''/g, "'"));
+        if (targets.length === 0) return { succeeded: false, exitCode: 1, output: 'no target' };
+        for (const target of targets) fs.writeFileSync(target, syntheticPng());
+        return { succeeded: true, exitCode: 0, output: '1920x1080\t42\tWhatsApp' };
       },
     }));
   }

@@ -38,6 +38,7 @@ import { defaultOllamaUrl } from './inference/gatewayConfig';
 import type { EngineAdapter } from './inference/engineAdapters';
 import { localModelRef, parseLocalModelRef } from './inference/engineRegistry';
 import { capabilityOf } from '../shared/modelCapabilities';
+import { asksWhatIsInFront } from './screenClaims';
 import { enginesThatTimedOutLoading } from './routing/turnFailureFacts';
 import { withDeadline } from './routing/engineRoutingInput';
 
@@ -45,7 +46,7 @@ import { withDeadline } from './routing/engineRoutingInput';
 const ESCALATION_NUM_CTX = 32_768;
 /** A request about what is on the screen or in a picture needs a model that can see. */
 const NEEDS_SIGHT = /\b(?:on|of)\s+(?:my|the)\s+screen\b|\bscreenshot\b|\bwhat(?:'s| is| do you see)\b[^.?!]{0,40}\b(?:screen|image|picture|photo)\b|\b(?:this|attached|the)\s+(?:image|picture|photo|screenshot)\b/i;
-export function needsSight(requestText: string): boolean { return NEEDS_SIGHT.test(String(requestText ?? '')); }
+export function needsSight(requestText: string): boolean { return NEEDS_SIGHT.test(String(requestText ?? '')) || asksWhatIsInFront(requestText); }
 
 export const MAX_ESCALATIONS = 2;
 const OLLAMA = 'ollama';

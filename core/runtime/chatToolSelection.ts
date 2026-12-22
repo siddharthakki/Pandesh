@@ -26,6 +26,7 @@ export interface ToolGroup {
 }
 
 import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './makeIntent';
+import { asksWhatIsInFront } from './screenClaims';
 
 /** Drawing in a Windows drawing app ("open paint and draw a house", "draw it in Paint"). */
 export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsoft\s+)?paint\b|paint\s*(?:app|\.exe)\b|mspaint)\b/i;
@@ -407,6 +408,7 @@ export function groupsForText(text: string): Set<string> {
   if (!text) return groups;
   const asked = scrubMentions(text);
   for (const [group, spec] of Object.entries(TOOL_GROUPS)) if (spec.pattern.test(MENTION_SENSITIVE.has(group) ? asked : text)) groups.add(group);
+  if (asksWhatIsInFront(text)) groups.add('pc');
   // Build 255: a page, site or game to build is checked by running it, which lives in the browser group.
   if (BUILD_WEB_REQUEST.test(asked)) groups.add('browser');
   // Owner run 2026-12-03: "open paint and draw a nice mountain scene" got an Image Studio picture instead of a drawing in
@@ -465,7 +467,8 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // turn's tools over made the model run that turn's export instead of saving the fact (Build 236). "Remember to…" stays a
   // follow-up.
   const savesFact = matched.has('memory') && /^\s*(?:please\s+)?(?:remember|note|keep\s+in\s+mind|don'?t\s+forget)\b(?!\s+to\b)/i.test(input.requestText);
-  if (!savesFact && (matched.size === 0 || refersBack)) {
+  // "What is this window?" is about now: an earlier browser task's tools would answer it with an old page.
+  if (!savesFact && !asksWhatIsInFront(input.requestText) && (matched.size === 0 || refersBack)) {
     for (const g of messageGroups(input.previousUserText ?? '')) if (!matched.has(g)) matched.set(g, 'previous_message');
     for (const name of input.recentToolNames ?? []) {
       const g = groupOfTool(name, caps.get(name));
