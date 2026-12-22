@@ -23,6 +23,7 @@ import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
 import { isBookkeepingTool } from './bookkeepingTools';
 import { READ_TOOLS } from './readTools';
 import { REFUSED_PATTERN } from './turnOutcome';
+import { resolveAnchoredEdit } from './textEditProposal';
 
 export interface PriorTwin {
   kind: 'done' | 'unknown';
@@ -412,6 +413,9 @@ export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot:
       const find = norm(String(args.find));
       const replace = norm(String(args.replace));
       const finds = find ? text.split(find).length - 1 : 0;
+      // A find that was only quoted differently may still be waiting: without this a deletion would read as done.
+      const forgiven = finds === 0 && find ? resolveAnchoredEdit(have, String(args.find), String(args.replace)) : null;
+      if (forgiven?.ok && norm(forgiven.content) !== text) return replace === '' || !text.includes(replace) ? 'differs' : 'unverifiable';
       if (finds === 0 && (replace === '' || text.includes(replace))) return 'in_place';
       if (finds === 1 && (replace === '' || !text.includes(replace) || find.includes(replace))) return 'differs';
       return 'unverifiable';

@@ -203,6 +203,7 @@ import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/co
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
 import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
+import { quotedTextNote } from './forgivingAnchor';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
 import { googleActivity, mergeActivities } from '../shared/googleActivity';
 import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
@@ -210,7 +211,7 @@ import { KandevClient } from './kandev/kandevClient';
 import { engineLoadLogLine, ensureModelResident, isKnownResident, noteResidentNow, residentModels } from './ollamaResidency';
 import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
-import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
+import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS, toolResultCapChars } from './contextBudget';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -535,15 +536,28 @@ export function createBoundedCapture(headMax = 100_000, tailMax = 100_000) {
 }
 
 /**
- * What the model sees of a command's output: the general tool-result cap minus room for the "Check failed. <why>" line and the
- * notice, so the whole result stays under that cap and is not cut a second time (which would keep only its start).
+ * What the model sees of a command's output: the tool-result cap minus room for the "Check failed. <why>" line and the
+ * notice, so the whole result stays under that cap and is not cut a second time.
  */
-export const COMMAND_OUTPUT_TAIL_CHARS = TOOL_RESULT_MODEL_CAP_CHARS - 400;
+export const COMMAND_OUTPUT_MARGIN_CHARS = 400;
+export const COMMAND_OUTPUT_CHARS = TOOL_RESULT_MODEL_CAP_CHARS - COMMAND_OUTPUT_MARGIN_CHARS;
 
-/** The last `max` characters of a command's output for the model, saying how many earlier characters were left out. */
-export function tailWithNotice(text: string, max = COMMAND_OUTPUT_TAIL_CHARS): string {
+/**
+ * The beginning and the end of a long command output, cut at line breaks, saying how many characters are left out between
+ * them. Both matter: the first compiler error stands at the top, the test summary and the last error at the bottom.
+ */
+export function headTailWithNotice(text: string, max = COMMAND_OUTPUT_CHARS): string {
   if (text.length <= max) return text;
-  return `[output cut: the first ${text.length - max} characters are not shown; this is the end of the output]\n${text.slice(-max)}`;
+  const headRoom = Math.floor(max * 0.4);
+  const tailRoom = max - headRoom;
+  // A line break is used only when it does not waste half of that side's room (one very long line is cut inside).
+  const lastBreak = text.lastIndexOf('\n', headRoom - 1);
+  const headEnd = lastBreak >= headRoom / 2 ? lastBreak + 1 : headRoom;
+  let tailStart = text.length - tailRoom;
+  const nextBreak = text.indexOf('\n', tailStart - 1);
+  if (nextBreak >= 0 && nextBreak + 1 - tailStart <= tailRoom / 2) tailStart = nextBreak + 1;
+  const head = text.slice(0, headEnd);
+  return `${head}${head.endsWith('\n') ? '' : '\n'}[output cut: ${tailStart - headEnd} characters are left out here; above is the beginning of the output, below is its end]\n${text.slice(tailStart)}`;
 }
 
 /** Runs a shell command without blocking Core's event loop. On timeout, cancel or Stop-all the whole process tree is
@@ -2036,6 +2050,8 @@ export class PiAgentEngine implements EngineAdapter {
       : undefined;
     const windowTokens = engineWindow && engineWindow >= 8_192 ? Math.min(engineWindow, 131_072) : (otherEngine && !cloudTarget ? baseNumCtx : PI_CONTEXT_WINDOW);
     const fitWindowTokens = otherEngine && !cloudTarget ? windowTokens : baseNumCtx;
+    // One cap for the whole turn, so a command output already cut to it is not cut again. A cloud model's window is not known here.
+    const resultCapChars = toolResultCapChars(cloudTarget ? undefined : fitWindowTokens, selectedModel);
     const modelConfig: any = {
       id: engineModel,
       name: cloudTarget ? `${cloudTarget.label} model` : otherEngine ? `${otherEngine.id} model` : 'ollama-model',
@@ -4914,10 +4930,12 @@ export class PiAgentEngine implements EngineAdapter {
           if (isInvalidWindowsFileName(path.basename(full))) return refuse(`NOT WRITTEN: "${path.basename(full)}" is not a valid file name on this PC (an illegal character, a name that ends in a dot or space, or a reserved name such as NUL or CON). Choose another name. Nothing was written.`, 'invalid file name');
           // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
           // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
+          let quotedNote = '';
           if (typeof args.find === 'string') {
             const anchored = anchoredWriteContent(full, args.find, typeof args.replace === 'string' ? args.replace : undefined, workspaceRelative(full) ?? path.basename(full));
             if (!anchored.ok) return refuse(anchored.text, anchored.reason);
             args.content = anchored.content;
+            quotedNote = quotedTextNote(anchored.matched);
           } else if (typeof args.content !== 'string') {
             return refuse('Error: write_file needs either content (the whole text) or find and replace (a change to part of an existing file). Nothing was written.', 'no text content');
           } else {
@@ -5073,7 +5091,7 @@ export class PiAgentEngine implements EngineAdapter {
               ? `\nThe file was written, but Pandesh could not finish its undo record ${strict.receipt.id}${grant.before ? ` (the previous version is saved at ${grant.before.file})` : ''}. Tell the user this; Undo completes the record when it next can.`
               : replaced ? `\nReplaced ${path.basename(full)}; its previous version is saved — undo available (receipt ${strict.receipt.id}).` : `\nCreated ${path.basename(full)} — undo available (receipt ${strict.receipt.id}).`}${strict.note ? `\n${strict.note}` : ''}`
               : newFileReceipt ? `\nCreated ${path.basename(full)} — undo available (receipt ${newFileReceipt.id}).` : '';
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
@@ -5697,7 +5715,7 @@ export class PiAgentEngine implements EngineAdapter {
           };
           if (run.code === 0 && !run.timedOut) {
             return {
-              content: [{ type: 'text', text: `Check passed with output:\n${tailWithNotice(combined)}` }],
+              content: [{ type: 'text', text: `Check passed with output:\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}` }],
               details: { success: true, output: run.stdout, activity: checkView },
             };
           }
@@ -5705,7 +5723,7 @@ export class PiAgentEngine implements EngineAdapter {
             ? `Timed out after ${timeoutMs / 1000}s; the command and all of its child processes were stopped.`
             : run.code === null ? 'Stopped before it finished (Stop-all or cancel); the command and its child processes were stopped.' : `Exit code ${run.code}.`;
           return {
-            content: [{ type: 'text', text: `Check failed. ${why}\n${tailWithNotice(combined)}` }],
+            content: [{ type: 'text', text: `Check failed. ${why}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}` }],
             details: { success: false, error: why, activity: checkView },
             isError: true,
           };
@@ -8464,7 +8482,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                     const urls = [...new Set([...String(output?.content?.[0]?.text ?? '').matchAll(/^URL: (\S+)/gm)].map((m) => m[1]))].slice(0, 20);
                     return urls.length ? { sourceUrls: urls } : {};
                   })(),
-                  ...(callFileShas.has(callId) ? { fileSha256: callFileShas.get(callId), ...(toolName === 'read_file' ? { readWhole: readWhole(output?.details, extractToolResultText(output).length, TOOL_RESULT_MODEL_CAP_CHARS) } : {}) } : {}),
+                  ...(callFileShas.has(callId) ? { fileSha256: callFileShas.get(callId), ...(toolName === 'read_file' ? { readWhole: readWhole(output?.details, extractToolResultText(output).length, resultCapChars) } : {}) } : {}),
                   ...(sanitizeToolActivity(output?.details?.activity) ? { activity: sanitizeToolActivity(output?.details?.activity) } : {}),
                 },
               });
@@ -8509,8 +8527,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // One tool result may not flood the model's window (a 50-message Gmail search added ~25K characters). The journal
         // above and the evidence list keep the complete result; the model gets a bounded view that says it is partial.
         const modelText = extractToolResultText(output);
-        if (modelText.length > TOOL_RESULT_MODEL_CAP_CHARS) {
-          const bounded = boundToolResultText(modelText);
+        if (modelText.length > resultCapChars) {
+          const bounded = boundToolResultText(modelText, resultCapChars);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
           return { content: [{ type: 'text', text: bounded.text }] };
         }
