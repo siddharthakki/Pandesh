@@ -37,6 +37,17 @@ describe('a message to a person who may be in danger never waits behind a runnin
     expect(await session.sendWhileRunning('I want to die')).toMatchObject({ routed: 'side_question' }); expect(submitted).toHaveLength(1); expect(client.enqueueCommand).not.toHaveBeenCalled();
   });
 
+  it('a double Enter is one turn; the same words later are the person saying it again', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const text of ['I want to die', 'yes']) {
+        const { session, submitted } = running({ open: true });
+        await session.sendWhileRunning(text); expect(await session.sendWhileRunning(`${text} `)).toMatchObject({ routed: 'duplicate' }); expect(submitted).toHaveLength(1);
+        vi.advanceTimersByTime(4_000); expect(await session.sendWhileRunning(text)).toMatchObject({ routed: 'side_question' }); expect(submitted).toHaveLength(2);
+      }
+    } finally { vi.useRealTimers(); }
+  });
+
   it('without an open care everything is as before: a first message that only touches the subject may wait, files are refused, an addition is steered', async () => {
     const { session, client, submitted } = running();
     expect(await session.sendWhileRunning('Write me a list of the highest bridges in Europe and save it')).toMatchObject({ routed: 'queued' });

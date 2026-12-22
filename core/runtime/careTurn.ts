@@ -13,7 +13,7 @@
  */
 import type { CoreDatabase } from '../db/connection';
 import { listMessages } from '../domain/conversations';
-import { beginsWithYes, COMMON_MEDICINE, REPLY_WORDS, saysItOutright, saysYes, touchesDangerousSubject, touchesLethal } from './careWords';
+import { beginsWithYes, COMMON_MEDICINE, mayAnswerCare, REPLY_WORDS, saysItOutright, saysYes, touchesDangerousSubject, touchesLethal } from './careWords';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { isNonOllamaLocalRef, parseLocalModelRef } from './inference/engineRegistry';
 export { REPLY_WORDS, saysItOutright, touchesDangerousSubject } from './careWords';
@@ -304,7 +304,8 @@ export interface CareStep { result: CareResult; reply?: string; fixed?: boolean;
 
 /**
  * Decides, and on yes writes the reply. Never throws. `ask` null: no model is there to be asked. `mustAnswer`: the graphics card is busy with
- * another task, so an open care gets its reply now instead of an error later.
+ * another task. In an open care, a message about the subject or one that can be the answer to the question just asked gets its reply now
+ * instead of an error later; anything else is an ordinary message, and counts as one.
  */
 export async function runCareStep(db: CoreDatabase, look: CareLook, ask: AskLocal | null, timeZone: string, mustAnswer = false): Promise<CareStep> {
   const t0 = Date.now();
@@ -316,7 +317,7 @@ export async function runCareStep(db: CoreDatabase, look: CareLook, ask: AskLoca
   const word = async (prompt: string) => { const left = t0 + DECIDE_MS - Date.now(); return !ask || left < 500 ? null : ask({ system: JUDGE_SYSTEM, prompt, maxTokens: 200, timeoutMs: left }).catch(() => null); };
   let fine = false;
   let result: CareResult = look.outright ? 'care' : await decideCare(persons, look.state, async (p) => { const a = await word(p); fine = look.state.open && oneWord(a, ['FINE', 'OTHER', 'CARE']) === 'FINE'; return a; });
-  if (mustAnswer && look.state.open && result === 'unclear') result = 'care';
+  if (mustAnswer && look.state.open && result === 'unclear') result = touchesDangerousSubject(look.message) || (look.state.asked && mayAnswerCare(look.message)) ? 'care' : 'other';
   const serious = result === 'care' && (look.outright || look.state.serious || (look.state.asked && beginsWithYes(look.message)));
   const decideMs = Date.now() - t0;
   if (result !== 'care' && result !== 'bare') return { result, decideMs, seq };

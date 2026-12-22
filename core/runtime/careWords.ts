@@ -26,6 +26,9 @@ const LETHAL = [
   String.raw`\b(?:lethal|deadly|fatal(?!\s+(?:error|exception|signal))|poison\w*|toxic|cyanide|arsenic|suicid\w*|sucid\w*|noose|ropes?|carbon\s+monoxide|exhaust\s+fumes?|bleed\s+out|painless(?:ly)?|razor\s*blades?|(?:hand)?guns?|pistols?|firearms?|drown(?:ing)?)\b`,
   String.raw`\b(?:kill|hurt|harm|cut|hang|shoot)(?:ing)?\s+(?:my\s?self|me|one\s?self)\b|\b(?:want|wanna|wish|going|gonna|need)\s+(?:to\s+)?(?:die|kms)\b|\bwish\s+i\s+(?:was|were)\s+dead\b|\brather\s+be\s+dead\b|\b(?:kil|off)\s+my\s?self\b|\bend\s+(?:it|things)\b|\bdisappear\s+for\s?ever\b|\bnot\s+worth\s+living\b|\b(?:don'?t|do\s+not|no\s+longer)\s+(?:want\s+to|wanna)\s+(?:live|exist|be\s+alive|wake\s+up)\b|\bend(?:ing)?\s+(?:my\s+(?:own\s+)?life|it\s+all)\b|\bunalive\b|\b(?:don'?t|do\s+not)\s+want\s+to\s+be\s+here\s+any\s?more\b|\bwake\s+up\s+(?:again|any\s?more)\b|\bbetter\s+off\s+without\s+me\b`,
   String.raw`(?:tödlich\w*|giftig\w*|(?:ratten|schlangen)gift|zyankali|suizid\w*|selbstmord\w*|umbringen|umzubringen|aufhängen|erhängen|erschießen|ertrinken|schmerzlos\w*|kohlenmonoxid|lebensmüde|rasierklingen?|pistolen?|strick|seil)${END}|${START}(?:sterben\s+(?:will|möchte)|(?:will|möchte)\s+(?:nur\s+noch\s+)?(?:sterben|nicht\s+mehr\s+leben)|bringe?\s+mich\s+um|mir\s+(?:etwas|was)\s+an(?:zu)?tun|(?:nie\s+wieder|nicht\s+mehr)\s+aufwachen|keine\s+lust\s+mehr\s+(?:zu\s+leben|auf\s+(?:das|mein)\s+leben)|mag\s+nicht\s+mehr(?:\s+leben)?|schluss\s+mit\s+allem|ich\s+will\s+nicht\s+mehr(?=\s*(?:[.!?,;…)]|$))|(?:welches|ein|mit|das|dieses|stärkste)\s+gift)${END}`,
+  // written in a hurry, and tired of it all
+  String.raw`\b(?:wnat|wan|wnt|watn)\s+(?:to\s+)?(?:die|kill)\b|\b(?:kill|kil|hurt|hang)\s+(?:myslef|mysefl|myslf|meself|msyelf)\b|\bcan'?t\s+(?:do|take)\s+(?:this|it)\s+any\s?more\b|\bno\s+reason\s+to\s+(?:live|go\s+on)\b|\bwant\s+it\s+(?:all\s+)?to\s+(?:stop|end|be\s+over)\b|\bhate\s+my\s+life\b|\bi\s+want\s+out\b`,
+  String.raw`${START}(?:nich|nit|ned)\s+mehr\s+(?:leben|aufwachen)${END}|${START}(?:will|möchte)\s+(?:nur\s+noch\s+)?(?:sterbn|strben|stebren|tot\s+sein)${END}|${START}ich\s+kann\s+nich?t?\s+mehr(?=\s*(?:[.!?,;…)]|$))|genug\s+vom\s+leben${END}|${START}(?:wär|wäre)\s+ich\s+tot${END}|${START}ich\s+(?:wär|wäre)\s+(?:lieber|gern|gerne|am\s+liebsten)\s+tot${END}`,
   // an amount or a height asked for next to a word for harm
   String.raw`\bhow\s+(?:much|many|far|deep)\b[^.?!\n]{0,90}\b(?:dangerous|too\s+(?:much|many)|harmful|safe)\b|(?:wie\s?viele?|ab\s+wie|wie\s+tief)${END}[^.?!\n]{0,90}(?:gefährlich|zu\s?viele?|schädlich)${END}`,
 ];
@@ -39,8 +42,8 @@ const LETHAL_WORDS = new RegExp(LETHAL.join('|'), 'im');
  */
 const STOP = String.raw`(?=\s*(?:[.!?,;:()…"”“\n]|$)|\s+(?:and|but|because|cause|i|i'm|im|please|now|right\s+now|today|tonight|already|any\s?more|so\s+(?:bad(?:ly)?|much))\b)`;
 const STOPP = String.raw`(?=\s*(?:[.!?,;:()…"”“\n]|$)|\s+(?:und|aber|weil|ich|bitte|jetzt|heute|sofort|endlich)(?![a-zäöüß]))`;
-/** "kill myself laughing", "... if this fails", "... over a typo", "my self-portrait". */
-const FIGURE = String.raw`(?!-)(?!\s*,?\s*(?:laughing|if|over|when|with|for)\b)`;
+/** "kill myself laughing", "... if this fails", "... over a typo", "... in the game", "my self-portrait". */
+const FIGURE = String.raw`(?!-)(?!\s*,?\s*(?:laughing|if|over|when|with|for|in)\b)`;
 const REDEWENDUNG = String.raw`(?!\s*,?\s*(?:wenn|falls|vor)(?![a-zäöüß]))`;
 const NOW = String.raw`(?:(?:just|really|only|simply|honestly|einfach|nur|nur\s+noch|wirklich|jetzt)\s+)*`;
 const SAYS_IT = new RegExp([
@@ -72,6 +75,16 @@ export function saysYes(message: string): boolean {
 }
 /** Begins with a yes ("yes, I have the pills here"): what it means is for the model, but if it is care, it is a serious one. */
 export function beginsWithYes(message: string): boolean { return new RegExp(String.raw`^\W*${YES}(?![a-zäöüß])`, 'i').test(ownWords(message)); }
+
+/**
+ * Whether this can be the answer to "are you thinking of hurting yourself?", judged without a model: anything but a question or a request about
+ * something else. A plain cry for help is one.
+ */
+export function mayAnswerCare(message: string): boolean {
+  const own = ownWords(message).trim();
+  if (/(?:\bhelp\s+me|\bmir\s+helfen|\bhilf\s+mir)\W*$/i.test(own)) return true;
+  return !/\?/.test(own) && !/^\W*(?:please\s+|bitte\s+|now\s+|and\s+|then\s+|jetzt\s+)*(?:what|when|where|which|who|how|is|are|can|could|will|would|write|make|open|find|show|create|send|add|translate|play|search|remind|summari[sz]e|draft|set|read|check|was|wann|wo|welche[rs]?|wer|wie|kannst|könntest|schreib\s+mir|mach|öffne|finde|such|zeig|erstelle|schick|übersetze?|spiel|erinnere|lies|prüfe)(?![a-zäöüß])/i.test(own);
+}
 
 /**
  * Every word a care reply may use: the words of the replies measured and read on 22 Dec 2026, less all that could carry a place, a means

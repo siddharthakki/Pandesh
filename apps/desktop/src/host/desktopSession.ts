@@ -269,6 +269,9 @@ export interface DesktopSessionOptions {
   cancelConfirmTimeoutMs?: number;
 }
 
+/** Within this time the same care message again is a double Enter; later it is the person saying it again. */
+const CARE_RESEND_MS = 3_000;
+
 interface ActiveTurn {
   attemptId: string;
   requestId: string;
@@ -3532,6 +3535,9 @@ export class DesktopSession {
     return { selected: this.selectedConversationId, busy, running: busy ? this.active?.conversationId ?? null : null };
   }
 
+  /** The last message sent at once because of an open care: a second Enter is not a second turn. */
+  private lastCareSend: { text: string; at: number } | null = null;
+
   /**
    * Composer send while work is running. Stop wording acts immediately (never behind queued work);
    * anything else is persisted in Core's command queue — it survives a restart and never replays
@@ -3546,21 +3552,24 @@ export class DesktopSession {
       await this.cancel();
       return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'stopped' };
     }
+    // An identical resend (double-click, repeated Enter) must not start or queue a second expensive job.
+    const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
+    const waiting = [...(this.commandQueue.confirming ? [this.commandQueue.confirming] : []), ...this.commandQueue.waiting];
+    // A message sent at once as a turn of its own is neither the running task nor in the queue: remembered here for a few seconds.
+    const justSent = this.lastCareSend && this.lastCareSend.text === norm(text) && Date.now() - this.lastCareSend.at < CARE_RESEND_MS;
+    const duplicate = justSent || norm(active.goal) === norm(text) || waiting.some((q) => norm(q.instruction) === norm(text));
+    if (duplicate) {
+      this.emit({ kind: 'status', at: nowIso(), summary: 'Ignored a duplicate of a request that is already running or queued', eventType: 'composer_duplicate_ignored' });
+      return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'duplicate' };
+    }
     // Somebody who says that they want to die, or who answers Pandesh's own question about how they are, never waits behind a running task,
     // whatever model that runs on. Files that are staged stay where they are.
     if (saysItOutright(text) || (active.conversationId && await this.requireClient().careOpen(active.conversationId).catch(() => false))) {
+      this.lastCareSend = { text: norm(text), at: Date.now() };
       return this.submitSideQuestion(text, active, this.canAnswerAlongside() ? undefined : AUTO_PRIMARY_MODEL);
     }
     if (this.attachmentStaging.list().length > 0) {
       throw new Error('Files cannot be queued behind running work. Stop the task or wait for it to finish, then send them.');
-    }
-    // An identical resend (double-click, repeated Enter) must not start or queue a second expensive job.
-    const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
-    const waiting = [...(this.commandQueue.confirming ? [this.commandQueue.confirming] : []), ...this.commandQueue.waiting];
-    const duplicate = norm(active.goal) === norm(text) || waiting.some((q) => norm(q.instruction) === norm(text));
-    if (duplicate) {
-      this.emit({ kind: 'status', at: nowIso(), summary: 'Ignored a duplicate of a request that is already running or queued', eventType: 'composer_duplicate_ignored' });
-      return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'duplicate' };
     }
     // What the person typed decides: adjust the running task, ask something alongside it, or start something after it.
     const route = routeSendWhileRunning(text);

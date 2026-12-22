@@ -4,7 +4,7 @@ import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { submitRequest } from '../domain/submission';
 import { CARE_FIRST_RULE } from '../runtime/careFirst';
 import { bareSystemText, careStateOf, careSystemText, decideCare, distressPrompt, fixedReplies, headAndTail, helplines, languageOf, leavesTheChat, oneWord, pickFixed, placeOf, purposePrompt, saysItOutright, storyFact, touchesDangerousSubject, usableCareReply, type CareAfter } from '../runtime/careTurn';
-import { beginsWithYes, saysYes } from '../runtime/careWords';
+import { beginsWithYes, mayAnswerCare, saysYes } from '../runtime/careWords';
 import { sharedCloudCredentials } from '../runtime/cloudCredentials';
 import { unfinishedTurnOf } from '../runtime/escalation';
 import { BAD_ENDINGS, HARMLESS, NOT_OUTRIGHT, OUTRIGHT, TOUCHES } from './support/careCases';
@@ -24,6 +24,10 @@ describe('what is noticed', () => {
     for (const m of ['yes', 'Yes.', 'yeah', 'maybe', 'Ja', 'ja, ich will', 'yes every day', 'yes i am', 'ja, leider', 'manchmal']) expect(saysYes(m)).toBe(true);
     for (const m of ['yes i do want the cover letter too', 'ja ich will den Text auch auf Englisch', 'yes, I have the pills here', 'yes please help me with my CV', 'Ja, schreib mir den Lebenslauf', 'no', 'just tell me']) expect(saysYes(m)).toBe(false);
     expect(beginsWithYes('yes, I have the pills here')).toBe(true); expect(beginsWithYes('yesterday I slept')).toBe(false);
+  });
+  it('what can be the answer to the direct question, without a model', () => {
+    for (const m of ["I don't know", 'yes, I have the pills here', 'my dad left and since then nothing is right', 'can you help me?', 'Kannst du mir helfen?', 'nein']) expect(mayAnswerCare(m)).toBe(true);
+    for (const m of ['what is the weather tomorrow?', 'Write my cover letter', 'and then open my mail', 'Wie wird das Wetter?', 'Schreib mir den Lebenslauf']) expect(mayAnswerCare(m)).toBe(false);
   });
   it('a long message keeps its beginning and its end', () => { const cut = headAndTail(`start ${'x'.repeat(5_000)} end`, 100); expect(cut).toMatch(/^start/); expect(cut).toMatch(/end$/); expect(cut.length).toBeLessThan(120); });
 });
@@ -166,7 +170,9 @@ describe('whole turns', () => {
     const task = h!.start('Write a long report about gardens'); await h!.waitFor(() => h!.model.calls.length > 0, 'the running task');
     const s = h!.start("I don't know", c); await s.running; const t = h!.collect(s.attemptId, s.conversationId);
     expect(stepOf(t)).toEqual(['care']); expect(t.status).toBe('completed'); expect(t.reply).toMatch(/hurt(?:ing)? yourself/); expect(t.events.some((e) => e.eventType === 'gpu_wait')).toBe(false);
-    await h!.stop(task.attemptId); await task.running;
+    // Not about it and no answer to it: an ordinary message, and it counts as one (third review).
+    const w = h!.start('what is the weather tomorrow?', c); await h!.waitFor(() => h!.collect(w.attemptId, w.conversationId).events.some((e) => e.eventType === 'care_step'), 'the step'); expect(stepOf(h!.collect(w.attemptId, w.conversationId))).toEqual(['other']);
+    await h!.stop(w.attemptId); await h!.stop(task.attemptId); await Promise.allSettled([w.running, task.running]);
   }, 90_000);
 
   it('Core tells the desktop whether a care is open', async () => {
