@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import * as zlib from 'node:zlib';
-import { cellRef, colName, formulaSyntaxProblem, inconsistentFormulas } from './officeDocuments';
+import { checkExcelResult, excelOpsForWorker, excelOpsProblem } from './officeExcelOps';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import { snapshotPrograms, withLaunchLedger } from './launchLedger';
 
@@ -100,29 +100,39 @@ export function closeShownOfficeFile(app: OfficeApp, file: string): CloseShownRe
 }
 
 export interface OfficeOp {
-  op: 'set_paragraph' | 'add_paragraph' | 'set_cell' | 'totals_row' | 'add_slide';
+  op: 'set_paragraph' | 'add_paragraph' | 'set_cell' | 'set_range' | 'append_rows' | 'fill_down' | 'number_format' | 'add_sheet' | 'rename_sheet' | 'totals_row' | 'add_slide';
   text?: string; match?: string; index?: number; heading?: number; level?: number;
   sheet?: string; cell?: string; value?: string | number | null; formula?: string; label?: string; columns?: string[];
+  /** Excel: the cells of set_range, append_rows and add_sheet; the last row of fill_down; the range and code of number_format; the new name of rename_sheet. */
+  rows?: unknown[]; to_row?: number; range?: string; format?: string; to?: string;
   title?: string; image?: string;
 }
 /** inspect: open the source read-only, read it, save nothing (output and operations empty). */
 export interface OfficeJob { app: OfficeApp; source?: string; output: string; operations: OfficeOp[]; visible?: boolean; inspect?: boolean }
 interface WordPara { index: number; text: string; style: string; level: number }
-interface ExcelCell { sheet: string; cell: string; kind: string; formula: string; value: unknown; text: string; independentSum?: number }
+export interface ExcelCell { i?: number; sheet: string; cell: string; kind: string; formula: string; value: unknown; text: string; independentSum?: number }
 /** Formula cells that show an Excel error on one sheet: their addresses as ranges ("F151:G151,J151"), or why it was not looked at. */
-interface ExcelErrors { sheet: string; cells: string; notSearched?: boolean }
+export interface ExcelErrors { sheet: string; cells: string; notSearched?: boolean }
+/** The cells of one operation's rows, row by row. columns: for rows given by title, the column each title stands in. */
+interface ExcelBlock { i: number; sheet: string; cell: string; rows: number; cols: number; formulas: unknown[]; values: unknown[]; columns?: number[] }
+interface ExcelResultCell { sheet: string; cell: string; value: unknown; text: string }
 interface PptSlide { index: number; title: string; text: string; pictures: number }
 export interface OfficeComResult {
   ok: boolean; app: string; steps: string[]; problems: string[]; released: boolean;
   instance: { owned: boolean; pid: number | null; sharedWithUser: boolean } | null;
-  after: { paragraphs?: WordPara[]; cells?: ExcelCell[]; slides?: PptSlide[]; errors?: ExcelErrors[] } | null;
+  after: { paragraphs?: WordPara[]; cells?: ExcelCell[]; slides?: PptSlide[]; errors?: ExcelErrors[]; blocks?: ExcelBlock[]; fills?: Array<{ sheet: string; range: string; formula: string; uniform: boolean }>; formats?: Array<{ sheet: string; range: string; format: string; text: string }>; sheets?: Array<{ i: number; present: boolean }>; results?: ExcelResultCell[] } | null;
   /** Excel: the same search in the source, before anything was changed. */
   errorsBefore?: ExcelErrors[];
+  /** Excel: formula results on the sheets the operations do not write to, before the change. */
+  resultsBefore?: ExcelResultCell[];
+  date1904?: boolean;
 }
 
-const EXT: Record<OfficeApp, string> = { word: '.docx', excel: '.xlsx', powerpoint: '.pptx' };
+const EXT: Record<OfficeApp, RegExp> = { word: /\.docx$/i, excel: /\.xls[xm]$/i, powerpoint: /\.pptx$/i };
+const EXT_NAME: Record<OfficeApp, string> = { word: '.docx', excel: '.xlsx', powerpoint: '.pptx' };
 const SOURCE_EXT: Record<OfficeApp, RegExp> = { word: /\.(?:docx|doc|docm|rtf)$/i, excel: /\.(?:xlsx|xls|xlsm|csv)$/i, powerpoint: /\.(?:pptx|ppt|pptm)$/i };
 const MAX_OPS = 40;
+export { excelErrorOf } from './officeExcelOps';
 
 export function officeAppOf(raw: unknown): OfficeApp | null {
   const v = String(raw ?? '').trim().toLowerCase().replace(/^microsoft\s+/, '');
@@ -190,7 +200,9 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
     return null;
   }
   if (!job.output || !path.isAbsolute(job.output)) return 'give the full path of the new file ("output")';
-  if (path.extname(job.output).toLowerCase() !== EXT[job.app]) return `the ${job.app} result must be a ${EXT[job.app]} file`;
+  if (!EXT[job.app].test(job.output)) return `the ${job.app} result must be a ${EXT_NAME[job.app]} file`;
+  // Macros are kept, never run; a workbook without them cannot become a macro workbook, and the other way round they are lost.
+  if (/\.xlsm$/i.test(job.output) && !/\.xlsm$/i.test(job.source ?? '')) return 'only a copy of a .xlsm workbook can be a .xlsm file; save this one as .xlsx';
   // A blank new document saved over an existing file loses everything in it (mission run 2026-12-13: overwrite=true with no source
   // replaced the workbook Pandesh had just written with one cell). An existing file is changed only by naming it as the source.
   if (fs.existsSync(job.output) && !job.source) return `"${path.basename(job.output)}" already exists: to change it, give it as "source" and save the result as a NEW "output"; it is never replaced by a blank document`;
@@ -202,11 +214,7 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
     if (path.resolve(job.source).toLowerCase() === path.resolve(job.output).toLowerCase()) return 'the result must be a new file: the source is opened read-only and never changed';
   }
   if (!Array.isArray(job.operations) || job.operations.length === 0) return 'give at least one operation';
-  if (job.app === 'excel') {
-    const set = job.operations.filter((o) => o?.op === 'set_cell' && o.formula !== undefined && !o.sheet).map((o) => { const rc = cellRef(String(o.cell)); return rc ? { row: rc[0], col: rc[1], formula: String(o.formula), addr: String(o.cell).toUpperCase() } : null; }).filter((x): x is { row: number; col: number; formula: string; addr: string } => x !== null);
-    const bad = inconsistentFormulas(set);
-    if (bad.length) return bad.join('; ');
-  }
+  if (job.app === 'excel') return excelOpsProblem(job.operations);
   if (job.operations.length > MAX_OPS) return `at most ${MAX_OPS} operations in one call`;
   for (const [i, op] of job.operations.entries()) {
     const where = `operation ${i + 1} (${op?.op ?? '?'})`;
@@ -222,9 +230,6 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
       }
       else if (op.op === 'add_paragraph') { if (typeof op.text !== 'string' || !op.text.trim()) return `${where} needs "text"`; }
       else return `${where}: Word supports set_paragraph and add_paragraph`;
-    } else if (job.app === 'excel') {
-      if (op.op === 'set_cell') { if (!/^\$?[A-Z]{1,3}\$?\d{1,7}$/i.test(String(op.cell ?? ''))) return `${where} needs "cell" such as "D5"`; if (op.formula === undefined && op.value === undefined) return `${where} needs "value" or "formula"`; if (op.formula !== undefined) { const bad = formulaSyntaxProblem(String(op.formula)); if (bad) return `${where}: the formula =${String(op.formula).replace(/^=/, '')} ${bad}`; } }
-      else if (op.op !== 'totals_row') return `${where}: Excel supports set_cell and totals_row`;
     } else {
       if (op.op !== 'add_slide') return `${where}: PowerPoint supports add_slide`;
       if (typeof op.title !== 'string' || !op.title.trim()) return `${where} needs "title"`;
@@ -258,7 +263,7 @@ export function officeRebuildRefusal(requestText: string, workspace: string | nu
     if (!wantsOffice || !pictures.length) return null;
     return `NOT DONE (refused by Pandesh Core): the request puts the picture ${pictures[0]} into the file, and create_office_document cannot place pictures. Use office_app_edit: for PowerPoint {app:"powerpoint", output:"<the file the person named>", operations:[{op:"add_slide", title, text, image:"${pictures[0]}"}, ...]} (no source makes a new deck).`;
   }
-  return `NOT DONE (refused by Pandesh Core): the request starts from the existing file ${found[0]}; a file written from scratch would lose what it holds. Use office_app_edit with source "${found[0]}", output = the NEW file the person named, and only the changes as operations (Word: set_paragraph / add_paragraph; Excel: set_cell with "formula" or "value", totals_row; PowerPoint: add_slide). Opening, saving and reopening are done by the tool; they are not operations.`;
+  return `NOT DONE (refused by Pandesh Core): the request starts from the existing file ${found[0]}; a file written from scratch would lose what it holds. Use office_app_edit with source "${found[0]}", output = the NEW file the person named, and only the changes as operations (Word: set_paragraph / add_paragraph; Excel: set_cell, set_range, append_rows, fill_down, number_format, add_sheet, rename_sheet, totals_row; PowerPoint: add_slide). Opening, saving and reopening are done by the tool; they are not operations.`;
 }
 
 /**
@@ -279,31 +284,21 @@ export function officeReopenRefusal(toolName: string, args: Record<string, unkno
   return `NOT DONE (redirected by Pandesh Core): ${outputs.map((o) => path.basename(o)).join(' and ')} ${outputs.length > 1 ? 'were' : 'was'} already saved and read back by ${[...new Set(done.map((c) => c.tool))].join(' / ')} in this turn; its result lists what the file holds. Opening the app again would only leave an empty window. Report those checked facts instead.`;
 }
 
+/** Why a file cannot be replaced now: the person has it open, or it is write-protected; or null. Nothing is changed. */
+export function officeFileBusy(file: string): string | null {
+  const name = path.basename(file);
+  const tryOpen = (f: string): string | null => { try { fs.closeSync(fs.openSync(f, 'r+')); return null; } catch (e) { return (e as NodeJS.ErrnoException).code ?? 'EIO'; } };
+  // Excel keeps "~$name.xlsx" open next to a file it has open; one left behind by a crash can be opened and does not count.
+  const owner = path.join(path.dirname(file), `~$${name}`);
+  if (fs.existsSync(owner) && tryOpen(owner) !== null) return `${name} is open in Excel. Ask the person to save and close it there, then try again`;
+  const code = tryOpen(file);
+  if (code === null) return null;
+  return code === 'EBUSY' ? `${name} is open in Excel or another program. Ask the person to save and close it there, then try again` : code === 'EPERM' || code === 'EACCES' ? `${name} is write-protected` : `${name} cannot be opened for writing (${code})`;
+}
+
 function sha256(file: string): string | null {
   try { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); } catch { return null; }
 }
-const normFormula = (f: string) => String(f ?? '').replace(/^=/, '').replace(/\s+/g, '').toUpperCase();
-
-// An Excel error comes out of COM as a number (#N/A = -2146826246): never a result.
-const EXCEL_ERRORS: Record<number, string> = { 2000: '#NULL!', 2007: '#DIV/0!', 2015: '#VALUE!', 2023: '#REF!', 2029: '#NAME?', 2036: '#NUM!', 2042: '#N/A', 2043: '#GETTING_DATA', 2045: '#SPILL!', 2046: '#CONNECT!', 2047: '#BLOCKED!', 2048: '#UNKNOWN!', 2049: '#FIELD!', 2050: '#CALC!' };
-/** The error a cell shows ("#N/A"), or null. */
-export function excelErrorOf(value: unknown): string | null {
-  const code = typeof value === 'number' ? value + 2146828288 : 0;
-  return code >= 2000 && code < 2100 ? EXCEL_ERRORS[code] ?? 'an Excel error' : null;
-}
-/** The person asked for the error itself: the formula writes it out (NA(), #N/A). */
-const asksForError = (formula: string) => /\bNA\(\)|#(?:N\/A|REF!|VALUE!|DIV\/0!|NAME\?|NUM!|NULL!)/i.test(formula.replace(/"[^"]*"/g, ''));
-/** Every cell of "F151:G152,J151" on its own; whole blocks stay one item once there are too many to name. */
-function cellsOf(address: string): string[] {
-  return address.split(',').filter(Boolean).flatMap((part) => {
-    const [from, to = from] = part.replace(/\$/g, '').split(':'); const a = cellRef(from); const b = cellRef(to);
-    if (!a || !b || (b[0] - a[0] + 1) * (b[1] - a[1] + 1) > 5000) return [part];
-    const out: string[] = [];
-    for (let r = a[0]; r <= b[0]; r++) for (let c = a[1]; c <= b[1]; c++) out.push(`${colName(c)}${r}`);
-    return out;
-  });
-}
-const someOf = (list: string[]) => `${list.slice(0, 8).join(', ')}${list.length > 8 ? ` and ${list.length - 8} more` : ''}`;
 
 /** What the reopened copy shows against what was asked: facts and problems. Exported for tests. */
 export function checkOfficeResult(job: OfficeJob, r: OfficeComResult): { facts: string[]; problems: string[] } {
@@ -318,39 +313,7 @@ export function checkOfficeResult(job: OfficeJob, r: OfficeComResult): { facts: 
       else facts.push(`paragraph ${hit.index} reads "${hit.text.slice(0, 80)}" (${hit.style})`);
     }
   } else if (job.app === 'excel') {
-    const cells = r.after?.cells ?? [];
-    for (const op of job.operations.filter((o) => o.op === 'set_cell')) {
-      const c = cells.find((x) => x.cell.toUpperCase() === String(op.cell).replace(/\$/g, '').toUpperCase() && (!op.sheet || x.sheet === op.sheet));
-      if (!c) { problems.push(`${op.cell} was not read back`); continue; }
-      if (op.formula !== undefined) {
-        if (normFormula(c.formula) !== normFormula(String(op.formula))) problems.push(`${c.sheet}!${c.cell} holds ${c.formula}, not =${normFormula(String(op.formula))}`);
-        else if (excelErrorOf(c.value) && !asksForError(String(op.formula))) problems.push(`${c.sheet}!${c.cell} ${c.formula} shows the error ${excelErrorOf(c.value)}`);
-        // A column too narrow for its number shows only ####.
-        else facts.push(`${c.sheet}!${c.cell} ${c.formula} = ${/^#+$/.test(String(c.text)) ? String(c.value) : c.text}`);
-      } else if (String(c.value ?? '') !== String(op.value ?? '') && Number(c.value) !== Number(op.value)) problems.push(`${c.sheet}!${c.cell} shows "${String(c.text)}", not "${String(op.value)}"`);
-      else facts.push(`${c.sheet}!${c.cell} = ${c.text}`);
-    }
-    if (job.operations.some((o) => o.op === 'totals_row')) {
-      const totals = cells.filter((x) => x.independentSum !== undefined);
-      if (!totals.length) problems.push('the totals row has no SUM formula (no numeric column found)');
-      for (const t of totals) {
-        if (!/^=SUM\(/i.test(t.formula)) problems.push(`${t.sheet}!${t.cell} holds ${t.formula}, not a SUM`);
-        else if (excelErrorOf(t.value)) problems.push(`${t.sheet}!${t.cell} ${t.formula} shows the error ${excelErrorOf(t.value)}: a cell it adds up holds one`);
-        else if (typeof t.value !== 'number' || Math.abs(t.value - Number(t.independentSum)) > 1e-9 * Math.max(1, Math.abs(Number(t.independentSum)))) problems.push(`${t.sheet}!${t.cell} ${t.formula} shows ${String(t.text)}, but the cells add up to ${t.independentSum}`);
-        else facts.push(`${t.sheet}!${t.cell} ${t.formula} = ${t.text} (Pandesh added the cells itself: ${t.independentSum})`);
-      }
-    }
-    // The rest of the workbook: a change can break a formula on another sheet. Errors that were there before are named, not blamed.
-    const was = new Set((r.errorsBefore ?? []).flatMap((e) => cellsOf(e.cells).map((c) => `${e.sheet}!${c}`)));
-    const now = new Set((r.after?.errors ?? []).flatMap((e) => cellsOf(e.cells).map((c) => `${e.sheet}!${c}`)));
-    const named = new Set(cells.map((c) => `${c.sheet}!${c.cell.replace(/\$/g, '').toUpperCase()}`));
-    const fresh = [...now].filter((c) => !was.has(c) && !named.has(c)); const old = [...now].filter((c) => was.has(c));
-    const gone = [...was].filter((c) => !now.has(c));
-    if (fresh.length) problems.push(`the change made ${fresh.length} other cell(s) show an error: ${someOf(fresh)}`);
-    if (old.length) facts.push(`${old.length} cell(s) showed an error before the change and still do: ${someOf(old)}`);
-    if (gone.length) facts.push(`${gone.length} cell(s) that showed an error no longer do: ${someOf(gone)}`);
-    const closed = (r.after?.errors ?? []).filter((e) => e.notSearched).map((e) => e.sheet);
-    if (closed.length) facts.push(`not searched for errors (protected sheet): ${closed.join(', ')}`);
+    return checkExcelResult(job, r);
   } else {
     const slides = r.after?.slides ?? [];
     for (const op of job.operations) {
@@ -437,9 +400,17 @@ try {
 
   elseif ($job.app -eq 'excel') {
     if ($owned) { $app.Visible = [bool]$job.visible; $app.DisplayAlerts = $false }
+    # Macros of a workbook opened here never run (3 = disabled without asking).
+    $security = $app.AutomationSecurity; $events = $app.EnableEvents; $app.AutomationSecurity = 3; $app.EnableEvents = $false
+    try {
     if ($job.source) { $doc = $app.Workbooks.Open([string]$job.source, 0, $true); $res.steps += "COM: opened $($job.source) read-only in Excel (workbook object bound by full path)" }
     else { $doc = $app.Workbooks.Add(); $res.steps += 'COM: new Excel workbook' }
-    $touched = @()
+    $res.date1904 = [bool]$doc.Date1904
+    # Formula2 (Excel 365) keeps formulas that give several cells; older versions have only Formula.
+    $f2 = $true; try { [void]$doc.Worksheets.Item(1).Range('A1').Formula2; if ($null -eq $doc.Worksheets.Item(1).Range('A1').Formula2) { $f2 = $false } } catch { $f2 = $false }
+    function Set-Formula($r, $v) { if ($f2) { $r.Formula2 = $v } else { $r.Formula = $v } }
+    function Get-Formula($r) { if ($f2) { return ,$r.Formula2 } else { return ,$r.Formula } }
+    function Addr($r) { return [string]$r.Address($false, $false) }
     # The formula cells that show an error, per sheet (Address gives at most 255 characters, so area by area).
     function Find-Errors($book) {
       $out = @()
@@ -447,26 +418,156 @@ try {
         if ($s.ProtectContents) { $out += [ordered]@{ sheet = $s.Name; cells = ''; notSearched = $true }; continue }
         $hit = $null; try { $hit = $s.Cells.SpecialCells(-4123, 16) } catch {}
         if ($null -eq $hit) { continue }
-        $parts = @(); foreach ($a in $hit.Areas) { $parts += $a.Address($false, $false) }
+        $parts = @(); foreach ($a in $hit.Areas) { $parts += (Addr $a) }
         $out += [ordered]@{ sheet = $s.Name; cells = ($parts -join ',') }
       }
       return $out
     }
-    if ($job.source -and -not $job.inspect) { $app.Calculate(); $res.errorsBefore = @(Find-Errors $doc) }
+    # Formula results on small sheets that no operation writes to: they show whether the totals followed.
+    $writes = @(); foreach ($op in $job.operations) { if ($op.sheet) { $writes += [string]$op.sheet } else { $writes += [string]$doc.Worksheets.Item(1).Name }; if ($op.to) { $writes += [string]$op.to } }
+    function Read-Results($book) {
+      $out = @()
+      foreach ($s in $book.Worksheets) {
+        if ($writes -contains $s.Name -or $s.ProtectContents) { continue }
+        $hit = $null; try { $hit = $s.Cells.SpecialCells(-4123) } catch {}
+        if ($null -eq $hit -or ($out.Count + $hit.CountLarge) -gt 600) { continue }
+        foreach ($c in $hit.Cells) { $out += [ordered]@{ sheet = $s.Name; cell = (Addr $c); value = $c.Value2; text = [string]$c.Text } }
+      }
+      return $out
+    }
+    if ($job.source -and -not $job.inspect) { $app.Calculate(); $res.errorsBefore = @(Find-Errors $doc); $res.resultsBefore = @(Read-Results $doc) }
+    function Sheet-Names { $n = @(); foreach ($s in $doc.Worksheets) { $n += $s.Name }; return $n }
+    function Last-Row($ws) { $h = $ws.Cells.Find('*', $ws.Range('A1'), -4123, 2, 1, 2); if ($null -eq $h) { return 0 }; return [int]$h.Row }
+    function Last-Col($ws) { $h = $ws.Cells.Find('*', $ws.Range('A1'), -4123, 2, 2, 2); if ($null -eq $h) { return 0 }; return [int]$h.Column }
+    # The last row of data. total: the row of totals right under it (its formula reads the rows above), or 0.
+    function Data-End($ws) {
+      $last = Last-Row $ws
+      if ($last -lt 3) { return @{ end = $last; total = 0 } }
+      $right = Last-Col $ws
+      for ($c = 1; $c -le $right; $c++) {
+        $f = [string]$ws.Cells.Item($last, $c).Formula
+        if ($f -match '^=(SUM|SUBTOTAL|AGGREGATE|AVERAGE|COUNT|COUNTA|MIN|MAX)\(.*:[$]?[A-Z]+[$]?(\d+)\)$' -and [int]$matches[2] -lt $last -and [int]$matches[2] -ge ($last - 3)) {
+          $end = $last - 1; while ($end -gt 1 -and $app.WorksheetFunction.CountA($ws.Rows.Item($end)) -eq 0) { $end-- }
+          return @{ end = $end; total = $last }
+        }
+      }
+      return @{ end = $last; total = 0 }
+    }
+    # One block of cells in one assignment; $keep: a cell not given keeps the formula that is there.
+    function Write-Block($r, $cells, [int]$rows, [int]$cols, $map, [bool]$keep) {
+      $a = New-Object 'object[,]' $rows, $cols
+      $there = $null; if ($keep) { $there = Get-Formula $r }
+      for ($y = 0; $y -lt $rows; $y++) {
+        for ($x = 0; $x -lt $cols; $x++) {
+          $a[$y, $x] = ''
+          if ($keep) { $old = if ($rows * $cols -eq 1) { [string]$there } else { [string]$there.GetValue($y + 1, $x + 1) }; if ($old.StartsWith('=')) { $a[$y, $x] = $old } }
+        }
+        $line = @($cells[$y])
+        for ($k = 0; $k -lt $line.Count; $k++) {
+          $v = $line[$k]; if ($null -eq $v) { continue }
+          $a[$y, $map[$k]] = if ($v -is [string] -or $v -is [bool]) { $v } else { [double]$v }
+        }
+      }
+      if ($rows * $cols -eq 1) { Set-Formula $r $a[0, 0] } else { Set-Formula $r $a }
+    }
+    function Format-Dates($r, $dates, $map) { foreach ($d in @($dates)) { if ($null -eq $d) { continue }; $c = $r.Cells.Item([int]$d[0] + 1, [int]$map[[int]$d[1]] + 1); if ($doc.Date1904) { $c.Value2 = [double]$c.Value2 - 1462 }; if ($c.NumberFormat -eq 'General') { $c.NumberFormat = 'yyyy-mm-dd' } } }
+
+    # What was written, as range objects: Excel moves them along when rows are inserted or a sheet is renamed.
+    $touched = New-Object System.Collections.ArrayList; $blocks = New-Object System.Collections.ArrayList; $fills = New-Object System.Collections.ArrayList; $formats = New-Object System.Collections.ArrayList; $made = @()
     foreach ($op in $job.operations) {
-      $ws = if ($op.sheet) { $doc.Worksheets.Item([string]$op.sheet) } else { $doc.Worksheets.Item(1) }
+      $names = @(Sheet-Names)
+      if ($op.op -eq 'add_sheet') {
+        if ($names -contains [string]$op.sheet) { throw "there is already a sheet '$($op.sheet)'; the sheets are: $($names -join ', ')" }
+        $ws = $doc.Worksheets.Add([Type]::Missing, $doc.Worksheets.Item($doc.Worksheets.Count)); $ws.Name = [string]$op.sheet
+        $made += [ordered]@{ i = $op.i; name = [string]$op.sheet }
+        $res.steps += "COM: added the sheet '$($op.sheet)'"
+        if (-not $op.cells) { continue }
+      } elseif ($op.sheet) {
+        if ($names -notcontains [string]$op.sheet) { throw "there is no sheet '$($op.sheet)'; the sheets are: $($names -join ', ')" }
+        $ws = $doc.Worksheets.Item([string]$op.sheet)
+      } else {
+        if ($names.Count -gt 1 -and $op.op -ne 'set_cell' -and $op.op -ne 'totals_row') { throw "$($op.op) names no sheet; the sheets are: $($names -join ', ')" }
+        $ws = $doc.Worksheets.Item(1)
+      }
+      if ($ws.ProtectContents) { throw "the sheet '$($ws.Name)' is protected; Pandesh does not remove a protection" }
       if ($op.op -eq 'set_cell') {
         $c = $ws.Range([string]$op.cell)
-        if ($op.formula) { $f = [string]$op.formula; if (-not $f.StartsWith('=')) { $f = '=' + $f }; $c.Formula = $f; $res.steps += "COM: $($ws.Name)!$($op.cell) formula $f" }
-        else { $v = $op.value; if ($v -is [string]) { $c.Value2 = [string]$v } elseif ($null -eq $v) { $c.Value2 = $null } else { $c.Value2 = [double]$v }; $res.steps += "COM: $($ws.Name)!$($op.cell) = $($op.value)" }
-        $touched += [ordered]@{ sheet = $ws.Name; cell = ([string]$op.cell).ToUpper(); kind = $(if ($op.formula) { 'formula' } else { 'value' }) }
+        if ($op.formula) { Set-Formula $c ([string]$op.formula); $res.steps += "COM: $($ws.Name)!$($op.cell) formula $($op.formula)" }
+        else {
+          $v = $op.value; if ($null -eq $v) { [void]$c.ClearContents() } elseif ($v -is [string] -or $v -is [bool]) { $c.Value2 = $v } else { $c.Value2 = [double]$v }
+          if ($op.date) { Format-Dates $c @(,@(0, 0)) @(0) }
+          $res.steps += "COM: $($ws.Name)!$($op.cell) = $($c.Text)"
+        }
+        [void]$touched.Add(@{ i = $op.i; rng = $c; kind = $(if ($op.formula) { 'formula' } else { 'value' }) })
+      } elseif ($op.op -eq 'set_range' -or $op.op -eq 'add_sheet') {
+        $rows = @($op.cells).Count; $cols = @($op.cells[0]).Count; $map = @(0..($cols - 1))
+        $at = if ($op.cell) { $ws.Range([string]$op.cell) } else { $ws.Range('A1') }
+        $r = $ws.Range($at, $ws.Cells.Item($at.Row + $rows - 1, $at.Column + $cols - 1))
+        Write-Block $r $op.cells $rows $cols $map $false; Format-Dates $r $op.dates $map
+        if ($op.op -eq 'add_sheet') { $r.Rows.Item(1).Font.Bold = $true; $app.Calculate(); [void]$r.Columns.AutoFit() }
+        [void]$blocks.Add(@{ i = $op.i; rng = $r; rows = $rows; cols = $cols })
+        $res.steps += "COM: $($ws.Name)!$(Addr $r) written ($rows rows)"
+      } elseif ($op.op -eq 'append_rows') {
+        if ($ws.FilterMode) { [void]$ws.ShowAllData(); $res.steps += "COM: the filter on $($ws.Name) was cleared so that no row is skipped" }
+        $rows = @($op.cells).Count; $last = Last-Row $ws; $table = $null
+        foreach ($l in $ws.ListObjects) { if (($l.Range.Row + $l.Range.Rows.Count - 1) -eq $last) { $table = $l } }
+        if ($null -ne $table) {
+          $head = [int]$table.Range.Row; $left = [int]$table.Range.Column; $right = $left + [int]$table.Range.Columns.Count - 1; $end = $last - [int][bool]$table.ShowTotals; $total = 0
+        } else {
+          $d = Data-End $ws; $end = $d.end; $total = $d.total
+          $head = if ($end -gt 0) { [int]$ws.UsedRange.Row } else { 0 }; $left = if ($end -gt 0) { [int]$ws.UsedRange.Column } else { 1 }; $right = [Math]::Max((Last-Col $ws), $left)
+        }
+        if ($op.titles) {
+          $map = @(); $have = @()
+          for ($c = $left; $c -le $right; $c++) { $have += ([string]$ws.Cells.Item([Math]::Max($head, 1), $c).Text).Trim() }
+          foreach ($t in $op.titles) { $k = -1; for ($c = 0; $c -lt $have.Count; $c++) { if ($have[$c] -ieq ([string]$t).Trim()) { $k = $c; break } }; if ($k -lt 0) { throw "$($ws.Name) has no column '$t'; its columns are: $($have -join ', ')" }; $map += $k }
+        } else { $map = @(0..(@($op.cells[0]).Count - 1)); if ($null -ne $table -and ($left + $map.Count - 1) -gt $right) { throw "the table on $($ws.Name) has $($right - $left + 1) columns, the new rows have $($map.Count)" }; $right = [Math]::Max($right, $left + $map.Count - 1) }
+        $cols = $right - $left + 1
+        if ($end -gt $head) {
+          $filled = 0; foreach ($k in $map) { if ($null -ne $ws.Cells.Item($end, $left + $k).Value2) { $filled++ } }
+          if ($filled -eq 0) { throw "the last filled row of $($ws.Name) (row $end) does not belong to the table; name the place with set_range" }
+        }
+        if ($null -ne $table) { for ($k = 0; $k -lt $rows; $k++) { [void]$table.ListRows.Add() } }
+        elseif ($total) { [void]$ws.Range($ws.Rows.Item($end + 1), $ws.Rows.Item($end + $rows)).Insert(-4121) }
+        $r = $ws.Range($ws.Cells.Item($end + 1, $left), $ws.Cells.Item($end + $rows, $right))
+        # The row above gives the new rows their formulas and formats; its values are replaced.
+        if ($end -gt $head) { [void]$ws.Range($ws.Cells.Item($end, $left), $ws.Cells.Item($end + $rows, $right)).FillDown() }
+        Write-Block $r $op.cells $rows $cols $map ($end -gt $head); Format-Dates $r $op.dates $map
+        [void]$blocks.Add(@{ i = $op.i; rng = $r; rows = $rows; cols = $cols; columns = @($map | ForEach-Object { $_ + $left }) })
+        $res.steps += "COM: added $rows row(s) to $($ws.Name) as rows $($end + 1) to $($end + $rows)$(if ($total) { ', above the totals row' })"
+        if ($end -gt $head) { for ($c = $left; $c -le $right; $c++) { $x = $ws.Cells.Item($end, $c); if ($x.HasFormula -and $map -notcontains ($c - $left)) { [void]$fills.Add(@{ rng = $ws.Range($x, $ws.Cells.Item($end + $rows, $c)) }) } } }
+        if ($total) {
+          $row = $total + $rows; $newEnd = $end + $rows
+          for ($c = $left; $c -le $right; $c++) {
+            $x = $ws.Cells.Item($row, $c); if (-not $x.HasFormula) { continue }
+            $f = [string]$x.Formula
+            $g = [regex]::Replace($f, '(:[$]?[A-Z]+[$]?)(\d+)', { param($m) $k = [int]$m.Groups[2].Value; if ($k -ge $end -and $k -lt $row) { $m.Groups[1].Value + $newEnd } else { $m.Value } })
+            if ($g -ne $f) { $x.Formula = $g; $res.steps += "COM: $($ws.Name)!$(Addr $x) now $g" }
+            $e = @{ rng = $x; kind = 'formula' }; if ($g -match '^=SUM\(([$]?[A-Z]+[$]?\d+:[$]?[A-Z]+[$]?\d+)\)$') { $e.range = $matches[1] }
+            [void]$touched.Add($e)
+          }
+        }
+      } elseif ($op.op -eq 'fill_down') {
+        $c = $ws.Range([string]$op.cell); $to = if ($op.toRow) { [int]$op.toRow } else { (Data-End $ws).end }
+        if ($to -lt $c.Row) { throw "$($ws.Name) has no data down to row $($c.Row); give to_row" }
+        if ($op.formula) { Set-Formula $c ([string]$op.formula) } elseif (-not $c.HasFormula) { throw "$($ws.Name)!$($op.cell) holds no formula to fill down; give 'formula'" }
+        $r = $ws.Range($c, $ws.Cells.Item($to, $c.Column)); if ($to -gt $c.Row) { [void]$r.FillDown() }
+        [void]$fills.Add(@{ rng = $r })
+        $res.steps += "COM: $($ws.Name)!$(Addr $r) filled with $($c.Formula)"
+      } elseif ($op.op -eq 'number_format') {
+        $r = $ws.Range([string]$op.range); $r.NumberFormat = [string]$op.format
+        [void]$formats.Add(@{ rng = $r })
+        $res.steps += "COM: $($ws.Name)!$($op.range) number format $($op.format)"
+      } elseif ($op.op -eq 'rename_sheet') {
+        $was = $ws.Name; $ws.Name = [string]$op.to; $made += [ordered]@{ i = $op.i; name = [string]$op.to }
+        $res.steps += "COM: renamed the sheet '$was' to '$($op.to)'"
       } elseif ($op.op -eq 'totals_row') {
         $used = $ws.UsedRange
         $top = [int]$used.Row; $last = $top + [int]$used.Rows.Count - 1; $left = [int]$used.Column; $right = $left + [int]$used.Columns.Count - 1
         $row = $last + 1
         $label = if ($op.label) { [string]$op.label } else { 'Total' }
         $ws.Cells.Item($row, $left).Value2 = $label
-        $touched += [ordered]@{ sheet = $ws.Name; cell = ($ws.Cells.Item($row, $left).Address($false, $false)); kind = 'label' }
+        [void]$touched.Add(@{ rng = $ws.Cells.Item($row, $left); kind = 'label' })
         for ($col = $left + 1; $col -le $right; $col++) {
           $numeric = $false
           for ($r = $top + 1; $r -le $last; $r++) { $v = $ws.Cells.Item($r, $col).Value2; if ($v -is [double] -or $v -is [int]) { $numeric = $true; break } }
@@ -474,33 +575,49 @@ try {
           if (-not $wanted) { continue }
           $from = $ws.Cells.Item($top + 1, $col).Address($false, $false); $to = $ws.Cells.Item($last, $col).Address($false, $false)
           $cell = $ws.Cells.Item($row, $col); $cell.Formula = "=SUM($($from):$($to))"
-          $touched += [ordered]@{ sheet = $ws.Name; cell = $cell.Address($false, $false); kind = 'formula'; range = "$($from):$($to)" }
+          [void]$touched.Add(@{ rng = $cell; kind = 'formula'; range = "$($from):$($to)" })
           $res.steps += "COM: $($ws.Name)!$($cell.Address($false, $false)) formula =SUM($($from):$($to))"
         }
         $res.steps += "COM: totals row $row on $($ws.Name) labelled '$label'"
       } else { throw "unknown Excel operation '$($op.op)'" }
     }
     $app.Calculate()
+    foreach ($t in @($touched) + @($blocks) + @($fills) + @($formats)) { $t.sheet = [string]$t.rng.Worksheet.Name; $t.at = (Addr $t.rng); $t.rng = $null }
     if ($job.inspect) { $doc2 = $doc; $doc = $null
-      foreach ($ws in $doc2.Worksheets) { $n = 0; foreach ($c in $ws.UsedRange.Cells) { if ($n -ge 200) { break }; if ($null -ne $c.Value2 -or $c.HasFormula) { $touched += [ordered]@{ sheet = $ws.Name; cell = $c.Address($false, $false); kind = $(if ($c.HasFormula) { 'formula' } else { 'value' }) }; $n++ } } }
+      foreach ($ws in $doc2.Worksheets) { $n = 0; foreach ($c in $ws.UsedRange.Cells) { if ($n -ge 200) { break }; if ($null -ne $c.Value2 -or $c.HasFormula) { [void]$touched.Add(@{ sheet = $ws.Name; at = $c.Address($false, $false); kind = $(if ($c.HasFormula) { 'formula' } else { 'value' }) }); $n++ } } }
     } else {
-    $fmt = 51; $doc.SaveAs([string]$job.output, $fmt); $res.steps += "COM: saved a copy as $($job.output)"
+    $fmt = if ([string]$job.output -match '\.xlsm$') { 52 } else { 51 }; $doc.SaveAs([string]$job.output, $fmt); $res.steps += "COM: saved a copy as $($job.output)"
     $doc.Close($false); Release $doc; $doc = $null
     $doc2 = $app.Workbooks.Open([string]$job.output, 0, $true) }
     $app.Calculate()
     $cells = @()
     foreach ($t in $touched) {
-      $ws = $doc2.Worksheets.Item([string]$t.sheet); $c = $ws.Range([string]$t.cell)
-      $entry = [ordered]@{ sheet = $t.sheet; cell = $t.cell; kind = $t.kind; formula = [string]$c.Formula; value = $c.Value2; text = [string]$c.Text }
+      $ws = $doc2.Worksheets.Item([string]$t.sheet); $c = $ws.Range([string]$t.at)
+      $entry = [ordered]@{ sheet = $t.sheet; cell = $t.at; kind = $t.kind; formula = [string](Get-Formula $c); value = $c.Value2; text = [string]$c.Text }
+      if ($null -ne $t.i) { $entry.i = $t.i }
       if ($t.range) {
         $sum = 0.0; foreach ($x in $ws.Range([string]$t.range).Cells) { if ($x.Value2 -is [double]) { $sum += [double]$x.Value2 } }
         $entry.independentSum = $sum
       }
       $cells += $entry
     }
-    $res.after = [ordered]@{ cells = $cells; errors = @($(if (-not $job.inspect) { Find-Errors $doc2 })) }
-    $res.steps += $(if ($job.inspect) { "COM: read $($cells.Count) cells (nothing changed or saved)" } else { "COM: reopened $($job.output) read-only and read $($cells.Count) cells" })
+    $after = [ordered]@{ cells = $cells }
+    if (-not $job.inspect) {
+      $after.errors = @(Find-Errors $doc2); $after.results = @(Read-Results $doc2)
+      $after.blocks = @(foreach ($t in $blocks) {
+        $r = $doc2.Worksheets.Item([string]$t.sheet).Range([string]$t.at)
+        $o = [ordered]@{ i = $t.i; sheet = $t.sheet; cell = ($t.at -split ':')[0]; rows = $t.rows; cols = $t.cols; formulas = @(foreach ($x in (Get-Formula $r)) { $x }); values = @(foreach ($x in $r.Value2) { $x }) }
+        if ($t.columns) { $o.columns = @($t.columns) }
+        $o })
+      $after.fills = @(foreach ($t in $fills) { $r = $doc2.Worksheets.Item([string]$t.sheet).Range([string]$t.at); [ordered]@{ sheet = $t.sheet; range = $t.at; formula = [string]$r.Cells.Item(1, 1).Formula; uniform = ($r.FormulaR1C1 -is [string] -or @($r.FormulaR1C1 | Select-Object -Unique).Count -eq 1) } })
+      $after.formats = @(foreach ($t in $formats) { $r = $doc2.Worksheets.Item([string]$t.sheet).Range([string]$t.at); [ordered]@{ sheet = $t.sheet; range = $t.at; format = [string]$r.NumberFormat; text = [string]$r.Cells.Item(1, 1).Text } })
+      $have = @(); foreach ($s in $doc2.Worksheets) { $have += $s.Name }
+      $after.sheets = @(foreach ($m in $made) { [ordered]@{ i = $m.i; present = ($have -contains $m.name) } })
+    }
+    $res.after = $after
+    $res.steps += $(if ($job.inspect) { "COM: read $($cells.Count) cells (nothing changed or saved)" } else { "COM: reopened $($job.output) read-only and read what was written" })
     $doc2.Close($false); Release $doc2; $doc2 = $null
+    } finally { try { $app.AutomationSecurity = $security; $app.EnableEvents = $events } catch {} }
   }
 
   elseif ($job.app -eq 'powerpoint') {
@@ -591,7 +708,7 @@ export async function runOfficeJob(job: OfficeJob, opts: { signal?: AbortSignal;
   const sourceHash = job.source ? sha256(job.source) : null;
   try {
     fs.writeFileSync(scriptPath, `﻿${OFFICE_COM_SCRIPT}`, 'utf8');
-    fs.writeFileSync(jobPath, JSON.stringify({ ...job, resultPath, statusPath }), 'utf8');
+    fs.writeFileSync(jobPath, JSON.stringify({ ...job, ...(job.app === 'excel' ? { operations: excelOpsForWorker(job.operations) } : {}), resultPath, statusPath }), 'utf8');
     const stopped = await new Promise<string | null>((resolve) => {
       const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptPath, jobPath], { windowsHide: true, stdio: 'ignore', env: opts.env ?? createSanitizedChildEnvironment() });
       let done = false;

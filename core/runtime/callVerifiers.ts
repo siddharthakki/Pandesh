@@ -466,6 +466,7 @@ export function verifyFileCopy(plan: { from: string; to: string }, requestText?:
 const OFFICE_MAIN_PART: Record<string, { part: string; label: string }> = {
   docx: { part: 'word/document.xml', label: 'document body' },
   xlsx: { part: 'xl/workbook.xml', label: 'workbook' },
+  xlsm: { part: 'xl/workbook.xml', label: 'workbook' },
   pptx: { part: 'ppt/presentation.xml', label: 'presentation' },
 };
 
