@@ -52,7 +52,7 @@ import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryCh
 import { interactiveLane } from './interactiveLane';
 import { holdAwaitedApproval } from './cancellationRecovery';
 import { leadModelPicked, modelsLine } from './missionModels';
-import { checkedIn, closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { checkedIn, closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
@@ -743,6 +743,7 @@ export class MissionRunner {
     };
 
     if (this.shuttingDown) return 'failed'; // no new child while Core shuts down (it could never start)
+    const ranWithout = mission.list ? claimedButOpen(db, mission, step) : [];
     const full = mission.list ? listContext(db, mission, step, change.compactContext) : resultsForStep(db, mission, step);
     // The reset_context rung: a fresh child with a short summary, not the full hand-off.
     const context = change.compactContext && !mission.list ? { text: full.text.slice(0, 1_500), privateTexts: full.privateTexts } : full;
@@ -864,7 +865,7 @@ ${change.lesson}` : '';
           updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open });
           return fail(closed.reason);
         }
-        status = closed.status; open = closed.open;
+        status = closed.status; open = [...closed.open, ...ranWithout.map((s) => `It ran although item ${s.idx + 1} (${s.title}) is open`)];
       }
       updateMissionStep(db, step.id, { open, status, resultText: out.answer.slice(0, 12_000), evidence, artifacts, completedAt: nowIso(), error: null });
       restoreAutoResume(db, mission.id);

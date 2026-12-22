@@ -272,7 +272,7 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
   const neighbours: string[] = [];
   // A move the request spells out ("images (png, jpg)") is in scope by the facts. Any other move is told to the judge as a move: called "changed
   // the existing file", twelve ordered moves were all judged as not asked for ("move them, change nothing in them", live 2026-12-22).
-  const spelledOut = (f: string) => { const from = moves.get(norm(f)); return Boolean(from && moveFollowsRule(from, f, requestText)); };
+  const spelledOut = (f: string) => { const from = moves.get(norm(f)); return Boolean(from && moveFollowsRule(from, f, requestText, selectedFolder)); };
   const modified = evidence.filesModified.filter((f) => !created.has(norm(f)) && !spelledOut(f));
   if (named.length) {
     const bare = new Set(named.filter((n) => !/[\\/]/.test(n) && !/^[a-z]:/i.test(n)).map(norm));

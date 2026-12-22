@@ -8,6 +8,8 @@ import type { AddressInfo } from 'node:net';
  */
 
 export interface ScriptedModelCall {
+  /** The model the engine asked for. */
+  model?: string;
   system: string;
   messages: Array<{ role: string; content: unknown; tool_calls?: Array<{ function: { name: string; arguments: unknown } }> }>;
   tools: string[];
@@ -67,6 +69,7 @@ export async function startScriptedOllama(script: (call: ScriptedModelCall) => S
       const payload = JSON.parse(body);
       const messages = payload.messages as ScriptedModelCall['messages'];
       const call: ScriptedModelCall = {
+        model: String(payload.model ?? ''),
         system: String(messages.find((m) => m.role === 'system' || m.role === 'developer')?.content ?? ''),
         messages: messages.filter((m) => m.role !== 'system' && m.role !== 'developer'),
         tools: (payload.tools ?? []).map((t: any) => t.function.name),

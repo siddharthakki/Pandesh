@@ -224,6 +224,7 @@ import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
+import { SortWatch } from './sortRule';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { needsPriceSearch } from './priceSearchNeed';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
@@ -2181,6 +2182,7 @@ export class PiAgentEngine implements EngineAdapter {
     const MAX_WRITES_PER_FILE = 20;
     /** Where move_file put files in this turn (absolute paths, each checked on disk by the tool). */
     const movedThisTurn: string[] = [];
+    const sortWatch = new SortWatch(requestText, selectedWorkspace);
     /**
      * What write_file must not do, whoever authorized it: empty a file that has text (write_file replaces the whole
      * file, so an empty write erases it), turn an empty write into a "folder", write over a folder, rewrite a file with
@@ -5138,6 +5140,7 @@ export class PiAgentEngine implements EngineAdapter {
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
           if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
           if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT MOVED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
+          sortWatch.start();
           const done = performFileMove(plan);
           if (!done.ok) return refuse(`NOT MOVED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
           if (fileFingerprint(plan.to) !== shownState) return refuse(`NOT VERIFIED: ${plan.relTo} exists but its contents differ from ${plan.relFrom} before the move. Tell the user plainly.`, 'contents differ after the move');
@@ -5147,7 +5150,7 @@ export class PiAgentEngine implements EngineAdapter {
           const moveReceipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'moved', from: plan.from, to: plan.to }) : null;
           return {
             content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).${moveReceipt ? ` ${title} — undo available (receipt ${moveReceipt.id}).` : ''}` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }, requestText) },
+            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: sortWatch.done(verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }, requestText), plan) },
           };
         },
       },

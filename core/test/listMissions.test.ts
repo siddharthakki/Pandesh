@@ -14,7 +14,7 @@ import { newId, nowIso } from '../domain/ids';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, reopenMission, requestMissionCancel, MAX_LIST_ITEMS, type MissionStepInput, type OpenCause } from '../domain/missions';
 import { interactiveLane, PATIENT_MAX_YIELD_MS } from '../runtime/interactiveLane';
 import { closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, stopAfterOpen } from '../runtime/missionList';
-import { itemsNamedIn } from '../runtime/itemNeeds';
+import { itemsNamedIn, needsOf } from '../runtime/itemNeeds';
 import { groupsForText } from '../runtime/chatToolSelection';
 import { MissionRunner } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, listLimits } from '../runtime/missionTools';
@@ -318,7 +318,7 @@ describe('an order is no need', () => {
     const { done, facts } = await walk(m, 'captions');
     expect(statuses(done)).toEqual(['succeeded', 'failed', 'succeeded', 'skipped']);
     expect(done.steps[3].cause?.text).toBe('it needs item 2 (captions), which is open');
-    expect(facts[2]).toMatch(/Not done: item 2 \(captions\)\. If this item cannot be done without that result, say so and stop/);
+    expect(facts[2]).toMatch(/Not done: item 2 \(captions\)\. If this item needs that result, never invent it/);
   });
 
   it('school: "after" is when, "from job 1" is what, and a file both only read is no need', async () => {
@@ -337,11 +337,30 @@ describe('an order is no need', () => {
     expect(statuses(done)).toEqual(['succeeded', 'failed', 'succeeded', 'skipped']);
   });
 
-  it('reads numbers, ranges and refusals', () => {
-    expect([...itemsNamedIn('Use the results of jobs 1, 2 and 4', 6)]).toEqual([1, 2, 4]);
-    expect([...itemsNamedIn('Fasse die Punkte 1 bis 3 zusammen', 5)]).toEqual([1, 2, 3]);
-    expect([...itemsNamedIn('Send the previous result to the printer', 4)]).toEqual([3]);
-    for (const t of ['Once step 2 is done, start', 'Do not use the file of job 2', 'List item 5 of 6: write a letter', 'Buy 2 lamps']) expect([...itemsNamedIn(t, 5)], t).toEqual([]);
+  it.each<[string, number[]]>([
+    ['Use the results of jobs 1, 2 and 4', [1, 2, 4]], ['Fasse die Ergebnisse der Aufgaben 1 bis 3 zusammen', [1, 2, 3]], ['Send the previous result to the printer', [4]], ['Write a letter with the names from step 2', [2]],
+    // A "not" that belongs to something else hides no need (review of 2026-12-22).
+    ['Do not forget to use the total from job 2 in report.md', [2]], ['Without changing anything else, put the total from job 2 into report.md', [2]], ['Vergiss nicht, die Summe aus Aufgabe 2 in bericht.md zu schreiben', [2]],
+    ['If job 1 did not work, use job 2', [2]],
+    ['Once step 2 is done, start', []], ['Do not use the file of job 2', []], ['List item 5 of 6: write a letter', []], ['Buy 2 lamps', []],
+    ['Summarise parts 1 to 2 of book.pdf', []], ['Prepare point 1 of the agenda', []], ['Prepare the notes for item 1 of the agenda', []], ['Schreibe an Hauptstrasse Nr. 2', []],
+  ])('the person\'s line: %s', (text, items) => { expect([...itemsNamedIn(text, 5)]).toEqual(items); });
+
+  it('takes no bare step number from a brief a model wrote', () => {
+    expect([...itemsNamedIn('Step 1: read sales.csv. Step 2: draw chart.png from job 1', 4, 'model')]).toEqual([]);
+    expect([...itemsNamedIn('Write report.md with the result of item 2', 4, 'model')]).toEqual([2]);
+  });
+
+  it('compares whole file names', () => {
+    const m = list([item('a', { brief: 'Write a.txt with the names', doneWhen: 'a.txt has the names' }), item('b', { brief: 'Count the lines of data.txt', doneWhen: 'the number is known' }), item('c', { brief: 'Print a.txt', doneWhen: 'it is printed' }), item('d', { brief: 'Leave a.txt as it is and never open a.txt', doneWhen: 'nothing happened' })]);
+    expect(m.steps.map((s) => [...needsOf(m, s).proven])).toEqual([[], [], [0], [0]]);
+  });
+
+  it('tells the person when a job ran although one it was planned to need is open', async () => {
+    const m = chained('Do these:\n1. Write captions.csv with one line per photo\n2. Zip the folder receipts', [['captions', 'Write one caption per photo to captions.csv', 'captions.csv has one line per photo'], ['zip', 'Zip the folder receipts into receipts.zip', 'receipts.zip opens']]);
+    const { done } = await walk(m, 'captions');
+    expect(done.steps[1]).toMatchObject({ status: 'succeeded', open: ['It ran although item 1 (captions) is open'] });
+    expect(listMessages(db, m.conversationId).at(-1)!.content).toMatch(/\*\*Done and checked\*\*\n2\. zip\n[^*]*It ran although item 1 \(captions\) is open/);
   });
 });
 

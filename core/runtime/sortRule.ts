@@ -1,82 +1,152 @@
 /**
- * "Sort the files in inbox into images (png, jpg), documents (txt) ..." - the rule in such a request, and whether the folder on disk
- * follows it. Moving a file is not enough to say the sorting is done: that is a fact about the whole folder, so it is read from disk.
+ * "Sort the 12 files in the folder inbox into images (png, jpg), documents (txt)": did that happen, as asked, to the whole folder?
  *
- * Live 2026-12-22: twelve files were moved exactly as asked, and the list said "Done, but not checked: went beyond the item". Only the
- * form "folder and its file types" is read, in any language; everything else gives no rule, and the work stays "not checked".
+ * Moving a file is not enough to say so. Live 2026-12-22 twelve files were moved exactly as asked, and the list said "Done, but not
+ * checked: went beyond the item". But a wrong "checked" is far worse than a missing one, so this is an allow-list for the plain case only:
+ *  - the request is understood word for word: one source folder, folders with their file types, and nothing else. Any word that is not
+ *    known here (but, copy, keep, only, except, a single file, a second folder) means: no rule, and the work stays "not checked";
+ *  - Core saw the folder before the first move, every move of the turn started there and followed the rule, and afterwards every file of
+ *    before is found again, unchanged, in its place, with nothing left over.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import type { CallVerification } from './turnOutcome';
 
-/** Folder name (lower case) -> the file types that belong in it (without the dot). */
-export type SortRule = ReadonlyMap<string, ReadonlySet<string>>;
-
-const NAME = String.raw`(?:["'“„‘\x60]([^"'“”„‘’\x60\n]{1,60})["'“”’\x60]|([\p{L}\p{N}_-]{2,40}))`;
-const TYPE = String.raw`\*?\.?[a-z0-9]{1,5}`;
-const FILES = String.raw`(?:[\s-]*(?:files?|dateien))?`;
-/** images (png, jpg) */
-const IN_BRACKETS = new RegExp(`${NAME}\\s*\\(([^()\\n]{1,120})\\)`, 'giu');
-/** images: png, jpg */
-const AFTER_COLON = new RegExp(`${NAME}\\s*[:=]\\s*(${TYPE}${FILES}(?:\\s*(?:,|/|&|and|und)\\s*${TYPE}${FILES})*)(?=\\s*(?:[;.)\\n]|,|$))`, 'giu');
-/** png and jpg into images. Not "12 files in the folder inbox", which says where they are. */
-const INTO = new RegExp(`(?<![\\p{L}\\p{N}])(${TYPE}${FILES}(?:\\s*(?:,|/|&|and|und)\\s*${TYPE}${FILES})*)\\s+(?:into|to|nach|in(?=\\s+(?:den|die|das|einen)\\b)|->|→|=>)\\s+(?:(?:the|a|den|die|das|der|einen|folder|ordner)\\s+)*${NAME}`, 'giu');
-
-/** The types of a list such as "png, .jpg and gif files", or null when a word in it is no file type. */
-function typesIn(list: string): string[] | null {
-  const words = list.replace(/\b(?:files?|dateien)\b/gi, ' ').split(/[,/&\s]+|\b(?:and|und|or|oder)\b/i).map((w) => w.trim()).filter(Boolean);
-  if (!words.length || !words.every((w) => /[a-z]/i.test(w) && new RegExp(`^${TYPE}$`, 'i').test(w))) return null;
-  return words.map((w) => w.replace(/^\*?\./, '').toLowerCase());
+export interface PlainSort {
+  /** The source folder's name (lower case), or null for the selected folder itself. */
+  source: string | null;
+  /** Folder name (lower case) -> its file types, without the dot. */
+  folders: ReadonlyMap<string, ReadonlySet<string>>;
+  /** How many files the request says there are. */
+  count: number | null;
 }
 
-export function sortRuleOf(request: string | null | undefined): SortRule {
-  const rule = new Map<string, Set<string>>();
-  const add = (name: string | undefined, list: string | undefined) => {
-    const types = list ? typesIn(list) : null; const key = name?.trim().toLowerCase();
-    if (!types || !key) return;
-    const set = rule.get(key) ?? new Set<string>(); types.forEach((t) => set.add(t)); rule.set(key, set);
+const TYPES = new Set(('png jpg jpeg gif bmp webp tif tiff svg heic raw ico psd mp3 wav flac ogg m4a aac wma mp4 mkv mov avi wmv webm txt md rtf pdf doc docx odt xls xlsx xlsm ods csv tsv '
+  + 'ppt pptx odp json xml yaml yml html htm css js ts mjs py java log zip rar 7z tar gz exe msi iso epub eml msg ics vcf sql db').split(' '));
+const NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12, zwei: 2, drei: 3, vier: 4, fünf: 5, sechs: 6, sieben: 7, acht: 8, neun: 9, zehn: 10, elf: 11, zwölf: 12 };
+/** Every other word of a plain sorting request. A word that is missing here costs a "checked"; a wrong one would give a false one. */
+const PLAIN = new Set(('sort sorted move moved put organize organise organized the all every each of in into to from by and or with are is its their respective corresponding type types '
+  + 'extension extensions based on according file files folder folders subfolder subfolders directory directories them please inside '
+  + 'sortiere sortieren verschiebe verschieben lege ordne die der das den dem im in nach und oder alle aus von mit ihrem ihrer dateityp typ endung datei dateien ordner ordnern unterordner unterordnern verzeichnis bitte sie sind').split(' '));
+const UNCHANGED = /\bwithout\s+(?:changing|altering|modifying)\s+(?:them|the files|their contents?|anything(?: in them)?)|\b(?:and\s+)?change nothing(?: in them)?|\bdo not change (?:them|the files|their contents?)|\bohne sie zu (?:ver)?ändern|\bändere nichts(?: daran| darin)?/giu;
+
+const N = String.raw`(?:["'“„‘\x60]([^"'“”„‘’\x60\n\\/]{1,60})["'“”’\x60]|([\p{L}\p{N}_-]{2,40}))`;
+const T = String.raw`\*?\.?[a-z0-9]{2,5}`; const F = String.raw`(?:[\s-]*(?:files?|dateien))?`; const AND = String.raw`\s*(?:,|/|&|and|und|or|oder)\s*`;
+const LIST = `${T}${F}(?:${AND}${T}${F})*`;
+const IN_BRACKETS = new RegExp(`${N}\\s*\\(\\s*(${LIST})\\s*\\)`, 'giu');
+const AFTER_COLON = new RegExp(`${N}\\s*:\\s*(${LIST})(?=\\s*(?:[;.\\n]|$))`, 'giu');
+const INTO = new RegExp(`(?<![\\p{L}\\p{N}])(${LIST})\\s+(?:into|to|nach|in(?=\\s+den\\b)|->|→)\\s+(?:(?:the|den)\\s+)?(?:(?:folder|ordner)\\s+)?${N}`, 'giu');
+const SOURCE_AFTER = new RegExp(`\\b(?:folder|directory|ordner|verzeichnis)\\s+${N}`, 'giu');
+const SOURCE_BEFORE = new RegExp(`${N}\\s+(?:folder|directory)\\b`, 'giu');
+
+/** What Core itself wraps around an item's text is not the request. */
+const asked = (text: string) => text.replace(/^(?:List item|Mission step) \d+ of \d+ \(run \w+\)\.\s*/, '').split('\nDo only this item.')[0];
+const typesOf = (list: string) => list.replace(/\b(?:files?|dateien)\b/gi, ' ').split(/[,/&\s]+|\b(?:and|und|or|oder)\b/i).map((w) => w.trim().replace(/^\*?\./, '').toLowerCase()).filter(Boolean);
+
+/** The sorting rule of a plain request, or null for everything that is not understood completely. */
+export function plainSortOf(request: string | null | undefined): PlainSort | null {
+  let text = asked(String(request ?? '')).replace(UNCHANGED, ' ').replace(/\bdone when:/gi, '. ');
+  const folders = new Map<string, Set<string>>(); let bad = false;
+  const take = (re: RegExp, name: (m: RegExpMatchArray) => string | undefined, list: (m: RegExpMatchArray) => string) => {
+    text = text.replace(re, (...a) => {
+      const m = a as unknown as RegExpMatchArray; const key = name(m)?.trim().toLowerCase(); const types = typesOf(list(m));
+      if (!key || !types.length || !types.every((t) => TYPES.has(t))) return m[0];
+      if (PLAIN.has(key)) bad = true;
+      const set = folders.get(key) ?? new Set<string>(); types.forEach((t) => set.add(t)); folders.set(key, set);
+      return ' ';
+    });
   };
-  const text = String(request ?? '');
-  for (const m of text.matchAll(IN_BRACKETS)) add(m[1] ?? m[2], m[3]);
-  for (const m of text.matchAll(AFTER_COLON)) add(m[1] ?? m[2], m[3]);
-  // "Sort the scans into 'letters' (pdf)": where the types are spelled out, a word before "into" is not one more.
-  const spelledOut = new Set(rule.keys());
-  for (const m of text.matchAll(INTO)) if (!spelledOut.has((m[2] ?? m[3] ?? '').trim().toLowerCase())) add(m[2] ?? m[3], m[1]);
-  return rule;
+  take(IN_BRACKETS, (m) => m[1] ?? m[2], (m) => m[3]);
+  take(AFTER_COLON, (m) => m[1] ?? m[2], (m) => m[3]);
+  take(INTO, (m) => m[2] ?? m[3], (m) => m[1]);
+  if (bad || !folders.size) return null;
+  // One type in two folders is no rule.
+  const all = [...folders.values()].flatMap((s) => [...s]);
+  if (new Set(all).size !== all.length) return null;
+
+  const sources = new Set<string>();
+  const source = (quoted: string | undefined, bare: string | undefined): boolean => {
+    const name = (quoted ?? bare ?? '').trim().toLowerCase();
+    if (!name || (!quoted && (PLAIN.has(name) || name in NUMBERS)) || folders.has(name)) return false;
+    sources.add(name); return true;
+  };
+  for (const re of [SOURCE_AFTER, SOURCE_BEFORE]) text = text.replace(re, (...a) => (source(a[1] as string, a[2] as string) ? ' folder ' : a[0] as string));
+  if (sources.size > 1) return null;
+  const [only] = sources;
+
+  const counts = new Set<number>();
+  text = text.replace(/(?<![\p{L}\p{N}.])(\d{1,5}|\p{L}+)\s+(?=(?:files?|dateien)\b)/giu, (whole, n: string) => {
+    const value = /^\d/.test(n) ? Number(n) : NUMBERS[n.toLowerCase()];
+    if (value === undefined) return whole; counts.add(value); return ' ';
+  });
+  if (counts.size > 1) return null;
+  text = text.replace(/(?<![\p{L}\p{N}.])(\d{1,3}|\p{L}+)\s+(?=(?:sub)?folders\b|unterordner\b)/giu, (whole, n: string) => (Number(n) === folders.size || NUMBERS[n.toLowerCase()] === folders.size ? ' ' : whole));
+
+  // Whatever is left must be plain: known words, and the folders already named.
+  const known = (w: string) => PLAIN.has(w) || folders.has(w) || w === only;
+  for (const q of text.matchAll(/["'“„‘\x60]([^"'“”„‘’\x60\n]{1,60})["'“”’\x60]/gu)) if (!known(q[1].trim().toLowerCase())) return null;
+  for (const name of [...folders.keys(), ...(only ? [only] : [])].filter((k) => /[^\p{L}\p{N}_-]/u.test(k))) text = text.toLowerCase().split(name).join(' ');
+  if (!text.split(/[\s,.;:"'“”„‘’\x60]+/).filter(Boolean).every((w) => known(w.toLowerCase()))) return null;
+  return { source: only ?? null, folders, count: [...counts][0] ?? null };
 }
 
-const typeOf = (file: string) => path.win32.extname(file).slice(1).toLowerCase();
-const wordIn = (text: string, word: string) => new RegExp(`(?<![\\p{L}\\p{N}_-])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-])`, 'iu').test(text);
+const typeOf = (file: string) => path.extname(file).slice(1).toLowerCase();
+const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const folderOf = (sort: PlainSort, selected: string) => (sort.source ? path.join(selected, sort.source) : selected);
 
-/** This one move is what the request's rule says: out of a folder it names, into the subfolder it names for this type, under the same name. */
-export function moveFollowsRule(from: string, to: string, request: string | null | undefined): boolean {
-  const source = path.win32.dirname(from); const target = path.win32.dirname(to);
-  if (path.win32.basename(from).toLowerCase() !== path.win32.basename(to).toLowerCase()) return false;
-  if (path.win32.dirname(target).toLowerCase() !== source.toLowerCase()) return false;
-  if (!wordIn(String(request ?? ''), path.win32.basename(source))) return false;
-  return sortRuleOf(request).get(path.win32.basename(target).toLowerCase())?.has(typeOf(from)) ?? false;
+/** This move is one the plain request spells out: out of its one source folder, under the same name, into the subfolder for its type. */
+export function moveFollowsRule(from: string, to: string, request: string | null | undefined, selectedFolder: string | null | undefined): boolean {
+  const sort = selectedFolder && path.isAbsolute(from) && path.isAbsolute(to) ? plainSortOf(request) : null;
+  if (!sort) return false;
+  const source = folderOf(sort, selectedFolder!);
+  return same(path.dirname(from), source) && same(path.dirname(path.dirname(to)), source) && path.basename(from) === path.basename(to)
+    && (sort.folders.get(path.basename(path.dirname(to)).toLowerCase())?.has(typeOf(from)) ?? false);
 }
 
-/**
- * The whole folder follows the rule now: no file of a named type is left loose, every named subfolder holds only its types, and when the
- * request says how many files there are, that many are sorted. Null when it does not (or cannot be read); otherwise what was counted.
- */
-export function folderFollowsRule(from: string, to: string, request: string | null | undefined): string | null {
-  if (!moveFollowsRule(from, to, request)) return null;
-  const rule = sortRuleOf(request); const folder = path.dirname(from);
-  const filesIn = (dir: string) => fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isFile()).map((e) => e.name);
-  try {
-    const types = new Set([...rule.values()].flatMap((s) => [...s]));
-    if (filesIn(folder).some((f) => types.has(typeOf(f)))) return null;
-    const counted: string[] = []; let total = 0;
-    for (const sub of fs.readdirSync(folder, { withFileTypes: true }).filter((e) => e.isDirectory())) {
-      const allowed = rule.get(sub.name.toLowerCase());
-      if (!allowed) continue;
-      const files = filesIn(path.join(folder, sub.name));
-      if (files.some((f) => !allowed.has(typeOf(f)))) return null;
-      total += files.length; counted.push(`${sub.name} ${files.length}`);
-    }
-    const said = String(request).match(/(?<![\p{L}\p{N}.])(\d{1,5})\s+(?:[\p{L}-]+\s+){0,2}?(?:files?|dateien|photos?|pictures?|fotos?|bilder|documents?|dokumente)\b/iu);
-    if (said && Number(said[1]) !== total) return null;
-    return `${total} files sorted: ${counted.join(', ')}`;
-  } catch { return null; }
+/** Watches the moves of one turn: the folder as it was before the first one, and what became of it. */
+export class SortWatch {
+  private before: Map<string, { size: number; time: number }> | null = null;
+  private broken = false;
+  private readonly sort: PlainSort | null;
+  constructor(private readonly request: string, private readonly selected: string | null) { this.sort = selected ? plainSortOf(request) : null; }
+
+  /** Call right before a file is moved. */
+  start(): void {
+    if (!this.sort || this.before || this.broken) return;
+    try {
+      const folder = folderOf(this.sort, this.selected!); const found = new Map<string, { size: number; time: number }>();
+      for (const e of fs.readdirSync(folder, { withFileTypes: true })) {
+        if (e.isFile()) { const s = fs.statSync(path.join(folder, e.name)); found.set(e.name, { size: s.size, time: s.mtimeMs }); }
+        // A folder that is there already may hold files the request also means, or files of an earlier try: Core cannot count those.
+        else if (e.isDirectory() && fs.readdirSync(path.join(folder, e.name)).length) this.broken = true;
+        else if (!e.isDirectory()) this.broken = true;
+      }
+      this.before = found;
+    } catch { this.broken = true; }
+  }
+
+  /** The move's own check, with what this adds: it follows the rule, and (after the last one) the whole folder does. */
+  done(v: CallVerification, plan: { from: string; to: string }): CallVerification {
+    if (!this.sort) return v;
+    if (!v.ok || !this.before || !moveFollowsRule(plan.from, plan.to, this.request, this.selected)) { this.broken = true; return v; }
+    const sorted = this.broken ? null : this.complete();
+    return { ...v, checks: [...v.checks, { name: 'place_as_requested', ok: true }, ...(sorted ? [{ name: 'folder_sorted_as_requested', ok: true, detail: sorted }] : [])] };
+  }
+
+  private complete(): string | null {
+    const sort = this.sort!; const folder = folderOf(sort, this.selected!); const before = this.before!;
+    if (!before.size || (sort.count !== null && sort.count !== before.size)) return null;
+    try {
+      const per = new Map<string, number>(); const inside = fs.readdirSync(folder, { withFileTypes: true });
+      if (inside.some((e) => !e.isDirectory() || !sort.folders.has(e.name.toLowerCase()))) return null; // something is left, or a folder nobody asked for
+      const held = inside.flatMap((d) => fs.readdirSync(path.join(folder, d.name), { withFileTypes: true }).map((e) => ({ sub: d.name, e })));
+      if (held.length !== before.size) return null;
+      for (const { sub, e } of held) {
+        const was = before.get(e.name); const now = e.isFile() ? fs.statSync(path.join(folder, sub, e.name)) : null;
+        if (!was || !now || now.size !== was.size || now.mtimeMs !== was.time || !sort.folders.get(sub.toLowerCase())!.has(typeOf(e.name))) return null;
+        per.set(sub, (per.get(sub) ?? 0) + 1);
+      }
+      return `${before.size} files sorted: ${[...per].map(([k, n]) => `${k} ${n}`).join(', ')}`;
+    } catch { return null; }
+  }
 }
