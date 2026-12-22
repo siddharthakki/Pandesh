@@ -11,12 +11,13 @@
  *
  * Kinds follow Core's own detection so a mismatch is caught here, in plain
  * words, instead of as a rejected upload later: images (PNG/JPEG/GIF/WebP),
- * PDF and DOCX documents, audio (WAV/MP3/OGG/FLAC) and text-like files.
+ * PDF, DOCX and XLSX documents, audio (WAV/MP3/OGG/FLAC) and text-like files.
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_TURN, type AttachmentKind } from '../../../../core/shared/wireTypes';
+import { spreadsheetMime } from '../../../../core/attachments/spreadsheetKind';
 
 export interface StagedAttachmentView {
   id: string;
@@ -39,18 +40,18 @@ export class AttachmentStagingError extends Error {
 
 const EXTENSION_KIND: Record<string, AttachmentKind> = {
   '.png': 'image', '.jpg': 'image', '.jpeg': 'image', '.gif': 'image', '.webp': 'image',
-  '.pdf': 'document', '.docx': 'document',
+  '.pdf': 'document', '.docx': 'document', '.xlsx': 'document', '.xlsm': 'document',
   '.wav': 'audio', '.mp3': 'audio', '.ogg': 'audio', '.flac': 'audio',
 };
 
 const BLOCKED_EXTENSIONS = new Set([
-  '.exe', '.dll', '.msi', '.bat', '.cmd', '.ps1', '.com', '.scr', '.zip', '.7z', '.rar', '.iso', '.bin', '.dmg', '.doc', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.exe', '.dll', '.msi', '.bat', '.cmd', '.ps1', '.com', '.scr', '.zip', '.7z', '.rar', '.iso', '.bin', '.dmg', '.doc', '.xls', '.xlsb', '.ppt', '.pptx',
 ]);
 
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
 const JPEG = Buffer.from([0xff, 0xd8, 0xff]);
 
-export const SUPPORTED_ATTACHMENTS_HINT = 'Images (PNG, JPG, GIF, WebP), PDF or Word (.docx) documents, audio (WAV, MP3, OGG, FLAC) and plain-text or code files.';
+export const SUPPORTED_ATTACHMENTS_HINT = 'Images (PNG, JPG, GIF, WebP), PDF, Word (.docx) or Excel (.xlsx) documents, audio (WAV, MP3, OGG, FLAC) and plain-text or code files.';
 
 /** Kind and MIME for a file from its name and first bytes; throws a plain-language refusal for anything unsupported. */
 export function classifyAttachment(name: string, head: Buffer): { kind: AttachmentKind; mimeType: string } {
@@ -67,6 +68,11 @@ export function classifyAttachment(name: string, head: Buffer): { kind: Attachme
   if (head.subarray(0, 5).toString('ascii') === '%PDF-') return { kind: 'document', mimeType: 'application/pdf' };
   if (ext === '.docx' && head.length >= 4 && head.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))) {
     return { kind: 'document', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+  }
+  const spreadsheet = spreadsheetMime(head, ext);
+  if (spreadsheet) {
+    if (!starts(Buffer.from([0x50, 0x4b]))) throw new AttachmentStagingError(`"${name}" is protected with a password or is an old Excel format, so it was not attached. Open it in Excel, save it as .xlsx without a password, then attach that copy.`);
+    return { kind: 'document', mimeType: spreadsheet };
   }
   if (head.length >= 12 && head.subarray(0, 4).toString('ascii') === 'RIFF' && head.subarray(8, 12).toString('ascii') === 'WAVE') return { kind: 'audio', mimeType: 'audio/wav' };
   if (head.subarray(0, 3).toString('ascii') === 'ID3' || (head.length >= 2 && head[0] === 0xff && (head[1] & 0xe0) === 0xe0)) return { kind: 'audio', mimeType: 'audio/mpeg' };

@@ -8,6 +8,8 @@
  */
 import * as fs from 'node:fs/promises';
 import type { DocumentExtractionResult, DocumentExtractionSection } from '../shared/wireTypes';
+import { isSpreadsheetMime } from './spreadsheetKind';
+import { readSpreadsheet } from './spreadsheetText';
 
 /**
  * pdfjs-dist's Node ("legacy") build creates a module-level
@@ -191,5 +193,10 @@ async function extractDocx(filePath: string): Promise<DocumentExtractionResult> 
 export async function extractDocument(filePath: string, mimeType: string): Promise<DocumentExtractionResult | null> {
   if (mimeType === 'application/pdf') return extractPdf(filePath);
   if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return extractDocx(filePath);
+  if (isSpreadsheetMime(mimeType)) {
+    // One section per sheet.
+    const { sections } = buildSections((await readSpreadsheet(filePath)).map((text) => ({ page: null, text })));
+    return { engine: 'exceljs', pageCount: null, sections, extractedAt: new Date().toISOString() };
+  }
   return null;
 }

@@ -13,7 +13,8 @@ async function bundle() {
     target: 'node24',
     outfile: path.join(desktopRoot, 'out', 'main.js'),
     sourcemap: true,
-    external: ['electron', '@xenova/transformers', 'onnxruntime-web', 'onnxruntime-node', 'sharp'],
+    // @aws-sdk/client-s3: as in esbuild.core.js, only for opening a zip from S3 (unzipper, via exceljs), which Pandesh never does.
+    external: ['electron', '@xenova/transformers', 'onnxruntime-web', 'onnxruntime-node', 'sharp', '@aws-sdk/client-s3'],
     logLevel: 'info',
   });
   await esbuild.build({
