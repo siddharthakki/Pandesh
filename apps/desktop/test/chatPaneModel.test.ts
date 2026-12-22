@@ -5,17 +5,18 @@ import { asideOpen } from '../renderer-v2/src/chatPaneModel';
 import { followsSelection, windowConversation } from '../renderer-v2/src/chatWorkspace';
 import { approvalBelongsHere } from '../renderer-v2/src/chatModel';
 
-const base = { forcedOpen: false, longRun: true, failedRun: false, closedForThisTask: false, hasContent: true, decisionPending: false, overlays: true };
+const base = { forcedOpen: false, hasContent: true, decisionPending: false, overlays: true };
 
 describe('Activity pane vs a pending approval (owner 2026-12-18, Room #506)', () => {
-  it('opens by itself on a long run with nothing to decide', () => {
-    expect(asideOpen(base)).toBe(true);
+  it('is closed until the owner asks for it', () => {
+    expect(asideOpen(base)).toBe(false);
+    expect(asideOpen({ ...base, overlays: false })).toBe(false);
+    expect(asideOpen({ ...base, forcedOpen: true })).toBe(true);
   });
   it('never covers the Allow / Don\'t allow bar in the panda panel or a capsule', () => {
-    expect(asideOpen({ ...base, decisionPending: true })).toBe(false);
     expect(asideOpen({ ...base, decisionPending: true, forcedOpen: true })).toBe(false);
   });
-  it('in the wide window a pending decision does not open the pane by itself, but the owner may open it', () => {
+  it('in the wide window the owner may open it beside a pending decision', () => {
     expect(asideOpen({ ...base, overlays: false, decisionPending: true })).toBe(false);
     expect(asideOpen({ ...base, overlays: false, decisionPending: true, forcedOpen: true })).toBe(true);
   });
