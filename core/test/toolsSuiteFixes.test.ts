@@ -92,7 +92,7 @@ describe('B5: the mission roster says which specialists can run commands', () =>
     const roster = missionRoster(db);
     expect(roster.find((r) => r.id === 'coding')?.canRunCommands).toBe(true);
     expect(roster.find((r) => r.id === 'operations')?.canRunCommands).toBe(false);
-    expect(roster.find((r) => r.id === 'reviewer')?.canRunCommands).toBe(true);
+    expect(roster.find((r) => r.id === 'reviewer')?.canRunCommands).toBe(false); // it re-runs tests as a check; work that needs a command is not for it
   });
   it('a build without run_checks marks even coding as unable', () => {
     expect(missionRoster(db, ['read_file', 'write_file', 'list_directory']).find((r) => r.id === 'coding')?.canRunCommands).toBe(false);

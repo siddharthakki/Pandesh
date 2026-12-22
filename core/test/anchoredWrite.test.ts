@@ -13,13 +13,13 @@ describe('U-13/H10: anchored write_file', () => {
   it('builds the whole new text from one exact anchor and keeps the rest', () => {
     const p = file('a.py', 'def a():\n    return 1\n\ndef b():\n    return 2\n');
     const r = anchoredWriteContent(p, '    return 2', '    return 3', 'a.py');
-    expect(r).toEqual({ ok: true, content: 'def a():\n    return 1\n\ndef b():\n    return 3\n' });
+    expect(r).toEqual({ ok: true, content: 'def a():\n    return 1\n\ndef b():\n    return 3\n', matched: 'exact' });
   });
 
   it('matches a Windows file with \\r\\n line ends and keeps them', () => {
     const p = file('w.txt', 'one\r\ntwo\r\nthree\r\n');
     const r = anchoredWriteContent(p, 'two\nthree', 'TWO\nTHREE', 'w.txt');
-    expect(r).toEqual({ ok: true, content: 'one\r\nTWO\r\nTHREE\r\n' });
+    expect(r).toEqual({ ok: true, content: 'one\r\nTWO\r\nTHREE\r\n', matched: 'exact' });
   });
 
   it('refuses a missing, repeated or absent anchor and says why, with the file region when it missed', () => {
@@ -42,7 +42,7 @@ describe('U-13/H10: anchored write_file', () => {
 
   it('an empty replace removes the anchored text', () => {
     const p = file('d.txt', 'keep\nDROP ME\nkeep too\n');
-    expect(anchoredWriteContent(p, 'DROP ME\n', '', 'd.txt')).toEqual({ ok: true, content: 'keep\nkeep too\n' });
+    expect(anchoredWriteContent(p, 'DROP ME\n', '', 'd.txt')).toEqual({ ok: true, content: 'keep\nkeep too\n', matched: 'exact' });
   });
 });
 

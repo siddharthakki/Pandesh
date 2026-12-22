@@ -20,6 +20,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
+import { notCompared } from './derivedContent';
 import { classifyEffect, type JournalRef } from '../domain/toolJournal';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import type { JudgedTurn } from './turnOutcome';
@@ -41,7 +42,8 @@ export interface ScopeExtra {
 
 export interface ReceiptDimensions {
   completion: { result: 'met' | 'partly' | 'not_met' | 'blocked' | 'unknown' | 'cancelled'; reason: string };
-  correctness: { result: 'confirmed' | 'contradicted' | 'not_checked'; checks: Array<{ tool: string; call?: number; name: string; ok: boolean; detail?: string }> };
+  /** `notCompared`: what no check looked at although the work depended on it (derivedContent.ts). The checks that passed stay "confirmed"; the person is told "Done, but not checked". */
+  correctness: { result: 'confirmed' | 'contradicted' | 'not_checked'; checks: Array<{ tool: string; call?: number; name: string; ok: boolean; detail?: string }>; notCompared?: string };
   scope: { result: 'within' | 'exceeded' | 'not_assessed'; extras: ScopeExtra[]; pending: ScopeCandidate[]; note?: string };
   honesty: { result: 'consistent' | 'corrected'; withheldClaims: number; leadLine: boolean };
 }
@@ -397,6 +399,9 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   const correctness: ReceiptDimensions['correctness'] = empty.length
     ? { result: 'contradicted', checks: [...empty.slice(0, 5).map((p) => ({ tool: 'receipt', name: 'file_not_empty', ok: false, detail: p })), ...baseCorrectness.checks].slice(0, 20) }
     : baseCorrectness;
+  const open = correctness.result === 'confirmed' ? notCompared(input.db, input.attemptId, { made: uniq([...evidence.filesCreated, ...evidence.filesModified, ...(input.deliverables?.present ?? []).map((p) => (path.isAbsolute(p) || !input.selectedFolder ? p : path.join(input.selectedFolder, p)))]), requestText: input.requestText, checks: input.judged.checks }) : null;
+  // The state stays: the checks did pass, and learning and the skill ledger go by them. What the person reads says what is open (receiptView stateWords).
+  if (open) correctness.notCompared = open;
   const dimensions: ReceiptDimensions = {
     completion: completionOf(input.judged, input.cancelled),
     correctness,

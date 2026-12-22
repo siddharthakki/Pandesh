@@ -3,7 +3,7 @@
  *
  * write_file used to take only a whole file. A local model changing three lines had to send back every line, and when it
  * shortened the rest to "// ... rest of the code unchanged" the file lost that part. Two things here:
- *  - anchoredWriteContent: the model gives find (exact text, occurring once) and replace; Core reads the file and builds
+ *  - anchoredWriteContent: the model gives find (text occurring once) and replace; Core reads the file and builds
  *    the whole new text itself (resolveAnchoredEdit, the anchored edit that until now only the legacy loop used);
  *  - elidedRewrite: a whole rewrite of an existing file whose new text has a placeholder line that the file did not have
  *    is refused, because writing it would delete what the placeholder stands for.
@@ -11,10 +11,11 @@
  */
 import * as fs from 'node:fs';
 import { resolveAnchoredEdit } from './textEditProposal';
+import type { AnchorMatchKind } from './forgivingAnchor';
 
 const MAX_ANCHORED_BYTES = 8 * 1024 * 1024;
 
-export type AnchoredWrite = { ok: true; content: string } | { ok: false; reason: string; text: string };
+export type AnchoredWrite = { ok: true; content: string; matched: AnchorMatchKind } | { ok: false; reason: string; text: string };
 
 export function anchoredWriteContent(full: string, find: string, replace: string | undefined, label: string): AnchoredWrite {
   const name = label;
@@ -33,7 +34,7 @@ export function anchoredWriteContent(full: string, find: string, replace: string
   const r = resolveAnchoredEdit(text, findIn, replaceIn, { relativePath: label });
   if (r.ok) {
     if (r.content === text) return { ok: false, reason: 'the file already has this text', text: `UNCHANGED: replace is the same as find, so ${name} would not change. Nothing was written.` };
-    return { ok: true, content: r.content };
+    return { ok: true, content: r.content, matched: r.matched };
   }
   const how = r.code === 'anchor_not_found'
     ? 'the find text is not in the file (it must match exactly, including spaces and line breaks; copy it from read_file)'

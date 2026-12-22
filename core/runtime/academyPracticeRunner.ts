@@ -16,13 +16,15 @@ import { archiveConversation, createConversation } from '../domain/conversations
 import { activeFolderAutoGrants, folderAutoRefusal, setFolderAuto } from '../domain/permissionModes';
 import { getSkillLearningMode } from '../domain/skillLearningMode';
 import { submitRequest } from '../domain/submission';
-import { beginPracticeTurn } from '../platform/skills/practiceTurns';
+import { beginPracticeTurn, PRACTICE_ACTOR } from '../platform/skills/practiceTurns';
 import { listLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily } from './academyExercises';
 import { DEFAULT_PRACTICE_LIMITS, practiseFamily, PRACTICE_LIMIT_CAPS, PRACTICE_TOOLS, type PracticeDeps, type PracticeLimits, type PracticeReport, type TurnCall, type TurnRecord } from './academyPractice';
 import { defaultGpuBusy } from './academyRoutine';
+import { engineAwareChat } from './inference/engineChat';
+import { defaultOllamaUrl } from './inference/gatewayConfig';
 
-export const PRACTICE_ACTOR = 'core:academy_practice';
+export { PRACTICE_ACTOR };
 const SETTING_KEY = 'academy.practice';
 const TURN_LIMIT_MS = 6 * 60_000;
 /** How long after the person's last message practice may start. */
@@ -41,6 +43,7 @@ export interface PracticeRunnerOptions {
   /** The local model a turn runs on (the person's current choice), or null when none can be used. */
   model: () => string | null;
   gpuBusy?: () => string | null | Promise<string | null>;
+  askModel?: PracticeDeps['askModel'];
   home?: string;
   pollMs?: number;
 }
@@ -66,7 +69,7 @@ export function cleanPractice(db: CoreDatabase, dataDir: string, home?: string):
 
 export class AcademyPractice {
   private readonly conversations = new Set<string>();
-  private running: { family: string; startedAt: string; attemptId: string | null; stopReason: string | null } | null = null;
+  private running: { family: string; startedAt: string; attemptId: string | null; stopReason: string | null; askAbort: AbortController } | null = null;
   private last: PracticeReport | null = null;
   constructor(private readonly o: PracticeRunnerOptions) { this.clean(); }
 
@@ -87,6 +90,7 @@ export class AcademyPractice {
   stop(reason: string): boolean {
     if (!this.running) return false;
     this.running.stopReason ??= reason;
+    this.running.askAbort.abort();
     if (this.running.attemptId) this.o.executor.cancel(this.running.attemptId);
     return true;
   }
@@ -108,7 +112,7 @@ export class AcademyPractice {
   }
 
   /** Starts one family in the background. Throws when it may not start; the result is in status() and in the report file. */
-  start(input: { family: string; /** The learned draft to examine; without one practice only measures (or goes on with an unfinished exam). */ draft?: string; /** Only measure this many throwaway draws. */ measure?: number; limits?: Partial<PracticeLimits>; /** Start although the person wrote less than five minutes ago (they asked for it just now). */ now?: boolean }): { family: string; done: Promise<PracticeReport> } {
+  start(input: { family: string; /** The learned draft to examine; without one Pandesh practises and writes its own (or goes on with an unfinished exam). */ draft?: string; /** Only measure this many throwaway draws. */ measure?: number; limits?: Partial<PracticeLimits>; /** Start although the person wrote less than five minutes ago (they asked for it just now). */ now?: boolean }): { family: string; done: Promise<PracticeReport> } {
     const refuse = (message: string): never => { throw new CoreError('conflict', message); };
     const family = exerciseFamily(input.family);
     if (!family) throw new CoreError('invalid_request', `practice must be one of ${EXERCISE_FAMILIES.map((f) => f.id).join(', ')}`);
@@ -125,10 +129,11 @@ export class AcademyPractice {
     if (busy) refuse(busy);
     const limit = (k: keyof PracticeLimits) => Math.min(PRACTICE_LIMIT_CAPS[k], Math.max(1, Math.floor(Number(input.limits?.[k]) || DEFAULT_PRACTICE_LIMITS[k])));
     this.clean();
-    this.running = { family: family.id, startedAt: new Date(startedMs).toISOString(), attemptId: null, stopReason: null };
+    this.running = { family: family.id, startedAt: new Date(startedMs).toISOString(), attemptId: null, stopReason: null, askAbort: new AbortController() };
     const deps: PracticeDeps = {
       folder: (name) => this.folder(name),
       runTurn: (t) => this.turn(t, model!, startedMs),
+      askModel: this.o.askModel ?? ((q) => this.ask(q, model!)),
       // Asked between turns, when Pandesh's own model is idle: other work on the card then shows.
       gate: async () => this.inTheWay(startedMs) ?? (await (this.o.gpuBusy ?? defaultGpuBusy)()) ?? this.inTheWay(startedMs),
       now: () => new Date(), model: model!,
@@ -181,7 +186,7 @@ export class AcademyPractice {
         return s;
       });
       attemptId = submitted.attempt.id;
-      end = beginPracticeTurn(attemptId, { candidateDir: input.candidate?.dir ?? null, supersedes: input.candidate?.supersedes ?? null });
+      end = beginPracticeTurn(attemptId, { candidateDir: input.candidate?.dir ?? null, supersedes: input.candidate?.supersedes ?? null, onlyModel: model });
       if (this.running) this.running.attemptId = attemptId;
       timer = setInterval(() => {
         stopped ??= this.inTheWay(since);
@@ -189,7 +194,7 @@ export class AcademyPractice {
         if (stopped || late) executor.cancel(attemptId);
       }, this.o.pollMs ?? 500);
       await executor.execute(attemptId, { workingDirectory: input.folder }).catch(() => { /* recorded on the attempt; the files decide */ });
-      stopped ??= this.running?.stopReason ?? null;
+      stopped ??= this.running?.stopReason ?? this.otherModel(attemptId, model);
     } finally {
       clearInterval(timer); end();
       if (this.running) this.running.attemptId = null;
@@ -197,6 +202,12 @@ export class AcademyPractice {
       try { archiveConversation(db, conversation.id, { actor: PRACTICE_ACTOR }); } catch { /* it stays in the list */ }
     }
     return { attemptId, model, calls: this.calls(attemptId), seconds: Math.round((Date.now() - began) / 100) / 10, stopped, skills: this.skills(attemptId) };
+  }
+
+  /** A run that another model did, or did part of, measures nothing: it is not counted. */
+  private otherModel(attemptId: string, model: string): string | null {
+    const other = this.o.db.get<{ m: string }>("SELECT COALESCE(actualModel, requestedModel) AS m FROM model_invocations WHERE attemptId = ? AND status = 'succeeded' AND COALESCE(actualModel, requestedModel) <> ? LIMIT 1", [attemptId, model]);
+    return other ? `another model answered (${other.m})` : null;
   }
 
   private calls(attemptId: string): TurnCall[] {
@@ -211,5 +222,16 @@ export class AcademyPractice {
       const row = this.o.db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE eventType = 'skills_selected' AND entityId = ? LIMIT 1", [attemptId]);
       return row ? ((JSON.parse(row.metadata) as { ids?: string[] }).ids ?? []) : [];
     } catch { return []; }
+  }
+
+  private async ask(q: { system: string; user: string; schema: unknown }, model: string): Promise<unknown> {
+    const signal = AbortSignal.any([this.running?.askAbort.signal ?? new AbortController().signal, AbortSignal.timeout(240_000)]);
+    const res = await engineAwareChat(fetch, `${defaultOllamaUrl().replace(/\/$/, '')}/api/chat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+      body: JSON.stringify({ model, stream: false, think: false, format: q.schema, options: { temperature: 0.3, num_ctx: 32_768 }, messages: [{ role: 'system', content: q.system }, { role: 'user', content: q.user.slice(0, 60_000) }] }),
+    });
+    if (!res.ok) throw new Error(`the local model answered ${res.status}`);
+    const text = ((await res.json()) as { message?: { content?: string } }).message?.content ?? '';
+    return JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
   }
 }

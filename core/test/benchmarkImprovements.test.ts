@@ -92,7 +92,7 @@ describe('resolveAnchoredEdit (P3)', () => {
 
   it('still applies a resolvable anchor exactly', () => {
     const resolved = resolveAnchoredEdit('line one\nline two\n', 'line two', 'line 2');
-    expect(resolved).toEqual({ ok: true, content: 'line one\nline 2\n' });
+    expect(resolved).toEqual({ ok: true, content: 'line one\nline 2\n', matched: 'exact' });
   });
 });
 

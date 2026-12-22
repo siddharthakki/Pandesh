@@ -8,6 +8,7 @@ import { createConversation } from '../domain/conversations';
 import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
+import { PRACTICE_ACTOR } from '../platform/skills/practiceTurns';
 import { findPriorSuccess, priorSuccessFact, subjectWords } from '../runtime/priorSuccess';
 
 let dir: string;
@@ -58,6 +59,12 @@ describe('priorSuccess: reuse what Core verified before', () => {
     turn('Order pizza for dinner tonight', 'verified', [['browser_open', 'succeeded']]);
     const self = turn('Merge the PDFs in my invoices folder into one file', 'verified', [['create_document', 'succeeded']]);
     expect(findPriorSuccess(db, 'Merge the PDFs in my invoices folder into one file', { excludeRequestId: self })).toBeNull();
+  });
+
+  it('never takes an Academy practice turn as something that worked, by its event or by its receipt', () => {
+    const id = turn('Write the quarterly report from the sales files', 'verified', [['write_file', 'succeeded']]); const ask = () => findPriorSuccess(db, 'Write a quarterly report from my sales files');
+    db.run("INSERT INTO attempt_receipts (attemptId, requestId, conversationId, state, dimensionsJson, evidenceJson, schemaVersion, judgedAt, updatedAt) SELECT a.id, r.id, r.conversationId, 'VERIFIED', '{}', '{}', 1, a.createdAt, a.createdAt FROM attempts a JOIN requests r ON r.id = a.requestId WHERE r.id = ?", [id]);
+    expect(ask()).not.toBeNull(); db.run('UPDATE requests SET clientId = ? WHERE id = ?', [PRACTICE_ACTOR, id]); expect(ask()).toBeNull();
   });
 
   it('needs a tool the main assistant ran itself; a verified turn with no successful chief tool is skipped', () => {

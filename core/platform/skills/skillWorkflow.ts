@@ -35,7 +35,7 @@ export interface SkillWorkflow {
   signature: string;
   tags: string[];
   steps: WorkflowStep[];
-  provenance: { origin: 'learned'; attemptIds: string[]; models: string[]; firstLearnedAt: string; lastLearnedAt: string };
+  provenance: { /** learned: the tool order of a verified turn. practice, recovery: a lesson in words (practiceSkill.ts). hermes: brought in as text (hermesSkillDrafts.ts). */ origin: 'learned' | 'practice' | 'recovery' | 'hermes'; attemptIds: string[]; models: string[]; firstLearnedAt: string; lastLearnedAt: string };
   counters: { learned: number };
   /** Always empty: a learned skill asks for no capability. */
   requires: string[];
@@ -44,9 +44,21 @@ export interface SkillWorkflow {
   promotion: { offers: number };
   /** Set when the ledger sent an active skill back to a draft because it kept failing; cleared when it is turned on again. */
   needsRepair?: { at: string; reason: string };
-  /** Set once the draft took an exam (skillExam.ts): the runs that decided about it. */
+  /** Set by an exam (skillExam.ts: the runs that decided about it), and by the practice that wrote the skill. */
+  /** A skill in words: the lesson as it was accepted, for the next version to improve. */
+  lesson?: Lesson;
+  /** Only on a lesson from real work: its proven events, and whether the local model has put them into words yet. */
+  recovery?: { events: LessonEvent[]; written: boolean; tries: number };
+  /** Only on a skill brought in from elsewhere: lines of the original that were not taken over. For the person to see, never for the model. */
+  leftOut?: string[];
   practice?: { family: string; status: PracticeStatus; /** The first exam. */ nomination?: PracticeValidation; /** The confirming exam on fresh draws. */ confirmation?: PracticeValidation };
 }
+
+/** A mistake that really happened, and the way out that really worked. */
+export interface Pitfall { mistake: string; fix: string }
+export interface Lesson { title: string; appliesWhen: string[]; excludes: string[]; rules: string[]; steps: string[]; /** How to prove that it is done. */ check: string[]; pitfalls: Pitfall[] }
+/** One thing Core's records show went wrong and was put right. `words`: the error message, plain working words only (lessonWords.ts). */
+export interface LessonEvent { key: string; mistake: string; fix: string; words?: string; /** What Core really checked once it was put right, in fixed words. "Verified" alone says less than it sounds: a file can be saved exactly as written and be wrong. */ checked?: string[] }
 
 export type PracticeStatus = 'candidate' | 'nominated' | 'active' | 'rejected';
 /** Pairs of the same task without and with the skill; signTestP is the exact one-sided sign test over wins and losses (ties say nothing). */
@@ -83,12 +95,6 @@ export function listLearned(dataDir: string | undefined): StoredWorkflow[] {
     }
   }
   return out.sort((a, b) => a.id.localeCompare(b.id));
-}
-
-export function learnedAttemptIds(dataDir: string | undefined): Set<string> {
-  const ids = new Set<string>();
-  for (const l of listLearned(dataDir)) for (const a of l.workflow.provenance.attemptIds) ids.add(a);
-  return ids;
 }
 
 const jaccard = (a: ReadonlySet<string>, b: ReadonlySet<string>): number => {
@@ -176,14 +182,16 @@ function writeJson(file: string, value: unknown): void { fs.writeFileSync(file, 
  */
 export function saveLearned(dataDir: string, c: LearnedCandidate): SaveResult {
   const existing = listLearned(dataDir);
-  if (existing.some((e) => e.workflow.provenance.attemptIds.includes(c.attemptId))) {
-    const e = existing.find((x) => x.workflow.provenance.attemptIds.includes(c.attemptId))!;
+  const e = existing.find((x) => x.workflow.provenance.origin !== 'recovery' && x.workflow.provenance.attemptIds.includes(c.attemptId)); // a lesson from the same attempt is another matter
+  if (e) {
     return { ok: true, action: 'counted', id: e.id, location: e.location, version: e.workflow.version, detail: 'this attempt was already learned' };
   }
   const signature = signatureOf(c.steps);
   const tags = tagsOf(c.generalizedRequest);
   const hinted = c.familyHint ? existing.find((e) => e.id === c.familyHint && e.location === 'skill') ?? null : null;
-  const family = hinted ?? findFamily(existing, { signature, tags, steps: c.steps });
+  // A lesson in words is not replaced by a bare list of tools: a verified turn that followed one has nothing to add.
+  if (hinted && hinted.workflow.provenance.origin !== 'learned') return { ok: true, action: 'counted', id: hinted.id, location: 'skill', version: hinted.workflow.version, detail: 'the turn followed a lesson; there is nothing to add' };
+  const family = hinted ?? findFamily(existing.filter((e) => e.workflow.provenance.origin === 'learned'), { signature, tags, steps: c.steps });
   const attemptIds = (prior: string[]) => [...prior, c.attemptId].slice(-MAX_ATTEMPT_IDS);
   const models = (prior: string[]) => [...new Set([...prior, c.model].filter(Boolean))].slice(-5);
 
@@ -276,4 +284,31 @@ export function demoteLearned(dataDir: string, id: string, why: 'manual' | 'ledg
   if (why === 'ledger') writeJson(path.join(to, WORKFLOW_FILE), { ...w, needsRepair: { at: new Date().toISOString(), reason: 'it failed more often than it worked' } });
   resetSkillCache();
   return { ok: true, detail: `"${id}" went back to a draft` };
+}
+
+/**
+ * A replaced version comes back: the skill that keeps failing goes to the drafts, and the version it replaced (kept beside it as
+ * SKILL.v<N>.md and workflow.v<N>.json) is active again under its own id. Without an earlier version this is demoteLearned.
+ */
+export function rollbackLearned(dataDir: string, id: string, why: 'manual' | 'ledger' = 'manual'): MoveResult & { restored?: string } {
+  const from = path.join(skillsDir(dataDir), id);
+  const w = readWorkflowFile(from);
+  let prior: { id: string; skill: string; workflow: string } | null = null;
+  if (w?.supersedes) {
+    for (let v = w.version - 1; v >= 1 && !prior; v--) {
+      try {
+        const skill = fs.readFileSync(path.join(from, `SKILL.v${v}.md`), 'utf8'); const workflow = fs.readFileSync(path.join(from, `workflow.v${v}.json`), 'utf8');
+        if ((JSON.parse(workflow) as SkillWorkflow).id === w.supersedes) prior = { id: w.supersedes, skill, workflow };
+      } catch { /* not this version */ }
+    }
+  }
+  const down = demoteLearned(dataDir, id, why);
+  if (!down.ok || !prior || !/^[a-z][a-z0-9-]{2,48}$/.test(prior.id)) return down;
+  const to = path.join(skillsDir(dataDir), prior.id);
+  if (fs.existsSync(to)) return down;
+  fs.mkdirSync(to, { recursive: true });
+  fs.writeFileSync(path.join(to, 'SKILL.md'), prior.skill, 'utf8');
+  fs.writeFileSync(path.join(to, WORKFLOW_FILE), prior.workflow, 'utf8');
+  resetSkillCache();
+  return { ok: true, detail: `"${id}" went back to a draft and "${prior.id}" is active again`, restored: prior.id };
 }

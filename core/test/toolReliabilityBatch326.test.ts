@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { validateToolArguments } from '@earendil-works/pi-ai';
 import {
-  createBoundedCapture, isInvalidArgumentsResult, isUnknownToolResult, journalStartRefusal, journalStatusForResult, runShellCommand, tailWithNotice, COMMAND_OUTPUT_TAIL_CHARS,
+  createBoundedCapture, isInvalidArgumentsResult, isUnknownToolResult, journalStartRefusal, journalStatusForResult, runShellCommand, headTailWithNotice, COMMAND_OUTPUT_CHARS,
 } from '../runtime/piAgentEngine';
 import { isConsequentialTool } from '../runtime/turnOutcome';
 import { createN8nCapabilityAdapter } from '../runtime/n8nCapability';
@@ -18,13 +18,15 @@ import { createOperatorCapabilityAdapter } from '../runtime/operatorCapability';
 import { createComputerUseCapabilityAdapter } from '../runtime/computerUseCapability';
 import type { GovernedCapabilityAdapter } from '../runtime/governedCapability';
 
-describe('T1: run_checks output keeps the real tail and says what was cut', () => {
-  it('tailWithNotice is silent for a short output and counts the characters left out for a long one', () => {
-    expect(tailWithNotice('all good\n5 passed')).toBe('all good\n5 passed');
+describe('T1: run_checks output keeps the start and the real tail and says what was cut', () => {
+  it('headTailWithNotice is silent for a short output and counts the characters left out for a long one', () => {
+    expect(headTailWithNotice('all good\n5 passed')).toBe('all good\n5 passed');
     const long = `${'x'.repeat(20_000)}\nTests: 3 failed, 12 passed`;
-    const shown = tailWithNotice(long);
-    expect(shown).toMatch(/^\[output cut: the first (\d+) characters are not shown/);
-    expect(Number(/first (\d+) characters/.exec(shown)![1])).toBe(long.length - COMMAND_OUTPUT_TAIL_CHARS);
+    const shown = headTailWithNotice(long);
+    expect(shown.startsWith('xxx')).toBe(true);
+    const omitted = Number(/\[output cut: (\d+) characters are left out here/.exec(shown)![1]);
+    // One very long first line is cut inside it; the tail starts at the last line, which is the only line break near it.
+    expect(omitted).toBeGreaterThanOrEqual(long.length - COMMAND_OUTPUT_CHARS);
     expect(shown.endsWith('Tests: 3 failed, 12 passed')).toBe(true);
   });
 

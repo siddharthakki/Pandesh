@@ -69,6 +69,9 @@ jobs:
       # change broke it (#368 was merged with it failing, and main's own run stayed green).
       - name: Only approved files may start programs (architecture guard)
         run: npx vitest run core/test/m54RealityAcceptance.reality.test.ts -t "Reality J"
+      # The same reason: a new address that listens beyond this PC must never pass unseen.
+      - name: Network and window hardening
+        run: npx vitest run apps/desktop/test/releaseHardening.test.ts
       - name: Build bundles
         run: |
           node esbuild.core.js

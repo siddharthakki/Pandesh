@@ -41,6 +41,8 @@ export interface MissionStepEvidence {
   seconds?: number;
   /** What the step's own tools said they did not establish or left out ("NOT VERIFIED: …", "INCOMPLETE: …"). */
   caveats?: string[];
+  /** Lists: what Core's checks of this item show, in plain words. */
+  checked?: string;
   /** Build 334: this step ran on a cloud model, under the person's cloud permission for the mission, after the local models could not finish it. */
   cloud?: { provider: string; model: string };
 }
@@ -186,6 +188,19 @@ function rowToMission(db: CoreDatabase, r: Record<string, unknown>): Mission {
   };
 }
 
+/** Everything about a plan that can be known without the person. It is asked before the start card, so nobody approves a plan Core then refuses. */
+export function checkMissionPlan(db: CoreDatabase, input: { objective: string; steps: readonly MissionStepInput[]; list?: MissionList | null }): void {
+  const objective = input.objective.trim();
+  if (objective.length < 8) throw new CoreError('invalid_request', 'a mission needs an objective that says what the result should be');
+  if (objective.length > MAX_OBJECTIVE_CHARS) throw new CoreError('invalid_request', `the objective is limited to ${MAX_OBJECTIVE_CHARS} characters and this one has ${objective.length}; keep every limit the user set in it and move details into the briefs`);
+  if (!input.steps.length) throw new CoreError('invalid_request', 'a mission needs at least one step');
+  if (input.list) checkListItems(input.steps, 0);
+  else if (input.steps.length > MAX_MISSION_STEPS) throw new CoreError('invalid_request', `a mission is limited to ${MAX_MISSION_STEPS} steps; merge related work into one step`);
+  checkBriefs(input.steps);
+  const active = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM missions WHERE status = 'running'")?.n ?? 0;
+  if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running; wait for one to finish or cancel one`);
+}
+
 export function createMission(db: CoreDatabase, input: {
   conversationId: string; parentAttemptId: string; clientId: string; objective: string; steps: MissionStepInput[];
   workspaceRoot?: string | null; selectedProvider?: string | null; selectedModel?: string | null; egressApprovalId?: string | null;
@@ -197,14 +212,7 @@ export function createMission(db: CoreDatabase, input: {
   list?: MissionList | null;
 }): Mission {
   const objective = input.objective.trim();
-  if (objective.length < 8) throw new CoreError('invalid_request', 'a mission needs an objective that says what the result should be');
-  if (objective.length > MAX_OBJECTIVE_CHARS) throw new CoreError('invalid_request', `the objective is limited to ${MAX_OBJECTIVE_CHARS} characters and this one has ${objective.length}; keep every limit the user set in it and move details into the briefs`);
-  if (!input.steps.length) throw new CoreError('invalid_request', 'a mission needs at least one step');
-  if (input.list) checkListItems(input.steps, 0);
-  else if (input.steps.length > MAX_MISSION_STEPS) throw new CoreError('invalid_request', `a mission is limited to ${MAX_MISSION_STEPS} steps; merge related work into one step`);
-  checkBriefs(input.steps);
-  const active = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM missions WHERE status = 'running'")?.n ?? 0;
-  if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running; wait for one to finish or cancel one`);
+  checkMissionPlan(db, input);
   const id = newId('msn');
   const now = nowIso();
   // A file permission needs a person's own approval on record; anything else (Core's automatic approval, an API client) grants nothing.
@@ -236,7 +244,8 @@ function checkListItems(items: readonly MissionStepInput[], existing: number): v
     const done = s.doneWhen?.trim() ?? '';
     if (done.length < 8) throw new CoreError('invalid_request', `item ${nr} does not say when it is done (done_when)`);
     if (done.length > 500) throw new CoreError('invalid_request', `item ${nr}: "done when" is limited to 500 characters`);
-    if ((s.dependsOn ?? []).some((d) => !Number.isInteger(d) || d < 0 || d >= nr - 1)) throw new CoreError('invalid_request', `item ${nr} can only need items before it`);
+    const wrong = (s.dependsOn ?? []).find((d) => !Number.isInteger(d) || d < 0 || d >= nr - 1);
+    if (wrong !== undefined) throw new CoreError('invalid_request', `item ${nr} can only need items before it, and it names item ${wrong + 1} (the first item is number 1)`);
   }
 }
 
