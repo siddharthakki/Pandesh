@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { appList, appNamedForWork, forgetAppList, type AppList } from '../runtime/appNames';
 import { collectPcNow, freshness, renderPcNow } from '../runtime/pcNow';
+import { createCapabilityInventoryAdapter } from '../runtime/capabilityInventory';
 import { groupsForText } from '../runtime/chatToolSelection';
 import { selectCapabilitiesForIntent } from '../runtime/piCapabilityBridge';
 
@@ -32,6 +33,17 @@ describe('what this PC offers right now', () => {
     const p = await collect({ runScript: async () => ({ succeeded: false, exitCode: 1, output: '' }), models: async () => ({ available: false, models: [] }) as never });
     expect(p.openApps.value).toBeNull(); expect(freshness(p.openApps, T)).toMatch(/^not known/);
     expect(p.models.value).toBeNull(); expect(p.apps.value).toHaveLength(4);
+  });
+});
+
+describe('pc_right_now', () => {
+  it.each(['Which apps have an open window right now?', 'which programs are running', 'Which accounts are connected?'])('is offered for: %s', (text) => { expect(groupsForText(text).has('pc')).toBe(true); });
+  it('is a read-only tool, present only where the facts can be read', async () => {
+    const adapter = createCapabilityInventoryAdapter({ pcNow: () => collectPcNow({ apps: async () => list(), models: async () => ({ available: false }) as never, runScript: async () => ({ succeeded: true, exitCode: 0, output: '"Audacity"' }) }) });
+    expect(adapter.definitions().map((d) => d.name)).toContain('pc_right_now');
+    expect(adapter.classify('pc_right_now')).toBe('read_only');
+    expect((await adapter.run({ name: 'pc_right_now', arguments: {} } as never, {} as never)).output).toContain('Apps with an open window (read just now): Audacity');
+    expect(createCapabilityInventoryAdapter({}).definitions().map((d) => d.name)).not.toContain('pc_right_now');
   });
 });
 

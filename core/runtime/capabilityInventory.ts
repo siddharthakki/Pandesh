@@ -172,7 +172,7 @@ export interface InventoryProbeDeps {
   /** Paired JUGAAD phones, reported by the companion module. */
   companionDevices?: () => number;
   scheduledRoutines?: () => number;
-  /** What this PC offers right now (pcNow.ts), for category "now". */
+  /** What this PC offers right now (pcNow.ts), behind pc_right_now. */
   pcNow?: () => Promise<import('./pcNow').PcNow>;
   /** Test seam: replaces the live model snapshot behind capability_explain. */
   modelSnapshot?: () => Promise<import('./modelAwareness').ModelSnapshot>;
@@ -554,8 +554,13 @@ export function createCapabilityInventoryAdapter(deps: InventoryProbeDeps): Gove
       {
         name: 'pc_capability_inventory',
         description: 'Probe this PC for what it can really do: installed tools (FFmpeg, OCR, PDF, Office, archives, Python, Node), local AI models (chat, vision, embedding), ComfyUI, coding agents, browser, printers, drives, GPU, Android devices, connected accounts, the scheduler and the JUGAAD phone. Read-only. Use it before planning media, document or business work, and when the user asks what tools are available.',
-        parameters: { type: 'object', properties: { category: { type: 'string', enum: ['media', 'documents', 'runtime', 'ai', 'agents', 'web', 'accounts', 'devices', 'system', 'now'], description: 'now = a quick view without probing: apps with an open window, installed apps, connected accounts, local models loaded and on disk, tools that cannot run, each with how old it is. Optional: show one category only.' }, refresh: { type: 'boolean', description: 'Probe again instead of using the last minute\'s result.' } } },
+        parameters: { type: 'object', properties: { category: { type: 'string', enum: ['media', 'documents', 'runtime', 'ai', 'agents', 'web', 'accounts', 'devices', 'system'], description: 'Optional: show one category only.' }, refresh: { type: 'boolean', description: 'Probe again instead of using the last minute\'s result.' } } },
       },
+      ...(deps.pcNow ? [{
+        name: 'pc_right_now',
+        description: 'What this PC offers right now, in one quick read: apps with an open window (names, not titles), installed apps, connected accounts, local models loaded and on disk, and Pandesh tools that cannot run and why. Each line says how old it is. Use it for "which apps are open / installed", "which accounts are connected", "what is loaded".',
+        parameters: { type: 'object', properties: {} },
+      }] : []),
       {
         name: 'capability_explain',
         description: 'Explain, from live facts, what Pandesh can and cannot do on this PC and precisely why: which local models are installed, loaded and active, what each can do (see images, use tools), what fits graphics memory, which model would be used for a job and why, and why something is unavailable. Read-only. Abilities are never permissions: approvals decide whether anything runs.',
@@ -576,11 +581,12 @@ export function createCapabilityInventoryAdapter(deps: InventoryProbeDeps): Gove
     health: () => ({ state: 'available', checkedAt: nowIso() }),
     async run(call: ModelToolCall): Promise<ToolExecutionResult> {
       const args = call.arguments ?? {};
+      if (call.name === 'pc_right_now') {
+        if (!deps.pcNow) return failed('not available in this run', 'capability_unavailable');
+        const { renderPcNow } = await import('./pcNow');
+        return ok(renderPcNow(await deps.pcNow()), 'pc_right_now');
+      }
       if (call.name === 'pc_capability_inventory') {
-        if (args.category === 'now' && deps.pcNow) {
-          const { renderPcNow } = await import('./pcNow');
-          return ok(renderPcNow(await deps.pcNow()), 'pc_now');
-        }
         const inv = await probeCapabilityInventory(deps, { refresh: args.refresh === true });
         return ok(renderInventory(inv, typeof args.category === 'string' ? args.category : undefined), 'capability_inventory');
       }
