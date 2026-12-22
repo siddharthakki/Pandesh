@@ -95,6 +95,8 @@ import { localRerouteEnvironment } from './runtime/autoRerouteRuntime';
 import { localInstalledModels } from './runtime/escalation';
 import { residentModels } from './runtime/ollamaResidency';
 import { warmChatModelOnce } from './runtime/modelWarmup';
+import { appList } from './runtime/appNames';
+import { collectPcNow } from './runtime/pcNow';
 import { KandevClient, stopStartedKandev } from './runtime/kandev/kandevClient';
 import { startWorkerHost } from './runtime/kandev/workerHost';
 import { hasConnectorPermission, setConnectorPermission } from './domain/connectors';
@@ -387,7 +389,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
 
   // n8n (local, through its instance-level MCP server): four allowlisted tools; runs ask for approval unless the workflow is tagged pandesh-readonly.
   const n8n = createN8nCapabilityAdapter();
-  const registry = new GovernedCapabilityRegistry()
+  const registry: GovernedCapabilityRegistry = new GovernedCapabilityRegistry()
     .register(createWorkspaceCapabilityAdapter())
     .register(research)
     .register(memory)
@@ -420,6 +422,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
   .register(createIntelligenceScoutCapabilityAdapter({ dataDir, db, scout }))
     .register(createCapabilityInventoryAdapter({
       db, connectors,
+      pcNow: () => collectPcNow({ db, connectors, toolHealth: () => ({ total: registry.definitions().length, health: registry.healthSnapshot() }) }),
       companionDevices: () => activeCompanionDeviceCount(db),
       scheduledRoutines: () => listHouseholdRoutines(db, 0).filter((r) => r.enabled).length,
     }))
@@ -676,6 +679,8 @@ async function main(): Promise<void> {
     };
     const warmTimer = setTimeout(() => warm(0), 10_000);
     warmTimer.unref();
+    // The installed apps, read once after start (names only, in memory), so the first "open ..." does not wait for Windows.
+    if (process.platform === 'win32') setTimeout(() => { void appList().catch(() => undefined); }, 15_000).unref();
     // Build 277: start the worker coordinator (Kandev) once after start, so the first Room request does not wait for it and its agent
     // probe ("claude is not usable in Kandev: probing"). Nothing runs in it; a PC without the launcher just logs why.
     if (process.env.KARKEDIKHA_KANDEV_AUTOSTART !== '0') {

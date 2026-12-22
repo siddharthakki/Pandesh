@@ -172,6 +172,8 @@ export interface InventoryProbeDeps {
   /** Paired JUGAAD phones, reported by the companion module. */
   companionDevices?: () => number;
   scheduledRoutines?: () => number;
+  /** What this PC offers right now (pcNow.ts), for category "now". */
+  pcNow?: () => Promise<import('./pcNow').PcNow>;
   /** Test seam: replaces the live model snapshot behind capability_explain. */
   modelSnapshot?: () => Promise<import('./modelAwareness').ModelSnapshot>;
 }
@@ -552,7 +554,7 @@ export function createCapabilityInventoryAdapter(deps: InventoryProbeDeps): Gove
       {
         name: 'pc_capability_inventory',
         description: 'Probe this PC for what it can really do: installed tools (FFmpeg, OCR, PDF, Office, archives, Python, Node), local AI models (chat, vision, embedding), ComfyUI, coding agents, browser, printers, drives, GPU, Android devices, connected accounts, the scheduler and the JUGAAD phone. Read-only. Use it before planning media, document or business work, and when the user asks what tools are available.',
-        parameters: { type: 'object', properties: { category: { type: 'string', enum: ['media', 'documents', 'runtime', 'ai', 'agents', 'web', 'accounts', 'devices', 'system'], description: 'Optional: show one category only.' }, refresh: { type: 'boolean', description: 'Probe again instead of using the last minute\'s result.' } } },
+        parameters: { type: 'object', properties: { category: { type: 'string', enum: ['media', 'documents', 'runtime', 'ai', 'agents', 'web', 'accounts', 'devices', 'system', 'now'], description: 'now = a quick view without probing: apps with an open window, installed apps, connected accounts, local models loaded and on disk, tools that cannot run, each with how old it is. Optional: show one category only.' }, refresh: { type: 'boolean', description: 'Probe again instead of using the last minute\'s result.' } } },
       },
       {
         name: 'capability_explain',
@@ -575,6 +577,10 @@ export function createCapabilityInventoryAdapter(deps: InventoryProbeDeps): Gove
     async run(call: ModelToolCall): Promise<ToolExecutionResult> {
       const args = call.arguments ?? {};
       if (call.name === 'pc_capability_inventory') {
+        if (args.category === 'now' && deps.pcNow) {
+          const { renderPcNow } = await import('./pcNow');
+          return ok(renderPcNow(await deps.pcNow()), 'pc_now');
+        }
         const inv = await probeCapabilityInventory(deps, { refresh: args.refresh === true });
         return ok(renderInventory(inv, typeof args.category === 'string' ? args.category : undefined), 'capability_inventory');
       }

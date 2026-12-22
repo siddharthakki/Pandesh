@@ -27,6 +27,7 @@ export interface ToolGroup {
 
 import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './makeIntent';
 import { asksWhatIsInFront } from './screenClaims';
+import { appNamedForWork } from './appNames';
 
 /** Drawing in a Windows drawing app ("open paint and draw a house", "draw it in Paint"). */
 export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsoft\s+)?paint\b|paint\s*(?:app|\.exe)\b|mspaint)\b/i;
@@ -409,6 +410,8 @@ export function groupsForText(text: string): Set<string> {
   const asked = scrubMentions(text);
   for (const [group, spec] of Object.entries(TOOL_GROUPS)) if (spec.pattern.test(MENTION_SENSITIVE.has(group) ? asked : text)) groups.add(group);
   if (asksWhatIsInFront(text)) groups.add('pc');
+  // Any app installed here counts as "this PC", not only the ones the wording above names.
+  if (appNamedForWork(text)) groups.add('pc');
   // Build 255: a page, site or game to build is checked by running it, which lives in the browser group.
   if (BUILD_WEB_REQUEST.test(asked)) groups.add('browser');
   // Owner run 2026-12-03: "open paint and draw a nice mountain scene" got an Image Studio picture instead of a drawing in
