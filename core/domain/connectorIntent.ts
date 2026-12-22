@@ -30,7 +30,7 @@ const READ_ONLY = /\bread[- ]only\b|\bno\s+new\s+(?:events?|meetings?|invites?|a
 /** "no events please" refuses on its own; after an order it describes the event ("a focus block, no meetings"). */
 const NO_EVENTS = /\bno\s+(?:events?|meetings?|invites?|appointments?|bookings?)\b/i;
 // "don't book it without asking me", "until I confirm": still no order to do it now.
-const NOTHING_MORE = '(?:\\s*(?:yet|please|now|for now|right now|at all|today|though))*(?:\\s+(?:without|until|till|before|unless)\\b.*)?';
+const NOTHING_MORE = '(?:\\s*(?:yet|please|now|for now|right now|at all|today|though))*(?:\\s*\\b(?:without|until|till|before|unless)\\b.*)?';
 /** A negated object that means the whole change: "don't book it", "don't create anything", "without creating events". */
 const WHOLE_CALENDAR_CHANGE = new RegExp(`^(?:anything|it|that|this|them|those|these|(?:(?:any|an?|the|new|my|more|calendar)\\s+)*(?:calendar|events?|meetings?|appointments?|bookings?|entr(?:y|ies)|things?|changes?))?${NOTHING_MORE}$`, 'i');
 /** "anything else", "any other events": the negation limits the order, it does not cancel it. */
@@ -66,16 +66,39 @@ const GMAIL_AFFIRMATIVE = new RegExp(`${ORDER_START}(?:organi[sz]e|archive|move|
 const GMAIL_NEGATION = new RegExp(`\\b(?:don'?t|do not|without)\\s+(?:\\w+\\s+){0,2}((?:organi[sz]|archiv|mov|label|categori[sz]|chang|touch|modif)\\w*)${CLAUSE_REST}`, 'gi');
 const WHOLE_INBOX_CHANGE = new RegExp(`^(?:anything|it|that|this|them|those|these|(?:(?:any|an?|the|my|of)\\s+)*(?:inbox|mails?|e-?mails?|messages?|gmail|things?|changes?))?${NOTHING_MORE}$`, 'i');
 
-/** "do not send Sam an invite yet", "don't send anything to him", "don't notify the attendees", "no invites", "ohne Einladung": nobody else is to get mail. */
-const NOBODY_MAILED = new RegExp(
-  "\\b(?:without|don'?t|do not|never|not to|no need to)\\s+(?:(?:yet|actually|even|just|please)\\s+)?(?:send\\w*|e-?mail\\w*|mail\\w*|invit\\w*|notif\\w*|inform\\w*|tell\\w*)\\b(?!\\s+(?:me|us)\\b)"
-  + "|\\b(?:don'?t|do not)\\s+let\\s+(?!me\\b|us\\b)[^.!?\\n]{1,40}\\bknow\\b"
-  + '|\\bno\\s+(?:invites?|invitations?|notifications?|notices?|e-?mails?)\\b'
-  + '|\\bkeine?n?\\s+(?:einladung\\w*|benachrichtigung\\w*|absagen?|e-?mails?|mails?)\\b|\\bohne\\s+(?:einladung\\w*|benachrichtigung\\w*)|\\bnicht\\s+(?:einladen|benachrichtigen|informieren|verschicken|versenden)\\b',
-  'i',
-);
-/** True when the person's own words say that no guest may be mailed. */
-export function saysNobodyMailed(requestText: string | null | undefined): boolean { return NOBODY_MAILED.test(plain(requestText)); }
+/** A negation and what it is about: "do not | send | Sam an invite yet", "without | telling | him", "don't | let | them know". */
+const NOT_TO_PEOPLE = /\b(?:without|don'?t|do not|never|not to|no need to)\s+(?:(?:yet|actually|even|just|please)\s+)?(send\w*|e-?mail\w*|mail\w*|invit\w*|notif\w*|inform\w*|tell\w*|let)\b([^.!?;,\n]*)/gi;
+const MAIL_ABOUT_EVENT = /\b(?:invit\w*|notif\w*|notices?|cancell?ations?|updates?)\b/i;
+/** Everybody the event is about. A person named only in the negation ("don't invite Tom", "don't tell my boss") is somebody else. */
+const THE_GUESTS = /^\s*(?:to\s+)?(?:any(?:one|body)|every(?:one|body)|people|them|him|her|(?:the|any|other|my)?\s*(?:guests?|attendees?|participants?|invitees?|others))\b/i;
+const NO_MAIL_WORDS = /\bno\s+(?:invites?|invitations?|notifications?|notices?|e-?mails?)\b(?!\s+(?:on|to|for)\s+(?:my|me|us)\b)|\bkeine?n?\s+(?:einladung\w*|benachrichtigung\w*|absagen?|e-?mails?|mails?)\b(?!\s+(?:auf|an)\s+(?:mein\w*|mich)\b)|\bohne\s+(?:einladung\w*|benachrichtigung\w*)|\bnicht\s+(?:einladen|benachrichtigen|informieren)\b|\bschick\w*\s+(?:ihm|ihr|ihnen|niemandem)\s+(?:noch\s+)?(?:nichts|keine)\b/i;
+/**
+ * True when the person's own words say that the guests of an event are not to be mailed. Core then leaves them off a new event, or
+ * changes the event without mail. It must not fire on other things that are not to be sent ("invite Sam and Ana, don't send the agenda
+ * yet"): guests the person wants to have invited would silently get nothing.
+ */
+export function saysNobodyMailed(requestText: string | null | undefined): boolean {
+  const text = plain(requestText);
+  if (NO_MAIL_WORDS.test(text)) return true;
+  for (const m of text.matchAll(NOT_TO_PEOPLE)) {
+    const verb = m[1].toLowerCase(); const about = m[2] ?? '';
+    if (/^\s*(?:to\s+)?(?:me|us|my|our)\b/i.test(about)) continue;
+    if (verb === 'let' && !/\bknow\b/i.test(about)) continue;
+    if (/^(?:send|e-?mail|mail)/.test(verb) && MAIL_ABOUT_EVENT.test(about)) return true;
+    // "anything to him": the person decides, not the word before.
+    const whom = about.replace(/^\s*(?:anything|something|it)\b/i, '');
+    const anything = whom !== about && /^\s*anything\b/i.test(about);
+    if (anything && !/^\s*to\b/i.test(whom)) return true;
+    if ((!about.trim() || /^\s*(?:yet|now|today)\b/i.test(about)) && !/^(?:send|let)/.test(verb)) return true;
+    if (THE_GUESTS.test(whom)) return true;
+    // "Cancel the review without telling Sam": Sam is a guest. "Don't invite Tom" is about somebody extra, unless Tom is named elsewhere too.
+    const name = /^\s*(?:to\s+)?([\p{L}][\p{L}'-]+)/u.exec(whom)?.[1];
+    const rest = text.slice(0, m.index) + ' ' + text.slice(m.index + m[0].length);
+    if (name && !verb.startsWith('invit') && /^\p{Lu}/u.test(name)) return true;
+    if (name && !/^(?:the|a|an|any|it|this|that|out|tomorrow)$/i.test(name) && new RegExp(`(?<![\\p{L}])${name}(?![\\p{L}])`, 'iu').test(rest)) return true;
+  }
+  return false;
+}
 
 export type ConnectorIntentVerdict = { allowed: true } | { allowed: false; reason: string };
 

@@ -86,12 +86,16 @@ describe('hand-off security preflight (T15: the model refused in words, Core nev
     'The logo should go to https://example.com when clicked; change the header',
     'list every line that starts with https://www.youtube.com/',
     'Read links.txt and list every line that starts with https://www.youtube.com/',
+    'Replace the link from https://old.example.com with https://new.example.com in the README',
+    'Update README.md: the badge should load from https://img.shields.io/badge/x. Then run the tests',
     'Change the base URL from https://old.example.com to https://new.example.com',
     'Open config.ts and replace http://old.example.com with https://new.example.com, then run the tests',
   ])('a URL that is only content does not refuse the hand-off: %s', (brief) => {
     expect(handoffPreflight(brief, coding())).toBeNull();
   });
   it.each([
+    'Update data.json with what https://example.com/api returns',
+    'Copy the list at https://example.com/list into list.md',
     'Get the latest prices and add them from https://example.com/prices to data.json',
     'Check the tests, then put the content of https://example.com/a.txt into a.txt',
     'Download https://example.com/data.csv into the data folder',

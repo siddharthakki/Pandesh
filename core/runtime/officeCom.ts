@@ -257,6 +257,9 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
 function changesFile(requestText: string, name: string): boolean {
   const at = requestText.toLowerCase().indexOf(name.toLowerCase());
   const before = requestText.slice(0, Math.max(0, at)).split(/[.!?:;\n]\s/).pop() ?? '';
+  // "Create next.xlsx from sales.xlsx and update the rent": the new file is the old one with a change.
+  const after = requestText.slice(at + name.length).split(/[.!?;\n]\s/)[0] ?? '';
+  if (at >= 0 && /\b(?:from|out of|based on)\s+(?:the\s+)?(?:file\s+)?$/i.test(before) && /\b(?:update|change|modify|adjust|replace)\b/i.test(after)) return true;
   return /\b(?:update|change|modify|adjust|replace|take|fix|correct|extend)\b(?![^]*\.(?:docx|xlsx|pptx)\b)/i.test(before);
 }
 

@@ -119,10 +119,18 @@ describe('a polite or limited order is still an order', () => {
     expect(saysNobodyMailed(text)).toBe(true);
     expect(calendar(text, { title: 'Review', attendees: ['sam@example.com'] })).toBe(false);
   });
+  it.each([
+    "Cancel the meeting with the team on Friday and notify everyone. Don't send the agenda either", 'Delete the kickoff and tell the guests. Do not email the caterer, I will call them',
+    "Move the standup to 10 so the guests get the update, and don't tell my boss I asked", 'Reschedule the dentist to Tuesday. No notifications on my phone for it please',
+    "Schedule the review with Sam and Ana on Friday at 10 and invite them. Don't send the agenda yet, I am still writing it", "Invite Sam and Ana to the review on Friday at 10. Don't invite Tom",
+    "Schedule the kickoff with Sam for Monday 9 and send the invite today, don't send it tomorrow",
+  ])('guests the person wants to have told are told: %s', (text) => expect(saysNobodyMailed(text)).toBe(false));
+  it.each(['Trag das Meeting mit Sam ein, aber schick ihm noch nichts', "Book the call with Sam, but don't invite Sam yet", "Cancel it, but don't tell the guests", 'Move my 3pm to 4pm without notifying anyone', "Delete the lunch, don't send anything", 'Delete the review on Friday without telling Sam'])('nobody is told: %s', (text) => expect(saysNobodyMailed(text)).toBe(true));
   it.each(['Schedule a call with Sam on Friday at 10', "Cancel my 3pm with Sam, and don't send me a reminder", 'Move the standup to 10 and tell Sam', "Move my 3pm to 4pm, don't change the title"])('guests are mailed as usual: %s', (text) => expect(saysNobodyMailed(text)).toBe(false));
   it("a cancellation without a notice still goes on to its card, and \"don't book it without asking me\" does not", () => {
     expect(judgeConnectorMutationIntent('calendar_delete_event', "Cancel my 3pm with Sam tomorrow but don't send a cancellation notice").allowed).toBe(true);
     expect(calendar("Find a time for lunch with Sam next week. Don't book it without asking me, and update me when you have options")).toBe(false);
+    expect(calendar("Find a time for lunch. Don't book without asking me, and update me when you have options")).toBe(false);
     expect(calendar("Don't book it until I confirm. Move the standup to 10.")).toBe(false);
   });
 });

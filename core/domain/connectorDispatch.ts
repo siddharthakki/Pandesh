@@ -113,7 +113,9 @@ async function dispatchConnectorActionGated(
   if (adapter.prepare && tier !== 'read') {
     // "Cancel my 3pm with Sam but don't send a notice": the card and the call to Google both keep to it.
     const quiet = (input.toolName === 'calendar_update_event' || input.toolName === 'calendar_delete_event') && (saysNobodyMailed(input.requestText) || saysNobodyMailed(personsMessage));
-    const prepared = await adapter.prepare(input.toolName, quiet ? { ...input.arguments, notifyAttendees: false } : input.arguments, input.signal);
+    // Only Core sets this, from the person's words: a model that passes it itself would have the card say "as you asked".
+    const { notifyAttendees: _fromModel, ...given } = input.arguments;
+    const prepared = await adapter.prepare(input.toolName, quiet ? { ...given, notifyAttendees: false } : given, input.signal);
     if (!prepared.ok) {
       const attemptId = ensureCapabilityAttempt(db, input);
       return { outcome: 'denied', attemptId, reason: prepared.reason };
