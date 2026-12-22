@@ -42,14 +42,15 @@ function makeDir(prefix: string): string {
   return dir;
 }
 
-async function waitForDiscovery(dataDir: string, timeoutMs = 20_000) {
+/** `previous`: the instance that just stopped. Its record can still be there for a moment, and it is not the new Core. */
+async function waitForDiscovery(dataDir: string, previous?: string, timeoutMs = 20_000) {
   const deadline = Date.now() + timeoutMs;
   const recordPath = path.join(dataDir, 'core.json');
   while (Date.now() < deadline) {
     if (fs.existsSync(recordPath)) {
       try {
         const record = JSON.parse(fs.readFileSync(recordPath, 'utf8'));
-        if (record.port) return record as { port: number; pid: number; instanceId: string };
+        if (record.port && record.instanceId !== previous) return record as { port: number; pid: number; instanceId: string };
       } catch { /* partial write */ }
     }
     await new Promise((r) => setTimeout(r, 50));
@@ -106,7 +107,7 @@ afterEach(async () => {
     if (!child.killed) child.kill();
   }
   await new Promise((r) => setTimeout(r, 100));
-  while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 afterAll(() => {
@@ -174,7 +175,7 @@ describe('artifact durability across a real Core and host restart', () => {
     // ---- 3. restart the Core for real ------------------------------------
     await stopCore(first.port);
     startCore(dataDir);
-    const second = await waitForDiscovery(dataDir);
+    const second = await waitForDiscovery(dataDir, first.instanceId);
     expect(second.instanceId).not.toBe(first.instanceId);
 
     // ---- 4. restart the host for real ------------------------------------
