@@ -154,7 +154,8 @@ function validateArguments(tool: ModelToolDefinition, args: Record<string, unkno
  * The call an object IS, or null. An object is a call only when it is nothing but a call: exactly a name key (`name` or
  * `tool`) and an arguments key (`arguments` or `parameters`), or exactly one `tool_call` key wrapping such an object.
  * JSON that merely contains those keys beside others is data (a fixture, a package file, an example with a note) and
- * is never run; a name with no arguments key at all is not a call either.
+ * is never run; a name with no arguments key at all is not a call either. The two labels that models put on a call
+ * themselves do not count as other keys: a text `id` (Mistral) and `type: "function"` (Llama 3.1).
  */
 export function exactToolCallShape(parsed: unknown): { name: unknown; args: unknown } | null {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
@@ -166,6 +167,7 @@ export function exactToolCallShape(parsed: unknown): { name: unknown; args: unkn
     obj = inner as Record<string, unknown>;
     keys = Object.keys(obj);
   }
+  keys = keys.filter((k) => !(k === 'id' && typeof obj[k] === 'string') && !(k === 'type' && obj[k] === 'function'));
   if (keys.length !== 2) return null;
   const nameKey = keys.find((k) => k === 'name' || k === 'tool');
   const argsKey = keys.find((k) => k === 'arguments' || k === 'parameters');

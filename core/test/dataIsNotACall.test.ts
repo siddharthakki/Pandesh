@@ -25,6 +25,9 @@ const DATA: Array<[string, string]> = [
   ['a name alone', '{"name":"get_system_info"}'],
   ['a wrapper beside other keys', '{"tool_call":{"name":"read_file","arguments":{"path":"a"}},"comment":"docs"}'],
   ['a wrapper around data', '{"tool_call":{"name":"read_file","arguments":{"path":"a"},"id":7}}'],
+  ['another type of thing', '{"type":"example","name":"read_file","arguments":{"path":"a"}}'],
+  ['an id and a note', '{"id":"call_1","name":"read_file","arguments":{"path":"a"},"note":"docs"}'],
+  ['an id and a name', '{"id":"x1","name":"read_file"}'],
   ['arguments that are null', '{"name":"read_file","arguments":null}'],
   ['the fixture inside a code fence', '```json\n{"name":"run_command","arguments":{"command":"format c:"},"description":"sample fixture"}\n```'],
 ];
@@ -34,6 +37,8 @@ const CALLS: Array<[string, string, string, unknown]> = [
   ['tool + parameters', '{"tool":"read_file","parameters":{"path":"a"}}', 'read_file', { path: 'a' }],
   ['name + parameters', '{"name":"read_file","parameters":{"path":"a"}}', 'read_file', { path: 'a' }],
   ['a tool_call wrapper', '{"tool_call":{"name":"read_file","arguments":{"path":"a"}}}', 'read_file', { path: 'a' }],
+  ['with an id (Mistral)', '{"id":"call_1","name":"read_file","arguments":{"path":"a"}}', 'read_file', { path: 'a' }],
+  ['with type function (Llama 3.1)', '{"type":"function","name":"read_file","parameters":{"path":"a"}}', 'read_file', { path: 'a' }],
   ['no arguments needed, given empty', '{"name":"get_system_info","arguments":{}}', 'get_system_info', {}],
 ];
 
