@@ -7,6 +7,7 @@ import type { CoreDatabase } from '../db/connection';
 import { openCoreDatabase } from '../db/openCore';
 import { EventBroadcaster } from '../ws/broadcaster';
 import { cancelScheduledTask, createScheduledTask } from '../domain/scheduledTasks';
+import { waitingRuns } from '../domain/scheduledRuns';
 import { listNotifications } from '../domain/notificationOutbox';
 import { MODEL_WAIT_MS, modelWasUnavailable, startScheduledTaskLoop } from '../runtime/scheduler';
 
@@ -44,8 +45,8 @@ describe('a scheduled run without a model', () => {
   it('is not repeated once the person cancelled the routine', async () => {
     const t = start(); await pass(120_000); cancelScheduledTask(db, t.id); await pass(3 * MODEL_WAIT_MS); expect(ran).toHaveLength(1);
   });
-  it('is reported when Pandesh closes while it waits', async () => {
-    start(); await pass(120_000); expect(told()).toEqual([]); stop(); expect(told()).toHaveLength(1); expect(told()[0].body).toContain('closed before it could try again');
-    await pass(3 * MODEL_WAIT_MS); expect(ran).toHaveLength(1);
+  it('stays on record when Pandesh closes while it waits: nothing runs, nothing is reported yet', async () => {
+    start(); await pass(120_000); stop(); await pass(3 * MODEL_WAIT_MS); expect(ran).toHaveLength(1); expect(told()).toEqual([]);
+    expect(waitingRuns(db)).toHaveLength(1);
   });
 });

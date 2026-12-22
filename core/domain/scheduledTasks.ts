@@ -276,7 +276,12 @@ export function listScheduledTasks(db: CoreDatabase, includeDisabled = false): S
 
 export function cancelScheduledTask(db: CoreDatabase, id: string): ScheduledTaskRecord {
   getScheduledTask(db, id);
-  db.run('UPDATE scheduled_tasks SET enabled = 0, updatedAt = ? WHERE id = ?', [nowIso(), id]);
+  // `cancelledAt` tells "the person stopped it" from a one-time task's "off because its run was claimed"; a run that still
+  // waits for its next try ends here too.
+  db.transaction(() => {
+    db.run('UPDATE scheduled_tasks SET enabled = 0, cancelledAt = COALESCE(cancelledAt, ?), updatedAt = ? WHERE id = ?', [nowIso(), nowIso(), id]);
+    db.run("UPDATE routine_runs SET status = 'skipped', finishedAt = ?, summary = 'Cancelled by the person before it ran.' WHERE taskId = ? AND status = 'waiting'", [nowIso(), id]);
+  });
   // A cancelled routine keeps no standing write permission.
   db.run("UPDATE routine_write_grants SET status = 'revoked', revokedBy = 'core', revokedAt = ?, revokeReason = 'the routine was cancelled' WHERE taskId = ? AND status = 'active'", [nowIso(), id]);
   return getScheduledTask(db, id);
