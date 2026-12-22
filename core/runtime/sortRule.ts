@@ -85,6 +85,8 @@ export function plainSortOf(request: string | null | undefined): PlainSort | nul
   glue = NO_NAME_BEFORE_FOLDER;
   text = text.replace(SOURCE_BEFORE, (...a) => (source(a[1] as string, a[2] as string) ? SOURCE : a[0] as string));
   if (bad || sources.size > 1) return null;
+  // "inbox and its subfolders": only the folder itself is looked at, so files further down would be overlooked.
+  if (/(?<!\p{L})(?:and|with|und|mit)\s+(?:(?:all|its|their|the|of|allen?|ihren|den|die)\s+)*(?:subfolders?|unterordnern?)(?!\p{L})/iu.test(text)) return null;
   const ARTICLES = String.raw`(?:(?:the|a|den|der|die|das|dem|folder|directory|ordner|verzeichnis)\s+)*`;
   // The wrong way round: "from images (png) into the folder inbox".
   if (new RegExp(`(?<!\\p{L})(?:from|aus|von|(?:files?|dateien)\\s+in)\\s+${ARTICLES}■|(?<!\\p{L})(?:into|to|nach|in\\s+den|in\\s+das)\\s+${ARTICLES}▲`, 'iu').test(text)) return null;
