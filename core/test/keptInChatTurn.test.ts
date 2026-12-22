@@ -21,7 +21,7 @@ describe('a claim of a memory change nobody asked for (Build 343, evaluation jou
   const claim = 'I have updated your preferences for the trip to Vienna: train, on Saturday.';
   it('is put right in a few words, once, and the rest of the reply stays', () => {
     const r = withholdUnsupportedActionClaims(`${claim} I have saved it to your profile. Do you need a hotel?`, [], { memoryOperationInScope: false });
-    expect(r.withheld).toEqual([]); // nothing was asked for, so the turn is not counted as failed
+    expect(r.withheld.map((w) => w.putRight)).toEqual([true, true]); // reported, but not counted as something that failed
     expect(r.text).toBe('I have this in our conversation; I did not save it to memory. Do you need a hotel?');
   });
   it('is still NOT DONE when a save was asked for, or when something was said to be deleted', () => {

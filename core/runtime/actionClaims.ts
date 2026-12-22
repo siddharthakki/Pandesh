@@ -390,7 +390,7 @@ const COMPILED = CATEGORIES.map((category) => ({ ...category, claim: category.cl
 
 export interface ActionClaimResult {
   text: string;
-  withheld: Array<{ kind: string; claim: string }>;
+  withheld: Array<{ kind: string; claim: string; /** Corrected in the text; nothing the person asked for is missing. */ putRight?: true }>;
 }
 
 const MAX_ECHO = 160;
@@ -514,6 +514,7 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
       // answered "I have updated your preferences", became two notices and nothing else, 22 Dec 2026).
       if (options.memoryOperationInScope === false && category.kind === 'memory' && category.label === 'memory change' && !/\b(?:forg[eo]t\w*|delet\w*|remov\w*|eras\w*)\b/i.test(sentence)) {
         const said = chatOnly; chatOnly = true;
+        withheld.push({ kind: category.kind, claim: echo(sentence), putRight: true });
         return said ? '' : KEPT_IN_CHAT;
       }
       withheld.push({ kind: category.kind, claim: echo(sentence) });
@@ -521,7 +522,8 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
     });
     out.push(changed ? kept.filter(Boolean).join(' ') : line);
   }
-  if (withheld.length === 0) return { text: chatOnly ? out.join('\n') : message, withheld };
+  if (withheld.length === 0) return { text: message, withheld };
+  if (withheld.every((w) => w.putRight)) return { text: out.join('\n'), withheld };
   const performed = succeededTools.length > 0 ? `Tools that actually succeeded this turn: ${[...new Set(succeededTools)].join(', ')}.` : 'No tool ran this turn.';
   // Re-run T6c: "so nothing changed" was false when other tools had really changed things.
   const consequence = succeededTools.some((t) => !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate)$|^memory_recall$|^(?:read|list|get|search)_/.test(t))
