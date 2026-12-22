@@ -45,14 +45,18 @@ function fingerprint(p: string): { sha256: string; size: number; mtimeMs: number
 export const beforeImagesDir = (dataDir: string): string => path.join(dataDir, 'undo-before');
 const MAX_BEFORE_IMAGE_BYTES = 64 * 1024 * 1024;
 const BEFORE_IMAGE_DAYS = 30;
+const MAX_BEFORE_IMAGES_BYTES = 2 * 1024 ** 3;
 
-/** Saved versions older than 30 days go; their receipts then say the previous version is no longer kept. */
+/** Saved versions older than 30 days go, and the oldest beyond 2 GB in all; their receipts then say the previous version is no longer kept. */
 function pruneBeforeImages(dir: string, nowMs: number): void {
   try {
-    for (const name of fs.readdirSync(dir)) {
-      if (!/^before_[a-z0-9]+\.bin$/.test(name)) continue;
-      const file = path.join(dir, name);
-      if (nowMs - fs.statSync(file).mtimeMs > BEFORE_IMAGE_DAYS * 86_400_000) fs.rmSync(file, { force: true });
+    const files = fs.readdirSync(dir).filter((name) => /^before_[a-z0-9]+\.bin$/.test(name))
+      .map((name) => { const file = path.join(dir, name); const st = fs.statSync(file); return { file, at: st.mtimeMs, size: st.size }; })
+      .sort((a, b) => b.at - a.at);
+    let total = 0;
+    for (const { file, at, size } of files) {
+      total += size;
+      if (total > MAX_BEFORE_IMAGES_BYTES || nowMs - at > BEFORE_IMAGE_DAYS * 86_400_000) fs.rmSync(file, { force: true });
     }
   } catch { /* the next save tries again */ }
 }
@@ -174,6 +178,7 @@ export function undoReceipt(dataDir: string, conversationId: string | null, rece
     } catch (err: any) { return refuse(`the previous version could not be put back (${String(err?.message ?? err)}).`); } finally {
       try { fs.rmSync(temp, { force: true }); } catch { /* best effort */ }
     }
+    dropBeforeImage(r.before);
     return done(`Put back the previous version of ${name}.`);
   }
 

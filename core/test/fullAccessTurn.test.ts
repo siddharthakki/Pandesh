@@ -26,7 +26,7 @@ beforeAll(async () => {
   previousUrl = process.env.KARKEDIKHA_OLLAMA_URL;
   process.env.KARKEDIKHA_OLLAMA_URL = model.url;
   engine = await import('../runtime/piAgentEngine');
-});
+}, 60_000); // loading the engine is slow on a busy PC
 afterAll(async () => {
   if (previousUrl === undefined) delete process.env.KARKEDIKHA_OLLAMA_URL; else process.env.KARKEDIKHA_OLLAMA_URL = previousUrl;
   await model.close();

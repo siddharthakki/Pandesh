@@ -17,7 +17,7 @@ import { isCredentialFilePath } from '../platform/credentialStore';
 import { protectedWriteReason } from '../runtime/missionAuthorization';
 import { resolvePublicWebUrl } from '../runtime/browserHostPolicy';
 import { wholePcReadable } from '../runtime/wholePcRead';
-import { canonicalPathSpelling, classifyWorkspaceCommand, commandTokens, folderAutoEscalation, folderAutoRefusal, isProjectLocalInstall, outsideReadablePc, shadowedInWorkspace, underPath } from './permissionModes';
+import { canonicalPathSpelling, classifyWorkspaceCommand, commandTokens, folderAutoRefusal, isProjectLocalInstall, outsideReadablePc, shadowedInWorkspace, underPath } from './permissionModes';
 import { classifyPrivacy } from './operatorPlan';
 
 export interface BoundFile { path: string; sha256: string }
@@ -40,7 +40,15 @@ export function fileSha256(p: string): string | null {
 // ------------------------------------------------------------------ places
 
 /** Files other programs run or obey without being asked: PowerShell profiles and modules, editor, hook and agent settings, package-manager settings. */
-const RUNS_BY_ITSELF = /[\\/](?:windowspowershell|powershell|\.vscode|\.idea|\.husky|\.githooks|\.claude|\.cursor|\.codex|\.devcontainer|\.config)(?:[\\/]|$)|[\\/](?:\.envrc|\.npmrc|\.yarnrc|\.yarnrc\.yml|\.pnpmfile\.cjs|pip\.ini|\.gitconfig|\.gitmodules|desktop\.ini|autorun\.inf|\.mcp\.json)$/i;
+const RUNS_BY_ITSELF = /[\\/](?:windowspowershell|powershell|\.vscode|\.idea|\.husky|\.githooks|\.claude|\.cursor|\.codex|\.devcontainer|\.config|\.opencode|\.gemini|\.windsurf|\.github[\\/]workflows)(?:[\\/]|$)|[\\/](?:\.envrc|\.npmrc|\.yarnrc|\.yarnrc\.yml|\.pnpmfile\.cjs|pip\.ini|\.gitconfig|\.gitmodules|desktop\.ini|autorun\.inf|\.mcp\.json|opencode\.jsonc?|[^\\/]+\.code-workspace)$/i;
+
+/** Folders Windows looks in for programs: a file put there runs when somebody types its name. */
+let searchPath: { text: string; folders: Set<string> } | null = null;
+function onSearchPath(folder: string): boolean {
+  const text = process.env.PATH ?? process.env.Path ?? '';
+  if (searchPath?.text !== text) searchPath = { text, folders: new Set(text.split(path.delimiter).map((p) => p.trim().replace(/^"|"$/g, '')).filter((p) => path.isAbsolute(p)).map(canonicalPathSpelling)) };
+  return searchPath.folders.has(folder);
+}
 
 /** Pandesh's own program: the running copy, the whole install around it (<install>\\runtime\\node.exe) and its rollback copies beside it. */
 function insidePandesh(real: string): boolean {
@@ -70,6 +78,7 @@ export function outsideOrdinaryPlace(target: string): string | null {
   if (insidePandesh(real)) return 'it is inside Pandesh\'s own folder';
   if (RUNS_BY_ITSELF.test(real)) return 'Windows, PowerShell or an editor runs or obeys files there by itself';
   const parent = path.dirname(real);
+  if (onSearchPath(parent)) return 'Windows looks for programs in that folder';
   if (parent === path.parse(real).root.toLowerCase()) return 'it is directly on a drive, not in a folder';
   if (parent === home || real === home) return 'it is directly in your user folder';
   // The nearest folder that exists must be one Pandesh may work in (Windows, program and app-data folders are not).
@@ -80,8 +89,6 @@ export function outsideOrdinaryPlace(target: string): string | null {
 
 // ------------------------------------------------------------------ commands
 
-/** Programs that reach the network, change Windows, or stop other programs: a package.json script that uses one asks. */
-const OUTSIDE_EFFECT = /(?:^|[\s"'&|;(\\/])(?:runas|netsh|icacls|takeown|cacls|taskkill|tskill|stop-process|kill|stop-service|start-service|set-service|restart-service|new-service|net1?\s+(?:stop|start|user|use|localgroup|share)|sc|reg|regedit|regsvr32|rundll32|msiexec|dism|sfc|bcdedit|diskpart|cipher|vssadmin|wmic|mklink|subst|fsutil|bitsadmin|certutil|certreq|mshta|cscript|wscript|set-executionpolicy|set-mppreference|add-mppreference|new-netfirewallrule|set-netfirewallrule|enable-psremoting|register-scheduledtask|new-psdrive|test-netconnection|new-object\s+(?:system\.)?net\.|ftp|sftp|telnet|ssh-keygen|rsync|rclone|gh|aws|az|gcloud|docker|podman|kubectl|ollama|wsl|npx\s+-|pipx|uvx|conda|mamba|poetry|cargo\s+(?:install|publish)|gem\s+install|go\s+(?:install|get)|dotnet\s+(?:tool|nuget|add)|npm\s+(?:create|init|exec|x|link|config|login|adduser|token|update|audit|dedupe|unpublish)|pnpm\s+(?:dlx|create|update|link|publish|config)|yarn\s+(?:dlx|create|global|link|publish|config|upgrade))(?:\.exe)?(?=[\s"'.)]|$)/i;
 const SCRIPT_FILE = /\.(?:py|pyw|js|mjs|cjs|jsx|ts|mts|cts|tsx|ps1|psm1|bat|cmd|sh|rb|pl|php|lua|jar|exe|com|vbs|wsf)$/i;
 const programName = (word: string): string => word.replace(/^[@"'(]+|["')]+$/g, '').replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
 
@@ -115,6 +122,11 @@ function installNeedsPerson(segment: string, folder: string, bind: (p: string) =
     const lock = read(path.join(folder, lockName)) ?? '';
     for (const m of lock.matchAll(/(?:"?resolved"?:?\s+|tarball:\s*)["']?([^"'\s,}]+)/g)) if (!NODE_REGISTRY.test(m[1])) return 'the lock file names a package outside the registry';
     if (/\btype:\s*git\b|git\+|codeload\.github\.com/i.test(lock)) return 'the lock file names a package outside the registry';
+    // An install also runs the project's own install scripts.
+    if (!words.includes('--ignore-scripts')) {
+      const lifecycle = scriptsNeedPerson(LIFECYCLE, folder);
+      if (lifecycle) return lifecycle;
+    }
     bind(path.join(folder, 'package.json'));
     bind(path.join(folder, lockName));
     return null;
@@ -157,20 +169,23 @@ function cloneVerdict(command: string, where: string, folder: string): FullAcces
   return yes(`a clone from ${new URL(m[1]).hostname} into ${dest}`, { confinedFolder: folder });
 }
 
-/**
- * What a script of package.json may not contain when `npm test` or `npm run x` is covered: its text is what really runs. A best
- * effort on top of the confined runner (which stops changes outside the folder, not the network), so publishing and pushing ask.
- */
-const SCRIPT_REACHES_OUT = /(?:^|[\s"'&|;(\\/])(?:git|gh|hub|glab|curl|wget|ssh|scp|sftp|ftp|rsync|rclone|aws|az|gcloud|firebase|vercel|netlify|wrangler|heroku|docker|podman|kubectl|helm|terraform|semantic-release|lerna|changeset|np|release-it|electron-builder|vsce|ovsx|twine|powershell|pwsh|cmd|wsl|bash|sh|start|reg|sc|net|schtasks|taskkill|winget|choco|msiexec|npx|pnpx|bunx|dlx)(?:\.exe|\.cmd)?(?=[\s"'&|;)]|$)|\b(?:publish|deploy|upload|unpublish)\b|\b(?:npm|pnpm|yarn)\s+(?!run\b|run-script\b|test\b|t\b)/i;
+/** Build, test and format tools that work on the project's own files. Runners of other commands (concurrently, nodemon, npm-run-all) and publishers are not here on purpose. */
+const PROJECT_TOOLS = /^(?:tsc|vue-tsc|vitest|jest|mocha|ava|c8|nyc|eslint|prettier|stylelint|biome|vite|esbuild|rollup|webpack|tsup|swc|babel|tsx|ts-node|next|nuxt|astro|svelte-kit|svelte-check|react-scripts|playwright|rimraf)$/;
+/** Of the tools above, those with subcommands that leave the project (telemetry, deploys, downloads): only these subcommands count. */
+const TOOL_SUBCOMMANDS: Record<string, RegExp> = { playwright: /^test$/, next: /^(?:build|dev|start|lint)$/, nuxt: /^(?:build|dev|generate|preview|typecheck)$/, astro: /^(?:build|dev|check|preview|sync)$/, 'react-scripts': /^(?:start|build|test)$/, biome: /^(?:check|lint|format|ci)$/, 'svelte-kit': /^sync$/ };
+const PYTHON_TOOLS = /^(?:pytest|mypy|ruff|black|isort|flake8|pylint)$/;
+/** Options that send results away or install something, also when shortened. */
+const REACHES_OUT_FLAG = /^--(?:pa|inst|upl|publ)/i;
+const LIFECYCLE = ['preinstall', 'install', 'postinstall', 'prepublish', 'preprepare', 'prepare', 'postprepare'];
 /** The only modules `python -m` runs without asking. */
-const PYTHON_MODULES = /^(?:pytest|unittest|compileall|mypy|ruff|black|isort|flake8|pylint|coverage)$/;
+const PYTHON_MODULES = /^(?:pytest|unittest|compileall|mypy|ruff|black|isort|flake8|pylint|coverage|venv)$/;
 const NODE_RUN_FLAGS = /^(?:-s|--silent|--if-present)$/;
 /** One plain word: no cmd separator or escape can hide a second meaning in it. */
 const PLAIN_WORD = /^[\w@./\\:+~#*?[\]=, -]+$/;
 
 /** Splits `a && b` into words. Null when the line has anything cmd.exe could read differently: ^ % ! ; , = at a word's edge, a pipe, a redirect, a bracket, a new line, an odd quote. */
 function plainSegments(command: string): string[][] | null {
-  if (/[\^%!`$()<>{}|;\r\n\t\0]|&(?!&)|&&&/.test(command.replace(/&&/g, '\u0001').replace(/\u0001/g, ' '))) return null;
+  if (/[\^%!`$()<>{}|;]|[^\S ]|&(?!&)|&&&/.test(command.replace(/&&/g, '\u0001').replace(/\u0001/g, ' '))) return null;
   const out: string[][] = [];
   for (const part of command.split('&&')) {
     const text = part.trim();
@@ -178,7 +193,7 @@ function plainSegments(command: string): string[][] | null {
     const words: string[] = [];
     let rest = text;
     while (rest) {
-      const m = /^(?:"([^"]*)"|([^\s"]+))(?=\s|$)/.exec(rest);
+      const m = /^(?:"([^"]*)"|([^ "]+))(?= |$)/.exec(rest);
       if (!m) return null; // a quote in the middle of a word
       const word = m[1] ?? m[2];
       if (!word || !PLAIN_WORD.test(word) || /^[,;=]/.test(word)) return null;
@@ -192,6 +207,8 @@ function plainSegments(command: string): string[][] | null {
 
 /** Why a word names something the command may not touch, or null. Files that would run are bound by their contents. */
 function wordNeedsPerson(word: string, where: string, folderReal: string, bind: (p: string) => void): string | null {
+  // An option with its value attached (-c..\\x.ini, -IC:\\x) hides a path; the part after = is judged below.
+  if (word.startsWith('-') && (/\.\.|[\\/]|:/.test(word.replace(/=.*$/, '')) || REACHES_OUT_FLAG.test(word))) return `"${word.slice(0, 60)}" is not covered`;
   for (const part of new Set([word, word.replace(/^[^=]*=/, '')])) {
     if (!part || part.startsWith('-')) continue;
     if (/^[\\/]{2}/.test(part) || /[a-z][a-z0-9+.-]*:\/\//i.test(part)) return 'it names a network place';
@@ -210,22 +227,55 @@ function wordNeedsPerson(word: string, where: string, folderReal: string, bind: 
   return null;
 }
 
-/** The package.json scripts `npm run name` really runs (pre and post, and the scripts those call), or why it asks. */
-function packageScriptNeedsPerson(name: string, where: string): string | null {
-  let scripts: Record<string, unknown>;
-  try { scripts = (JSON.parse((read(path.join(where, 'package.json')) ?? '').replace(/^\uFEFF/, '')) as { scripts?: Record<string, unknown> }).scripts ?? {}; } catch { return 'package.json cannot be read'; }
-  if (typeof scripts[name] !== 'string') return `package.json has no script "${name}"`;
-  const queue = [name];
+/** The script name in `npm run -s "x"`, `npm test`, `npm start`, `yarn build`; null when it is anything else. */
+function calledScript(program: string, words: string[], scripts: Record<string, unknown>): { name: string; rest: string[] } | null {
+  let i = 0;
+  while (NODE_RUN_FLAGS.test(words[i] ?? '')) i++;
+  let name: string;
+  if (/^(?:test|t|start)$/.test(words[i] ?? '')) name = words[i] === 't' ? 'test' : words[i];
+  else if (/^run(?:-script)?$/.test(words[i] ?? '')) { i++; while (NODE_RUN_FLAGS.test(words[i] ?? '')) i++; name = words[i] ?? ''; }
+  // yarn and pnpm run a script by its bare name; only names that are no command of theirs.
+  else if (program !== 'npm' && /^(?:build|lint|dev|typecheck|format|check)(?::[\w:.-]+)?$/.test(words[i] ?? '')) name = words[i];
+  else return null;
+  if (!/^[\w.-][\w:.-]*$/.test(name) || typeof scripts[name] !== 'string') return null;
+  return { name, rest: words.slice(i + 1) };
+}
+
+function packageScripts(where: string): Record<string, unknown> | null {
+  try { return (JSON.parse((read(path.join(where, 'package.json')) ?? '').replace(/^\uFEFF/, '')) as { scripts?: Record<string, unknown> }).scripts ?? {}; } catch { return null; }
+}
+
+/**
+ * Whether the given package.json scripts, their pre and post scripts and every script those call only use known project tools. A
+ * script is judged by what it runs: a name such as "release" or a runner in between must not hide a push or a publish.
+ */
+function scriptsNeedPerson(names: string[], where: string): string | null {
+  const scripts = packageScripts(where);
+  if (!scripts) return 'package.json cannot be read';
+  const queue = names.flatMap((n) => [`pre${n}`, n, `post${n}`]);
   const seen = new Set<string>();
   while (queue.length) {
-    const current = queue.pop()!;
-    for (const key of [current, `pre${current}`, `post${current}`]) {
-      const body = scripts[key];
-      if (typeof body !== 'string' || seen.has(key)) continue;
-      seen.add(key);
-      if (/\^/.test(body) || SCRIPT_REACHES_OUT.test(body) || OUTSIDE_EFFECT.test(body) || folderAutoEscalation({ command: body }, where, false)) return `the script "${key}" can delete, publish or reach outside the project`;
-      for (const m of body.matchAll(/\b(?:npm|pnpm|yarn)\s+(?:run|run-script)\s+([\w:.-]+)/g)) queue.push(m[1]);
-      if (/\b(?:npm|pnpm|yarn)\s+(?:test|t)\b/.test(body)) queue.push('test');
+    const key = queue.pop()!;
+    const body = scripts[key];
+    if (typeof body !== 'string' || seen.has(key)) continue;
+    seen.add(key);
+    const asks = `the script "${key}" runs more than known build and test tools`;
+    if (/[\^%!`$()<>{}|;]|[^\S ]|&(?!&)/.test(body.replace(/&&/g, ' ')) || REACHES_OUT_FLAG.test(body)) return asks;
+    for (const segment of body.split('&&')) {
+      let words = commandTokens(segment.trim().replace(/\\"/g, '"'));
+      while (words.length && (/^[A-Za-z_]\w*=/.test(words[0]) || /^cross-env$/.test(words[0]))) words = words.slice(1);
+      const program = programName(words[0] ?? '');
+      const rest = words.slice(1);
+      if (rest.some((w) => /\.\.[\\/]\.\.|^[\\/]{2}|^[A-Za-z]:[\\/]|:\/\//.test(w) || (w.startsWith('--') && REACHES_OUT_FLAG.test(w)))) return asks;
+      if (program === 'npm' || program === 'pnpm' || program === 'yarn') {
+        const called = calledScript(program, rest, scripts);
+        if (!called) return asks;
+        queue.push(`pre${called.name}`, called.name, `post${called.name}`);
+      } else if (program === 'node' || program === 'python') {
+        if (!SCRIPT_FILE.test(rest[0] ?? '') && rest[0] !== '--test') return asks;
+      } else if (program === 'rm') {
+        if (!rest.every((w) => /^-[rf]+$/.test(w) || /^(?!\.\.?$)[\w.][\w./-]*$/.test(w))) return asks;
+      } else if (program !== 'echo' && !PYTHON_TOOLS.test(program) && !(PROJECT_TOOLS.test(program) && (TOOL_SUBCOMMANDS[program]?.test(rest[0] ?? '') ?? true))) return asks;
     }
   }
   return null;
@@ -266,7 +316,12 @@ function commandVerdict(args: Record<string, unknown>, workspaceRoot: string | n
     const typed = words[0];
     const program = programName(typed);
     const rest = words.slice(1);
-    const inVenv = /^\.?[\\/]?(?:\.venv|venv)[\\/]Scripts[\\/](?:python|pytest)(?:\.exe)?$/i.test(typed);
+    const inVenv = /^(?:\.[\\/])?(?:\.venv|venv)[\\/]Scripts[\\/](?:python|pytest)(?:\.exe)?$/i.test(typed);
+    if (inVenv) {
+      // The project's own Python: really inside the folder, and the same program when it starts.
+      const needs = wordNeedsPerson(/\.exe$/i.test(typed) ? typed : `${typed}.exe`, where, folderReal, bind);
+      if (needs) return no(needs);
+    }
     if (!inVenv && !/^[a-z0-9]+(?:\.exe|\.cmd)?$/i.test(typed)) return no(`"${typed.slice(0, 60)}" is not one of the covered commands`);
     const shadow = inVenv ? null : shadowedInWorkspace(program, where);
     if (shadow) return no(`the folder contains ${shadow}, which would run instead of ${program}`);
@@ -280,22 +335,23 @@ function commandVerdict(args: Record<string, unknown>, workspaceRoot: string | n
         if (needs) return no(`installing packages: ${needs}`);
         continue;
       }
-      const script = sub === 'test' || sub === 't' ? 'test' : /^run(?:-script)?$/.test(sub) ? rest[1] ?? '' : '';
-      if (!/^[\w.-][\w:.-]*$/.test(script)) return no(`only ${program} test, ${program} run and checked installs are covered`);
-      const needs = packageScriptNeedsPerson(script, where);
+      if (rest.length === 1 && /^(?:-v|--version|ls)$/.test(sub)) continue;
+      const called = calledScript(program, rest, packageScripts(where) ?? {});
+      if (!called) return no(`only the scripts of this project's package.json and checked installs are covered`);
+      const needs = scriptsNeedPerson([called.name], where);
       if (needs) return no(needs);
       bind(path.join(where, 'package.json'));
-      const more = rest.slice(sub === 'test' || sub === 't' ? 1 : 2);
-      const dashes = more.indexOf('--');
-      const own = dashes < 0 ? more : more.slice(0, dashes);
-      if (own.some((w) => !NODE_RUN_FLAGS.test(w))) return no(`put arguments for the script after --`);
-      paths = dashes < 0 ? [] : more.slice(dashes + 1);
+      const dashes = called.rest.indexOf('--');
+      if ((dashes < 0 ? called.rest : called.rest.slice(0, dashes)).some((w) => !NODE_RUN_FLAGS.test(w))) return no('put arguments for the script after --');
+      paths = dashes < 0 ? [] : called.rest.slice(dashes + 1);
     } else if (program === 'npx') {
       const bin = rest[0] ?? '';
       if (!/^[\w-]+$/.test(bin) || !fs.existsSync(path.join(where, 'node_modules', '.bin', `${bin}.cmd`))) return no('npx would download and run a package');
-      if (SCRIPT_REACHES_OUT.test(bin)) return no(`${bin} can publish or reach outside the project`);
+      if (!PROJECT_TOOLS.test(bin) || TOOL_SUBCOMMANDS[bin]?.test(rest[1] ?? '') === false) return no(`npx ${bin} is not one of the covered build and test tools`);
       paths = rest.slice(1);
     } else if (program === 'node' || program === 'python' || program === 'python3' || program === 'py') {
+      while (program !== 'node' && /^-(?:u|B|3(?:\.\d+)?)$/.test(rest[0] ?? '')) rest.shift();
+      paths = rest;
       const first = rest[0] ?? '';
       if (first === '-m' && program !== 'node') {
         const module = rest[1] ?? '';
@@ -309,14 +365,19 @@ function commandVerdict(args: Record<string, unknown>, workspaceRoot: string | n
         // A file or folder of that name in the project would run instead of the module.
         if (fs.existsSync(path.join(where, module)) || fs.existsSync(path.join(where, `${module}.py`))) return no(`the folder contains its own "${module}"`);
         paths = rest.slice(2);
+        if (module === 'coverage' && paths[0] === 'run') {
+          const at = paths.findIndex((w) => /^-m|^--m/.test(w));
+          if (at >= 0 && (paths[at] !== '-m' || !/^(?:pytest|unittest)$/.test(paths[at + 1] ?? ''))) return no('coverage may only run pytest, unittest or a script file');
+        }
       } else if (first === '--test' && program === 'node') paths = rest.slice(1);
       else if (/^--?(?:v|V|version)$/.test(first) && rest.length === 1) paths = [];
       else if (!SCRIPT_FILE.test(first) || first.startsWith('-')) return no(`it is not clear which file ${program} would run`);
     } else if (program === 'mkdir' || program === 'md') {
-      if (rest.length !== 1 || rest[0].startsWith('/') || rest[0].startsWith('-')) return no('only one new folder at a time is covered');
-    } else if (program !== 'pytest') return no(`${program.slice(0, 40)} is not one of the covered commands`);
+      if (rest.length !== 1 || /^[/-]|[,;=]/.test(rest[0])) return no('only one new folder at a time is covered');
+    } else if (!PYTHON_TOOLS.test(program)) return no(`${program.slice(0, 40)} is not one of the covered commands`);
 
-    for (const word of paths) {
+    for (const typedWord of paths) {
+      const word = typedWord.replace(/(\.py)::[\w:[\]., -]+$/, '$1'); // pytest tests/test_a.py::test_x
       const needs = wordNeedsPerson(word, where, folderReal, bind);
       if (needs) return no(needs);
     }
