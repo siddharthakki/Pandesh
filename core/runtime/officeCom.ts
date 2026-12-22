@@ -13,7 +13,7 @@
  *  - the instance Pandesh started is quit and released; if it lingers, that pid (and only it) is ended, also on a timeout or
  *    when the user stops the turn.
  */
-import { OLE_MAGIC } from '../attachments/spreadsheetKind';
+import { OLE_MAGIC, PASSWORD_PROTECTED } from '../attachments/spreadsheetKind';
 import { WANTS_OPEN } from './taskCompletion';
 import { spawn, spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
@@ -194,13 +194,13 @@ function paragraphPickProblem(op: OfficeOp, paras: Array<{ index: number; text: 
 }
 
 /** Hidden Office would wait for a password nobody can type (3 minutes, live run 2026-12-22): refused before a card instead. */
-function protectedProblem(file: string): string | null {
+export function protectedProblem(file: string): string | null {
   try {
     const fd = fs.openSync(file, 'r'); const head = Buffer.alloc(8);
     try { fs.readSync(fd, head, 0, 8, 0); } finally { fs.closeSync(fd); }
     if (!head.equals(OLE_MAGIC) || !fs.readFileSync(file).includes(Buffer.from('EncryptedPackage', 'utf16le'))) return null;
   } catch { return null; }
-  return `"${path.basename(file)}" is protected with a password, so it was not opened. Ask the person to save a copy without the password, then use that copy`;
+  return `${path.basename(file)}: ${/\.xls[xm]$/i.test(file) ? PASSWORD_PROTECTED : 'the file is protected with a password. Open it in its app, save a copy without the password, then try that copy'}`;
 }
 
 /** Checks a job before anything runs: the problem, or null. Paths must be absolute (the caller resolves relative ones). */

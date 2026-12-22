@@ -28,6 +28,8 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { excelOpLine } from './officeExcelOps';
 import { dropBeforeImage, saveBeforeImage, writeFileWithUndo } from './undoReceipts';
+import { restOfWorkbook } from '../attachments/spreadsheetText';
+import { readFileTextForModel } from './readFileText';
 import { nowIso } from '../domain/ids';
 import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore';
 import { renameWithRetrySync } from '../platform/renameRetry';
@@ -604,6 +606,26 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
   }
 
   /**
+   * office_app_edit with only a file: the model wants to know what it holds. Core reads a workbook or a Word document itself,
+   * so this needs no card and no Office (live 2026-12-22: "which region sold best in sales.xlsx?" stopped at a card, three
+   * times out of three). A file to be SHOWN, a change, and the formats Core cannot read keep the app and the card.
+   */
+  function lookedAt(args: Record<string, unknown>, cwd?: string): string | null {
+    if (args.show === true || args.visible === true) return null;
+    const built = officeJobOf(args, cwd);
+    return 'job' in built && built.job.inspect && /\.(?:xlsx|xlsm|docx)$/i.test(built.job.source ?? '') ? built.job.source! : null;
+  }
+  async function readOfficeFile(file: string): Promise<ToolExecutionResult> {
+    if (isProtectedDocumentPath(file)) return failure('that location holds credentials or protected application data; it is not read', 'office_read_refused');
+    try {
+      const lines = (await readFileTextForModel(file, fs.statSync(file).size)).split(/\r?\n/);
+      const end = Math.min(lines.length, 400);
+      const rest = end >= lines.length ? '' : /\.xls[xm]$/i.test(file) ? restOfWorkbook(lines, end).replace('Read on with', 'Read on with read_file,') : `\n[NOT SHOWN YET: lines ${end + 1}-${lines.length}. Read on with read_file, startLine and endLine.]`;
+      return { status: 'succeeded', exitCode: 0, output: `Read ${file} from disk; nothing was changed, and no Office app was started.\n${redactSecrets(lines.slice(0, end).map((l, i) => `${i + 1}: ${l}`).join('\n'))}${rest}`, resultCategory: 'office_file_read', normalizedArguments: { source: file, performedBy: 'core' } };
+    } catch (e) { return failure(`NOT READ: ${path.basename(file)}: ${e instanceof Error ? e.message : String(e)}.`, 'office_read_failed'); }
+  }
+
+  /**
    * Office files Pandesh made in each conversation (office_app_edit / create_office_document), and whether one was shown.
    * PowerPoint run pptR1 (2026-12-14): a new deck was made with its title slide and shown; adding the second slide then
    * demanded a NEW output, so the deck ended as deck-review-final.pptx (not the asked name) and was never shown again.
@@ -691,6 +713,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
 
   async function runOfficeApp(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string }): Promise<ToolExecutionResult> {
     const args = { ...((call.arguments ?? {}) as Record<string, unknown>) };
+    const look = lookedAt(args, ctx?.cwd);
+    if (look) return readOfficeFile(look);
     const own = ownIn(ctx?.correlationId ?? 'default');
     const absArg = (v: unknown) => { const raw = typeof v === 'string' ? v.trim().replace(/^"|"$/g, '') : ''; return !raw ? '' : path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : raw; };
     const src = absArg(args.source); const out = absArg(args.output);
@@ -854,7 +878,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
       {
         name: 'office_app_edit',
-        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed (only replace_source: true changes the workbook itself, with undo), the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column), {op:"append_rows", sheet, rows:[{"Order":"O201","Qty":3}, ...] by column title, or [[cell, ...], ...]} (new rows go under the last row, above a totals row; columns you leave out keep their formula, so give only the typed values), {op:"set_range", sheet, cell:"A1", rows:[[cell, ...], ...]} (a block; a cell is text, a number, "yyyy-mm-dd" or "=formula"), {op:"fill_down", sheet, cell:"K2", formula:"E2*H2"} (down to the last row), {op:"number_format", sheet, range:"C2:D20", format:"#,##0.00"}, {op:"add_sheet", sheet:"Top 5", rows?}, {op:"rename_sheet", sheet, to}. A table is ONE operation with all its rows. Formulas use English function names and commas. PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes, ALL of them in ONE call (a new deck: every slide in operations). A file Pandesh made earlier in this chat is continued in place (give it as source, no output) and shown again if it was shown. To READ a file in the app (check what it holds, e.g. one you just wrote), give only app and source, no operations and no output: nothing is saved. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
+        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed (only replace_source: true changes the workbook itself, with undo), the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column), {op:"append_rows", sheet, rows:[{"Order":"O201","Qty":3}, ...] by column title, or [[cell, ...], ...]} (new rows go under the last row, above a totals row; columns you leave out keep their formula, so give only the typed values), {op:"set_range", sheet, cell:"A1", rows:[[cell, ...], ...]} (a block; a cell is text, a number, "yyyy-mm-dd" or "=formula"), {op:"fill_down", sheet, cell:"K2", formula:"E2*H2"} (down to the last row), {op:"number_format", sheet, range:"C2:D20", format:"#,##0.00"}, {op:"add_sheet", sheet:"Top 5", rows?}, {op:"rename_sheet", sheet, to}. A table is ONE operation with all its rows. Formulas use English function names and commas. PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes, ALL of them in ONE call (a new deck: every slide in operations). A file Pandesh made earlier in this chat is continued in place (give it as source, no output) and shown again if it was shown. To read, summarize, check or answer a question about a file, use read_file, not this tool. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
         parameters: {
           type: 'object',
           properties: {
@@ -889,7 +913,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     // Reading one document inside the folder the user selected needs no card (Core checks real paths); anywhere else it asks.
     // The same edit asked again (after an undo, or five more rows) is a new edit, not the stored result of the first.
     replayable: (toolName) => toolName !== 'office_app_edit',
-    readTarget: (toolName, args) => (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null,
+    readTarget: (toolName, args, context) => toolName === 'office_app_edit' ? lookedAt(args, context?.cwd) : (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null,
     health: () => {
       const resolved = toolsFor();
       const missing = [
@@ -911,7 +935,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     },
     prepare: async (toolName, args) => (toolName === 'office_app_edit' || toolName === 'create_office_document' ? { ...args, card: officeCard(toolName, args) } : args),
     // An export that cannot happen (no source, bad arguments, an existing PDF without overwrite) gets no approval card.
-    precheck: (toolName, args) => {
+    precheck: (toolName, args, context) => {
       // A relative output is resolved against the selected folder only when it runs; the precheck judges full paths.
       if (toolName === 'create_office_document') {
         const out = typeof args?.output === 'string' ? args.output.trim() : '';
@@ -921,13 +945,13 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       }
       if (toolName === 'office_app_edit') {
         const paths = [args?.output, args?.source].filter((v) => typeof v === 'string' && v.trim()) as string[];
-        if (paths.some((p) => !path.isAbsolute(p.trim().replace(/^"|"$/g, '')))) return null;
-        const replaced = replacedSource(args ?? {});
+        if (!context?.cwd && paths.some((p) => !path.isAbsolute(p.trim().replace(/^"|"$/g, '')))) return null;
+        const replaced = replacedSource(args ?? {}, context?.cwd);
         if (replaced && !madeHere(replaced)) {
           const bad = replaceProblem(replaced);
           if (bad) return `NOT DONE: ${bad}. ${path.basename(replaced)} was not changed.`;
         }
-        const built = officeJobOf(replaced ? { ...args, output: nextVersionOf(replaced), overwrite: true, replace_source: undefined } : args ?? {});
+        const built = officeJobOf(replaced ? { ...args, output: nextVersionOf(replaced), overwrite: true, replace_source: undefined } : args ?? {}, context?.cwd);
         return 'problem' in built ? `NOT DONE: ${built.problem}.` : null;
       }
       if (toolName === 'download_file') {

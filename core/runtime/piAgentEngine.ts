@@ -119,10 +119,8 @@ import { appendMessage, listMessages } from '../domain/conversations';
 import { registerArtifact } from '../domain/artifacts';
 import { listAttachmentsByMessageForConversation } from '../domain/attachments';
 import { finalPath as attachmentFinalPath } from '../attachments/storage';
-import { extractDocument } from '../attachments/documentExtraction';
-import { detectContent } from '../attachments/mime';
-import { notAWorkbookReason } from '../attachments/spreadsheetKind';
 import { restOfWorkbook } from '../attachments/spreadsheetText';
+import { readFileTextForModel } from './readFileText';
 import { isCredentialFilePath, redactSecrets as redactCredentialShapes } from '../platform/credentialStore';
 import { createResearchEvidenceRunner } from './researchCapability';
 import { isBlockedPage, linksFromToolError, pickPricePage } from './priceLookup';
@@ -460,30 +458,6 @@ const UNBACKED_COMPLETION_CLAIM = /\b(done|remembered|noted|recorded|stored|sche
 const UNBACKED_MEMORY_CLAIM = /(?:i(?:'ve| have)?s+(?:noted|remembered|stored|recorded|updated|saved)|i(?:'ll| will)s+remember|got it,? (?:noted|saved)|noted[.!]|(?:has|have) been (?:noted|stored|saved|recorded|remembered)|(?:updated|added to|saved to) (?:my|your|the) (?:memory|records?|notes))/i;
 
 /** Largest PDF/DOCX read_file will extract (text layer only, locally). */
-const MAX_READ_DOCUMENT_BYTES = 25 * 1024 * 1024;
-
-/**
- * The text read_file hands the model. A PDF or DOCX (decided from its bytes, not its name) is extracted locally with
- * the same extractor attachments use, page by page; decoding it as UTF-8 only ever produced binary noise.
- */
-async function readFileTextForModel(full: string, size: number): Promise<string> {
-  const head = Buffer.alloc(Math.min(size, 64));
-  const fd = fs.openSync(full, 'r');
-  try { fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
-  const detected = detectContent(head, path.extname(full));
-  if (detected?.kind !== 'document') {
-    // An Excel file that is no workbook (damaged, empty, an old format) used to reach the model as unreadable characters.
-    const reason = !detected || size === 0 ? notAWorkbookReason(full) : null;
-    if (reason) throw new Error(reason);
-    return fs.readFileSync(full, 'utf8');
-  }
-  if (size > MAX_READ_DOCUMENT_BYTES) throw new Error(`the document is ${Math.round(size / 1024 / 1024)} MB; documents over ${MAX_READ_DOCUMENT_BYTES / 1024 / 1024} MB are not extracted`);
-  const extraction = await extractDocument(full, detected.mimeType);
-  if (!extraction) throw new Error(`text extraction is not supported for ${detected.mimeType}`);
-  const text = extraction.sections.map((s) => (s.page !== null ? `[page ${s.page}]\n${s.text}` : s.text)).join('\n');
-  if (!text.trim()) throw new Error('the document has no extractable text layer (it may be a scanned image)');
-  return text;
-}
 
 /** Real PowerShell runner for the fixed printing scripts; the name/data travel in `env`, never in the script text. */
 const defaultPowerShellRunner: PowerShellRunner = (script, env, timeoutMs, signal) =>
@@ -7719,7 +7693,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       systemPrompt += '\n\nOFFICE FILES: for a Word document, an Excel spreadsheet (budget, table, tracker) or a PowerPoint deck, call create_office_document; it writes the real file and verifies it by reading it back. In Excel use real formulas for totals. Do not write CSV/HTML instead, do not click through the Office apps, and report the file only after the tool succeeds, with the facts it returned.';
     }
     if (availableToolNames.has('office_app_edit')) {
-      systemPrompt += '\n\nOFFICE APPS: to change an EXISTING Word, Excel or PowerPoint file (open it, edit, save a copy), for a deck with pictures, or when the user asks for Word, Excel or PowerPoint itself, call office_app_edit with the full paths: it works in the real app through COM on that exact file, saves a NEW file, reopens it and checks it. When the user asks to update an Excel file itself, pass replace_source: true instead of an output (it can be undone). Read the workbook first (read_file) so you use its real sheet and column names. Never write_file or a script for this. When it reports NOT DONE, say so. In your answer say that COM performed the change (the tool says so) and give the facts it checked.';
+      systemPrompt += '\n\nOFFICE APPS: to change an EXISTING Word, Excel or PowerPoint file (open it, edit, save a copy), for a deck with pictures, or when the user asks for Word, Excel or PowerPoint itself, call office_app_edit with the full paths: it works in the real app through COM on that exact file, saves a NEW file, reopens it and checks it. When the user asks to update an Excel file itself, pass replace_source: true instead of an output (it can be undone). Read the workbook first (read_file) so you use its real sheet and column names. A question about such a file (summarize it, find a figure) is read_file, never office_app_edit. Never write_file or a script for this. When it reports NOT DONE, say so. In your answer say that COM performed the change (the tool says so) and give the facts it checked.';
     }
     // Alpha e2e T1/T2: the model reported 1 of 37 listening ports (port_list_services knows only Pandesh's own services)
     // and guessed update status without the stored check.
