@@ -24,6 +24,7 @@ import { dispatchCapability } from '../domain/capabilityDispatch';
 import type { GovernedCapabilityRegistry } from './governedCapability';
 import { buildCapabilityBrief } from './capabilityBrief';
 import { groupsForText } from './chatToolSelection';
+import { asksWhatIsInFront } from './screenClaims';
 import { BUILD_WEB_REQUEST } from './makeIntent';
 import type { CapabilityInventory } from './capabilityInventory';
 
@@ -158,7 +159,7 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
   }
 
   // Desktop / screen / window inspection
-  if (/\b(?:screenshot|screen|desktop|windows?\s+list|active\s+window)\b/i.test(text)) {
+  if (/\b(?:screenshot|screen|desktop|windows?\s+list|active\s+window)\b/i.test(text) || asksWhatIsInFront(text)) {
     caps.add('computer-use');
   }
 

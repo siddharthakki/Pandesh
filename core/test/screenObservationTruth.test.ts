@@ -10,7 +10,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createComputerUseCapabilityAdapter } from '../runtime/computerUseCapability';
 import { OperatorControl } from '../runtime/operatorControl';
-import { unbackedScreenClaims } from '../runtime/screenClaims';
+import { asksWhatIsInFront, unbackedScreenClaims } from '../runtime/screenClaims';
+import { selectChatTools } from '../runtime/chatToolSelection';
+import { needsSight } from '../runtime/escalation';
 import type { InspectArgs, InspectResult } from '../runtime/localVisionInspector';
 
 function tempDir(): string { return fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-screen-truth-')); }
@@ -18,9 +20,9 @@ function tempDir(): string { return fs.mkdtempSync(path.join(os.tmpdir(), 'pande
 function captureStub(output: string, onRun?: () => void) {
   return async (script: string) => {
     onRun?.();
-    const target = /Save\('((?:[^']|'')+)'/.exec(script)?.[1]?.replace(/''/g, "'");
-    if (!target) return { succeeded: false, exitCode: 1, output: 'no target' };
-    fs.writeFileSync(target, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
+    const targets = [...script.matchAll(/Save\('((?:[^']|'')+)'/g)].map((m) => m[1].replace(/''/g, "'"));
+    if (targets.length === 0) return { succeeded: false, exitCode: 1, output: 'no target' };
+    for (const target of targets) fs.writeFileSync(target, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]));
     return { succeeded: true, exitCode: 0, output };
   };
 }
@@ -184,5 +186,67 @@ describe('a "right now" claim about the screen needs a read from this turn', () 
     expect(unbackedScreenClaims('I cannot tell what is on your screen right now; I have not looked.', [])).toBeNull();
     expect(unbackedScreenClaims('The build runs in the foreground of the terminal.', [])).toBeNull();
     expect(unbackedScreenClaims('Paris.', [])).toBeNull();
+  });
+});
+
+describe('"what am I looking at?" is about the window in front now (owner regression 2026-12-20)', () => {
+  const names = ['desktop_screenshot', 'desktop_windows_list', 'browser_open', 'browser_read', 'operate_browser_read', 'web_research'];
+  const ask = (requestText: string) => selectChatTools(names, { requestText, previousUserText: 'open the kleinanzeigen page in the browser', recentToolNames: ['browser_open', 'browser_read'] } as never);
+
+  it.each(['what am I looking at?', 'What do you see?', "what's this window?", 'which app is in front?', 'what am i seeing right now', 'Hey Pandesh, what can you see on my screen?', 'What video am I watching?'])('%s gets the screen tool and not the last browser task', (q) => {
+    const s = ask(q);
+    expect(s.offered.has('desktop_screenshot')).toBe(true);
+    expect(s.groups.map((g) => g.group)).toContain('pc');
+    expect(s.groups.map((g) => g.group)).not.toContain('browser');
+    expect(needsSight(q)).toBe(true);
+  });
+
+  it('leaves other questions alone', () => {
+    for (const q of ['What do you see as the biggest risk?', 'What can you see in this screenshot?', 'what do you see in these logs?', 'what am I looking at in this log?', 'what am I looking at in the attached file?', 'what do you see in this picture?', 'what are we having for dinner?', 'and the second one?']) expect(asksWhatIsInFront(q)).toBe(false);
+    expect(ask('and the second one?').groups.map((g) => g.group)).toContain('browser');
+  });
+
+  it('corrects an answer that describes the window without reading the screen', () => {
+    expect(unbackedScreenClaims("You're looking at the Kleinanzeigen page in Chrome.", [], 'what am I looking at?')).toMatch(/nothing read the screen in this turn/);
+    expect(unbackedScreenClaims("You're looking at a 10% rise in rent.", [], 'explain this contract')).toBeNull();
+    expect(unbackedScreenClaims("I can't tell what you're looking at; I did not read the screen.", [], 'what am I looking at?')).toBeNull();
+  });
+
+  const withWindow = (output: string) => async (script: string) => {
+    const files = [...script.matchAll(/Save\('((?:[^']|'')+)'/g)].map((m) => m[1].replace(/''/g, "'"));
+    for (const f of files) fs.writeFileSync(f, Buffer.from(f.endsWith('-window.png') ? 'WINDOW' : 'SCREEN'));
+    return { succeeded: true, exitCode: 0, output };
+  };
+  it.each([['no window could be identified', '1920x1080', true], ['the window could not be cut out', '1920x1080\t77\tChatGPT', false]])('reads nothing when %s', async (_word, output, crop) => {
+    const dataDir = tempDir(); let reads = 0;
+    const adapter = createComputerUseCapabilityAdapter({
+      dataDir, control: new OperatorControl(), inspectImage: async () => { reads += 1; return okRead(); },
+      runScript: async (script: string) => { const r = await withWindow(output)(script); if (!crop) for (const m of script.matchAll(/Save\('([^']+-window\.png)'/g)) fs.rmSync(m[1]); return r; },
+    });
+    const r = await shoot(adapter, { question: 'what am I looking at?' });
+    expect(reads).toBe(0);
+    expect(r.output).toMatch(/Not inspected/);
+    expect(r.output).toMatch(/no picture was sent to the vision model/);
+    await shoot(adapter, { question: 'describe my whole screen', area: 'screen' });
+    expect(reads).toBe(1);
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
+  it('reads only the window in front, and the whole screen when asked', async () => {
+    const dataDir = tempDir(); const seen: Array<{ picture: string; question: string }> = [];
+    const adapter = createComputerUseCapabilityAdapter({
+      dataDir, control: new OperatorControl(), runScript: withWindow('1920x1080\t77\tChatGPT'),
+      inspectImage: async (a: InspectArgs) => { seen.push({ picture: fs.readFileSync(a.path, 'utf8'), question: a.question }); return { ok: true, model: 'fake-vision', text: 'A chat.' }; },
+    });
+    const r = await shoot(adapter, { question: 'what am I looking at?' });
+    expect(seen[0].picture).toBe('WINDOW');
+    expect(seen[0].question).toContain('"ChatGPT"');
+    expect(r.output).toContain('only the window in front');
+    expect(r.normalizedArguments?.readArea).toBe('window');
+    const all = await shoot(adapter, { question: 'what is on my screens?', area: 'screen' });
+    expect(seen[1].picture).toBe('SCREEN');
+    expect(all.normalizedArguments?.readArea).toBe('screen');
+    expect(fs.readdirSync(path.join(dataDir, '.tmp', 'karkedikha-desktop')).filter((f) => f.endsWith('-window.png'))).toEqual([]);
+    fs.rmSync(dataDir, { recursive: true, force: true });
   });
 });

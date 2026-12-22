@@ -171,7 +171,7 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
   const modelControl = (
     <>
       <label className="sr-only" htmlFor="v2-model">Model for your next message</label>
-      <select id="v2-model" ref={modelRef} className="ctl-select" title="Model for your next message. Auto lets Pandesh pick for each request; the reply shows which model answered."
+      <select id="v2-model" ref={modelRef} className="ctl-select" title="Model for your next message. Auto lets Pandesh pick for each request; Activity shows which model answered."
         value={pendingCloud ?? menu.selected} disabled={disabled || saving || !snapshot || Boolean(snapshot?.running)} onChange={(e) => chooseModel(e.target.value)}
         onFocus={refreshEngines} onMouseDown={refreshEngines}>
         {menu.options.filter((o) => o.group === 'auto').map((o) => <option key={o.value} value={o.value} disabled={o.disabled} title={o.hint}>{o.label}</option>)}
