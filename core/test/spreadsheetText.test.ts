@@ -35,7 +35,7 @@ describe('a real workbook as text', () => {
       wb.addWorksheet('Empty');
     }));
     expect(text.split('\n')).toEqual([
-      '## Sheet: Sales (rows 1-7, 4 columns)', 'row 1: Item\tNet\t\tWhen', 'row 4: Müller & Söhne\t12.5\t25\t2026-12-22', 'row 5: Call\t\t\t2026-12-22 14:30',
+      '## Sheet: Sales (rows 1-7, 4 columns)', 'formula C4 =B4*2', 'formula C6 =1/0', 'formula C7 =SUM(B4:B6)', 'row 1: Item\tNet\t\tWhen', 'row 4: Müller & Söhne\t12.5\t25\t2026-12-22', 'row 5: Call\t\t\t2026-12-22 14:30',
       'row 6: two lines\tTRUE\t#DIV/0!', 'row 7: the site\t0\t(formula =SUM(B4:B6), no saved result)', '',
       '## Sheet: Hidden (hidden in Excel) (rows 1-1, 1 column)', 'row 1: kept', '', '## Sheet: Empty (empty)', '',
     ]);
@@ -45,6 +45,24 @@ describe('a real workbook as text', () => {
       wb.addWorksheet('N').addRow([94.94999999999999, { formula: '0.1+0.2', result: 0.30000000000000004 }, 123456789012345, -0.05, 1e-7]);
     }));
     expect(text).toContain('row 1: 94.95\t0.3\t123456789012345\t-0.05\t1e-7');
+  });
+
+  it('a formula filled down is one line, and what breaks the pattern stands out', async () => {
+    const text = await xlsxToText(await book('formulas.xlsx', (wb) => {
+      const s = wb.addWorksheet('Orders');
+      s.addRow(['Id', 'Qty', 'Name', 'Net']);
+      for (let r = 2; r <= 201; r++) {
+        s.getCell(`A${r}`).value = 'C1'; s.getCell(`B${r}`).value = 2;
+        s.getCell(`C${r}`).value = { formula: `VLOOKUP(A${r},Customers!A:B,2,FALSE)&" B2"`, result: 'Anna' };
+        s.getCell(`D${r}`).value = r === 100 ? { formula: 'B100*3', result: 6 } : { formula: `B${r}*$F$1`, result: 4 };
+      }
+      const t = wb.addWorksheet('Shared'); t.addRow([1, 2]); t.addRow([3, 4]);
+      t.getCell('C1').value = { formula: 'A1+B1', result: 3, shareType: 'shared', ref: 'C1:C2' } as never; t.getCell('C2').value = { sharedFormula: 'C1', result: 7 } as never;
+      const m = wb.addWorksheet('Many'); for (let i = 1; i <= 50; i++) m.getCell(`A${i}`).value = { formula: `SUM(B${i * 2}:B9)`, result: i };
+    }));
+    expect(text.split('\n').slice(0, 6)).toEqual(['## Sheet: Orders (rows 1-201, 4 columns)', 'formula C2:C201 =VLOOKUP(A2,Customers!A:B,2,FALSE)&" B2"', 'formula D2:D99 =B2*$F$1', 'formula D100 =B100*3', 'formula D101:D201 =B101*$F$1', 'row 1: Id\tQty\tName\tNet']);
+    expect(text).toContain('formula C1:C2 =A1+B1\nrow 1: 1\t2\t3');
+    expect(text).toContain('column)\nformula A1 =SUM(B2:B9) and 49 other formulas in column A\nrow 1: 1');
   });
 
   it('a merged area gives its value once', async () => {

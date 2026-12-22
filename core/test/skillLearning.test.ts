@@ -94,6 +94,13 @@ describe('learning gates', () => {
     expect(out.reason).toContain(state);
     expect(listLearned(dir)).toHaveLength(0);
   });
+  it('opening an app or a file, and reading its window, is no skill; working in it is, and so is an explicit save', () => {
+    const opened = (tools: string[]) => turn('Open Calculator', tools.map((tool): Row => [tool, 'succeeded', 'other', { app: 'calculator' }]));
+    for (const tools of [['open_app'], ['operate_open_app', 'operate_read'], ['open_app', 'operate_open_app', 'operate_read'], ['open_local_file', 'operate_read']]) expect(learn(opened(tools).attemptId), tools.join()).toMatchObject({ learned: false, reason: expect.stringMatching(/opening something is not a procedure/) });
+    expect(listLearned(dir)).toHaveLength(0);
+    expect(learn(opened(['open_app', 'operate_read', 'operate_act']).attemptId).learned).toBe(true);
+    expect(learn(opened(['operate_open_app', 'operate_read']).attemptId, { explicit: true }).learned).toBe(true);
+  });
   it('REVIEW Q3: qualifies by complexity and inputs, not three distinct tools; never from a cloud, delegated or receipt-less turn', () => {
     const two = turn(REQ, THREE.slice(0, 2));
     expect(learn(two.attemptId).reason).toMatch(/not complex enough/); // a look-up and one write: score 3

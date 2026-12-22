@@ -1,5 +1,6 @@
 import { withLaunchLedger, withWindowLedger } from './launchLedger';
 import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
+import { asksAboutOfficeFile, officeLook, officeQuestionRedirect, onlySaysProtected } from './officeLook';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
 import { claimedOutputFiles, isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
@@ -119,10 +120,8 @@ import { appendMessage, listMessages } from '../domain/conversations';
 import { registerArtifact } from '../domain/artifacts';
 import { listAttachmentsByMessageForConversation } from '../domain/attachments';
 import { finalPath as attachmentFinalPath } from '../attachments/storage';
-import { extractDocument } from '../attachments/documentExtraction';
-import { detectContent } from '../attachments/mime';
-import { notAWorkbookReason } from '../attachments/spreadsheetKind';
 import { restOfWorkbook } from '../attachments/spreadsheetText';
+import { readFileTextForModel } from './readFileText';
 import { isCredentialFilePath, redactSecrets as redactCredentialShapes } from '../platform/credentialStore';
 import { createResearchEvidenceRunner } from './researchCapability';
 import { isBlockedPage, linksFromToolError, pickPricePage } from './priceLookup';
@@ -156,7 +155,9 @@ import { freePandeshModelsOnOtherEngines, GPU_WAIT_MS, noteUnloadedByPandesh, ol
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
-import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type JudgedTurn, type TurnOutcome } from './turnOutcome';
+import { readAppWindows } from './appWindows';
+import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
+import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
@@ -460,30 +461,6 @@ const UNBACKED_COMPLETION_CLAIM = /\b(done|remembered|noted|recorded|stored|sche
 const UNBACKED_MEMORY_CLAIM = /(?:i(?:'ve| have)?s+(?:noted|remembered|stored|recorded|updated|saved)|i(?:'ll| will)s+remember|got it,? (?:noted|saved)|noted[.!]|(?:has|have) been (?:noted|stored|saved|recorded|remembered)|(?:updated|added to|saved to) (?:my|your|the) (?:memory|records?|notes))/i;
 
 /** Largest PDF/DOCX read_file will extract (text layer only, locally). */
-const MAX_READ_DOCUMENT_BYTES = 25 * 1024 * 1024;
-
-/**
- * The text read_file hands the model. A PDF or DOCX (decided from its bytes, not its name) is extracted locally with
- * the same extractor attachments use, page by page; decoding it as UTF-8 only ever produced binary noise.
- */
-async function readFileTextForModel(full: string, size: number): Promise<string> {
-  const head = Buffer.alloc(Math.min(size, 64));
-  const fd = fs.openSync(full, 'r');
-  try { fs.readSync(fd, head, 0, head.length, 0); } finally { fs.closeSync(fd); }
-  const detected = detectContent(head, path.extname(full));
-  if (detected?.kind !== 'document') {
-    // An Excel file that is no workbook (damaged, empty, an old format) used to reach the model as unreadable characters.
-    const reason = !detected || size === 0 ? notAWorkbookReason(full) : null;
-    if (reason) throw new Error(reason);
-    return fs.readFileSync(full, 'utf8');
-  }
-  if (size > MAX_READ_DOCUMENT_BYTES) throw new Error(`the document is ${Math.round(size / 1024 / 1024)} MB; documents over ${MAX_READ_DOCUMENT_BYTES / 1024 / 1024} MB are not extracted`);
-  const extraction = await extractDocument(full, detected.mimeType);
-  if (!extraction) throw new Error(`text extraction is not supported for ${detected.mimeType}`);
-  const text = extraction.sections.map((s) => (s.page !== null ? `[page ${s.page}]\n${s.text}` : s.text)).join('\n');
-  if (!text.trim()) throw new Error('the document has no extractable text layer (it may be a scanned image)');
-  return text;
-}
 
 /** Real PowerShell runner for the fixed printing scripts; the name/data travel in `env`, never in the script text. */
 const defaultPowerShellRunner: PowerShellRunner = (script, env, timeoutMs, signal) =>
@@ -4305,7 +4282,9 @@ export class PiAgentEngine implements EngineAdapter {
             const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, ...(turnStartedAt ? { createdSince: turnStartedAt } : {}) });
             if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${existing.repeat === 'daily' ? `every day at ${existing.dailyTime} ${existing.timezone}` : 'once'}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
             const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, timezone: localTimeZone, model: scheduleModelForAttempt(db, attemptId), scope });
-            return { content: [{ type: 'text', text: `Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.${scope ? ` Tell the person this too: when it runs, it will ask before it changes a file in ${scope.workspaceRoot}, each time. To let it write there on its own, they can turn on its standing write permission under Automations.` : ''}` }] };
+            const verification = verifySchedule(db, t.id, { title: String(args.title), instruction: String(args.instruction), ...(args.dailyTime ? { dailyTime: String(args.dailyTime) } : {}), ...(runAt ? { runAt } : {}) }, requestText, Date.now(), selectedWorkspace || null);
+            if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'schedule_task', scheduleId: t.id, detail: verification.detail, checks: verification.checks }, actor);
+            return { details: { scheduleId: t.id, verification }, content: [{ type: 'text', text: `${verification.ok ? '' : `${verification.detail}. Tell the user exactly this; do not create another schedule unless they confirm.\n`}Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.${scope ? ` Tell the person this too: when it runs, it will ask before it changes a file in ${scope.workspaceRoot}, each time. To let it write there on its own, they can turn on its standing write permission under Automations.` : ''}` }] };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not schedule: ${err.message}` }], isError: true }; }
         },
       },
@@ -5316,10 +5295,12 @@ export class PiAgentEngine implements EngineAdapter {
           // Test runs record what this launch started (new processes, or new windows of a running one) so the scratch stop ends
           // exactly that (2026-12-13: Excel and Word opened by open_app stayed after the run). Production records nothing.
           const programs = [target.process ?? (target.builtin ? target.start : path.basename(target.file))].filter((p): p is string => !!p && /\.exe$|^[\w.-]+$/i.test(p));
-          const { result } = await withLaunchLedger(programs, () => launchApp(target), { source: 'open_app' });
+          const { result } = await withLaunchLedger(programs, () => launchApp(target, { windows: readAppWindows }), { source: 'open_app' });
+          // The evidence is the window; it is the whole task only when nothing but opening was asked.
+          const verification = result.window && asksOnlyToOpen(requestText, [raw, target.name]) ? { ...result.window, coversObjective: true } : result.window;
           safeRecordRuntimeEvent(db, broadcaster, attemptId, result.opened ? 'app_opened' : 'app_open_refused', { name: target.name, builtin: target.builtin, file: target.builtin ? null : target.file, verified: result.verified, processesBefore: result.before, processesAfter: result.after, approvalId, ...(result.opened ? {} : { reason: 'no process appeared' }) }, actor);
           if (!result.opened) return { content: [{ type: 'text', text: result.text }], details: { success: false, error: 'no process appeared' }, isError: true };
-          return { content: [{ type: 'text', text: result.text }], details: { success: true, verified: result.verified, activity: { kind: 'tool', title: `Opened ${target.name}` } } };
+          return { content: [{ type: 'text', text: result.text }], details: { success: true, verified: result.verified, ...(verification ? { verification } : {}), activity: { kind: 'tool', title: `Opened ${target.name}` } } };
         },
       },
       {
@@ -6476,13 +6457,17 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           const output = typeof evidence.output === 'string' ? evidence.output : JSON.stringify(evidence);
           // The capability's own workspace view (page, screenshot, artifact) travels with the result.
           // Verified completion: the capability's read-back (e.g. export_document_pdf) reaches judgeTurn in details.verification.
-          const details = evidence.activity || evidence.verification
-            ? { ...(evidence.activity ? { activity: evidence.activity } : {}), ...(evidence.verification ? { verification: evidence.verification } : {}) }
+          const verification = outcome.toolInvocation.status === 'succeeded' ? await verifyCapabilityResult(toolName, args, requestText, evidence.verification as CallVerification | undefined) : evidence.verification as CallVerification | undefined;
+          const notAsMade = Boolean(verification && !verification.ok && /^(?:create_office_document|download_file)$/.test(toolName));
+          if (verification && notAsMade) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: toolName, detail: verification.detail, checks: verification.checks }, actor);
+          const details = evidence.activity || verification
+            ? { ...(evidence.activity ? { activity: evidence.activity } : {}), ...(verification ? { verification } : {}) }
             : undefined;
           if (outcome.toolInvocation.status !== 'succeeded') {
             return { ...connectorText(`NOT DONE (${String(evidence.resultCategory ?? outcome.toolInvocation.status)}): ${output}`, true), ...(details ? { details } : {}) };
           }
-          return { ...connectorText(output), ...(details ? { details } : {}) };
+          const mismatch = notAsMade && verification?.detail ? `\nNOT VERIFIED: ${verification.detail}. Tell the user exactly this.` : '';
+          return { ...connectorText(`${output}${mismatch}`), ...(details ? { details } : {}) };
         }
         case 'approval_required':
           return connectorText('This action is still awaiting approval. Nothing was done yet.', true);
@@ -7686,6 +7671,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!cloudTarget && availableToolNames.has('comfyui_generate_image') && /\b(?:comfy\s?ui|textures?|images?|pictures?|photos?|renders?)\b/i.test(requestText) && /\b(?:generate|make|create|render|paint)\b/i.test(requestText)) addTurnFact('PICTURES: make them with comfyui_generate_image {prompt, width, height, saveTo: "<folder in the selected folder>", name: "<file>.png"}; it starts ComfyUI when needed and checks the files. write_file cannot write a picture.');
     if (!cloudTarget && availableToolNames.has('comfyui_save_workflow') && /\bworkflows?\b/i.test(requestText)) addTurnFact('COMFYUI WORKFLOWS: to keep the workflow of a picture, make the picture, then comfyui_save_workflow {path: "<folder>/<name>.json"} (never write a workflow file yourself). To reuse one: comfyui_run_workflow {workflow: "<that file>", set: {"<node>.text": "new prompt", "<node>.seed": 7}, saveTo, name}.');
     if (!cloudTarget && availableToolNames.has('blender_run') && /\bblender\b|\.blend\b/i.test(requestText)) addTurnFact('BLENDER: blender_run {project: "<folder>/<name>.blend", ops: [{op: ...}, ...]} changes and saves the project; a picture becomes a texture with {op: "material", object: "<object>", name: "<material>", image: "<path of the picture>"}.');
+    if (asksAboutOfficeFile(requestText)) addTurnFact('OFFICE FILE: read_file opens .xlsx, .xlsm and .docx files itself (every sheet, values and formulas), also outside the selected folder. Call it with the path from the request, then answer from what it returns.');
     if (!cloudTarget && availableToolNames.has('operate_draw') && /\bpaint\b/i.test(requestText) && /\b(?:draw|sketch)\b/i.test(requestText)) addTurnFact('PAINT DRAWING: draw with operate_draw {app: "paint", strokes}: each stroke is a list of [x, y] points in PERCENT of the canvas, drawn as connected lines (a square = [[30,60],[70,60],[70,90],[30,90],[30,60]], a roof = [[25,60],[50,35],[75,60]]). Do not click shape tools (they need a drag on the canvas that a click does not make). Then save with one operate_act step {action: "save_as", text: "<full path>.png"}.');
     // Chat runs 2026-12-13: "Use File Explorer: ... copy ... rename" was answered "I cannot use File Explorer" or done with file tools.
     if (!cloudTarget && availableToolNames.has('operate_open_app') && /\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: {action: "select", name: "<file>"} selects one file (a click would open it), click "Copy", {action: "open_folder", text: "<full path>"} goes to another folder, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
@@ -7719,7 +7705,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       systemPrompt += '\n\nOFFICE FILES: for a Word document, an Excel spreadsheet (budget, table, tracker) or a PowerPoint deck, call create_office_document; it writes the real file and verifies it by reading it back. In Excel use real formulas for totals. Do not write CSV/HTML instead, do not click through the Office apps, and report the file only after the tool succeeds, with the facts it returned.';
     }
     if (availableToolNames.has('office_app_edit')) {
-      systemPrompt += '\n\nOFFICE APPS: to change an EXISTING Word, Excel or PowerPoint file (open it, edit, save a copy), for a deck with pictures, or when the user asks for Word, Excel or PowerPoint itself, call office_app_edit with the full paths: it works in the real app through COM on that exact file, saves a NEW file, reopens it and checks it. Never write_file or a script for this. When it reports NOT DONE, say so. In your answer say that COM performed the change (the tool says so) and give the facts it checked.';
+      systemPrompt += '\n\nOFFICE APPS: to change an EXISTING Word, Excel or PowerPoint file (open it, edit, save a copy), for a deck with pictures, or when the user asks for Word, Excel or PowerPoint itself, call office_app_edit with the full paths: it works in the real app through COM on that exact file, saves a NEW file, reopens it and checks it. When the user asks to update an Excel file itself, pass replace_source: true instead of an output (it can be undone). Read the workbook first (read_file) so you use its real sheet and column names. A question about such a file (summarize it, find a figure) is read_file, never office_app_edit. Never write_file or a script for this. When it reports NOT DONE, say so. In your answer say that COM performed the change (the tool says so) and give the facts it checked.';
     }
     // Alpha e2e T1/T2: the model reported 1 of 37 listening ports (port_list_services knows only Pandesh's own services)
     // and guessed update status without the stored check.
@@ -8272,6 +8258,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (reopen) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_reopen_redirected', { toolName }, actor);
             return { block: true, reason: reopen };
+          }
+        }
+        if (toolName === 'office_app_edit') {
+          const question = officeQuestionRedirect((args ?? {}) as Record<string, unknown>, requestText);
+          if (question) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_question_redirected', { toolName }, actor);
+            return { block: true, reason: question };
           }
         }
         if (toolName === 'create_office_document') {
@@ -10124,7 +10117,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Build 305: a request that was scheduled this turn is observed by the scheduled run, not now. The journal shows the
     // schedule was stored; demanding a disk read here failed a correct turn and handed it to a second model (live run 2).
     const observationDeferred = toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'schedule_task' && !(t.result as { isError?: boolean } | undefined)?.isError);
-    if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply) && !observationDeferred) {
+    if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply) && !observationDeferred && !onlySaysProtected(finalReply, toolCallsRecorded, requestText)) {
       const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|search_content|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|document_ocr|media_inspect|pc_organize_scan|run_checks)$/;
       const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && DISK_READ.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
@@ -10646,7 +10639,7 @@ ${screenCorrection}`;
     }
     // Verified completion: Core decides the outcome from evidence (the ledger, each write's read-back, what the request
     // asked for), a separate dimension from the attempt's lifecycle. The legacy verdict above is unchanged.
-    const otherCalls = toolCallsRecorded.filter((t) => t.status !== 'running' && !LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool));
+    const otherCalls = toolCallsRecorded.filter((t) => t.status !== 'running' && !LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool) && !officeLook(t, toolCallsRecorded, requestText));
     const judged = judgeTurn({
       calls: toolCallsRecorded,
       legacy: turnOutcome,
