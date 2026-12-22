@@ -231,6 +231,7 @@ import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import { coreLogLine, formatTurnVerdict } from './outcomeLog';
 import { buildTurnReceipt, getTurnReceipt, judgementSettled, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
+import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
@@ -6849,6 +6850,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     );
     const turnStartedIso = new Date(Date.now() - 1_000).toISOString();
     const activeToolNames = new Set<string>();
+    // While Core itself asks the model to go on, and the person asked for no action: only lookups run (continuePush.ts).
+    let lookupsOnly = false;
     // The tool_selection event is recorded once the system prompt is final (below), so it can carry the real prompt budget.
     let toolSelectionEvent: Record<string, unknown> | null = null;
     let requestToolsCalls = 0;
@@ -8209,6 +8212,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
         const callId = hookCtx.toolCall.id || `${toolName}_${Date.now()}`;
         const args = hookCtx.args || {};
+        if (lookupsOnly && !LOOKUP_ONLY_TOOL.test(toolName) && !asksAReader(toolName, args)) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unasked_action_refused', { tool: toolName }, actor);
+          return { block: true, reason: NOT_ASKED_REFUSAL };
+        }
         const guarded = progressGuard.before(toolName, args);
         if (guarded.stop && !stepCeiling) {
           stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: guarded.stop };
@@ -9708,6 +9715,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const pageOpenedAsAsked = (): boolean => onlyOpensAWebPage(requestText) && toolCallsRecorded.some((t) => OPENS_A_PAGE_TOOL.test(t.tool)
       && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError);
     const requestNeedList = readOnlySpecialist ? [] : requestNeeds(requestText, kindOptions);
+    // After a message that is clearly talk, a push by Core makes, changes and starts nothing; in doubt it is pushed as before. A specialist's brief is
+    // an order, and a turn that has already acted may finish what it began.
+    const actionWanted = requestKind === 'action' || asksToBuildOutsideChat || didRealWork || Boolean(agentScope) || !clearlyTalk(requestText);
+    const pushOn = async (text: string) => {
+      lookupsOnly = !actionWanted;
+      try { await promptWithinBudget(text); await agent.waitForIdle(); } finally { lookupsOnly = false; }
+    };
     // Set where the reply is judged for escalation, below; read when the turn's outcome is decided.
     let replyAsksOrDeclines = false;
     if (projectEvidence && !didRealWork && !asksToMakeSomething && !isReplyGroundedInProject(finalReply, projectEvidence)) {
@@ -9721,8 +9735,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // step is not an answer: the model is asked once to carry the step out now.
     if (!signal?.aborted && finalReply) {
       const tail = finalReply.trim().split(/\n\s*\n/).pop() ?? '';
-      const announcesNextStep = /\b(?:let me|i'll|i will|now i(?:'ll| will)|next,? i(?:'ll| will)|i am going to|i'm going to)\s+(?:now\s+|then\s+|go ahead and\s+)?(?:build|create|write|generate|make|run|verify|open|fix|update|save|put|assemble|render|draft|correct|change|replace|adjust|edit|rewrite|re-?write|apply|finish|complete|add)\b/i.test(tail)
-        && !/\?\s*$/.test(tail);
+      const announcesNextStep = announcesOwnNextStep(tail);
       // Owner report 2026-11-12 (widget chat): "Go ahead and build it" got a plan ending "I'm starting the Proof of
       // Concept now … (Note: I will be working in C:\Projects\Widget)" after two web searches, and nothing was built.
       // A request to make something whose reply says the work is starting, anywhere in it, with nothing produced yet,
@@ -9744,17 +9757,16 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !hasActiveWorker(db, conversationId, attemptId)
         && !permissionBlockOf(db, attemptId); // "Don't allow" is an answer: the model is never told to call the tool again
       if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), ...(actionWanted ? {} : { lookupsOnly: true }), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
         try {
           const floor = agent.state.messages.length;
-          await promptWithinBudget(adviceInsteadOfAction
+          await pushOn(!actionWanted ? LOOKUP_ONLY_PUSH : adviceInsteadOfAction
             ? 'Continue now: the request asks you to do something, and no tool has done it in this turn; your reply only describes it or tells the user how to do it themselves. If one of your tools can do it, call that tool now, then give the final answer with what it really returned. If no tool can do it, say plainly in your first sentence that it was not done, and why.'
             : startsWithNoToolCall && !announcesNextStep && !endsOnColon
             ? 'Continue now: you said the work is starting, but you called no tool in this turn, and nothing runs after your reply ends. Call the tool for that step now (for example the search you announced), then give the final answer with what it really returned. If no tool can do it, say plainly what is missing instead of saying it has started.'
             : announcesNextStep || endsOnColon
             ?'Continue now: you said what you would do next but stopped before doing it. Carry out that step with your tools in this turn (write the file, run the check, open it), then give the final answer with what really happened.'
             : 'Continue now: you said the work is starting, but nothing has been built — no file was written in this turn, and nothing runs after your reply ends. Do the first real step with your tools in this turn (create the files with write_file, run them), then give the final answer with what really exists. If you cannot build it, say plainly that nothing has been built yet and why.');
-          await agent.waitForIdle();
           const continued = lastAssistantTextFrom(floor);
           if (continued && !isTruncationArtifact(continued)) finalReply = continued;
         } catch (err: any) {
@@ -9777,8 +9789,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (verdict === 'acknowledges' && !signal?.aborted) {
         try {
           const floor = agent.state.messages.length;
-          await promptWithinBudget(ANSWER_CONTINUATION_PROMPT);
-          await agent.waitForIdle();
+          await pushOn(ANSWER_CONTINUATION_PROMPT);
           const continued = lastAssistantTextFrom(floor);
           if (continued && !isTruncationArtifact(continued)) finalReply = continued;
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: finalReply.slice(0, 200), reason: 'acknowledged_without_answer' }, actor);
@@ -9941,9 +9952,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'claimed_file_missing_recovery', { files: missing }, actor);
         try {
           const floor = agent.state.messages.length;
-          activeToolNames.add('write_file');
-          await promptWithinBudget(`File check by Pandesh: your reply says ${missing.join(', ')} exists, but it is not on disk — no write_file call created it. Call write_file now with the complete content for ${missing.join(', ')} in the selected folder, then give your final answer. If you cannot, say plainly that it was not created.`);
-          await agent.waitForIdle();
+          if (actionWanted) activeToolNames.add('write_file');
+          await pushOn(!actionWanted ? NO_FILE_WANTED_PUSH(missing.join(', ')) : `File check by Pandesh: your reply says ${missing.join(', ')} exists, but it is not on disk — no write_file call created it. Call write_file now with the complete content for ${missing.join(', ')} in the selected folder, then give your final answer. If you cannot, say plainly that it was not created.`);
           const retried = lastAssistantTextFrom(floor);
           if (retried && !isTruncationArtifact(retried)) finalReply = retried;
         } catch (err: any) {
