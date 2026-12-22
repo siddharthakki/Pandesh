@@ -160,6 +160,7 @@ import { fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain,
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
+import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
@@ -4281,7 +4282,8 @@ export class PiAgentEngine implements EngineAdapter {
         parameters: { type: 'object', properties: {} },
         execute: async () => {
           const list = listScheduledTasks(db);
-          return { content: [{ type: 'text', text: list.length ? list.map((t) => `- ${t.title} — ${t.repeat === 'daily' ? `daily at ${t.dailyTime}` : 'once'}, next ${formatLocal(t.nextRunAt)}${t.lastRunAt ? `, last ran ${formatLocal(t.lastRunAt)}` : ''} [${t.id}]`).join('\n') : 'No scheduled tasks.' }] };
+          const waiting = waitingRunLines(db, formatLocal);
+          return { content: [{ type: 'text', text: list.length || waiting.length ? [...list.map((t) => `- ${t.title} — ${t.repeat === 'daily' ? `daily at ${t.dailyTime}` : 'once'}, next ${formatLocal(t.nextRunAt)}${t.lastRunAt ? `, last ran ${formatLocal(t.lastRunAt)}` : ''} [${t.id}]`), ...waiting].join('\n') : 'No scheduled tasks.' }] };
         },
       },
       {
