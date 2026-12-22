@@ -12,9 +12,11 @@ import JSZip from 'jszip';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { coversRequest, verifyOfficeFile, xmlText } from '../runtime/callVerifiers';
 import { launchApp } from '../runtime/appLaunch';
+import { verifyAppWindow } from '../runtime/appWindows';
+import { instantReply } from '../runtime/instantCommand';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 import { writeDocx, writeXlsx } from '../runtime/officeDocuments';
-import { asksOnlyToOpen, contentAsStated, scheduleObjective, statedCells, statedContent, verifyAppWindow, verifyDownload, verifyOfficeRequest } from '../runtime/resultVerifiers';
+import { asksOnlyToOpen, contentAsStated, scheduleObjective, statedCells, statedContent, verifyDownload, verifyOfficeRequest } from '../runtime/resultVerifiers';
 import { classifyEffect } from '../domain/toolJournal';
 import { qualifies } from '../runtime/skillLearning';
 import { isConsequentialTool, judgeTurn } from '../runtime/turnOutcome';
@@ -217,7 +219,7 @@ describe('opened apps', () => {
     expect(fresh.reads).toHaveLength(1); // nothing to read before: it was not running
     const again = await open(1, async () => w(6, [1, 'pandesh'], [2, 'notepad'], [6, 'notepad']));
     expect(again.ms).toBeLessThan(2_000);
-    expect(again.text).toMatch(/already running; a new window of it is open now/);
+    expect(instantReply(again.text)).toBe('Notepad was already running; a new window of it is open now (checked on the screen).');
     const none = await open(1, async () => w(1, [1, 'pandesh'], [2, 'notepad']), 600);
     expect(none.window).toBeUndefined();
     expect(none.text).toMatch(/Say it was already open/);

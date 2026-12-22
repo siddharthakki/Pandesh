@@ -355,19 +355,3 @@ export function asksOnlyToOpen(requestText: string, names: readonly string[]): b
       + String.raw`(?:\s*(?:,|\band\b|,\s*and\b)\s+(?:then\s+)?(?:confirm|check|verify|make\s+sure|tell\s+me)(?:\s+that)?(?:\s+if|\s+when)?\s+(?:it(?:'s|\s+is|\s+has)?|the\s+(?:app|window)\s+is)\s*(?:running|open(?:ed)?|up|started|there|visible)(?:\s+now)?)?(?:\s*,?\s*please)?\s*[.!?]*$`, 'i').test(text);
   });
 }
-
-/** A visible top-level window: the program that owns it (for a Store app its own program, not the shared host). */
-export interface AppWindow { hwnd: number; exe: string }
-export interface AppWindows { windows: AppWindow[]; front: number }
-
-/** After opening an app: a window of its program is there that was not there before, or one came to the front. No such window is "not checked", since a slow app may still be starting. */
-export function verifyAppWindow(programs: readonly string[], before: AppWindows | null, after: AppWindows | null, asked: boolean): CallVerification | undefined {
-  if (!before || !after) return undefined;
-  const mine = new Set(programs.map((p) => p.toLowerCase().replace(/\.exe$/, '')));
-  const own = after.windows.filter((w) => mine.has(w.exe.toLowerCase().replace(/\.exe$/, '')));
-  const known = new Set(before.windows.map((w) => w.hwnd));
-  const fresh = own.some((w) => !known.has(w.hwnd));
-  const toFront = after.front !== before.front && own.some((w) => w.hwnd === after.front);
-  if (!fresh && !toFront) return undefined;
-  return { ok: true, ...(asked ? { coversObjective: true } : {}), checks: [{ name: fresh ? 'new_window_of_the_app' : 'window_came_to_front', ok: true }] };
-}

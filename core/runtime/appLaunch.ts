@@ -14,7 +14,7 @@ import { createPandeshSecretFreeEnvironment } from '../security/childEnvironment
 import * as fs from 'fs';
 import * as path from 'path';
 import type { InstalledAppLookup } from './installedAppLookup';
-import { verifyAppWindow, type AppWindows } from './resultVerifiers';
+import { verifyAppWindow, type AppWindows } from './appWindows';
 import type { CallVerification } from './turnOutcome';
 
 export interface BuiltinApp { label: string; start: string; process: string | null }
@@ -187,7 +187,7 @@ export async function launchApp(target: Extract<AppTarget, { ok: true }>, deps: 
     after = await count(target.process);
   } while ((after ?? 0) <= before && !seen() && Date.now() < deadline);
   if (watching && !seen()) await upTo(WINDOW_GRACE_MS);
-  if (before > 0 && seen()) return { opened: true, verified: true, before, after, window: seen(), text: `${target.name} was already running; ${seen()!.checks[0].name === 'window_came_to_front' ? 'its window is in front now' : 'a new window of it is open now'} (checked on the screen). Say both.` };
+  if (before > 0 && seen()) return { opened: true, verified: true, before, after, window: seen(), text: `${target.name} was already running; ${seen()!.checks[0].name === 'window_came_to_front' ? 'its window is in front now' : 'a new window of it is open now'} (checked on the screen). Say both: it was already running, and this window is open now.` };
   // An app that was running before the request was not "opened" by it, even when one more process appears (Chrome adds
   // a process for every new window): live acceptance, "I have opened Google Chrome" while Chrome had been open all along.
   if (before > 0 && (after ?? 0) > before) return { opened: true, verified: true, before, after, text: `${target.name} was already running (${before} ${target.process} process${before === 1 ? '' : 'es'} before); Windows was asked to open it again and now shows ${after}. Say both: it was already running, and it is open now.` };
