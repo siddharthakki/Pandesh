@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, type AppMetadata, type Snapshot, type UpdateStatus } from './bridge';
 import { coreStateLine } from './chatModel';
 import { useComposerControls } from './ComposerControls';
+import { FullAccessSetting } from './FullAccess';
 import { SystemPanel } from './SystemPanel';
 import { AUTO_MODEL, PERMISSION_LABELS, cloudAvailability, cloudChoices, localEngineName, modelLabel } from './composerModel';
 import {
@@ -69,6 +70,7 @@ export function Settings({ snapshot, refresh, narrow, initialSection, theme, set
             <section className="card" aria-label="Permissions">
               <span className="title" style={{ fontSize: 16 }}>What Pandesh may do without asking</span>
               <p className="settings-note">This applies to the conversation you are in (or the next one you start). Core enforces it; nothing here weakens an approval.</p>
+              <FullAccessSetting full={controls.fullAccess} />
               <div className="settings-row">{controls.modeControl}</div>
               <ul className="settings-modes">
                 <li><strong>{PERMISSION_LABELS.ask}.</strong> Pandesh asks before it changes files, runs commands or goes online.</li>

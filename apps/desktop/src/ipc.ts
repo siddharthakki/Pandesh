@@ -110,6 +110,7 @@ export const DESKTOP_CHANNELS = {
   folderAutoMigrationPlan: 'desktop:folderAutoMigrationPlan',
   answerFolderAutoMigration: 'desktop:answerFolderAutoMigration',
   setReadPc: 'desktop:setReadPc',
+  setFullAccess: 'desktop:setFullAccess',
   /** The window's answer to a navigate_to request (it opened the place, or why not). */
   confirmNavigation: 'desktop:confirmNavigation',
   /** Incremental consent: the separate gmail.modify permission that lets Pandesh organize mail. */
@@ -724,6 +725,8 @@ export interface DesktopPermissionState {
   /** Build 262: folders set to Auto (until turned off) and "Search this PC", in every chat. */
   autoFolders?: Array<{ id: string; folder: string }>;
   readPc?: boolean;
+  /** Full Access is on (every chat, until turned off). */
+  fullAccess?: boolean;
   /** True while the mode waits for the next message to create its conversation. */
   pending: boolean;
   /** The workspace a pending Auto grant is bound to (the folder selected when it was chosen). */

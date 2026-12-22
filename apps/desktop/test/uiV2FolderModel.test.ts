@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  accessSentence, folderChip, folderName, grantNote, isAutoFolder, proposalActions, proposalFor, proposalProblem, recentChoices,
+  accessSentence, folderCardNotNeeded, folderChip, folderName, grantNote, isAutoFolder, proposalActions, proposalFor, proposalProblem, recentChoices,
   type FolderCheck, type WorkspaceView,
 } from '../renderer-v2/src/folderModel';
 
@@ -60,5 +60,19 @@ describe('v2 card that asks before a folder becomes the workspace', () => {
     expect(proposalProblem(p)).toBeNull();
     expect(proposalProblem({ ...p, read: false })).toMatch(/needs Read/);
     expect(proposalProblem(proposalFor({ ...ok('D:\\x'), state: 'missing', reason: 'this folder does not exist on this PC' }, 'picker', null))).toBe('this folder does not exist on this PC');
+  });
+});
+
+describe('Full Access and a message that names another folder', () => {
+  const on = { permission: { fullAccess: true, mode: 'ask' }, workspace: { access: 'read_write' }, provider: 'ollama', model: 'qwen4:35b' };
+  it('sends without the folder card only when Full Access really covers the turn', () => {
+    expect(folderCardNotNeeded(on)).toBe(true);
+    expect(folderCardNotNeeded({ ...on, permission: { fullAccess: false, mode: 'ask' } })).toBe(false);
+    expect(folderCardNotNeeded({ ...on, permission: { fullAccess: true, mode: 'plan' } })).toBe(false);
+    expect(folderCardNotNeeded({ ...on, workspace: null })).toBe(false);
+    expect(folderCardNotNeeded({ ...on, workspace: { access: 'read' } })).toBe(false);
+    expect(folderCardNotNeeded({ ...on, provider: 'groq' })).toBe(false);
+    expect(folderCardNotNeeded({ ...on, model: 'qwen3-coder:480b-cloud' })).toBe(false);
+    expect(folderCardNotNeeded(null)).toBe(false);
   });
 });

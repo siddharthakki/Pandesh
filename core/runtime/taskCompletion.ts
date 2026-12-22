@@ -5,7 +5,7 @@
  *    user although the model can write files — the turn is not finished (F13g).
  *  - suggestedCommandProblems: a command the reply tells the user to run that cannot work as written
  *    (T14: "python -m board.cli" where board.py is a module, not a package).
- *  - thirdPartyImportProblems: a written Python file imports a package that does not load on this PC
+ *  - thirdPartyImportProblems: a written Python file imports a package that is not installed on this PC (looked up, never imported)
  *    (T14: Flask was broken against the installed jinja2 and nobody noticed).
  *
  * Pure except for the injected runner, which only imports already-installed packages (never the generated code).
@@ -165,14 +165,56 @@ export function importedTopModules(content: string, dir: string): string[] {
   return [...names].filter((n) => !fs.existsSync(path.join(dir, `${n}.py`)) && !fs.existsSync(path.join(dir, n)));
 }
 
-const IMPORT_PROBE = 'import sys, importlib\nfor m in sys.argv[1:]:\n    if m in getattr(sys, "stdlib_module_names", ()):\n        continue\n    try:\n        importlib.import_module(m)\n    except Exception as e:\n        print(f"{m}: {type(e).__name__}: {str(e)[:160]}")';
+/**
+ * Says which names are not installed, without importing or running anything of theirs. Python starts with -I -S (no
+ * site-packages start-up files, no project folder, no environment), and each name is only looked up: on the standard and
+ * site-packages paths (plain path lines of .pth files included, their code lines not) and in the installed packages' own lists.
+ */
+const IMPORT_PROBE = `import sys, os, site, importlib.machinery
+paths = [p for p in sys.path if p]
+extra = []
+try: extra += site.getsitepackages()
+except Exception: pass
+try: extra.append(site.getusersitepackages())
+except Exception: pass
+home = os.path.dirname(os.path.dirname(sys.executable))
+if os.path.isfile(os.path.join(home, "pyvenv.cfg")): extra.append(os.path.join(home, "Lib", "site-packages"))
+listed = set()
+for d in extra:
+    if not os.path.isdir(d) or d in paths: continue
+    paths.append(d)
+    for name in os.listdir(d):
+        full = os.path.join(d, name)
+        try:
+            if name.endswith(".pth"):
+                for line in open(full, encoding="utf-8", errors="ignore"):
+                    line = line.strip()
+                    if line and not line.startswith(("#", "import ", "import\\t")):
+                        target = os.path.join(d, line)
+                        if os.path.isdir(target): paths.append(target)
+            elif name.endswith(".dist-info"):
+                top = os.path.join(full, "top_level.txt")
+                if os.path.isfile(top):
+                    listed.update(open(top, encoding="utf-8", errors="ignore").read().split())
+        except OSError: pass
+stdlib = set(getattr(sys, "stdlib_module_names", ())) | set(sys.builtin_module_names)
+for m in sys.argv[1:]:
+    if m in stdlib or m in listed: continue
+    try: found = importlib.machinery.PathFinder.find_spec(m, paths) or importlib.machinery.FrozenImporter.find_spec(m)
+    except Exception: continue
+    if found is None: print(f"{m}: ModuleNotFoundError: No module named '{m}' (not installed)")
+`;
 
-/** Installed packages the file needs that fail to import on this PC (stdlib and local modules are skipped). */
+/**
+ * Packages the file imports that are not installed on this PC (stdlib and local modules are skipped). A static check: it runs
+ * after every write without a card, so it never imports a package. One that is installed but broken shows when the program is
+ * run, which goes through the usual governed command path.
+ */
 export function thirdPartyImportProblems(file: string, content: string, run: SyncRunner): string[] {
   if (!/\.py$/i.test(file)) return [];
   const modules = importedTopModules(content, path.dirname(file)).slice(0, 20);
   if (!modules.length) return [];
-  const r = run('python', ['-c', IMPORT_PROBE, ...modules]);
+  const r = run('python', ['-I', '-S', '-c', IMPORT_PROBE, ...modules]);
   if (r.error) return [];
   return String(r.stdout ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => `${l} — this program cannot run on this PC until that is fixed`);
 }

@@ -142,3 +142,13 @@ export function proposalProblem(p: FolderProposal): string | null {
   if (!p.read) return 'Pandesh needs Read to use a folder. Untick Write instead to keep it read-only.';
   return null;
 }
+
+/**
+ * Full Access already covers files in other ordinary folders, so a message that names one goes out without the "Use this folder?"
+ * card and the selected folder stays. Not without a folder that may be changed, in Plan only, or on a cloud model: there the card
+ * still decides something.
+ */
+export function folderCardNotNeeded(s: { permission?: { fullAccess?: boolean; mode?: string } | null; workspace?: { access?: string } | null; provider?: string | null; model?: string | null } | null): boolean {
+  return s?.permission?.fullAccess === true && s.permission.mode !== 'plan' && s.workspace?.access === 'read_write'
+    && (s.provider ?? 'ollama') === 'ollama' && !/[:-]cloud$/i.test(s.model ?? '');
+}
