@@ -154,7 +154,7 @@ import { freePandeshModelsOnOtherEngines, GPU_WAIT_MS, noteUnloadedByPandesh, ol
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
-import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type JudgedTurn, type TurnOutcome } from './turnOutcome';
+import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, officeLook, verificationOf, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
@@ -10620,7 +10620,7 @@ ${screenCorrection}`;
     }
     // Verified completion: Core decides the outcome from evidence (the ledger, each write's read-back, what the request
     // asked for), a separate dimension from the attempt's lifecycle. The legacy verdict above is unchanged.
-    const otherCalls = toolCallsRecorded.filter((t) => t.status !== 'running' && !LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool));
+    const otherCalls = toolCallsRecorded.filter((t) => t.status !== 'running' && !LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool) && !officeLook(t, toolCallsRecorded, requestText));
     const judged = judgeTurn({
       calls: toolCallsRecorded,
       legacy: turnOutcome,
