@@ -468,6 +468,17 @@ export function assignAgentRun(db: CoreDatabase, input: { requestId: string; age
   return { requestId: input.requestId, agentId: d.id, agentVersion: d.version, scope, handoffId: input.handoffId ?? null, createdAt: now };
 }
 
+/**
+ * Academy practice: one throwaway folder, a short list of file tools, no internet, no memory of the person. The layer stands alone
+ * (no agent definition): nothing else can be reached, whatever the request or a skill says.
+ */
+export function assignPracticeRun(db: CoreDatabase, input: { requestId: string; folder: string; tools: readonly string[] }): void {
+  const root = path.resolve(input.folder);
+  const layer: ScopeLayer = { source: 'academy-practice', tools: [...input.tools], deny: ['request_tools'], roots: [root], memory: [], egress: 'none', localOnly: true };
+  const scope: EffectiveScope = { agentId: 'academy', agentVersion: 1, depth: 0, layers: [layer], conversationRoot: root };
+  db.run('INSERT INTO agent_runs (requestId, agentId, agentVersion, scope, handoffId, createdAt) VALUES (?, ?, 1, ?, NULL, ?)', [input.requestId, scope.agentId, JSON.stringify(scope), nowIso()]);
+}
+
 /** The agent scope governing an attempt, or null for an ordinary (non-agent) request. */
 export function agentScopeForAttempt(db: CoreDatabase, attemptId: string | null | undefined): EffectiveScope | null {
   if (!attemptId) return null;

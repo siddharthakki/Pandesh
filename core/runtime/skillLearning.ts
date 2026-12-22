@@ -12,8 +12,9 @@ import type { CoreDatabase } from '../db/connection';
 import { getMetadata, setMetadata } from '../db/metadata';
 import { classifyEffect } from '../domain/toolJournal';
 import { getSkillLearningMode, type SkillLearningMode } from '../domain/skillLearningMode';
-import { demoteLearned, generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
+import { generalizeRequest, learnedAttemptIds, listLearned, MAX_OFFERS, noteOffer, promoteLearned, demoteLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
 import { allSkillRecords, recordSkillUses, shouldDemote } from '../platform/skills/skillLedger';
+import { practiceTurn } from '../platform/skills/practiceTurns';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { HELPER_TOOLS, missionProcedure } from './missionRunner';
 import { draftsDir, proposeSkill } from '../platform/skills/skillCatalog';
@@ -169,10 +170,13 @@ export function isLowRisk(steps: readonly WorkflowStep[], receipt: TurnReceipt, 
 
 function today(now: Date): string { return now.toISOString().slice(0, 10); }
 
+const ONLY_OPENS = /^(?:open_app|operate_open_app|open_local_file|operate_read|find_installed_app)$/;
+
 export function learnFromAttempt(input: LearnInput): LearnOutcome {
   const mode = getSkillLearningMode(input.db);
   const no = (reason: string): LearnOutcome => ({ learned: false, reason, mode, promotion: 'none' });
   if (mode === 'off' && !input.explicit) return no('learning is off');
+  if (practiceTurn(input.attemptId)) return no('a practice turn (the Academy judges it from the files)');
   if (!input.dataDir) return no('no data folder');
   if (!input.local) return no('cloud turn');
   if (!input.chief) return no('not the main assistant');
@@ -188,6 +192,8 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   // Review 2: a procedure cut at MAX_STEPS would be learned incomplete; it is not learned at all.
   if (steps.length >= MAX_STEPS) return no(`the procedure has more than ${MAX_STEPS - 1} steps; an incomplete copy is not kept`);
   if (input.explicit && steps.length === 0) return no('that turn used no tool, so there is no procedure to keep');
+  // Opening an app or a file and reading its window scores 4, yet there is nothing to reuse. The person may still ask to keep it.
+  if (!input.explicit && steps.length > 0 && steps.every((s) => ONLY_OPENS.test(s.tool))) return no('opening something is not a procedure');
   const qualified = qualifies(steps);
   if (!input.explicit && !qualified.ok) return no(qualified.reason);
   const policy = learningPolicy(steps, receipt);
@@ -206,7 +212,8 @@ export function learnFromAttempt(input: LearnInput): LearnOutcome {
   let promotion: LearnOutcome['promotion'] = 'none';
   if (!input.explicit && save.location === 'draft' && (mode === 'suggest' || mode === 'auto_low_risk')) {
     const draft = listLearned(input.dataDir).find((l) => l.id === save.id && l.location === 'draft');
-    if (mode === 'auto_low_risk' && policy.auto === 'yes' && isLowRisk(steps, receipt, input.workspaceRoot)) promotion = 'auto';
+    // A single step holds little beyond a tool's name: it needs the person's yes (the card below) or an Academy exam.
+    if (mode === 'auto_low_risk' && steps.length > 1 && policy.auto === 'yes' && isLowRisk(steps, receipt, input.workspaceRoot)) promotion = 'auto';
     // "review" activities are kept as a draft for the Skills page; only "yes" activities get a card.
     else if (policy.suggest === 'yes' && draft && draft.workflow.promotion.offers < MAX_OFFERS) promotion = 'card';
   }
@@ -289,6 +296,7 @@ export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | unde
  * skill whose record is bad. Idempotent: a second call for the same attempt writes nothing.
  */
 export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | undefined; skillIds: Iterable<string>; attemptId: string; state: string; now?: Date; /** Build 326 (audit B2): see SkillLifecycle.misled; recorded only when the turn ended FAILED. */ misled?: Iterable<string> }): { written: number; demoted: string[] } {
+  if (practiceTurn(input.attemptId)) return { written: 0, demoted: [] };
   const applied = [...new Set(input.skillIds)];
   // One row per skill per attempt (the ledger's primary key): a skill that was applied is never also counted as misled.
   const misled = input.state === 'FAILED' ? [...new Set(input.misled ?? [])].filter((id) => !applied.includes(id)) : [];

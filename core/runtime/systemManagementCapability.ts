@@ -94,8 +94,10 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     const problem = readOnlyQueryProblem(command);
     if (problem) return failure(`NOT RUN: ${problem}. Nothing was executed.`, 'system_query_refused');
     const result = await run(`$ErrorActionPreference = 'Stop'; & { ${command.trim()} } | Out-String -Width 200`, { maxOutputChars: JSON_OUTPUT_CHARS });
-    if (!result.succeeded) return failure(result.output || 'the query failed', 'system_query_failed');
-    return { status: 'succeeded', exitCode: 0, output: result.output.trim() || '(the query returned nothing)', resultCategory: 'system_query_answered' };
+    // A filter that matches nothing is an answer: some modules report it as an error ("No Win32_PnPEntity objects found with property...").
+    const none = !result.succeeded && /\bNo \S+ objects found with property\b/i.test(result.output);
+    if (!result.succeeded && !none) return failure(result.output || 'the query failed', 'system_query_failed');
+    return { status: 'succeeded', exitCode: 0, output: (none ? '(nothing on this PC matches that filter)' : result.output.trim()) || '(the query returned nothing)', resultCategory: 'system_query_answered' };
   }
 
   async function listProcesses(): Promise<ToolExecutionResult> {
@@ -594,7 +596,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
       },
       {
         name: 'system_query',
-        description: 'Ask Windows a read-only question in PowerShell: ONE pipeline starting with a Get-* cmdlet, optionally shaped with Select-Object, Where-Object, Sort-Object, Format-List/Table, ConvertTo-Json, Measure-Object or Group-Object. Use it for anything about this PC that no other tool covers: monitors and resolution (Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate), sound devices (Get-CimInstance Win32_SoundDevice), USB and Bluetooth devices (Get-PnpDevice -PresentOnly), printers (Get-Printer), network adapters (Get-NetAdapter), disks (Get-PhysicalDisk), installed drivers. It cannot change anything or read file contents. If it refuses, read the reason and fix the command.',
+        description: 'Ask Windows a read-only question in PowerShell: ONE pipeline starting with a Get-* cmdlet, optionally shaped with Select-Object, Where-Object, Sort-Object, Format-List/Table, ConvertTo-Json, Measure-Object or Group-Object. A calculated column is fine: @{N=\'SizeGB\';E={[math]::Round($_.Size/1GB,1)}}. Use it for anything about this PC that no other tool covers: monitors and resolution (Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate), sound devices (Get-CimInstance Win32_SoundDevice), USB and Bluetooth devices (Get-PnpDevice -PresentOnly), printers (Get-Printer), network adapters (Get-NetAdapter), disks (Get-PhysicalDisk), installed drivers. It cannot change anything or read file contents. If it refuses, read the reason and fix the command.',
         parameters: { type: 'object', properties: { command: { type: 'string', description: 'One read-only PowerShell pipeline, for example: Get-CimInstance Win32_VideoController | Select-Object Name, CurrentHorizontalResolution, CurrentVerticalResolution' } }, required: ['command'] },
       },
       {

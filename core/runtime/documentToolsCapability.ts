@@ -19,13 +19,17 @@
  * is present to approve a file; they are deliberately not a second gate on a
  * read a person already approved.
  */
-import { closeShownOfficeFile, officeAppOf, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
+import { closeShownOfficeFile, checkOfficeResult, officeAppOf, officeExePath, officeFileBusy, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
+import { excelOpLine } from './officeExcelOps';
+import { dropBeforeImage, saveBeforeImage, writeFileWithUndo } from './undoReceipts';
+import { restOfWorkbook } from '../attachments/spreadsheetText';
+import { readFileTextForModel } from './readFileText';
 import { nowIso } from '../domain/ids';
 import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore';
 import { renameWithRetrySync } from '../platform/renameRetry';
@@ -36,7 +40,7 @@ import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderRep
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
-import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
+import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -157,6 +161,8 @@ function resolveMediaUrl(raw: unknown): { url?: string; parsed?: URL; error?: To
 export interface DocumentToolsOptions {
   /** Where a governed download may be written. */
   downloadsDir?: string;
+  /** Pandesh's data folder: where the previous version of a file it replaces is kept, with the undo receipt. */
+  dataDir?: string;
   /** Test seam: the binaries to use. */
   tools?: OcrTools;
   /** Test seam: how download_file vets a host (the real one refuses this PC, which is where a test server runs). */
@@ -480,7 +486,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     // A folder that does not exist yet is created when the document is written (runOffice), as write_file does. Refusing here
     // failed "create docs/launch-summary.docx" in every live acceptance run (2026-12-07 and 2026-12-08): the model then wrote
     // the file somewhere else or gave up.
-    if (fs.existsSync(file) && args.overwrite !== true) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
+    if (fs.existsSync(file) && args.overwrite !== true && !failedHere.has(fileKey(file))) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
     const need = kind === 'docx' ? 'blocks' : kind === 'xlsx' ? 'sheets' : 'slides';
     if (!Array.isArray(args[need]) || !(args[need] as unknown[]).length) return { error: failure(`a .${kind} needs "${need}" (see the tool description)`, 'invalid_arguments') };
     return { file, kind };
@@ -515,7 +521,30 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     return { status: 'succeeded', exitCode: 0, output: `${measured}${expected ? ' It matches the expected SHA-256.' : ''}`, resultCategory: 'download_completed', normalizedArguments: { url, output: file } };
   }
 
-  async function runOffice(call: ModelToolCall, cwd?: string): Promise<ToolExecutionResult> {
+  /**
+   * Formulas Pandesh cannot evaluate itself (lookups, other sheets): Excel, when it is installed, calculates and saves the new
+   * file, and the results are read back. Without Excel, or when it does not answer, the file stays as written and says so.
+   */
+  async function calculateWithExcel(report: OfficeReport, signal?: AbortSignal): Promise<OfficeReport> {
+    const open = report.unchecked ?? [];
+    if (!report.verified || !open.length) return report;
+    // A function Pandesh does not know is Excel's to judge; when Excel does not, it is reported, never taken as fine.
+    const strange = (report.unknown ?? []).slice(0, 8).map((u) => `${u}: not an Excel function or name Pandesh knows, and stored as written (Excel shows #NAME? when it does not know it either)`);
+    const later = (why: string): OfficeReport => ({ ...report, ...(strange.length ? { verified: false, problems: strange } : {}), facts: [...report.facts, `${why}, so Excel calculates ${open.length === 1 ? 'that cell' : 'those cells'} when the person opens the file: do not state ${open.length === 1 ? 'its result' : 'their results'}`] });
+    if (!options.officeRun && !officeExePath('excel')) return later('Excel is not installed on this PC');
+    const file = path.resolve(report.file); const temp = nextVersionOf(file);
+    try {
+      fs.rmSync(temp, { force: true });
+      const job: OfficeJob = { app: 'excel', source: file, output: temp, operations: [], recalc: open.slice(0, 400).map((a) => { const cut = a.lastIndexOf('!'); return { sheet: a.slice(0, cut), cell: a.slice(cut + 1) }; }) };
+      const r = await (options.officeRun ?? runOfficeJob)(job, { signal, timeoutMs: 90_000 });
+      if (!r.result?.after || !fs.existsSync(temp)) return later('Excel did not answer now');
+      const check = checkOfficeResult(job, r.result);
+      renameWithRetrySync(temp, file);
+      return { ...report, bytes: fs.statSync(file).size, verified: check.problems.length === 0, problems: check.problems.length ? [...check.problems, ...strange] : [], facts: [...report.facts.filter((f) => !f.startsWith('not checked')), ...check.facts] };
+    } catch (e) { return later(`Excel could not calculate the file (${e instanceof Error ? e.message : String(e)})`); } finally { try { fs.rmSync(temp, { force: true }); } catch { /* replaced by the next write */ } }
+  }
+
+  async function runOffice(call: ModelToolCall, cwd?: string, signal?: AbortSignal): Promise<ToolExecutionResult> {
     const args = call.arguments ?? {};
     const checked = validateOffice(args, cwd);
     if ('error' in checked) return checked.error;
@@ -540,12 +569,14 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       const deckTitle = title ?? heading;
       if (deckTitle && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
     }
+    const existed = fs.existsSync(file) && !failedHere.has(fileKey(file));
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
-        : kind === 'xlsx' ? await writeXlsx(file, args.sheets as SheetInput[])
+        : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(file, args.sheets as SheetInput[], title), signal)
           : await writePptx(file, title, args.slides as SlideInput[]);
       const output = formatOfficeReport(report);
+      if (report.verified) failedHere.delete(fileKey(file)); else if (!existed && fs.existsSync(file)) failedHere.add(fileKey(file));
       return report.verified
         ? { status: 'succeeded', exitCode: 0, output, resultCategory: 'office_document_verified', normalizedArguments: { output: file, kind } }
         : { status: 'failed', exitCode: 1, output: `NOT VERIFIED: ${output}`, resultCategory: 'office_document_check_failed', normalizedArguments: { output: file, kind } };
@@ -587,15 +618,36 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     });
     const source = abs(args.source) || (openStep && fs.existsSync(openStep) ? openStep : '');
     // The source named as the output too: the output must be the new copy.
-    if (source && output && ops.length > 0 && path.resolve(source).toLowerCase() === path.resolve(output).toLowerCase()) return { problem: `output is the file to open (${path.basename(source)}); give the NEW file as output and the existing one as source` };
+    if (source && output && ops.length > 0 && path.resolve(source).toLowerCase() === path.resolve(output).toLowerCase()) return { problem: `output is the file to open (${path.basename(source)}); give the NEW file as output and the existing one as source${app === 'excel' ? ', or, when the person asked to change this file itself, leave output out and pass replace_source: true' : ''}` };
     if (output && isProtectedDocumentPath(output)) return { problem: 'that location holds credentials or protected application data; nothing is written there' };
     // Only a source, no changes and no new file: read it in the app (the "reopen and check" a request asks for).
     const inspect = !!source && ops.length === 0 && (!output || path.resolve(output).toLowerCase() === path.resolve(source).toLowerCase());
     const job: OfficeJob = { app, output: inspect ? '' : output, operations: ops, ...(source ? { source } : {}), ...(args.visible === true ? { visible: true } : {}), ...(inspect ? { inspect: true } : {}) };
     // Chat run 2026-12-13 (round 2): "show me" on a deck that already existed came with restated operations and no output.
     if (source && !output && ops.length > 0 && (args.show === true || args.visible === true)) return { problem: `to show ${path.basename(source)} on the screen as it is, call office_app_edit with only {app, source, show: true} and no operations; to change it, also give "output" (the new file)` };
-    const problem = officeJobProblem(job, { overwrite: args.overwrite === true });
+    // A copy whose check failed may be written again under its name.
+    const problem = officeJobProblem(job, { overwrite: args.overwrite === true || (Boolean(output) && failedHere.has(fileKey(output))) });
     return problem ? { problem } : { job };
+  }
+
+  /**
+   * office_app_edit with only a file: the model wants to know what it holds. Core reads a workbook or a Word document itself,
+   * so this needs no card and no Office (live 2026-12-22: "which region sold best in sales.xlsx?" stopped at a card, three
+   * times out of three). A file to be SHOWN, a change, and the formats Core cannot read keep the app and the card.
+   */
+  function lookedAt(args: Record<string, unknown>, cwd?: string): string | null {
+    if (args.show === true || args.visible === true) return null;
+    const built = officeJobOf(args, cwd);
+    return 'job' in built && built.job.inspect && /\.(?:xlsx|xlsm|docx)$/i.test(built.job.source ?? '') ? built.job.source! : null;
+  }
+  async function readOfficeFile(file: string): Promise<ToolExecutionResult> {
+    if (isProtectedDocumentPath(file)) return failure('that location holds credentials or protected application data; it is not read', 'office_read_refused');
+    try {
+      const lines = (await readFileTextForModel(file, fs.statSync(file).size)).split(/\r?\n/);
+      const end = Math.min(lines.length, 400);
+      const rest = end >= lines.length ? '' : /\.xls[xm]$/i.test(file) ? restOfWorkbook(lines, end).replace('Read on with', 'Read on with read_file,') : `\n[NOT SHOWN YET: lines ${end + 1}-${lines.length}. Read on with read_file, startLine and endLine.]`;
+      return { status: 'succeeded', exitCode: 0, output: `Read ${file} from disk; nothing was changed, and no Office app was started.\n${redactSecrets(lines.slice(0, end).map((l, i) => `${i + 1}: ${l}`).join('\n'))}${rest}`, resultCategory: 'office_file_read', normalizedArguments: { source: file, performedBy: 'core' } };
+    } catch (e) { return failure(`NOT READ: ${path.basename(file)}: ${e instanceof Error ? e.message : String(e)}.`, 'office_read_failed'); }
   }
 
   /**
@@ -606,26 +658,108 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
    */
   const ownOffice = new Map<string, Map<string, { shown: boolean }>>();
   const fileKey = (p: string) => path.resolve(p).toLowerCase();
+  /** New files Pandesh saved whose check failed. Never one that existed before, nor one that was fine: the person may have changed it. */
+  const failedHere = new Set<string>();
+  const madeHere = (p: string) => [...ownOffice.values()].some((m) => m.has(fileKey(p)));
   const ownIn = (conv: string) => { let m = ownOffice.get(conv); if (!m) { m = new Map(); ownOffice.set(conv, m); } return m; };
 
-  async function runOfficeApp(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string }): Promise<ToolExecutionResult> {
+  /** The person's own workbook a call changes in place (replace_source), or null. Files Pandesh made are continued as before. */
+  function replacedSource(args: Record<string, unknown>, cwd?: string): string | null {
+    const abs = (v: unknown) => { const raw = typeof v === 'string' ? v.trim().replace(/^"|"$/g, '') : ''; return !raw ? '' : path.isAbsolute(raw) ? path.resolve(raw) : cwd ? path.resolve(cwd, raw) : raw; };
+    const src = abs(args.source); const out = abs(args.output);
+    if (!src || !Array.isArray(args.operations) || !args.operations.length || (out && fileKey(out) !== fileKey(src))) return null;
+    return args.replace_source === true || (Boolean(out) && args.overwrite === true && /\.xls[xm]$/i.test(src)) ? src : null;
+  }
+  /** Why the person's own file cannot be changed in place now, before a card is shown; or null. */
+  function replaceProblem(file: string): string | null {
+    const name = path.basename(file);
+    if (!fs.existsSync(file)) return `"${file}" does not exist`;
+    if (isProtectedDocumentPath(file)) return 'that location holds credentials or protected application data; nothing is written there';
+    if (!/\.xls[xm]$/i.test(file)) return `only an .xlsx or .xlsm workbook is changed in place; save the changed ${name} as a new file ("output")`;
+    return officeFileBusy(file);
+  }
+  const nextVersionOf = (file: string) => path.join(path.dirname(file), `${path.basename(file, path.extname(file))}.pandesh-next${path.extname(file)}`);
+
+  /** Changes the person's own workbook: a checked copy takes its place, and the version before stays for undo. */
+  async function runReplaceSource(args: Record<string, unknown>, file: string, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string }): Promise<ToolExecutionResult> {
+    const name = path.basename(file); const dataDir = options.dataDir;
+    const no = (why: string, category = 'office_app_failed') => failure(`NOT DONE: ${why}. ${name} was not changed.`, category);
+    const bad = replaceProblem(file);
+    if (bad) return no(bad, 'invalid_arguments');
+    if (!dataDir) return no('the previous version cannot be kept here, so the file is not changed in place; save the result as a new file ("output")');
+    const temp = nextVersionOf(file);
+    if (fs.existsSync(temp)) { try { fs.rmSync(temp, { force: true }); } catch { return no(`${path.basename(temp)} from an earlier try is in the way and in use`); } }
+    const built = officeJobOf({ ...args, source: file, output: temp, replace_source: undefined }, ctx?.cwd);
+    if ('problem' in built) return no(built.problem, 'invalid_arguments');
+    const before = saveBeforeImage(dataDir, file);
+    if (!before) return no('its previous version could not be kept for undo (over 64 MB, or not readable); save the result as a new file ("output")');
+    let keepBefore = false;
+    try {
+      const r = await (options.officeRun ?? runOfficeJob)(built.job, { signal: ctx?.signal });
+      const said = r.output.split(temp).join(`a checked copy of ${name}`).split(path.basename(temp)).join(name).replace(/^Source .*$/gm, '').trim();
+      if (!r.ok) return { status: 'failed', exitCode: 1, output: `${said}\n${name} itself was NOT changed.`, resultCategory: r.category, normalizedArguments: { app: built.job.app, source: file, performedBy: 'com' } };
+      const busy = officeFileBusy(file);
+      if (busy) return no(busy);
+      const placed = writeFileWithUndo(dataDir, { attemptId: ctx?.attemptId ?? '', conversationId: ctx?.correlationId ?? null, to: file, bytes: fs.readFileSync(temp), before });
+      keepBefore = placed.ok || placed.keepBefore;
+      if (!placed.ok) return failure(placed.message, 'office_app_failed');
+      const output = `Changed ${file} itself. The version before is kept: "undo that" puts it back (receipt ${placed.receipt.id}).${placed.note ? ` ${placed.note}` : ''}\n${said}`;
+      const shown = args.show === true ? await (options.officeShow ?? showInOfficeApp)(built.job.app, file) : null;
+      return { status: 'succeeded', exitCode: 0, output: shown ? `${output}\n${shown.text}` : output, resultCategory: shown?.shown ? 'office_app_shown' : r.category, normalizedArguments: { app: built.job.app, output: file, source: file, replacedSource: true, undoReceiptId: placed.receipt.id, performedBy: 'com', ...(shown ? { shown: shown.shown } : {}) } };
+    } finally {
+      if (!keepBefore) dropBeforeImage(before);
+      try { fs.rmSync(temp, { force: true }); } catch { /* the next call removes it */ }
+    }
+  }
+
+  /** The approval card of an Office call in plain words: which file is written or changed, and with what. */
+  function officeCard(toolName: string, args: Record<string, unknown>): string {
+    const name = (v: unknown) => String(v ?? '').trim().replace(/^"|"$/g, '');
+    const list = (v: unknown) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>> : []);
+    const lines: string[] = [];
+    if (toolName === 'create_office_document') {
+      lines.push(`${args.overwrite === true ? 'Write (and replace, if it exists)' : 'Create'} this file:\n${name(args.output)}`, '');
+      for (const s of list(args.sheets)) lines.push(`Sheet "${String(s.name ?? 'Sheet')}": ${Array.isArray(s.rows) ? s.rows.length : 0} rows`);
+      for (const b of list(args.blocks)) lines.push(`${String(b.type ?? 'text')}: ${String(b.text ?? (Array.isArray(b.items) ? b.items.join('; ') : Array.isArray(b.rows) ? `${b.rows.length} rows` : '')).slice(0, 160)}`);
+      list(args.slides).forEach((s, i) => lines.push(`Slide ${i + 1}: ${String(s.title ?? '').slice(0, 120)}`));
+    } else {
+      const replaced = replacedSource(args); const ops = list(args.operations);
+      if (replaced) lines.push(`CHANGE THIS FILE ITSELF:\n${replaced}`, 'The version before is kept, so it can be undone.');
+      else if (!ops.length) lines.push(`Open and read, change nothing:\n${name(args.source)}`);
+      else if (args.source && !args.output) lines.push(`Continue the file Pandesh made in this chat:\n${name(args.source)}`);
+      else lines.push(`Save a new file:\n${name(args.output)}`, ...(args.source ? [`Made from (stays as it is):\n${name(args.source)}`] : []));
+      if (ops.length) lines.push('', 'Changes:');
+      ops.slice(0, 25).forEach((o, i) => lines.push(`${i + 1}. ${/^(?:set_cell|set_range|append_rows|fill_down|number_format|add_sheet|rename_sheet|totals_row)$/.test(String(o.op)) ? excelOpLine(o as unknown as OfficeOp) : `${String(o.op ?? '')} ${String(o.title ?? o.text ?? '').slice(0, 160)}`}`));
+      if (ops.length > 25) lines.push(`and ${ops.length - 25} more`);
+    }
+    const text = lines.join('\n');
+    return text.length > 3000 ? `${text.slice(0, 3000)}…` : text;
+  }
+
+  async function runOfficeApp(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string }): Promise<ToolExecutionResult> {
     const args = { ...((call.arguments ?? {}) as Record<string, unknown>) };
+    const look = lookedAt(args, ctx?.cwd);
+    if (look) return readOfficeFile(look);
     const own = ownIn(ctx?.correlationId ?? 'default');
     const absArg = (v: unknown) => { const raw = typeof v === 'string' ? v.trim().replace(/^"|"$/g, '') : ''; return !raw ? '' : path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : raw; };
     const src = absArg(args.source); const out = absArg(args.output);
     const hasOps = Array.isArray(args.operations) && args.operations.length > 0;
     const prior = src ? own.get(fileKey(src)) : undefined;
+    const replaced = prior ? null : replacedSource(args, ctx?.cwd);
+    if (replaced) return runReplaceSource(args, replaced, ctx);
     // Continue Pandesh's own file in place: saved to a sibling first, checked, then put in its place.
     let inPlace: { file: string; temp: string } | null = null;
     if (src && hasOps && prior && fs.existsSync(src) && (!out || fileKey(out) === fileKey(src))) {
-      const temp = path.join(path.dirname(src), `${path.basename(src, path.extname(src))}.pandesh-next${path.extname(src)}`);
+      const temp = nextVersionOf(src);
       try { fs.rmSync(temp, { force: true }); } catch { /* replaced below */ }
       inPlace = { file: src, temp }; args.output = temp;
     }
     const built = officeJobOf(args, ctx?.cwd);
     if ('problem' in built) return failure(`NOT DONE: ${built.problem}. Nothing was opened or saved.`, 'invalid_arguments');
+    const existed = Boolean(built.job.output) && fs.existsSync(built.job.output);
     try { fs.mkdirSync(path.dirname(built.job.output || built.job.source || '.'), { recursive: true }); } catch { return failure(`the folder "${path.dirname(built.job.output)}" could not be created`, 'office_app_failed'); }
     const r = await (options.officeRun ?? runOfficeJob)(built.job, { signal: ctx?.signal });
+    if (built.job.output && !inPlace) { if (r.ok) failedHere.delete(fileKey(built.job.output)); else if (!existed && fs.existsSync(built.job.output)) failedHere.add(fileKey(built.job.output)); }
     let output = r.output;
     let finalFile = built.job.output;
     if (inPlace && r.ok) {
@@ -673,10 +807,10 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
   return out.slice(0, 200);
 }
 
-  async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string }): Promise<ToolExecutionResult> {
+  async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string }): Promise<ToolExecutionResult> {
     const signal = ctx?.signal;
     if (call.name === 'create_office_document') {
-      const r = await runOffice(call, ctx?.cwd);
+      const r = await runOffice(call, ctx?.cwd, signal);
       const raw = String(((call.arguments ?? {}) as Record<string, unknown>).output ?? '').trim();
       if (r.status === 'succeeded' && raw) { const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : ''; if (full && fs.existsSync(full)) ownIn(ctx?.correlationId ?? 'default').set(fileKey(full), { shown: false }); }
       // Verified completion: the saved file is opened again from disk, independently of the writer's own report.
@@ -758,9 +892,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
           type: 'object',
           properties: {
             output: { type: 'string', description: 'The file to write (.docx, .xlsx or .pptx); relative to the selected folder or a full path.' },
-            title: { type: 'string', description: 'Document or deck title (Word, PowerPoint).' },
+            title: { type: 'string', description: 'Document or deck title. For Excel it is saved with the file: the rows stay in the cells the person named, and no row is added for the title.' },
             blocks: { type: 'array', description: 'Word content in order. Each: {type: heading|paragraph|bullets|numbered|table, text?, level? (1-3, headings), items? (bullets/numbered), rows? (table: first row is the header)}.', items: { type: 'object' } },
-            sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions are computed by Excel on open). Row 1 is the header.', items: { type: 'object' } },
+            sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions and other sheets, such as VLOOKUP(A2,Products!A:C,3,FALSE), are calculated by Excel when it is installed, and the results are in the answer; a formula that fills several cells, such as SORT or FILTER, needs the cells under and beside it empty). Row 1 is the header.', items: { type: 'object' } },
             slides: { type: 'array', description: 'PowerPoint slides. Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },
             overwrite: { type: 'boolean', description: 'Replace an existing file; only when the person asked to.' },
           },
@@ -769,13 +903,14 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
       {
         name: 'office_app_edit',
-        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed, the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column). PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes, ALL of them in ONE call (a new deck: every slide in operations). A file Pandesh made earlier in this chat is continued in place (give it as source, no output) and shown again if it was shown. To READ a file in the app (check what it holds, e.g. one you just wrote), give only app and source, no operations and no output: nothing is saved. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
+        description: 'Work in the real Word, Excel or PowerPoint app (through COM, on the exact file named, never on whatever document is in front): open an existing file READ-ONLY, change it, save the result as a NEW file, then reopen that file and check it. Use this when the person wants an existing Office file edited or copied with changes, a deck with pictures, or asks for Word/Excel/PowerPoint itself; use create_office_document for a new file written from scratch. The source is never changed (only replace_source: true changes the workbook itself, with undo), the person\'s open windows are not touched, and the app instance Pandesh starts is closed afterwards. Word operations: {op:"set_paragraph", heading:N | match:"some of its current text" | index:N, text} (keeps the paragraph\'s style), {op:"add_paragraph", text, level?:1-3 for a heading}. Excel: {op:"set_cell", cell:"D2", value? | formula:"B2*C2", sheet?}, {op:"totals_row", label?:"Total", sheet?} (a SUM under every numeric column), {op:"append_rows", sheet, rows:[{"Order":"O201","Qty":3}, ...] by column title, or [[cell, ...], ...]} (new rows go under the last row, above a totals row; columns you leave out keep their formula, so give only the typed values), {op:"set_range", sheet, cell:"A1", rows:[[cell, ...], ...]} (a block; a cell is text, a number, "yyyy-mm-dd" or "=formula"), {op:"fill_down", sheet, cell:"K2", formula:"E2*H2"} (down to the last row), {op:"number_format", sheet, range:"C2:D20", format:"#,##0.00"}, {op:"add_sheet", sheet:"Top 5", rows?}, {op:"rename_sheet", sheet, to}. A table is ONE operation with all its rows. Formulas use English function names and commas. PowerPoint: {op:"add_slide", title, text?, image?:"full path of a picture"}; without "source" a new deck is made. Opening the source, saving and reopening are done by the tool: list only the changes, ALL of them in ONE call (a new deck: every slide in operations). A file Pandesh made earlier in this chat is continued in place (give it as source, no output) and shown again if it was shown. To read, summarize, check or answer a question about a file, use read_file, not this tool. Example: {app:"excel", source:"D:\\data\\sales.xlsx", output:"D:\\data\\sales-copy.xlsx", operations:[{op:"set_cell", cell:"D2", formula:"B2*C2"}, {op:"totals_row", label:"Total"}]}. Consequential: the person approves the files first.',
         parameters: {
           type: 'object',
           properties: {
             app: { type: 'string', enum: ['word', 'excel', 'powerpoint'] },
             source: { type: 'string', description: 'The existing file to start from (opened read-only, never changed). Leave out for a new PowerPoint deck or Word document.' },
             output: { type: 'string', description: 'The NEW file to save (.docx, .xlsx or .pptx); full path or relative to the selected folder.' },
+            replace_source: { type: 'boolean', description: 'Excel, only when the person asked to change the existing workbook ITSELF ("update sales.xlsx", "add these orders to it"): leave output out. A checked copy takes its place and the version before is kept for undo. Refused while the file is open in Excel.' },
             operations: { type: 'array', items: { type: 'object' }, description: 'The changes, in order (see the description).' },
             visible: { type: 'boolean', description: 'Show the app window while it works (still COM). Default hidden.' },
             show: { type: 'boolean', description: 'When the person asks to see the result or to leave the app open ("show me the edit", "leave Word open"): after the file is saved and checked, open it in the app on their screen and leave it there.' },
@@ -801,7 +936,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     ],
     classify: (toolName) => (toolName === 'document_read' || toolName === 'document_ocr' || toolName === 'media_download' || toolName === 'download_file' || toolName === 'export_document_pdf' || toolName === 'create_office_document' || toolName === 'office_app_edit' ? 'consequential' : 'read_only'),
     // Reading one document inside the folder the user selected needs no card (Core checks real paths); anywhere else it asks.
-    readTarget: (toolName, args) => (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null,
+    // The same edit asked again (after an undo, or five more rows) is a new edit, not the stored result of the first.
+    replayable: (toolName) => toolName !== 'office_app_edit',
+    readTarget: (toolName, args, context) => toolName === 'office_app_edit' ? lookedAt(args, context?.cwd) : (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string' && args.path.trim() ? args.path.trim() : null,
     health: () => {
       const resolved = toolsFor();
       const missing = [
@@ -821,8 +958,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       }
       return { state: 'available', checkedAt: nowIso() };
     },
+    prepare: async (toolName, args) => (toolName === 'office_app_edit' || toolName === 'create_office_document' ? { ...args, card: officeCard(toolName, args) } : args),
     // An export that cannot happen (no source, bad arguments, an existing PDF without overwrite) gets no approval card.
-    precheck: (toolName, args) => {
+    precheck: (toolName, args, context) => {
       // A relative output is resolved against the selected folder only when it runs; the precheck judges full paths.
       if (toolName === 'create_office_document') {
         const out = typeof args?.output === 'string' ? args.output.trim() : '';
@@ -832,8 +970,13 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       }
       if (toolName === 'office_app_edit') {
         const paths = [args?.output, args?.source].filter((v) => typeof v === 'string' && v.trim()) as string[];
-        if (paths.some((p) => !path.isAbsolute(p.trim().replace(/^"|"$/g, '')))) return null;
-        const built = officeJobOf(args ?? {});
+        if (!context?.cwd && paths.some((p) => !path.isAbsolute(p.trim().replace(/^"|"$/g, '')))) return null;
+        const replaced = replacedSource(args ?? {}, context?.cwd);
+        if (replaced && !madeHere(replaced)) {
+          const bad = replaceProblem(replaced);
+          if (bad) return `NOT DONE: ${bad}. ${path.basename(replaced)} was not changed.`;
+        }
+        const built = officeJobOf(replaced ? { ...args, output: nextVersionOf(replaced), overwrite: true, replace_source: undefined } : args ?? {}, context?.cwd);
         return 'problem' in built ? `NOT DONE: ${built.problem}.` : null;
       }
       if (toolName === 'download_file') {

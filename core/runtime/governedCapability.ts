@@ -85,12 +85,12 @@ export interface GovernedCapabilityAdapter {
    * Optional: a reason this call cannot do anything at all (the file it would read does not exist), checked BEFORE any
    * approval card. A card for an action that cannot happen is friction, not safety. Never used to allow anything.
    */
-  precheck?(toolName: string, args: Record<string, unknown>): string | null;
+  precheck?(toolName: string, args: Record<string, unknown>, context?: { cwd?: string }): string | null;
   /**
    * Optional: the one file a consequential READ would open. When it lies inside the folder the user selected for this
    * conversation (real paths, no link out of it, not a credential file), the read is treated like read_file there: no card.
    */
-  readTarget?(toolName: string, args: Record<string, unknown>): string | null;
+  readTarget?(toolName: string, args: Record<string, unknown>, context?: { cwd?: string }): string | null;
   /**
    * Optional (default true): whether an identical, already-finished call may be answered with its stored result. A tool that
    * reads or drives a live surface (a click, a screen read) is NOT replayable: a second identical call must run again, under
@@ -167,15 +167,15 @@ export class GovernedCapabilityRegistry implements ToolRunner {
   }
 
   /** The owning adapter's reason that this call cannot happen at all, before any approval; null when it can. */
-  precheck(toolName: string, args: Record<string, unknown>): string | null {
+  precheck(toolName: string, args: Record<string, unknown>, context?: { cwd?: string }): string | null {
     const adapter = this.adaptersByTool.get(toolName);
-    try { return adapter?.precheck ? adapter.precheck(toolName, args) : null; } catch { return null; }
+    try { return adapter?.precheck ? adapter.precheck(toolName, args, context) : null; } catch { return null; }
   }
 
   /** The file a consequential read would open, when the adapter declares it. */
-  readTarget(toolName: string, args: Record<string, unknown>): string | null {
+  readTarget(toolName: string, args: Record<string, unknown>, context?: { cwd?: string }): string | null {
     const adapter = this.adaptersByTool.get(toolName);
-    try { return adapter?.readTarget ? adapter.readTarget(toolName, args) : null; } catch { return null; }
+    try { return adapter?.readTarget ? adapter.readTarget(toolName, args, context) : null; } catch { return null; }
   }
 
   /** The owning adapter's request-time enrichment, when it declares one. */

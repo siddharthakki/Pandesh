@@ -26,6 +26,8 @@ import { registerAgentRoutes } from './agentRoutes';
 import { registerMissionRoutes } from './missionRoutes';
 import { registerRoutineGrantRoutes } from './routineGrantRoutes';
 import { registerSkillLearningRoutes } from './skillLearningRoutes';
+import { registerAcademyRoutes } from './academyRoutes';
+import { AcademyPractice } from '../runtime/academyPracticeRunner';
 import { registerPersonalAppRoutes } from './personalAppRoutes';
 import { registerSpellRoutes } from './spellRoutes';
 import { registerProofRoutes } from './proofRoutes';
@@ -633,6 +635,8 @@ export function buildRouter(
   registerRoutineGrantRoutes(router);
   // --- Skill learning: mode, learned drafts and skills, promote / demote (host only) ---
   registerSkillLearningRoutes(router, { dataDir: bridge?.dataDir ?? null });
+  // --- Academy practice: off by default, started by the person (core/runtime/academyPracticeRunner.ts) ---
+  registerAcademyRoutes(router, { practice: bridge && executor ? (db) => new AcademyPractice({ db, dataDir: bridge.dataDir, executor, model: () => modelSelectionFor(db, { broadcaster, dataDir: bridge.dataDir }).effectiveRef({ conversationId: null }) ?? executor.contextDefaults().selectedModel ?? null }) : null });
   // --- Personal apps: typed declarative apps the window renders (core/api/personalAppRoutes.ts, host only) ---
   registerPersonalAppRoutes(router, { dataDir: bridge?.dataDir ?? null });
   registerSpellRoutes(router, { dataDir: bridge?.dataDir ?? null });

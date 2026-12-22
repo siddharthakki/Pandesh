@@ -14,6 +14,8 @@ import { loadSkillDirectory, registerBuiltinSkills, type SkillLoadReport } from 
 import type { CoreDatabase } from '../../db/connection';
 import { allSkillRecords, successRate } from './skillLedger';
 import { workflowGuidanceFrom } from './skillGuidance';
+import { parseSkillMarkdown } from './skillRuntime';
+import { practiceTurn } from './practiceTurns';
 
 /** A skill is offered only on a real match (name or several description words), not on one common word like "search". */
 export const SKILL_MIN_SCORE = 3;
@@ -62,7 +64,7 @@ export function resetSkillCache(): void { cache.clear(); }
 export interface SkillSelection { resolved: ResolvedSkills; ids: string[]; guidance: string }
 
 /** The skills that fit this request, as text for the turn. Null when none fit (the common case costs nothing). */
-export async function selectSkillsForTurn(dataDir: string | undefined, request: string, opts: { workspaceOpen?: boolean; browserAvailable?: boolean; db?: CoreDatabase; forceId?: string | null } = {}): Promise<SkillSelection | null> {
+export async function selectSkillsForTurn(dataDir: string | undefined, request: string, opts: { workspaceOpen?: boolean; browserAvailable?: boolean; db?: CoreDatabase; forceId?: string | null; /** Academy: a practice turn may see one draft as if it were active. */ attemptId?: string } = {}): Promise<SkillSelection | null> {
   const loaded = await loadUserSkills(dataDir);
   // The built-in procedures (not the behaviours that run by themselves) compete with the owner's and the learned skills.
   const registry = new SkillRegistry();
@@ -70,6 +72,13 @@ export async function selectSkillsForTurn(dataDir: string | undefined, request: 
   registerBuiltinSkills(builtins);
   for (const s of builtins.list()) if (s.kind !== 'host-hook') registry.add(s);
   for (const s of loaded?.registry.list() ?? []) registry.add(s);
+  const practice = practiceTurn(opts.attemptId);
+  if (practice?.candidateDir) {
+    if (practice.supersedes) registry.remove(practice.supersedes);
+    const file = path.join(practice.candidateDir, 'SKILL.md');
+    const parsed = await parseSkillMarkdown(fs.readFileSync(file, 'utf8'), { source: 'user', origin: file, trust: 'user' });
+    if (parsed.ok) registry.add(parsed.skill);
+  }
   if (registry.size === 0) return null;
   // Ranking: how the skill's earlier uses ended (skill_uses). A small step, so a better record orders skills that already match; it never makes one match.
   const records = opts.db ? allSkillRecords(opts.db) : null;

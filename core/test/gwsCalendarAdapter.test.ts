@@ -185,6 +185,17 @@ describe('calendar tools', () => {
     expect(listed.timeZone).toBe(TZ);
   });
 
+  it('a day as both start and end is that whole day; an end before the start is answered with the call that works (72 failed calls until 2026-12-12)', async () => {
+    const fake = fakeCalendar(); const exec = createGwsCalendarExecutor(config(fake));
+    await exec('calendar_create_event', { title: 'Late', start: '2026-11-03T23:00', end: '2026-11-03T23:30' }, ctx);
+    for (const day of ['2026-11-03', '2026-11-03T00:00', '2026-11-03T00:00:00+01:00']) expect(parse(await exec('calendar_list_events', { from: day, to: day }, ctx)).count, day).toBe(1);
+    expect((await exec('calendar_check_availability', { from: '2026-11-03', to: '2026-11-03' }, ctx)).status).toBe('succeeded');
+    const back = await exec('calendar_list_events', { from: '2026-11-05', to: '2026-11-03' }, ctx);
+    expect(back.status).toBe('failed');
+    expect(back.output).toContain('Call it with {"from": "2026-11-03", "to": "2026-11-05"}');
+    expect((await exec('calendar_list_events', { from: '2026-11-03T14:00', to: '2026-11-03T14:00' }, ctx)).output).toContain('call it with {"from": "2026-11-03"} and no "to"');
+  });
+
   it('draft reports clashes and creates nothing', async () => {
     const fake = fakeCalendar();
     const exec = createGwsCalendarExecutor(config(fake));

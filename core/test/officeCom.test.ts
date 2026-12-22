@@ -25,6 +25,11 @@ describe('office_app_edit jobs are checked before anything opens', () => {
     expect(OFFICE_COM_SCRIPT).toContain("-replace '\\d', ''");
     expect(OFFICE_COM_SCRIPT).toContain('ReleaseComObject');
   });
+  it('switches macros off before any file is opened, in all three apps', () => {
+    const off = OFFICE_COM_SCRIPT.indexOf('$app.AutomationSecurity = 3');
+    expect(off).toBeGreaterThan(0);
+    expect(off).toBeLessThan(Math.min(...['Documents.Open(', 'Workbooks.Open(', 'Presentations.Open('].map((x) => OFFICE_COM_SCRIPT.indexOf(x))));
+  });
   // Build 326 (computer-use audit 2026-12-16, defect 11): the instance Pandesh started is never force-stopped while it holds
   // other documents. Script text only: nothing is started.
   it('never force-stops the instance Pandesh started while it still holds other documents', () => {
@@ -37,6 +42,9 @@ describe('office_app_edit jobs are checked before anything opens', () => {
     expect(lines[at - 1]).toMatch(/\$left -gt 0\) \{ \$res\.steps \+= "left the instance Pandesh started/);
     // $left exists even when the app object was never created.
     expect(OFFICE_COM_SCRIPT).toMatch(/\$left = 0\r?\n\s+if \(\$null -ne \$app\)/);
+    // An Excel that waits in a dialog of its own answers property reads with nothing: a call that reports it comes before "ok".
+    expect(OFFICE_COM_SCRIPT).toMatch(/if \(\$job\.app -eq 'excel'\) \{ \$app\.Calculate\(\) \}\r?\n\s+\$res\.ok = \$true/);
+    expect(OFFICE_COM_SCRIPT).toContain('is waiting for an answer in a window of its own');
   });
 });
 

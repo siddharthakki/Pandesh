@@ -11,6 +11,9 @@ export const MAX_APPROVAL_ACTION_ARGUMENTS_BYTES = 3 * 1024 * 1024;
 export const BULK_ARGUMENT_FIELDS = {
   propose_file_change: ['content'],
   propose_text_edit: ['find', 'replace'],
+  // A table of 200 rows is far over the summary's 8 KiB: without this the call failed before a card was shown (2026-12-22).
+  create_office_document: ['blocks', 'sheets', 'slides'],
+  office_app_edit: ['operations'],
 } as const;
 
 export interface ProjectedBulkValue {
@@ -44,7 +47,7 @@ function bulkFieldsFor(toolName: string): readonly string[] {
   return (BULK_ARGUMENT_FIELDS as Record<string, readonly string[]>)[toolName] ?? [];
 }
 
-/** Idempotent: a string bulk field over the inline limit becomes a projected
+/** Idempotent: a bulk field (text, or a list by its canonical JSON) over the inline limit becomes a projected
  * value; an already-projected value passes through; every other field is
  * untouched (`path` and `command` are read by policy). */
 export function projectApprovalArguments(
@@ -55,8 +58,9 @@ export function projectApprovalArguments(
   if (fields.length === 0) return { projected: args, projectedAny: false };
   let projected: Record<string, unknown> | undefined;
   for (const field of fields) {
-    const value = args[field];
-    if (typeof value !== 'string') continue;
+    const raw = args[field];
+    if (typeof raw !== 'string' && !Array.isArray(raw)) continue;
+    const value = typeof raw === 'string' ? raw : canonicalJson(raw);
     const bytes = Buffer.byteLength(value, 'utf8');
     if (bytes <= APPROVAL_INLINE_ARGUMENT_MAX_BYTES) continue;
     projected ??= { ...args };
