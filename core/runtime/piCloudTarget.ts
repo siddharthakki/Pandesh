@@ -10,6 +10,7 @@ import { liveCloudGrantForAttempt } from '../domain/missions';
 import { ModelBackendError } from './modelBackend';
 import { cloudProviderLabel, refuseCloudProviderBeforeFetch, refuseCloudSpendBeforeFetch } from './attemptModelBackend';
 import { sharedCloudCredentials, type CloudCredentialStore } from './cloudCredentials';
+import { createTextCallRecovery } from './openAiTextCallRecovery';
 
 export interface PiCloudTarget {
   provider: string;
@@ -63,6 +64,8 @@ export interface PiCloudCall {
   toolCalls?: number;
   /** The output budget this call asked for (max_tokens / max_completion_tokens). */
   maxTokens?: number;
+  /** Tool calls the model wrote as text that were turned into calls (local engines only; see openAiTextCallRecovery). */
+  inlineToolCallsRecovered?: number;
 }
 
 /** OpenAI-compatible providers put reasoning in one of these fields (the same list Pi reads). */
@@ -135,6 +138,14 @@ export class ModelSilenceError extends Error {
  * every OpenAI-compatible server accepts or ignores.
  */
 export const LOCAL_ENGINE_REASONING_EFFORT = 'low';
+/**
+ * The deep lane (reasoningLane.ts: the person asked for thinking, or this is the one retry after an unfinished turn) asks
+ * for "medium". Never higher: "high" is the setting that ran 189 s and returned nothing.
+ */
+export const LOCAL_ENGINE_DEEP_REASONING_EFFORT = 'medium';
+export function localEngineReasoningEffort(lane: 'fast' | 'deep'): string {
+  return lane === 'deep' ? LOCAL_ENGINE_DEEP_REASONING_EFFORT : LOCAL_ENGINE_REASONING_EFFORT;
+}
 
 /** The request body with reasoning_effort added when it is a chat request that does not set one; otherwise unchanged. */
 export function withDefaultReasoningEffort(body: unknown, effort: string): unknown {
@@ -169,6 +180,8 @@ export function createPiCloudFetch(options: {
   toolIdleLimitMs?: number;
   /** Called once when a call is stopped for silence (no retry is made). */
   onStall?: (info: PiCloudStallInfo) => void;
+  /** Local engines only: a streamed reply that is nothing but a tool call written as text becomes that call. Off for cloud. */
+  recoverTextToolCalls?: boolean;
 }): typeof fetch {
   const base = options.fetchFn ?? fetch;
   const envLimit = Number(process.env.PANDESH_MODEL_SILENCE_LIMIT_MS);
@@ -213,17 +226,22 @@ export function createPiCloudFetch(options: {
         if (!data || data === '[DONE]') return;
         try { tally.add(JSON.parse(data)); } catch { /* a partial or non-JSON line */ }
       };
+      const recovery = options.recoverTextToolCalls ? createTextCallRecovery(init?.body) : null;
       let reported = false;
       const report = (extra: Partial<PiCloudCall> = {}) => {
         if (reported) return;
         reported = true;
-        options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...extra });
+        options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...(recovery?.recovered ? { inlineToolCallsRecovered: recovery.recovered } : {}), ...extra });
       };
       const reader = response.body.getReader();
+      const encoder = new TextEncoder();
       const idleMs = requestOffersTools(init?.body) ? Math.max(plainIdleMs, toolIdleMs) : plainIdleMs;
       let sawChunk = false;
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
+         // With text-call recovery a read may give nothing to pass on yet (the reply is held until it ends): read on, as a
+         // pull that enqueues nothing is not called again.
+         for (;;) {
           let quiet: ReturnType<typeof setTimeout> | undefined;
           // Before the first chunk the long limit applies; after it, the idle limit.
           const limitMs = sawChunk ? idleMs : silenceMs;
@@ -234,17 +252,36 @@ export function createPiCloudFetch(options: {
             ]);
             clearTimeout(quiet);
             if (!done) sawChunk = true;
+            if (done && recovery) {
+              const rest = [...(pending ? recovery.line(pending) : []), ...recovery.end()];
+              pending = '';
+              for (const line of rest) scan(line);
+              if (rest.length) controller.enqueue(encoder.encode(rest.map((line) => `${line}\n`).join('')));
+              report(); controller.close(); return;
+            }
             if (done) { scan(pending); pending = ''; report(); controller.close(); return; }
+            let nl: number;
+            if (recovery) {
+              pending += decoder.decode(value, { stream: true });
+              const out: string[] = [];
+              while ((nl = pending.indexOf('\n')) >= 0) { out.push(...recovery.line(pending.slice(0, nl))); pending = pending.slice(nl + 1); }
+              if (out.length === 0) continue;
+              for (const line of out) scan(line);
+              controller.enqueue(encoder.encode(out.map((line) => `${line}\n`).join('')));
+              return;
+            }
             controller.enqueue(value);
             pending += decoder.decode(value, { stream: true });
-            let nl: number;
             while ((nl = pending.indexOf('\n')) >= 0) { scan(pending.slice(0, nl)); pending = pending.slice(nl + 1); }
+            return;
           } catch (error) {
             clearTimeout(quiet);
             if (error instanceof ModelSilenceError) { announceStall(error, sawChunk); try { silence.abort(error); await reader.cancel(error.message); } catch { /* already closed */ } }
             report({ status: 'error', error: error instanceof Error ? error.message : String(error) });
             controller.error(error);
+            return;
           }
+         }
         },
         cancel(reason) {
           report({ error: 'stream cancelled' });

@@ -219,7 +219,7 @@ import type { ModelToolDefinition } from './modelBackend';
 import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
-import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
+import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, localEngineReasoningEffort, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
@@ -244,6 +244,7 @@ import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, f
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
+import { unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
@@ -931,12 +932,16 @@ export function commandRunDirs(calls: ReadonlyArray<{ tool: string; args?: unkno
     .map((p) => (path.isAbsolute(p) ? p : path.join(workspaceRoot, p)));
 }
 
+/** One event per model reply in which Core put a small slip in a tool call right: counts and kinds, never what the model wrote. */
+export const TOOL_CALL_REPAIRED_EVENT = 'tool_call_repaired';
+
 /** Consecutive calls to tools that do not exist this turn before the turn is stopped. */
 export const UNKNOWN_TOOL_STREAK_LIMIT = 6;
 
 /** pi-agent-core's result for a call to a tool that is not offered this turn. */
 export function isUnknownToolResult(text: string): boolean {
-  return /^Tool \S+ not found$/.test(text.trim());
+  // Also the same result after Core added the closest offered tools to it (toolCallRepair.unknownToolHint).
+  return /^Tool \S+ not found(?:$|\. )/.test(text.trim());
 }
 
 /** pi-ai's result when a call's arguments fail the tool's schema (`Validation failed for tool "x": ...`). Build 326: counted in
@@ -1857,8 +1862,9 @@ export class PiAgentEngine implements EngineAdapter {
     const baseNumCtx = controls.numCtx ?? PI_CONTEXT_WINDOW;
     // Build 315 (W2): thinking off by default; the model's own thinking only when asked for or retrying an unfinished turn.
     const reasoningLane = decideReasoningLane(reasoningLaneFacts(db, { attemptId, requestId, conversationId, userText: requestText, envThink: controls.think }));
-    if (!cloudTarget && !otherEngine) {
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, REASONING_LANE_EVENT, { lane: reasoningLane.lane, reason: reasoningLane.reason, model: selectedModel }, actor);
+    // Recorded for every local engine: "at most once in a row" reads this event back, whichever engine the earlier turn used.
+    if (!cloudTarget) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, REASONING_LANE_EVENT, { lane: reasoningLane.lane, reason: reasoningLane.reason, model: selectedModel, ...(otherEngine ? { engine: otherEngine.id, reasoningEffort: localEngineReasoningEffort(reasoningLane.lane) } : {}) }, actor);
     }
     let modelResidentOk = false;
     // Where this turn's model calls really go. "On this PC" (Full Access, reading anywhere through a capability) rests on
@@ -2031,7 +2037,10 @@ export class PiAgentEngine implements EngineAdapter {
       silenceLimitMs: LOCAL_ENGINE_SILENCE_LIMIT_MS,
       idleLimitMs: LOCAL_ENGINE_IDLE_LIMIT_MS,
       toolIdleLimitMs: LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS,
-      defaultReasoningEffort: LOCAL_ENGINE_REASONING_EFFORT,
+      // "low" by default; "medium" on the deep lane (asked for, or the one retry after an unfinished turn). Never higher.
+      defaultReasoningEffort: localEngineReasoningEffort(reasoningLane.lane),
+      // A reply that is nothing but a tool call written as text becomes that call, as on the Ollama transport.
+      recoverTextToolCalls: true,
       onStall: (info) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_stalled', { waitedMs: info.waitedMs, retrying: false, engine: otherEngine.id, model: selectedModel, phase: info.phase, message: `The model did not answer for ${Math.round(info.waitedMs / 1000)} s ${info.midReply ? 'in the middle of its reply' : 'after the request was sent'}. Stop here and try again, or check ${otherEngine.id}.` }, actor),
       onCall: (call) => {
         // Build 326: the same per-call line the Ollama path prints; counts and timings only (no message text, no error text, no URL).
@@ -2042,6 +2051,7 @@ export class PiAgentEngine implements EngineAdapter {
           toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars, maxTokens: call.maxTokens,
         });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, engine: otherEngine.id, ...call }, actor);
+        if (call.inlineToolCallsRecovered) safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { calls: call.inlineToolCallsRecovered, repairedCalls: call.inlineToolCallsRecovered, textCallsRecovered: call.inlineToolCallsRecovered, engine: otherEngine.id }, actor);
         enforceStepCeiling();
       },
     }) : createPiOllamaFetch({
@@ -8241,7 +8251,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       },
       // Every tool stays executable (same approvals and receipts); the model is offered the active set only, which
       // request_tools (or a call to a hidden tool) grows during the turn. Pi declares tools on system messages.
-      streamFn: (model: any, context: any, streamOptions: any) => (conversationId && !agentScope && !cloudTarget ? rememberToolOrder(conversationId, activeToolNames) : undefined, models.streamSimple(model, simpleInteractive || modelWithoutTools ? context : offerActiveTools(context, activeToolNames), { ...streamOptions, fetch: piFetch })),
+      // A small slip in a call (the name's case or separators, a list sent as JSON text) is put right in the model's finished
+      // message, before the loop looks the tool up: the repaired call then meets every check below like any other call.
+      streamFn: (model: any, context: any, streamOptions: any) => (conversationId && !agentScope && !cloudTarget ? rememberToolOrder(conversationId, activeToolNames) : undefined, simpleInteractive || modelWithoutTools
+        ? models.streamSimple(model, context, { ...streamOptions, fetch: piFetch })
+        : withRepairedToolCalls(models.streamSimple(model, offerActiveTools(context, activeToolNames), { ...streamOptions, fetch: piFetch }), {
+            tools: () => tools,
+            offered: () => activeToolNames,
+            onRepair: (record) => safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { ...record }, actor),
+          })),
       getApiKey: () => piApiKey,
       // Runs before every model call of the loop: the cooperative yield point for the interactive lane.
       transformContext: async (messages: any[], ctxSignal?: AbortSignal) => {
@@ -8639,6 +8657,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
         if (event.type === 'tool_execution_end') {
           const resultText = String(event.result?.content?.[0]?.text ?? '');
+          // A call to a tool that does not exist still fails, but the model is told which offered tools are closest and how to
+          // get one that is not offered. The result object is the one the loop keeps, so the model reads this text.
+          if (event.isError && !simpleInteractive && !modelWithoutTools) {
+            // A tool that exists but is not offered already runs when called by its exact name (the hidden-tool rule in
+            // beforeToolCall, through every check), so a slip of exactly one such name is answered with the exact name.
+            const hint = unknownToolHint(resultText, tools.filter((t) => activeToolNames.has(t.name)).map((t) => String(t.name)), tools.filter((t) => !activeToolNames.has(t.name)).map((t) => String(t.name)));
+            const first = event.result?.content?.[0];
+            if (hint && first && typeof first === 'object') { first.text = hint; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_named', { offered: activeToolNames.size }, actor); }
+          }
           unknownToolStreak = event.isError && (isUnknownToolResult(resultText) || isInvalidArgumentsResult(resultText)) ? unknownToolStreak + 1 : 0;
           if (unknownToolStreak >= UNKNOWN_TOOL_STREAK_LIMIT) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_loop_stopped', { toolName: String(event.toolName ?? ''), streak: unknownToolStreak }, actor);
