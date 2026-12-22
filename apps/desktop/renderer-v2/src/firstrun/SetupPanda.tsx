@@ -24,6 +24,8 @@ export interface PandaProps {
   cue: { name: PandaCue; n: number } | null;
   /** True once the 3D panda is on screen; false when his picture stands in. */
   onKind?: (real: boolean) => void;
+  /** Filled with the way to ask where the tip of his wand is (fractions of his box); null while no wand is in his paw. */
+  tip?: React.MutableRefObject<(() => { x: number; y: number } | null) | null>;
 }
 
 const LOOPS: Record<PandaProps['idle'], readonly string[]> = { rest: COMPANION_CLIPS.idle, look: ['look_around', ...COMPANION_CLIPS.thinking], work: COMPANION_CLIPS.waiting };
@@ -37,7 +39,7 @@ async function modelBytes(): Promise<Uint8Array | null> {
   return id ? api.loadAvatar(id, 'companion') : null;
 }
 
-export function SetupPanda({ motion, idle, cue, onKind }: PandaProps) {
+export function SetupPanda({ motion, idle, cue, onKind, tip }: PandaProps) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const engine = useRef<AvatarEngine | null>(null);
   const timers = useRef<number[]>([]);
@@ -47,18 +49,19 @@ export function SetupPanda({ motion, idle, cue, onKind }: PandaProps) {
     let live = true;
     void (async () => {
       try {
-        const bytes = await modelBytes();
+        // His wand comes along: without it the light of a spell would start in the air (owner 2026-12-22: "stars from his mouth").
+        const [bytes, prop] = await Promise.all([modelBytes(), api?.loadAvatarProp?.('21').catch(() => null) ?? null]);
         if (!bytes) throw new Error('no model');
         const mod = await loadStage3d();
         if (!live || !canvas.current) return;
-        const e = await mod.createAvatarEngine(canvas.current, bytes, { reducedMotion: motion === 'still', sway: false, maxTextureSize: motion === 'light' ? 1024 : 2048, maxFps: motion === 'light' ? 24 : 60 });
+        const e = await mod.createAvatarEngine(canvas.current, bytes, { reducedMotion: motion === 'still', sway: false, maxTextureSize: motion === 'light' ? 1024 : 2048, maxFps: motion === 'light' ? 24 : 60, prop });
         if (!live) { e.dispose(); return; }
-        engine.current = e; setKind('real'); onKind?.(true);
+        engine.current = e; if (tip) tip.current = () => e.tipAt(); setKind('real'); onKind?.(true);
       } catch { if (live) { setKind('still'); onKind?.(false); } }
     })();
     const onSize = () => engine.current?.resize();
     window.addEventListener('resize', onSize);
-    return () => { live = false; window.removeEventListener('resize', onSize); timers.current.forEach((t) => window.clearTimeout(t)); engine.current?.dispose(); engine.current = null; };
+    return () => { live = false; window.removeEventListener('resize', onSize); timers.current.forEach((t) => window.clearTimeout(t)); engine.current?.dispose(); engine.current = null; if (tip) tip.current = null; };
     // The model is loaded once; a later motion change only changes how often it is drawn (below).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

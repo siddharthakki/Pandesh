@@ -5,7 +5,7 @@
  *
  * The words here are for someone who has never heard of an engine or a model: those words appear only in `details`.
  */
-import { connectableEngines, type DownloadStatus, type SetupReadiness, type StarterModel } from '../firstRunModel';
+import { FIRST_NOTE_FILE, connectableEngines, type DownloadStatus, type SetupReadiness, type StarterModel } from '../firstRunModel';
 import type { InstallCard, InstallStatus } from './unboxingModel';
 
 /** What one "Yes, do it" allowed, and how far the run has come with it. Kept so reopening carries on instead of starting over. */
@@ -20,6 +20,8 @@ export interface EasyConsent {
   decided: boolean;
   downloadStarted: boolean;
   attemptId: string | null;
+  /** The setup made the folder itself, so nothing of the person's is in it: the one yes covers the note's card too. */
+  newFolder?: boolean;
 }
 
 /** A yes is for now, not for next week. */
@@ -84,8 +86,13 @@ export function covers(c: EasyConsent, n: Needs): boolean {
   return (!n.program || c.cardId !== null) && (!n.model || n.model.name === c.model) && (!n.connect || n.connect.baseUrl === c.connect) && (!n.folder || c.folder);
 }
 
-export function consentFor(n: Needs, card: InstallCard | null, now: number): EasyConsent {
-  return { v: 1, at: now, cardId: n.program ? card?.id ?? null : null, model: n.model?.name ?? null, connect: n.connect?.baseUrl ?? null, folder: n.folder, decided: false, downloadStarted: false, attemptId: null };
+/** The card of the setup's own test note, and of nothing else: that file first, in that folder. */
+export function isNoteCard(card: { toolName: string; detail: string } | null | undefined, folder: string | null): boolean {
+  return Boolean(card && folder && ['authorize_mission', 'write_file'].includes(card.toolName) && card.detail.includes(folder) && card.detail.includes(FIRST_NOTE_FILE));
+}
+
+export function consentFor(n: Needs, card: InstallCard | null, now: number, newFolder = false): EasyConsent {
+  return { v: 1, at: now, cardId: n.program ? card?.id ?? null : null, model: n.model?.name ?? null, connect: n.connect?.baseUrl ?? null, folder: n.folder, decided: false, downloadStarted: false, attemptId: null, newFolder: n.folder && newFolder };
 }
 
 // ---- The plan, in plain words ----
@@ -131,7 +138,7 @@ export const THEN_NOTE = 'Then I will write a short note in that folder, to chec
 
 // ---- Failures: one plain sentence, one obvious next button ----
 
-export type FailureId = 'offline' | 'no_space' | 'no_fit' | 'permission' | 'no_winget' | 'not_open' | 'install' | 'download' | 'reconnect' | 'restart' | 'probe' | 'approval' | 'task' | 'other';
+export type FailureId = 'offline' | 'no_space' | 'no_fit' | 'permission' | 'no_winget' | 'not_open' | 'install' | 'download' | 'reconnect' | 'restart' | 'probe' | 'approval' | 'note_ok' | 'task' | 'other';
 /** continue: carry on under the same yes. replan: look again and ask. website: get it by hand. finish: go to the chat. */
 export type FailureNext = 'continue' | 'replan' | 'website' | 'finish';
 export interface EasyFailure { id: FailureId; sentence: string; button: string; next: FailureNext; detail: string | null }
@@ -148,6 +155,7 @@ const FAILURES: Record<FailureId, [string, string, FailureNext]> = {
   reconnect: ['I could not connect to the program already on this PC: make sure it is open.', 'Try again', 'replan'],
   restart: ['Almost there: close Pandesh and open it again, and I will carry on.', 'Check again', 'continue'],
   probe: ['I could not look at this PC just now.', 'Try again', 'continue'],
+  note_ok: ['May I write my test note into your Pandesh folder now?', 'Yes, write it', 'continue'],
   approval: ['I am waiting for your OK in the chat.', 'Open the chat', 'finish'],
   task: ['Everything is set up, but my test note could not be checked.', 'Try the note again', 'continue'],
   other: ['Something did not work.', 'Try again', 'replan'],

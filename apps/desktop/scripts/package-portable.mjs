@@ -184,13 +184,19 @@ copyRecursive(path.join(repoRoot, 'models', 'parakeet-tdt-v3-int8'), path.join(o
 if (fs.existsSync(path.join(repoRoot, 'models', 'openwakeword'))) {
   copyRecursive(path.join(repoRoot, 'models', 'openwakeword'), path.join(outDir, 'models', 'openwakeword'));
 }
-// Panda #21, the character of Pandesh: his model and portrait are kept out of the public repo and go into the package from
-// the owner's folder (the host looks in <install>/avatars, avatarLibrary.ts). A build without him still works, but says so.
+// Panda #21, the character of Pandesh: his model, his wand and his portrait are kept out of the public repo and go into the package from
+// the owner's folder (the host looks in <install>/panda, avatarLibrary.ts and avatarProps.ts). A build without him still works, but says so.
 const pandaDir = process.env.PANDESH_AVATAR_DIR?.trim() || path.join(os.homedir(), 'PandeshPrivate', 'avatar', 'pandesh-21');
-for (const file of [path.join('v5', 'Pandesh-21-H35-companion-wand.glb'), path.join('kit', 'portraits', 'Pandesh-21-portrait.png')]) {
-  const src = path.join(pandaDir, file);
-  if (fs.existsSync(src)) copyRecursive(src, path.join(outDir, 'avatars', path.basename(file)));
-  else console.warn(`[package-portable] ${path.basename(file)} not found in ${pandaDir}; this build ships WITHOUT panda #21`);
+const wandDir = path.join(path.dirname(pandaDir), 'props');
+for (const [src, dest] of [
+  [path.join(pandaDir, 'v5', 'Pandesh-21-H35-companion-wand.glb'), path.join('avatars', 'Pandesh-21-H35-companion-wand.glb')],
+  [path.join(pandaDir, 'kit', 'portraits', 'Pandesh-21-portrait.png'), path.join('avatars', 'Pandesh-21-portrait.png')],
+  [path.join(wandDir, 'props.json'), path.join('props', 'props.json')],
+  [path.join(wandDir, 'live', 'Pandesh-21-star-wand.glb'), path.join('props', 'live', 'Pandesh-21-star-wand.glb')],
+  [path.join(wandDir, 'anim', 'Pandesh-21-prop-clips.glb'), path.join('props', 'anim', 'Pandesh-21-prop-clips.glb')],
+]) {
+  if (fs.existsSync(src)) copyRecursive(src, path.join(outDir, 'panda', dest));
+  else console.warn(`[package-portable] ${src} not found; this build ships WITHOUT a part of panda #21`);
 }
 copyRecursive(path.join(repoRoot, 'runtime-assets', 'node_modules'), path.join(outDir, 'runtime-assets', 'node_modules'));
 // Pi agent runtime dependency: the Core dynamically imports @earendil-works/pi-agent-core

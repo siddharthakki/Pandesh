@@ -3,6 +3,7 @@ import { api, errorText } from '../bridge';
 import { firstTaskGoal, judgeFirstTask, starterQuery, type ConnectResult, type DownloadStatus, type FirstTaskView, type SetupReadiness, type StarterModel } from '../firstRunModel';
 import { engineRoute, OLLAMA_DOWNLOAD_URL, type InstallCard, type InstallReply, type InstallStatus, type MilestoneId } from './unboxingModel';
 import {
+  isNoteCard,
   THEN_NOTE, consentFor, failureOf, needsOf, nextAction, parseConsent, planOf, progressText,
   type EasyConsent, type EasyFailure, type EasyPlan, type EasyWorld, type Needs,
 } from './easyPlan';
@@ -30,7 +31,7 @@ export interface EasyHost {
   trouble: () => void;
 }
 
-interface Offer { needs: Needs; card: InstallCard | null; plan: EasyPlan }
+interface Offer { needs: Needs; card: InstallCard | null; plan: EasyPlan; newFolder: boolean }
 
 /** Carries out easyPlan.ts's decisions, one action per look, under the one yes it was given. */
 export function useEasySetup(host: EasyHost) {
@@ -43,6 +44,8 @@ export function useEasySetup(host: EasyHost) {
   const [stopped, setStopped] = useState('');
   const consent = useRef<EasyConsent | null>(null);
   const generation = useRef(0);
+  /** The person's yes to the note's card, given on this screen; and the card already answered, so it is never answered twice. */
+  const noteOk = useRef(false); const answered = useRef<string | null>(null);
   const starters = useRef<StarterModel[] | null>(null);
   const save = (patch: Partial<EasyConsent>) => { if (consent.current) { consent.current = { ...consent.current, ...patch }; writeConsent(consent.current); } };
 
@@ -82,7 +85,7 @@ export function useEasySetup(host: EasyHost) {
         if (!reply.ok || !reply.status.card) return fail(failureOf(reply.installed ? 'not_open' : reply.status.cause === 'no_winget' ? 'no_winget' : 'other', reply.reason ?? null));
         card = reply.status.card;
       }
-      setOffer({ needs, card, plan: planOf(needs, card, w.r) }); setPhase('plan');
+      setOffer({ needs, card, plan: planOf(needs, card, w.r), newFolder: w.r.workspace.suggestedExists === false }); setPhase('plan');
     } catch (err) { if (mine === generation.current) fail(failureOf('other', errorText(err))); }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -158,7 +161,17 @@ export function useEasySetup(host: EasyHost) {
             const view = judgeFirstTask(j);
             h.current.setTask(view);
             if (view.kind === 'verified') { save({ attemptId: 'done' }); break; }
-            if (view.kind === 'waiting_approval') return fail(failureOf('approval', view.text));
+            if (view.kind === 'waiting_approval') {
+              const card = (await api.getSnapshot())?.pendingApproval ?? null;
+              if (stale()) return;
+              if (card && answered.current !== card.approvalId) {
+                if (!isNoteCard(card, w.r.workspace.folder)) return fail(failureOf('approval', view.text));
+                if (!c.newFolder && !noteOk.current) return fail(failureOf('note_ok', card.detail));
+                noteOk.current = false; answered.current = card.approvalId;
+                await api.resolveApproval(card.approvalId, 'approved');
+              }
+              h.current.setTask({ kind: 'running', text: 'Working on it…' });
+            }
             polled += 1;
             if (view.kind === 'not_verified' && (j.outcome || ['completed', 'failed', 'cancelled', 'blocked'].includes(j.status))) return fail(failureOf('task', view.text));
             if (polled >= TASK_TICKS) return fail(failureOf('task', 'It did not finish in time.'));
@@ -188,7 +201,7 @@ export function useEasySetup(host: EasyHost) {
   /** The one yes: exactly the plan on screen. */
   const accept = () => {
     if (!offer) return;
-    consent.current = consentFor(offer.needs, offer.card, Date.now()); writeConsent(consent.current);
+    consent.current = consentFor(offer.needs, offer.card, Date.now(), offer.newFolder); writeConsent(consent.current);
     void run();
   };
   const decline = () => {
@@ -213,6 +226,7 @@ export function useEasySetup(host: EasyHost) {
     if (failure.next === 'finish') return finish();
     if (failure.next === 'website') { void api.openExternalUrl(OLLAMA_DOWNLOAD_URL).catch(() => undefined); return; }
     if (failure.next === 'replan') { void plan(); return; }
+    if (failure.id === 'note_ok') noteOk.current = true;
     consent.current = consent.current ?? readConsent();
     // Pressing it is the person asking again for the same thing: the same download may start once more, the note be written again.
     save({ downloadStarted: false, ...(failure.id === 'task' ? { attemptId: null } : {}) });

@@ -194,7 +194,8 @@ export type FirstTaskView = { kind: 'running' | 'waiting_approval' | 'verified' 
 /** "Done and checked" only when Core judged the attempt verified; anything else shows Core's own reason. */
 export function judgeFirstTask(j: Judgement | null): FirstTaskView {
   if (j?.outcome?.state === 'verified') return { kind: 'verified', text: 'Done and checked. Pandesh created the note and verified it.' };
-  if (j?.outcome?.state === 'awaiting_approval') return { kind: 'waiting_approval', text: 'Pandesh is waiting for your OK in the chat. Close this window, answer there, then open "Set up Pandesh again" to see the result.' };
+  // The status says it first: the turn stands still at the card and has no outcome yet (live 2026-12-22, the setup waited forever).
+  if (j?.outcome?.state === 'awaiting_approval' || (!j?.outcome && j?.status === 'waiting_for_approval')) return { kind: 'waiting_approval', text: 'Pandesh is waiting for your OK in the chat. Close this window, answer there, then open "Set up Pandesh again" to see the result.' };
   if (j?.outcome) return { kind: 'not_verified', text: `Not checked: Pandesh judged this as "${j.outcome.state.replace(/_/g, ' ')}".${j.outcome.reason ? ` ${j.outcome.reason}` : ''}` };
   if (j && ['failed', 'cancelled', 'blocked'].includes(j.status)) return { kind: 'not_verified', text: `The request ended as "${j.status}" without a check.` };
   return { kind: 'running', text: 'Working on it…' };

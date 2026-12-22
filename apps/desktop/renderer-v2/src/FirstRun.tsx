@@ -23,8 +23,8 @@ import { EasyView, clearConsent, readConsent, useEasySetup } from './firstrun/Ea
 const MOTION_KEY = 'pandesh.setup.motion';
 const savedMotion = (): string | null => { try { return localStorage.getItem(MOTION_KEY); } catch { return null; } };
 const systemReduced = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-/** The tip of the wand inside the panda's box (fractions): as he casts, and while he holds it up. */
-const WAND_TIP = { real: { x: 0.33, y: 0.4 }, realUp: { x: 0.33, y: 0.235 }, still: { x: 0.8, y: 0.24 } } as const;
+/** The star of the wand on his picture (fractions of his box). In 3D the engine says where the tip really is, frame by frame. */
+const PICTURE_TIP = { x: 0.8, y: 0.24 } as const;
 
 const HEADINGS: Record<StepId, { title: string; lead: string }> = {
   pc: { title: 'Let me look at your PC', lead: 'Only a look. Nothing is changed and nothing leaves this PC.' },
@@ -101,9 +101,11 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   const later = useRef<number[]>([]);
   const after = (ms: number, fn: () => void) => { later.current.push(window.setTimeout(fn, ms)); };
   useEffect(() => () => later.current.forEach((t) => window.clearTimeout(t)), []);
-  const wandTip = (up = false): Point | null => {
+  const liveTip = useRef<(() => { x: number; y: number } | null) | null>(null);
+  /** Where light may leave the wand. Null while his paw is empty: then nothing flies, rather than from somewhere on his face. */
+  const wandTip = (): Point | null => {
     const b = pandaBox.current?.getBoundingClientRect(); if (!b || !b.width) return null;
-    const tip = realPanda ? (up ? WAND_TIP.realUp : WAND_TIP.real) : WAND_TIP.still;
+    const tip = realPanda ? liveTip.current?.() ?? null : PICTURE_TIP; if (!tip) return null;
     return { x: b.left + b.width * tip.x, y: b.top + b.height * tip.y };
   };
   const tipRef = useRef(wandTip); tipRef.current = wandTip;
@@ -194,7 +196,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     perform('begin'); setLine(say); window.clearTimeout(flight.current);
     if (motion === 'still') return;
     leaves.current = Date.now() + CAST_LEAVES_MS + 450;
-    const tip = wandTip(true); if (tip) spells.current?.charge(tip, CAST_LEAVES_MS);
+    spells.current?.charge(() => tipRef.current(), CAST_LEAVES_MS);
     flight.current = window.setTimeout(() => { const a = tipRef.current(); const b = starOf(id); if (a && b) spells.current?.bolt(a, b); field.current?.burst(a?.x ?? 0, a?.y ?? 0, a ? 0.35 : 0); }, CAST_LEAVES_MS);
   };
   const cast = (id: MilestoneId) => { sound.current?.begin(); begin(id); };
@@ -446,7 +448,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
 
       <div className="ub-word" aria-hidden="true"><span ref={word}>PANDESH</span></div>
       <div ref={pandaBox} className="ub-panda-at">
-        <SetupPanda motion={motion} cue={cue} onKind={setRealPanda} idle={scanning ? 'look' : working ? 'work' : 'rest'} />
+        <SetupPanda tip={liveTip} motion={motion} cue={cue} onKind={setRealPanda} idle={scanning ? 'look' : working ? 'work' : 'rest'} />
       </div>
 
       {introOn && (

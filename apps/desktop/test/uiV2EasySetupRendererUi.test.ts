@@ -8,7 +8,7 @@ import type { InstallStatus } from '../renderer-v2/src/firstrun/unboxingModel';
 
 const GB = 1024 ** 3;
 interface Pc { installed: boolean; open: boolean; models: string[]; selected: string | null; folder: string | null; free: number; winget: boolean }
-let pc: Pc; let install: InstallStatus; let download: Record<string, unknown>; let judged: Record<string, unknown>; let online: boolean; let asked: number;
+let pc: Pc; let install: InstallStatus; let download: Record<string, unknown>; let judged: Record<string, unknown>; let online: boolean; let asked: number; let pending: { approvalId: string; toolName: string; detail: string } | null; let hadFolder: boolean;
 const idleInstall: InstallStatus = { state: 'idle', card: null, cause: null, message: null, startedAt: null, approvedAt: null };
 const card = () => ({ id: `c${asked}`, engine: 'ollama', label: 'Ollama', description: 'The simplest way.', packageId: 'Ollama.Ollama', source: 'Windows Package Manager (winget)', size: 'about 1 GB', command: 'winget install --id Ollama.Ollama --exact' });
 const readiness = (): SetupReadiness => ({
@@ -16,7 +16,7 @@ const readiness = (): SetupReadiness => ({
   hardware: { gpu: { vendor: 'nvidia', name: 'Test GPU', vramMb: 12288 }, ramTotalMb: 32768, ramFreeMb: 16384, diskFreeBytes: pc.free, cpuLogicalCores: 8, cpuOnly: false },
   engines: [{ id: 'ollama', label: 'Ollama', baseUrl: '', reachable: pc.open, timedOut: false, models: pc.open ? pc.models : [], registered: true }],
   usableModels: (pc.open ? pc.models : []).map((m) => ({ ref: m, engine: 'ollama', engineLabel: 'Ollama', model: m })), model: { selected: pc.selected, usable: Boolean(pc.selected), auto: false },
-  workspace: { folder: pc.folder, exists: Boolean(pc.folder), suggested: 'C:\\x\\Documents\\Pandesh' }, computerControl: { driverFound: true }, voice: { state: 'unknown' }, items: [], tools: [{ id: 'blender', label: 'Blender', state: 'installed' }] });
+  workspace: { folder: pc.folder, exists: Boolean(pc.folder), suggested: 'C:\\x\\Documents\\Pandesh', suggestedExists: hadFolder }, computerControl: { driverFound: true }, voice: { state: 'unknown' }, items: [], tools: [{ id: 'blender', label: 'Blender', state: 'installed' }] });
 const bridge = {
   getSetupReadiness: vi.fn(async () => ({ readiness: readiness(), setupCompletedAt: null, isNewProfile: true })),
   setupDiagnosis: vi.fn(async () => ({ findings: pc.open ? [] : [{ id: pc.installed ? 'engine_not_running' : 'no_engine', severity: 'blocker', what: '', why: '', fix: { kind: 'command', text: 'x' }, needsApproval: true }] })),
@@ -39,6 +39,7 @@ const bridge = {
   }),
   selectModel: vi.fn(async (ref: string) => { pc.selected = ref; }), createDefaultWorkspaceFolder: vi.fn(async () => 'C:\\x\\Pandesh'), useWorkspace: vi.fn(async (f: string) => { pc.folder = f; }),
   markSetupComplete: vi.fn(async () => ({ setupCompletedAt: 'x' })), openExternalUrl: vi.fn(async () => ({ opened: true })), submitTask: vi.fn(async () => ({ attemptId: 'a1' })), getAttemptJudgement: vi.fn(async () => judged),
+  getSnapshot: vi.fn(async () => ({ pendingApproval: pending })), resolveApproval: vi.fn(async () => { pending = null; judged = { status: 'completed', outcome: { state: 'verified', cause: null, reason: null } }; }),
   onEvent: () => () => undefined,
 };
 let FirstRun: typeof import('../renderer-v2/src/FirstRun').FirstRun;
@@ -49,7 +50,7 @@ beforeAll(async () => {
   ({ FirstRun } = await import('../renderer-v2/src/FirstRun'));
 });
 beforeEach(() => {
-  vi.useFakeTimers(); localStorage.clear(); asked = 0; online = true;
+  vi.useFakeTimers(); localStorage.clear(); pending = null; hadFolder = false; asked = 0; online = true;
   vi.spyOn(window.navigator, 'onLine', 'get').mockImplementation(() => online);
   pc = { installed: false, open: false, models: [], selected: null, folder: null, free: 100 * GB, winget: true };
   install = idleInstall; download = { state: 'idle', model: null, completedBytes: 0, totalBytes: 0, percent: null, message: null };
@@ -69,6 +70,22 @@ async function finishInstall() { install = { ...install, state: 'done', message:
 async function finishDownload() { pc.models = ['small:4b']; download = { ...download, state: 'done', percent: 100 }; await pass(12_000); }
 
 describe('one button', () => {
+  // Live 2026-12-22: the note's card was behind this screen, and the setup waited for it without a word.
+  const noteCard = (file = 'Pandesh-first-note.md') => { pc = { ...pc, installed: true, open: true, models: ['small:4b'] }; judged = { status: 'waiting_for_approval' }; pending = { approvalId: 'p1', toolName: 'authorize_mission', detail: `Pandesh wants to create or change files in C:\\x\\Pandesh for this task.\nFirst file: ${file} (28 bytes).` }; };
+  it('the one yes covers the card of its own note in the folder it just made', async () => {
+    noteCard(); await toPlan(); await press('Yes, do it'); await pass(20_000);
+    expect(bridge.resolveApproval.mock.calls).toEqual([['p1', 'approved']]); expect(text()).toContain('Everything is ready');
+  });
+  it('a folder that was already there: the note is asked for right here, once', async () => {
+    noteCard(); hadFolder = true; await toPlan(); expect(text()).toContain('Use the Pandesh folder you already have'); await press('Yes, do it'); await pass(20_000);
+    expect(bridge.resolveApproval).not.toHaveBeenCalled(); expect(text()).toContain('May I write my test note');
+    await press('Yes, write it'); await pass(20_000);
+    expect(bridge.resolveApproval.mock.calls).toEqual([['p1', 'approved']]); expect(text()).toContain('Everything is ready');
+  });
+  it('any other card is never answered here', async () => {
+    noteCard('taxes.xlsx'); await toPlan(); await press('Yes, do it'); await pass(20_000);
+    expect(bridge.resolveApproval).not.toHaveBeenCalled(); expect(screen.getByRole('button', { name: 'Open the chat' })).toBeTruthy();
+  });
   it('a fresh PC goes from the scan to the end with exactly one yes', async () => {
     const onClose = await open(); await press('Let’s begin'); await pass(20);
     expect(screen.getByText('Blender')).toBeTruthy(); expect(screen.getByText('I can work with these')).toBeTruthy();
