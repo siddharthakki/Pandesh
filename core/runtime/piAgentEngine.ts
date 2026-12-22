@@ -229,7 +229,7 @@ import { unbackedScreenClaims } from './screenClaims';
 import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
 import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import { coreLogLine, formatTurnVerdict } from './outcomeLog';
-import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
+import { buildTurnReceipt, getTurnReceipt, judgementSettled, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
@@ -10730,10 +10730,10 @@ ${screenCorrection}`;
         try {
           const answers = await judge({ request: requestText, candidates: pending, signal });
           const updated = withScopeJudgement(receipt, answers);
-          if (updated.state !== receipt.state || updated.dimensions.scope.result !== receipt.dimensions.scope.result) {
+          if (judgementSettled(receipt, updated)) {
             saveTurnReceipt(db, updated, assistantMessageRecord?.id ?? null);
             receipt = updated;
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_scope_judged', { state: updated.state, scope: updated.dimensions.scope.result, extras: updated.dimensions.scope.extras.map((e) => e.tool) }, actor);
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_scope_judged', { state: updated.state, scope: updated.dimensions.scope.result, extras: updated.dimensions.scope.extras.map((e) => e.tool), pending: updated.dimensions.scope.pending.length }, actor);
           }
         } catch { /* not assessed stays */ }
       }
