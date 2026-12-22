@@ -798,7 +798,7 @@ async function main(): Promise<void> {
   // Not awaited: DPAPI runs in a PowerShell child and took ~50 s on Build 181's first starts. Phone sync starts when it is
   // ready; Core is usable from the moment it listens.
   void companion.apply().catch((err) => redactedLog(`companion: ${err instanceof Error ? err.message : String(err)}`));
-  watchEventLoopStalls(redactedLog, { label: 'core' });
+  watchEventLoopStalls(redactedLog, { label: 'core', explain: true });
   // A freeze is reported while it lasts (from a worker thread), naming the child process that holds the loop.
   // Optional: when a worker cannot be created (low memory, code generation disallowed), Core runs on without it.
   startFrozenLoopWatchdogSafely(redactedLog, { label: 'core' });
