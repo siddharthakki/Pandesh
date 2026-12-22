@@ -1,6 +1,6 @@
 /**
  * Demo pictures for image / scene / app cards, drawn on a canvas (no files, no network). In the app these are the
- * real outputs (Image Studio renders, Workshop scene previews, window screenshots).
+ * real outputs (Image Studio renders, Studio scene previews, window screenshots).
  */
 function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas'); c.width = w; c.height = h;

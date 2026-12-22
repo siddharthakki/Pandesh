@@ -2,10 +2,10 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { PANDA_SIZE, PANEL_GAP, PANEL_SIZE, clampPin, companionLayout, defaultPin, roamTarget, workAreaFor, type Rect } from '../src/host/companionLayout';
+import { PANDA_SIZE, PANDA_SCALES, PANEL_GAP, PANEL_SIZE, clampPin, companionLayout, defaultPin, pandaSizeScale, roamTarget, workAreaFor, type Rect } from '../src/host/companionLayout';
 import { parseCompanionSettings, readCompanionSettings, writeCompanionSettings } from '../src/host/companionStore';
 import { listAvatars, readAvatar } from '../src/host/avatarLibrary';
-import { COMPANION_CLIPS, celebrateFor, companionFps, companionMode, isDrag, pickFrom, type CompanionSignals } from '../renderer-v2/src/avatar/companionModel';
+import { COMPANION_CLIPS, celebrateFor, chimeOnEnter, companionFps, companionMode, isDrag, pickFrom, QUICK_ACTIONS, quickActionsVisible, dragHintVisible, sizeScale, type CompanionSignals } from '../renderer-v2/src/avatar/companionModel';
 
 /** The clips the companion's state machine names (v5/Pandesh-21-H35-companion.glb had exactly these on 2026-12-17; since 2026-12-18 it has all 97). */
 const COMPANION_GLB = ['agree', 'cast_a_spell', 'cheer', 'fold_arms', 'greet_01', 'heart_pose', 'idle', 'look_around', 'scratch', 'standing_relax', 'turn', 'wait', 'walk', 'wave_goodbye_01'];
@@ -104,6 +104,34 @@ describe('desktop panda: settings file', () => {
     expect(fs.readFileSync(path.join(dir, 'companion.json'), 'utf8')).toBe(first);
     expect(fs.readdirSync(dir)).toEqual(['companion.json']); // no temp files left behind
   });
+
+  it('keeps the "needs you" chime across a restart, and off until the owner turns it on (roadmap R4)', () => {
+    expect(readCompanionSettings(dir)).toEqual({}); // a fresh install: no chime key, i.e. off
+    writeCompanionSettings(dir, { chime: true });
+    expect(readCompanionSettings(dir)).toEqual({ chime: true });
+    writeCompanionSettings(dir, { chime: false });
+    expect(readCompanionSettings(dir)).toEqual({ chime: false });
+    expect(parseCompanionSettings({ chime: 'yes', muted: true })).toEqual({ muted: true }); // non-boolean ignored
+  });
+
+  it('remembers the one-time drag-and-tap hint as dismissed (bonus)', () => {
+    expect(readCompanionSettings(dir)).toEqual({}); // a fresh install: no hint key, the hint shows
+    writeCompanionSettings(dir, { hintDismissed: true });
+    expect(readCompanionSettings(dir)).toEqual({ hintDismissed: true });
+    expect(parseCompanionSettings({ hintDismissed: 'yes' })).toEqual({}); // non-boolean ignored
+    expect(parseCompanionSettings({ hintDismissed: false })).toEqual({ hintDismissed: false });
+  });
+});
+
+describe('desktop panda: the "needs you" chime (roadmap R4)', () => {
+  it('chimes only on the transition into waiting, and only when the owner turned it on', () => {
+    expect(chimeOnEnter(null, 'waiting', { chime: true })).toBe(false); // a page that opens already waiting stays quiet
+    expect(chimeOnEnter('working', 'waiting', { chime: true })).toBe(true);
+    expect(chimeOnEnter('waiting', 'waiting', { chime: true })).toBe(false); // never re-chimes while it still waits
+    expect(chimeOnEnter('waiting', 'idle', { chime: true })).toBe(false); // leaving is not a chime
+    expect(chimeOnEnter('working', 'waiting', { chime: false })).toBe(false); // muted by default
+    expect(chimeOnEnter('idle', 'thinking', { chime: true })).toBe(false); // other states do not chime
+  });
 });
 
 describe('desktop panda: states from real signals', () => {
@@ -176,5 +204,52 @@ describe('desktop panda: the companion model in the avatar folder', () => {
   it('without a companion file the companion falls back to the panda\'s best model', async () => {
     put('v6/glb/Pandesh-22-rigged-core20.glb', 12);
     expect((await readAvatar('22', dir, 'companion'))?.byteLength).toBe(12);
+  });
+});
+
+describe('desktop panda: size presets and tap voice (roadmap R8)', () => {
+  it('maps size presets to scale factors, unset and unknown fall back to normal', () => {
+    expect(pandaSizeScale(undefined)).toBe(1);
+    expect(pandaSizeScale('small')).toBe(PANDA_SCALES.small);
+    expect(pandaSizeScale('normal')).toBe(1);
+    expect(pandaSizeScale('large')).toBe(PANDA_SCALES.large);
+  });
+
+  it('the closed window is exactly the scaled panda box', () => {
+    const pin = { x: 300, y: 500 };
+    expect(companionLayout(pin, SCREEN, false).window.width).toBe(PANDA_SIZE.width);
+    expect(companionLayout(pin, SCREEN, false, 0.8).window.width).toBe(PANDA_SIZE.width * 0.8);
+    expect(companionLayout(pin, SCREEN, false, 1.25).window.height).toBe(PANDA_SIZE.height * 1.25);
+  });
+
+  it('clamps the pin against the scaled panda box, not the fixed one', () => {
+    const p = clampPin({ x: 5000, y: 300 }, [SCREEN], 1.25);
+    expect(p.x).toBe(SCREEN.width - PANDA_SIZE.width * 1.25);
+    expect(clampPin({ x: 700, y: 400 }, [SCREEN], 0.8)).toEqual({ x: 700, y: 400 });
+  });
+
+  it('roams within the scaled box', () => {
+    const pin = { x: 100, y: 700 };
+    const t = roamTarget(pin, pin, SCREEN, () => 0.999, 220, 1.25);
+    expect(t.x).toBeLessThanOrEqual(SCREEN.width - PANDA_SIZE.width * 1.25);
+    expect(t.y).toBe(pin.y);
+  });
+
+  it('persists size and tapVoice, and ignores junk', () => {
+    expect(parseCompanionSettings({ size: 'large', tapVoice: false })).toEqual({ size: 'large', tapVoice: false });
+    expect(parseCompanionSettings({ size: 'huge', tapVoice: 'yes' })).toEqual({});
+  });
+
+  it('the renderer mirrors the presets and only shows chips while the panda is closed', () => {
+    expect(sizeScale('large')).toBe(PANDA_SCALES.large);
+    expect(sizeScale(undefined)).toBe(1);
+    expect(quickActionsVisible(false)).toBe(true);
+    expect(quickActionsVisible(true)).toBe(false);
+    // Bonus: the one-time drag-and-tap hint.
+    expect(dragHintVisible(true, false, false)).toBe(true); // settled, not dismissed, panel closed
+    expect(dragHintVisible(true, true, false)).toBe(false); // dismissed for good
+    expect(dragHintVisible(true, false, true)).toBe(false); // the chat panel replaces the hint
+    expect(dragHintVisible(false, false, false)).toBe(false); // not settled yet
+    expect(QUICK_ACTIONS.map((a) => a.id)).toEqual(['newChat', 'menu', 'openMain']);
   });
 });

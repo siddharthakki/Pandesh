@@ -53,6 +53,7 @@ function DemoApp() {
 
   return (
     <Stage
+      wakePhrase="Hey Pandesh"
       controller={controller}
       graph={graph}
       onAction={(cardId, actionId) => run.current?.answer(cardId, actionId)}

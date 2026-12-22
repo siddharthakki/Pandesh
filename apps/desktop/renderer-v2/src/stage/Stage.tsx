@@ -33,6 +33,8 @@ export interface StageProps {
   toolbar?: ReactNode;
   /** Build 285: what the stars are, with real counts (bottom-left). */
   legend?: ReactNode;
+  /** The phrase the loaded wake model listens for; without one the sleeping Stage names none. */
+  wakePhrase?: string;
   /** Build 286: the running matrix (routines, missions, workers), a column on the left. */
   matrix?: ReactNode;
   /** Build 265: the way to the rest of Pandesh (Chat, Work, Settings), beside the name. */
@@ -75,7 +77,7 @@ function lastWords(text: string, max: number): string {
   return '… ' + (sp > 0 ? cut.slice(sp + 1) : cut);
 }
 
-export function Stage({ controller, graph, engineSrc, onAction, onDismiss, canOpen, onOpenCard, onStopRun, onClose, onOpenNode, toolbar, legend, matrix, menu, composer, history, satellites, onStopSatellite, onOpenSatellite, answer, onCloseAnswer, onOpenHistory }: StageProps) {
+export function Stage({ controller, graph, engineSrc, onAction, onDismiss, canOpen, onOpenCard, onStopRun, onClose, onOpenNode, toolbar, legend, wakePhrase, matrix, menu, composer, history, satellites, onStopSatellite, onOpenSatellite, answer, onCloseAnswer, onOpenHistory }: StageProps) {
   const [satPicked, setSatPicked] = useState<string | null>(null);
   const [answerOpen, setAnswerOpen] = useState(true);
   const answerBodyRef = useRef<HTMLDivElement>(null);
@@ -201,9 +203,8 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, canOp
       <div ref={brain.labelsRef} className="pstage-labels" aria-hidden="true" />
       {brain.hover ? (
         <div ref={brain.tooltipRef} className={`pstage-tip k-${brain.hover.node.kind}`} role="tooltip">
-          <span className="kind">{KIND_WORD[brain.hover.node.kind]}{brain.hover.node.when ? ` · ${brain.hover.node.when}` : ''}</span>
-          <b>{brain.hover.node.label}</b>
-          {brain.hover.node.summary ? <span className="sum">{brain.hover.node.summary}</span> : null}
+          {KIND_WORD[brain.hover.node.kind]} · {brain.hover.node.label}
+          {brain.hover.node.when ? ` · ${brain.hover.node.when}` : ''}
         </div>
       ) : null}
       {brain.explored ? (
@@ -337,7 +338,7 @@ export function Stage({ controller, graph, engineSrc, onAction, onDismiss, canOp
           {/* Build 279: one canonical answer. While the panel shows it, the caption does not repeat it; collapsed, a short gist and the way back. */}
           {state.said && !showAnswer ? <p className={`said${state.mood === 'speaking' ? ' live' : ''}`}>{state.mood === 'speaking' || state.mood === 'thinking' ? lastWords(state.said, 160) : captionOf(state.said)}</p> : null}
           {answer && !answerOpen ? <button type="button" className="pstage-answer-show" onClick={() => setAnswerOpen(true)}>Show the full answer</button> : null}
-          {!state.awake && !state.heard ? <p className="sleep-hint">Say <b>“Hey Pandesh”</b></p> : null}
+          {!state.awake && !state.heard && wakePhrase ? <p className="sleep-hint">Say <b>“{wakePhrase}”</b></p> : null}
           {running.length && state.mode === 'away' ? <p className="away-line">{running.length} task{running.length > 1 ? 's' : ''} running</p> : null}
         </div>
         {composer}

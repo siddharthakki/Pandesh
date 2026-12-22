@@ -371,6 +371,7 @@ const desktopApi = {
   companionSetIgnoreMouse: (ignore: boolean): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionSetIgnoreMouse, ignore),
   companionSetBusy: (busy: boolean): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionSetBusy, busy),
   companionMenu: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionMenu),
+  companionHintDismissed: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionHintDismissed),
   companionOpenMain: (): Promise<void> => ipcRenderer.invoke(DESKTOP_CHANNELS.companionOpenMain),
   onCompanionState: (listener: (view: unknown) => void): (() => void) => {
     const wrapped = (_event: unknown, view: unknown) => listener(view);

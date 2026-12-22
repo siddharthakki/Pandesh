@@ -11,7 +11,7 @@ import { Chat } from '../Chat';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
-import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, TAP_COOLDOWN_MS, celebrateFor, companionFps, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
+import { COMPANION_CLIPS, COMPANION_VARIANTS, PREEMPTING_MODES, QUICK_ACTIONS, TAP_COOLDOWN_MS, celebrateFor, chimeOnEnter, companionFps, dragHintVisible, quickActionsVisible, sizeScale, WAND_CLIP_SECONDS, settledOutcome, wandOutcomeCue, wandPlan, type QuickAction, type WandCueName, companionMode, isDrag, lifeClips, reduceVoice, tapLine, type CompanionMode, type VoiceReports } from '../avatar/companionModel';
 
 /** The host's speech service as voice.ts uses it (local TTS: Kokoro, Piper or Voice Studio). */
 const speech = api as unknown as { speakText?: (text: string) => Promise<{ wavBase64: string; cancelled?: boolean }>; markPlaybackFinished?: () => Promise<void> };
@@ -33,6 +33,7 @@ export function CompanionApp() {
   const [hidden, setHidden] = useState(document.hidden);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const chipsRef = useRef<HTMLDivElement>(null);
   const engine = useRef<AvatarEngine | null>(null);
   const ignoring = useRef(true);
   const press = useRef<{ x: number; y: number; moved: number; dragged: boolean } | null>(null);
@@ -113,6 +114,47 @@ export function CompanionApp() {
     lastTurn.current = next;
   }, [snapshot?.attemptId, snapshot?.lastTurnOutcome]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // "Needs you" (roadmap R4): a soft two-note chime for the moment he lands on 'waiting', and a badge that keeps
+  // showing while the approval still waits. The chime is a transition — muted by default, on only when the owner
+  // turned it on in the panda's right-click menu — so a page that opens already waiting stays quiet until it changes.
+  const prevMode = useRef<CompanionMode | null>(null);
+  const chimeAudio = useRef<AudioContext | null>(null);
+  const playChime = () => {
+    try {
+      const Ctor = window.AudioContext;
+      if (!Ctor) return;
+      const ctx = chimeAudio.current ?? new Ctor();
+      chimeAudio.current = ctx;
+      const now = ctx.currentTime;
+      for (const [freq, at] of [[659.25, 0], [880, 0.16]] as Array<[number, number]>) {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, now + at);
+        gain.gain.exponentialRampToValueAtTime(0.045, now + at + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + at + 0.55);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(now + at); osc.stop(now + at + 0.6);
+      }
+    } catch { /* no audio device or autoplay blocked it: the badge still shows */ }
+  };
+  useEffect(() => {
+    const prev = prevMode.current;
+    prevMode.current = mode;
+    if (chimeOnEnter(prev, mode, { chime: Boolean(view?.chime) })) playChime();
+  }, [mode, view?.chime]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Clicking him while he waits opens the panel and lands on the approval that needs the owner.
+  const approvalFocus = useRef(false);
+  useEffect(() => {
+    if (!approvalFocus.current || !view?.open || mode !== 'waiting') return;
+    approvalFocus.current = false;
+    const t = window.setTimeout(() => {
+      document.querySelector('.pcomp-panel section.approval')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    }, 400); // the panel animates in; give it a beat before scrolling
+    return () => window.clearTimeout(t);
+  }, [view?.open, mode]);
+
   // Walking: face the way he goes, with a turn when the direction changes.
   const lastDir = useRef(0);
   useEffect(() => {
@@ -130,6 +172,8 @@ export function CompanionApp() {
   // this page sees only sets the baseline, so a reload never replays an old one.
   const seen = useRef<{ cue: number; notice: number } | null>(null);
   const [noticeText, setNoticeText] = useState('');
+  // Roadmap R11: the last host notice the page actually saw (nonce-gated), so a tap can react to it.
+  const noticeCtx = useRef<{ text: string; at: number } | null>(null);
   useEffect(() => {
     if (!view) return;
     const now = { cue: view.cue?.nonce ?? 0, notice: view.notice?.nonce ?? 0 };
@@ -139,6 +183,7 @@ export function CompanionApp() {
     if (now.cue !== before.cue && view.cue?.name) playWand(view.cue.name);
     if (now.notice !== before.notice && view.notice?.text) {
       setNoticeText(view.notice.text);
+      noticeCtx.current = { text: view.notice.text, at: Date.now() };
       window.setTimeout(() => setNoticeText((t) => (t === view.notice?.text ? '' : t)), 4000);
     }
   }, [view?.cue?.nonce, view?.notice?.nonce]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -174,6 +219,8 @@ export function CompanionApp() {
   const overSomething = (clientX: number, clientY: number): boolean => {
     const panel = panelRef.current?.getBoundingClientRect();
     if (panel && clientX >= panel.left && clientX <= panel.right && clientY >= panel.top && clientY <= panel.bottom) return true;
+    const chips = chipsRef.current?.getBoundingClientRect();
+    if (chips && clientX >= chips.left && clientX <= chips.right && clientY >= chips.top && clientY <= chips.bottom) return true;
     const c = canvasRef.current?.getBoundingClientRect();
     if (!c || !engine.current || clientX < c.left || clientX > c.right || clientY < c.top || clientY > c.bottom) return false;
     return engine.current.opaqueAt(clientX - c.left, clientY - c.top);
@@ -190,6 +237,9 @@ export function CompanionApp() {
     return () => { window.removeEventListener('mousemove', onMove); document.removeEventListener('mouseleave', onLeave); };
   }, [view?.open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Bonus: the one-time drag-and-tap hint is dismissed on the first drag or tap (or via its ✕) and never shown again.
+  const hintGone = useRef(false);
+  const dismissHintOnce = () => { if (hintGone.current || view?.hintDismissed) return; hintGone.current = true; void api.companionHintDismissed?.().catch(() => undefined); };
   // Click vs drag on the panda itself.
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0) return;
@@ -203,7 +253,7 @@ export function CompanionApp() {
     if (!p) return;
     const dx = e.screenX - p.x; const dy = e.screenY - p.y;
     p.x = e.screenX; p.y = e.screenY; p.moved += Math.abs(dx) + Math.abs(dy);
-    if (!p.dragged && isDrag(p.moved)) { p.dragged = true; setDragging(true); }
+    if (!p.dragged && isDrag(p.moved)) { p.dragged = true; setDragging(true); dismissHintOnce(); }
     if (p.dragged && (dx || dy)) void api.companionDrag?.(dx, dy);
   };
   // A deliberate tap: a short spoken reaction (cached per line, varied, muted on request, never over a reply or into a mic).
@@ -217,10 +267,16 @@ export function CompanionApp() {
     tapAudio.current = null; a.pause();
     void api.reportVoiceState?.('idle', 'tap').catch(() => undefined);
   };
+  // One-tap actions on the closed panda (roadmap R8): every chip maps to an existing host action.
+  const runQuickAction = (id: QuickAction['id']) => {
+    if (id === 'newChat') void api.capsuleOpen?.(null);
+    else if (id === 'menu') void api.companionMenu?.();
+    else void api.companionOpenMain?.();
+  };
   const sayTap = async () => {
     const now = Date.now();
-    if (view?.muted || now - lastTapAt.current < TAP_COOLDOWN_MS || tapAudio.current) return;
-    const line = tapLine(mode, lastLine.current);
+    if (view?.muted || view?.tapVoice === false || now - lastTapAt.current < TAP_COOLDOWN_MS || tapAudio.current) return;
+    const line = tapLine(mode, lastLine.current, Math.random, noticeCtx.current ? { notice: noticeCtx.current.text, noticeAt: noticeCtx.current.at } : undefined);
     if (!line || !speech.speakText) return;
     lastTapAt.current = now; lastLine.current = line;
     let made = false;
@@ -247,13 +303,15 @@ export function CompanionApp() {
     if (!p) return;
     if (p.dragged) { setDragging(false); void api.companionDrop?.().then(setView); return; }
     const opening = !view?.open;
+    if (opening && mode === 'waiting') approvalFocus.current = true;
     cue(opening ? COMPANION_CLIPS.greeting : COMPANION_CLIPS.goodbye, opening ? 'greeting' : 'goodbye');
     void sayTap();
+    dismissHintOnce();
     void api.companionSetPanel?.(opening).then(setView);
   };
 
   const layout = view?.layout;
-  const pandaStyle = useMemo(() => ({ left: layout?.panda.x ?? 0, top: layout?.panda.y ?? 0, width: PANDA_W, height: PANDA_H }), [layout?.panda.x, layout?.panda.y]);
+  const pandaStyle = useMemo(() => { const s = sizeScale(view?.size); return { left: layout?.panda.x ?? 0, top: layout?.panda.y ?? 0, width: PANDA_W * s, height: PANDA_H * s }; }, [layout?.panda.x, layout?.panda.y, view?.size]);
   const word = STATE_WORD[mode];
 
   return (
@@ -265,7 +323,21 @@ export function CompanionApp() {
         {status === 'error' ? <span className="pcomp-note" role="status">{problem}</span> : null}
         {status === 'ready' && noticeText ? <span className="pcomp-note pcomp-hint" role="status">{noticeText}</span> : null}
         {word && status === 'ready' ? <span className="pcomp-state" aria-live="polite">{word}</span> : null}
+        {mode === 'waiting' && status === 'ready' ? <span className="pcomp-badge" aria-hidden="true">!</span> : null}
+        {dragHintVisible(status === 'ready', view?.hintDismissed, view?.open) ? (
+          <div className="pcomp-howto" role="note">
+            <span>Drag me anywhere · tap me to say hi</span>
+            <button type="button" className="pcomp-howto-x" aria-label="Dismiss the drag-and-tap hint" onClick={dismissHintOnce}>✕</button>
+          </div>
+        ) : null}
       </div>
+      {quickActionsVisible(view?.open) && layout ? (
+        <div ref={chipsRef} className="pcomp-chips" style={{ left: layout.panda.x, top: layout.panda.y + PANDA_H * sizeScale(view?.size) - 30, width: PANDA_W * sizeScale(view?.size) }}>
+          {QUICK_ACTIONS.map((a) => (
+            <button key={a.id} type="button" className="pcomp-chip" title={a.label} aria-label={a.label} onClick={() => runQuickAction(a.id)}>{a.icon}</button>
+          ))}
+        </div>
+      ) : null}
       {view?.open && layout?.panel ? (
         <div ref={panelRef} className="pcomp-panel" style={{ left: layout.panel.x, top: layout.panel.y, width: layout.panel.width, height: layout.panel.height }} aria-label="Chat with Pandesh">
           <header className="pcomp-head">

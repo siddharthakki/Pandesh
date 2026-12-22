@@ -6,7 +6,9 @@ import {
   type ConnectResult, type DownloadStatus, type FirstTaskView, type StarterModel,
   PRIVACY_POINTS, SETUP_HELP_URL, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep,
   readyRows, speedNote, verdictText, type SetupReadiness, type StepId,
+  DEFERRED_PERMISSIONS_NOTE, micCheckResultText, voiceCheckLine, type MicCheckState,
 } from './firstRunModel';
+import { micProblem } from './wake';
 
 /**
  * First-run wizard: This PC, Model engine, Workspace and privacy, Ready check. Reads Core's readiness, picks a model
@@ -48,6 +50,18 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
     } catch (err) { setNotice({ text: errorText(err), error: true }); } finally { setBusy(false); }
   };
   const finish = async () => { try { await api.markSetupComplete(true); } catch { /* the wizard still closes */ } onClose(true); };
+
+  // Roadmap R6 — progressive permissions: the microphone prompt happens here, only when the user runs the voice check.
+  const [micState, setMicState] = useState<MicCheckState>('idle');
+  const [micProblemText, setMicProblemText] = useState<string | undefined>(undefined);
+  const testMic = async () => {
+    setMicState('testing'); setMicProblemText(undefined);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((t) => t.stop());
+      setMicState('ok');
+    } catch (err) { setMicProblemText(micProblem(err)); setMicState('failed'); }
+  };
 
   // Phase 2: connect an engine, starter models, first verified task.
   const connect = async (e: { id: string; label: string; baseUrl: string }) => {
@@ -210,6 +224,15 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
             <ul>{readyRows(r).map((row) => (
               <li key={row.id}><strong>{row.ok ? 'Done: ' : row.blocker ? 'Needed: ' : 'Optional: '}{row.title}.</strong> {row.detail}</li>
             ))}</ul>
+            <h2 className="title" style={{ fontSize: 16 }}>Voice check</h2>
+            <p className="muted">{voiceCheckLine(r.voice.state)}</p>
+            <div className="settings-row">
+              <button type="button" className="btn" disabled={micState === 'testing'} onClick={() => void testMic()}>
+                {micState === 'testing' ? 'Testing…' : 'Test my microphone'}
+              </button>
+              {micState !== 'idle' && <span role="status" aria-live="polite">{micCheckResultText(micState, micProblemText)}</span>}
+            </div>
+            <p className="muted">{DEFERRED_PERMISSIONS_NOTE}</p>
             <p><button type="button" className="btn" disabled={busy} onClick={() => void recheck()}>Check again</button></p>
           </section>
         )}

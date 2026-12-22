@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLiveGraph, galaxyCounts, resultGraph, toolItemCards } from '../renderer-v2/src/stage/live/liveModel';
+import { buildLiveGraph, failedSources, galaxyCounts, resultGraph, sourceChipTitle, toolItemCards } from '../renderer-v2/src/stage/live/liveModel';
 import { layoutGraph } from '../renderer-v2/src/stage/stageModel';
 
 const galaxy = {
@@ -45,5 +45,24 @@ describe('Build 285: the real galaxy on the Stage', () => {
     const cards = toolItemCards({ id: 'i', state: 'completed', preview: { items: [{ title: 'Heating repair', ref: { kind: 'mail', id: 't1' } }, { title: 'no ref' }] } }, 'gmail_search');
     expect(cards.map((c) => c.sourceNodeId)).toEqual(['thread:t1', 'skill:gmail']);
     expect(toolItemCards({ id: 'j', state: 'completed', preview: { items: [{ title: 'Expenses.xlsx', ref: { kind: 'drive', id: 'd1' } }] } }, 'drive_search')[0]).toMatchObject({ kind: 'file', sourceNodeId: 'drive:d1' });
+  });
+});
+
+describe('Roadmap R7: failed sources become actionable chips', () => {
+  const sources = [
+    { source: 'mail', ok: true, count: 12 },
+    { source: 'calendar', ok: false, count: 0, detail: 'token expired' },
+    { source: 'drive', ok: false, count: 0 },
+  ];
+
+  it('only the failed sources get chips, in the order they arrived', () => {
+    expect(failedSources(sources).map((s) => s.source)).toEqual(['calendar', 'drive']);
+    expect(failedSources([])).toEqual([]);
+    expect(failedSources(sources.filter((s) => s.ok))).toEqual([]);
+  });
+
+  it('the chip title carries the failure reason, so the owner knows what to fix', () => {
+    expect(sourceChipTitle(sources[1])).toContain('token expired');
+    expect(sourceChipTitle(sources[2])).toContain('could not be read');
   });
 });

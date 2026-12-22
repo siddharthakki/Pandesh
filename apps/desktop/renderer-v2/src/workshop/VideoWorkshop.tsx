@@ -112,7 +112,7 @@ export const VideoWorkshop = forwardRef<ViewerHandle, Props>(function VideoWorks
               </ol>
               <p className="meta">Pictures {recipe.fit === 'cover' ? 'fill the frame (edges cropped)' : 'are shown whole (with bars)'}. Rendered on this PC with FFmpeg; Core keeps its own copies of the pictures and checks them by SHA-256 before every render.</p>
             </>
-          ) : <p className="meta">This video was made before the Workshop; it can be watched and saved, not rendered again.</p>}
+          ) : <p className="meta">This video was made before the Studio; it can be watched and saved, not rendered again.</p>}
         </aside>
       </div>
     </div>

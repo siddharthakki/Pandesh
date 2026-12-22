@@ -59,8 +59,14 @@ describe('Build 271: the wake-word worker stays light', () => {
     expect(src).toMatch(/intraOpNumThreads:\s*1/);
     expect(src).toMatch(/interOpNumThreads:\s*1/);
     expect(src).toMatch(/allow_spinning:\s*'0'/);
-    for (const model of ['melspectrogram.onnx', 'embedding_model.onnx', 'hey_jarvis_v0.1.onnx']) {
+    for (const model of ['melspectrogram.onnx', 'embedding_model.onnx']) {
       expect(src).toMatch(new RegExp(`'${model.replace(/\./g, '\\.')}'\\), SESSION_OPTIONS\\)`));
     }
+    // Build 271 update: the wake classifier is drop-in selectable via
+    // KARKEDIKHA_WAKE_MODEL (e.g. a tuned hey_pandesh.onnx), defaulting to
+    // the bundled hey_jarvis detector — same single-threaded session options.
+    expect(src).toMatch(/KARKEDIKHA_WAKE_MODEL/);
+    expect(src).toMatch(/'hey_jarvis_v0\.1\.onnx'/);
+    expect(src).toMatch(/path\.join\(modelDir, WAKE_MODEL_FILE\), SESSION_OPTIONS\)/);
   });
 });

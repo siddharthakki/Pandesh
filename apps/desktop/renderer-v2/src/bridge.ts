@@ -353,6 +353,8 @@ export interface DesktopApi {
   companionSetBusy?(busy: boolean): Promise<void>;
   companionMenu?(): Promise<void>;
   companionOpenMain?(): Promise<void>;
+  /** Bonus: dismiss the one-time drag-and-tap hint (the host persists it; the page calls this on first drag/tap or the ✕). */
+  companionHintDismissed?(): Promise<void>;
   onCompanionState?(listener: (view: CompanionView) => void): () => void;
   /** Task Capsules (apps/desktop/src/host/capsuleWindows.ts): floating chat windows, one per conversation. capsuleOpen works from the main window, the panda and a capsule; the rest only from a capsule's own window. */
   capsuleOpen?(conversationId: string | null): Promise<string | null>;
@@ -423,8 +425,18 @@ export interface CompanionView {
   cue?: { name: 'wand_start' | 'wand' | 'wand_fail'; nonce: number };
   notice?: { text: string; nonce: number };
   shown: boolean; open: boolean; roam: boolean; walking: boolean; direction: -1 | 0 | 1; muted: boolean;
+  /** The "needs you" chime is on: the page sounds a soft chime when he lands on 'waiting' (roadmap R4). */
+  chime: boolean;
   /** He lives on the whole desktop: how he moves while walking, and the activity he does while Pandesh is idle. */
   life?: boolean; gait?: 'walk' | 'run' | 'climb'; act?: { clip: string; nonce: number };
+  /** Panda size preset (roadmap R8): the host scales the panda box and the window to match. */
+  size?: 'small' | 'normal' | 'large';
+  /** Spoken reactions to taps (roadmap R8): on unless the owner turns it off; separate from `muted`. */
+  tapVoice?: boolean;
+  /** Focus / "do not disturb" (roadmap R12): the host suppresses spontaneous attention while a focus reason is active. */
+  focusDnd?: boolean; focusActive?: boolean;
+  /** Bonus: the one-time drag-and-tap hint was dismissed; the page shows the hint until this is true. */
+  hintDismissed?: boolean;
   layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
 }
 

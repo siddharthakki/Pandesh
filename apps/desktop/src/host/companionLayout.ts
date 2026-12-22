@@ -12,6 +12,15 @@ export const PANDA_SIZE = { width: 180, height: 240 } as const;
 export const PANEL_SIZE = { width: 380, height: 540 } as const;
 export const PANEL_GAP = 8;
 
+/** Panda size presets (roadmap R8): the scale factor applied to the panda box; the window follows. Unset = normal. */
+export const PANDA_SCALES = { small: 0.8, normal: 1, large: 1.25 } as const;
+export type PandaSize = keyof typeof PANDA_SCALES;
+
+/** The scale factor of a size preset; an unknown or unset preset is normal. */
+export function pandaSizeScale(size: PandaSize | undefined): number {
+  return PANDA_SCALES[(size ?? 'normal') as PandaSize] ?? 1;
+}
+
 const right = (r: Rect) => r.x + r.width;
 const bottom = (r: Rect) => r.y + r.height;
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -32,11 +41,11 @@ export function workAreaFor(pin: Point, workAreas: readonly Rect[]): Rect {
 }
 
 /** A pin moved fully onto a display (a saved pin from a monitor that is gone, or a drop half off screen). */
-export function clampPin(pin: Point, workAreas: readonly Rect[]): Point {
+export function clampPin(pin: Point, workAreas: readonly Rect[], scale = 1): Point {
   const a = workAreaFor(pin, workAreas);
   return {
-    x: Math.round(clamp(pin.x, a.x, right(a) - PANDA_SIZE.width)),
-    y: Math.round(clamp(pin.y, a.y, bottom(a) - PANDA_SIZE.height)),
+    x: Math.round(clamp(pin.x, a.x, right(a) - PANDA_SIZE.width * scale)),
+    y: Math.round(clamp(pin.y, a.y, bottom(a) - PANDA_SIZE.height * scale)),
   };
 }
 
@@ -49,8 +58,8 @@ export interface CompanionLayout {
   side: 'left' | 'right' | null;
 }
 
-export function companionLayout(pin: Point, workArea: Rect, open: boolean): CompanionLayout {
-  const pandaAbs: Rect = { x: pin.x, y: pin.y, width: PANDA_SIZE.width, height: PANDA_SIZE.height };
+export function companionLayout(pin: Point, workArea: Rect, open: boolean, scale = 1): CompanionLayout {
+  const pandaAbs: Rect = { x: pin.x, y: pin.y, width: PANDA_SIZE.width * scale, height: PANDA_SIZE.height * scale };
   if (!open) return { window: pandaAbs, panda: { x: 0, y: 0 }, panel: null, side: null };
 
   const height = Math.min(PANEL_SIZE.height, workArea.height);
@@ -75,10 +84,10 @@ export function companionLayout(pin: Point, workArea: Rect, open: boolean): Comp
 }
 
 /** Roaming: the next spot of a short walk along the panda's own height, within ±range px of the pin, on screen. */
-export function roamTarget(pin: Point, current: Point, workArea: Rect, random: () => number, range = 220): Point {
+export function roamTarget(pin: Point, current: Point, workArea: Rect, random: () => number, range = 220, scale = 1): Point {
   const away = Math.abs(current.x - pin.x) > 8;
   if (away) return { x: pin.x, y: pin.y }; // walk back home
-  const minX = Math.max(workArea.x, pin.x - range); const maxX = Math.min(right(workArea) - PANDA_SIZE.width, pin.x + range);
+  const minX = Math.max(workArea.x, pin.x - range); const maxX = Math.min(right(workArea) - PANDA_SIZE.width * scale, pin.x + range);
   if (maxX - minX < 100) return { x: pin.x, y: pin.y };
   let x = Math.round(minX + random() * (maxX - minX));
   // Too small a step reads as a twitch: at least 100 px (about a second of walking), to whichever side has the room.

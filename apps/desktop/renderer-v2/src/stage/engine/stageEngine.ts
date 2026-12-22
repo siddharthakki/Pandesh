@@ -3,7 +3,7 @@
  * slowly turning galaxy. Nodes that Pandesh really read light up, light runs along their connections, the camera glides
  * towards them, running tasks orbit the orb. Driven only through StageEngineApi (see stageModel.ts).
  *
- * Built as its own script (renderer/v2/stage3d.js), loaded when the Stage opens, like the Workshop's 3D engine.
+ * Built as its own script (renderer/v2/stage3d.js), loaded when the Stage opens, like the Studio's 3D engine.
  * No network, no model, no GPU memory beyond WebGL buffers for a few thousand points.
  */
 import * as THREE from 'three';
@@ -344,7 +344,7 @@ export function createStageEngine(canvas: HTMLCanvasElement, opts: StageEngineOp
   // ---------- exploring: zoom, orbit, picking, labels
   const MIN_ZOOM = 0.75; const MAX_ZOOM = 5; const HOLD_S = 8; const LABEL_MIN_PX = 9;
   const VIEW_DIR = new THREE.Vector3(0, 2.2, 15).normalize();
-  let zoom = 1; let selected = -1; let userHold = 0;
+  let zoom = 1; let selected = -1; let hoverIdx = -1; let userHold = 0;
   const galaxyCentre = () => galaxy.position.clone();
   // A ring around the picked star (a sprite, so it always faces the camera).
   const ringCanvas = document.createElement('canvas'); ringCanvas.width = ringCanvas.height = 128;
@@ -352,6 +352,12 @@ export function createStageEngine(canvas: HTMLCanvasElement, opts: StageEngineOp
   const selRing = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(ringCanvas), color: color('#dff4ff'), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
   selRing.visible = false;
   galaxy.add(selRing);
+  // R10: a soft solid ring on the star under the pointer — hover feedback before the click.
+  const hoverCanvas = document.createElement('canvas'); hoverCanvas.width = hoverCanvas.height = 128;
+  { const g = hoverCanvas.getContext('2d')!; g.strokeStyle = 'rgba(255,255,255,0.9)'; g.lineWidth = 4; g.beginPath(); g.arc(64, 64, 52, 0, Math.PI * 2); g.stroke(); }
+  const hoverRing = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(hoverCanvas), color: color('#8ef0ff'), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, opacity: 0.85 }));
+  hoverRing.visible = false;
+  galaxy.add(hoverRing);
   const pv = new THREE.Vector3(); const mv = new THREE.Vector3();
   /** Screen position and on-screen size (px, same formula as the node shader) of node i, or null when behind. */
   function screenOf(i: number): { x: number; y: number; px: number } | null {
@@ -442,6 +448,9 @@ export function createStageEngine(canvas: HTMLCanvasElement, opts: StageEngineOp
     // Selection ring follows its star.
     if (selected >= 0) { selRing.visible = true; selRing.position.set(positions[selected * 3], positions[selected * 3 + 1], positions[selected * 3 + 2]); selRing.material.rotation += dt * 0.8; selRing.scale.setScalar(0.55 + Math.sin(time * 3) * 0.04); }
     else selRing.visible = false;
+    // R10: the hover ring follows the star under the pointer.
+    if (hoverIdx >= 0) { hoverRing.visible = true; hoverRing.position.set(positions[hoverIdx * 3], positions[hoverIdx * 3 + 1], positions[hoverIdx * 3 + 2]); hoverRing.scale.setScalar(0.4); }
+    else hoverRing.visible = false;
     bloom.strength = 0.5 + cur.glow * 0.25 + level * 0.15 + (hands ? 0.05 : 0);
 
     composer.render();
@@ -475,6 +484,7 @@ export function createStageEngine(canvas: HTMLCanvasElement, opts: StageEngineOp
     },
     resetView: () => { zoom = 1; selected = -1; userHold = 0; galaxy.rotation.x = 0.42; },
     select: (id) => { selected = id === null ? -1 : nodeIndex.get(id) ?? -1; if (selected >= 0 && zoom < 1.8) zoom = 1.8; userHold = HOLD_S; },
+    hover: (id) => { hoverIdx = id === null ? -1 : nodeIndex.get(id) ?? -1; },
     pick: (x, y) => {
       let best = -1; let bestD = Infinity;
       for (let i = 0; i < ids.length; i++) {

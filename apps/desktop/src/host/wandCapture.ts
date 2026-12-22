@@ -253,6 +253,7 @@ export function createWand(deps: WandDeps): { trigger: () => Promise<WandOutcome
         }
         const id = await deps.openCapsule(r.refs, capsuleTitleFor(r.refs));
         deps.cast();
+        deps.notice('Captured — it is in a new capsule.');
         deps.log(`wand: ${r.refs.length} ${r.refs.length === 1 ? 'item' : 'items'} from ${r.foreground?.app ?? 'an app'} opened in capsule ${id}`);
         return { opened: id, ...(r.reason ? { reason: r.reason } : {}) };
       } catch (err) {

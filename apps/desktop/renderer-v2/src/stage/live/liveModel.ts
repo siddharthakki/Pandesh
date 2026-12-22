@@ -25,7 +25,7 @@ export const SKILL_FAMILIES: SkillFamily[] = [
   { id: 'terminal', label: 'Terminal', summary: 'Runs commands and tests', match: /^run_|^shell_|^listening_ports/ },
   { id: 'coders', label: 'Coding workers', summary: 'OpenCode and other coding agents', match: /^delegate_|^dev_stor/ },
   { id: 'image', label: 'Image Studio', summary: 'Local image generation (ComfyUI)', match: /^comfyui_|^image_/ },
-  { id: 'workshop', label: 'Workshop', summary: '3D scenes, designs, video', match: /^build_scene|^create_(design|simulation|video)|^media_|^workshop_/ },
+  { id: 'workshop', label: 'Studio', summary: '3D scenes, designs, video', match: /^build_scene|^create_(design|simulation|video)|^media_|^workshop_/ },
   { id: 'memory', label: 'Memory', summary: 'What Pandesh knows about you', match: /^memory_|^create_note|^create_commitment|^list_commitments/ },
   { id: 'reminders', label: 'Reminders and bots', summary: 'Reminders, schedules, bots', match: /^create_reminder|^list_reminders|^dismiss_reminder|^bot_|^list_scheduled|^cancel_scheduled/ },
   { id: 'web', label: 'Web research', summary: 'Searches and reads the web (asks first)', match: /^governed_research|^web_|^agent_reach/ },
@@ -82,6 +82,14 @@ export interface GalaxyInput {
   edges: StageEdge[];
   sources?: Array<{ source: string; ok: boolean; count: number; detail?: string }>;
 }
+
+/** Roadmap R7 — sources that could not be read; the Stage shows them as actionable chips outside the collapsed list. */
+export type GalaxySource = NonNullable<GalaxyInput['sources']>[number];
+export function failedSources(sources: readonly GalaxySource[]): GalaxySource[] { return sources.filter((s) => !s.ok); }
+export function sourceChipTitle(s: GalaxySource): string {
+  return s.detail ? `${s.source} could not be read (${s.detail}) — click to try again` : `${s.source} could not be read — click to try again`;
+}
+
 const GALAXY_KINDS = new Set<StageNode['kind']>(['person', 'mail', 'file', 'event', 'folder', 'app']);
 
 /** Build 285: the legend's counters. Known = every star that is a real thing; found = lit by a request this session. */

@@ -1937,6 +1937,12 @@ export class DesktopSession {
     await this.refreshCloudCatalog();
     await this.restorePendingApproval(this.selectedConversationId);
     await this.restorePendingMediaApproval(this.selectedConversationId);
+    // Seed the permission panel on connect: without this the Auto dialog stays on "Core has not reported what
+    // Auto can cover yet" until the first conversation change, and a failed lookup used to latch permanently.
+    this.permissionLookupFailures.clear();
+    await this.refreshPermission().catch((err) => {
+      this.options.log?.(`permission lookup failed on connect: ${(err as Error).message}`);
+    });
   }
 
   /**
@@ -4854,7 +4860,17 @@ export class DesktopSession {
     await this.applyPermission(conversationId, pending.mode, pending.grant, pending.workspaceRoot);
   }
 
-  private permissionLookupFailedFor: string | null = null;
+  /**
+   * Bounded retry bookkeeping for permission lookups, per conversation ('' = no conversation yet). A failed lookup, or one
+   * that brought no category catalogue, waits 4 s before the next try, and a minute from the third failure on: a broken
+   * Core is never polled in a loop, and the next time the app reads its state after that wait it tries again.
+   */
+  private permissionLookupFailures = new Map<string, { count: number; lastAt: number }>();
+  private permissionRefresh: Promise<void> | null = null;
+  private permissionRefreshQueued: Promise<void> | null = null;
+  private notePermissionFailure(key: string): void {
+    this.permissionLookupFailures.set(key, { count: (this.permissionLookupFailures.get(key)?.count ?? 0) + 1, lastAt: Date.now() });
+  }
   /** The mode the running (or resumed) turn was frozen with, read once from Core's own request record. */
   private activeModeCache: { attemptId: string; mode: DesktopPermissionMode } | null = null;
   private activeModeFetchFor: string | null = null;
@@ -4893,21 +4909,73 @@ export class DesktopSession {
 
   /** The permission shown for the selected conversation; a changed selection triggers one refresh from Core. */
   private permissionFor(conversationId: string | null): DesktopPermissionState {
-    if (conversationId !== this.permission.conversationId && this.client && conversationId !== this.permissionLookupFailedFor) {
+    const snapshot = { ...this.permission, activeTurnMode: this.activeTurnMode() };
+    if (!this.client) return snapshot;
+    if (this.permissionRefresh) return snapshot;
+    const failure = this.permissionLookupFailures.get(conversationId ?? '');
+    if (failure && Date.now() - failure.lastAt < (failure.count >= 3 ? 60_000 : 4_000)) return snapshot;
+    // Refresh when the conversation changes, or when the category catalogue is still empty — the folder endpoint
+    // serves the catalogue even without a conversation, so the Auto panel cannot stick on "not reported yet".
+    const conversationChanged = conversationId !== this.permission.conversationId;
+    const categoriesEmpty = Object.keys(this.permission.categories ?? {}).length === 0;
+    if (conversationChanged || categoriesEmpty) {
       void this.refreshPermission().catch((err) => {
-        this.permissionLookupFailedFor = conversationId;
-        this.options.log?.(`permission lookup failed for ${conversationId}: ${(err as Error).message}`);
+        this.options.log?.(`permission lookup failed for ${conversationId || '(no conversation)'}: ${(err as Error).message}`);
       });
     }
-    return { ...this.permission, activeTurnMode: this.activeTurnMode() };
+    return snapshot;
   }
 
   async refreshPermission(): Promise<void> {
-    const conversationId = this.selectedConversationId;
+    // One read at a time. A request that arrives during a read gets a fresh read after it: skipping it would leave the
+    // app showing the old mode after the person changed it.
+    if (this.permissionRefresh) {
+      this.permissionRefreshQueued ??= this.permissionRefresh.catch(() => undefined).then(() => {
+        this.permissionRefreshQueued = null;
+        return this.refreshPermission();
+      });
+      return this.permissionRefreshQueued;
+    }
+    const target = this.selectedConversationId;
+    const key = target ?? '';
+    // Another conversation was opened during the read: its answer is not for the one on screen, so that one is read now.
+    const movedOn = () => this.selectedConversationId !== target;
+    const read = this.readPermission(target);
+    this.permissionRefresh = read;
+    try {
+      await read;
+    } catch (err) {
+      this.notePermissionFailure(key);
+      if (!movedOn()) throw err;
+    } finally {
+      this.permissionRefresh = null;
+    }
+    if (movedOn()) return this.refreshPermission();
+    if (Object.keys(this.permission.categories ?? {}).length === 0) this.notePermissionFailure(key);
+    else this.permissionLookupFailures.delete(key);
+    this.emit({ kind: 'status', at: nowIso(), summary: `Permission mode: ${this.permission.mode}` });
+  }
+
+  /** Reads and shows the permission of `conversationId`, unless another conversation was opened meanwhile. */
+  private async readPermission(conversationId: string | null): Promise<void> {
+    // The folder endpoint is conversation-independent and carries the category catalogue, so even a fresh chat
+    // without a Core conversation yet can render what Auto may cover.
+    const scoped = this.client && typeof this.client.getFolderPermissions === 'function'
+      ? await this.client.getFolderPermissions().catch(() => null)
+      : null;
+    if (this.selectedConversationId !== conversationId) return;
     if (!conversationId || !this.client) {
-      this.permission = { conversationId: null, mode: this.pendingPermission?.mode ?? 'ask', authorizations: [], categories: this.permission.categories, pending: Boolean(this.pendingPermission), pendingWorkspaceRoot: this.pendingPermission?.grant ? this.pendingPermission.workspaceRoot : null };
+      this.permission = {
+        conversationId: null,
+        mode: this.pendingPermission?.mode ?? 'ask',
+        authorizations: [],
+        categories: scoped?.categories ?? this.permission.categories,
+        pending: Boolean(this.pendingPermission),
+        pendingWorkspaceRoot: this.pendingPermission?.grant ? this.pendingPermission.workspaceRoot : null,
+      };
     } else {
       const state = await this.client.getConversationPermission(conversationId);
+      if (this.selectedConversationId !== conversationId) return;
       this.permission = {
         conversationId,
         mode: state.mode,
@@ -4920,17 +4988,13 @@ export class DesktopSession {
       };
     }
     // Build 262: Auto folders and "Search this PC" hold in every chat, with or without a conversation.
-    if (this.client && typeof this.client.getFolderPermissions === 'function') {
-      const scoped = await this.client.getFolderPermissions().catch(() => null);
-      if (scoped) {
-        this.permission = {
-          ...this.permission,
-          autoFolders: scoped.autoFolders.filter((g) => g.folder).map((g) => ({ id: g.id, folder: g.folder as string })),
-          readPc: scoped.readPc,
-        };
-      }
+    if (scoped) {
+      this.permission = {
+        ...this.permission,
+        autoFolders: scoped.autoFolders.filter((g) => g.folder).map((g) => ({ id: g.id, folder: g.folder as string })),
+        readPc: scoped.readPc,
+      };
     }
-    this.emit({ kind: 'status', at: nowIso(), summary: `Permission mode: ${this.permission.mode}` });
   }
 
   /** Build 262: Auto on the current workspace folder (on: a person's choice in the app; Core refuses anyone else). */
@@ -6617,7 +6681,7 @@ export class DesktopSession {
         this.emit({
           kind: 'workshop_command',
           at: event.createdAt,
-          summary: `Workshop: ${action.replace(/_/g, ' ')}`,
+          summary: `Studio: ${action.replace(/_/g, ' ')}`,
           attemptId: typeof m.attemptId === 'string' ? m.attemptId : undefined,
           workshopCommand: {
             id: event.entityId,
@@ -6662,7 +6726,7 @@ export class DesktopSession {
       return;
     }
     if (event.domain === 'authorization' || (event.domain === 'conversation' && event.eventType === 'permission_mode_changed')) {
-      void this.refreshPermission();
+      void this.refreshPermission().catch((err) => this.options.log?.(`permission lookup failed: ${(err as Error).message}`));
       return;
     }
     if (event.domain === 'approval' && (event.eventType === 'approval_requested' || event.eventType === 'approval_resolved' || event.eventType === 'approval_superseded' || event.eventType === 'approval_expired')) {

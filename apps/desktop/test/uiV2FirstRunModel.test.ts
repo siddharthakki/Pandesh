@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { commandOf, engineInstallOffer, findingRows, modelPullSuggestion, type SetupFinding, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterQuery, initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep, readyRows, shouldShowWizard, speedNote, type SetupReadiness } from '../renderer-v2/src/firstRunModel';
+import { commandOf, engineInstallOffer, findingRows, modelPullSuggestion, type SetupFinding, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterQuery, initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, hardwareLines, modelOffers, nextStep, noEngineHelp, prevStep,  readyRows, shouldShowWizard, speedNote, type SetupReadiness,
+  DEFERRED_PERMISSIONS_NOTE, micCheckResultText, voiceCheckLine, type MicCheckState } from '../renderer-v2/src/firstRunModel';
 
 const base = (over: Partial<SetupReadiness> = {}): SetupReadiness => ({
   at: '', verdict: 'not_ready',
@@ -152,6 +153,27 @@ describe('first-run phase 2 model', () => {
       const m = { ...f('model_recommendation', 'info', { kind: 'command', text: 'ollama pull gemma4:12b' }), what: 'Recommended model: Gemma 4 12B.' };
       expect(modelPullSuggestion([noEngine, m])).toEqual({ label: 'Recommended model: Gemma 4 12B.', why: 'w', command: 'ollama pull gemma4:12b' });
       expect(modelPullSuggestion([noEngine])).toBeNull();
+    });
+  });
+
+  describe('progressive permissions (roadmap R6)', () => {
+    it('the voice check line follows the readiness probe state', () => {
+      expect(voiceCheckLine('ready')).toContain('Voice is set up');
+      expect(voiceCheckLine('missing')).toContain('No microphone');
+      expect(voiceCheckLine('unknown')).toContain('Not sure yet');
+    });
+
+    it('mic check results speak plainly in each state', () => {
+      expect(micCheckResultText('idle')).toBe('');
+      expect(micCheckResultText('testing')).toContain('Listening');
+      expect(micCheckResultText('ok')).toContain('Microphone works');
+      expect(micCheckResultText('failed', 'the microphone was not allowed')).toContain('not allowed');
+      expect(micCheckResultText('failed')).toContain('could not be opened');
+    });
+
+    it('screen and computer control get a one-line deferral reason, never an upfront request', () => {
+      expect(DEFERRED_PERMISSIONS_NOTE).toContain('not requested now');
+      expect(DEFERRED_PERMISSIONS_NOTE).toContain('first time you use them');
     });
   });
 });

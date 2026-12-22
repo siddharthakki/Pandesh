@@ -88,6 +88,9 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .transcript-inner { max-width: 720px; margin: 0 auto; min-height: 100%; display: flex; flex-direction: column; gap: 20px; padding-bottom: 16px; }
 .transcript-inner > :first-child { margin-top: auto; }
 .msg-user { align-self: flex-end; max-width: 80%; padding: 10px 16px; border-radius: 16px; background: var(--raised); white-space: pre-wrap; overflow-wrap: anywhere; }
+.day-sep { align-self: center; width: 100%; display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
+.day-sep::before, .day-sep::after { content: ''; flex: 1 1 0; height: 1px; background: currentColor; opacity: .35; }
+.msg-time { display: block; margin-top: 4px; font-size: 11px; line-height: 1; color: var(--muted); text-align: right; }
 .msg-assistant { display: flex; gap: 12px; }
 .msg-assistant .content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .msg-assistant .text { margin: 0; font-size: 16px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -129,6 +132,9 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .route-wrap .route-btn span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Mode and model, under the composer (same choices as the Classic composer) */
 .composer-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+/* R9: the model switcher sits in the chat's top bar; the popover opens downward from it. */
+.route-bar { flex: 0 0 auto; display: flex; justify-content: flex-end; padding: 6px 12px 0; }
+.route-bar .route-wrap { justify-content: flex-end; }
 .composer-controls .grow { flex: 1 1 0; }
 .ctl-select { flex: 0 1 auto; height: 30px; max-width: 240px; min-width: 0; padding: 0 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--muted); font-size: 13px; }
 #v2-model { flex-basis: 220px; min-width: 120px; }
@@ -212,6 +218,9 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .kv { display: flex; gap: 12px; padding: 6px 16px; font-size: 14px; }
 .kv .k { flex: 0 0 104px; color: var(--muted); }
 .scrim { position: absolute; inset: 0; z-index: 30; background: var(--scrim); display: flex; justify-content: center; align-items: flex-start; padding-top: 72px; }
+/* The first-run wizard renders as a direct child of .app (an app-level modal): it must cover the whole window,
+   including while the Stage is open — stage-home hides .main, where in-pane .scrim popups live. */
+.app > .scrim { position: fixed; z-index: 1200; }
 .palette { width: 560px; max-width: calc(100% - 32px); border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; box-shadow: var(--shadow); }
 .palette-input { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--line); }
 .palette-input input { flex: 1; min-width: 0; height: 50px; border: 0; background: transparent; font-size: 16px; outline: none; }

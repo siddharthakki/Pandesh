@@ -225,3 +225,27 @@ export function judgeFirstTask(j: Judgement | null): FirstTaskView {
   return { kind: 'running', text: 'Working on it…' };
 }
 export const FIRST_TASK_DONE_STATES = ['completed', 'failed', 'cancelled', 'blocked'];
+
+/**
+ * Roadmap R6 — progressive permissions in onboarding. The microphone is only asked for when the user runs the
+ * voice check (the button triggers getUserMedia at that moment); screen control and computer use are never
+ * requested during setup and get a one-line reason instead.
+ */
+export const DEFERRED_PERMISSIONS_NOTE = 'Screen control and computer use are not requested now — Pandesh will ask the first time you use them.';
+
+export type MicCheckState = 'idle' | 'testing' | 'ok' | 'failed';
+
+/** What the voice check says before any test, based on the readiness probe's own voice state. */
+export function voiceCheckLine(state: SetupReadiness['voice']['state']): string {
+  if (state === 'ready') return 'Voice is set up. You can test the microphone below.';
+  if (state === 'missing') return 'No microphone has been found yet. Testing below checks whether one is available.';
+  return 'Not sure yet whether voice will work. Testing below checks your microphone.';
+}
+
+/** Plain-words result of the microphone test; `problem` is the micProblem() text on failure. */
+export function micCheckResultText(state: MicCheckState, problem?: string): string {
+  if (state === 'testing') return 'Listening for a moment…';
+  if (state === 'ok') return 'Microphone works. Pandesh can hear you.';
+  if (state === 'failed') return `Microphone check failed — ${problem ?? 'it could not be opened'}.`;
+  return '';
+}

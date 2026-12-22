@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { spawn } from 'node:child_process';
 import type { LocalProcessingCapability } from '../../../../core/shared/wireTypes';
+import { wakeModelFile, wakeModelVerified, wakePhraseFor } from './wakeWordConfig';
 
 export interface DesktopWakeWordStatus {
   capability: LocalProcessingCapability;
@@ -24,15 +25,12 @@ export interface WakeWordPredictResult {
   detectMs?: number;
 }
 
-const PHRASE = 'Hey Jarvis';
-const MODEL_FILES = [
-  'hey_jarvis_v0.1.onnx',
-  'melspectrogram.onnx',
-  'embedding_model.onnx',
-] as const;
+function modelFiles(): string[] {
+  return [wakeModelFile(), 'melspectrogram.onnx', 'embedding_model.onnx'];
+}
 
 const WAKE_BLOCKER = [
-  'openWakeWord hey_jarvis models are not staged.',
+  'openWakeWord wake models are not staged.',
   'Run: node scripts/fetch-openwakeword-models.mjs',
   'Expected files under models/openwakeword/.',
 ].join(' ');
@@ -70,13 +68,14 @@ export function probeDesktopWakeWord(
   opts: { enabled?: boolean; muted?: boolean } = {},
 ): DesktopWakeWordStatus {
   const dir = openWakeWordModelDir(productRoot);
-  const missing = MODEL_FILES.filter((name) => !fs.existsSync(path.join(dir, name)));
+  const phrase = wakePhraseFor(wakeModelFile());
+  const missing = modelFiles().filter((name) => !fs.existsSync(path.join(dir, name)));
   if (missing.length > 0) {
     return {
       capability: 'unavailable_no_local_engine',
       engine: null,
       blocker: `${WAKE_BLOCKER} Missing: ${missing.join(', ')}.`,
-      phrase: PHRASE,
+      phrase,
       enabled: false,
       muted: Boolean(opts.muted),
     };
@@ -87,16 +86,16 @@ export function probeDesktopWakeWord(
       capability: 'unavailable_no_local_engine',
       engine: null,
       blocker: `Wake worker script missing (expected under runtime/ or apps/desktop/scripts/).`,
-      phrase: PHRASE,
+      phrase,
       enabled: false,
       muted: Boolean(opts.muted),
     };
   }
   return {
     capability: 'available',
-    engine: 'openWakeWord hey_jarvis_v0.1 (Node child ONNX)',
+    engine: `openWakeWord ${wakeModelFile().replace(/\.onnx$/, '')} (Node child ONNX${wakeModelVerified(wakeModelFile()) ? '' : ', not verified'})`,
     blocker: '',
-    phrase: PHRASE,
+    phrase,
     enabled: Boolean(opts.enabled),
     muted: Boolean(opts.muted),
   };

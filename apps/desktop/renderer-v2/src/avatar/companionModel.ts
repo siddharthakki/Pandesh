@@ -121,6 +121,16 @@ export function celebrateFor(prev: { attemptId: string | null; outcome: string |
   return prev.attemptId !== next.attemptId || prev.outcome !== 'completed';
 }
 
+/**
+ * The "needs you" chime (roadmap R4): a soft sound for the moment the state machine lands on 'waiting' — an approval
+ * only the owner can clear. A transition, not a state: it never re-chimes while the approval still waits, and a fresh
+ * session that opens already waiting stays quiet until the state changes. Muted by default: the host reports `chime`
+ * on only when the owner turned it on in the panda's right-click menu.
+ */
+export function chimeOnEnter(prev: CompanionMode | null, mode: CompanionMode, o: { chime: boolean }): boolean {
+  return o.chime && prev !== null && prev !== mode && mode === 'waiting';
+}
+
 /** A press that moved less than this (screen px, summed) is a click; more is a drag. */
 export const DRAG_THRESHOLD_PX = 4;
 export const isDrag = (movedPx: number): boolean => movedPx > DRAG_THRESHOLD_PX;
@@ -143,8 +153,37 @@ export const TAP_LINES = {
 } as const;
 export const TAP_COOLDOWN_MS = 1500;
 
-export function tapLine(mode: CompanionMode, last: string | null, random: () => number = Math.random): string | null {
+/**
+ * Roadmap R11: how long (ms) after the host's last notice a tap still reacts to it. The host pushes short lines
+ * through the existing view.notice + nonce plumbing (wand results today); a tap within the window acknowledges
+ * that moment instead of reciting a generic mode line. After the window the tap falls back to the mode lines.
+ */
+export const NOTICE_TAP_WINDOW_MS = 90_000;
+
+/** Tap reactions for a fresh host notice: acknowledges the moment, never repeats the notice itself. */
+export const TAP_CONTEXT_LINES = [
+  'That little line I showed you — still fresh, and I am still here.',
+  'You tapped right after I had something to say. It was short, I promise.',
+  'Fresh from me a moment ago — want me to say it again?',
+] as const;
+
+export interface TapContext {
+  /** The host's most recent notice text, if the page has seen one this session. */
+  notice?: string | null;
+  /** When the page received it (Date.now()). */
+  noticeAt?: number;
+  /** The tap moment (Date.now()); defaults to Date.now() — injectable for tests. */
+  now?: number;
+}
+
+export function tapLine(mode: CompanionMode, last: string | null, random: () => number = Math.random, context?: TapContext): string | null {
   if (mode === 'listening' || mode === 'speaking') return null;
+  const now = context?.now ?? Date.now();
+  const noticeAt = context?.noticeAt ?? 0;
+  if (context?.notice && now - noticeAt < NOTICE_TAP_WINDOW_MS) {
+    const choices = TAP_CONTEXT_LINES.filter((l) => l !== last);
+    return choices[Math.min(choices.length - 1, Math.floor(random() * choices.length))] ?? TAP_CONTEXT_LINES[0];
+  }
   const lines: readonly string[] = mode === 'waiting' ? TAP_LINES.waiting : mode === 'thinking' || mode === 'working' ? TAP_LINES.busy : TAP_LINES.idle;
   const choices = lines.filter((l) => l !== last);
   return choices[Math.min(choices.length - 1, Math.floor(random() * choices.length))] ?? null;
@@ -167,3 +206,25 @@ export function reduceVoice(reports: VoiceReports, e: { kind?: unknown; window?:
 
 /** A real state change ends a decorative one-off at once (greeting, tap reaction, variant); idle lets it play out. */
 export const PREEMPTING_MODES: ReadonlySet<CompanionMode> = new Set<CompanionMode>(['listening', 'speaking', 'thinking', 'working', 'waiting']);
+
+/** Panda size presets (roadmap R8): the host scales the panda box and the window to match; the renderer draws at this scale. */
+export const COMPANION_SIZES = { small: 0.8, normal: 1, large: 1.25 } as const;
+export type CompanionSize = keyof typeof COMPANION_SIZES;
+export function sizeScale(size: CompanionSize | string | undefined): number {
+  return COMPANION_SIZES[(size ?? 'normal') as CompanionSize] ?? 1;
+}
+
+/** One-tap actions on the closed panda (roadmap R8): each chip maps to an existing host action. */
+export interface QuickAction { id: 'newChat' | 'menu' | 'openMain'; label: string; icon: string }
+export const QUICK_ACTIONS: readonly QuickAction[] = [
+  { id: 'newChat', label: 'New chat', icon: '✚' },
+  { id: 'menu', label: 'Pandesh menu', icon: '☰' },
+  { id: 'openMain', label: 'Open app', icon: '⧉' },
+];
+/** Chips only make sense while the chat panel is tucked away. */
+export function quickActionsVisible(open: boolean | undefined): boolean { return !open; }
+
+/** Bonus: the one-time drag-and-tap hint shows only while the panda is ready, the hint is not yet dismissed, and the chat panel is closed. */
+export function dragHintVisible(ready: boolean, hintDismissed: boolean | undefined, panelOpen: boolean | undefined): boolean {
+  return ready && !hintDismissed && !panelOpen;
+}

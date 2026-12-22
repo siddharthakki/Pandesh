@@ -93,14 +93,14 @@ export function useWorkshop(conversationId: string | null, coreReady = true) {
     // (owner 2026-12-18: "the Pandesh window is showing a different conversation" while his own panel showed the chat).
     // With no window showing it, Core's own wait ends with "saved, not shown".
     if (!workshopCommandIsMine(cmd.conversationId, conv.current)) return;
-    if (cmd.action === 'close') { setUi(null); confirm(cmd, true, 'the Workshop panel is closed'); return; }
+    if (cmd.action === 'close') { setUi(null); confirm(cmd, true, 'the Studio panel is closed'); return; }
     if (cmd.action === 'fullscreen' || cmd.action === 'exit_fullscreen') {
       const mode = cmd.action === 'fullscreen' ? 'full' : 'side';
       setUi((cur) => ({ workshopId: cur?.workshopId ?? cmd.workshopId, artifactId: cur?.workshopId === cmd.workshopId ? cur.artifactId : cmd.artifactId, mode }));
       // Confirmed from what the window then shows, not from the request.
       setTimeout(() => {
         const shown = document.querySelector('.ws-panel')?.getAttribute('data-mode');
-        confirm(cmd, shown === mode, shown === mode ? (mode === 'full' ? 'the Workshop fills the window' : 'the Workshop is back beside the chat') : 'the window did not switch');
+        confirm(cmd, shown === mode, shown === mode ? (mode === 'full' ? 'the Studio fills the window' : 'the Studio is back beside the chat') : 'the window did not switch');
       }, 120);
       return;
     }
