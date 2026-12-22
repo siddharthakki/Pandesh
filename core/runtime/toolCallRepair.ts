@@ -20,7 +20,7 @@
  */
 
 export type ToolNameRepairKind = 'case_or_separator' | 'prefix_removed' | 'suffix_removed';
-export type ToolArgumentRepairKind = 'arguments_text_parsed' | 'json_text_parsed' | 'single_value_wrapped' | 'boolean_text';
+export type ToolArgumentRepairKind = 'arguments_text_parsed' | 'json_text_parsed' | 'single_value_wrapped' | 'boolean_text' | 'parameter_renamed';
 
 const fold = (name: string): string => name.toLowerCase().replace(/[-_.\s]+/g, '');
 const stripPrefix = (name: string): string => name.replace(/^(?:functions|tools|default_api)\s*[.:]\s*/i, '');
@@ -248,6 +248,94 @@ export function repairToolArguments(parameters: unknown, args: unknown): { args:
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Parameter names
+// ---------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Names that mean the same thing, by a fixed list (folded: lower case, no - _ . or space). A key is only ever renamed
+ * inside one group, or when the two names are the same after folding (file_path / filePath).
+ */
+const SAME_MEANING: ReadonlyArray<ReadonlySet<string>> = [
+  new Set(['file', 'path', 'filename', 'filepath']),
+  new Set(['dir', 'directory', 'folder', 'dirpath', 'directorypath', 'folderpath', 'path']),
+  new Set(['cmd', 'command']),
+  new Set(['query', 'q', 'search', 'pattern']),
+  new Set(['text', 'contents', 'body', 'content']),
+];
+/** A parameter with one of these words says WHICH of two things it is: a mix-up changes what is done. Never renamed by meaning. */
+const DIRECTION_WORDS = new Set(['source', 'src', 'destination', 'dest', 'dst', 'from', 'to', 'old', 'new', 'find', 'replace', 'replacement', 'target', 'original', 'before', 'after', 'input', 'output']);
+const directional = (name: string): boolean => words(name).some((w) => DIRECTION_WORDS.has(w));
+
+function sameParameter(written: string, declared: string): boolean {
+  const a = fold(written);
+  const b = fold(declared);
+  if (!a || !b) return false;
+  if (a === b) return true;
+  if (directional(written) || directional(declared)) return false;
+  return SAME_MEANING.some((group) => group.has(a) && group.has(b));
+}
+
+/**
+ * A slipped parameter NAME put right, only where the schema leaves no doubt:
+ *  - exactly one key the call carries is unknown to the schema;
+ *  - exactly one parameter the tool needs is missing, and the two names are the same by the fixed rule above;
+ *  - the value has the type that parameter wants.
+ * "Needs" is the schema's `required` list. A tool that declares no required parameter at all (read_file takes filePath
+ * OR files) cannot say what it needs; for such a tool the first declared parameter counts, and only when the call carries
+ * no list or object parameter that could stand in for it. Never when the right key is present too, never between
+ * source/destination, from/to, old/new, find/replace, and never onto any other optional parameter.
+ * Returns the same object when nothing was renamed; never mutates.
+ */
+export function repairParameterName(parameters: unknown, args: unknown): { args: unknown; renamed: boolean } {
+  const same = { args, renamed: false };
+  const schema = parameters && typeof parameters === 'object' ? parameters as SchemaNode & { required?: unknown } : undefined;
+  if (!schema || schema.anyOf || schema.oneOf || schema.allOf || !schema.properties || typeof schema.properties !== 'object') return same;
+  if (!isType('object', args)) return same;
+  const given = args as Record<string, unknown>;
+  const declared = Object.keys(schema.properties);
+  const unknown = Object.keys(given).filter((k) => !declared.includes(k));
+  if (unknown.length !== 1 || declared.length === 0) return same;
+  const written = unknown[0];
+  const absent = declared.filter((k) => !Object.prototype.hasOwnProperty.call(given, k));
+  const required = Array.isArray(schema.required) ? schema.required.filter((k): k is string => typeof k === 'string') : [];
+  let target: string | undefined;
+  if (required.length > 0) {
+    const candidates = required.filter((k) => absent.includes(k) && sameParameter(written, k));
+    if (candidates.length === 1) target = candidates[0];
+  } else {
+    const first = declared[0];
+    const carriesContainer = Object.keys(given).some((k) => k !== written && ['array', 'object'].includes(plainType(schema.properties![k]) ?? 'array'));
+    if (absent.includes(first) && sameParameter(written, first) && !carriesContainer && absent.filter((k) => sameParameter(written, k)).length === 1) target = first;
+  }
+  if (!target) return same;
+  const type = plainType(schema.properties[target]);
+  if (!type || !isType(type, given[written])) return same;
+  // The key keeps its place; every other key and every value is untouched.
+  return { args: Object.fromEntries(Object.entries(given).map(([k, v]) => [k === written ? target! : k, v])), renamed: true };
+}
+
+/**
+ * One short line for a failed call: the tool's parameters (required ones marked) and the keys the call carried. Given when
+ * the arguments failed validation, or when the call carried a key the tool does not have. Names only, never values.
+ */
+export function expectedParametersHint(parameters: unknown, args: unknown, validationFailed: boolean): string | null {
+  const schema = parameters && typeof parameters === 'object' ? parameters as SchemaNode & { required?: unknown } : undefined;
+  if (!schema?.properties || typeof schema.properties !== 'object') return null;
+  const declared = Object.keys(schema.properties);
+  if (declared.length === 0) return null;
+  const sent = isType('object', args) ? Object.keys(args as Record<string, unknown>) : [];
+  const unknown = sent.filter((k) => !declared.includes(k));
+  if (!validationFailed && unknown.length === 0) return null;
+  const required = new Set(Array.isArray(schema.required) ? schema.required : []);
+  const ordered = [...declared.filter((k) => required.has(k)), ...declared.filter((k) => !required.has(k))];
+  const names = ordered.slice(0, 10).map((k) => (required.has(k) ? `${k} (required)` : k)).join(', ');
+  const more = ordered.length > 10 ? `, and ${ordered.length - 10} more` : '';
+  const short = (keys: string[]) => keys.slice(0, 8).map((k) => k.slice(0, 40)).join(', ');
+  const yours = unknown.length > 0 ? ` Not a parameter of this tool: ${short(unknown)}.` : sent.length > 0 ? ` You sent: ${short(sent)}.` : ' You sent no parameters.';
+  return `Expected parameters: ${names}${more}.${yours}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // One assistant message
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -295,7 +383,9 @@ export function repairAssistantToolCalls(message: unknown, allTools: readonly Re
     // Arguments are repaired for a tool that is offered in this turn only; any other call is left exactly as written.
     const tool = typeof call.name === 'string' && offeredNames.includes(call.name) ? byName.get(call.name) : undefined;
     if (tool) {
-      const fixed = repairToolArguments(tool.parameters, call.arguments);
+      const named = repairParameterName(tool.parameters, call.arguments);
+      const fixed = repairToolArguments(tool.parameters, named.args);
+      if (named.renamed) fixed.kinds.unshift('parameter_renamed');
       if (fixed.kinds.length > 0) {
         call.arguments = fixed.args;
         for (const kind of fixed.kinds) record.argumentRepairs[kind] = (record.argumentRepairs[kind] ?? 0) + 1;

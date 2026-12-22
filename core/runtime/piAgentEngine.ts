@@ -244,7 +244,7 @@ import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, f
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
-import { unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
+import { expectedParametersHint, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
@@ -8614,6 +8614,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A model that keeps calling tools this turn does not have can never finish; stop it instead of spending minutes of GPU
     // time on "Tool X not found" (live demo 2026-11-09: 519 such calls in 6.7 minutes before the turn failed).
     let unknownToolStreak = 0;
+    /** The arguments each running call was sent with, by call id (names only are ever reported back). */
+    const sentArguments = new Map<string, unknown>();
     // Build 248: a hard ceiling per turn. Production 2026-12-01: one turn ran 221 model calls and 218 tool calls. At the
     // ceiling the turn stops and says honestly how far it got, instead of looping on.
     // Live-activity signals: counts and phase names only, never model text, reasoning or tool arguments. One event per
@@ -8655,6 +8657,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           else if (t === 'text_delta') { passTextChars += typeof event.assistantMessageEvent.delta === 'string' ? event.assistantMessageEvent.delta.length : 0; passPhaseOnce('writing'); }
           else if (t === 'toolcall_start') { passToolCalls += 1; passPhaseOnce('selecting_tool'); }
         }
+        if (event.type === 'tool_execution_start' && sentArguments.size < 64) sentArguments.set(String(event.toolCallId ?? ''), event.args);
         if (event.type === 'tool_execution_end') {
           const resultText = String(event.result?.content?.[0]?.text ?? '');
           // A call to a tool that does not exist still fails, but the model is told which offered tools are closest and how to
@@ -8665,6 +8668,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             const hint = unknownToolHint(resultText, tools.filter((t) => activeToolNames.has(t.name)).map((t) => String(t.name)), tools.filter((t) => !activeToolNames.has(t.name)).map((t) => String(t.name)));
             const first = event.result?.content?.[0];
             if (hint && first && typeof first === 'object') { first.text = hint; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_named', { offered: activeToolNames.size }, actor); }
+          }
+          // A call that failed on its arguments, or carried a key the tool does not have, is told the tool's parameters in one line.
+          const sentArgs = sentArguments.get(String(event.toolCallId ?? ''));
+          sentArguments.delete(String(event.toolCallId ?? ''));
+          if (event.isError && !resultText.includes('Expected parameters:')) {
+            const failedTool = tools.find((t) => t.name === event.toolName);
+            const first = event.result?.content?.[0];
+            const line = failedTool && first && typeof first === 'object' && typeof first.text === 'string' ? expectedParametersHint(failedTool.parameters, sentArgs, isInvalidArgumentsResult(resultText)) : null;
+            if (line) first.text = `${first.text}\n${line}`;
           }
           unknownToolStreak = event.isError && (isUnknownToolResult(resultText) || isInvalidArgumentsResult(resultText)) ? unknownToolStreak + 1 : 0;
           if (unknownToolStreak >= UNKNOWN_TOOL_STREAK_LIMIT) {
