@@ -13,6 +13,7 @@
  *  - the instance Pandesh started is quit and released; if it lingers, that pid (and only it) is ended, also on a timeout or
  *    when the user stops the turn.
  */
+import { OLE_MAGIC, PASSWORD_PROTECTED } from '../attachments/spreadsheetKind';
 import { WANTS_OPEN } from './taskCompletion';
 import { spawn, spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
@@ -182,12 +183,22 @@ function paragraphPickProblem(op: OfficeOp, paras: Array<{ index: number; text: 
   return part.length === 1 ? null : part.length === 0 ? `no paragraph contains "${m}"` : `"${m}" fits ${part.length} paragraphs`;
 }
 
+/** Hidden Office would wait for a password nobody can type (3 minutes, live run 2026-12-22): refused before a card instead. */
+export function protectedProblem(file: string): string | null {
+  try {
+    const fd = fs.openSync(file, 'r'); const head = Buffer.alloc(8);
+    try { fs.readSync(fd, head, 0, 8, 0); } finally { fs.closeSync(fd); }
+    if (!head.equals(OLE_MAGIC) || !fs.readFileSync(file).includes(Buffer.from('EncryptedPackage', 'utf16le'))) return null;
+  } catch { return null; }
+  return `${path.basename(file)}: ${/\.xls[xm]$/i.test(file) ? PASSWORD_PROTECTED : 'the file is protected with a password. Open it in its app, save a copy without the password, then try that copy'}`;
+}
+
 /** Checks a job before anything runs: the problem, or null. Paths must be absolute (the caller resolves relative ones). */
 export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } = {}): string | null {
   if (job.inspect) {
     if (!job.source || !path.isAbsolute(job.source) || !fs.existsSync(job.source)) return 'to read a file in the app, give its full path as "source"';
     if (!SOURCE_EXT[job.app].test(job.source)) return `"${path.basename(job.source)}" is not a ${job.app} file`;
-    return null;
+    return protectedProblem(job.source);
   }
   if (!job.output || !path.isAbsolute(job.output)) return 'give the full path of the new file ("output")';
   if (path.extname(job.output).toLowerCase() !== EXT[job.app]) return `the ${job.app} result must be a ${EXT[job.app]} file`;
@@ -199,6 +210,8 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
     if (!path.isAbsolute(job.source)) return 'give the full path of the file to open ("source")';
     if (!fs.existsSync(job.source)) return `"${job.source}" does not exist`;
     if (!SOURCE_EXT[job.app].test(job.source)) return `"${path.basename(job.source)}" is not a ${job.app} file`;
+    const locked = protectedProblem(job.source);
+    if (locked) return locked;
     if (path.resolve(job.source).toLowerCase() === path.resolve(job.output).toLowerCase()) return 'the result must be a new file: the source is opened read-only and never changed';
   }
   if (!Array.isArray(job.operations) || job.operations.length === 0) return 'give at least one operation';
