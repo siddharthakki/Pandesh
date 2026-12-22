@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { findAppToOpen } from '../runtime/appNames';
 import { instantReply, parseInstantCommand, settleInstantCommand } from '../runtime/instantCommand';
 
 const v = (args: object) => ({ tool: 'windows_volume', args });
@@ -14,7 +15,7 @@ describe('commands that need no model', () => {
     ['set the screen brightness to 60', { tool: 'windows_brightness', args: { action: 'set', level: 60 } }], ['What is the screen brightness?', { tool: 'windows_brightness', args: { action: 'get' } }],
     ['Pause the music', k('pause')], ['resume the music', k('play')], ['Stop the music', k('stop')], ['next song', k('next')], ['skip this track', k('next')], ['previous track', k('previous')], ['Nächstes Lied', k('next')], ['Musik pausieren', k('pause')],
     ['Open Calculator', { tool: 'open_app', args: { name: 'Calculator' } }], ['please launch the VS Code app', { tool: 'open_app', args: { name: 'VS Code' } }], ['Open File Explorer', { tool: 'open_app', args: { name: 'File Explorer' } }], ['Öffne Spotify', { tool: 'open_app', args: { name: 'Spotify' } }], ['Kannst du bitte den Taschenrechner öffnen?', { tool: 'open_app', args: { name: 'Taschenrechner' } }],
-    ['open youtube', { tool: 'open_app', args: { name: 'youtube' }, site: 'https://www.youtube.com/' }], ['open example.com', web('https://example.com')], ['go to https://example.com/docs', web('https://example.com/docs')], ['geh auf Kleinanzeigen', web('https://www.kleinanzeigen.de/')],
+    ['open youtube', { tool: 'open_app', args: { name: 'youtube' }, site: 'https://www.youtube.com/' }], ['open example.com', { tool: 'open_app', args: { name: 'example.com' }, site: 'https://example.com' }], ['open https://paint.net', web('https://paint.net')], ['open paint.net/download', web('https://paint.net/download')], ['go to battle.net', web('https://battle.net')], ['go to https://example.com/docs', web('https://example.com/docs')], ['geh auf Kleinanzeigen', web('https://www.kleinanzeigen.de/')],
   ])('%s', (text, expected) => {
     expect(parseInstantCommand(text)).toEqual(expected);
   });
@@ -39,6 +40,18 @@ describe('commands that need no model', () => {
     expect(await settle('open kleinanzeigen')).toEqual(web('https://www.kleinanzeigen.de/'));
     expect(await settle('open frobnicator')).toBeNull();
     expect(await settle('mute')).toEqual(v({ action: 'mute' }));
+  });
+
+  it.each(['Paint.NET', 'Battle.net', 'draw.io'])('"open %s": the app when it is installed, else the address', async (name) => {
+    const listed = (names: string[]) => (n: string) => findAppToOpen(n, {
+      list: async () => ({ readAt: Date.now(), entries: names.map((x) => ({ name: x, ref: `C:\\Menu\\${x}.lnk`, kind: 'shortcut' as const })) }),
+      program: async (e) => ({ file: `C:\\Apps\\${e.name}.exe`, process: `${e.name}.exe` }), path: () => null, exists: () => true,
+    });
+    const command = parseInstantCommand(`open ${name}`)!;
+    expect(await settleInstantCommand(command, listed([name, 'Paint', 'Word']))).toEqual({ tool: 'open_app', args: { name } });
+    expect(await settleInstantCommand(command, listed(['Paint', 'Word']))).toEqual(web(`https://${name}`));
+    // A similar name is not that app: the address was written out.
+    expect(await settleInstantCommand(command, listed([`${name} Helper`, `${name} Tools`]))).toEqual(web(`https://${name}`));
   });
 
   it('the reply leaves out what a tool tells the model', () => {

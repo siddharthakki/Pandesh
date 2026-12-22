@@ -34,6 +34,21 @@ describe('open_local_file: a found file outside the project opens in its viewer 
     }
   });
 
+  it('everyday files open too: letters, spreadsheets, slides, music, video; never one that can hold macros', () => {
+    for (const n of ['letter.docx', 'budget.xlsx', 'talk.pptx', 'list.csv', 'song.mp3', 'party.mp4', 'photo.heic']) {
+      for (const dir of [docs, project]) {
+        fs.writeFileSync(path.join(dir, n), 'x');
+        expect(resolveOpenableFile(path.join(dir, n), project, mayRead)).toMatchObject({ ok: true, file: path.join(dir, n) });
+      }
+    }
+    for (const n of ['letter.docm', 'budget.xlsm', 'old.doc', 'old.xls', 'link.lnk', 'site.url', 'a.js', 'a.ps1', 'a.msi', 'photo.jpg.exe']) {
+      for (const dir of [docs, project]) {
+        fs.writeFileSync(path.join(dir, n), 'x');
+        expect(resolveOpenableFile(path.join(dir, n), project, mayRead), n).toMatchObject({ ok: false });
+      }
+    }
+  });
+
   it('a folder Pandesh may not read stays closed; a missing file is reported missing', () => {
     expect(resolveOpenableFile(path.join(secret, 'other.pdf'), project, mayRead)).toMatchObject({ ok: false, scope: true, reason: expect.stringContaining('may not read') });
     expect(resolveOpenableFile(path.join(docs, 'gone.pdf'), project, mayRead)).toMatchObject({ ok: false, reason: expect.stringContaining('does not exist') });

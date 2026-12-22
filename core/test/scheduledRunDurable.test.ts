@@ -1,0 +1,116 @@
+/** A scheduled run survives a crash or restart at any point, is never repeated after an effect, and an idle tick writes nothing (2026-12-22). */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { CoreDatabase } from '../db/connection';
+import { openCoreDatabase } from '../db/openCore';
+import { EventBroadcaster } from '../ws/broadcaster';
+import { settleAttemptsOnBoot } from '../domain/bootReconciliation';
+import { acquireFence } from '../domain/fence';
+import { transitionAttempt } from '../domain/attempts';
+import { cancelScheduledTask, createScheduledTask, setScheduledTaskEnabled } from '../domain/scheduledTasks';
+import { claimScheduledRuns, waitingRunLines, waitingRuns } from '../domain/scheduledRuns';
+import { scheduledTaskOfAttempt } from '../domain/routineWriteGrants';
+import { listNotifications } from '../domain/notificationOutbox';
+import { MODEL_WAIT_MS, startScheduledTaskLoop } from '../runtime/scheduler';
+
+const NO_MODEL = 'm timed out loading after 180 s: the local model server is busy or out of GPU memory';
+type Behaviour = 'no-model' | 'ok' | 'hang';
+let dir: string; let db: CoreDatabase; let ran: string[]; let mode: Behaviour; let tools: string[]; let stop: (() => void) | null;
+beforeEach(() => {
+  vi.useFakeTimers(); vi.setSystemTime(new Date('2026-12-22T06:59:00Z')); vi.spyOn(console, 'log').mockImplementation(() => {}); vi.spyOn(console, 'error').mockImplementation(() => {});
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-scheddur-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; ran = []; mode = 'no-model'; tools = []; stop = null;
+});
+afterEach(() => { stop?.(); vi.useRealTimers(); vi.restoreAllMocks(); db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+
+const executor = { contextDefaults: () => ({ selectedModel: 'm', selectedProvider: 'ollama' }), activeCount: () => 0, execute: async (id: string) => {
+  ran.push(id);
+  const mine = mode;
+  if (mine === 'hang') {
+    const fence = acquireFence(db, id, { owner: 'core:executor:1', actor: 'test', leaseMs: 120_000 });
+    transitionAttempt(db, id, { toStatus: 'running', fenceToken: fence.token, actor: 'test' });
+  }
+  tools.forEach((t, i) => db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES (?, ?, ?, '{}', 'succeeded', ?)", [`t${ran.length}-${i}`, id, t, new Date().toISOString()]));
+  if (mine === 'hang') return new Promise<void>(() => { /* the process dies with it */ });
+  db.run('UPDATE attempts SET status = ?, failureReason = ? WHERE id = ?', [mine === 'ok' ? 'completed' : 'failed', mine === 'ok' ? null : NO_MODEL, id]);
+} };
+const begin = () => { stop = startScheduledTaskLoop(db, new EventBroadcaster(), executor as never, 30_000, { cwd: dir }); };
+const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+/** What a crash or a restart does: this process is gone, the file stays, the next one settles what was left and starts its loop. */
+const restart = (offForMs = 0) => { stop?.(); db.close(); vi.setSystemTime(Date.now() + offForMs); db = openCoreDatabase(path.join(dir, 'core.db')).db; settleAttemptsOnBoot(db); begin(); };
+const daily = () => createScheduledTask(db, { title: 'Briefing', instruction: 'Give me my briefing.', dailyTime: '07:00', timezone: 'UTC' });
+const once = () => createScheduledTask(db, { title: 'Once', instruction: 'Tell me the news.', runAt: '2026-12-22T07:00:00.000Z', timezone: 'UTC' });
+const told = () => listNotifications(db, 100).filter((n) => /^sched-/.test(n.sourceId));
+const runs = () => db.all<{ status: string }>("SELECT status FROM routine_runs WHERE routine = 'instruction'").map((r) => r.status);
+
+describe('a restart while a run waits for its model', () => {
+  it.each([['daily', daily], ['one-time', once]] as const)('%s: the wait is kept, the run happens once and nothing is reported', async (_name, make) => {
+    make(); begin(); await pass(120_000); expect(ran).toHaveLength(1);
+    mode = 'ok'; restart(); await pass(60_000); expect(ran).toHaveLength(1); // not before its time
+    await pass(MODEL_WAIT_MS); expect(ran).toHaveLength(2); expect(runs()).toEqual(['succeeded']); expect(told()).toEqual([]);
+    await pass(3 * MODEL_WAIT_MS); expect(ran).toHaveLength(2);
+  });
+  it('the tries are counted across restarts, and the last failure is reported once', async () => {
+    daily(); begin(); await pass(120_000);
+    for (let i = 0; i < 5; i += 1) { restart(); await pass(MODEL_WAIT_MS + 60_000); }
+    expect(ran).toHaveLength(3); expect(told()).toHaveLength(1); expect(runs()).toEqual(['failed']);
+  });
+  it('Pandesh stayed off until it was too late: not run, reported once', async () => {
+    daily(); begin(); await pass(120_000); restart(7 * 3_600_000); await pass(120_000); restart(); await pass(120_000);
+    expect(ran).toHaveLength(1); expect(told()).toHaveLength(1); expect(told()[0].body).toContain('the model was not available'); expect(runs()).toEqual(['failed']);
+  });
+});
+
+describe('a crash at another moment', () => {
+  it('right after the occurrence was claimed: it still runs, once', async () => {
+    once(); vi.setSystemTime(new Date('2026-12-22T07:00:10Z')); claimScheduledRuns(db, new Date(), () => {}); expect(ran).toEqual([]);
+    mode = 'ok'; restart(); await pass(120_000); expect(ran).toHaveLength(1); expect(runs()).toEqual(['succeeded']);
+  });
+  it('while it was only looking things up: done again, nothing reported', async () => {
+    daily(); mode = 'hang'; tools = ['update_task_outcome', 'request_tools', 'get_briefing_data', 'gmail_search']; begin(); await pass(120_000); expect(ran).toHaveLength(1);
+    mode = 'ok'; restart(); await pass(180_000); expect(ran).toHaveLength(2); expect(runs()).toEqual(['succeeded']); expect(told()).toEqual([]);
+  });
+  it.each(['write_file', 'operate_act', 'some_new_tool'])('after %s: never repeated, reported once', async (tool) => {
+    daily(); mode = 'hang'; tools = ['read_file', tool]; begin(); await pass(120_000);
+    mode = 'ok'; restart(); await pass(180_000); restart(); await pass(180_000);
+    expect(ran).toHaveLength(1); expect(told()).toHaveLength(1); expect(told()[0].title).toContain('was interrupted'); expect(runs()).toEqual(['failed']);
+  });
+  it('a run that crashes Pandesh every time stops after its tries', async () => {
+    daily(); mode = 'hang'; begin(); await pass(120_000);
+    for (let i = 0; i < 6; i += 1) { restart(); await pass(180_000); }
+    expect(ran).toHaveLength(3); expect(told()).toHaveLength(1);
+  });
+});
+
+describe('cancelled during the wait', () => {
+  it.each([['daily', daily], ['one-time', once]] as const)('%s: not tried again, also not after a restart', async (_name, make) => {
+    const t = make(); begin(); await pass(120_000); expect(waitingRunLines(db, (s) => s)).toHaveLength(1);
+    cancelScheduledTask(db, t.id); expect(waitingRunLines(db, (s) => s)).toEqual([]);
+    mode = 'ok'; restart(); await pass(3 * MODEL_WAIT_MS); expect(ran).toHaveLength(1); expect(runs()).toEqual(['skipped']); expect(told()).toEqual([]);
+  });
+  it('a routine switched off and on again within the wait keeps its try', async () => {
+    const t = daily(); begin(); await pass(120_000); setScheduledTaskEnabled(db, t.id, false); setScheduledTaskEnabled(db, t.id, true);
+    mode = 'ok'; await pass(MODEL_WAIT_MS); expect(ran).toHaveLength(2);
+  });
+});
+
+describe('identity and idleness', () => {
+  it('keys come from the due time, and a repeat still belongs to its task (its standing write permission)', async () => {
+    const t = daily(); begin(); await pass(120_000 + MODEL_WAIT_MS);
+    const keys = db.all<{ k: string }>('SELECT idempotencyKey AS k FROM requests ORDER BY createdAt').map((r) => r.k);
+    const due = Date.parse('2026-12-22T07:00:00Z');
+    expect(keys).toEqual([`sched:${t.id}:${due}`, `sched:${t.id}:${due}:try2`]);
+    expect(ran.map((id) => scheduledTaskOfAttempt(db, id))).toEqual([t.id, t.id]);
+  });
+  it.each(['waiting', 'finished'])('hundreds of ticks and a restart with a %s run write nothing', async (state) => {
+    if (state === 'finished') mode = 'ok';
+    daily(); begin(); await pass(120_000);
+    if (state === 'waiting') db.run("UPDATE routine_runs SET detailJson = json_set(detailJson, '$.notBefore', '2026-12-22T12:30:00.000Z') WHERE status = 'waiting'");
+    const dump = () => JSON.stringify(db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").map(({ name }) => { try { return [name, db.all(`SELECT * FROM "${name}"`)]; } catch { return [name]; } }));
+    const before = dump(); const changes = () => db.get<{ n: number }>('SELECT total_changes() AS n')!.n;
+    const n = changes(); await pass(300 * 30_000); expect(changes()).toBe(n);
+    restart(); await pass(60_000); const m = changes(); await pass(300 * 30_000); expect(changes()).toBe(m);
+    expect(dump()).toBe(before); expect(waitingRuns(db)).toHaveLength(state === 'waiting' ? 1 : 0);
+  });
+});

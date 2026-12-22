@@ -13,6 +13,7 @@
  *  - the instance Pandesh started is quit and released; if it lingers, that pid (and only it) is ended, also on a timeout or
  *    when the user stops the turn.
  */
+import { WANTS_OPEN } from './taskCompletion';
 import { spawn, spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -258,10 +259,11 @@ export function officeRebuildRefusal(requestText: string, workspace: string | nu
 
 /**
  * A "reopen to check" after an Office tool already saved the file and read it back: open_app of the bare app starts an empty
- * Word or Excel that nobody closes, and open_local_file cannot show Office files (mission run 2026-12-13: Excel and Word were
- * left running after the turn). Returns the redirection, or null. Exported for tests.
+ * Word or Excel that nobody closes, and so would the file itself (mission run 2026-12-13: Excel and Word were left running after
+ * the turn). A person who asked to see the result ("… and open it") gets it opened. Returns the redirection, or null. Exported for tests.
  */
-export function officeReopenRefusal(toolName: string, args: Record<string, unknown>, calls: ReadonlyArray<{ tool: string; status: string; args?: unknown; result?: unknown }>): string | null {
+export function officeReopenRefusal(toolName: string, args: Record<string, unknown>, calls: ReadonlyArray<{ tool: string; status: string; args?: unknown; result?: unknown }>, request = ''): string | null {
+  if (toolName === 'open_local_file' && WANTS_OPEN.test(request)) return null;
   const done = calls.filter((c) => c.status === 'completed' && /^(?:office_app_edit|create_office_document)$/.test(c.tool) && !(c.result as { isError?: boolean } | undefined)?.isError);
   if (!done.length) return null;
   const outputs = done.map((c) => String((c.args as { output?: string } | undefined)?.output ?? '')).filter(Boolean);
