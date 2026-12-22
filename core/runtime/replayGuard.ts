@@ -16,6 +16,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
+import { externalActionDone, externalActionFingerprint } from '../domain/externalActionGuard';
 import { deliverableLedger, fileNamesIn } from './deliverableLedger';
 import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
 import { isBookkeepingTool } from './bookkeepingTools';
@@ -275,10 +276,17 @@ function filesOf(db: CoreDatabase, attemptId: string, tool: 'read_file' | 'write
     });
 }
 
-/** The file is as this call left or saw it: by its digest, or (none recorded) by its time. */
+/** The file is as this call left or saw it. The digest recorded with the call proves it; without one there is only the old evidence below. */
 function asItWas(call: FileCall, slackMs = 0): boolean {
   if (!call.finished) return false;
-  if (call.sha) { const now = fileSha256(call.file); if (now) return now === call.sha; }
+  const now = call.sha ? fileSha256(call.file) : null;
+  return now ? now === call.sha : notNewerThan(call, slackMs);
+}
+/**
+ * OLD EVIDENCE, weaker than a digest: the file's time is not later than the call. For calls recorded before digests were kept, and for files too
+ * large to hash. A program that keeps or sets back a file's time defeats it; nothing new should rely on it.
+ */
+function notNewerThan(call: FileCall, slackMs: number): boolean {
   try { return fs.statSync(call.file).mtimeMs <= call.at + slackMs; } catch { return false; }
 }
 
@@ -340,16 +348,16 @@ export function unreadEarlierWrite(db: CoreDatabase, attemptId: string, args: Re
 
 /**
  * The files that make a continued attempt's work complete although it wrote nothing itself, or none. All of it must hold: everything the
- * cut-off attempt wrote is unchanged on disk and was read again by this attempt; every file the brief names is one of those, or was
- * read (an input); and the deliverable ledger misses nothing. The names are checked besides the ledger, because it takes only the first
+ * cut-off attempt wrote is unchanged on disk and was read again by this attempt, whole, and is still as it was read; every file the brief
+ * names is one of those, or was read (an input) and has not changed since; and the deliverable ledger misses nothing. The names are checked besides the ledger, because it takes only the first
  * file of "create a.md and b.md". In doubt none: the step then stays "not done" and is shown with that caveat.
  */
 export function completeFromCutOff(db: CoreDatabase, attemptId: string, brief: string, workspaceRoot: string | null): string[] {
   const { left, lost } = earlierWrites(db, attemptId, workspaceRoot);
   if (!workspaceRoot || !left.length || lost.length) return [];
-  const read = new Set(filesOf(db, attemptId, 'read_file', workspaceRoot).map((x) => x.file));
-  if (!left.every((f) => read.has(f))) return [];
-  for (const id of predecessorChain(db, attemptId)) for (const x of filesOf(db, id, 'read_file', workspaceRoot)) read.add(x.file);
+  const reads = filesOf(db, attemptId, 'read_file', workspaceRoot);
+  if (!left.every((f) => reads.some((x) => x.file === f && x.whole && asItWas(x)))) return [];
+  const read = new Set([attemptId, ...predecessorChain(db, attemptId)].flatMap((id) => filesOf(db, id, 'read_file', workspaceRoot)).filter((x) => asItWas(x)).map((x) => x.file));
   const known = new Set([...left, ...read].map((f) => path.basename(f).toLowerCase()));
   if (!fileNamesIn(brief).every((name) => known.has(path.basename(name).toLowerCase()))) return [];
   const ledger = deliverableLedger({ requestText: brief, workspace: workspaceRoot, writtenFiles: left, unchangedFiles: left, turnStartMs: Date.now() });
@@ -413,8 +421,11 @@ export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot:
 export const RECONCILABLE_TOOLS: ReadonlySet<string> = new Set(['write_file']);
 /** Records in Core's own stores: reconcileOwnAction finds out whether an unfinished one exists, and a reworded repeat is recognised. */
 const OWN_RECORD_TOOLS: ReadonlySet<string> = new Set(['create_reminder', 'create_note', 'create_commitment', 'schedule_task']);
-/** External actions that are recognised in other words too (semanticallySame), so a finished one on record is not repeated by a reworded call. */
-const RECOGNISED_EXTERNAL_TOOLS: ReadonlySet<string> = new Set(['gmail_create_draft', 'calendar_create_event']);
+/**
+ * External actions Core puts on record when they are done (externalActionGuard, by connector and exact arguments) and also recognises in other
+ * words (semanticallySame), so a finished one is not repeated by a reworded call. A mail draft is not among them: it is not put on record.
+ */
+const RECOGNISED_EXTERNAL_TOOLS: ReadonlyMap<string, string> = new Map([['calendar_create_event', 'google_calendar']]);
 const COMMAND_TOOLS: ReadonlySet<string> = new Set(['run_checks', 'run_command']);
 /** A failure whose text says that nothing was done: something it needed was not there, or the call itself was not valid. */
 const NOTHING_DONE = /not found|does not exist|no such (?:file|tool)|ENOENT|\b(?:is|are) (?:required|missing|invalid)\b|invalid (?:argument|request|path)|not connected|NOT (?:DONE|WRITTEN|OPENED|MOVED|SENT|RUN)\b/i;
@@ -427,21 +438,27 @@ const END_NOT_SEEN = /timed? ?out|timeout|ECONNRESET|ECONNABORTED|EPIPE|socket h
  * tool is named here, also one nobody has listed (a custom agent's, a new one).
  *  - tools that only look (READ_TOOLS) and Pandesh's own bookkeeping;
  *  - file writes and Core's own records: Core looks at the real state, whatever the journal says;
- *  - a draft or an event that finished and is on record (externalActionGuard): its repeat is refused, also in other words;
+ *  - an event that finished and is itself on record, with these arguments (externalActionGuard): its repeat is refused, also in other words;
  *  - a command: only one that is known to read (isNonMutatingShellCommand);
  *  - everything else (sends, installs, moves, deletes, clicks, delegated work): never. The same call would be refused, but a model words
  *    it differently the second time. One that was refused, or whose failure says that nothing was done, does not count.
  */
 export function notSafeToRepeat(db: CoreDatabase, attemptId: string): string[] {
-  const recorded = (tool: string) => Boolean(db.get("SELECT 1 AS n FROM mutation_ledger WHERE attemptId = ? AND toolName = ? AND status = 'applied' AND path LIKE 'connector:%' LIMIT 1", [attemptId, tool]));
+  // Each call by its own arguments. (Not by attempt: the record sits on the helper attempt the connector call ran under.) Arguments too long to be kept prove nothing.
+  const onRecord = (tool: string, argsJson: string): boolean => {
+    try {
+      const args = JSON.parse(argsJson) as Record<string, unknown>;
+      return args.truncated !== true && externalActionDone(db, externalActionFingerprint(RECOGNISED_EXTERNAL_TOOLS.get(tool)!, tool, args)) !== null;
+    } catch { return false; }
+  };
   return namesOf(changingCalls(db, attemptId).filter((r) => {
     if (COMMAND_TOOLS.has(r.toolName)) return true;
     if (r.status === 'failed') return !NOTHING_DONE.test(r.said) || END_NOT_SEEN.test(r.said);
-    return !(r.status === 'succeeded' && RECOGNISED_EXTERNAL_TOOLS.has(r.toolName) && recorded(r.toolName));
+    return !(r.status === 'succeeded' && RECOGNISED_EXTERNAL_TOOLS.has(r.toolName) && onRecord(r.toolName, r.argsSummary));
   }));
 }
 
-interface ChangingCall { toolName: string; status: string; startedAt: string; command: string; said: string }
+interface ChangingCall { toolName: string; status: string; startedAt: string; argsSummary: string; command: string; said: string }
 const namesOf = (calls: ChangingCall[]) => [...new Set(calls.map((r) => r.toolName))];
 /** The calls of an attempt that changed something, or may have, and that Core can neither look up nor settle by itself. Refused calls are left out. */
 function changingCalls(db: CoreDatabase, attemptId: string): ChangingCall[] {
@@ -457,7 +474,7 @@ function changingCalls(db: CoreDatabase, attemptId: string): ChangingCall[] {
       try { command = String((JSON.parse(r.argsSummary) as { command?: unknown }).command ?? ''); } catch { /* too long to be kept: not known to read */ }
       if (isNonMutatingShellCommand(command)) return [];
     }
-    return [{ toolName: tool, status: r.status, startedAt: r.startedAt, command, said: `${said}\n${r.evidence ?? ''}` }];
+    return [{ toolName: tool, status: r.status, startedAt: r.startedAt, argsSummary: r.argsSummary, command, said: `${said}\n${r.evidence ?? ''}` }];
   });
 }
 
