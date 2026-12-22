@@ -223,7 +223,6 @@ import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
-import { announcesNextStep as announcesOwnNextStep, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, ordersOrAgrees } from './continuePush';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
@@ -232,6 +231,7 @@ import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import { coreLogLine, formatTurnVerdict } from './outcomeLog';
 import { buildTurnReceipt, getTurnReceipt, saveTurnReceipt, scopeNote, withScopeJudgement, type TurnReceipt } from './turnReceipt';
 import { localModelScopeJudge } from './scopeJudge';
+import { announcesNextStep as announcesOwnNextStep, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, ordersOrAgrees } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
