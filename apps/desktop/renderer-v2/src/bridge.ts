@@ -443,7 +443,7 @@ export interface CompanionView {
   focusDnd?: boolean; focusActive?: boolean;
   /** Bonus: the one-time drag-and-tap hint was dismissed; the page shows the hint until this is true. */
   hintDismissed?: boolean;
-  layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null } | null;
+  layout: { window: { x: number; y: number; width: number; height: number }; panda: { x: number; y: number }; panel: { x: number; y: number; width: number; height: number } | null; side: 'left' | 'right' | null; headroom: number } | null;
 }
 
 /** A panda avatar the host found (apps/desktop/src/host/avatarLibrary.ts). */

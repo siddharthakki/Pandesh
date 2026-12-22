@@ -8,6 +8,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, useSnapshot, type CompanionView } from '../bridge';
 import { Chat } from '../Chat';
+import { SpeechBubble } from './SpeechBubble';
 import { runFor, useRuns } from '../runStore';
 import { loadStage3d } from '../stage/loadStage3d';
 import type { AvatarEngine } from '../stage/engine/avatarEngine';
@@ -34,6 +35,7 @@ export function CompanionApp() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const chipsRef = useRef<HTMLDivElement>(null);
+  const hintXRef = useRef<HTMLButtonElement>(null);
   const engine = useRef<AvatarEngine | null>(null);
   const ignoring = useRef(true);
   const press = useRef<{ x: number; y: number; moved: number; dragged: boolean } | null>(null);
@@ -233,6 +235,8 @@ export function CompanionApp() {
     if (panel && clientX >= panel.left && clientX <= panel.right && clientY >= panel.top && clientY <= panel.bottom) return true;
     const chips = chipsRef.current?.getBoundingClientRect();
     if (chips && clientX >= chips.left && clientX <= chips.right && clientY >= chips.top && clientY <= chips.bottom) return true;
+    const x = hintXRef.current?.getBoundingClientRect();
+    if (x && clientX >= x.left && clientX <= x.right && clientY >= x.top && clientY <= x.bottom) return true;
     const c = canvasRef.current?.getBoundingClientRect();
     if (!c || !engine.current || clientX < c.left || clientX > c.right || clientY < c.top || clientY > c.bottom) return false;
     return engine.current.opaqueAt(clientX - c.left, clientY - c.top);
@@ -333,14 +337,14 @@ export function CompanionApp() {
           onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
           onContextMenu={(e) => { e.preventDefault(); void api.companionMenu?.(); }} />
         {status === 'error' ? <span className="pcomp-note" role="status">{problem}</span> : null}
-        {status === 'ready' && noticeText ? <span className="pcomp-note pcomp-hint" role="status">{noticeText}</span> : null}
         {word && status === 'ready' ? <span className="pcomp-state" aria-live="polite">{word}</span> : null}
         {mode === 'waiting' && status === 'ready' ? <span className="pcomp-badge" aria-hidden="true">!</span> : null}
-        {dragHintVisible(status === 'ready', view?.hintDismissed, view?.open) ? (
-          <div className="pcomp-howto" role="note">
-            <span>Drag me anywhere · tap me to say hi</span>
-            <button type="button" className="pcomp-howto-x" aria-label="Dismiss the drag-and-tap hint" onClick={dismissHintOnce}>✕</button>
-          </div>
+        {status === 'ready' && noticeText ? (
+          <SpeechBubble key={noticeText} role="status" headroom={layout?.headroom ?? 0}>{noticeText}</SpeechBubble>
+        ) : dragHintVisible(status === 'ready', view?.hintDismissed, view?.open) ? (
+          <SpeechBubble role="note" headroom={layout?.headroom ?? 0} onDismiss={dismissHintOnce} dismissLabel="Dismiss the drag-and-tap hint" dismissRef={hintXRef}>
+            <b>Tap me to say hi!</b><br />Drag me anywhere.
+          </SpeechBubble>
         ) : null}
       </div>
       {quickActionsVisible(view?.open) && layout ? (
