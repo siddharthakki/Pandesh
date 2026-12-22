@@ -527,7 +527,7 @@ describe('the lead\'s mission tools', () => {
     expect(agentEnum).not.toContain('chief');
     expect(agentEnum).not.toContain('voice');
     expect(agentEnum).not.toContain('support');
-    expect(start.description).toMatch(/operations: Files, apps, system health/);
+    expect(start.description).toMatch(/operations: Files \(sort, move, rename, copy\), apps, system health/);
     db.run("INSERT INTO agent_definitions (id, kind, version, definition, createdAt, updatedAt) VALUES ('operations', 'override', 2, ?, ?, ?)", [JSON.stringify({ enabled: false }), nowIso(), nowIso()]);
     expect(missionRoster(db).map((r) => r.id)).not.toContain('operations');
   });
@@ -591,6 +591,13 @@ describe('the lead\'s mission tools', () => {
     expect(mailboxSortStepRefusal('Measure free space on every drive.', ['read_file'])).toBeNull();
     expect(mailboxSortStepRefusal('Sort the inbox with gmail_plan_changes', ['gmail_plan_changes'])).toBeNull();
   });
+
+  it.each([
+    'Sort the 12 files in the folder "inbox" into four subfolders of "inbox".', "Sort 12 files in the 'inbox' folder by type.", 'In D:\\Work\\inbox there are 12 files. Organize them by extension.',
+    'Sort the files by type. There is no Gmail and no mailbox in this job; do not use any gmail tool.', 'Organise inbox/ into images and documents.',
+  ])('a folder called inbox is no mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).toBeNull(); });
+
+  it.each(['Sort my inbox.', 'Clean up the inbox and archive the newsletters.', 'Sort the inbox folder in Gmail by sender.', 'Archive old mail in the mailbox, not in Gmail.', 'Label everything in my Gmail inbox.'])('still a mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).not.toBeNull(); });
 
   it('reports status from the record, cancels and continues', async () => {
     const { start, manage, started, cancelled } = tools();

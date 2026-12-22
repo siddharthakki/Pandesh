@@ -47,10 +47,14 @@ export function missionRoster(db: CoreDatabase, knownToolNames?: readonly string
  */
 const MAILBOX_SORT_TOOLS = ['gmail_plan_changes', 'gmail_apply_plan'];
 const MAILBOX_SORT_INTENT = /\b(?:gmail|inbox|mailbox)\b[^.\n]{0,80}\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter|filter)\w*|\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter)\w*\b[^.\n]{0,80}\b(?:gmail|inbox|mailbox)\b/i;
+const INBOX_IS_A_FOLDER = /[\\/]inbox\b|\binbox[\\/]|\binbox["'”’`]?\s+(?:sub)?(?:folder|directory)\b|\b(?:folder|directory)\s+(?:named\s+|called\s+)?["'“‘`]?inbox\b/i;
 
 export function mailboxSortStepRefusal(brief: string, agentTools: readonly string[]): string | null {
   const names = MAILBOX_SORT_TOOLS.filter((t) => new RegExp(`\\b${t}\\b`).test(brief));
-  const needs = names.length > 0 || MAILBOX_SORT_INTENT.test(brief);
+  // A folder on disk may be called "inbox", and a brief that says "there is no email here" asks for none (live 2026-12-22: "sort the 12 files in
+  // the folder inbox" was refused three times, and a second, larger model was loaded for it).
+  const mail = (INBOX_IS_A_FOLDER.test(brief) ? brief.replace(/\binbox\b/gi, ' ') : brief).replace(/\b(?:no|not|never|without)\b[^.;:\n]{0,40}\b(?:gmail|mailbox)\b/gi, ' ');
+  const needs = names.length > 0 || MAILBOX_SORT_INTENT.test(mail);
   if (!needs) return null;
   const holds = (tool: string) => agentTools.some((p) => (p.endsWith('*') ? tool.startsWith(p.slice(0, -1)) : p === tool));
   if (MAILBOX_SORT_TOOLS.some(holds)) return null;

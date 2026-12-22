@@ -9479,7 +9479,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       finalReply = `${finalReply.trimEnd()}\n\n**Not fully compared:** ${evidenceLimits.join('; ')}.`;
     }
     // A file the request names as its output ("a note called rice_order.txt") must really exist at the end of the turn.
-    if (wholeFolderRequest && selectedWorkspace && !signal?.aborted) {
+    // (A mission started in this turn makes its files later; saying "not written" here would contradict the list that was just started.)
+    if (wholeFolderRequest && selectedWorkspace && !signal?.aborted && !missionStartedThisTurn) {
       const outputsMissing = () => requestedOutputFiles(requestText).filter((name) => (
         !folderLedger.writtenFiles().some((f) => path.basename(f).toLowerCase() === name.toLowerCase())
         && !fs.existsSync(path.join(selectedWorkspace, name))
