@@ -215,6 +215,7 @@ import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
+import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
@@ -1602,8 +1603,12 @@ export class PiAgentEngine implements EngineAdapter {
     // A scheduled run's message is the person's instruction inside guidance for the model. The model gets it whole (prompt, history);
     // everything here that asks what the PERSON wanted reads the instruction alone.
     const sentMessage = run.currentMessage ?? run.prompt;
-    const ctx: PiRunContext = personsRequest(sentMessage) === sentMessage ? run : { ...run, currentMessage: personsRequest(sentMessage) };
+    const fromScheduler = run.db.get<{ clientId: string }>('SELECT clientId FROM requests WHERE id = ?', [run.requestId])?.clientId === SCHEDULER_CLIENT_ID;
+    const asked = personsRequest(sentMessage, fromScheduler);
+    const ctx: PiRunContext = asked === sentMessage ? run : { ...run, currentMessage: asked };
     const { db, broadcaster, attemptId, requestId, conversationId, prompt, fenceToken, signal } = ctx;
+    /** `prompt` without the scheduler's guidance: for rules about what was asked. Only the model gets `prompt` itself. */
+    const askedPrompt = personsRequest(prompt, fromScheduler);
     const appInstallDir = path.resolve(process.cwd());
     const processCwd = process.cwd();
     const selectedWorkspace = ctx.workspaceRoot && fs.existsSync(ctx.workspaceRoot)
@@ -6295,7 +6300,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'note_request_memory_write_refused', {}, actor);
           return connectorText(NOTE_NOT_MEMORY, true);
         }
-        const added = inventedDates(String(args.value ?? args.fact ?? ''), `${requestText}\n${prompt}`);
+        const added = inventedDates(String(args.value ?? args.fact ?? ''), `${requestText}\n${askedPrompt}`);
         if (added.length) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_invented_date_refused', { tool: toolName, dates: added }, actor);
           return connectorText(`NOT DONE: the value adds ${added.join(', ')}, which the user did not say. Store the user's own words (e.g. "Thursday at 3 PM", not a calendar date you worked out) and call ${toolName} again.`, true);
@@ -6843,7 +6848,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
         try {
           const userTexts = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
           if (userTexts.length > 0 && userTexts[userTexts.length - 1] === sentMessage) userTexts.pop();
-          previousUserText = personsRequest(userTexts[userTexts.length - 1] ?? '');
+          // An earlier message only hints at which tools to offer; its origin is not looked up.
+          previousUserText = personsRequest(userTexts[userTexts.length - 1] ?? '', true);
           recentToolNames = db.all<{ toolName: string }>(
             `SELECT DISTINCT ti.toolName AS toolName FROM tool_invocations ti JOIN attempts a ON a.id = ti.attemptId
               WHERE a.requestId IN (SELECT id FROM requests WHERE conversationId = ? ORDER BY createdAt DESC LIMIT 4) AND a.id != ?`,
@@ -6942,7 +6948,7 @@ ${memoryWriteRulesText}` : '';
     // The latest request is authoritative: an open task is offered to the model only when the request refers to it.
     const isContinuation = isExplicitResumeRequest(requestText);
     const activeTask = selectRelevantTask(priorTaskOutcomes, requestText);
-    const promptMentionsNonWorkspace = NON_WORKSPACE_MARKERS.some(([, pattern]: readonly [string, RegExp]) => pattern.test(prompt));
+    const promptMentionsNonWorkspace = NON_WORKSPACE_MARKERS.some(([, pattern]: readonly [string, RegExp]) => pattern.test(askedPrompt));
     // "This project" / "here" / "how do I run it" refer to the SELECTED workspace. Resolve it from the real folder
     // before anything else: the persona-only shortcut below has no workspace and would answer as KarkeDikha.
     const projectInspection = isProjectInspectionRequest(requestText) && !suppliesItsOwnData(requestText) && !listsItsOwnItems(requestText);
@@ -10410,7 +10416,7 @@ ${screenCorrection}`;
       const unsourced = withholdUnsourcedLinksAfterWebDecline(
         finalReply,
         declineResults,
-        [requestText, ctx.currentMessage ?? '', prompt, ...toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => extractToolResultText(t.result))],
+        [requestText, ctx.currentMessage ?? '', askedPrompt, ...toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => extractToolResultText(t.result))],
       );
       if (unsourced.withheld.length) {
         finalReply = unsourced.text;
