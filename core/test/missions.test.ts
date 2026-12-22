@@ -528,7 +528,7 @@ describe('the lead\'s mission tools', () => {
     expect(agentEnum).not.toContain('chief');
     expect(agentEnum).not.toContain('voice');
     expect(agentEnum).not.toContain('support');
-    expect(start.description).toMatch(/operations: Files \(find, read, write, move, copy\), apps, system health/);
+    expect(start.description).toMatch(/operations: Files \(find, read, write, move, copy\), Office and PDF files, system health/);
     db.run("INSERT INTO agent_definitions (id, kind, version, definition, createdAt, updatedAt) VALUES ('operations', 'override', 2, ?, ?, ?)", [JSON.stringify({ enabled: false }), nowIso(), nowIso()]);
     expect(missionRoster(db).map((r) => r.id)).not.toContain('operations');
   });
@@ -622,6 +622,12 @@ describe('the lead\'s mission tools', () => {
     const tools = getAgentDefinition(db, 'operations').tools;
     for (const t of ['write_file', 'move_file', 'copy_file']) expect(tools).toContain(t);
   });
+
+  it.each([
+    'Archive the Gmail export: zip mail-2023.mbox and mail-2024.mbox into exports.zip', 'Clean up the mailbox.csv export: remove duplicate rows', 'Sort the rows of inbox.xlsx by date', "Organize the mailbox backup files by year",
+  ])('a file or an export of the mailbox is no mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).toBeNull(); });
+
+  it.each(['Archive the newsletters in my Gmail inbox', 'Clean up my mailbox', 'Export nothing, just label the mails in Gmail and archive the inbox'])('still the mailbox: %s', (brief) => { expect(mailboxSortStepRefusal(brief, ['read_file'])).not.toBeNull(); });
 
   it('reports status from the record, cancels and continues', async () => {
     const { start, manage, started, cancelled } = tools();
