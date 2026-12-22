@@ -11,6 +11,10 @@
  *  - the previous turn of this chat did not finish and did not think: the new message is most likely the retry.
  * Thinking is used at most once in a row for a failure: a deep turn that also fails does not make the next one deep,
  * so the cost cannot repeat on a loop of failures.
+ *
+ * The other local engines (OpenAI-compatible: llama-swap, Strata, LocalAI) have no `think` field. There the same decision
+ * picks the request's reasoning_effort: "low" on the fast lane, "medium" on the deep lane, never higher
+ * (piCloudTarget.localEngineReasoningEffort). The lane is recorded for those turns too, so "once in a row" holds there.
  */
 import type { CoreDatabase } from '../db/connection';
 

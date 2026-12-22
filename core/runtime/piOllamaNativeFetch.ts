@@ -240,7 +240,7 @@ export function onlyCompleteJsonValues(text: string): boolean {
 }
 
 /** A reply that is exactly one strict-JSON {"name", "arguments"} object (optionally in one code fence) naming an offered tool. */
-function singleInlineCall(text: string, offered: ReadonlySet<string>): { name: string; arguments: Record<string, unknown> } | null {
+export function singleInlineCall(text: string, offered: ReadonlySet<string>): { name: string; arguments: Record<string, unknown> } | null {
   const body = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
   try {
     const parsed = JSON.parse(body) as { name?: unknown; arguments?: unknown };

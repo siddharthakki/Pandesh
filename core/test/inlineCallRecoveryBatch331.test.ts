@@ -1,6 +1,9 @@
 /**
  * Build 331: a tool call the model WROTE AS TEXT (JSON object or <tool_call> markup) is never the user's answer on an
  * OpenAI-compatible engine. One re-prompt asks for a real call; a second text call ends the turn honestly.
+ *
+ * Since the transport recovers a reply that is nothing but a JSON call (openAiTextCallRecovery, as the Ollama transport
+ * does), the re-prompt is what remains for <tool_call> markup; the JSON cases below now run without a correction.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -69,7 +72,18 @@ async function turn(message = 'What is 2+3? Use the calculator.') {
 }
 
 describe('Build 331: a tool call written as text on an OpenAI-compatible engine', () => {
-  for (const [label, written] of [['a JSON object', JSON_CALL], ['<tool_call> markup', MARKUP_CALL]] as const) {
+  it('a JSON object is run by the transport: no correction, the call runs once', async () => {
+    script = (call) => (afterToolResult(call) !== null ? { text: 'The answer is 5.' } : { text: JSON_CALL });
+    const { reply, events, runs } = await turn();
+    expect(reply).toMatch(/5/);
+    expect(reply).not.toMatch(/"name"|<tool_call>/);
+    expect(runs).toBe(1);
+    expect(engine.calls).toHaveLength(2);
+    expect(events.some((e) => e.eventType === 'inline_tool_call_corrected')).toBe(false);
+    expect(events.some((e) => e.eventType === 'turn_unfinished')).toBe(false);
+  }, 60_000);
+
+  for (const [label, written] of [['<tool_call> markup', MARKUP_CALL]] as const) {
     it(`${label} gets one correction, then the native call runs once`, async () => {
       script = (call, n) => (afterToolResult(call) !== null ? { text: 'The answer is 5.' } : n <= 1 ? { text: written } : NATIVE);
       const { reply, events, runs } = await turn();
@@ -83,18 +97,24 @@ describe('Build 331: a tool call written as text on an OpenAI-compatible engine'
     }, 60_000);
   }
 
-  it('a text call to an offered tool with a missing required argument is corrected once, then the native call runs once', async () => {
-    script = (call, n) => (afterToolResult(call) !== null ? { text: 'The answer is 5.' } : n <= 1 ? { text: '{"name": "calculate", "arguments": {}}' } : NATIVE);
+  it('a text call to an offered tool with a missing required argument is told what is missing, then the call runs once', async () => {
+    let told = '';
+    script = (call, n) => {
+      const result = afterToolResult(call);
+      if (result !== null && /Validation failed/.test(result)) { told = result; return NATIVE; }
+      return result !== null ? { text: 'The answer is 5.' } : n <= 1 ? { text: '{"name": "calculate", "arguments": {}}' } : NATIVE;
+    };
     const { reply, events, runs } = await turn();
+    expect(told).toMatch(/Validation failed for tool "calculate"[\s\S]*expression/);
     expect(reply).toMatch(/5/);
     expect(reply).not.toMatch(/"name"/);
     expect(runs).toBe(1);
-    expect(events.filter((e) => e.eventType === 'inline_tool_call_corrected')).toHaveLength(1);
+    expect(events.some((e) => e.eventType === 'inline_tool_call_corrected')).toBe(false);
     expect(events.some((e) => e.eventType === 'turn_unfinished')).toBe(false);
   }, 60_000);
 
   it('two text tool calls in a row end the turn honestly: no tool runs, no raw call shown, not a success', async () => {
-    script = () => ({ text: JSON_CALL });
+    script = () => ({ text: MARKUP_CALL });
     const { att, reply, events, runs } = await turn();
     expect(engine.calls).toHaveLength(2);
     expect(runs).toBe(0);
@@ -135,7 +155,7 @@ describe('Build 331: a tool call written as text on an OpenAI-compatible engine'
 
   it('a model that keeps writing the call as text is asked once, not again: 2 model calls, nothing runs', async () => {
     let served = 0;
-    script = () => { served += 1; return { text: served % 2 ? JSON_CALL : MARKUP_CALL }; };
+    script = () => { served += 1; return { text: served % 2 ? MARKUP_CALL : `${MARKUP_CALL}\n` }; };
     const { reply, runs } = await turn();
     expect(engine.calls).toHaveLength(2);
     expect(served).toBe(2);
