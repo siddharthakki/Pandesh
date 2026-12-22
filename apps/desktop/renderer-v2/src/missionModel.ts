@@ -13,9 +13,9 @@ export interface StepView {
 }
 export interface MissionView {
   /** Set when the mission is a list that is worked through item by item. */
-  list?: { maxWorkMs: number; until: string | null } | null;
+  list?: { maxWorkMs: number; until: string | null; pauseRequested?: boolean } | null;
   id: string; conversationId: string; objective: string;
-  status: 'running' | 'completed' | 'completed_with_issues' | 'failed' | 'cancelled' | 'interrupted';
+  status: 'running' | 'completed' | 'completed_with_issues' | 'failed' | 'cancelled' | 'interrupted' | 'paused';
   workspaceRoot: string | null; resultSummary: string | null; reportMessageId: string | null; cancelRequestedAt: string | null;
   createdAt: string; updatedAt: string; completedAt: string | null;
   steps: StepView[]; agentNames: Record<string, string>;
@@ -56,18 +56,18 @@ export function listProgressLine(m: MissionView): string | null {
   const open = m.steps.filter(isOpenItem).length;
   const now = m.steps.find((s) => s.status === 'running');
   return [`${done} of ${total} done`, unchecked ? `${unchecked} not checked` : '', open ? `${open} open` : '',
-    m.status !== 'running' ? '' : m.cancelRequestedAt ? 'stopping' : now ? `working on: ${now.title}` : 'waiting to go on'].filter(Boolean).join(', ');
+    m.status !== 'running' ? '' : m.cancelRequestedAt ? 'stopping' : m.list.pauseRequested && now ? `pausing after: ${now.title}` : now ? `working on: ${now.title}` : 'waiting to go on'].filter(Boolean).join(', ');
 }
 
 export function canContinue(m: MissionView): boolean {
-  return m.status === 'failed' || m.status === 'cancelled' || m.status === 'interrupted' || (Boolean(m.list) && m.status === 'completed_with_issues' && m.steps.some((s) => !DONE.has(s.status)));
+  return m.status === 'failed' || m.status === 'cancelled' || m.status === 'interrupted' || m.status === 'paused' || (Boolean(m.list) && m.status === 'completed_with_issues' && m.steps.some((s) => !DONE.has(s.status)));
 }
 
 /** The card's first words: the phase the mission is in, never a guess about its content. */
 export function missionHeadline(m: MissionView): string {
   if (m.list) {
-    if (m.status === 'running') return m.pendingApprovals.length ? 'List · waiting for your OK' : m.cancelRequestedAt ? 'List · stopping' : 'List · working';
-    return { completed: 'List finished · every item checked', completed_with_issues: 'List worked through · points left', cancelled: 'List stopped by you', interrupted: 'List interrupted', failed: 'List stopped' }[m.status];
+    if (m.status === 'running') return m.pendingApprovals.length ? 'List · waiting for your OK' : m.cancelRequestedAt ? 'List · stopping' : m.list.pauseRequested ? 'List · pausing' : 'List · working';
+    return { completed: 'List finished · every item checked', completed_with_issues: 'List worked through · points left', cancelled: 'List stopped by you', interrupted: 'List interrupted', paused: 'List paused', failed: 'List stopped' }[m.status];
   }
   if (m.status === 'running') {
     if (m.pendingApprovals.length) return 'Mission · waiting for your OK';
@@ -140,7 +140,7 @@ export function visibleMissions(all: MissionView[], conversationId: string | nul
   const keepMs = 30 * 60_000;
   return all
     // This chat's own missions (running, or finished within the last half hour) and any mission anywhere that waits for a decision.
-    .filter((m) => (m.conversationId === conversationId && (m.status === 'running' || now - Date.parse(m.completedAt ?? m.updatedAt) < keepMs)) || (m.status === 'running' && m.pendingApprovals.length > 0))
+    .filter((m) => (m.conversationId === conversationId && (m.status === 'running' || m.status === 'paused' || now - Date.parse(m.completedAt ?? m.updatedAt) < keepMs)) || (m.status === 'running' && m.pendingApprovals.length > 0))
     .sort((a, b) => (a.status === 'running' ? 0 : 1) - (b.status === 'running' ? 0 : 1) || b.createdAt.localeCompare(a.createdAt))
     .slice(0, 3);
 }

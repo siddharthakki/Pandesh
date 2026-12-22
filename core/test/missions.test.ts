@@ -151,7 +151,7 @@ describe('mission record', () => {
     const again = reopenMission(db, m.id);
     expect(again.status).toBe('running');
     expect(again.steps.map((s) => s.status)).toEqual(['pending', 'pending']);
-    expect(() => reopenMission(db, m.id)).toThrow(/only a failed, cancelled or interrupted/);
+    expect(() => reopenMission(db, m.id)).toThrow(/only a failed, cancelled, paused or interrupted/);
   });
 
   it('continuing keeps the steps that already succeeded', () => {

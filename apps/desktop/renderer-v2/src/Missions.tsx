@@ -76,10 +76,10 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
   }, [anyRunning, conversationId]);
   useEffect(() => onDesktopEvent((e) => { if (e.kind === 'result' || e.kind === 'conversation_message' || e.kind === 'activity') void load(); }), [conversationId]);
 
-  const act = async (m: MissionView, action: 'missionCancel' | 'missionContinue') => {
+  const act = async (m: MissionView, action: 'missionCancel' | 'missionPause' | 'missionContinue') => {
     setBusy(m.id);
     setNote(null);
-    try { await api.household(action, { id: m.id }); await load(); setNote({ id: m.id, text: action === 'missionCancel' ? 'Stop requested. Steps that already finished are kept.' : 'Continuing from the first unfinished step.' }); }
+    try { await api.household(action, { id: m.id }); await load(); setNote({ id: m.id, text: action === 'missionCancel' ? 'Stop requested. Steps that already finished are kept.' : action === 'missionPause' ? 'The list pauses when the item it is on is finished.' : 'Continuing from the first unfinished step.' }); }
     catch (err) { setNote({ id: m.id, text: errorText(err), error: true }); }
     finally { setBusy(null); }
   };
@@ -142,6 +142,8 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
               </button>
               <span className="mission-meta">{listLine ? '' : `${progress.done}/${progress.total}`}{m.status === 'running' && quietMs > STALE_MS ? ` · no news for ${elapsed(quietMs)}` : ''}{elsewhere ? ' · other chat' : ''}</span>
               {m.status === 'running' && <button type="button" className="btn small" disabled={busy === m.id || Boolean(m.cancelRequestedAt)} onClick={() => void act(m, 'missionCancel')}>{m.cancelRequestedAt ? 'Stopping…' : 'Stop'}</button>}
+              {m.status === 'running' && m.list && !m.cancelRequestedAt && <button type="button" className="btn small" disabled={busy === m.id || m.list.pauseRequested} onClick={() => void act(m, 'missionPause')}>{m.list.pauseRequested ? 'Pausing…' : 'Pause after this item'}</button>}
+              {m.status === 'paused' && <button type="button" className="btn small" disabled={busy === m.id} onClick={() => void act(m, 'missionCancel')}>Stop</button>}
               {canContinue(m) && <button type="button" className="btn small" disabled={busy === m.id} onClick={() => void act(m, 'missionContinue')}>Continue</button>}
               {m.status !== 'running' && <button type="button" className="ghost-icon" title="Hide this card (the report stays in the chat)" aria-label="Hide mission card" onClick={() => setHidden({ ...hidden, [m.id]: true })}>×</button>}
             </header>

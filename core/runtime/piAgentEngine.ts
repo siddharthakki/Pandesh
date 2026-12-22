@@ -223,6 +223,7 @@ import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
+import { needsPriceSearch } from './priceSearchNeed';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
@@ -7345,13 +7346,6 @@ ${memoryWriteRulesText}` : '';
     }
 
 
-    function isProductResearchRequest(text: string): boolean {
-      if (carriesOwnFigures(text)) return false;
-      text = withoutPastedData(text);
-      return /\b(?:buy|buying|shop|shopping|price|prices|cheapest|offer|offers|deal|deals|discount|where to buy|retailer|retailers|kneading machine|kitchen machine|product)\b/i.test(text)
-        || (/\b(?:under|budget|for|cost)\s+(?:\d+|€|\$|eur|euro)\b/i.test(text) && /\b(?:machine|appliance|device|gadget|item|hardware)\b/i.test(text));
-    }
-
     function extractSearchQueryWithContext(userText: string): string {
       if (/\b(?:kneading machine|kitchen machine|laptop|monitor|phone|camera|headphones?|gpu|card|tablet)\b/i.test(userText) || userText.length > 35) {
         return userText;
@@ -9306,9 +9300,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         return listMessages(db, conversationId).some((m) => m.role === 'user' && carriesOwnFigures(String(m.content ?? '')));
       } catch { return false; }
     })();
+    // Where a price in the reply can have come from: this conversation and what the tools of this turn returned.
+    const priceSources = () => [fallbackMessage, ...(conversationId ? listMessages(db, conversationId).map((m) => String(m.content ?? '')) : []), ...toolCallsRecorded.map((t) => (typeof t.result === 'string' ? t.result : JSON.stringify(t.result ?? '')))];
     // A turn addressed to a specialist is that specialist's job: when the hand-off fails, the honest answer is that it
     // failed, not a web search with the user's request as the query.
-    if (fallbackAllowed && !requestedSpecialist && !handledByAnotherTool && !chatTextOnlyRequest && !conversationGaveFigures && isProductResearchRequest(fallbackMessage) && !signal?.aborted) {
+    if (fallbackAllowed && !requestedSpecialist && !handledByAnotherTool && !chatTextOnlyRequest && !conversationGaveFigures && needsPriceSearch(fallbackMessage, finalReply, priceSources()) && !signal?.aborted) {
       // Re-run M9: the governed research capability is web research too; ignoring it re-searched and re-prompted a
       // turn that had already answered from two real searches, and the 1-token re-answer replaced the real answer.
       const hasWebResearch = toolCallsRecorded.some(t => (t.tool === 'web_research' || t.tool === 'governed_research') && t.status === 'completed');

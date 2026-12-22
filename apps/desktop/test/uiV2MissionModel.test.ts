@@ -108,6 +108,25 @@ describe('the "could not load this chat" notice', () => {
   });
 });
 
+describe('a paused list', () => {
+  const list = { maxWorkMs: 1, until: null };
+  const items = [step({ status: 'succeeded' }), step({ id: 'b', idx: 1, title: 'Invoices', status: 'running' })];
+  it('says that it pauses after the item it is on, then that it is paused', () => {
+    const pausing = mission({ list: { ...list, pauseRequested: true }, steps: items });
+    expect(missionHeadline(pausing)).toBe('List · pausing');
+    expect(listProgressLine(pausing)).toBe('1 of 2 done, pausing after: Invoices');
+    const paused = mission({ status: 'paused', list, steps: [items[0], step({ id: 'b', idx: 1 })] });
+    expect(missionHeadline(paused)).toBe('List paused');
+    expect(listProgressLine(paused)).toBe('1 of 2 done');
+    expect(canContinue(paused)).toBe(true);
+  });
+  it('stays on screen until the person continues or stops it', () => {
+    const paused = mission({ status: 'paused', list, steps: items, updatedAt: '2026-11-15T10:00:00.000Z' });
+    expect(visibleMissions([paused], 'c1', NOW)).toHaveLength(1);
+    expect(visibleMissions([{ ...paused, status: 'failed' }], 'c1', NOW)).toHaveLength(0);
+  });
+});
+
 describe('mission clock', () => {
   it('charges a resumed mission only for the time its running steps have been running, not since it was created', () => {
     const m = mission({ createdAt: '2026-11-14T10:00:00.000Z', updatedAt: '2026-11-16T10:00:40.000Z', steps: [step({ status: 'running', startedAt: '2026-11-16T10:00:08.000Z' }), step({ id: 'b', idx: 1, status: 'running', startedAt: '2026-11-16T10:00:30.000Z' })] });
