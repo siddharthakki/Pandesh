@@ -53,7 +53,12 @@ describe('phone access is off unless the person (or an existing paired phone) sa
     };
     const files = [...walk(path.join(__dirname, '../src')), ...walk(path.join(__dirname, '../../../core')), ...walk(path.join(__dirname, '../../../src'))]
       .filter((f) => /['"]0\.0\.0\.0['"]/.test(fs.readFileSync(f, 'utf8'))).map((f) => path.basename(f)).sort();
-    expect(files).toEqual(['companionServer.ts', 'mobileServer.ts']);
+    // engineDiscovery.ts only reads such an address out of another program's settings and turns it into this PC's own; it opens nothing.
+    expect(files).toEqual(['companionServer.ts', 'engineDiscovery.ts', 'mobileServer.ts']);
+    const discovery = fs.readFileSync(path.join(__dirname, '../../../core/runtime/setup/engineDiscovery.ts'), 'utf8');
+    expect(discovery).toMatch(/'0\.0\.0\.0': '127\.0\.0\.1'/);
+    expect(discovery.match(/0\.0\.0\.0/g)).toHaveLength(1);
+    expect(discovery).not.toMatch(/\.listen\(|createServer/);
     expect(src('../src/host/mobileServer.ts')).toMatch(/options\.host \?\? '127\.0\.0\.1'/);
     expect(fs.readFileSync(path.join(__dirname, '../../../core/api/companionServer.ts'), 'utf8')).toMatch(/enabled: false, bind: 'loopback'/);
   });
