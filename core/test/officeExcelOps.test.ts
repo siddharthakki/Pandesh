@@ -111,6 +111,15 @@ describe('changing the person\'s own workbook (replace_source)', () => {
     expect(left()).toEqual(['sales.xlsx']);
     expect(fs.readdirSync(path.join(dir, 'data', 'undo-before'))).toEqual([]);
   });
+  it('a copy that failed its check may be written again under its name; one that was fine may not', async () => {
+    let ok = false; const out = path.join(dir, 'copy.xlsx');
+    const a = createDocumentToolsAdapter({ officeRun: async (job) => { fs.writeFileSync(job.output, 'x'); return { ok, output: '', category: 'c', result: null }; } });
+    const go = () => a.run({ id: '1', name: 'office_app_edit', arguments: { ...args, replace_source: undefined, source: file, output: out } } as never, { cwd: dir } as never);
+    expect((await go()).status).toBe('failed');
+    ok = true;
+    expect((await go()).status).toBe('succeeded');
+    expect((await go()).output).toMatch(/already exists and was left unchanged/);
+  });
   it('without being asked for, the source is never the output; and there is no card for what cannot happen', () => {
     const a = adapter();
     expect(a.precheck!('office_app_edit', { ...args, replace_source: undefined, source: file, output: file })).toMatch(/give the NEW file.*replace_source: true/);

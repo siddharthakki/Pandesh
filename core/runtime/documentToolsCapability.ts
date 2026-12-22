@@ -598,8 +598,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const job: OfficeJob = { app, output: inspect ? '' : output, operations: ops, ...(source ? { source } : {}), ...(args.visible === true ? { visible: true } : {}), ...(inspect ? { inspect: true } : {}) };
     // Chat run 2026-12-13 (round 2): "show me" on a deck that already existed came with restated operations and no output.
     if (source && !output && ops.length > 0 && (args.show === true || args.visible === true)) return { problem: `to show ${path.basename(source)} on the screen as it is, call office_app_edit with only {app, source, show: true} and no operations; to change it, also give "output" (the new file)` };
-    // A copy this chat saved earlier (also one whose check failed) may be written again.
-    const problem = officeJobProblem(job, { overwrite: args.overwrite === true || (Boolean(output) && madeHere(output)) });
+    // A copy whose check failed may be written again under its name.
+    const problem = officeJobProblem(job, { overwrite: args.overwrite === true || (Boolean(output) && failedHere.has(fileKey(output))) });
     return problem ? { problem } : { job };
   }
 
@@ -611,6 +611,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
    */
   const ownOffice = new Map<string, Map<string, { shown: boolean }>>();
   const fileKey = (p: string) => path.resolve(p).toLowerCase();
+  /** New files Pandesh saved whose check failed. Never one that existed before, nor one that was fine: the person may have changed it. */
+  const failedHere = new Set<string>();
   const madeHere = (p: string) => [...ownOffice.values()].some((m) => m.has(fileKey(p)));
   const ownIn = (conv: string) => { let m = ownOffice.get(conv); if (!m) { m = new Map(); ownOffice.set(conv, m); } return m; };
 
@@ -708,8 +710,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const existed = Boolean(built.job.output) && fs.existsSync(built.job.output);
     try { fs.mkdirSync(path.dirname(built.job.output || built.job.source || '.'), { recursive: true }); } catch { return failure(`the folder "${path.dirname(built.job.output)}" could not be created`, 'office_app_failed'); }
     const r = await (options.officeRun ?? runOfficeJob)(built.job, { signal: ctx?.signal });
-    // A copy that failed its check is Pandesh's own and may be written again under its name.
-    if (!r.ok && !inPlace && !existed && built.job.output && fs.existsSync(built.job.output)) own.set(fileKey(built.job.output), { shown: false });
+    if (built.job.output && !inPlace) { if (r.ok) failedHere.delete(fileKey(built.job.output)); else if (!existed && fs.existsSync(built.job.output)) failedHere.add(fileKey(built.job.output)); }
     let output = r.output;
     let finalFile = built.job.output;
     if (inPlace && r.ok) {
