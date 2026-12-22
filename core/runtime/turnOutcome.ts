@@ -419,6 +419,25 @@ export function asksToRunChecks(text: string): boolean {
   return /\b(?:tests?|unit[- ]?tests?|test\s+suite|pytest|vitest|jest|mocha|checks?)\b/i.test(String(text ?? ''));
 }
 
+/**
+ * office_app_edit calls that only looked: they are reading, not work. Either Core read the file for the call, or a QUESTION made
+ * the model send a call that names no result file (refused, nothing written) and it then read that same file (live 2026-12-22:
+ * a right summary was marked FAILED for it). When the words ask for a change, a refused call stays a failure.
+ */
+export function officeLook(call: TurnToolCall, calls: readonly TurnToolCall[], request: string): boolean {
+  if (call.tool !== 'office_app_edit') return false;
+  const args = (call.args ?? {}) as { source?: unknown; output?: unknown; replace_source?: unknown };
+  if (OFFICE_READ.test(resultText(call.result))) return true;
+  if (ASKS_CHANGE.test(request.replace(/[a-z]:[\\/][^\s"']*|\S+\.\w{3,4}\b/gi, ' ')) || args.output || args.replace_source || typeof args.source !== 'string') return false;
+  const name = (p: unknown) => String(p ?? '').replace(/^.*[\\/]/, '').toLowerCase();
+  const wanted = name(args.source);
+  return calls.slice(calls.indexOf(call) + 1).some((c) => c.tool === 'read_file' && c.status === 'completed' && !(c.result as ToolResultShape | undefined)?.isError
+    && name((c.args as { filePath?: unknown; path?: unknown } | undefined)?.filePath ?? (c.args as { path?: unknown } | undefined)?.path) === wanted);
+}
+const ASKS_CHANGE = /(?<![a-zäöüß])(?:chang|correct|fix|add|append|updat|set|insert|remov|delet|renam|replac|edit|modif|writ|sav|creat|mak|fill|format|sort|mov|put|enter|cop|convert|clear|highlight|änder|korrigier|füg|ersetz|lösch|speicher|erstell|schreib|trag|setz)/i;
+/** How documentToolsCapability answers a look at a file. */
+const OFFICE_READ = /^Read [^\n]+ from disk; nothing was changed, and no Office app was started\./;
+
 export interface JudgedTurn {
   state: JudgedState;
   /** A short machine-readable cause, e.g. 'advice_instead_of_action', 'verification_failed'. */

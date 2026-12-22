@@ -44,6 +44,22 @@ it('a look at a workbook gives its content with no card, and starts no Excel', a
   expect(fs.readFileSync(full).equals(before)).toBe(true);
 }, 90_000);
 
+it('a question is answered although the first call was nonsense; a change that was asked for and refused is not done', async () => {
+  const nonsense = (f: string) => ({ app: 'excel', source: f, operations: [{ op: 'set_cell', sheet: 'Sheet1', value: 'Summarize this workbook' }] });
+  const run = async (ask: string, reply: string) => {
+    let step = 0; let full = '';
+    h = await createPiHarness({ capabilities: [createDocumentToolsAdapter({ browserBin: null })], script: () => { step += 1; return step === 1 ? OFFER_FAKE_TOOLS : step === 2 ? { tool: { name: 'office_app_edit', args: nonsense(full) } } : step === 3 ? { tool: { name: 'read_file', args: { filePath: full } } } : { text: reply }; } });
+    full = path.join(h.workspace, 'sales.xlsx'); await workbook(full);
+    const t = await h.run(ask.replace('FILE', full)); await h.close(); h = undefined;
+    return t;
+  };
+  const asked = await run('Which region sold best in FILE?', 'North sold best with 5,672.80.');
+  expect(asked.approvals).toEqual([]); expect(asked.outcome.state).toBe('answered');
+  const change = await run('Change cell A1 in FILE to Area', 'The workbook has a Summary sheet with North and South.');
+  expect(change.outcome.state).toBe('failed');
+  expect((await run('Please correct the region in FILE', 'It has North and South.')).outcome.state).toBe('failed');
+}, 120_000);
+
 it('the same by file name only, and for a Word document', async () => {
   const x = await turn('sales.xlsx', workbook, () => ({ app: 'excel', source: 'sales.xlsx', operations: [] }));
   expect(x.t.approvals).toEqual([]); expect(x.seen).toContain('North\t5672.8');
