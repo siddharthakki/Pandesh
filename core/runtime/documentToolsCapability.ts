@@ -892,7 +892,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
           type: 'object',
           properties: {
             output: { type: 'string', description: 'The file to write (.docx, .xlsx or .pptx); relative to the selected folder or a full path.' },
-            title: { type: 'string', description: 'Document or deck title. For Excel it is a file property, not a cell: a heading the person should see is a row in "sheets".' },
+            title: { type: 'string', description: 'Document or deck title. For Excel it is saved with the file: the rows stay in the cells the person named, and no row is added for the title.' },
             blocks: { type: 'array', description: 'Word content in order. Each: {type: heading|paragraph|bullets|numbered|table, text?, level? (1-3, headings), items? (bullets/numbered), rows? (table: first row is the header)}.', items: { type: 'object' } },
             sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions and other sheets, such as VLOOKUP(A2,Products!A:C,3,FALSE), are calculated by Excel when it is installed, and the results are in the answer; a formula that fills several cells, such as SORT or FILTER, needs the cells under and beside it empty). Row 1 is the header.', items: { type: 'object' } },
             slides: { type: 'array', description: 'PowerPoint slides. Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },

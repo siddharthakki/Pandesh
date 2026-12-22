@@ -315,7 +315,8 @@ export async function writeXlsx(file: string, sheets: SheetInput[], title?: stri
   }
   facts.unshift(`${sheets.length} sheet(s), ${formulas} formula(s), ${checked} formula result(s) recomputed by Pandesh and matching`);
   if (title && back.title !== title) problems.push(`the title property is "${String(back.title ?? '')}", expected "${title}"`);
-  else if (title) facts.push(`title "${title}" stored in the file's properties, not on a sheet`);
+  // Said as something finished: "not on a sheet" made a model write a good workbook again with the title in A1, every row lower (2026-12-22).
+  else if (title) facts.push(`the title "${title}" is saved with the file; that is complete, and the cells stay as they are`);
   if (unchecked.length) facts.push(uncheckedFact(unchecked));
   return { file, kind: 'xlsx', bytes: fs.statSync(file).size, verified: problems.length === 0, problems: problems.slice(0, 12), facts, ...(unchecked.length ? { unchecked } : {}), ...(unknown.length ? { unknown } : {}) };
 }

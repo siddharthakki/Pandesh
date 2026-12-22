@@ -135,7 +135,7 @@ describe('Office files Pandesh writes and reads back (Build 256)', () => {
   it('writes an Excel budget whose formula results are stored and recomputed on read-back', async () => {
     const titled = await writeXlsx(path.join(dir, 'titled.xlsx'), [{ name: 'S', rows: [['a', 1]] }], 'Q4 "Müller & Söhne" <plan>');
     expect(titled.problems).toEqual([]);
-    expect(titled.facts.join('\n')).toContain('Q4 "Müller & Söhne" <plan>" stored in the file\'s properties, not on a sheet');
+    expect(titled.facts.join('\n')).toContain('the title "Q4 "Müller & Söhne" <plan>" is saved with the file; that is complete, and the cells stay as they are');
     const r = await writeXlsx(path.join(dir, 'budget.xlsx'), [{ name: 'Budget', rows: [
       ['Item', 'Cost'], ['Rent', 900], ['Food', 320.5], ['Total', { formula: '=SUM(B2:B3)' }], ['Per week', { formula: 'ROUND(B4/4.33,2)' }], ['Lookup', { formula: 'VLOOKUP("Rent",A2:B3,2,FALSE)' }],
     ] }]);
