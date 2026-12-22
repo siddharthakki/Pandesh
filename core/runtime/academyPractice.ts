@@ -45,6 +45,8 @@ export interface PracticeDeps {
   askModel(input: { system: string; user: string; schema: unknown }): Promise<unknown>;
   /** Why practice must stop now, or null. Asked before every turn (and during one, by the runner). */
   gate(): string | null | Promise<string | null>;
+  /** Asked before every turn, after the gate: practice runs for hours unattended, so the graphics card cools down in between. */
+  cool?(): Promise<void>;
   /** The local model every run of this practice uses: results of two models are never mixed. */
   model: string;
   now(): Date;
@@ -137,7 +139,7 @@ export function toolsOf(turn: TurnRecord): WorkflowStep[] {
   return [...seen.values()];
 }
 
-export async function practiseFamily(input: { dataDir: string; family: ExerciseFamily; deps: PracticeDeps; limits: PracticeLimits; /** False: a skill that passed both exams waits as a draft for the person. */ mayPromote: boolean; /** A draft someone else wrote (in the drafts folder, with its workflow.json): it takes the same exams, without training or a lesson. */ /** Only measure: this many throwaway draws without a skill, nothing learned. */ measure?: number; candidate?: { dir: string; skill: NonNullable<PracticeReport['skill']> }; families?: readonly ExerciseFamily[] }): Promise<PracticeReport> {
+export async function practiseFamily(input: { dataDir: string; family: ExerciseFamily; deps: PracticeDeps; limits: PracticeLimits; /** False: a skill that passed both exams waits as a draft for the person. */ mayPromote: boolean; /** A draft someone else wrote (in the drafts folder, with its workflow.json): it takes the same exams, without training or a lesson. */ /** Only measure: this many throwaway draws without a skill, nothing learned. */ measure?: number; /** ... leaving out the first so many, to go on with a measurement that was stopped. */ measureSkip?: number; candidate?: { dir: string; skill: NonNullable<PracticeReport['skill']> }; families?: readonly ExerciseFamily[] }): Promise<PracticeReport> {
   const { dataDir, family, deps, limits } = input;
   const started = deps.now(); const deadline = started.getTime() + limits.maxMinutes * 60_000;
   const runs: PracticeRun[] = []; const refusedLessons: string[] = []; const worded: PracticeReport['worded'] = [];
@@ -148,7 +150,7 @@ export async function practiseFamily(input: { dataDir: string; family: ExerciseF
   const stop = async (): Promise<string | null> => (await deps.gate()) ?? (deps.now().getTime() >= deadline ? `the time limit of ${limits.maxMinutes} min is reached` : runs.length - resumedRuns >= limits.maxTurns ? `the limit of ${limits.maxTurns} turns is reached` : null);
 
   const run = async (ex: Exercise, phase: PracticeRun['phase'], which: PracticeRun['arm'], candidate: { dir: string; supersedes: string | null } | null): Promise<{ turn: TurnRecord; check: { ok: boolean; problems: string[]; missed?: string[] } } | string> => {
-    const why = await stop(); if (why) return why;
+    const why = (await stop()) ?? (deps.cool ? (await deps.cool(), await stop()) : null); if (why) return why;
     const folder = deps.folder(ex.id);
     try {
       ex.setup(folder.path);
@@ -161,7 +163,7 @@ export async function practiseFamily(input: { dataDir: string; family: ExerciseF
   };
 
   if (input.measure) {
-    for (const seed of CALIBRATE.slice(0, input.measure)) { const r = await run(family.draw(seed), 'measure', 'without', null); if (typeof r === 'string') return finish('stopped', r); }
+    for (const seed of CALIBRATE.slice(input.measureSkip ?? 0, (input.measureSkip ?? 0) + input.measure)) { const r = await run(family.draw(seed), 'measure', 'without', null); if (typeof r === 'string') return finish('stopped', r); }
     return finish('only_measured', `${runs.filter((r) => r.ok).length} of ${runs.length} right without a skill`);
   }
   const checkpointFile = path.join(dataDir, 'academy', `checkpoint-practice-${family.id}.json`);

@@ -21,6 +21,7 @@ import { listLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily } from './academyExercises';
 import { DEFAULT_PRACTICE_LIMITS, practiseFamily, PRACTICE_LIMIT_CAPS, PRACTICE_TOOLS, type PracticeDeps, type PracticeLimits, type PracticeReport, type TurnCall, type TurnRecord } from './academyPractice';
 import { defaultGpuBusy } from './academyRoutine';
+import { waitForCoolGpu, type GpuInfo } from './hardwareCapacity';
 import { engineAwareChat } from './inference/engineChat';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
 
@@ -29,6 +30,8 @@ const SETTING_KEY = 'academy.practice';
 const TURN_LIMIT_MS = 6 * 60_000;
 /** How long after the person's last message practice may start. */
 const QUIET_MS = 5 * 60_000;
+/** The card may reach 70 degrees at most (owner, 2026-12-22): the next turn waits until it is at this or below. */
+const COOL_BELOW = 64;
 
 export interface PracticeSetting { enabled: boolean; changedBy: string | null; updatedAt: string }
 export function getPracticeSetting(db: CoreDatabase): PracticeSetting {
@@ -43,6 +46,8 @@ export interface PracticeRunnerOptions {
   /** The local model a turn runs on (the person's current choice), or null when none can be used. */
   model: () => string | null;
   gpuBusy?: () => string | null | Promise<string | null>;
+  /** The graphics card's reading, for its temperature. */
+  gpu?: () => Promise<GpuInfo | null>;
   askModel?: PracticeDeps['askModel'];
   home?: string;
   pollMs?: number;
@@ -112,7 +117,7 @@ export class AcademyPractice {
   }
 
   /** Starts one family in the background. Throws when it may not start; the result is in status() and in the report file. */
-  start(input: { family: string; /** The learned draft to examine; without one Pandesh practises and writes its own (or goes on with an unfinished exam). */ draft?: string; /** Only measure this many throwaway draws. */ measure?: number; limits?: Partial<PracticeLimits>; /** Start although the person wrote less than five minutes ago (they asked for it just now). */ now?: boolean }): { family: string; done: Promise<PracticeReport> } {
+  start(input: { family: string; /** The learned draft to examine; without one Pandesh practises and writes its own (or goes on with an unfinished exam). */ draft?: string; /** Only measure this many throwaway draws. */ measure?: number; measureSkip?: number; limits?: Partial<PracticeLimits>; /** Start although the person wrote less than five minutes ago (they asked for it just now). */ now?: boolean }): { family: string; done: Promise<PracticeReport> } {
     const refuse = (message: string): never => { throw new CoreError('conflict', message); };
     const family = exerciseFamily(input.family);
     if (!family) throw new CoreError('invalid_request', `practice must be one of ${EXERCISE_FAMILIES.map((f) => f.id).join(', ')}`);
@@ -136,9 +141,10 @@ export class AcademyPractice {
       askModel: this.o.askModel ?? ((q) => this.ask(q, model!)),
       // Asked between turns, when Pandesh's own model is idle: other work on the card then shows.
       gate: async () => this.inTheWay(startedMs) ?? (await (this.o.gpuBusy ?? defaultGpuBusy)()) ?? this.inTheWay(startedMs),
+      cool: () => waitForCoolGpu({ below: COOL_BELOW, stop: () => Boolean(this.running?.stopReason), ...(this.o.gpu ? { probe: this.o.gpu } : {}) }),
       now: () => new Date(), model: model!,
     };
-    const done = practiseFamily({ dataDir: this.o.dataDir, family, deps, limits: { maxTurns: limit('maxTurns'), maxMinutes: limit('maxMinutes') }, mayPromote: mode !== 'review', ...(draft ? { candidate: { dir: draft.dir, skill: { id: draft.id, version: draft.workflow.version, replaces: draft.workflow.supersedes ?? null } } } : {}), ...(input.measure ? { measure: Math.min(10, Math.max(1, Math.floor(input.measure))) } : {}) })
+    const done = practiseFamily({ dataDir: this.o.dataDir, family, deps, limits: { maxTurns: limit('maxTurns'), maxMinutes: limit('maxMinutes') }, mayPromote: mode !== 'review', ...(draft ? { candidate: { dir: draft.dir, skill: { id: draft.id, version: draft.workflow.version, replaces: draft.workflow.supersedes ?? null } } } : {}), ...(input.measure ? { measure: Math.min(10, Math.max(1, Math.floor(input.measure))), measureSkip: Math.max(0, Math.floor(input.measureSkip ?? 0)) } : {}) })
       .then((report) => { this.last = report; this.writeReport(report); return report; })
       .finally(() => { this.running = null; });
     done.catch((err) => console.error(`[karkedikha-core ${new Date().toISOString()}] academy practice ${family.id} failed:`, err instanceof Error ? err.message : err));

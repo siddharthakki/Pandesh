@@ -14,6 +14,7 @@ import { beginPracticeTurn, practiceTurn } from '../platform/skills/practiceTurn
 import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillService';
 import { listLearned, rollbackLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily, type Exercise } from '../runtime/academyExercises';
+import { parseNvidiaSmi, waitForCoolGpu } from '../runtime/hardwareCapacity';
 import { callKinds, describeRun, practiseFamily, PRACTICE_TOOLS, type PracticeDeps, type TurnRecord } from '../runtime/academyPractice';
 import { AcademyPractice, cleanPractice, PRACTICE_ACTOR } from '../runtime/academyPracticeRunner';
 import { gpuBusyWith } from '../runtime/academyRoutine';
@@ -257,6 +258,11 @@ describe('practise, decide, reuse', () => {
     expect(listLearned(dir)[0]).toMatchObject({ location: 'draft', workflow: { practice: { status: 'rejected' } } });
     expect((await selectSkillsForTurn(dir, FAMILY.draw(77).prompt, { workspaceOpen: true, db }))?.ids ?? []).not.toContain('practice-compare-folders');
   });
+  it('the graphics card cools down before a turn; an unknown temperature, a stop or five minutes end the wait', async () => {
+    const wait = async (temps: Array<number | undefined>, stop?: () => boolean) => { let slept = 0; let i = 0; await waitForCoolGpu({ below: 64, stop, sleep: async (ms) => { slept += ms; }, probe: async () => ({ name: 'x', totalVramMb: 1, freeVramMb: 1, temperature: temps[Math.min(i++, temps.length - 1)] }) }); return slept / 2_000; };
+    expect(await wait([60])).toBe(0); expect(await wait([70, 66, 64])).toBe(2); expect(await wait([undefined])).toBe(0); expect(await wait([80], () => true)).toBe(0); expect(await wait([80])).toBe(150);
+    expect(parseNvidiaSmi('RTX, 24576, 1000, 98, 70')).toMatchObject({ utilization: 98, temperature: 70 }); expect(parseNvidiaSmi('RTX, 24576, 1000, 98, [N/A]')).not.toHaveProperty('temperature');
+  });
   it('measuring runs throwaway draws without a skill and learns nothing', async () => {
     const d = deps(({ n }) => n % 2 === 0); const r = await practiseFamily({ dataDir: dir, family: FAMILY, deps: d, limits: { maxTurns: 40, maxMinutes: 60 }, mayPromote: true, measure: 4 });
     expect(r).toMatchObject({ outcome: 'only_measured', reason: '2 of 4 right without a skill' }); expect(d.asked).toHaveLength(0); expect(listLearned(dir)).toHaveLength(0);
@@ -370,7 +376,7 @@ describe('GPU gate', () => {
 
 describe('the runner', () => {
   const executor = (work: (attemptId: string) => Promise<void> | void) => { const live = new Set<string>(); const cancelled = new Set<string>(); return { live, cancelled, cancel: (id: string) => { cancelled.add(id); }, isExecuting: (id: string) => live.has(id), activeCount: () => live.size, execute: async (id: string) => { live.add(id); try { await work(id); } finally { live.delete(id); } } }; };
-  const make = (ex: ReturnType<typeof executor>, over: Partial<ConstructorParameters<typeof AcademyPractice>[0]> = {}) => new AcademyPractice({ db, dataDir: dir, home: path.join(dir, 'home'), executor: ex, model: () => 'local-test', gpuBusy: () => null, askModel: async () => GOOD, pollMs: 5, ...over });
+  const make = (ex: ReturnType<typeof executor>, over: Partial<ConstructorParameters<typeof AcademyPractice>[0]> = {}) => new AcademyPractice({ db, dataDir: dir, home: path.join(dir, 'home'), executor: ex, model: () => 'local-test', gpuBusy: () => null, gpu: async () => null, askModel: async () => GOOD, pollMs: 5, ...over });
   beforeEach(() => { fs.mkdirSync(path.join(dir, 'home')); });
 
   it('is off by default and starts nothing it may not start', () => {

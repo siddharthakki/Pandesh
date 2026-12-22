@@ -12,7 +12,7 @@
 import { execFile } from 'node:child_process';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 
-export interface GpuInfo { name: string; totalVramMb: number; freeVramMb: number; /** Percent, when the driver says. */ utilization?: number }
+export interface GpuInfo { name: string; totalVramMb: number; freeVramMb: number; /** Percent, when the driver says. */ utilization?: number; /** Degrees Celsius, when the driver says. */ temperature?: number }
 
 /** A resident chat/coding model plus its KV cache is budgeted at ~20 GB of VRAM: a 24 GB card carries one such workload. */
 export const VRAM_PER_GPU_WORKLOAD_MB = 20 * 1024;
@@ -36,7 +36,7 @@ export const nvidiaSmiQuery: GpuQuery = (timeoutMs) => {
     const timer = setTimeout(() => done({ out: null, timedOut: true }), timeoutMs + 250);
     timer.unref?.();
     try {
-      const child = execFile('nvidia-smi', ['--query-gpu=name,memory.total,memory.free,utilization.gpu', '--format=csv,noheader,nounits'],
+      const child = execFile('nvidia-smi', ['--query-gpu=name,memory.total,memory.free,utilization.gpu,temperature.gpu', '--format=csv,noheader,nounits'],
         { encoding: 'utf8', timeout: timeoutMs, windowsHide: true, env: createSanitizedChildEnvironment() },
         (err, stdout) => done(err ? { out: null, timedOut: Boolean((err as { killed?: boolean }).killed) } : { out: String(stdout ?? ''), timedOut: false }));
       child.once('close', () => markExited());
@@ -65,11 +65,20 @@ export function setGpuQueryForTests(q: GpuQuery | null, boundMs = QUERY_TIMEOUT_
 export function parseNvidiaSmi(csv: string): GpuInfo | null {
   const line = csv.split(/\r?\n/).map(l => l.trim()).find(Boolean);
   if (!line) return null;
-  const [name, total, free, util] = line.split(',').map(s => s.trim());
+  const [name, total, free, util, temp] = line.split(',').map(s => s.trim());
   const totalVramMb = Number(total);
   const freeVramMb = Number(free);
   if (!name || !Number.isFinite(totalVramMb) || totalVramMb <= 0) return null;
-  return { name, totalVramMb, freeVramMb: Number.isFinite(freeVramMb) ? freeVramMb : 0, ...(util && Number.isFinite(Number(util)) ? { utilization: Number(util) } : {}) };
+  return { name, totalVramMb, freeVramMb: Number.isFinite(freeVramMb) ? freeVramMb : 0, ...(util && Number.isFinite(Number(util)) ? { utilization: Number(util) } : {}), ...(temp && Number.isFinite(Number(temp)) ? { temperature: Number(temp) } : {}) };
+}
+
+/** Waits until the card is at `below` degrees or less. An unknown temperature does not wait; `stop` ends it at once; after `maxMs` it goes on. */
+export async function waitForCoolGpu(opts: { below: number; stop?: () => boolean; maxMs?: number; probe?: () => Promise<GpuInfo | null>; sleep?: (ms: number) => Promise<void> }): Promise<void> {
+  const probe = opts.probe ?? detectGpuFresh; const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (let waited = 0; waited < (opts.maxMs ?? 5 * 60_000) && !opts.stop?.(); waited += 2_000) {
+    const t = (await probe())?.temperature; if (t === undefined || t <= opts.below) return;
+    await sleep(2_000);
+  }
 }
 
 /**

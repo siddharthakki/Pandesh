@@ -23,7 +23,7 @@ export function registerAcademyRoutes(router: Router<ApiContext, ApiResult>, dep
   });
   router.post('/v1/academy/practice/start', (ctx) => {
     requireHost(ctx); const b = bodyOf(ctx);
-    const { family } = practice(ctx).start({ family: String(b.family ?? ''), ...(typeof b.draft === 'string' ? { draft: b.draft } : {}), now: b.now === true, ...(Number(b.measure) > 0 ? { measure: Number(b.measure) } : {}), limits: { maxTurns: Number(b.maxTurns), maxMinutes: Number(b.maxMinutes) } });
+    const { family } = practice(ctx).start({ family: String(b.family ?? ''), ...(typeof b.draft === 'string' ? { draft: b.draft } : {}), now: b.now === true, ...(Number(b.measure) > 0 ? { measure: Number(b.measure), measureSkip: Number(b.measureSkip) || 0 } : {}), limits: { maxTurns: Number(b.maxTurns), maxMinutes: Number(b.maxMinutes) } });
     return { status: 202, body: { started: family } };
   });
   router.post('/v1/academy/practice/stop', (ctx) => { requireHost(ctx); return { status: 200, body: { stopped: practice(ctx).stop('you stopped it') } }; });
