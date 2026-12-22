@@ -17,6 +17,7 @@ const bridge = {
   listModels: vi.fn(async () => ['gemma4:12b', 'qwen3:8b']),
   setPermissionMode: vi.fn(async (_mode: string, _grant?: unknown) => ({})),
   revokeAuthorization: vi.fn(async (_id: string) => ({})),
+  setFullAccess: vi.fn(async (_on: boolean) => ({})),
   onEvent: () => () => undefined,
 };
 
@@ -91,7 +92,7 @@ describe('UI v2 composer — Ask / Auto / Plan only', () => {
   it('switches to Plan only and back to Ask without a form', async () => {
     mount(snapshot());
     const mode = screen.getByLabelText('Permission mode') as HTMLSelectElement;
-    expect([...mode.options].map((o) => o.text)).toEqual(['Ask permission', 'Auto (governed)', 'Plan only']);
+    expect([...mode.options].map((o) => o.text)).toEqual(['Ask permission', 'Auto (governed)', 'Plan only', 'Full Access…']);
     fireEvent.change(mode, { target: { value: 'plan' } });
     await waitFor(() => expect(bridge.setPermissionMode).toHaveBeenCalledWith('plan'));
     expect(screen.queryByRole('form', { name: 'Turn on Auto' })).toBeNull();
@@ -153,5 +154,52 @@ describe('UI v2 composer — Ask / Auto / Plan only', () => {
     expect(screen.getByText('Folder: C:\\work\\demo. Everything else still asks you.')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
     await waitFor(() => expect(bridge.revokeAuthorization).toHaveBeenCalledWith('auth_7'));
+  });
+});
+
+describe('UI v2 composer — Full Access', () => {
+  const withFull = (on: boolean) => { const s = snapshot(); s.permission.fullAccess = on; return s; };
+  const open = () => { fireEvent.change(screen.getByLabelText('Permission mode'), { target: { value: 'full' } }); return screen.getByRole('alertdialog', { name: 'Turn on Full Access?' }); };
+
+  it('explains what it does, what still asks and the risk, and turns on only from its own button', async () => {
+    const { onNotice } = mount(withFull(false));
+    expect(screen.queryByRole('button', { name: /Full Access/ })).toBeNull();
+    const dialog = open();
+    expect(dialog.textContent).toMatch(/Still asks you.*Deleting anything.*Sending or posting.*Payments/s);
+    expect(dialog.textContent).toMatch(/can still read your files and use the internet/);
+    expect(document.activeElement?.textContent).toBe('Keep asking me');
+    expect(bridge.setFullAccess).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on Full Access' }));
+    await waitFor(() => expect(bridge.setFullAccess).toHaveBeenCalledWith(true));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(onNotice).toHaveBeenCalledWith({ text: 'Full Access is on from your next message.' });
+  });
+
+  it('Escape and "Keep asking me" change nothing', () => {
+    mount(withFull(false));
+    fireEvent.keyDown(open(), { key: 'Escape' });
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Keep asking me' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(bridge.setFullAccess).not.toHaveBeenCalled();
+    expect(bridge.setPermissionMode).not.toHaveBeenCalled();
+  });
+
+  it('while on it stays visible beside the message box, and one click turns it off, also during a task', async () => {
+    const s = withFull(true);
+    s.running = true;
+    mount(s);
+    fireEvent.click(screen.getByRole('button', { name: /Full Access.*Turn off/ }));
+    await waitFor(() => expect(bridge.setFullAccess).toHaveBeenCalledWith(false));
+  });
+
+  it('keeps the dialog open and says so when Core refuses', async () => {
+    bridge.setFullAccess.mockRejectedValueOnce(new Error('needs a person'));
+    const { onNotice } = mount(withFull(false));
+    open();
+    fireEvent.click(screen.getByRole('button', { name: 'Turn on Full Access' }));
+    await waitFor(() => expect(onNotice).toHaveBeenCalledWith({ text: 'Full Access was not changed: needs a person', error: true }));
+    expect(screen.queryByRole('alertdialog')).not.toBeNull();
   });
 });

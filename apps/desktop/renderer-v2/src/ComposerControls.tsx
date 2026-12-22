@@ -1,6 +1,7 @@
 import React, { useId, useRef, useState } from 'react';
 import { useDialogFocus } from './dialogFocus';
 import { api, errorText, type Snapshot } from './bridge';
+import { FullAccessChip, useFullAccess } from './FullAccess';
 import {
   AUTO_MODEL, EXPIRY_CHOICES, PERMISSION_LABELS, STILL_ASKS_NOTE,
   cloudConfirmation, grantProblem, TEST_WINDOW_CATEGORY, grantRows, isCloudValue, modelMenu, permissionChip, permissionStatus, localEngineGroups, type PermissionMode } from './composerModel';
@@ -153,13 +154,17 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
   ) : null;
   const panel = (permissionPanel || cloudConfirm) ? <>{cloudConfirm}{permissionPanel}</> : null;
 
+  const fullAccess = useFullAccess({ snapshot, refresh, onNotice, disabled });
   const modeControl = (
     <>
       <label className="sr-only" htmlFor="v2-permission-mode">Permission mode</label>
       <select id="v2-permission-mode" className={`ctl-select mode-${granting ? 'auto' : mode}`} title={`Permission mode: what Pandesh may do without asking you (now: ${chip.label})`}
-        value={granting ? 'auto' : mode} disabled={disabled || saving || !permission} onChange={(e) => chooseMode(e.target.value as PermissionMode)}>
+        value={granting ? 'auto' : mode} disabled={disabled || saving || !permission} onChange={(e) => { if (e.target.value === 'full') fullAccess.ask(); else chooseMode(e.target.value as PermissionMode); }}>
         {(['ask', 'auto', 'plan'] as const).map((m) => <option key={m} value={m}>{m === mode && m === 'auto' && !granting ? chip.label : PERMISSION_LABELS[m]}</option>)}
+        {!fullAccess.on && <option value="full">Full Access…</option>}
       </select>
+      <FullAccessChip full={fullAccess} />
+      {fullAccess.dialog}
     </>
   );
 
@@ -187,5 +192,5 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
 
   const controls = <>{modeControl}{modelControl}</>;
 
-  return { panel, controls, modeControl, modelControl, cloudConfirm, chooseModel, pendingCloud, granting, autoSelected: menu.selected === AUTO_MODEL };
+  return { panel, controls, modeControl, modelControl, cloudConfirm, chooseModel, pendingCloud, granting, fullAccess, autoSelected: menu.selected === AUTO_MODEL };
 }

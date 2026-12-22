@@ -1601,6 +1601,12 @@ function registerIpc(): void {
     sendSnapshot();
     return snapshot;
   });
+  ipcMain.handle(DESKTOP_CHANNELS.setFullAccess, async (_event, on: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    const snapshot = await session.setFullAccess(on === true);
+    sendSnapshot();
+    return snapshot;
+  });
   ipcMain.handle(DESKTOP_CHANNELS.retryGmailProbe, async () => {
     if (!session) throw new Error('desktop session is not started');
     const result = await session.retryGmailProbe();

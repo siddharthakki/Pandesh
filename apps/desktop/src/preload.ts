@@ -190,6 +190,7 @@ const desktopApi = {
   folderAutoMigrationPlan: (): Promise<{ folders: string[] } | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.folderAutoMigrationPlan),
   answerFolderAutoMigration: (turnOn: boolean): Promise<DesktopFolderAutoMigrationAnswer> => ipcRenderer.invoke(DESKTOP_CHANNELS.answerFolderAutoMigration, turnOn),
   setReadPc: (on: boolean): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.setReadPc, on),
+  setFullAccess: (on: boolean): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.setFullAccess, on),
   /** Tells Core whether this window opened the place the assistant asked for (navigate_to). */
   confirmNavigation: (navigationId: string, ok: boolean, detail?: string, surface?: 'v2' | 'classic'): Promise<{ recorded: boolean }> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.confirmNavigation, navigationId, ok, detail, surface),

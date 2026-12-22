@@ -1088,3 +1088,24 @@ select option, select optgroup { background-color: var(--menu-bg); color: var(--
 .jump-latest.fresh { background: #3DD6C6; color: #0E1013; border-color: #3DD6C6; }
 .jump-latest.fresh span { color: #0E1013; }
 @media (prefers-reduced-motion: reduce) { .jump-latest { transition: none; } }
+
+/* Full Access: the confirmation, the button beside the message box, the row in Settings. */
+.full-access-backdrop { position: fixed; inset: 0; z-index: 1300; display: grid; place-items: center; padding: 20px; background: var(--scrim); }
+.full-access-dialog { width: min(720px, 100%); max-height: calc(100vh - 40px); overflow-y: auto; padding: 24px 26px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); box-shadow: var(--shadow); }
+.full-access-dialog h2 { margin: 0 0 8px; font-size: 20px; line-height: 1.3; }
+.full-access-dialog h3 { margin: 0 0 6px; font-size: 14px; }
+.full-access-dialog p { margin: 0 0 12px; color: var(--muted); }
+.full-access-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px 28px; margin: 16px 0; }
+.full-access-columns ul { margin: 0; padding-left: 18px; font-size: 14px; }
+.full-access-columns li { margin-bottom: 6px; }
+.full-access-dialog .full-access-risk { padding: 10px 12px; border-radius: 10px; background: var(--attention-wash); color: var(--ink); }
+.full-access-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 10px; margin-top: 18px; }
+.full-access-chip { padding: 5px 11px; border: 1px solid var(--attention); border-radius: 999px; background: var(--attention-wash); color: var(--ink); font-size: 13px; cursor: pointer; white-space: nowrap; }
+.full-access-chip:hover .full-access-off, .full-access-chip:focus-visible /* Settings has its own row with the same button. */
+.settings-row > .full-access-chip { display: none; }
+.full-access-off { text-decoration: underline; }
+.full-access-off { margin-left: 6px; color: var(--attention-ink); }
+.full-access-setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; }
+.full-access-setting > div { flex: 1 1 320px; }
+.full-access-setting .settings-note { margin: 4px 0 0; }
+.full-access-setting.is-on { border-color: var(--attention); background: var(--attention-wash); }

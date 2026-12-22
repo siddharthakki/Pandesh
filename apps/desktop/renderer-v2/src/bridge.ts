@@ -242,6 +242,7 @@ export interface DesktopApi {
   folderAutoMigrationPlan(): Promise<{ folders: string[] } | null>;
   answerFolderAutoMigration(turnOn: boolean): Promise<{ turnedOn: string[]; failed: Array<{ folder: string; error: string }>; snapshot: Snapshot }>;
   setReadPc(on: boolean): Promise<Snapshot>;
+  setFullAccess(on: boolean): Promise<Snapshot>;
   /** Google: the same calls the Classic Google card makes. */
   connectGmail(): Promise<GmailStatus>;
   cancelGoogleConnect(): Promise<GmailStatus>;

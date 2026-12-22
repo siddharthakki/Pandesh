@@ -4993,6 +4993,7 @@ export class DesktopSession {
         ...this.permission,
         autoFolders: scoped.autoFolders.filter((g) => g.folder).map((g) => ({ id: g.id, folder: g.folder as string })),
         readPc: scoped.readPc,
+        fullAccess: scoped.fullAccess === true,
       };
     }
   }
@@ -5032,6 +5033,13 @@ export class DesktopSession {
 
   async setReadPc(on: boolean): Promise<DesktopSnapshot> {
     await this.requireClient().setReadPc(on);
+    await this.refreshPermission();
+    return this.snapshot();
+  }
+
+  /** Full Access: ordinary work on this PC without cards, for the person's own messages on a local model, until turned off. */
+  async setFullAccess(on: boolean): Promise<DesktopSnapshot> {
+    await this.requireClient().setFullAccess(on);
     await this.refreshPermission();
     return this.snapshot();
   }
