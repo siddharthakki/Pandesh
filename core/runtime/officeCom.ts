@@ -679,15 +679,23 @@ try {
     $doc2.Close(); Release $doc2; $doc2 = $null
     $app.DisplayAlerts = $alertsBefore
   }
+  # While a dialog of its own waits, Excel refuses calls, and PowerShell turns a refused property into an empty value: the checks
+  # above could then have read nothing. A method does report the refusal, so ask once more before this counts as done.
+  if ($job.app -eq 'excel') { $app.Calculate() }
   $res.ok = $true
 } catch {
-  $res.problems += $_.Exception.Message
+  $m = $_.Exception.Message
+  if ($job.app -eq 'excel' -and $null -ne $app) { try { $app.Calculate() } catch { if ($_.Exception.Message -match '800AC472|80010001') { $m = $_.Exception.Message } } }
+  # Hidden, nobody can answer that dialog (first start, sign-in, privacy notice), and it is not Pandesh's to answer.
+  if ($m -match '800AC472|80010001') { $m = "$procName is waiting for an answer in a window of its own, for example a first start, a privacy notice or a sign-in. Ask the person to open it once, answer the question, close it and try again" }
+  $res.problems += $m
 } finally {
   foreach ($d in @($doc, $doc2)) { if ($null -ne $d) { try { if ($job.app -eq 'word') { $d.Close(0) } elseif ($job.app -eq 'excel') { $d.Close($false) } else { $d.Close() } } catch {}; Release $d } }
   $left = 0
   if ($null -ne $app) {
     if ($owned) {
       try { $left = if ($job.app -eq 'word') { $app.Documents.Count } elseif ($job.app -eq 'excel') { $app.Workbooks.Count } else { $app.Presentations.Count } } catch {}
+      $left = [int]$left
       if ($left -eq 0) { try { $app.Quit() } catch {} } else { $res.problems += "the instance Pandesh started holds $left other document(s); it was left open" }
     }
     if ($null -ne $security) { try { $app.AutomationSecurity = $security } catch {} }
