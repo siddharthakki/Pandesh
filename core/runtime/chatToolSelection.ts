@@ -615,10 +615,10 @@ const ASKS_ABOUT_STORED = /\b(?:stored|saved|remembered)\b|\bmemor(?:y|ies)\b/i;
  * two real commitments written and five mailbox searches made for such a question.
  */
 export function toolsWithheldForOwnData(requestText: string, activeToolNames: Iterable<string>): string[] {
-  // A plain question about a workbook or Word file is answered with read_file. Offered the edit tool, Auto's model wrote broken
-  // calls to it in every such turn (live 2026-12-22).
+  // A plain question about a workbook or Word file is answered with read_file. Offered the Office tools, Auto's model wrote broken
+  // edits in every such turn and once asked to create a scratch workbook (live 2026-12-22).
   const own = withheldForOwnData(requestText, activeToolNames);
-  return asksAboutOfficeFile(requestText) ? [...own, 'office_app_edit'] : own;
+  return asksAboutOfficeFile(requestText) ? [...own, 'office_app_edit', 'create_office_document'] : own;
 }
 function withheldForOwnData(requestText: string, activeToolNames: Iterable<string>): string[] {
   if (!suppliesItsOwnData(requestText) || ASKS_FOR_OWN_RECORDS.test(requestText) || ASKS_ABOUT_STORED.test(requestText)) return [];

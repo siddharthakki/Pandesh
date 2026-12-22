@@ -18,7 +18,7 @@ const words = (request: string) => String(request ?? '').replace(/["'“][^"'“
 
 /** A question about a file Core reads itself, with no word about changing it, opening it or the app. */
 export function asksAboutOfficeFile(request: string): boolean {
-  return ASKS.test(request) && /\.(?:xlsx|xlsm|docx)\b/i.test(request) && !ASKS_CHANGE.test(words(request)) && !/\b(?:open|show|excel|word|zeig|öffne)/i.test(words(request));
+  return ASKS.test(request) && /\.(?:xlsx|xlsm|docx)\b/i.test(request) && !ASKS_CHANGE.test(words(request)) && !/\b(?:open|show|excel|word|powerpoint|zeig|öffne)|\b(?:in(?:to)?|as|to|als)\s+(?:an?\s+|eine?\s+)?(?:new\s+)?(?:[a-z]+\s+)?(?:document|presentation|slides?|deck|spreadsheet|workbook|report|pdf|dokument|präsentation|tabelle)\b/i.test(words(request));
 }
 
 const REDIRECT = 'this is a question about the file, so nothing is changed';
