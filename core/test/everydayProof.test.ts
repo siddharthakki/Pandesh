@@ -88,6 +88,17 @@ describe('whole turns end VERIFIED on evidence', () => {
   }, 90_000);
 });
 
+describe('a first call that was refused for its arguments', () => {
+  it('is made good by a later one for the same file, not by one for another file', () => {
+    const legacy = { verdict: 'verified', reason: 'x', performed: [], refused: [], failed: [] } as never;
+    const bad = { tool: 'create_office_document', status: 'failed', args: { output: 'budget.xlsx' }, result: { isError: true, content: [{ type: 'text', text: 'NOT DONE: a .xlsx needs "sheets". Nothing was done and no approval was asked.' }] } };
+    const good = (output: string) => ({ tool: 'create_office_document', status: 'completed', args: { output }, result: { details: { verification: { ok: true, coversObjective: true, checks: [{ name: 'file_exists', ok: true }] } } } });
+    const state = (calls: unknown[]) => judgeTurn({ calls: calls as never, legacy, unanswered: false, requestKind: 'action', asksOrDeclines: false, withheldCount: 0, missingDeliverables: 0 }).state;
+    expect(state([bad, good('budget.xlsx')])).toBe('verified');
+    expect(state([bad, good('other.xlsx')])).toBe('partial');
+  });
+});
+
 describe('Office files', () => {
   const book = async (name: string, title?: string) => { const f = path.join(dir, name); await writeXlsx(f, [{ name: 'Budget', rows: BUDGET as never }]); if (title) { const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(f); wb.title = title; await wb.xlsx.writeFile(f); } return f; };
 

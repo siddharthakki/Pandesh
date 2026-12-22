@@ -243,7 +243,7 @@ function classifyFinishedCall(tool: string, call: TurnToolCall): 'refused' | 'fa
 }
 
 /** Producing steps: a later success of one recovers an earlier failure of one (real-world challenge T13). */
-const PRODUCING_TOOL = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent|blender_run)$/;
+const PRODUCING_TOOL = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent|blender_run|create_office_document|download_file)$/;
 
 export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome {
   const performed: string[] = [];
