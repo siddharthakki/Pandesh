@@ -15,7 +15,7 @@ import type { CoreDatabase } from '../db/connection';
 import { getAgentDefinition, listAgentDefinitions } from '../domain/agents';
 import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
-  addListItems, canContinueMission, isItemDone, requestMissionPause, MAX_LIST_ITEMS, MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, type Mission, type MissionList, type MissionStepInput,
+  addListItems, canContinueMission, checkMissionPlan, isItemDone, requestMissionPause, MAX_LIST_ITEMS, MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, type Mission, type MissionList, type MissionStepInput,
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
@@ -248,10 +248,23 @@ export function missionTurnFact(db: CoreDatabase, conversationId: string | null,
 }
 
 interface ListItemArgs { doneWhen?: string; dependsOn?: number[] }
-/** "done_when" and "needs" of one item; items are numbered from 1 for the model. */
-function listItemArgs(s: Record<string, unknown>): ListItemArgs {
-  const needs = (Array.isArray(s.needs) ? s.needs : []).map(Number).filter(Number.isInteger).map((n) => n - 1);
+/**
+ * "done_when" and "needs" of one item; items are numbered from 1 for the model. `from` 0: this plan counts from 0.
+ * (2026-12-22: Gemma planned five jobs rightly, numbered them from 0, and the approved list was refused.)
+ */
+function listItemArgs(s: Record<string, unknown>, from: 0 | 1 = 1): ListItemArgs {
+  const needs = needNumbers(s).map((n) => n - from);
   return { doneWhen: String(s.done_when ?? '').trim(), ...(needs.length ? { dependsOn: needs } : {}) };
+}
+
+const needNumbers = (s: unknown): number[] => {
+  const needs = (s as { needs?: unknown } | null)?.needs;
+  return (Array.isArray(needs) ? needs : []).map(Number).filter(Number.isInteger);
+};
+/** A plan that names an item 0 counts from 0, when every "needs" then points to an earlier item. Any other plan counts from 1. */
+function countsFrom(items: readonly unknown[]): 0 | 1 {
+  const needs = items.map(needNumbers);
+  return needs.some((n) => n.includes(0)) && needs.every((n, i) => n.every((d) => d >= 0 && d < i)) ? 0 : 1;
 }
 
 /** The person's limits for a list. An end time in the past or an unreadable one is refused, not ignored. */
@@ -292,7 +305,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
               brief: { type: 'string', description: 'For a specialist that has not seen this chat: what to do, the facts it needs, what to return, what done looks like. Your own words only.' },
               parallel: { type: 'boolean', description: 'true: this step does not need the result of the step before it and may run at the same time (independent work only).' },
               done_when: { type: 'string', description: 'list=true, required: what must be true for this job to be done, so that it can be checked (a file with its name and content, a test that passes).' },
-              needs: { type: 'array', items: { type: 'number' }, description: 'list=true: the numbers (from 1) of the earlier jobs whose results this one needs. Leave out when it needs none.' },
+              needs: { type: 'array', items: { type: 'number' }, description: 'list=true: the numbers (from 1) of the earlier jobs whose results this one needs. Leave out when it needs none: coming later in the list is no reason, and a job is skipped when one it needs stays open.' },
             },
             required: ['agent', 'title', 'brief'],
           },
@@ -312,6 +325,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       if (limits && 'problem' in limits) return text(`NOT DONE: ${limits.problem}. Nothing was started.`, true);
       const usable = new Map(available().map((a) => [a.id, a]));
       const steps: MissionStepInput[] = [];
+      const from = countsFrom(raw);
       for (const [i, r] of raw.entries()) {
         const s = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
         const agentId = String(s.agent ?? '').trim().toLowerCase();
@@ -320,7 +334,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const brief = String(s.brief ?? '').trim();
         const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools) ?? deps.checkStep(agentId, brief);
         if (refusal) return text(`NOT DONE (refused by Pandesh Core before anything started): step ${i + 1} for the ${agent.name} agent: ${refusal}. Nothing was started. Tell the user exactly that; fix the plan only if the refusal says how.`, true);
-        steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s) : {}) });
+        steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s, from) : {}) });
       }
       // In a list every item is checked on its own; one review of everything at the end would add nothing Core can use.
       if (!limits && (args?.review === true || deps.forceReview === true) && usable.has('reviewer') && steps.length && steps[steps.length - 1].agentId !== 'reviewer') {
@@ -328,6 +342,9 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
           agentId: 'reviewer', kind: 'review', title: 'Independent review',
           brief: `Independently check the result of this mission against its objective: "${objective.slice(0, 600)}". The mission context lists the files the earlier steps left on disk and their reports. Inspect the real output with your tools (list_directory and read_file for text; media_inspect for a video, audio or image file, with a question naming what must be visible when the content of the pictures matters); do not rely on what the earlier agents say they did. Say which parts you measured, which you looked at, and which you could not check; list anything the objective asked for that is missing or empty. Report the verdict first (ready, fix first, or cannot verify), then each problem with the file it is in, then what you could not check. Change nothing.`,
         });
+      }
+      try { checkMissionPlan(db, { objective, steps, list: limits }); } catch (err) {
+        return text(`NOT DONE (mission refused by Core): ${err instanceof Error ? err.message : String(err)}. Nothing was started and the user was not asked. If the plan can be corrected without changing what the user wants, call mission_start again with it; otherwise tell the user exactly that.`, true);
       }
       const online = [...new Set(steps.filter((s) => usable.get(s.agentId)!.egress !== 'none').map((s) => usable.get(s.agentId)!.name))];
       let egressApprovalId: string | null = null;
