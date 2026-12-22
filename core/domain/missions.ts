@@ -14,18 +14,20 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
 import { newId, nowIso } from './ids';
-import { expireApproval } from './approvals';
+import { expireApproval, getApproval } from './approvals';
+import { getAttempt, settleCancelledAttempt } from './attempts';
+import { isTerminalAttemptStatus } from './attemptTransitions';
 import { appendMessage } from './conversations';
 import { enqueueNotification } from './notificationOutbox';
 import { approvalDecidedByPerson } from './personDecision';
 
-export type MissionStatus = 'running' | 'completed' | 'completed_with_issues' | 'failed' | 'cancelled' | 'interrupted';
+export type MissionStatus = 'running' | 'completed' | 'completed_with_issues' | 'failed' | 'cancelled' | 'interrupted' | 'paused';
 export type MissionStepStatus = 'pending' | 'running' | 'succeeded' | 'unverified' | 'failed' | 'skipped' | 'cancelled';
 export type MissionStepKind = 'work' | 'review';
 
 export const TERMINAL_MISSION_STATUSES: ReadonlySet<MissionStatus> = new Set(['completed', 'completed_with_issues', 'failed', 'cancelled']);
 /** A mission that stopped before its plan finished and can be continued from the first unfinished step. */
-export const RESUMABLE_MISSION_STATUSES: ReadonlySet<MissionStatus> = new Set(['failed', 'cancelled', 'interrupted']);
+export const RESUMABLE_MISSION_STATUSES: ReadonlySet<MissionStatus> = new Set(['failed', 'cancelled', 'interrupted', 'paused']);
 
 export interface MissionStepEvidence {
   /** Successful tool calls that bear on the step, by tool (count). */
@@ -45,11 +47,18 @@ export interface MissionStepEvidence {
 
 export interface MissionArtifact { path: string; bytes: number | null; kind: string; exists: boolean }
 
-/** Why a list item is open. `item`: the reason lies in the item itself; the others would stop the next item too. */
-export interface OpenCause { kind: 'item' | 'model' | 'disk' | 'permission' | 'no_progress'; text: string }
+/** Why a list item is open. `item`: the reason lies in the item itself; the others would stop the next item too. `parked`: nobody answered its card. */
+export interface OpenCause { kind: 'item' | 'model' | 'disk' | 'permission' | 'no_progress'; text: string; parked?: true }
 
 /** A mission that is a list (long work): its items are its steps, and these are the person's limits for it. */
-export interface MissionList { maxWorkMs: number; until: string | null }
+export interface MissionList {
+  maxWorkMs: number;
+  until: string | null;
+  /** The person asked to pause after the item that is running. */
+  pauseRequested?: boolean;
+  /** Work done before the person last continued the list: their time limit counts from there. */
+  workedBefore?: number;
+}
 
 export interface MissionStep {
   id: string;
@@ -222,7 +231,7 @@ export function addListItems(db: CoreDatabase, id: string, items: MissionStepInp
   return db.transaction(() => {
     const m = getMission(db, id);
     if (!m.list) throw new CoreError('invalid_request', 'items can only be added to a list');
-    if (m.status !== 'running' || m.cancelRequestedAt) throw new CoreError('invalid_request', `this list is ${m.cancelRequestedAt ? 'stopping' : m.status.replace(/_/g, ' ')}; items can only be added while it runs`);
+    if ((m.status !== 'running' && m.status !== 'paused') || m.cancelRequestedAt) throw new CoreError('invalid_request', `this list is ${m.cancelRequestedAt ? 'stopping' : m.status.replace(/_/g, ' ')}; items can only be added while it runs or is paused`);
     if (!items.length) throw new CoreError('invalid_request', 'no item was given');
     checkBriefs(items, m.steps.length);
     checkListItems(items, m.steps.length);
@@ -317,6 +326,47 @@ export function expireStepApprovals(db: CoreDatabase, step: Pick<MissionStep, 'c
   return n;
 }
 
+/** The unanswered card of a step that has waited longest, or null. */
+export function pendingStepApproval(db: CoreDatabase, step: Pick<MissionStep, 'childAttemptId' | 'childConversationId'>): { id: string; requestedAt: string; toolName: string; text: string } | null {
+  const ids = missionStepAttemptIds(db, step);
+  if (!ids.length) return null;
+  const row = db.get<{ id: string; requestedAt: string; summary: string | null }>(`SELECT id, requestedAt, summary FROM approvals WHERE status = 'pending' AND attemptId IN (${ids.map(() => '?').join(',')}) ORDER BY requestedAt LIMIT 1`, ids);
+  if (!row) return null;
+  const s = parse<Record<string, unknown>>(row.summary, {});
+  return { id: row.id, requestedAt: row.requestedAt, toolName: String(s.toolName ?? 'an action'), text: String(s.cardText ?? '').replace(/\s+/g, ' ').trim() };
+}
+
+/** The tool name on the card that asks for a list's file permission again. Nothing can be dispatched under it. */
+export const RENEW_FILES_TOOL = 'mission_files_renew';
+
+/** Puts the new permission on the list: only a card for exactly this list and folder that a person approved in the app. */
+export function renewFileGrant(db: CoreDatabase, id: string, approvalId: string): boolean {
+  const m = getMission(db, id);
+  const a = getApproval(db, approvalId);
+  const s = (a.summary ?? {}) as Record<string, unknown>;
+  if (m.status !== 'running' || m.cancelRequestedAt || !m.fileGrantFolder) return false;
+  if (a.status !== 'approved' || s.toolName !== RENEW_FILES_TOOL || s.missionId !== id || s.workspaceRoot !== m.fileGrantFolder || !approvalDecidedByPerson(db, approvalId)) return false;
+  db.run('UPDATE missions SET fileGrantApprovalId = ?, fileGrantExpiresAt = ?, fileGrantRevokedAt = NULL, updatedAt = ? WHERE id = ?', [approvalId, new Date(Date.now() + MISSION_FILE_GRANT_HOURS * 3_600_000).toISOString(), nowIso(), id]);
+  return true;
+}
+
+/** Retires the list's renewal cards nobody answered and closes the anchors they sat on. */
+export function closeRenewalCards(db: CoreDatabase, missionId: string, reason: string): void {
+  const rows = db.all<{ id: string; attemptId: string; status: string }>(
+    `SELECT ap.id, ap.attemptId, ap.status FROM approvals ap JOIN attempts a ON a.id = ap.attemptId
+      WHERE a.status NOT IN ('completed', 'failed', 'cancelled') AND json_extract(ap.summary, '$.toolName') = ? AND json_extract(ap.summary, '$.missionId') = ?`, [RENEW_FILES_TOOL, missionId]);
+  for (const r of rows) {
+    if (r.status === 'pending') expireApproval(db, r.id, { actor: 'core:mission', reason });
+    if (!isTerminalAttemptStatus(getAttempt(db, r.attemptId).status)) settleCancelledAttempt(db, r.attemptId, { actor: 'core:mission' });
+  }
+}
+
+/** Whether the person has been here since: they wrote in this chat, or answered a card. */
+export function personSeenSince(db: CoreDatabase, conversationId: string, since: string): boolean {
+  return Boolean(db.get("SELECT 1 AS n FROM conversation_messages WHERE conversationId = ? AND role = 'user' AND createdAt > ? LIMIT 1", [conversationId, since])
+    ?? db.get("SELECT 1 AS n FROM runtime_events WHERE eventType = 'approval_resolved' AND createdAt > ? AND json_extract(metadata, '$.hostVerified') = 1 LIMIT 1", [since]));
+}
+
 /** What a live cloud permission covers: the one provider and model the person saw on the card. */
 export interface CloudGrant { missionId: string; approvalId: string; provider: string; model: string }
 
@@ -345,22 +395,52 @@ export function requestMissionCancel(db: CoreDatabase, id: string): Mission {
   // Cancelling withdraws the file permission at once, also for an interrupted mission that is never continued.
   db.run('UPDATE missions SET fileGrantRevokedAt = COALESCE(fileGrantRevokedAt, ?), cloudGrantRevokedAt = COALESCE(cloudGrantRevokedAt, ?) WHERE id = ?', [nowIso(), nowIso(), id]);
   if (TERMINAL_MISSION_STATUSES.has(m.status) || m.status === 'interrupted') return getMission(db, id);
+  // A paused list has no runner that could settle it.
+  if (m.status === 'paused') return updateMission(db, id, { status: 'cancelled', resultSummary: 'Stopped at your request while it was paused. Items that had already finished are kept.', completedAt: nowIso() });
   return updateMission(db, id, { cancelRequestedAt: nowIso() });
+}
+
+/** Pause a list after the item that is running. Nothing is stopped; the runner looks at this before each item. */
+export function requestMissionPause(db: CoreDatabase, id: string): Mission {
+  const m = getMission(db, id);
+  if (!m.list) throw new CoreError('invalid_request', 'only a list can be paused; an ordinary mission can be stopped and continued');
+  if (m.status !== 'running' || m.cancelRequestedAt) throw new CoreError('invalid_request', `this list is ${m.cancelRequestedAt ? 'stopping' : m.status.replace(/_/g, ' ')}, so there is nothing to pause`);
+  return updateList(db, id, { pauseRequested: true });
+}
+
+export function updateList(db: CoreDatabase, id: string, patch: Partial<MissionList>): Mission {
+  const m = getMission(db, id);
+  if (m.list) db.run('UPDATE missions SET listJson = ? WHERE id = ?', [JSON.stringify({ ...m.list, ...patch }), id]);
+  return updateMission(db, id, {});
+}
+
+/** Puts steps back to "not started". The earlier child (childAttemptId) is kept: the re-run links to it so the replay guard sees what it already did. */
+const RESET_STEP = "UPDATE mission_steps SET status = 'pending', error = NULL, handoffId = NULL, childConversationId = NULL, resultText = NULL, evidenceJson = NULL, artifactsJson = NULL, startedAt = NULL, completedAt = NULL, openJson = NULL, causeJson = NULL";
+export function reopenItems(db: CoreDatabase, stepIds: readonly string[]): void {
+  for (const id of stepIds) db.run(`${RESET_STEP} WHERE id = ?`, [id]);
 }
 
 /**
  * Makes a stopped mission runnable again: steps that did not succeed go back to pending, the ones that did are kept
- * (their results still feed the later steps). Finished missions are never reopened.
+ * (their results still feed the later steps). Finished missions are never reopened. A list that was only paused or cut off goes
+ * on where it was: items that are open for a reason of their own stay open and come up again when the person continues it at its end.
  */
 export function reopenMission(db: CoreDatabase, id: string, options: { automatic?: boolean } = {}): Mission {
   const m = getMission(db, id);
   if (options.automatic && (m.status !== 'interrupted' || m.autoResumes >= MAX_AUTO_RESUMES)) throw new CoreError('invalid_request', 'this mission is not continued automatically');
-  if (!canContinueMission(m)) throw new CoreError('invalid_request', `mission is ${m.status}; only a failed, cancelled or interrupted mission can be continued`);
+  if (!canContinueMission(m)) throw new CoreError('invalid_request', `mission is ${m.status}; only a failed, cancelled, paused or interrupted mission can be continued`);
   const active = db.get<{ n: number }>("SELECT COUNT(*) AS n FROM missions WHERE status = 'running'")?.n ?? 0;
   if (active >= MAX_ACTIVE_MISSIONS) throw new CoreError('invalid_request', `${MAX_ACTIVE_MISSIONS} missions are already running`);
+  const goesOn = m.list !== null && (m.status === 'paused' || m.status === 'interrupted');
+  const again = m.steps.filter((s) => !isItemDone(s) && !(goesOn && s.status === 'failed' && s.cause?.kind === 'item'));
   return db.transaction(() => {
-    // The earlier child (childAttemptId) is kept: the re-run links to it so the replay guard sees what it already did.
-    db.run("UPDATE mission_steps SET status = 'pending', error = NULL, handoffId = NULL, childConversationId = NULL, resultText = NULL, evidenceJson = NULL, artifactsJson = NULL, startedAt = NULL, completedAt = NULL, openJson = NULL, causeJson = NULL WHERE missionId = ? AND status NOT IN ('succeeded', 'unverified')", [id]);
+    reopenItems(db, again.map((s) => s.id));
+    if (m.list) {
+      // The person's yes to go on starts their time limit again; an end time that has passed no longer stands. A restart changes neither.
+      const { pauseRequested: _done, ...list } = m.list;
+      const next: MissionList = options.automatic ? m.list : { ...list, until: list.until && Date.parse(list.until) > Date.now() ? list.until : null, workedBefore: m.steps.reduce((n, s) => n + s.workMs, 0) };
+      db.run('UPDATE missions SET listJson = ? WHERE id = ?', [JSON.stringify(next), id]);
+    }
     // The count is written with the reopening, so a second look at the same mission finds it already used.
     if (options.automatic) db.run('UPDATE missions SET autoResumes = autoResumes + 1 WHERE id = ?', [id]);
     return updateMission(db, id, { status: 'running', cancelRequestedAt: null, completedAt: null, resultSummary: null });
@@ -423,6 +503,7 @@ export function interruptRunningMissionsOnBoot(db: CoreDatabase, why = 'Pandesh 
   const rows = db.all<{ id: string }>("SELECT id FROM missions WHERE status = 'running'");
   const now = nowIso();
   for (const r of rows) {
+    try { closeRenewalCards(db, r.id, `${why} while the list waited for this answer`); } catch { /* the card expires on its own */ }
     for (const step of db.all<{ childAttemptId: string | null; childConversationId: string | null }>("SELECT childAttemptId, childConversationId FROM mission_steps WHERE missionId = ? AND status = 'running'", [r.id])) {
       try { expireStepApprovals(db, step, `${why} while the mission step that asked was running`); } catch { /* the card expires with its attempt */ }
     }

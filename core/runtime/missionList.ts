@@ -95,10 +95,22 @@ export function stopAfterOpen(run: readonly OpenCause[]): string | null {
   return null;
 }
 
+/** A cause that ends by itself or by the person's answer: the list is paused and keeps its permission, it has not failed. */
+export const isPause = (last: OpenCause | undefined): boolean => last?.kind === 'model' || last?.kind === 'permission';
+
+/** A card nobody answers for this long parks its item. Shorter than a turn's own wait for a card, so the item ends for this reason. */
+export const PARK_AFTER_MS = 10 * 60_000;
+/** The file permission is asked for again when less than this is left ... */
+export const RENEW_BEFORE_MS = 2 * 60 * 60_000;
+/** ... and no item starts with less than this (the longest one try of an item may take). */
+export const NEEDED_FOR_ITEM_MS = 45 * 60_000;
+/** Without a permission that lasts, the list waits this long for the answer before it pauses. */
+export const RENEW_ANSWER_MS = 15 * 60_000;
+
 /** What stops a list before its next item: the person's time limit, their end time, or the disk. */
 export function stopBeforeItem(m: Mission, now: number, freeBytes: number | null): string | null {
   const list = m.list!;
-  const worked = m.steps.reduce((n, s) => n + s.workMs, 0);
+  const worked = m.steps.reduce((n, s) => n + s.workMs, 0) - (list.workedBefore ?? 0);
   if (worked >= list.maxWorkMs) return `its time limit is reached (${durationWords(list.maxWorkMs)} of work)`;
   if (list.until && now >= Date.parse(list.until)) return `its end time is reached (${list.until.slice(0, 16).replace('T', ' ')} UTC)`;
   if (freeBytes !== null && freeBytes < MIN_FREE_BYTES) return `less than ${Math.round(MIN_FREE_BYTES / 1024 ** 3)} GB is free on the drive it works on`;
@@ -186,10 +198,10 @@ export function renderList(m: Mission, agentName: (id: string) => string, note: 
 
 export function renderListReport(m: Mission, agentName: (id: string) => string, note: string | null): string {
   const c = listCounts(m);
-  const head = m.status === 'completed' ? 'List finished, every item checked' : m.status === 'cancelled' ? 'List stopped at your request' : m.status === 'failed' ? 'List stopped before its end' : 'List worked through, with points left';
+  const head = m.status === 'completed' ? 'List finished, every item checked' : m.status === 'cancelled' ? 'List stopped at your request' : m.status === 'paused' ? 'List paused' : m.status === 'failed' ? 'List stopped before its end' : 'List worked through, with points left';
   const worked = m.steps.reduce((n, s) => n + s.workMs, 0);
   return [`**${head}: ${m.objective.slice(0, 200)}**`, '', `${listSummary(m)}. Worked for ${durationWords(worked)}.`, '', renderList(m, agentName, note),
-    ...(c.open || c.waiting ? ['', 'Say "continue the list" to try the open items again and do the rest.'] : [])].join('\n');
+    ...(c.open || c.waiting ? ['', m.status === 'paused' ? 'Say "continue the list" to go on from here.' : 'Say "continue the list" to try the open items again and do the rest.'] : [])].join('\n');
 }
 
 /** LIST.md: a view for the person, written after every item and never read back. In a subfolder, so an item that tidies the folder leaves it alone. */

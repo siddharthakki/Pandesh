@@ -25,6 +25,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import type { EventBroadcaster } from '../ws/broadcaster';
+import { getApproval } from '../domain/approvals';
 import { getAgentDefinition, type Grant } from '../domain/agents';
 import { getAttempt, rerouteAttempt, requestCancelAttempt } from '../domain/attempts';
 import { classifyPrivacy } from '../domain/operatorPlan';
@@ -33,9 +34,10 @@ import { appendMessage } from '../domain/conversations';
 import { formatMissionOutcome } from './outcomeLog';
 import { delegationOutcome, isTerminalAttemptStatus, startDelegation } from '../domain/delegation';
 import {
-  addWorkMs, expireStepApprovals, getMission, isItemDone, liveCloudGrant, missionForAttempt, restoreAutoResume, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
+  addWorkMs, closeRenewalCards, expireStepApprovals, pendingStepApproval, personSeenSince, renewFileGrant, reopenItems, updateList, MISSION_FILE_GRANT_HOURS, getMission, isItemDone, liveCloudGrant, missionForAttempt, restoreAutoResume, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
   type Mission, type MissionArtifact, type MissionStep, type MissionStepEvidence, type OpenCause,
 } from '../domain/missions';
+import { askToRenewFiles } from '../domain/missionRenewal';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { nowIso } from '../domain/ids';
 import { getAttemptContext } from '../domain/attemptContext';
@@ -48,7 +50,8 @@ import { completeFromCutOff } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { interactiveLane } from './interactiveLane';
-import { closeItem, freeBytesOf, itemInstructions, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { holdAwaitedApproval } from './cancellationRecovery';
+import { closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
 
@@ -105,6 +108,9 @@ export interface MissionRunnerDeps {
   freeBytes?: (folder: string | null) => number | null;
   quietBeforeItemMs?: number;
   noProgressMs?: number;
+  /** Lists: how long a card may wait before its item is parked, and how long the list waits for its file permission (tests). */
+  parkAfterMs?: number;
+  renewAnswerMs?: number;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); (t as { unref?: () => void }).unref?.(); });
@@ -211,7 +217,7 @@ export function reviewFoundProblems(report: string): boolean {
 
 export class MissionRunner {
   /** idle: lists only, the time without a finished item or a change, counted while the list could work. */
-  private readonly running = new Map<string, { children: Set<string>; idle?: { ms: number; since: number; tick: number } }>();
+  private readonly running = new Map<string, { children: Set<string>; idle?: { ms: number; since: number; tick: number }; renewal?: { approvalId: string; askedAt: number; release: () => void } }>();
   constructor(private readonly deps: MissionRunnerDeps) {}
 
   isRunning(missionId: string): boolean { return this.running.has(missionId); }
@@ -233,6 +239,7 @@ export class MissionRunner {
       this.deps.log?.(`mission ${missionId} runner error: ${err instanceof Error ? err.message : String(err)}`);
       try {
         const m = getMission(this.deps.db, missionId);
+        closeRenewalCards(this.deps.db, missionId, 'the list ended before this was answered');
         if (!TERMINAL_MISSION_STATUSES.has(m.status)) this.finish(m, 'failed', `Pandesh hit an internal error while running this mission: ${err instanceof Error ? err.message : String(err)}`);
       } catch { /* the record is gone or the database is closing */ }
     }).finally(() => { this.running.delete(missionId); });
@@ -320,6 +327,8 @@ export class MissionRunner {
     live.idle = { ms: 0, since: Date.now(), tick: Date.now() };
     let openRun: OpenCause[] = [];
     let stopReason: string | null = null;
+    let paused = false;
+    const triedAgain = new Set<string>();
     const show = () => { writeListFile(getMission(db, missionId), this.agentName); };
     show();
     while (!stopReason) {
@@ -327,7 +336,13 @@ export class MissionRunner {
       let m = getMission(db, missionId);
       if (m.cancelRequestedAt) break;
       const next = m.steps.find((s) => s.status === 'pending');
-      if (!next) break;
+      if (!next) {
+        const again = this.worthAnotherTry(m, triedAgain);
+        if (!again.length) break;
+        reopenItems(db, again);
+        continue;
+      }
+      if (m.list?.pauseRequested) { stopReason = 'you asked for it'; paused = true; break; }
       const needs = openNeeds(m, next);
       if (needs.length) {
         const text = `it needs item ${needs.map((s) => `${s.idx + 1} (${s.title})`).join(' and item ')}, which is open`;
@@ -337,6 +352,9 @@ export class MissionRunner {
       }
       stopReason = stopBeforeItem(m, Date.now(), (this.deps.freeBytes ?? freeBytesOf)(m.workspaceRoot));
       if (stopReason) break;
+      const permission = await this.keepFilePermission(missionId);
+      if (permission === 'again') continue;
+      if (permission) { stopReason = permission.pause; paused = true; break; }
       if (await this.giveWay(missionId) !== 'free') continue;
       m = getMission(db, missionId);
       const outcome = await this.runStepWithRecovery(m, m.steps[next.idx]).catch((err): 'failed' => {
@@ -354,15 +372,22 @@ export class MissionRunner {
         this.event(m, 'mission_item_open', { step: next.idx, cause: cause.kind, text: cause.text.slice(0, 200) });
         openRun.push(cause);
         stopReason = stopAfterOpen(openRun);
+        paused = stopReason !== null && isPause(cause);
       }
       show();
     }
-    if (this.shuttingDown) return;
+    live.renewal?.release();
+    if (this.shuttingDown) return; // the shutdown retires the card
+    try { closeRenewalCards(db, missionId, 'the list ended or paused before this was answered'); } catch { /* the card expires on its own */ }
     const m = getMission(db, missionId);
     const rest = m.steps.filter((s) => s.status === 'pending');
     if (m.cancelRequestedAt) {
       for (const s of rest) updateMissionStep(db, s.id, { status: 'cancelled', error: 'The list was stopped before this item started', completedAt: nowIso() });
       this.finish(m, 'cancelled', 'Stopped at your request. Items that had already finished are kept.');
+    } else if (stopReason && paused) {
+      // Nothing is given up: what has not started stays as it is, and the file permission stays with the list (it covers nothing while the list is paused).
+      if (m.list?.pauseRequested) updateList(db, missionId, { pauseRequested: false });
+      this.finish(m, 'paused', `Paused: ${stopReason}.`);
     } else if (stopReason) {
       for (const s of rest) updateMissionStep(db, s.id, { status: 'skipped', error: `Not started: ${stopReason}`.slice(0, 600), completedAt: nowIso() });
       this.finish(m, 'failed', `Stopped: ${stopReason}.`);
@@ -377,12 +402,73 @@ export class MissionRunner {
     const quiet = this.deps.quietBeforeItemMs ?? QUIET_BEFORE_ITEM_MS;
     let waited = false;
     while (interactiveLane.quietForMs() < quiet) {
-      if (this.shuttingDown || getMission(this.deps.db, missionId).cancelRequestedAt) return 'again';
+      if (this.shuttingDown || this.askedToStop(missionId)) return 'again';
       waited = true;
       await sleep(Math.min(1000, Math.max(5, quiet)));
     }
     // After a wait the limits are looked at again (the end time may have passed).
     return waited ? 'again' : 'free';
+  }
+
+  private askedToStop(missionId: string): boolean {
+    const m = getMission(this.deps.db, missionId);
+    return Boolean(m.cancelRequestedAt || m.list?.pauseRequested);
+  }
+
+  /**
+   * At the end of a list: the open items for which something has changed. One that was parked, once, when the person has been here
+   * since; one that waited for an item that is done by now. Anything else would only fail again.
+   */
+  private worthAnotherTry(m: Mission, triedAgain: Set<string>): string[] {
+    const parked = m.steps.filter((s) => s.status === 'failed' && s.cause?.parked && !triedAgain.has(s.id) && s.completedAt && personSeenSince(this.deps.db, m.conversationId, s.completedAt));
+    for (const s of parked) triedAgain.add(s.id);
+    const freed = m.steps.filter((s) => s.status === 'skipped' && s.cause && !openNeeds(m, s).length);
+    return [...parked, ...freed].map((s) => s.id);
+  }
+
+  /**
+   * The list's file permission lasts a day; long work may last longer. Before it ends the person is asked for another day, and the
+   * list works on while it still has enough of it. No answer, or a no: it pauses when the permission no longer covers an item. It is
+   * never extended without the person's own answer. Lists that never had one (an Auto folder) are not asked.
+   */
+  private async keepFilePermission(missionId: string): Promise<null | 'again' | { pause: string }> {
+    const { db } = this.deps;
+    const live = this.running.get(missionId)!;
+    const settled = () => { live.renewal?.release(); live.renewal = undefined; };
+    let waited = false;
+    for (;;) {
+      if (this.shuttingDown || this.askedToStop(missionId)) return 'again';
+      const m = getMission(db, missionId);
+      if (!m.fileGrantApprovalId || !m.fileGrantFolder) return null;
+      if (live.renewal) {
+        const status = getApproval(db, live.renewal.approvalId).status;
+        if (status === 'approved' && renewFileGrant(db, missionId, live.renewal.approvalId)) {
+          this.event(m, 'mission_files_renewed', { approvalId: live.renewal.approvalId });
+          settled();
+          try { closeRenewalCards(db, missionId, 'answered'); } catch { /* only the anchor stays open */ }
+          return waited ? 'again' : null; // after a wait the other limits are looked at again
+        }
+      }
+      const left = m.fileGrantRevokedAt ? 0 : Date.parse(m.fileGrantExpiresAt ?? '') - Date.now();
+      if (left >= RENEW_BEFORE_MS) return null;
+      if (!live.renewal) {
+        try {
+          const approvalId = askToRenewFiles(db, m, `The list "${m.objective.slice(0, 160)}" is still being worked on (${listSummary(m)}), and its permission for the folder ${left > 0 ? 'ends soon' : 'has ended'}. Allow it for another ${MISSION_FILE_GRANT_HOURS} hours? As before: it may create and change files inside ${m.fileGrantFolder} without asking for each one, and everything you were asked about before is still asked. Without your answer the list pauses and keeps what is done.`);
+          live.renewal = { approvalId, askedAt: Date.now(), release: holdAwaitedApproval(approvalId) };
+          this.event(m, 'mission_files_renewal_asked', { approvalId });
+        } catch (err) {
+          this.deps.log?.(`mission ${missionId}: the file permission could not be asked for: ${err instanceof Error ? err.message : String(err)}`);
+          if (left < NEEDED_FOR_ITEM_MS) return { pause: `its permission to change files in ${m.fileGrantFolder} has ended and could not be asked for again` };
+          return null;
+        }
+      }
+      if (left >= NEEDED_FOR_ITEM_MS) return waited ? 'again' : null;
+      const card = getApproval(db, live.renewal.approvalId);
+      if (card.status !== 'pending') return { pause: `its permission to change files in ${m.fileGrantFolder} was not extended` };
+      if (Date.now() - live.renewal.askedAt >= (this.deps.renewAnswerMs ?? RENEW_ANSWER_MS)) return { pause: `its permission to change files in ${m.fileGrantFolder} ${left > 0 ? 'ends soon' : 'has ended'} and nobody answered the question for another ${MISSION_FILE_GRANT_HOURS} hours` };
+      waited = true;
+      await sleep(this.deps.pollMs ?? 1000);
+    }
   }
 
   /** Why an item is open: from its own attempt's receipt and records. */
@@ -433,6 +519,7 @@ export class MissionRunner {
       if (outcome !== 'failed' || this.shuttingDown) return outcome;
       let failed: MissionStep;
       try { failed = getMission(db, mission.id).steps[step.idx]; } catch { return outcome; }
+      if (failed.cause) return outcome; // the runner itself ended it and wrote down why
       const childId = failed.childAttemptId;
       // No child attempt (Core refused to start it, an internal error): nothing to classify, nothing to retry.
       if (!childId) return outcome;
@@ -568,6 +655,7 @@ ${change.lesson}` : '';
     live.children.add(childAttemptId);
     const impatient = mission.list ? interactiveLane.patient(childAttemptId) : null;
     let stuck = false;
+    let parked: { text: string; toolName: string } | null = null;
     updateMissionStep(db, step.id, { status: 'running', handoffId: started.handoff.id, childAttemptId, childConversationId: started.conversationId, startedAt: nowIso(), error: null });
     this.event(mission, 'mission_step_started', { step: step.idx, agent: step.agentId, title: step.title, childAttemptId });
     if (context.text || context.privateTexts.length) this.deps.setHandoffFacts(childAttemptId, context);
@@ -584,8 +672,12 @@ ${change.lesson}` : '';
         // Settled and terminal: done. Settled without a terminal record (should not happen): stop waiting after a moment.
         if (settledAt && (isTerminalAttemptStatus(status) || Date.now() - settledAt > 5_000)) break;
         if (cancelSentAt && Date.now() - cancelSentAt > 60_000) break;
-        if (mission.list && !cancelSentAt) stuck = this.withoutProgress(mission.id, childAttemptId, status === 'waiting_for_approval');
-        if (!cancelSentAt && (stuck || getMission(db, mission.id).cancelRequestedAt || Date.now() - t0 > STEP_WALL_MS)) {
+        if (mission.list && !cancelSentAt) {
+          const card = pendingStepApproval(db, { childAttemptId, childConversationId: started.conversationId });
+          if (card && Date.now() - Date.parse(card.requestedAt) > (this.deps.parkAfterMs ?? PARK_AFTER_MS)) parked = card;
+          stuck = this.withoutProgress(mission.id, childAttemptId, card !== null || status === 'waiting_for_approval');
+        }
+        if (!cancelSentAt && (stuck || parked || getMission(db, mission.id).cancelRequestedAt || Date.now() - t0 > STEP_WALL_MS)) {
           cancelSentAt = Date.now();
           try { requestCancelAttempt(db, childAttemptId, { actor: ACTOR }); } catch { /* already settled */ }
           executor.cancel(childAttemptId);
@@ -595,6 +687,11 @@ ${change.lesson}` : '';
       const out = delegationOutcome(db, started.handoff.id);
       const seconds = Math.round((Date.now() - t0) / 1000);
       if (getMission(db, mission.id).cancelRequestedAt) return fail('cancelled at your request', 'cancelled');
+      if (parked) {
+        const text = `nobody answered its question: ${(parked.text || parked.toolName.replace(/_/g, ' ')).slice(0, 200)}`;
+        updateMissionStep(db, step.id, { cause: { kind: 'permission', text, parked: true } });
+        return fail(text);
+      }
       if (stuck) {
         const text = `no item was finished and nothing was changed for ${Math.round((this.deps.noProgressMs ?? NO_PROGRESS_MS) / 60_000)} minutes of work`;
         updateMissionStep(db, step.id, { cause: { kind: 'no_progress', text } });
@@ -661,7 +758,7 @@ ${change.lesson}` : '';
     }
   }
 
-  private finish(mission: Mission, status: 'completed' | 'completed_with_issues' | 'failed' | 'cancelled', note: string | null): void {
+  private finish(mission: Mission, status: 'completed' | 'completed_with_issues' | 'failed' | 'cancelled' | 'paused', note: string | null): void {
     if (this.shuttingDown) return;
     const { db } = this.deps;
     const fresh = getMission(db, mission.id);
@@ -676,7 +773,7 @@ ${change.lesson}` : '';
     }
     const open = openCaveats(fresh.steps);
     const summary = fresh.list ? `${listSummary(fresh)}.${note ? ` ${note}` : ''}` : note ?? (status === 'completed' ? 'All steps finished and each is backed by recorded tool calls.' : open.length ? `Finished, but not everything was checked or delivered: ${open[0].slice(0, 200)}${open.length > 1 ? ` (and ${open.length - 1} more)` : ''}` : 'Finished, with points that need your attention.');
-    const done = updateMission(db, mission.id, { status, resultSummary: summary, reportMessageId, completedAt: nowIso() });
+    const done = updateMission(db, mission.id, { status, resultSummary: summary, reportMessageId, completedAt: status === 'paused' ? null : nowIso() });
     // A mission that finished clean is a procedure that worked: leave it as an inactive draft the owner can adopt.
     if (status === 'completed' && !fresh.list) { try { this.deps.recordExperience?.(done); } catch (err) { this.deps.log?.(`mission ${mission.id}: experience not recorded: ${err instanceof Error ? err.message : String(err)}`); } }
     this.event(done, 'mission_finished', { status, reportMessageId, summary: summary.slice(0, 300) });

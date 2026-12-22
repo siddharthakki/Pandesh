@@ -3898,6 +3898,7 @@ export class DesktopSession {
       mission: { path: `/v1/missions/${id}` },
       missionReceipt: { path: `/v1/missions/${id}/receipt` },
       missionCancel: { path: `/v1/missions/${id}/cancel`, method: 'POST', body: {} },
+      missionPause: { path: `/v1/missions/${id}/pause`, method: 'POST', body: {} },
       missionContinue: { path: `/v1/missions/${id}/continue`, method: 'POST', body: {} },
       agent: { path: `/v1/agents/${id}` },
       agentUpdate: { path: `/v1/agents/${id}/update`, method: 'POST', body: { enabled: args.enabled, modelPolicy: args.modelPolicy, toolDenylist: args.toolDenylist, alwaysAsk: args.alwaysAsk } },

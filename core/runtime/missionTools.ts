@@ -15,7 +15,7 @@ import type { CoreDatabase } from '../db/connection';
 import { getAgentDefinition, listAgentDefinitions } from '../domain/agents';
 import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
-  addListItems, canContinueMission, isItemDone, MAX_LIST_ITEMS, MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, type Mission, type MissionList, type MissionStepInput,
+  addListItems, canContinueMission, isItemDone, requestMissionPause, MAX_LIST_ITEMS, MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, type Mission, type MissionList, type MissionStepInput,
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
@@ -394,10 +394,10 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const manage = {
     name: 'mission_manage',
     label: 'mission_manage',
-    description: 'Look at or control a background mission. action "status": progress of each step, the tools that really ran and any failure (use it whenever the user asks how the work is going; never answer that from memory). "cancel": stop it now; finished steps are kept. "continue": pick up a failed, cancelled or interrupted mission from its first unfinished step. "add": put more jobs at the end of a list that is running (items: agent, title, brief, done_when, needs). A list that ended with open items can be continued too: only those run again. Leave "mission" empty for the most recent one.',
+    description: 'Look at or control a background mission. action "status": progress of each step, the tools that really ran and any failure (use it whenever the user asks how the work is going; never answer that from memory). "cancel": stop it now; finished steps are kept. "continue": pick up a failed, cancelled, paused or interrupted mission from its first unfinished step. "pause": a list only; it finishes the item it is on and then waits to be continued. "add": put more jobs at the end of a list that is running (items: agent, title, brief, done_when, needs). A list that ended with open items can be continued too: only those run again. Leave "mission" empty for the most recent one.',
     parameters: {
       type: 'object',
-      properties: { action: { type: 'string', enum: ['status', 'cancel', 'continue', 'add'] }, items: { type: 'array', description: 'action add only.', items: { type: 'object', properties: { agent: { type: 'string', enum: rosterNow.filter((r) => r.ready).map((r) => r.id) }, title: { type: 'string' }, brief: { type: 'string' }, done_when: { type: 'string' }, needs: { type: 'array', items: { type: 'number' } } }, required: ['agent', 'title', 'brief', 'done_when'] } }, mission: { type: 'string', description: 'A mission id (msn_…); empty = the most recent one.' } },
+      properties: { action: { type: 'string', enum: ['status', 'cancel', 'pause', 'continue', 'add'] }, items: { type: 'array', description: 'action add only.', items: { type: 'object', properties: { agent: { type: 'string', enum: rosterNow.filter((r) => r.ready).map((r) => r.id) }, title: { type: 'string' }, brief: { type: 'string' }, done_when: { type: 'string' }, needs: { type: 'array', items: { type: 'number' } } }, required: ['agent', 'title', 'brief', 'done_when'] } }, mission: { type: 'string', description: 'A mission id (msn_…); empty = the most recent one.' } },
       required: ['action'],
     },
     execute: async (_toolCallId: string, args: any): Promise<ToolResult> => {
@@ -412,9 +412,9 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const all = listMissions(db, { limit: 20 });
         // Build 326 (audit C2): "continue" and "cancel" without an id act on a mission of THIS conversation only. Another
         // conversation's mission is never resumed or stopped by a guess; the reply names it and asks for its id.
-        const changes = (action === 'continue' || action === 'cancel' || action === 'add') && Boolean(deps.conversationId);
+        const changes = (action === 'continue' || action === 'cancel' || action === 'pause' || action === 'add') && Boolean(deps.conversationId);
         if (changes) {
-          const qualifies = (m: Mission) => (action === 'continue' ? canContinueMission(m) : m.status === 'running' && (action !== 'add' || m.list !== null));
+          const qualifies = (m: Mission) => (action === 'continue' ? canContinueMission(m) : (m.status === 'running' || (m.status === 'paused' && action !== 'pause')) && ((action !== 'add' && action !== 'pause') || m.list !== null));
           const elsewhere = all.find((m) => m.conversationId !== deps.conversationId && qualifies(m));
           mission = here.find(qualifies) ?? null;
           if (!mission && elsewhere) {
@@ -447,15 +447,21 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         deps.record('mission_items_added', { missionId: mission.id, items: items.length });
         return text(`ADDED ${items.length} item${items.length === 1 ? '' : 's'} to the end of the list.\n${describeMission(db, mission, 'line')}`);
       }
+      if (action === 'pause') {
+        try { mission = requestMissionPause(db, mission.id); } catch (err) { return text(`NOT DONE: ${err instanceof Error ? err.message : String(err)}.`, true); }
+        deps.record('mission_pause_requested', { missionId: mission.id });
+        return text(`PAUSE REQUESTED: the list finishes the item it is on and then waits. Nothing is lost; "continue" goes on from there.\n${describeMission(db, mission, 'line')}`);
+      }
       if (action === 'cancel') {
-        if (mission.status !== 'running') return text(`Nothing to cancel: ${describeMission(db, mission, 'line')}.`);
+        if (mission.status !== 'running' && mission.status !== 'paused') return text(`Nothing to cancel: ${describeMission(db, mission, 'line')}.`);
         requestMissionCancel(db, mission.id);
         deps.runner.cancel(mission.id);
         deps.record('mission_cancel_requested', { missionId: mission.id });
+        if (mission.status === 'paused') return text(`STOPPED. ${describeMission(db, getMission(db, mission.id), 'line')}`);
         return text(`CANCEL REQUESTED for mission ${mission.id}. The step that is running is being stopped; steps that already finished are kept. Tell the user it is stopping; Core posts the final state in this conversation.\n${describeMission(db, getMission(db, mission.id))}`);
       }
       if (action === 'continue') {
-        if (!canContinueMission(mission)) return text(`NOT DONE: ${describeMission(db, mission, 'line')}. Only a failed, cancelled or interrupted mission, or a list with open items, can be continued.`, true);
+        if (!canContinueMission(mission)) return text(`NOT DONE: ${describeMission(db, mission, 'line')}. Only a failed, cancelled, paused or interrupted mission, or a list with open items, can be continued.`, true);
         try { mission = reopenMission(db, mission.id); } catch (err) { return text(`NOT DONE: ${err instanceof Error ? err.message : String(err)}`, true); }
         deps.record('mission_continued', { missionId: mission.id });
         deps.runner.start(mission.id);

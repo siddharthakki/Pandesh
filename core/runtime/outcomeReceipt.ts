@@ -69,6 +69,7 @@ function headlineFor(status: Mission['status'], steps: ReadonlyArray<Pick<Missio
   if (status === 'failed') return 'Not finished';
   if (status === 'cancelled') return 'Cancelled';
   if (status === 'interrupted') return 'Interrupted';
+  if (status === 'paused') return 'Paused';
   return 'In progress';
 }
 
