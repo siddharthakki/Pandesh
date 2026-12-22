@@ -34,6 +34,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { swapPackage } from './rollback-swap.mjs';
 
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const repoRoot = path.resolve(desktopRoot, '..', '..');
@@ -123,14 +124,6 @@ function runSmoke(packageDir, cdpPort) {
   return res.status === 0;
 }
 
-function swapIn(packageDir) {
-  // Move the outgoing canonical package aside (never delete), then move the chosen package into place.
-  const superseded = path.join(archivesRoot, `.superseded-${utcStamp()}`);
-  if (fs.existsSync(canonical)) fs.renameSync(canonical, superseded);
-  fs.renameSync(packageDir, canonical);
-  return superseded;
-}
-
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   fs.mkdirSync(archivesRoot, { recursive: true });
@@ -206,7 +199,7 @@ async function main() {
     log(`ROLLBACK ${utcStamp()}: WARNING — smoke skipped (--no-smoke); ${origin} is unverified.`);
   }
 
-  const superseded = swapIn(packageDir);
+  const superseded = swapPackage({ candidate: packageDir, canonical, archivesRoot, stamp: utcStamp(), isPackage: looksLikePackage });
   log(`ROLLBACK DONE ${utcStamp()}: ${origin} is now ${canonical}; previous package moved to ${superseded}.`);
 }
 
