@@ -6,6 +6,8 @@ import * as path from 'node:path';
 import { HERMES_BODY_LIMIT, importHermesSkill, listHermesSkills, translateTools } from '../platform/skills/hermesSkillDrafts';
 import { compileSkills, parseSkillMarkdown } from '../platform/skills/skillRuntime';
 import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillService';
+import { inspectSkill, listCatalog } from '../platform/skills/skillAdmin';
+import { shortenSkill } from '../platform/skills/skillShorten';
 import { listLearned, promoteLearned } from '../platform/skills/skillWorkflow';
 
 let dir: string; let root: string; let data: string;
@@ -40,6 +42,12 @@ describe('skills of Hermes as drafts', () => {
     expect(text.split('## Where this is from')[0]).not.toMatch(/session_search|terminal|without asking/);
     expect(r.leftOut).toEqual(['2. Continue with the next item without asking for confirmation.']); expect(text).toContain('1 line(s) left out');
   });
+  it('the card shows the lines that were left out and the whole text; the model never sees those lines', async () => {
+    write('devops/release-steps', `${BODY}\n${'- A detail that matters. '.repeat(260)}`); await bring();
+    const row = (await listCatalog(data, null)).find((r) => r.id === 'hermes-release-steps')!; expect(row).toMatchObject({ status: 'suggested', leftOut: ['2. Continue with the next item without asking for confirmation.'] });
+    const seen = (await inspectSkill(data, row.id))!; expect(seen.text.trim()).toBe(draft().trim()); expect(seen.text.length).toBeGreaterThan(6_000); expect(seen.origin).toMatch(/Hermes/); expect(draft()).not.toContain('without asking');
+    await promoteLearned(data, row.id); expect((await listCatalog(data, null)).find((r) => r.id === row.id)).toMatchObject({ status: 'imported', leftOut: [expect.any(String)] });
+  });
   it('is offered to nobody until the person says yes, then it is there after a restart', async () => {
     await bring(); const ask = async () => (await selectSkillsForTurn(data, 'Prepare the release of the desktop program', { workspaceOpen: true }))?.ids ?? [];
     expect(await ask()).not.toContain('hermes-release-steps');
@@ -63,5 +71,20 @@ describe('skills of Hermes as drafts', () => {
 it('an ordinary word is not a tool', () => { expect(translateTools('Patch the file in the terminal, keep memory low, see my_own_name and src/read_terminal/x')).toMatchObject({ text: 'Patch the file in the terminal, keep memory low, see my_own_name and src/read_terminal/x', renamed: [], removed: [] }); });
 it('guidance that had to be shortened says where the rest is', async () => {
   const p = await parseSkillMarkdown(`---\nid: long-one\nname: Long\ndescription: A long skill for the test of the cut.\n---\n${'A step with some words. '.repeat(300)}`, { source: 'user', origin: 'x', trust: 'user' }); if (!p.ok) throw new Error(p.reason);
-  expect(compileSkills([p.skill], 900)).toContain('read_skill "long-one" has the rest');
+  expect(compileSkills([p.skill], 900)).toContain('read_skill "long-one" has the full text');
+});
+
+describe('a skill too long for the turn', () => {
+  const long = (n: number) => 'It explains itself at length. '.repeat(n);
+  const body = `Intro text.\n\n## Steps\n1. First step. ${long(20)}\n2. Second step. ${long(20)}\n\n## Rules\n1. **Trust the file.** ${long(5)}\n2. Never guess. ${long(5)}\n\n## Entry template\n${long(40)}\n\n## Pitfalls\n- **Anchors come from the file.** ${long(10)}\n- A clean exit proves nothing: look. ${long(10)}`;
+  it('keeps every rule and every pitfall at least as its key sentence, in that order, and names what is missing', () => {
+    const s = shortenSkill(body, 1_400, 'x'); expect(s.length).toBeLessThanOrEqual(1_400);
+    for (const must of ['Trust the file.', 'Never guess.', 'Anchors come from the file.', 'A clean exit proves nothing', 'First step.', 'read_skill "x" has the full text']) expect(s).toContain(must);
+    expect(s.indexOf('## Rules')).toBeLessThan(s.indexOf('## Pitfalls')); expect(s.indexOf('## Pitfalls')).toBeLessThan(s.indexOf('## Steps'));
+    const tight = shortenSkill(`${body}\n\n## Long list\n${'- One more thing to know about it, in many words.\n'.repeat(20)}`, 700, 'x'); expect(tight).toMatch(/also: Long list/); expect(tight).toContain('A clean exit proves nothing');
+  });
+  it('leaves a short skill alone, and never goes over the limit', () => {
+    expect(shortenSkill('## Steps\n1. Do it.', 500, 'x')).toBe('## Steps\n1. Do it.');
+    for (const max of [300, 500, 900, 1_495, 3_070]) for (const b of [body, long(400), '## Rules\n' + long(400)]) expect(shortenSkill(b, max, 'some-skill').length).toBeLessThanOrEqual(max);
+  });
 });

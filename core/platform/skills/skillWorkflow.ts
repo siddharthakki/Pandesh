@@ -49,6 +49,8 @@ export interface SkillWorkflow {
   lesson?: Lesson;
   /** Only on a lesson from real work: its proven events, and whether the local model has put them into words yet. */
   recovery?: { events: LessonEvent[]; written: boolean; tries: number };
+  /** Only on a skill brought in from elsewhere: lines of the original that were not taken over. For the person to see, never for the model. */
+  leftOut?: string[];
   practice?: { family: string; status: PracticeStatus; /** The first exam. */ nomination?: PracticeValidation; /** The confirming exam on fresh draws. */ confirmation?: PracticeValidation };
 }
 

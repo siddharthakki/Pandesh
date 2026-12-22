@@ -111,7 +111,7 @@ export async function importHermesSkill(dataDir: string, name: string, input: { 
   const tags = tokens(`${name.replace(/-/g, ' ')} ${f.description}`).filter((w) => /^[a-z]{3,16}$/.test(w)).slice(0, 8);
   const workflow: SkillWorkflow = {
     schema: WORKFLOW_SCHEMA, id, version, signature: signatureFor(f), tags, steps: [],
-    provenance: { origin: 'hermes', attemptIds: [], models: [], firstLearnedAt: old?.provenance.firstLearnedAt ?? at, lastLearnedAt: at }, counters: { learned: 0 }, requires: [], promotion: { offers: 0 },
+    provenance: { origin: 'hermes', attemptIds: [], models: [], firstLearnedAt: old?.provenance.firstLearnedAt ?? at, lastLearnedAt: at }, counters: { learned: 0 }, requires: [], promotion: { offers: 0 }, ...(leftOut.length ? { leftOut: leftOut.map((l) => l.trim().slice(0, 500)) } : {}),
   };
   const saved = proposeSkill(dataDir, { id, name: `From Hermes: ${name.replace(/-/g, ' ')}`, description: `${f.description || 'A way of working'} (worked out by Hermes on this PC)`, body: `${t.text}\n\n## Where this is from\n${notes.map((n) => `- ${n}`).join('\n')}`, source: `hermes://${name}` },
     { version, tags, minTags: 2, maxBody: MAX_SKILL_BODY_CHARS, files: { [WORKFLOW_FILE]: `${JSON.stringify(workflow, null, 2)}\n` }, replaceDraft: old !== null });
