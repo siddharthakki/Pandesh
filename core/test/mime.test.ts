@@ -62,10 +62,11 @@ describe('attachment content sniffing (M36)', () => {
     });
   });
 
-  it('never classifies a bare ZIP magic as a document without a .docx hint (avoids masquerading as an unsupported OOXML kind)', () => {
+  it('never classifies a bare ZIP magic as a document without a .docx or .xlsx hint (avoids masquerading as an unsupported OOXML kind)', () => {
     const zip = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]);
     expect(detectContent(zip)).toBeNull();
-    expect(detectContent(zip, '.xlsx')).toBeNull();
+    expect(detectContent(zip, '.pptx')).toBeNull();
+    expect(detectContent(zip, '.xlsx')?.mimeType).toContain('spreadsheetml'); // read since 2026-12-22 (spreadsheetText.ts)
   });
 
   it('detects WAV from the RIFF/WAVE container markers', () => {

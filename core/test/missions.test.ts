@@ -22,7 +22,7 @@ import { MISSION_WORK_MS, MissionRunner, missionWorkedMs, existingPathsIn, missi
 import { buildMissionTools, describeMission, mailboxSortStepRefusal, missionRoster, missionTurnFact } from '../runtime/missionTools';
 import { missionView, approvalLine } from '../api/missionRoutes';
 import { getAttemptContext } from '../domain/attemptContext';
-import { MAX_STEP_RECOVERIES, planStepRecovery, rungsFor } from '../runtime/missionRecovery';
+import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, rungsFor } from '../runtime/missionRecovery';
 import { hasActiveWorker } from '../runtime/assistantStatus';
 import { DAILY_CAP, learnFromMission, missionSkillId } from '../runtime/skillLearning';
 import { setSkillLearningMode } from '../domain/skillLearningMode';
@@ -703,6 +703,84 @@ describe('mission failure ladder (missionRecovery.ts)', () => {
     expect(done.steps.map((s) => s.status)).toEqual(['failed', 'skipped']);
     expect(executor.started).toHaveLength(1);
     expect(events(m.id, 'mission_step_recovery')).toHaveLength(0);
+  });
+
+  const GONE = 'Lost the connection to the local model server (Ollama) before a reply was generated: connect ECONNREFUSED 127.0.0.1:11434';
+  it('a model that is gone is waited for up to three times, longer each time, and the step continues when it is back', async () => {
+    expect([0, 1, 2].map((n) => retryChangeFor('wait_retry', { cause: 'engine_down', error: null }, undefined, n).waitMs)).toEqual([20_000, 120_000, 600_000]);
+    const m = mission([{ agentId: 'operations' }, { agentId: 'coding' }]);
+    let calls = 0;
+    const { r, executor } = runner(({ agentId }) => (agentId === 'coding' && (calls += 1) <= 3 ? { status: 'failed', failureReason: GONE } : ok(agentId)), { recoveryWaitMs: 1 });
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(done.status).toBe('completed');
+    expect(executor.started).toHaveLength(5); // step 1 once, step 2 four times
+    expect(events(m.id, 'mission_step_recovery').map((e) => e.rung)).toEqual(['wait_retry', 'wait_retry', 'wait_retry']);
+  });
+  it('a model that never comes back ends the mission with that reason; a step it left after a write is waited for as well', async () => {
+    const m = mission([{ agentId: 'operations' }]);
+    const { r, executor } = runner(() => ({ status: 'failed', failureReason: GONE, tools: [{ name: 'write_file' }] }), { recoveryWaitMs: 1, isMutatingTool: (n) => n === 'write_file' });
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(done.status).toBe('failed');
+    expect(executor.started).toHaveLength(4);
+    expect(done.steps[0].error).toMatch(/engine down.*wait_retry, wait_retry, wait_retry/);
+    // every run continues the one before it, which is what the replay guard reads
+    expect(executor.started.slice(1).map((id) => db.get<{ p: string }>('SELECT predecessorAttemptId AS p FROM attempts WHERE id = ?', [id])!.p)).toEqual(executor.started.slice(0, 3));
+  });
+  it('cancel ends the wait for the model at once', async () => {
+    const m = mission([{ agentId: 'operations' }, { agentId: 'coding' }]);
+    const { r, executor } = runner(() => ({ status: 'failed', failureReason: GONE }), { recoveryWaitMs: 60_000 });
+    r.start(m.id);
+    for (let i = 0; i < 200 && !/Waiting for the local model/.test(getMission(db, m.id).steps[0].error ?? ''); i += 1) await new Promise((res) => setTimeout(res, 10));
+    expect(getMission(db, m.id).steps[0].status).toBe('pending');
+    requestMissionCancel(db, m.id); r.cancel(m.id);
+    const done = await settle(r, m.id);
+    expect(done.steps.map((s) => s.status)).toEqual(['cancelled', 'cancelled']);
+    expect(executor.started).toHaveLength(1);
+  });
+
+  it.each([['left alone', false], ['changed by somebody since', true]])('a continued step whose file was written before the cut (%s)', async (_name, touched) => {
+    const file = path.join(dir, 'comparison.md'); const args = JSON.stringify({ filePath: 'comparison.md' });
+    const m = mission([{ agentId: 'coding', brief: 'Create a file named comparison.md with the table of quotes.' }]);
+    let runs = 0;
+    const { r } = runner(({ attemptId }) => {
+      runs += 1;
+      if (runs === 1) { fs.writeFileSync(file, 'table'); return { status: 'failed', failureReason: 'Interrupted: Pandesh restarted while this task was running.', tools: [{ name: 'write_file', args }] }; }
+      db.run("INSERT INTO attempt_receipts (attemptId, state, dimensionsJson, evidenceJson, schemaVersion, judgedAt, updatedAt) VALUES (?, 'FAILED', '{}', '{}', 1, ?, ?)", [attemptId, nowIso(), nowIso()]);
+      return { answer: '**NOT DONE** (checked by Pandesh Core): no tool did it in this turn.\n\n[Not done: no file change was performed — no tool confirmed it.]\n\ncomparison.md is there and right.', tools: [{ name: 'read_file', args }] };
+    });
+    r.start(m.id); expect((await settle(r, m.id)).status).toBe('failed');
+    if (touched) fs.utimesSync(file, new Date(), new Date(Date.now() + 60_000));
+    reopenMission(db, m.id); r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(fs.readFileSync(file, 'utf8')).toBe('table');
+    if (touched) { expect(done.steps[0].status).not.toBe('succeeded'); return; }
+    expect(done.steps[0].status).toBe('succeeded'); expect(done.status).toBe('completed');
+    expect(done.steps[0].resultText).toMatch(/^Written before the interruption.*comparison\.md/); expect(done.steps[0].resultText).not.toMatch(/NOT DONE|Not done/);
+  });
+
+  it.each([
+    ['one file asked for', 'Create a.md with the table.', ['a.md'], ['a.md'], true],
+    ['two named files, cut after the first', 'Create a file named a.md with the table. Create a file named b.md with the summary.', ['a.md'], ['a.md'], false],
+    ['two named files in one breath, cut after the first', 'Create a.md and b.md with the table and the summary.', ['a.md'], ['a.md'], false],
+    ['two files, both written, both read', 'Create a.md and b.md with the table and the summary.', ['a.md', 'b.md'], ['a.md', 'b.md'], true],
+    ['two files, both written, only one read again', 'Create a.md and b.md with the table and the summary.', ['a.md', 'b.md'], ['a.md'], false],
+    ['an input it read, one file made', 'Read quotes.txt and create a.md with a table.', ['a.md'], ['quotes.txt', 'a.md'], true],
+  ] as Array<[string, string, string[], string[], boolean]>)('kept work counts only when nothing asked for is missing: %s', async (_name, brief, wrote, reads, done) => {
+    fs.writeFileSync(path.join(dir, 'quotes.txt'), 'q');
+    const m = mission([{ agentId: 'coding', brief }]); let runs = 0;
+    const { r } = runner(({ attemptId }) => {
+      runs += 1;
+      if (runs === 1) { for (const f of wrote) fs.writeFileSync(path.join(dir, f), 'text'); return { status: 'failed', failureReason: 'Interrupted: Pandesh restarted while this task was running.', tools: wrote.map((f) => ({ name: 'write_file', args: JSON.stringify({ filePath: f }) })) }; }
+      db.run("INSERT INTO attempt_receipts (attemptId, state, dimensionsJson, evidenceJson, schemaVersion, judgedAt, updatedAt) VALUES (?, 'FAILED', '{}', '{}', 1, ?, ?)", [attemptId, nowIso(), nowIso()]);
+      return { answer: 'Both are there and right.', tools: reads.map((f) => ({ name: 'read_file', args: JSON.stringify({ filePath: f }) })) };
+    });
+    r.start(m.id); await settle(r, m.id);
+    reopenMission(db, m.id); r.start(m.id);
+    const end = await settle(r, m.id);
+    expect(end.steps[0].status === 'succeeded').toBe(done);
+    if (!done) expect(end.status).not.toBe('completed');
   });
 
   it('a runner shutting down starts no recovery', async () => {

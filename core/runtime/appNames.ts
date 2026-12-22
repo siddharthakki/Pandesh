@@ -142,10 +142,15 @@ const KEEP_MS = 30 * 60_000;
 let known: AppList | null = null;
 let reading: Promise<AppList> | null = null;
 
-export function knownAppList(): AppList | null { return known; }
+/** Something a person opens: not an uninstaller, a manual or what Pandesh never opens. */
+export function isOpenable(e: AppEntry): boolean { return e.kind !== 'app_path' && !NOT_AN_APP.test(e.name) && !neverOpened(e.name) && !/\b(?:command prompt|powershell|cmd|bash)\b/i.test(e.name); }
+
 export async function appList(maxAgeMs = KEEP_MS, read: () => Promise<AppList> = readAppList): Promise<AppList> {
   if (known && Date.now() - known.readAt <= maxAgeMs) return known;
+  const old = known;
   reading ??= read().then((l) => { known = l; return l; }).finally(() => { reading = null; });
+  // An old list still answers at once and is renewed behind it; who needs a new one asks with a short maxAgeMs.
+  if (old && maxAgeMs === KEEP_MS) { reading.catch(() => undefined); return old; }
   return reading;
 }
 export function forgetAppList(): void { known = null; details.clear(); }
@@ -223,4 +228,33 @@ export async function findAppToOpen(name: string, deps: ResolveDeps = {}): Promi
   if (!(deps.exists ?? fs.existsSync)(program.file)) return appRefusal('its program is gone', `Windows still lists ${entry.name}, but its program is no longer there (${program.file}); it was probably uninstalled.`);
   const target = resolveAppTarget(entry.name, { query: entry.name, fixedDrives: [], matches: [{ source: entry.kind === 'shortcut' ? 'start_menu' : 'app_paths', name: entry.name, path: program.file }] }, deps.exists);
   return target.ok ? { ...target, strong } : target;
+}
+
+// ------------------------------------------------------------------ an app named in a request
+
+/** App names that are ordinary words: "in the news", "with access to", "use the camera" do not mean the app. */
+const ORDINARY_WORD = /^(?:photos?|news|weather|clock|camera|run|access|config|console|store|word|settings|calendar|maps|people|tips|terminal|services|license|get help|get started|movies|music|mail|home|files?|run|paint|editor|documentation|electron|widgets?|recorder|media player|game bar|cursor|claude|gemini|chatgpt)$/i;
+
+/**
+ * The installed app a request wants to work IN ("cut the first minute in Audacity"), from the list already in memory; null when
+ * none is named or the list was not read yet. Never waits: tool selection must not cost time.
+ */
+export function appNamedForWork(text: string, list: AppList | null = known): string | null {
+  if (!list || !text || text.length > 2_000) return null;
+  const t = ` ${text.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, ' ')} `;
+  let best: string | null = null;
+  for (const e of list.entries) {
+    if (!isOpenable(e) || e.kind === 'app_path') continue;
+    const full = e.name.toLowerCase().replace(/[^\p{L}\p{N}+#.]+/gu, ' ').trim();
+    const short = full.replace(/^(?:microsoft|google|adobe|mozilla) /, '').replace(/ desktop$/, '');
+    for (const name of new Set([full, short])) {
+      if (name.length < 4 || ORDINARY_WORD.test(name) || !t.includes(` ${name} `)) continue;
+      const at = t.indexOf(` ${name} `);
+      const lead = /(?:^| )(in|into|with|using|use|inside|open|launch|start|mit|im|öffne|starte|benutze|nutze) (?:the |my |der |die |das |dem )?$/.exec(t.slice(0, at + 1));
+      // Only opening it is open_app's work; opening it AND something more is work in the app.
+      if (!lead || (/^(?:open|launch|start|öffne|starte)$/.test(lead[1]) && !/^(?:and|then|und|dann) \S/.test(t.slice(at + name.length + 2)))) continue;
+      if (!best || e.name.length > best.length) best = e.name;
+    }
+  }
+  return best;
 }

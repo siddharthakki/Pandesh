@@ -18,6 +18,7 @@ import type { ToolExecutionResult } from '../toolRunner';
 import { GWS_PINNED_SHA256_WINDOWS_X64, parseGwsJson, resolveGwsBinaryPath, runGws, verifyPinnedBinary } from './gwsTransport';
 import { callGws, errorReasonFromParsed, invalidArgs, succeeded, trimmedNonEmptyString, type CallDeps } from './gwsGmailAdapter';
 import { extractDocument, extractPdfFromBytes } from '../../attachments/documentExtraction';
+import { xlsxToText } from '../../attachments/spreadsheetText';
 
 export const DRIVE_READONLY_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 
@@ -196,37 +197,6 @@ function rmQuiet(file: string): void {
   try { fs.rmSync(file, { force: true }); } catch { /* best effort; the folder is a cache */ }
 }
 
-/** Every sheet of an XLSX as tab-separated text, sheet by sheet. */
-export async function xlsxToText(file: string): Promise<string> {
-  const mod = await import('exceljs');
-  const ExcelJS = (mod as unknown as { default?: typeof mod }).default ?? mod;
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.readFile(file);
-  const out: string[] = [];
-  wb.eachSheet((sheet) => {
-    out.push(`## Sheet: ${sheet.name}`);
-    sheet.eachRow({ includeEmpty: false }, (row) => {
-      const values = Array.isArray(row.values) ? row.values.slice(1) : [];
-      out.push(values.map((v) => cellText(v)).join('\t'));
-    });
-    out.push('');
-  });
-  return out.join('\n');
-}
-
-function cellText(v: unknown): string {
-  if (v === null || v === undefined) return '';
-  if (v instanceof Date) return v.toISOString().slice(0, 10);
-  if (typeof v === 'object') {
-    const o = v as { text?: unknown; result?: unknown; richText?: Array<{ text?: string }>; hyperlink?: unknown };
-    if (Array.isArray(o.richText)) return o.richText.map((r) => r.text ?? '').join('');
-    if (o.result !== undefined) return cellText(o.result);
-    if (typeof o.text === 'string') return o.text;
-    return '';
-  }
-  return String(v).replace(/[\t\r\n]+/g, ' ');
-}
-
 async function textOf(file: string, mimeType: string): Promise<{ text: string; how: string } | null> {
   if (mimeType === 'application/pdf') {
     const r = await extractPdfFromBytes(new Uint8Array(fs.readFileSync(file)));
@@ -236,7 +206,7 @@ async function textOf(file: string, mimeType: string): Promise<{ text: string; h
     const r = await extractDocument(file, mimeType);
     return r ? { text: r.sections.map((s) => s.text).join('\n\n'), how: 'Word text' } : null;
   }
-  if (mimeType === XLSX) return { text: await xlsxToText(file), how: 'every sheet, tab-separated' };
+  if (mimeType === XLSX) return { text: await xlsxToText(file), how: 'every sheet, row by row, tab-separated' };
   if (mimeType.startsWith('text/') || mimeType === 'application/json') return { text: fs.readFileSync(file, 'utf8'), how: 'text' };
   return null;
 }

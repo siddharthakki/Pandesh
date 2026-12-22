@@ -227,6 +227,24 @@ describe('bounded authenticated attachment upload route', () => {
     expect(body.extraction.sections.map((s: { text: string }) => s.text)).toEqual(['One.', 'Two.']);
   });
 
+  it('uploads a real workbook and keeps one section per sheet; a damaged one is stored and marked as failed', async () => {
+    const ExcelJS = (await import('exceljs')).default; const wb = new ExcelJS.Workbook();
+    wb.addWorksheet('One').addRow(['a', 1]); wb.addWorksheet('Two').addRow(['b', 2]);
+    const good = Buffer.from(await wb.xlsx.writeBuffer());
+    const upload = async (bytes: Buffer) => {
+      const conv = await createConversation();
+      const created = await createAttachment(conv.id, { originalName: 'costs.xlsx', declaredMimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', kind: 'document', byteSize: bytes.length });
+      const res = await authedFetch(`/v1/attachments/${created.id}/bytes`, { method: 'POST', body: new Uint8Array(bytes), headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes.length) } });
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    const body = await upload(good);
+    expect(body.localProcessingCapability).toBe('available'); expect(body.extraction.engine).toBe('exceljs');
+    expect(body.extraction.sections.map((s: { text: string }) => s.text.split('\n')[1])).toEqual(['row 1: a\t1', 'row 1: b\t2']);
+    const cut = await upload(good.subarray(0, 500));
+    expect(cut.localProcessingCapability).toBe('failed'); expect(cut.extraction).toBeNull();
+  });
+
   it.runIf(WHISPER_STAGED)('uploads a real speech WAV and records a real, word-accurate local transcription with timestamped segments', async () => {
     const conv = await createConversation();
     const bytes = fs.readFileSync(path.join(__dirname, 'fixtures', 'audio', 'quarterly-report-speech.wav'));

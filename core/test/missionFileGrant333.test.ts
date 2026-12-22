@@ -15,7 +15,7 @@ import { createApproval, resolveApproval } from '../domain/approvals';
 import { approvalDecidedByPerson } from '../domain/personDecision';
 import { newId, nowIso } from '../domain/ids';
 import {
-  createMission, getMission, interruptRunningMissionsOnBoot, listMissions, missionsToResumeOnBoot, reopenMission, requestMissionCancel,
+  createMission, getMission, interruptRunningMissionsOnBoot, listMissions, missionsToResumeOnBoot, reopenMission, reportInterruptedMissions, requestMissionCancel, restoreAutoResume,
   updateMission, updateMissionStep, MISSION_FILE_GRANT_HOURS, MAX_AUTO_RESUMES,
 } from '../domain/missions';
 import { decidePermission, missionGrantFolder, MISSION_FILE_TOOLS } from '../domain/permissionModes';
@@ -378,6 +378,27 @@ describe('continuing after a restart', () => {
     expect(() => reopenMission(db, s.m.id, { automatic: true })).toThrow(/not continued automatically/);
     // a person continuing it is still allowed
     expect(reopenMission(db, s.m.id).status).toBe('running');
+  });
+
+  it('a finished step earns the next automatic continuation; without one it stays at one', () => {
+    const s = interrupted('r2');
+    reopenMission(db, s.m.id, { automatic: true });
+    restoreAutoResume(db, s.m.id); // what the runner does when a step has finished
+    interruptRunningMissionsOnBoot(db);
+    expect(missionsToResumeOnBoot(db)).toEqual([s.m.id]);
+  });
+
+  it('a mission that is not continued is told once: a notification and a message in its chat, across hundreds of starts', () => {
+    const s = interrupted('r3', 'none');
+    expect(missionsToResumeOnBoot(db)).toEqual([]);
+    expect(reportInterruptedMissions(db)).toEqual([s.m.id]);
+    const count = () => [db.get<{ n: number }>('SELECT COUNT(*) AS n FROM notification_outbox')!.n, db.get<{ n: number }>('SELECT COUNT(*) AS n FROM conversation_messages')!.n, db.get<{ n: number }>('SELECT COUNT(*) AS n FROM runtime_events')!.n];
+    const before = count();
+    const note = db.get<{ body: string }>('SELECT body FROM notification_outbox')!.body;
+    expect(note).toMatch(/steps are finished and kept.*does not have your permission.*Press Continue/);
+    for (let i = 0; i < 300; i += 1) { interruptRunningMissionsOnBoot(db); expect(reportInterruptedMissions(db)).toEqual([]); }
+    expect(count()).toEqual(before);
+    expect(reportInterruptedMissions(db, new Date(Date.now() + 48 * 3_600_000))).toEqual([]); // old interruptions are history
   });
 
   it('does not list a mission that has no live, person-given permission', () => {
