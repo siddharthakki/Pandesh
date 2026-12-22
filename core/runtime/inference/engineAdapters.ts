@@ -38,7 +38,7 @@ export interface EngineAdapter {
   unload(model: string, opts?: { signal?: AbortSignal }): Promise<EngineOpResult>;
   /** One short generation, for qualification and health. */
   /** `think: false` asks for the answer without reasoning first. Ollama is always asked that way; other engines only when the caller says so. */
-  infer(model: string, prompt: string, opts?: { numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number; think?: false }): Promise<EngineOpResult & { text?: string; outputTokens?: number; firstTokenMs?: number; thoughtOnly?: boolean }>;
+  infer(model: string, prompt: string, opts?: { system?: string; numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number; think?: false }): Promise<EngineOpResult & { text?: string; outputTokens?: number; firstTokenMs?: number; thoughtOnly?: boolean }>;
 }
 
 /**
@@ -164,10 +164,10 @@ export class OllamaAdapter implements EngineAdapter {
     return { outcome: 'ok', engine: this.id, model, latencyMs: r.ms };
   }
 
-  async infer(model: string, prompt: string, opts: { numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number } = {}) {
+  async infer(model: string, prompt: string, opts: { system?: string; numCtx?: number; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number } = {}) {
     const r = await bounded(`${this.baseUrl}/api/generate`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model, prompt, stream: false, think: false, keep_alive: '30m', options: { num_predict: opts.maxTokens ?? 32, ...(opts.numCtx ? { num_ctx: opts.numCtx } : {}) } }),
+      body: JSON.stringify({ model, prompt, ...(opts.system ? { system: opts.system } : {}), stream: false, think: false, keep_alive: '30m', options: { num_predict: opts.maxTokens ?? 32, ...(opts.numCtx ? { num_ctx: opts.numCtx } : {}) } }),
       signal: opts.signal, timeoutMs: opts.timeoutMs ?? 120_000,
     });
     if (!r.res?.ok) return { outcome: classifyEngineFailure({ status: r.res?.status, text: r.text, errorCode: r.errorCode, timedOut: r.timedOut }), engine: this.id, model, latencyMs: r.ms, detail: r.text.slice(0, 300) };
@@ -234,10 +234,10 @@ export class OpenAICompatibleAdapter implements EngineAdapter {
     return { outcome: 'unsupported', engine: this.id, model, latencyMs: 0, detail: 'this engine has no unload API' };
   }
 
-  async infer(model: string, prompt: string, opts: { maxTokens?: number; signal?: AbortSignal; timeoutMs?: number; think?: false } = {}) {
+  async infer(model: string, prompt: string, opts: { system?: string; maxTokens?: number; signal?: AbortSignal; timeoutMs?: number; think?: false } = {}) {
     const r = await bounded(`${this.baseUrl}/v1/chat/completions`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model, messages: [{ role: 'user', content: prompt }], max_tokens: opts.maxTokens ?? 32, stream: false, ...(opts.think === false ? { chat_template_kwargs: { enable_thinking: false } } : {}) }), // the llama.cpp / vLLM field; Strata knows it too
+      body: JSON.stringify({ model, messages: [...(opts.system ? [{ role: 'system', content: opts.system }] : []), { role: 'user', content: prompt }], max_tokens: opts.maxTokens ?? 32, stream: false, ...(opts.think === false ? { chat_template_kwargs: { enable_thinking: false } } : {}) }), // the llama.cpp / vLLM field; Strata knows it too
       signal: opts.signal, timeoutMs: opts.timeoutMs ?? 120_000,
     });
     if (!r.res?.ok) return { outcome: classifyEngineFailure({ status: r.res?.status, text: r.text, errorCode: r.errorCode, timedOut: r.timedOut }), engine: this.id, model, latencyMs: r.ms, detail: r.text.slice(0, 300) };

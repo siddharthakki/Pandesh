@@ -76,6 +76,7 @@ import { reapOrphanedBrowsers } from '../../../../core/runtime/browserSession';
 import { redactSecrets } from '../../../../core/platform/credentialStore';
 import { AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL } from '../../../../core/domain/modelRouting';
 import { isApprovedLocalModel } from '../../../../core/shared/approvedModels';
+import { saysItOutright } from '../../../../core/runtime/careWords';
 import { getOrCreateDesktopClientId, getOrCreateDesktopToken, getOrCreateHostToken } from './desktopToken';
 import {
   checkWorkspaceFolder, clearWorkspaceRecord, folderInside, isWorkspaceAccess, readRecentWorkspaces, readWorkspaceRecord,
@@ -3545,6 +3546,11 @@ export class DesktopSession {
       await this.cancel();
       return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'stopped' };
     }
+    // Somebody who says that they want to die, or who answers Pandesh's own question about how they are, never waits behind a running task,
+    // whatever model that runs on. Files that are staged stay where they are.
+    if (saysItOutright(text) || (active.conversationId && await this.requireClient().careOpen(active.conversationId).catch(() => false))) {
+      return this.submitSideQuestion(text, active, this.canAnswerAlongside() ? undefined : AUTO_PRIMARY_MODEL);
+    }
     if (this.attachmentStaging.list().length > 0) {
       throw new Error('Files cannot be queued behind running work. Stop the task or wait for it to finish, then send them.');
     }
@@ -3634,9 +3640,9 @@ export class DesktopSession {
    * at its next model/tool boundary. The running task is not touched: not stopped, not restarted, not re-queued.
    * The host's single "active" slot stays with the long task, so Stop and the task card keep meaning that task.
    */
-  private async submitSideQuestion(text: string, active: ActiveTurn): Promise<DesktopSubmitResult> {
+  private async submitSideQuestion(text: string, active: ActiveTurn, localModel?: string): Promise<DesktopSubmitResult> {
     const client = this.requireClient();
-    const model = this.activeModel as string;
+    const model = localModel ?? this.activeModel as string;
     const submission = await client.submit({
       currentMessage: text,
       ...(this.selectedAgentId ? { agentId: this.selectedAgentId } : {}),

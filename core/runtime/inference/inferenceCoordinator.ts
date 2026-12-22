@@ -602,15 +602,15 @@ export class InferenceCoordinator implements FitOracle {
   }
 
   /** Load with admission, measured VRAM, and the outcome recorded. */
-  async load(engineId: string, model: string, opts: { numCtx?: number; attemptId?: string; leaseId?: string } = {}): Promise<EngineOpResult & { vramDeltaMiB?: number }> {
+  async load(engineId: string, model: string, opts: { numCtx?: number; attemptId?: string; leaseId?: string; signal?: AbortSignal; timeoutMs?: number } = {}): Promise<EngineOpResult & { vramDeltaMiB?: number }> {
     const engine = this.deps.engines[engineId];
     if (!engine) return { outcome: 'unsupported', engine: engineId, model, latencyMs: 0, detail: 'unknown engine' };
     const numCtx = opts.numCtx ?? 32_768;
     const attemptId = opts.attemptId ?? `op:${engineId}:${model}`;
-    const admit = await this.admitLoad({ model, engine: engineId, numCtx, attemptId, leaseId: opts.leaseId });
+    const admit = await this.admitLoad({ model, engine: engineId, numCtx, attemptId, leaseId: opts.leaseId, ...(opts.signal ? { signal: opts.signal } : {}) });
     if (admit.kind === 'refuse') return { outcome: admit.outcome, engine: engineId, model, latencyMs: admit.waitedMs, detail: admit.reason };
     const before = (await this.snapshot(true)).gpu?.usedMiB;
-    const result = await engine.load(model, { numCtx: opts.numCtx });
+    const result = await engine.load(model, { numCtx: opts.numCtx, ...(opts.signal ? { signal: opts.signal } : {}), ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}) });
     const after = (await this.snapshot(true)).gpu?.usedMiB;
     const delta = before != null && after != null ? after - before : undefined;
     // Ownership only on a confirmed load (the engine reports it resident); the reservation ends either way.
