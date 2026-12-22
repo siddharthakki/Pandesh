@@ -476,6 +476,24 @@ describe('Calendar through Core governed dispatch (permission -> approval -> exe
     expect(fake.events.has('ev1')).toBe(true);
   });
 
+  it.each([
+    ['calendar_delete_event', "Cancel my lunch with Sam but don't send a cancellation notice", {}, 'delete', 'none'],
+    ['calendar_update_event', "Move my lunch with Sam to 12, but don't notify him", { start: '2026-11-03T12:00', end: '2026-11-03T13:00' }, 'patch', 'none'],
+    ['calendar_delete_event', 'Cancel my lunch with Sam', {}, 'delete', 'all'],
+  ] as const)('%s, "%s": the card and Google are told the same about mail', async (toolName, requestText, extra, method, sendUpdates) => {
+    const fake = fakeCalendar();
+    const { reg, connectors } = await probed(fake);
+    setConnectorPermission(db, { hostVerified: true, connectorId: 'google_calendar', tier: 'execute', granted: true, actor: 'operator' });
+    await createGwsCalendarExecutor(config(fake))('calendar_create_event', { title: 'Lunch', start: '2026-11-03T10:00', end: '2026-11-03T11:00', attendees: ['sam@example.com'] }, ctx);
+    const call = { ...base, toolName, requestText, arguments: { eventId: 'ev1', ...extra } };
+    const requested = await dispatchConnectorAction(db, reg, connectors as never, call);
+    if (requested.outcome !== 'approval_required') throw new Error('expected approval_required, got ' + JSON.stringify(requested).slice(0, 300));
+    expect(String(requested.approval.presentation?.cardText)).toMatch(sendUpdates === 'none' ? /Google will not email the attendees, as you asked/ : /Google will notify the attendees/);
+    resolveCapabilityApproval(db, decisionFrom(requested.approval));
+    expect((await dispatchConnectorAction(db, reg, connectors as never, call)).outcome).toBe('executed');
+    expect(fake.calls.find((c) => c.method === method)!.params.sendUpdates).toBe(sendUpdates);
+  });
+
   it('read tools need only the read tier; a read grant cannot create', async () => {
     const fake = fakeCalendar();
     const { reg, connectors } = await probed(fake);

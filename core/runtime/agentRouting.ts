@@ -58,6 +58,8 @@ const CONTENT_VERB = 'change|set|replace|rename|update|write|add|insert|append|p
 const URL_VERBS = new RegExp('\\b(?:(' + WEAK_FETCH + ')|(?<!\\b(?:the|an?|this|that|its|their|my|your)\\s)(?:' + CONTENT_VERB + '))\\b', 'gi');
 // "Go to https://…" is an order to go online; "the button should go to https://…" says where a link leads.
 const GO_TO_ORDER = /(?:^|[.;:,]\s*|\b(?:and|then|please|first|now)\s+)go\s+to\s+https?:/i;
+// "add them from https://…", "the content of https://…": what stands there has to be fetched. "from https://old to https://new" is a replacement.
+const TAKEN_FROM_URL = /\b(?:from|(?:contents?|text|data|page)\s+(?:of|at))\s+$/i;
 const WEAK_FETCH_VERB = new RegExp('\\b(?:' + WEAK_FETCH + ')\\b', 'i');
 const WINDOWS_PATH = /(?<![A-Za-z0-9])[A-Za-z]:\\[^\s"'`<>|,;]+/g;
 const URL = /https?:\/\/[^\s"'`<>)]+/gi;
@@ -83,7 +85,8 @@ export function handoffPreflight(text: string, scope: EffectiveScope): { tool: s
       // The verb the URL belongs to is the last one before it. A URL that is only content of the task ("change the base
       // URL to https://… and check that the tests pass") is not an order to go online.
       const verb = [...sentence.slice(0, m.index).matchAll(URL_VERBS)].pop();
-      const ordered = NETWORK_VERB.test(sentence) || GO_TO_ORDER.test(sentence) || (verb ? Boolean(verb[1]) : WEAK_FETCH_VERB.test(sentence));
+      const taken = TAKEN_FROM_URL.test(sentence.slice(0, m.index)) && !/^\s+to\s+https?:/i.test(sentence.slice(m.index + m[0].length));
+      const ordered = taken || NETWORK_VERB.test(sentence) || GO_TO_ORDER.test(sentence) || (verb ? Boolean(verb[1]) : WEAK_FETCH_VERB.test(sentence));
       if (!ordered) continue;
       const target = m[0].replace(/[.)\]]+$/, '');
       const check = checkEgress(scope, 'browser_open_site', { url: target });

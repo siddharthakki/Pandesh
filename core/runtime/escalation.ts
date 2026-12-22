@@ -685,7 +685,8 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
     if (ruleBlock) {
       if (db.get("SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'escalation_skipped_core_rule' LIMIT 1", [attemptId])) return undefined;
       deps.mutate(() => {
-        if (request.conversationId) appendMessage(db, request.conversationId, { role: 'assistant', content: coreRuleNotice(ruleBlock), actor: deps.actor });
+        const said = db.get("SELECT 1 FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'permission_block_reported' AND json_extract(metadata, '$.coreRule') = 1 LIMIT 1", [attemptId]);
+        if (request.conversationId && !said) appendMessage(db, request.conversationId, { role: 'assistant', content: coreRuleNotice(ruleBlock), actor: deps.actor });
         recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_skipped_core_rule', actor: deps.actor, metadata: { block: ruleBlock, model: context.selectedModel } });
       });
       return undefined;

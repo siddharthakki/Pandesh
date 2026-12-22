@@ -253,6 +253,13 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
   return null;
 }
 
+/** "Update budget-2026.xlsx with the new rent", "take budget-2026.xlsx and replace …": the existing file is what the work is done on. */
+function changesFile(requestText: string, name: string): boolean {
+  const at = requestText.toLowerCase().indexOf(name.toLowerCase());
+  const before = requestText.slice(0, Math.max(0, at)).split(/[.!?:;\n]\s/).pop() ?? '';
+  return /\b(?:update|change|modify|adjust|replace|take|fix|correct|extend)\b(?![^]*\.(?:docx|xlsx|pptx)\b)/i.test(before);
+}
+
 /**
  * create_office_document writes a file from scratch. When the request starts from an EXISTING Word, Excel or PowerPoint file
  * ("open sales.xlsx in Excel and add a totals row"), a file rebuilt from scratch is a substitute that loses what the original
@@ -275,7 +282,8 @@ export function officeRebuildRefusal(requestText: string, workspace: string | nu
   const named = outputName ? requestText.toLowerCase().indexOf(outputName) : -1;
   const newFile = named >= 0 && !fs.existsSync(output) && !found.some((f) => f.toLowerCase() === output.toLowerCase())
     && /\b(?:make|create|write|build|generate|draft|produce|prepare)\b/i.test(requestText.slice(0, named).split(/[.!?\n]\s/).pop() ?? '')
-    && !/\b(?:open|opens|edit|copy|duplicate)\b/i.test(requestText);
+    && !/\b(?:open|opens|edit|copy|duplicate)\b/i.test(requestText)
+    && !found.some((f) => changesFile(requestText, path.basename(f)));
   if (!found.length || !edits || newFile) {
     // A picture the request puts into a deck or document: create_office_document has no pictures, so the file would come out
     // without it (PowerPoint chat run 2026-12-13: the deck was saved without the requested picture and reported done).

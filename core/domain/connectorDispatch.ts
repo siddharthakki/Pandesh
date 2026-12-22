@@ -20,7 +20,7 @@ import { dispatchCapability, ensureCapabilityAttempt, type DispatchCapabilityInp
 import { hasConnectorPermission } from './connectors';
 import { recordRuntimeEvent } from './runtimeEvents';
 import { getGmailDraftBinding } from './gmailDrafts';
-import { judgeConnectorMutationIntent } from './connectorIntent';
+import { judgeConnectorMutationIntent, saysNobodyMailed } from './connectorIntent';
 import { asksForRepeat, externalActionDone, externalActionFingerprint, recordExternalActionDone } from './externalActionGuard';
 import { buildGmailSendPresentation } from '../runtime/connectors/gmailDraftDigest';
 import type { GovernedCapabilityRegistry } from '../runtime/governedCapability';
@@ -95,7 +95,9 @@ async function dispatchConnectorActionGated(
   // and supply the card text BEFORE any approval exists. A refusal here never
   // creates an approval.
   if (adapter.prepare && tier !== 'read') {
-    const prepared = await adapter.prepare(input.toolName, input.arguments, input.signal);
+    // "Cancel my 3pm with Sam but don't send a notice": the card and the call to Google both keep to it.
+    const quiet = (input.toolName === 'calendar_update_event' || input.toolName === 'calendar_delete_event') && saysNobodyMailed(input.requestText);
+    const prepared = await adapter.prepare(input.toolName, quiet ? { ...input.arguments, notifyAttendees: false } : input.arguments, input.signal);
     if (!prepared.ok) {
       const attemptId = ensureCapabilityAttempt(db, input);
       return { outcome: 'denied', attemptId, reason: prepared.reason };

@@ -172,6 +172,9 @@ describe('a NEW file made from an existing one is not a rebuild (2026-12-22)', (
   });
   it('without the output path of the call nothing changes', () => {
     expect(officeRebuildRefusal('Make a new workbook summary.xlsx with one row per region from sales.xlsx and add a total', dir)).toMatch(/office_app_edit with source/);
+    // The work is done ON the existing file and only written elsewhere: from scratch it would lose the formulas.
+    for (const q of ['Update sales.xlsx with the new rent and write the result to next.xlsx', 'Change the rent in sales.xlsx to 900 and make a new version called next.xlsx', 'Make next.xlsx: take sales.xlsx and replace every 2026 with 2027']) expect(officeRebuildRefusal(q, dir, 'next.xlsx'), q).toMatch(/office_app_edit with source/);
+    expect(officeRebuildRefusal('Create next.xlsx with the same categories as sales.xlsx and update the year in the title', dir, 'next.xlsx')).toBeNull();
   });
   it('a picture in a new deck still goes through the app', () => {
     fs.writeFileSync(path.join(dir, 'old.pptx'), 'x');

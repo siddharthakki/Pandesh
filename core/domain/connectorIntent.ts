@@ -29,7 +29,8 @@ const NEGATION = new RegExp(
 const READ_ONLY = /\bread[- ]only\b|\bno\s+new\s+(?:events?|meetings?|invites?|appointments?|bookings?)\b/i;
 /** "no events please" refuses on its own; after an order it describes the event ("a focus block, no meetings"). */
 const NO_EVENTS = /\bno\s+(?:events?|meetings?|invites?|appointments?|bookings?)\b/i;
-const NOTHING_MORE = '(?:\\s*(?:yet|please|now|for now|right now|at all|today|though))*';
+// "don't book it without asking me", "until I confirm": still no order to do it now.
+const NOTHING_MORE = '(?:\\s*(?:yet|please|now|for now|right now|at all|today|though))*(?:\\s+(?:without|until|till|before|unless)\\b.*)?';
 /** A negated object that means the whole change: "don't book it", "don't create anything", "without creating events". */
 const WHOLE_CALENDAR_CHANGE = new RegExp(`^(?:anything|it|that|this|them|those|these|(?:(?:any|an?|the|new|my|more|calendar)\\s+)*(?:calendar|events?|meetings?|appointments?|bookings?|entr(?:y|ies)|things?|changes?))?${NOTHING_MORE}$`, 'i');
 /** "anything else", "any other events": the negation limits the order, it does not cancel it. */
@@ -65,8 +66,16 @@ const GMAIL_AFFIRMATIVE = new RegExp(`${ORDER_START}(?:organi[sz]e|archive|move|
 const GMAIL_NEGATION = new RegExp(`\\b(?:don'?t|do not|without)\\s+(?:\\w+\\s+){0,2}((?:organi[sz]|archiv|mov|label|categori[sz]|chang|touch|modif)\\w*)${CLAUSE_REST}`, 'gi');
 const WHOLE_INBOX_CHANGE = new RegExp(`^(?:anything|it|that|this|them|those|these|(?:(?:any|an?|the|my|of)\\s+)*(?:inbox|mails?|e-?mails?|messages?|gmail|things?|changes?))?${NOTHING_MORE}$`, 'i');
 
-/** "do not send invites yet", "don't notify the attendees", "no invites". */
-const NO_INVITES = /\b(?:without|don'?t|do not|never|not to)\s+(?:(?:yet|actually|even|just)\s+)?(?:(?:send|email|mail)\w*\s+(?:(?:out|any|an?|the|them|calendar|meeting)\s+){0,3}(?:invit\w*|notifications?|updates?|e-?mails?)|(?:invit|notif)\w*)|\bno\s+(?:invites?|invitations?|notifications?)\b/i;
+/** "do not send Sam an invite yet", "don't send anything to him", "don't notify the attendees", "no invites", "ohne Einladung": nobody else is to get mail. */
+const NOBODY_MAILED = new RegExp(
+  "\\b(?:without|don'?t|do not|never|not to|no need to)\\s+(?:(?:yet|actually|even|just|please)\\s+)?(?:send\\w*|e-?mail\\w*|mail\\w*|invit\\w*|notif\\w*|inform\\w*|tell\\w*)\\b(?!\\s+(?:me|us)\\b)"
+  + "|\\b(?:don'?t|do not)\\s+let\\s+(?!me\\b|us\\b)[^.!?\\n]{1,40}\\bknow\\b"
+  + '|\\bno\\s+(?:invites?|invitations?|notifications?|notices?|e-?mails?)\\b'
+  + '|\\bkeine?n?\\s+(?:einladung\\w*|benachrichtigung\\w*|absagen?|e-?mails?|mails?)\\b|\\bohne\\s+(?:einladung\\w*|benachrichtigung\\w*)|\\bnicht\\s+(?:einladen|benachrichtigen|informieren|verschicken|versenden)\\b',
+  'i',
+);
+/** True when the person's own words say that no guest may be mailed. */
+export function saysNobodyMailed(requestText: string | null | undefined): boolean { return NOBODY_MAILED.test(plain(requestText)); }
 
 export type ConnectorIntentVerdict = { allowed: true } | { allowed: false; reason: string };
 
@@ -110,10 +119,10 @@ export function judgeCalendarMutationIntent(toolName: string, requestText: strin
         + 'and answer in text. Ask before creating anything.',
     };
   }
-  // Google emails every attendee of an event it creates or changes, so "do not send invites yet" is only kept by
-  // leaving the attendees off. Without this the wish would be lost once the order itself is allowed.
+  // Google emails every attendee of an event it creates, so "do not send invites yet" is only kept by leaving the attendees off.
+  // An event that already has guests is changed or deleted without mail (connectorDispatch passes notifyAttendees: false).
   const attendees = args?.attendees;
-  if (Array.isArray(attendees) && attendees.length > 0 && NO_INVITES.test(text)) {
+  if (Array.isArray(attendees) && attendees.length > 0 && toolName === 'calendar_create_event' && saysNobodyMailed(text)) {
     return {
       allowed: false,
       reason:

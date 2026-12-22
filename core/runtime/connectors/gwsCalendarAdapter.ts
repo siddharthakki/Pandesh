@@ -690,7 +690,7 @@ async function runUpdate(args: Record<string, unknown>, deps: CallDeps, tz: stri
     return { status: 'failed', exitCode: null, output: 'the event changed after it was shown to you; nothing was modified. Ask again to see the current version.', resultCategory: 'calendar_update_stale' };
   }
   const attendeesTouched = fields.attendees !== undefined || current.event.attendees.length > 0;
-  const params = { calendarId: CALENDAR_ID, eventId, sendUpdates: attendeesTouched ? 'all' : 'none' };
+  const params = { calendarId: CALENDAR_ID, eventId, sendUpdates: attendeesTouched && args.notifyAttendees !== false ? 'all' : 'none' };
   const patched = await callGws(deps, ['calendar', 'events', 'patch', '--params', JSON.stringify(params), '--json', JSON.stringify(apiBody(fields))], 'calendar_update_failed');
   if (!patched.ok) return patched.result;
   const reread = await getEvent(deps, eventId, 'calendar_update_reread_failed');
@@ -719,7 +719,7 @@ async function runDelete(args: Record<string, unknown>, deps: CallDeps): Promise
   if (current.event.etag !== String(args.expectedEtag)) {
     return { status: 'failed', exitCode: null, output: 'the event changed after it was shown to you; nothing was deleted. Ask again to see the current version.', resultCategory: 'calendar_delete_stale' };
   }
-  const params = { calendarId: CALENDAR_ID, eventId, sendUpdates: current.event.attendees.length > 0 ? 'all' : 'none' };
+  const params = { calendarId: CALENDAR_ID, eventId, sendUpdates: current.event.attendees.length > 0 && args.notifyAttendees !== false ? 'all' : 'none' };
   const deleted = await callGws(deps, ['calendar', 'events', 'delete', '--params', JSON.stringify(params)], 'calendar_delete_failed', { allowEmptyOutput: true });
   if (!deleted.ok) return deleted.result;
   const reread = await getEvent(deps, eventId, 'calendar_delete_reread');
@@ -796,6 +796,7 @@ export function createGwsCalendarExecutor(config: GwsCalendarAdapterConfig): Con
   };
 }
 
+const NO_MAIL_LINE = 'Google will not email the attendees, as you asked. The change can still show in their own calendars.';
 function eventCard(event: NormalizedEvent, tz: string): string[] {
   return [
     `“${event.title}”`,
@@ -858,13 +859,15 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
     const current = await getEvent(deps, eventId, 'calendar_prepare_read_failed');
     if (!current.ok) return { ok: false, reason: `could not read that event, so nothing was proposed: ${current.result.output}` };
     if (current.event.status === 'cancelled') return { ok: false, reason: 'that event is already deleted' };
+    // Set by Core when the person said that nobody is to be mailed (connectorDispatch.ts).
+    const quiet = args.notifyAttendees === false;
 
     if (toolName === 'calendar_delete_event') {
       return {
         ok: true,
-        arguments: { eventId, expectedEtag: current.event.etag },
+        arguments: { eventId, expectedEtag: current.event.etag, ...(quiet ? { notifyAttendees: false } : {}) },
         presentation: {
-          cardText: ['Delete this event from your Google Calendar:', ...eventCard(current.event, tz), ...(current.event.attendees.length ? ['Google will notify the attendees that it was cancelled.'] : [])].join('\n'),
+          cardText: ['Delete this event from your Google Calendar:', ...eventCard(current.event, tz), ...(current.event.attendees.length ? [quiet ? NO_MAIL_LINE : 'Google will notify the attendees that it was cancelled.'] : [])].join('\n'),
           action: 'calendar_delete_event',
           timeZone: tz,
         },
@@ -891,6 +894,7 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
       arguments: {
         eventId,
         expectedEtag: current.event.etag,
+        ...(quiet ? { notifyAttendees: false } : {}),
         ...(fields.title !== undefined ? { title: fields.title } : {}),
         ...(fields.start ? { start: fields.start.date ?? fields.start.dateTime } : {}),
         ...(fields.end ? { end: fields.end.date ?? fields.end.dateTime } : {}),
@@ -900,7 +904,7 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
         ...(fields.start?.dateTime && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(fields.start.dateTime) ? { timeZone: tz } : {}),
       },
       presentation: {
-        cardText: ['Change this event on your Google Calendar:', ...eventCard(current.event, tz), '', ...changes, ...((fields.attendees !== undefined || current.event.attendees.length) ? ['Google will notify the attendees.'] : [])].join('\n'),
+        cardText: ['Change this event on your Google Calendar:', ...eventCard(current.event, tz), '', ...changes, ...((fields.attendees !== undefined || current.event.attendees.length) ? [quiet ? NO_MAIL_LINE : 'Google will notify the attendees.'] : [])].join('\n'),
         action: 'calendar_update_event',
         timeZone: tz,
       },
