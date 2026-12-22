@@ -21,6 +21,7 @@ import {
 import { MISSION_WORK_MS, MissionRunner, missionWorkedMs, existingPathsIn, missionProcedure, openCaveats, renderMissionReport, resultsForStep, reviewFoundProblems, stepBatches, toolCaveats } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, mailboxSortStepRefusal, missionRoster, missionTurnFact } from '../runtime/missionTools';
 import { missionView, approvalLine } from '../api/missionRoutes';
+import { getAgentDefinition } from '../domain/agents';
 import { getAttemptContext } from '../domain/attemptContext';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, rungsFor } from '../runtime/missionRecovery';
 import { hasActiveWorker } from '../runtime/assistantStatus';
@@ -527,7 +528,7 @@ describe('the lead\'s mission tools', () => {
     expect(agentEnum).not.toContain('chief');
     expect(agentEnum).not.toContain('voice');
     expect(agentEnum).not.toContain('support');
-    expect(start.description).toMatch(/operations: Files, apps, system health/);
+    expect(start.description).toMatch(/operations: Files \(find, read, write, move, copy\), apps, system health/);
     db.run("INSERT INTO agent_definitions (id, kind, version, definition, createdAt, updatedAt) VALUES ('operations', 'override', 2, ?, ?, ?)", [JSON.stringify({ enabled: false }), nowIso(), nowIso()]);
     expect(missionRoster(db).map((r) => r.id)).not.toContain('operations');
   });
@@ -590,6 +591,30 @@ describe('the lead\'s mission tools', () => {
   it('does not touch an ordinary step', () => {
     expect(mailboxSortStepRefusal('Measure free space on every drive.', ['read_file'])).toBeNull();
     expect(mailboxSortStepRefusal('Sort the inbox with gmail_plan_changes', ['gmail_plan_changes'])).toBeNull();
+  });
+
+  it('a folder called inbox is not the mailbox (22 Dec 2026: a right plan was refused as Gmail work)', () => {
+    const files = ['read_file', 'move_file'];
+    for (const brief of [
+      "Sort 12 files in the 'inbox' folder into four subfolders: images, documents, data, audio.",
+      "Sort 12 files in 'inbox' into subfolders without changing content.",
+      'Organize the files at D:\\work\\inbox by extension.',
+      'There is no email in this job; do not use any gmail tool and do not treat the inbox as mail. Sort each file by its ending.',
+    ]) expect(mailboxSortStepRefusal(brief, files), brief).toBeNull();
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'inbox-folder-'));
+    try {
+      expect(mailboxSortStepRefusal('Sort the inbox by type.', files, dir)).not.toBeNull();
+      fs.mkdirSync(path.join(dir, 'inbox'));
+      expect(mailboxSortStepRefusal('Sort the inbox by type.', files, dir)).toBeNull();
+      // Real mail work is still named as such, also when a folder of that name is there.
+      expect(mailboxSortStepRefusal('Archive the newsletters in my Gmail inbox.', files, dir)).not.toBeNull();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+    expect(mailboxSortStepRefusal('Clean up my inbox and archive old newsletters.', files)).not.toBeNull();
+  });
+
+  it('the specialist for files can write, move and copy them', () => {
+    const tools = getAgentDefinition(db, 'operations').tools;
+    for (const t of ['write_file', 'move_file', 'copy_file']) expect(tools).toContain(t);
   });
 
   it('reports status from the record, cancels and continues', async () => {

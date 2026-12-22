@@ -46,16 +46,29 @@ export function missionRoster(db: CoreDatabase, knownToolNames?: readonly string
  * brief needs those tools is refused for any specialist that does not hold them. Null = fine.
  */
 const MAILBOX_SORT_TOOLS = ['gmail_plan_changes', 'gmail_apply_plan'];
+/** "inbox" as a folder on this PC: in a path, next to "folder", or in quotes with files in the same sentence. */
+const INBOX_FOLDER = /[\\/]inbox\b|\binbox[\\/]|\binbox\b['"`’”]?\s+(?:sub)?(?:folder|directory|dir)\b|\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox\b|\bfiles?\b[^.\n]{0,40}['"`‘“]inbox['"`’”]/i;
+/** "There is no email in this job", "do not use any gmail tool": the plan says that it is not about mail. */
+const NOT_ABOUT_MAIL = /\b(?:no|not|never|without|isn't|don't)\b[^.;\n]{0,60}\b(?:gmail|e-?mails?|mailbox|mail)\b[^.;\n]*/gi;
 const MAILBOX_SORT_INTENT = /\b(?:gmail|inbox|mailbox)\b[^.\n]{0,80}\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter|filter)\w*|\b(?:sort|organi[sz]e|clean(?:\s?up)?|archive|label|declutter)\w*\b[^.\n]{0,80}\b(?:gmail|inbox|mailbox)\b/i;
 
-export function mailboxSortStepRefusal(brief: string, agentTools: readonly string[]): string | null {
+/**
+ * The refusal only saves a specialist from work it has no tools for; it guards nothing (no specialist holds the Gmail tools). So a folder
+ * that happens to be called "inbox" must never cause it: on 22 Dec 2026 "sort the 12 files in 'inbox' into subfolders" was refused as
+ * Gmail work, and a right plan of the local model went to a bigger one, which was refused twice as well.
+ */
+export function mailboxSortStepRefusal(brief: string, agentTools: readonly string[], folder?: string | null): string | null {
   const names = MAILBOX_SORT_TOOLS.filter((t) => new RegExp(`\\b${t}\\b`).test(brief));
-  const needs = names.length > 0 || MAILBOX_SORT_INTENT.test(brief);
+  const inboxFolder = INBOX_FOLDER.test(brief) || Boolean(folder && isFolder(path.join(folder, 'inbox')));
+  const about = brief.replace(NOT_ABOUT_MAIL, ' ').replace(/\binbox\b/gi, (w) => (inboxFolder ? 'folder' : w));
+  const needs = names.length > 0 || MAILBOX_SORT_INTENT.test(about);
   if (!needs) return null;
   const holds = (tool: string) => agentTools.some((p) => (p.endsWith('*') ? tool.startsWith(p.slice(0, -1)) : p === tool));
   if (MAILBOX_SORT_TOOLS.some(holds)) return null;
   return 'sorting the mailbox needs the Gmail preview and apply tools (gmail_plan_changes, gmail_apply_plan), which no specialist has; the lead does it in this chat instead, with the plan shown to the user for approval before anything changes';
 }
+
+function isFolder(p: string): boolean { try { return fs.statSync(p).isDirectory(); } catch { return false; } }
 
 function rosterText(roster: RosterEntry[]): string {
   return roster.filter((r) => r.ready).map((r) => `${r.id}: ${r.role}${r.online ? ' [may go online, with the user\'s OK]' : ' [local only]'}${r.canRunCommands ? ' [can run programs and commands]' : ' [cannot run programs or commands]'}`).join('; ');
@@ -318,7 +331,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const agent = usable.get(agentId);
         if (!agent) return text(`NOT DONE: step ${i + 1} names the agent "${agentId}", which does not exist or is turned off. Available: ${[...usable.keys()].join(', ')}. Call mission_start again with a valid plan.`, true);
         const brief = String(s.brief ?? '').trim();
-        const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools) ?? deps.checkStep(agentId, brief);
+        const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? deps.checkStep(agentId, brief);
         if (refusal) return text(`NOT DONE (refused by Pandesh Core before anything started): step ${i + 1} for the ${agent.name} agent: ${refusal}. Nothing was started. Tell the user exactly that; fix the plan only if the refusal says how.`, true);
         steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s) : {}) });
       }
@@ -439,7 +452,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
           // The person's one yes covered the agents they saw: an item that would go online on a list without that yes needs its own list.
           if (agent.egress !== 'none' && !mission.egressApprovalId) return text(`NOT DONE: new item ${i + 1} needs the internet, and this list was allowed without it. Nothing was added; start it as a list of its own.`, true);
           const brief = String(s.brief ?? '').trim();
-          const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools) ?? deps.checkStep(agentId, brief);
+          const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? deps.checkStep(agentId, brief);
           if (refusal) return text(`NOT DONE (refused by Pandesh Core): new item ${i + 1}: ${refusal}. Nothing was added.`, true);
           items.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} item`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', ...listItemArgs(s) });
         }
