@@ -30,31 +30,17 @@ export const UNBOXING_CSS = `
 /* The panda keeps one size, so his 3D canvas is never rebuilt; only the box he stands in moves. */
 .ub-panda-at{position:absolute;z-index:3;left:50%;bottom:27vh;width:min(46vw,540px);height:53vh;transform:translate3d(-50%,0,0);transition:transform 1.1s cubic-bezier(.22,.8,.2,1);pointer-events:none}
 .act-discovery .ub-panda-at,.act-magic .ub-panda-at{transform:translate3d(calc(-50% - 27vw),12vh,0) scale(1.06)}
-.ub-panda,.ub-panda canvas,.ub-drawn{position:absolute;inset:0;width:100%;height:100%}
+.ub-panda,.ub-panda canvas,.ub-still{position:absolute;inset:0;width:100%;height:100%}
 .ub-panda canvas[hidden]{display:none}
-.ub-panda canvas{z-index:1}.ub-drawn{z-index:1}
-.is-real canvas,.ub-drawn{animation:ub-arrive 1.2s cubic-bezier(.2,.8,.2,1) backwards}
+.ub-panda canvas{z-index:1}.ub-still{z-index:1;display:grid;place-items:center}.ub-still img{height:78%;aspect-ratio:1;border-radius:50%;object-fit:cover;box-shadow:0 0 0 3px rgba(110,255,236,.5),0 0 60px rgba(126,110,255,.5)}
+.is-real canvas,.ub-still{animation:ub-arrive 1.2s cubic-bezier(.2,.8,.2,1) backwards}
 @keyframes ub-arrive{from{opacity:0;transform:translate3d(0,26px,0) scale(.94)}}
 .ub-panda-light{position:absolute;left:50%;bottom:-40%;width:130%;height:165%;transform:translateX(-50%);background:radial-gradient(ellipse 36% 46% at 50% 48%,rgba(126,110,255,.36),rgba(126,110,255,0) 100%),radial-gradient(ellipse 30% 24% at 50% 74%,rgba(64,232,214,.3),rgba(64,232,214,0) 100%)}
 .ub-panda-floor{position:absolute;left:50%;bottom:-5%;width:74%;height:13%;transform:translateX(-50%);border-radius:50%;background:radial-gradient(closest-side,rgba(110,255,236,.5),rgba(120,110,255,.24) 52%,rgba(120,110,255,0))}
 .m-full .is-waking .ub-panda-light{animation:ub-breathe 2.6s ease-in-out infinite}
 @keyframes ub-breathe{50%{opacity:.35}}
-.m-full .ub-drawn-head{animation:ub-nod 5s ease-in-out infinite;transform-origin:150px 200px}
-@keyframes ub-nod{50%{transform:translateY(-3px) rotate(1.4deg)}}
-.m-full .ub-drawn-eyes{animation:ub-blink 5.2s infinite;transform-origin:150px 121px}
-@keyframes ub-blink{0%,95%,100%{transform:none}97.5%{transform:scaleY(.08)}}
-.ub-drawn-wand{transform-origin:214px 226px}
-.m-full .do-payoff .ub-drawn-wand,.m-light .do-payoff .ub-drawn-wand,.m-full .do-triumph .ub-drawn-wand,.m-light .do-triumph .ub-drawn-wand{animation:ub-cast 1.2s cubic-bezier(.3,.7,.2,1),ub-wave 1.4s ease-in-out 1.5s 2}
 .m-full .do-triumph,.m-light .do-triumph,.m-full .do-payoff,.m-light .do-payoff{animation:ub-hop .7s cubic-bezier(.3,.6,.3,1) 1.2s 2}
 @keyframes ub-hop{40%{transform:translateY(-20px)}}
-@keyframes ub-cast{25%{transform:rotate(30deg)}48%{transform:rotate(-46deg) scale(1.05)}70%{transform:rotate(-34deg)}}
-.m-full .do-entrance .ub-drawn-wand,.m-light .do-entrance .ub-drawn-wand{animation:ub-cast 1.4s cubic-bezier(.3,.7,.2,1) .9s,ub-wave 1.6s ease-in-out 2.5s}
-.m-full .do-begin .ub-drawn-wand,.m-light .do-begin .ub-drawn-wand{animation:ub-call 2.3s cubic-bezier(.4,.1,.2,1)}
-@keyframes ub-call{12%{transform:rotate(22deg)}30%{transform:rotate(-20deg)}42%{transform:rotate(-8deg)}54%{transform:rotate(-26deg)}62%{transform:rotate(44deg) scale(1.06)}78%{transform:rotate(34deg)}}
-.m-full .do-goodbye .ub-drawn-wand,.m-light .do-goodbye .ub-drawn-wand{animation:ub-wave 1.6s ease-in-out}
-@keyframes ub-wave{20%,60%{transform:rotate(-20deg)}40%,80%{transform:rotate(9deg)}}
-.m-full .do-fail .ub-drawn-wand,.m-light .do-fail .ub-drawn-wand{animation:ub-droop 1.4s ease-in-out}
-@keyframes ub-droop{40%,70%{transform:rotate(42deg)}}
 
 /* Act 1. Before its beat a part waits, unseen; after it, it is simply there. */
 .ub-intro{position:absolute;z-index:6;left:0;right:0;bottom:6.5vh;display:flex;flex-direction:column;align-items:center;gap:16px;text-align:center;padding:0 24px}

@@ -117,7 +117,7 @@ export function planOf(n: Needs, card: InstallCard | null, r: SetupReadiness): E
     have.push('My brain: a good one is already on this PC');
     if (!r.model.usable) details.push(['Model', r.usableModels[0].model]);
   }
-  if (n.folder) { todo.push({ id: 'folder', text: 'Make a Pandesh folder in Documents' }); if (r.workspace.suggested) details.push(['Folder', r.workspace.suggested]); }
+  if (n.folder) { todo.push({ id: 'folder', text: r.workspace.suggestedExists ? 'Use the Pandesh folder you already have in Documents' : 'Make a Pandesh folder in Documents' }); if (r.workspace.suggested) details.push(['Folder', r.workspace.suggested]); }
   else have.push('A folder for my work');
   const free = r.hardware.diskFreeBytes;
   return {

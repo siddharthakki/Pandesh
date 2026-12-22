@@ -63,7 +63,7 @@ const press = async (name: string | RegExp) => { fireEvent.click(screen.getByRol
 const stage = () => screen.getByRole('dialog').dataset.act;
 const lit = () => screen.getAllByRole('listitem').filter((l) => l.textContent?.endsWith(': done')).map((l) => l.textContent!.replace(': done', ''));
 const said = () => screen.getByTestId('unbox-announce').textContent;
-const does = (cue: string) => document.querySelector('.ub-drawn')?.classList.contains(`do-${cue}`) ?? false;
+const does = (cue: string) => document.querySelector('.ub-still')?.classList.contains(`do-${cue}`) ?? false;
 const cast = () => does('payoff') || does('triumph');
 const dialog = () => screen.getByRole('dialog');
 const casting = () => [...document.querySelectorAll('.ub-path .casting')].map((e) => (e as HTMLElement).dataset.star);

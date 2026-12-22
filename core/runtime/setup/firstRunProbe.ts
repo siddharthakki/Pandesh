@@ -78,7 +78,7 @@ export interface SetupReadiness {
   /** Models Core would accept right now (the same verdicts as the model menu), embedding-only models left out. */
   usableModels: UsableModel[];
   model: { selected: string | null; usable: boolean; auto: boolean };
-  workspace: { folder: string | null; exists: boolean; suggested: string };
+  workspace: { folder: string | null; exists: boolean; suggested: string; /** The suggested folder is already there: it is used, not made. */ suggestedExists?: boolean };
   computerControl: { driverFound: boolean };
   voice: { state: 'ready' | 'missing' | 'unknown' };
   items: ReadinessItem[];
@@ -325,7 +325,8 @@ export async function probeSetupReadiness(input: ProbeInput = {}, deps: ProbeDep
     : false;
 
   const folder = input.workspaceFolder?.trim() || null;
-  const workspace = { folder, exists: Boolean(folder && fs.existsSync(folder)), suggested: `${os.homedir()}\\Documents\\Pandesh` };
+  const suggested = `${os.homedir()}\\Documents\\Pandesh`;
+  const workspace = { folder, exists: Boolean(folder && fs.existsSync(folder)), suggested, suggestedExists: fs.existsSync(suggested) };
   const computerControl = { driverFound: platform === 'win32' && (deps.driverFound ?? (() => resolveCuaDriverBin() !== null))() };
   const voice = { state: input.voice ?? 'unknown' as const };
 

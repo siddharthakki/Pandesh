@@ -24,7 +24,7 @@ const MOTION_KEY = 'pandesh.setup.motion';
 const savedMotion = (): string | null => { try { return localStorage.getItem(MOTION_KEY); } catch { return null; } };
 const systemReduced = (): boolean => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
 /** The tip of the wand inside the panda's box (fractions): as he casts, and while he holds it up. */
-const WAND_TIP = { real: { x: 0.33, y: 0.4 }, realUp: { x: 0.33, y: 0.235 }, drawn: { x: 0.86, y: 0.36 } } as const;
+const WAND_TIP = { real: { x: 0.33, y: 0.4 }, realUp: { x: 0.33, y: 0.235 }, still: { x: 0.8, y: 0.24 } } as const;
 
 const HEADINGS: Record<StepId, { title: string; lead: string }> = {
   pc: { title: 'Let me look at your PC', lead: 'Only a look. Nothing is changed and nothing leaves this PC.' },
@@ -103,7 +103,7 @@ export function FirstRun({ initial, startStep = 'pc', onClose }: { initial: Setu
   useEffect(() => () => later.current.forEach((t) => window.clearTimeout(t)), []);
   const wandTip = (up = false): Point | null => {
     const b = pandaBox.current?.getBoundingClientRect(); if (!b || !b.width) return null;
-    const tip = realPanda ? (up ? WAND_TIP.realUp : WAND_TIP.real) : WAND_TIP.drawn;
+    const tip = realPanda ? (up ? WAND_TIP.realUp : WAND_TIP.real) : WAND_TIP.still;
     return { x: b.left + b.width * tip.x, y: b.top + b.height * tip.y };
   };
   const tipRef = useRef(wandTip); tipRef.current = wandTip;

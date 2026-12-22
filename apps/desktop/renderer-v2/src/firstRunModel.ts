@@ -18,7 +18,7 @@ export interface SetupReadiness {
   installedEngines?: Array<{ id: string; label: string }>;
   usableModels: Array<{ ref: string; engine: string; engineLabel: string; model: string; note?: string }>;
   model: { selected: string | null; usable: boolean; auto: boolean };
-  workspace: { folder: string | null; exists: boolean; suggested: string };
+  workspace: { folder: string | null; exists: boolean; suggested: string; suggestedExists?: boolean };
   computerControl: { driverFound: boolean };
   voice: { state: 'ready' | 'missing' | 'unknown' };
   items: Array<{ id: string; severity: 'blocker' | 'advice'; title: string; detail: string; fix: FixAction }>;

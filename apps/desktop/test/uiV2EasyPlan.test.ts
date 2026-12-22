@@ -28,6 +28,10 @@ describe('what the plan holds', () => {
     expect(p.details).toContainEqual(['Command', card.command]); expect(p.details).toContainEqual(['Model', 'big:8b']);
     expect(JSON.stringify([p.todo, p.have, p.licence, p.space])).not.toMatch(/\b(engine|model|workspace|thread|winget|port)s?\b/i);
   });
+  it('a Pandesh folder that is already there is used, and the plan says so', () => {
+    const r = readiness({ up: true, models: ['big:8b'] }); r.workspace.suggestedExists = true;
+    expect(planOf(needsOf(world(r)), card, r).todo.map((t) => t.text)).toEqual(['Use the Pandesh folder you already have in Documents']);
+  });
   it('a PC that has everything: nothing to install or download, all shown as already here', () => {
     const r = readiness({ up: true, models: ['m'], selected: 'm', folder: 'X' }); const p = planOf(needsOf(world(r)), null, r);
     expect(p.todo).toEqual([]); expect(p.licence).toBeNull(); expect(p.space).toBeNull();
