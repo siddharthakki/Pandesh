@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, onDesktopEvent } from './bridge';
 import { elapsed } from './ui';
-import { describeStep, missionHeadline, missionHeartbeatMs, missionProgress, visibleMissions, type MissionView, type StepView } from './missionModel';
+import { canContinue, describeStep, listProgressLine, missionHeadline, missionHeartbeatMs, missionProgress, visibleMissions, type MissionView, type StepView } from './missionModel';
 import { WorkerPanels } from './MissionControlPane';
 import { workersInChat } from './workerModel';
 import { AgentApprovalCard } from './AgentApprovalCard';
@@ -124,6 +124,7 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
       ))}
       {shown.map((m) => {
         const progress = missionProgress(m);
+        const listLine = listProgressLine(m);
         // A mission is one line (title, progress, Stop); its steps open on click. An approval is outside the fold, so
         // neither a collapsed card nor an earlier click can hide it.
         const expanded = open[m.id] ?? false;
@@ -137,11 +138,11 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
             <header className="mission-head">
               <button type="button" className="mission-toggle" aria-expanded={expanded} onClick={() => setOpen({ ...open, [m.id]: !expanded })}>
                 <span className={`dot ${m.pendingApprovals.length ? 'attention' : m.status === 'failed' ? 'danger' : m.status === 'running' ? 'live' : m.status === 'completed' ? 'done' : 'attention'}`} aria-hidden="true" />
-                <span className="mission-title"><strong>{missionHeadline(m)}</strong><span className="mission-objective">{m.objective}</span></span>
+                <span className="mission-title"><strong>{missionHeadline(m)}</strong><span className="mission-objective">{listLine ?? m.objective}</span></span>
               </button>
-              <span className="mission-meta">{progress.done}/{progress.total}{m.status === 'running' && quietMs > STALE_MS ? ` · no news for ${elapsed(quietMs)}` : ''}{elsewhere ? ' · other chat' : ''}</span>
+              <span className="mission-meta">{listLine ? '' : `${progress.done}/${progress.total}`}{m.status === 'running' && quietMs > STALE_MS ? ` · no news for ${elapsed(quietMs)}` : ''}{elsewhere ? ' · other chat' : ''}</span>
               {m.status === 'running' && <button type="button" className="btn small" disabled={busy === m.id || Boolean(m.cancelRequestedAt)} onClick={() => void act(m, 'missionCancel')}>{m.cancelRequestedAt ? 'Stopping…' : 'Stop'}</button>}
-              {(m.status === 'failed' || m.status === 'cancelled' || m.status === 'interrupted') && <button type="button" className="btn small" disabled={busy === m.id} onClick={() => void act(m, 'missionContinue')}>Continue</button>}
+              {canContinue(m) && <button type="button" className="btn small" disabled={busy === m.id} onClick={() => void act(m, 'missionContinue')}>Continue</button>}
               {m.status !== 'running' && <button type="button" className="ghost-icon" title="Hide this card (the report stays in the chat)" aria-label="Hide mission card" onClick={() => setHidden({ ...hidden, [m.id]: true })}>×</button>}
             </header>
             <div className="mission-bar" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}><span style={{ width: `${progress.percent}%` }} /></div>
@@ -160,13 +161,14 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
               </div>
             )}
             {/* A step that failed or is not verified, and a mission that did not finish, are said without opening the card. */}
-            {!expanded && m.status === 'running' && m.steps.filter((s) => s.status === 'failed' || s.status === 'unverified').map((s) => {
+            {!expanded && !m.list && m.status === 'running' && m.steps.filter((s) => s.status === 'failed' || s.status === 'unverified').map((s) => {
               const d = describeStep(s, m, now);
               return <div key={s.id} className="mission-body"><p className="mission-summary">{s.title}: {d.state}. {d.sub}</p></div>;
             })}
             {!expanded && m.status !== 'running' && m.status !== 'completed' && m.resultSummary && <div className="mission-body"><p className="mission-summary">{m.resultSummary}</p></div>}
             {expanded && (
               <div className="mission-body">
+                {listLine && <p className="mission-summary">{m.objective}</p>}
                 <ol className="mission-steps">
                   {m.steps.map((s) => <StepRow key={s.id} step={s} mission={m} now={now} />)}
                 </ol>

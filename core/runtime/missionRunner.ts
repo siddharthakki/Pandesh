@@ -33,8 +33,8 @@ import { appendMessage } from '../domain/conversations';
 import { formatMissionOutcome } from './outcomeLog';
 import { delegationOutcome, isTerminalAttemptStatus, startDelegation } from '../domain/delegation';
 import {
-  expireStepApprovals, getMission, liveCloudGrant, missionForAttempt, restoreAutoResume, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
-  type Mission, type MissionArtifact, type MissionStep, type MissionStepEvidence,
+  addWorkMs, expireStepApprovals, getMission, isItemDone, liveCloudGrant, missionForAttempt, restoreAutoResume, updateMission, updateMissionStep, TERMINAL_MISSION_STATUSES,
+  type Mission, type MissionArtifact, type MissionStep, type MissionStepEvidence, type OpenCause,
 } from '../domain/missions';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
 import { nowIso } from '../domain/ids';
@@ -47,6 +47,8 @@ import { turnFailureFacts } from './routing/turnFailureFacts';
 import { completeFromCutOff } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
+import { interactiveLane } from './interactiveLane';
+import { closeItem, freeBytesOf, itemInstructions, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
 
@@ -99,6 +101,10 @@ export interface MissionRunnerDeps {
   cloudOffer?: () => { provider: string; model: string } | undefined;
   /** Failure ladder: how long the wait rung waits (default 20 s). */
   recoveryWaitMs?: number;
+  /** Lists: free bytes on the drive of the folder; how long the lane must be quiet before an item; how long without progress ends a list (tests). */
+  freeBytes?: (folder: string | null) => number | null;
+  quietBeforeItemMs?: number;
+  noProgressMs?: number;
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => { const t = setTimeout(r, ms); (t as { unref?: () => void }).unref?.(); });
@@ -204,7 +210,8 @@ export function reviewFoundProblems(report: string): boolean {
 }
 
 export class MissionRunner {
-  private readonly running = new Map<string, { children: Set<string> }>();
+  /** idle: lists only, the time without a finished item or a change, counted while the list could work. */
+  private readonly running = new Map<string, { children: Set<string>; idle?: { ms: number; since: number; tick: number } }>();
   constructor(private readonly deps: MissionRunnerDeps) {}
 
   isRunning(missionId: string): boolean { return this.running.has(missionId); }
@@ -260,6 +267,7 @@ export class MissionRunner {
     }
     mission = getMission(db, missionId);
     this.event(mission, 'mission_started', { objective: mission.objective.slice(0, 300), steps: mission.steps.map((s) => ({ agent: s.agentId, title: s.title, kind: s.kind })) });
+    if (mission.list) { await this.runList(missionId); return; }
     let stopReason: string | null = null;
     let cancelled = false;
 
@@ -297,6 +305,118 @@ export class MissionRunner {
     const open = openCaveats(mission.steps);
     const issues = mission.steps.some((s) => s.status === 'unverified') || review.some((s) => reviewFoundProblems(s.resultText ?? '')) || open.length > 0;
     this.finish(mission, issues ? 'completed_with_issues' : 'completed', null);
+  }
+
+  private agentName = (id: string): string => { try { return getAgentDefinition(this.deps.db, id).name; } catch { return id; } };
+
+  /**
+   * A mission that is a list: the same steps, run by the same code, one at a time. What differs: an item that cannot be done
+   * is left open and the next one starts, an item whose needs are open is not started, and the list has its own stop rules
+   * (missionList.ts). The items are read from the database before each one, so items added meanwhile are done too.
+   */
+  private async runList(missionId: string): Promise<void> {
+    const { db } = this.deps;
+    const live = this.running.get(missionId)!;
+    live.idle = { ms: 0, since: Date.now(), tick: Date.now() };
+    let openRun: OpenCause[] = [];
+    let stopReason: string | null = null;
+    const show = () => { writeListFile(getMission(db, missionId), this.agentName); };
+    show();
+    while (!stopReason) {
+      if (this.shuttingDown) return;
+      let m = getMission(db, missionId);
+      if (m.cancelRequestedAt) break;
+      const next = m.steps.find((s) => s.status === 'pending');
+      if (!next) break;
+      const needs = openNeeds(m, next);
+      if (needs.length) {
+        const text = `it needs item ${needs.map((s) => `${s.idx + 1} (${s.title})`).join(' and item ')}, which is open`;
+        updateMissionStep(db, next.id, { status: 'skipped', error: `Not started: ${text}`, cause: { kind: 'item', text }, completedAt: nowIso() });
+        show();
+        continue; // neither a success nor a new failure: the open item it needs was already counted
+      }
+      stopReason = stopBeforeItem(m, Date.now(), (this.deps.freeBytes ?? freeBytesOf)(m.workspaceRoot));
+      if (stopReason) break;
+      if (await this.giveWay(missionId) !== 'free') continue;
+      m = getMission(db, missionId);
+      const outcome = await this.runStepWithRecovery(m, m.steps[next.idx]).catch((err): 'failed' => {
+        updateMissionStep(db, next.id, { status: 'failed', error: `Pandesh hit an internal error in this item: ${err instanceof Error ? err.message : String(err)}`.slice(0, 600), completedAt: nowIso() });
+        return 'failed';
+      });
+      if (this.shuttingDown) return;
+      if (outcome === 'cancelled') break;
+      if (outcome === 'succeeded') {
+        openRun = [];
+        live.idle = { ms: 0, since: Date.now(), tick: Date.now() };
+      } else {
+        const cause = this.causeOf(getMission(db, missionId).steps[next.idx]);
+        updateMissionStep(db, next.id, { cause });
+        this.event(m, 'mission_item_open', { step: next.idx, cause: cause.kind, text: cause.text.slice(0, 200) });
+        openRun.push(cause);
+        stopReason = stopAfterOpen(openRun);
+      }
+      show();
+    }
+    if (this.shuttingDown) return;
+    const m = getMission(db, missionId);
+    const rest = m.steps.filter((s) => s.status === 'pending');
+    if (m.cancelRequestedAt) {
+      for (const s of rest) updateMissionStep(db, s.id, { status: 'cancelled', error: 'The list was stopped before this item started', completedAt: nowIso() });
+      this.finish(m, 'cancelled', 'Stopped at your request. Items that had already finished are kept.');
+    } else if (stopReason) {
+      for (const s of rest) updateMissionStep(db, s.id, { status: 'skipped', error: `Not started: ${stopReason}`.slice(0, 600), completedAt: nowIso() });
+      this.finish(m, 'failed', `Stopped: ${stopReason}.`);
+    } else {
+      this.finish(m, m.steps.every((s) => s.status === 'succeeded') ? 'completed' : 'completed_with_issues', null);
+    }
+    show();
+  }
+
+  /** Waits while the person is being answered, and a moment longer, before a list starts its next item. */
+  private async giveWay(missionId: string): Promise<'free' | 'again'> {
+    const quiet = this.deps.quietBeforeItemMs ?? QUIET_BEFORE_ITEM_MS;
+    let waited = false;
+    while (interactiveLane.quietForMs() < quiet) {
+      if (this.shuttingDown || getMission(this.deps.db, missionId).cancelRequestedAt) return 'again';
+      waited = true;
+      await sleep(Math.min(1000, Math.max(5, quiet)));
+    }
+    // After a wait the limits are looked at again (the end time may have passed).
+    return waited ? 'again' : 'free';
+  }
+
+  /** Why an item is open: from its own attempt's receipt and records. */
+  private causeOf(step: MissionStep): OpenCause {
+    const { db } = this.deps;
+    if (step.cause) return step.cause;
+    let cause: ReturnType<typeof classifyTurnFailure> = 'none';
+    let reason = '';
+    if (step.childAttemptId) {
+      try {
+        cause = classifyTurnFailure(turnFailureFacts(db, step.childAttemptId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true) }));
+        if (modelWasUnavailable(getAttempt(db, step.childAttemptId).failureReason ?? null)) cause = 'engine_down';
+      } catch { /* the error text speaks for itself */ }
+      try { const r = getTurnReceipt(db, step.childAttemptId); if (r && ['FAILED', 'BLOCKED', 'PARTIAL'].includes(r.state)) reason = r.dimensions.completion.reason; } catch { /* no receipt */ }
+    }
+    return openCauseOf(cause, reason, step.error);
+  }
+
+  /**
+   * Lists: true when an hour of possible work brought no finished item and no change. Time in which the person was answered
+   * or a card waited for them does not count.
+   */
+  private withoutProgress(missionId: string, childAttemptId: string, waiting: boolean): boolean {
+    const idle = this.running.get(missionId)?.idle;
+    if (!idle) return false;
+    const now = Date.now();
+    if (!waiting && !interactiveLane.isBusy()) idle.ms += Math.min(now - idle.tick, 60_000);
+    idle.tick = now;
+    if (idle.ms < (this.deps.noProgressMs ?? NO_PROGRESS_MS)) return false;
+    const changed = this.deps.db.all<{ toolName: string; endedAt: string | null }>("SELECT toolName, endedAt FROM tool_invocations WHERE attemptId = ? AND status = 'succeeded'", [childAttemptId])
+      .some((t) => !isBookkeepingTool(t.toolName) && (this.deps.isMutatingTool ?? (() => true))(t.toolName) && Date.parse(t.endedAt ?? '') > idle.since);
+    if (!changed) return true;
+    idle.ms = 0; idle.since = now;
+    return false;
   }
 
   /**
@@ -418,7 +538,7 @@ export class MissionRunner {
     };
 
     if (this.shuttingDown) return 'failed'; // no new child while Core shuts down (it could never start)
-    const full = resultsForStep(db, mission, step);
+    const full = mission.list ? listContext(db, mission, step) : resultsForStep(db, mission, step);
     // The reset_context rung: a fresh child with a short summary, not the full hand-off.
     const context = change.compactContext ? { text: full.text.slice(0, 1_500), privateTexts: full.privateTexts } : full;
     const grant: Grant | null = agent.egress !== 'none' && mission.egressApprovalId ? { egressApprovalId: mission.egressApprovalId } : null;
@@ -427,7 +547,8 @@ export class MissionRunner {
     const lesson = change.lesson ? `
 
 ${change.lesson}` : '';
-    const stepBrief = `Mission step ${step.idx + 1} of ${mission.steps.length} (run ${Date.now().toString(36).slice(-5)}). ${step.brief.slice(0, 3_900 - lesson.length - 80)}${lesson}`.slice(0, 3_900);
+    const extra = `${mission.list ? itemInstructions(step) : ''}${lesson}`;
+    const stepBrief = `${mission.list ? 'List item' : 'Mission step'} ${step.idx + 1} of ${mission.steps.length} (run ${Date.now().toString(36).slice(-5)}). ${step.brief.slice(0, 3_900 - extra.length - 80)}${extra}`.slice(0, 3_900);
     // A review must not change what it reviews: hash the earlier steps' files now, compare when it ends.
     const reviewed = step.kind === 'review' ? snapshotArtifacts(mission.steps.filter((x) => x.idx < step.idx).flatMap((x) => (x.artifacts ?? []).filter((a) => a.exists).map((a) => a.path))) : null;
     let started: { handoff: ReturnType<typeof getHandoff>; attemptId: string | null; conversationId: string | null };
@@ -445,6 +566,8 @@ ${change.lesson}` : '';
     if (!started.attemptId) return fail(`the ${agent.name} agent's task could not be started`);
     const childAttemptId = started.attemptId;
     live.children.add(childAttemptId);
+    const impatient = mission.list ? interactiveLane.patient(childAttemptId) : null;
+    let stuck = false;
     updateMissionStep(db, step.id, { status: 'running', handoffId: started.handoff.id, childAttemptId, childConversationId: started.conversationId, startedAt: nowIso(), error: null });
     this.event(mission, 'mission_step_started', { step: step.idx, agent: step.agentId, title: step.title, childAttemptId });
     if (context.text || context.privateTexts.length) this.deps.setHandoffFacts(childAttemptId, context);
@@ -461,7 +584,8 @@ ${change.lesson}` : '';
         // Settled and terminal: done. Settled without a terminal record (should not happen): stop waiting after a moment.
         if (settledAt && (isTerminalAttemptStatus(status) || Date.now() - settledAt > 5_000)) break;
         if (cancelSentAt && Date.now() - cancelSentAt > 60_000) break;
-        if (!cancelSentAt && (getMission(db, mission.id).cancelRequestedAt || Date.now() - t0 > STEP_WALL_MS)) {
+        if (mission.list && !cancelSentAt) stuck = this.withoutProgress(mission.id, childAttemptId, status === 'waiting_for_approval');
+        if (!cancelSentAt && (stuck || getMission(db, mission.id).cancelRequestedAt || Date.now() - t0 > STEP_WALL_MS)) {
           cancelSentAt = Date.now();
           try { requestCancelAttempt(db, childAttemptId, { actor: ACTOR }); } catch { /* already settled */ }
           executor.cancel(childAttemptId);
@@ -471,6 +595,11 @@ ${change.lesson}` : '';
       const out = delegationOutcome(db, started.handoff.id);
       const seconds = Math.round((Date.now() - t0) / 1000);
       if (getMission(db, mission.id).cancelRequestedAt) return fail('cancelled at your request', 'cancelled');
+      if (stuck) {
+        const text = `no item was finished and nothing was changed for ${Math.round((this.deps.noProgressMs ?? NO_PROGRESS_MS) / 60_000)} minutes of work`;
+        updateMissionStep(db, step.id, { cause: { kind: 'no_progress', text } });
+        return fail(text);
+      }
       if (Date.now() - t0 > STEP_WALL_MS) return fail(`the ${agent.name} agent did not finish within ${Math.round(STEP_WALL_MS / 60_000)} minutes and was stopped`);
       if (out.status !== 'completed' || !out.answer) {
         return fail(`the ${agent.name} agent's task ended as "${out.status}" after ${seconds}s${out.answer ? `. Its last message: ${out.answer.slice(0, 400)}` : ''}`);
@@ -509,12 +638,24 @@ ${change.lesson}` : '';
         return fail(`the ${agent.name} agent's task finished, but ${work.reason}`);
       }
       if (work.verdict === 'unverified' && work.reason) evidence.caveats = [...(evidence.caveats ?? []), `Not verified: ${work.reason}`];
-      const status = altered.length || work.verdict === 'unverified' || ledgerNeedsStatement(ledger, requiresEvidence) ? 'unverified' : 'succeeded';
-      updateMissionStep(db, step.id, { status, resultText: out.answer.slice(0, 12_000), evidence, artifacts, completedAt: nowIso(), error: null });
+      let status: 'succeeded' | 'unverified' = altered.length || work.verdict === 'unverified' || ledgerNeedsStatement(ledger, requiresEvidence) ? 'unverified' : 'succeeded';
+      let open: string[] = [];
+      if (mission.list) {
+        // A list item is done only on its own VERIFIED receipt. One finished before a cut-off (kept) has no receipt of its own.
+        const closed = closeItem(kept.length ? null : getTurnReceipt(db, childAttemptId), out.answer, evidence.caveats);
+        if (closed.status === 'failed') {
+          updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open });
+          return fail(closed.reason);
+        }
+        status = closed.status; open = closed.open;
+      }
+      updateMissionStep(db, step.id, { open, status, resultText: out.answer.slice(0, 12_000), evidence, artifacts, completedAt: nowIso(), error: null });
       restoreAutoResume(db, mission.id);
       this.event(mission, 'mission_step_finished', { step: step.idx, agent: step.agentId, status, seconds, tools: ledger.verified.map((v) => v.tool), artifacts: artifacts.length });
       return 'succeeded';
     } finally {
+      impatient?.();
+      if (mission.list) { try { addWorkMs(db, step.id, Date.now() - t0); } catch { /* the database is closing */ } }
       live.children.delete(childAttemptId);
       this.deps.setHandoffFacts(childAttemptId, null);
     }
@@ -524,7 +665,7 @@ ${change.lesson}` : '';
     if (this.shuttingDown) return;
     const { db } = this.deps;
     const fresh = getMission(db, mission.id);
-    const report = renderMissionReport({ ...fresh, status }, (id) => { try { return getAgentDefinition(db, id).name; } catch { return id; } }, note);
+    const report = (fresh.list ? renderListReport : renderMissionReport)({ ...fresh, status }, this.agentName, note);
     let reportMessageId: string | null = null;
     try {
       const before = latestRuntimeSequence(db);
@@ -534,10 +675,10 @@ ${change.lesson}` : '';
       this.deps.log?.(`mission ${mission.id}: report could not be written to the conversation: ${err instanceof Error ? err.message : String(err)}`);
     }
     const open = openCaveats(fresh.steps);
-    const summary = note ?? (status === 'completed' ? 'All steps finished and each is backed by recorded tool calls.' : open.length ? `Finished, but not everything was checked or delivered: ${open[0].slice(0, 200)}${open.length > 1 ? ` (and ${open.length - 1} more)` : ''}` : 'Finished, with points that need your attention.');
+    const summary = fresh.list ? `${listSummary(fresh)}.${note ? ` ${note}` : ''}` : note ?? (status === 'completed' ? 'All steps finished and each is backed by recorded tool calls.' : open.length ? `Finished, but not everything was checked or delivered: ${open[0].slice(0, 200)}${open.length > 1 ? ` (and ${open.length - 1} more)` : ''}` : 'Finished, with points that need your attention.');
     const done = updateMission(db, mission.id, { status, resultSummary: summary, reportMessageId, completedAt: nowIso() });
     // A mission that finished clean is a procedure that worked: leave it as an inactive draft the owner can adopt.
-    if (status === 'completed') { try { this.deps.recordExperience?.(done); } catch (err) { this.deps.log?.(`mission ${mission.id}: experience not recorded: ${err instanceof Error ? err.message : String(err)}`); } }
+    if (status === 'completed' && !fresh.list) { try { this.deps.recordExperience?.(done); } catch (err) { this.deps.log?.(`mission ${mission.id}: experience not recorded: ${err instanceof Error ? err.message : String(err)}`); } }
     this.event(done, 'mission_finished', { status, reportMessageId, summary: summary.slice(0, 300) });
     // Build 326: how the mission ended, countable from core.log (counts and words only).
     this.deps.log?.(formatMissionOutcome({ missionId: done.id, status, steps: done.steps }));
