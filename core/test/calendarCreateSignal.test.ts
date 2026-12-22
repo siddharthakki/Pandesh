@@ -155,7 +155,7 @@ describe('a specialist\'s calendar entry is judged by the person\'s own message 
     const lead = submitRequest(db, { clientId, currentMessage: person, requestedMode: 'baat_kar', conversationId: conv.id, workspaceRoot: dir, capability: { hasWorkspace: true, gitCapable: false }, correlationId: 'corr-lead', toolPermissionPolicy: {} } as Parameters<typeof submitRequest>[1]);
     const child = startDelegation(db, { parentAttemptId: lead.attempt.id, toAgentId: 'personal', brief, clientId, defaults: { selectedProvider: 'ollama', selectedModel: 'zeta:1b' }, workspaceRoot: dir, conversation: 'own' });
     const r = await dispatchConnectorAction(db, reg, connectors as never, { ...base, correlationId: child.conversationId!, permissionScope: child.attemptId!, scopeIdentity: child.attemptId!, toolName: 'calendar_create_event', arguments: { ...event, ...(attendees ? { attendees } : {}) }, requestText: brief });
-    return r.outcome;
+    return attendees ? r : r.outcome;
   }
 
   it('refuses when the person asked only for suggestions, whatever the brief says', async () => {
@@ -166,7 +166,11 @@ describe('a specialist\'s calendar entry is judged by the person\'s own message 
   });
   it('guests are left off when the person said so and the brief forgot it', async () => {
     const person = 'Schedule lunch with Anna on Wednesday at 12:30, but do not send her an invite yet.'; const brief = 'Create a lunch event with Anna on Wednesday at 12:30.';
-    expect(await throughSpecialist(person, brief, 'client-1', ['anna@example.com'])).toBe('denied');
+    const r = await throughSpecialist(person, brief, 'client-1', ['anna@example.com']) as { outcome: string; approval?: { summary?: unknown } };
+    expect(r.outcome).toBe('approval_required');
+    const card = JSON.stringify(db.all('SELECT * FROM approvals'));
+    expect(card).toContain('NOT invited: anna@example.com');
+    expect(card).not.toContain('Google will email invitations');
     expect(await throughSpecialist(person, brief)).toBe('approval_required');
   });
   it('asks when both want the entry', async () => {

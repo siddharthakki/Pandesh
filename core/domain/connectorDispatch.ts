@@ -82,8 +82,8 @@ async function dispatchConnectorActionGated(
   // A specialist's request text is a brief that another model wrote: "only suggest slots" can arrive as "create an event". The person's own
   // message behind it is judged as well, and either one refuses.
   const personsMessage = personsMessageBehind(db, input.permissionScope ?? input.scopeIdentity ?? input.ownerAttemptId);
-  const own = judgeConnectorMutationIntent(input.toolName, input.requestText, input.arguments);
-  const intent = own.allowed ? judgeConnectorMutationIntent(input.toolName, personsMessage, input.arguments) : own;
+  const own = judgeConnectorMutationIntent(input.toolName, input.requestText);
+  const intent = own.allowed ? judgeConnectorMutationIntent(input.toolName, personsMessage) : own;
   if (!intent.allowed) {
     const attemptId = ensureCapabilityAttempt(db, input);
     recordRuntimeEvent(db, {
@@ -112,10 +112,10 @@ async function dispatchConnectorActionGated(
   // creates an approval.
   if (adapter.prepare && tier !== 'read') {
     // "Cancel my 3pm with Sam but don't send a notice": the card and the call to Google both keep to it.
-    const quiet = (input.toolName === 'calendar_update_event' || input.toolName === 'calendar_delete_event') && (saysNobodyMailed(input.requestText) || saysNobodyMailed(personsMessage));
+    const quiet = (input.toolName === 'calendar_create_event' || input.toolName === 'calendar_update_event' || input.toolName === 'calendar_delete_event') && (saysNobodyMailed(input.requestText) || saysNobodyMailed(personsMessage));
     // Only Core sets this, from the person's words: a model that passes it itself would have the card say "as you asked".
-    const { notifyAttendees: _fromModel, ...given } = input.arguments;
-    const prepared = await adapter.prepare(input.toolName, quiet ? { ...given, notifyAttendees: false } : given, input.signal);
+    const { notifyAttendees: _fromModel, guestsLeftOff, ...given } = input.arguments;
+    const prepared = await adapter.prepare(input.toolName, quiet ? { ...given, notifyAttendees: false, ...(guestsLeftOff ? { guestsLeftOff } : {}) } : given, input.signal);
     if (!prepared.ok) {
       const attemptId = ensureCapabilityAttempt(db, input);
       return { outcome: 'denied', attemptId, reason: prepared.reason };

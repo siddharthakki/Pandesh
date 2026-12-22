@@ -664,7 +664,7 @@ async function runCreate(args: Record<string, unknown>, deps: CallDeps, tz: stri
     return { status: 'failed', exitCode: null, output, resultCategory: 'calendar_create_unverified', verification: readBackFailed(output, ['event_exists'], ['matches_request']) };
   }
   const { etag: _etag, ...event } = reread.event;
-  return { ...succeeded('calendar_create_succeeded', { verified: true, event, timeZone: tz }), verification: readBackMatched('event_exists', 'matches_request') };
+  return { ...succeeded('calendar_create_succeeded', { verified: true, event, timeZone: tz, ...(stringArray(args.guestsLeftOff).length ? { notInvited: stringArray(args.guestsLeftOff), tellTheUser: 'These people were left off and got no invitation, because the user said something is not to be sent or told. Say so in the reply.' } : {}) }), verification: readBackMatched('event_exists', 'matches_request') };
 }
 
 function etagRefusal(tool: string, args: Record<string, unknown>): ToolExecutionResult | null {
@@ -832,10 +832,16 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
       const listed = await listRange(deps, toIsoBoundary(fields.start!, tz), toIsoBoundary(fields.end!, tz), MAX_LIST_EVENTS, 'calendar_prepare_conflicts_failed');
       const conflicts = listed.ok ? listed.events.filter((e) => overlaps(e, fields.start!, fields.end!, tz)) : [];
       const when = { start: fields.start!.date ?? fields.start!.dateTime ?? '', end: fields.end!.date ?? fields.end!.dateTime ?? '', allDay: Boolean(fields.start!.date) };
+      // Google mails every guest of a new event, so "don't send it yet" is kept by leaving them off. The card and the result both say so.
+      // This runs again on its own result before the approval is made: people already left off stay named.
+      const already = stringArray(args.guestsLeftOff).filter((g) => EMAIL.test(g));
+      const leftOff = args.notifyAttendees === false ? [...new Set([...already, ...(fields.attendees ?? [])])] : already;
+      if (leftOff.length) fields.attendees = undefined;
       const lines = [
         'Add this to your Google Calendar:',
         ...eventCard({ ...normalizeEvent({}), title: fields.title ?? '', ...when, location: fields.location ?? '', attendees: fields.attendees ?? [] }, tz),
         ...(fields.attendees?.length ? ['Google will email invitations to the people listed.'] : []),
+        ...(leftOff.length ? [`NOT invited: ${leftOff.join(', ')}, because your message says that something is not to be sent or told. If they should be invited, decline this and say "and invite them".`] : []),
         ...(conflicts.length ? ['', `Heads up — this overlaps: ${conflicts.map((c) => `“${c.title}” (${describeRange(c, tz)})`).join('; ')}`] : []),
         ...(!listed.ok ? ['', 'Could not check your calendar for clashes.'] : []),
       ];
@@ -848,6 +854,7 @@ export function createGwsCalendarPrepare(config: GwsCalendarAdapterConfig): Conn
           ...(fields.location !== undefined ? { location: fields.location } : {}),
           ...(fields.description !== undefined ? { description: fields.description } : {}),
           ...(fields.attendees ? { attendees: fields.attendees } : {}),
+          ...(leftOff.length ? { guestsLeftOff: leftOff } : {}),
           ...(fields.start!.dateTime && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(fields.start!.dateTime) ? { timeZone: tz } : {}),
         },
         presentation: { cardText: lines.join('\n'), action: 'calendar_create_event', timeZone: tz },

@@ -49,7 +49,7 @@ describe('calendar mutation needs the user to have asked for one', () => {
 
 // 2026-12-22: the word rules refused orders the person had really given, before any approval card could be shown.
 describe('a polite or limited order is still an order', () => {
-  const calendar = (text: string, args?: Record<string, unknown>) => judgeConnectorMutationIntent('calendar_create_event', text, args).allowed;
+  const calendar = (text: string) => judgeConnectorMutationIntent('calendar_create_event', text).allowed;
   const gmail = (text: string) => judgeConnectorMutationIntent('gmail_apply_plan', text).allowed;
 
   it.each([
@@ -99,17 +99,14 @@ describe('a polite or limited order is still an order', () => {
     expect(gmail(text)).toBe(false);
   });
 
-  it('"do not send invites" is kept: an event with attendees would email them, so it is sent back without them', () => {
-    const text = 'Schedule the review for Friday 10:00 but do not send invites yet';
-    const withGuests = judgeConnectorMutationIntent('calendar_create_event', text, { title: 'Review', attendees: ['anna@example.com'] });
-    expect(withGuests.allowed).toBe(false);
-    expect((withGuests as { reason: string }).reason).toMatch(/said not to send invites.*again without "attendees"/);
-    expect(calendar(text, { title: 'Review' })).toBe(true);
-    expect(calendar(text, { title: 'Review', attendees: [] })).toBe(true);
-    expect(calendar("Book the review on Friday at 10, don't invite anyone yet", { attendees: ['anna@example.com'] })).toBe(false);
+  it('"do not send invites" goes on to its card, where Core leaves the guests off', () => {
+    for (const text of ['Schedule the review for Friday 10:00 but do not send invites yet', "Book the review on Friday at 10, don't invite anyone yet"]) {
+      expect(calendar(text)).toBe(true); expect(saysNobodyMailed(text)).toBe(true);
+    }
     // Nobody said anything about invites: the attendees stay and the card says Google will email them.
-    expect(calendar('Schedule the review for Friday 10:00 with Anna', { attendees: ['anna@example.com'] })).toBe(true);
-    expect(calendar('Move my 3pm meeting to 4pm without changing the attendees', { attendees: ['anna@example.com'] })).toBe(true);
+    for (const text of ['Schedule the review for Friday 10:00 with Anna', 'Move my 3pm meeting to 4pm without changing the attendees']) {
+      expect(calendar(text)).toBe(true); expect(saysNobodyMailed(text)).toBe(false);
+    }
   });
 
   it.each([
@@ -117,7 +114,6 @@ describe('a polite or limited order is still an order', () => {
     "Create the dinner with Sam on Friday at 7, but don't let him know", 'Schedule the review with Sam on Friday at 10, no emails', 'Erstelle den Termin mit Sam am Freitag um 10, aber sende keine Einladungen',
   ])('nobody is mailed against the person\'s words: %s', (text) => {
     expect(saysNobodyMailed(text)).toBe(true);
-    expect(calendar(text, { title: 'Review', attendees: ['sam@example.com'] })).toBe(false);
   });
   it.each([
     "Cancel the meeting with the team on Friday and notify everyone. Don't send the agenda either", 'Delete the kickoff and tell the guests. Do not email the caterer, I will call them',
@@ -139,6 +135,21 @@ describe('a polite or limited order is still an order', () => {
     'Book the offsite with Sam and Ana and invite them. No emails after 6pm is our team rule', 'Lade Sam und Ana zum Review ein. Tom bitte nicht einladen', 'Verschiebe das Review auf 16 Uhr und informiere alle. Ich will keine Absagen bekommen',
     'Verschiebe das Meeting mit Sam auf 16 Uhr', 'Schedule the review with Sam and Ana on Friday at 10', "Cancel the lunch with Sam, I can't be there", 'Move the call with Ana to 3, not to 4', 'Trag das Meeting mit Sam am Freitag ein, nicht am Donnerstag',
   ])('the guests are mailed: %s', (text) => expect(saysNobodyMailed(text)).toBe(false));
+  it.each([
+    'Cancel my 1:1 with my boss tomorrow, but don\'t notify my boss yet, I will tell him myself', "Move the meeting with my lawyer to Tuesday at 3 and don't email my lawyer about it", "Move the review to 4pm and tell Ana about the new room, but don't notify the guests",
+    'Cancel the planning meeting, do not notify the attendees. Please tell Sarah to free the room', "Invite Sam to the review on Friday at 10, but don't tell him yet", "Move the review to 4pm. Don't send the guests a note about it", 'Verschiebe das Review auf 16 Uhr, die Gäste sollen keine Mail bekommen',
+    'Move the review to 4pm without a notification to the guests', 'Cancel the review on Friday without any email to the attendees', 'Schedule the review with Sam on Friday at 10, no calendar invite for him please', 'Add Sam to the review on Friday but Sam does not need an invite',
+    'Sag den Termin am Freitag ab, ohne Mail an die Teilnehmer', 'Sag den Termin am Freitag ab, bitte ohne dass die Gäste eine Nachricht bekommen', 'Move the review to 4pm and skip the notification', "Move the review to 4pm but don't announce it yet", "Move the review to 4pm, the guests shouldn't hear about it yet",
+    'Cancel the review and do not alert the board members', "Cancel the review, please don't ping anyone about it", "Move the dinner to 7 and don't share it with the family", 'Verschiebe das Review und gib den Teilnehmern nicht Bescheid', 'Verschiebe das Review, aber schreib die Teilnehmer nicht an',
+    'Verschiebe das Review, es soll niemand etwas davon erfahren', 'Lösche den Termin am Freitag stillschweigend', 'Schedule the review with Sam on Friday at 10. I will send the invites myself later', 'Erstelle das Review mit Sam am Freitag, die Einladung schicke ich später selbst',
+    // Not from the review.
+    'Schedule the review with Sam on Friday at 10, send the invites later', 'Book lunch with Sam on Friday and notify him once I confirm', "Move the 3pm to 4pm. Don't call, email or message the guests", "Invite Sam and Ana to lunch on Friday, but don't send anything yet", "Don't notify the guests yet that the review moves to 4pm. Tell them when the room is fixed",
+    'Trag das Essen mit Sam und Ana ein. Ich informiere sie selbst', 'Verschiebe das Meeting und schreib Sam erst morgen', "Cancel the lunch, Sam mustn't find out yet", 'Move the review to 4pm and refrain from mailing the group', 'Cancel it. No word to anyone, no messages', 'Delete the sync; avoid notifying Ana', 'Lade Sam zum Essen ein, aber sag ihm noch nichts',
+  ])('no mail, whatever the words: %s', (text) => expect(saysNobodyMailed(text)).toBe(true));
+  it.each([
+    'Lege den Termin mit Sam am Freitag um 10 an und lade ihn ein. Die Agenda noch nicht verschicken', 'Trag das Review mit Sam am Freitag um 10 ein, die Folien verschicke ich nicht vorher', 'Schedule the review with Sam on Friday at 10 and name it "Quietly brilliant ideas"', "Move the review to 4pm and don't forget to notify the guests",
+    'Schedule lunch with Sam on Friday, not on Thursday', "Schedule the review with Sam. I don't know the room yet", 'Sag den Termin am Freitag ab, nicht den am Montag', 'Move the review quietly. Notify them.', 'Schedule a call with Sam on Friday at 10, no later than 11', 'and notify them', 'and invite them', "Book a table with Ana at 7, we don't need a projector",
+  ])('mail as usual: %s', (text) => expect(saysNobodyMailed(text)).toBe(false));
   it.each(['Trag das Meeting mit Sam ein, aber schick ihm noch nichts', "Book the call with Sam, but don't invite Sam yet", "Cancel it, but don't tell the guests", 'Move my 3pm to 4pm without notifying anyone', "Delete the lunch, don't send anything", 'Delete the review on Friday without telling Sam'])('nobody is told: %s', (text) => expect(saysNobodyMailed(text)).toBe(true));
   it.each(['Schedule a call with Sam on Friday at 10', "Cancel my 3pm with Sam, and don't send me a reminder", 'Move the standup to 10 and tell Sam', "Move my 3pm to 4pm, don't change the title"])('guests are mailed as usual: %s', (text) => expect(saysNobodyMailed(text)).toBe(false));
   it("a cancellation without a notice still goes on to its card, and \"don't book it without asking me\" does not", () => {

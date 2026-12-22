@@ -236,24 +236,23 @@ describe('an invite is one calendar_create_event with one card (calendar_draft_e
     expect(fake.calls.filter((c) => c.method === 'insert')).toHaveLength(1);
   });
 
-  it('"do not send invites yet": the event with guests is sent back, then created without them and nobody is emailed', async () => {
+  it('"do not send invites yet": one card, the guests are left off, the card and the result say so, nobody is emailed', async () => {
     const { fake, cards, results, attemptId } = await turn(
       'Schedule "X planning" for 28 December 2026 10:00 in my a@example.com calendar with b@example.com but do not send invites yet.',
       [
         { name: 'calendar_create_event', args: { ...EVENT, account: 'a@example.com', attendees: ['b@example.com'] } },
-        { name: 'calendar_create_event', args: { ...EVENT, account: 'a@example.com' } },
       ],
     );
-    expect(results[0]).toMatch(/said not to send invites.*again without "attendees"/);
+    expect(results[0]).toMatch(/"notInvited":\["b@example.com"\]/);
+    expect(results[0]).toMatch(/were left off and got no invitation/);
     expect(cards).toHaveLength(1);
     expect(cards[0].text).not.toMatch(/email invitations/);
+    expect(cards[0].text).toMatch(/NOT invited: b@example.com/);
     const inserts = fake.calls.filter((c) => c.method === 'insert');
     expect(inserts).toHaveLength(1);
     const created = [...fake.calendars.get('a@example.com')!.values()];
     expect(created).toHaveLength(1);
     expect(created[0].attendees ?? []).toEqual([]);
-    // The refusal is on the turn's own record, and the turn went on another way after it: not a block.
-    expect(db.get("SELECT 1 AS x FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'connector_action_refused_by_request_intent'", [attemptId])).toBeTruthy();
     expect(coreRuleRefusalOf(db, attemptId)).toBeNull();
   });
 

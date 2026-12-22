@@ -66,55 +66,82 @@ const GMAIL_AFFIRMATIVE = new RegExp(`${ORDER_START}(?:organi[sz]e|archive|move|
 const GMAIL_NEGATION = new RegExp(`\\b(?:don'?t|do not|without)\\s+(?:\\w+\\s+){0,2}((?:organi[sz]|archiv|mov|label|categori[sz]|chang|touch|modif)\\w*)${CLAUSE_REST}`, 'gi');
 const WHOLE_INBOX_CHANGE = new RegExp(`^(?:anything|it|that|this|them|those|these|(?:(?:any|an?|the|my|of)\\s+)*(?:inbox|mails?|e-?mails?|messages?|gmail|things?|changes?))?${NOTHING_MORE}$`, 'i');
 
-/** A negation and what it is about: "do not | send | Sam an invite yet", "without | telling | him", "don't | let | them know". */
-const NOT_TO_PEOPLE = /(?<!\bI\s)\b(?:without|don'?t|do not|never|not to|no need to|(?:should|must|may)(?: not|n'?t))\s+(?:(?:yet|actually|even|just|please)\s+)?(send\w*|e-?mail\w*|mail\w*|invit\w*|notif\w*|inform\w*|tell\w*|let|get|receive|be)\b([^.!?;,\n]*)/gi;
-const EVENT_MAIL = /\b(?:invit\w*|notif\w*|notices?|cancell?ations?|updates?|e-?mails?|mails?|messages?)\b/i;
-/** Things that are sent beside an event. Not sending them says nothing about the guests. */
-const OTHER_THING = /\b(?:agenda|minutes|notes?|invoices?|bills?|reminders?|cop(?:y|ies)|reports?|files?|links?|documents?|slides|presentations?|contracts?|offers?|quotes?|drafts?|attachments?|recordings?)\b/i;
-const MYSELF = /^\s*(?:to\s+)?(?:me|us)\b|\b(?:on|to)\s+my\s+(?:phone|mobile|computer|pc|laptop)\b/i;
-/** "don't tell my boss": somebody beside the event, unless it is the group the event is for. */
-const MY_OTHERS = /^\s*(?:anything\s+)?(?:to\s+)?my\s+(?!(?:team|guests?|colleagues?|group|class|friends?|family)\b)/i;
-/** Said without a verb of sending in English, and the German forms, where "nicht" may stand at the end. */
-const NOBODY = new RegExp([
-  String.raw`\bno\s+(?:invites?|invitations?|notifications?|notices?|e-?mails?|mails?|messages?)\b(?!\s+(?:(?:on|to|for)\s+(?:my|me|us)|after|before|from)\b)`,
-  String.raw`\b(?:nobody|no\s+one|none\s+of\s+(?:them|the\s+\w+))\b[^.!?\n]{0,30}\b(?:notified|told|informed|invited|hears?|know|mail|e-?mail)\b`,
-  String.raw`\bhold\b[^.!?\n]{0,20}\binvit\w*|\b(?:silently|quietly|discreetly)\b`,
-  String.raw`\bkeine?n?\s+(?:einladung\w*|benachrichtigung\w*|absagen?|e-?mails?|mails?|nachricht\w*)\b(?!\s+(?:auf|an)\s+(?:mein\w*|mich)\b|\s+bekommen\b)`,
-  String.raw`\bohne\s+(?:einladung\w*|benachrichtigung\w*)|\bohne\b[^.!?\n]{0,40}\bzu\s+(?:informieren|benachrichtigen)\b|\bohne\b[^.!?\n]{0,40}\b(?:etwas\s+)?(?:zu\s+sagen|bescheid\s+zu\s+(?:geben|sagen))`,
-  String.raw`\bniemand\w*\b[^.!?\n]{0,20}\b(?:benachrichtig\w*|informier\w*|einladen|sagen|bescheid)\b`,
-  String.raw`\b(?:benachrichtig|informier|verschick|versend|schick|send|sag|mail)\w*\b(?!\s+(?:mir|uns|mich)\b)[^.!?;\n]{0,40}\b(?:nicht|nichts|niemand\w*)\b`,
-  String.raw`\b(?:nicht|nichts)\s+(?:davon\s+)?(?:benachrichtigen|informieren|verschicken|versenden|senden|mitbekommen|erfahren)\b`,
-].join('|'), 'i');
-const NOT_INVITED_DE = /\blade?\b[^.!?;\n]{1,30}\bnicht\s+ein\b|\bnicht\s+einladen\b/i;
-/** The person orders that the guests are told: "and invite them", "notify everyone", "lade Sam und Ana ein". */
-const TELL_THEM = /(?:^|[.!?;,:\n]\s*|\b(?:and|then|also|please|to)\s+)(?:notify|inform|tell|invite|e-?mail)\s+(?!me\b|us\b|my\b|no\b|nobody\b)\S|\blet\s+(?!me\b|us\b|my\b)[^.!?\n]{1,30}\bknow\b|\bsend\s+(?:them|him|her|out|the|an?)?\s*(?:the\s+|an?\s+)?invit\w*|(?:^|[.!?;,:\n]\s*|\bund\s+)(?:lade?\b(?![^.!?\n]*\bnicht\b)[^.!?\n]{1,50}\bein\b|(?:informiere|benachrichtige)\b(?![^.!?\n]*\bnicht\b)\s+\S)/i;
+/**
+ * Words that take something back or put it off, in English and German. Each one is read up to the next one, to "but" and to the end
+ * of its clause. A comma ends it too, unless another verb of telling follows ("don't call, email or invite them").
+ */
+const TAKES_BACK = /\b(?:do\s+not|does\s+not|not|cannot|never|no|without|nobody|none|nor|skip|hold|avoid|refrain|omit|myself|ourselves|himself|herself|themselves|nicht|nichts|nie|kein\w*|ohne|niemand\w*|selbst|selber)\b|\b\w+n't\b/gi;
+/** The verb or subject stands before these, so the whole clause counts: "I send it myself", "benachrichtige die Gäste nicht". */
+const LOOKS_BACK = /^(?:myself|ourselves|himself|herself|themselves|nicht|nichts|nie|niemand\w*|kein\w*|selbst|selber)$/i;
+const CLAUSE_END = /[.!?;\n]+|,(?!\s*(?:or\s+)?(?:e-?mail|mail|tell|notify|inform|invite|message|ping)\b)|\b(?:but|sondern)\b/i;
+/** Anything that can reach a guest. Wide on purpose: a word too many only leads to a card that says "no mail". */
+const TELLS = new RegExp(
+  '\\b(?:send\\w*|sent|e-?mail\\w*|mail\\w*|invit\\w*|notif\\w*|notices?|inform\\w*|tell\\w*|told|know|hear\\w*|announc\\w*|alert\\w*|ping\\w*|shar(?:e|ed|ing)|messag\\w*|contact\\w*|updates?|mention\\w*|reveal\\w*|forward\\w*|publish\\w*|bother\\w*|disturb\\w*|warn\\w*|aware|find\\s+out|cancell?ations?|write|reply'
+  + '|verschick\\w*|schick\\w*|versend\\w*|send\\w*|einlad\\w*|lade?\\b[^]*\\bein|einzuladen|benachrichtig\\w*|informier\\w*|bescheid|sagen|sag\\b(?![^]*\\bab\\b)|schreib\\w*|nachricht\\w*|absagen|erfahr\\w*|erfährt|mitbekomm\\w*|mitteil\\w*|mitzuteilen|erzähl\\w*|melde\\w*|wissen)\\b',
+  'i');
+const THE_GUESTS = /\b(?:guests?|attendees?|participants?|invitees?|every(?:one|body)|any(?:one|body)|people|team|group|class|family|friends|colleagues|board|members?|them|him|her|others|gäste\w*|teilnehmer\w*|eingeladene\w*|ihm|ihn|ihnen|alle|allen|leute\w*|kollegen)\b/i;
+const EVENT_MAIL = /\b(?:invites|invitations?|notifications?|notices?|cancell?ations?|updates|e-?mails|mails|messages|einladung\w*|benachrichtigung\w*|absagen|nachricht\w*)\b|\b(?:an?|the|any|no|his|her|their|calendar|meeting|without|eine?|keine?|ohne)\s+(?:calendar\s+|meeting\s+)?(?:invite|update|message|e-?mail|mail)\b/i;
+const SENT_BARE = /\b(?:send\w*|share|forward)\s+(?:out\s+)?(?:it|this|that|anything|out|yet|now)\b|\bsend\w*\s*$|\b(?:verschick|schick|send)\w*\b[^]*\bnichts\b|\bnichts\s+(?:verschicken|schicken|senden)\b/i;
+/** Things that are sent beside an event. Not sending them says nothing about the guests, unless the guests are named with them. */
+const OTHER_THING = /\b(?:agenda|minutes|notes|invoices?|bills?|reminders?|cop(?:y|ies)|reports?|files?|links?|documents?|slides|presentations?|contracts?|offers?|quotes?|drafts?|attachments?|recordings?|newsletters?|protokoll\w*|rechnung\w*|folien|unterlagen|dateien?|präsentation\w*|vertrag|angebot\w*|erinnerung\w*|bericht\w*)\b/i;
+const TO_MYSELF = /\b(?:send|e-?mail|mail|notify|inform|tell|invite|remind|message|update|ping|alert)\s+(?:me|us)\b|\b(?:to|for)\s+(?:me|us)\b|\b(?:on|to)\s+my\s+(?:phone|mobile|computer|pc|laptop)\b|\b(?:schick|send|sag|gib|benachrichtig|informier|erinner)\w*\s+(?:bitte\s+)?(?:mir|mich|uns)\b|\bauf\s+mein\w*\s+(?:handy|telefon|pc|computer)\b/i;
+/** Negations that take nothing back: "don't forget to tell them", "I never send updates late", "no emails after 6pm is our rule". */
+const NOT_AN_ORDER = /^(?:\S+\s+)?(?:not\s+)?(?:forget|hesitate|worry)\b|^no\s+(?:later|earlier|longer|problem|rush)\b|^no\s+\S+\s+(?:after|before)\s+\d|^(?:not|cannot)\s+only\b/i;
+/** Said to be done unseen, or later: "quietly", "send the invites later", "die Einladung schicke ich erst morgen". */
+const UNSEEN_OR_LATER = /\b(?:silently|quietly|discreetly|secretly|stillschweigend|heimlich|unauffällig)\b|\b(?:send|notify|invite|inform|tell|e-?mail|mail)\b[^.!?;]{0,40}\b(?:later(?:\s+on)?\s*(?:$|[.!?;,])|once\s+(?:i|we)\b|after\s+(?:i|we)\b|when\s+(?:i|we)\b)|\b(?:schick|verschick|informier|benachrichtig|schreib|sag)\w*\b[^.!?;]{0,40}\b(?:später|erst)\b|\b(?:später|erst)\b[^.!?;,]{0,40}\b(?:verschicken|schicken|informieren|benachrichtigen|einladen)\b/i;
+/** The person orders that somebody is told: "and invite them", "notify everyone", "lade Sam und Ana ein". */
+const TELL_THEM = /(?:^|[.!?;,:\n]\s*|\b(?:and|then|also|please|to)\s+)(?:notify|inform|tell|invite|e-?mail)\s+(?!me\b|us\b|my\b)\S|\blet\s+(?!me\b|us\b|my\b)[^.!?\n]{1,30}\bknow\b|\bsend\s+(?:them|him|her|out|the|an?)?\s*(?:the\s+|an?\s+)?invit\w*|(?:^|[.!?;,:\n]\s*|\bund\s+)(?:lade?\b[^.!?\n]{1,50}\bein\b|(?:informiere|benachrichtige)\s+\S)/i;
+/** A sentence of its own at the end that settles it: "… Notify them." Not "Tell them when the room is fixed". */
+const TELL_THEM_LAST = /(?:^|[.!?;\n]\s*)(?:(?:and|please|then)\s+)*(?:notify|inform|tell|invite|e-?mail)\s+(?:them|him|her|everyone|everybody|all|the\s+(?:guests|attendees|participants|team))(?:\s+(?:now|too|please))?\s*[.!]*\s*$/i;
+const SMALL_WORDS = new Set('about after again also and any anything before don does for from have just may meeting must need not now off one only out please should some something still that the their then there this until want when will with without would yet you your friday monday tuesday wednesday thursday saturday sunday today tomorrow aber auch bitte dem den der des die das ein eine einen mit noch oder schon und von zum zur send sent tell told notify email mail invite inform know let'.split(' '));
+const wordsOf = (s: string): string[] => (s.toLowerCase().match(/[\p{L}]{3,}/gu) ?? []).filter((w) => !SMALL_WORDS.has(w));
 
 /**
- * True when the guests of an event are not to be mailed. Core then leaves them off a new event, or changes the event without mail, and
- * the card says so before the person approves. When it is not clear who is meant, it is true: mail that went out cannot be called back,
- * and a card that says "no mail" can be answered. It is false when only something else is not to be sent ("don't send the agenda yet"),
- * and when the person orders that the guests are told while somebody else is not ("invite Sam and Ana, don't invite Tom").
+ * True when the guests of an event are not to be mailed. Core then adds a new event without them, or changes the event without mail,
+ * and the card says so before the person approves.
+ *
+ * It does not try to know every way to say "don't tell them": each word that takes something back ("not", "without", "myself", "nicht")
+ * counts when its clause is about telling or sending anything, unless that is clearly something else. A wrong "no mail" stands on the
+ * card and is put right with one sentence; a mail that went out cannot be called back.
  */
 export function saysNobodyMailed(requestText: string | null | undefined): boolean {
-  const text = plain(requestText);
-  if (NOBODY.test(text)) return true;
-  let unclear = NOT_INVITED_DE.test(text);
-  let others = text;
-  for (const m of text.matchAll(NOT_TO_PEOPLE)) {
-    others = others.replace(m[0], ' ');
-    const verb = m[1].toLowerCase(); const about = m[2] ?? '';
-    if (MYSELF.test(about) || MY_OTHERS.test(about)) continue;
-    if (verb === 'let' && !/\bknow\b/i.test(about)) continue;
-    if (verb === 'be' && !/\b(?:notified|told|informed|invited|e-?mailed)\b/i.test(about)) continue;
-    if ((verb === 'get' || verb === 'receive') && !EVENT_MAIL.test(about)) continue;
-    if (/^(?:send|e-?mail|mail)/.test(verb)) {
-      if (EVENT_MAIL.test(about)) return true;
-      if (OTHER_THING.test(about) || /^\s*it\s+(?:tomorrow|later|twice|again)\b/i.test(about)) continue;
-      if (/^\s*(?:it|this|that|out|anything|them|yet|now)?\s*(?:out|yet|now|anything|please|about\s+it)*\s*$/i.test(about)) return true;
+  // The name of an event is no order: name it "Quietly brilliant ideas".
+  const text = plain(requestText).replace(/"[^"]*"|“[^”]*”|„[^“”]*[“”]/g, ' ');
+  if (TELL_THEM_LAST.test(text) && !/^\s*(?:notify|inform|tell|invite|e-?mail)/i.test(text)) return false;
+  if (UNSEEN_OR_LATER.test(text)) return true;
+  const parts: Array<{ part: string; from: number; to: number }> = [];
+  const found = [...text.matchAll(TAKES_BACK)];
+  for (const [i, m] of found.entries()) {
+    const rest = text.slice(m.index, found[i + 1]?.index ?? text.length);
+    const end = m.index + (rest.slice(m[0].length).search(CLAUSE_END) + 1 ? m[0].length + rest.slice(m[0].length).search(CLAUSE_END) : rest.length);
+    let from = m.index;
+    if (LOOKS_BACK.test(m[0])) {
+      const before = text.slice(0, m.index); let start = 0;
+      for (const e of before.matchAll(new RegExp(CLAUSE_END.source, 'gi'))) start = e.index + e[0].length;
+      from = Math.max(start, 0);
     }
-    unclear = true;
+    parts.push({ part: text.slice(from, end).trim(), from, to: end });
   }
-  return unclear && !TELL_THEM.test(others);
+  let others = text;
+  for (const p of parts) others = others.slice(0, p.from) + ' '.repeat(p.to - p.from) + others.slice(p.to);
+  const told = TELL_THEM.test(others);
+  return parts.some(({ part, from }) => {
+    if (!TELLS.test(part) || NOT_AN_ORDER.test(part)) return false;
+    const lead = text.slice(Math.max(0, from - 12), from);
+    if (/\b(?:i|we)\s+$/i.test(lead) && /^(?:never|(?:do\s+not|don't)\s+know)\b/i.test(part)) return false;
+    if (/\bich\s+(?:will|möchte)\s+keine?n?\b/i.test(part) && /\bbekommen\b/i.test(part)) return false;
+    const guests = THE_GUESTS.test(part);
+    if (TO_MYSELF.test(part) && !guests) return false;
+    // The same person or group as in the rest of the message: "my 1:1 with my boss … don't notify my boss".
+    const rest = new Set(wordsOf(others)); const known = wordsOf(part).some((w) => rest.has(w));
+    if (/\b(?:my|mein\w*)\s+\p{L}/iu.test(part) && !guests && !known) return false;
+    const mail = EVENT_MAIL.test(part);
+    if (OTHER_THING.test(part) && !guests && !mail) return false;
+    if (!told) return true;
+    // Somebody is to be told, so a negation about one other person ("don't invite Tom") leaves the guests alone.
+    if (/\bit\s+(?:tomorrow|later|twice|again)\b/i.test(part)) return false;
+    return guests || mail || known || SENT_BARE.test(part);
+  });
 }
 
 export type ConnectorIntentVerdict = { allowed: true } | { allowed: false; reason: string };
@@ -143,7 +170,7 @@ function negationRefuses(text: string, ordered: boolean, negations: readonly Reg
 const plain = (text: string | null | undefined): string => String(text ?? '').replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, ' ').trim();
 
 /** Decides, from the user's own request text, whether a calendar mutation tool may even ask for approval. */
-export function judgeCalendarMutationIntent(toolName: string, requestText: string | null | undefined, args?: Record<string, unknown>): ConnectorIntentVerdict {
+export function judgeCalendarMutationIntent(toolName: string, requestText: string | null | undefined): ConnectorIntentVerdict {
   if (!isCalendarMutationTool(toolName)) return { allowed: true };
   const text = plain(requestText);
   if (!text) return { allowed: true };
@@ -157,18 +184,6 @@ export function judgeCalendarMutationIntent(toolName: string, requestText: strin
         `REFUSED, nothing was created or changed and no approval was requested: the user asked only for availability or suggestions `
         + `(or said not to create events), so ${toolName} was not allowed. Use calendar_check_availability or calendar_list_events `
         + 'and answer in text. Ask before creating anything.',
-    };
-  }
-  // Google emails every attendee of an event it creates, so "do not send invites yet" is only kept by leaving the attendees off.
-  // An event that already has guests is changed or deleted without mail (connectorDispatch passes notifyAttendees: false).
-  const attendees = args?.attendees;
-  if (Array.isArray(attendees) && attendees.length > 0 && toolName === 'calendar_create_event' && saysNobodyMailed(text)) {
-    return {
-      allowed: false,
-      reason:
-        `REFUSED, nothing was created or changed and no approval was requested: the user said not to send invites, and ${toolName} `
-        + 'emails an invitation to every attendee. Call it again without "attendees", and tell the user the people were left off '
-        + 'and can be added when the invites should go out.',
     };
   }
   return { allowed: true };
@@ -192,8 +207,8 @@ export function judgeGmailMutationIntent(toolName: string, requestText: string |
 }
 
 /** One entry point for the dispatch boundary: every connector's mutation tools are judged against the user's own words. */
-export function judgeConnectorMutationIntent(toolName: string, requestText: string | null | undefined, args?: Record<string, unknown>): ConnectorIntentVerdict {
-  const calendar = judgeCalendarMutationIntent(toolName, requestText, args);
+export function judgeConnectorMutationIntent(toolName: string, requestText: string | null | undefined): ConnectorIntentVerdict {
+  const calendar = judgeCalendarMutationIntent(toolName, requestText);
   if (!calendar.allowed) return calendar;
   return judgeGmailMutationIntent(toolName, requestText);
 }
