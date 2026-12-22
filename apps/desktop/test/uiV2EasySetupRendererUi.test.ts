@@ -98,7 +98,7 @@ describe('one button', () => {
     expect(primaries()).toHaveLength(1);
     expect(posts('/v1/setup/install/decide')).toEqual([]); expect(posts('/v1/setup/download')).toEqual([]); expect(bridge.createDefaultWorkspaceFolder).not.toHaveBeenCalled();
     await press('Yes, do it'); await pass(4000);
-    expect(posts('/v1/setup/install/decide')).toEqual([{ id: 'c1', approved: true }]); expect(text()).not.toContain('%');
+    expect(posts('/v1/setup/install/decide')).toEqual([{ id: 'c1', approved: true }]); expect(text()).not.toMatch(/[1-9]\d*%/);
     await finishInstall();
     expect(posts('/v1/setup/download')).toEqual([{ model: 'small:4b', approved: true }]); expect(text()).toContain('38%');
     await finishDownload();

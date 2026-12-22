@@ -150,6 +150,14 @@ export const UNBOXING_CSS = `
 .ub-card progress{display:block;width:100%;height:10px;margin:12px 0;appearance:none;border:0;border-radius:9px;overflow:hidden;background:rgba(150,175,255,.16)}
 .ub-card progress::-webkit-progress-bar{background:rgba(150,175,255,.16)}
 .ub-card progress::-webkit-progress-value{background:linear-gradient(90deg,var(--teal),var(--violet));border-radius:9px;transition:width .6s}
+.ub-total{display:flex;align-items:center;gap:12px}.ub-total progress{flex:1}.ub-total span{min-width:3.2em;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
+.ub-card .ub-count{font-size:13px;margin:0 0 8px;font-variant-numeric:tabular-nums}
+.ub-live{list-style:none;margin:0 0 12px;padding:0}.ub-live li{display:grid;grid-template-columns:14px 1fr auto;gap:2px 10px;align-items:center;padding:5px 0;color:#8f9bbd}
+.ub-live li>i{width:9px;height:9px;border-radius:50%;border:1.5px solid rgba(150,175,255,.5)}.ub-live [data-state=done]>i{background:var(--teal);border-color:var(--teal)}.ub-live [data-state=now]>i{border-color:var(--violet);background:var(--violet);box-shadow:0 0 12px var(--violet)}
+.m-full .ub-live [data-state=now]>i{animation:ub-breathe 1.4s ease-in-out infinite}.ub-live [data-state=done]{color:var(--soft)}.ub-live [data-state=now]{color:var(--ink)}
+.ub-live time{font-size:13px;font-variant-numeric:tabular-nums}.ub-live small{grid-column:2/-1;font-size:13px;color:var(--soft);overflow-wrap:anywhere}.ub-live progress{grid-column:2/-1;height:6px;margin:4px 0}
+.ub-live em{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.ub-log ol{list-style:none;margin:6px 0 0;padding:0;max-height:150px;overflow:auto;font-size:12.5px}.ub-log li{padding:1px 0;overflow-wrap:anywhere}.ub-log time{color:#8f9bbd;font-variant-numeric:tabular-nums;margin-right:6px}
 .ub-flow{height:4px;margin:12px 0;border-radius:4px;overflow:hidden;background:rgba(150,175,255,.16)}
 .ub-flow i{display:block;width:34%;height:100%;border-radius:4px;background:linear-gradient(90deg,transparent,var(--teal),var(--violet),transparent)}
 .m-full .ub-flow i,.m-light .ub-flow i{animation:ub-flow 1.9s ease-in-out infinite}

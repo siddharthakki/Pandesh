@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorText } from '../bridge';
 import { firstTaskGoal, judgeFirstTask, starterQuery, type ConnectResult, type DownloadStatus, type FirstTaskView, type SetupReadiness, type StarterModel } from '../firstRunModel';
+import { allDone, clock, lasting, newTelemetry, onAction, onEvent, overall, type TaskEvent, type Telemetry } from './setupTelemetry';
 import { engineRoute, OLLAMA_DOWNLOAD_URL, type InstallCard, type InstallReply, type InstallStatus, type MilestoneId } from './unboxingModel';
 import {
   isNoteCard,
@@ -47,6 +48,10 @@ export function useEasySetup(host: EasyHost) {
   /** The person's yes to the note's card, given on this screen; and the card already answered, so it is never answered twice. */
   const noteOk = useRef(false); const answered = useRef<string | null>(null);
   const starters = useRef<StarterModel[] | null>(null);
+  const [live, setLive] = useState<Telemetry | null>(null);
+  const tell = (f: (t: Telemetry) => Telemetry) => setLive((t) => (t ? f(t) : t));
+  // The test note is a real task: its own events say what it does, as it does it.
+  useEffect(() => api.onEvent((e) => { const id = consent.current?.attemptId ?? null; if (id && e.attemptId === id) tell((t) => onEvent(t, e as TaskEvent, id, Date.now())); }), []); // eslint-disable-line react-hooks/exhaustive-deps
   const save = (patch: Partial<EasyConsent>) => { if (consent.current) { consent.current = { ...consent.current, ...patch }; writeConsent(consent.current); } };
 
   const fail = (f: EasyFailure) => { generation.current += 1; setFailure(f); setPhase('failed'); h.current.settle(); h.current.trouble(); };
@@ -68,7 +73,7 @@ export function useEasySetup(host: EasyHost) {
   /** Looks, then shows the one plan. Runs nothing: asking Core for the install card only describes it. */
   const plan = useCallback(async () => {
     const mine = ++generation.current;
-    clearConsent(); consent.current = null; setFailure(null); setOffer(null); setPhase('planning'); starters.current = null;
+    clearConsent(); consent.current = null; setFailure(null); setOffer(null); setLive(null); setPhase('planning'); starters.current = null;
     try {
       const w = await gather();
       if (mine !== generation.current) return;
@@ -95,6 +100,7 @@ export function useEasySetup(host: EasyHost) {
     consent.current = consent.current ?? readConsent();
     if (!consent.current) return plan();
     setFailure(null); setPhase('running');
+    { const c = consent.current; setLive((t) => t ?? newTelemetry(c, Date.now())); }
     const tries: Record<string, number> = {};
     let waited = 0; let polled = 0;
     try {
@@ -105,7 +111,7 @@ export function useEasySetup(host: EasyHost) {
         const c = consent.current;
         if (!c) return;
         const a = nextAction(w, c);
-        setStatus(progressText(a, w.download));
+        setStatus(progressText(a, w.download)); tell((t) => onAction(t, a, w, Date.now()));
         setPercent(a.kind === 'wait' && a.what === 'download' ? w.download?.percent ?? 0 : null);
         if (a.kind !== 'wait') waited = 0;
         if (a.kind === 'connect' || a.kind === 'decide' || a.kind === 'download' || a.kind === 'select' || a.kind === 'folder') {
@@ -179,7 +185,7 @@ export function useEasySetup(host: EasyHost) {
           }
           case 'done':
             h.current.setTask({ kind: 'verified', text: 'Done and checked. Pandesh created the note and verified it.' });
-            h.current.settle(); setPhase('done');
+            tell((t) => allDone(t, Date.now())); h.current.settle(); setPhase('done');
             return;
           case 'wait':
             if (a.what === 'program' || a.what === 'brain') {
@@ -234,7 +240,36 @@ export function useEasySetup(host: EasyHost) {
   };
   const leave = () => { generation.current += 1; setPhase('off'); };
 
-  return { phase, offer, failure, status, percent, stopped, plan, accept, decline, stop, recover, leave };
+  return { phase, offer, failure, status, percent, stopped, live, plan, accept, decline, stop, recover, leave };
+}
+
+/** Everything the setup did so far, with the time: for the curious, and for a failure someone has to explain. */
+function SetupLog({ t }: { t: Telemetry }) {
+  return <details className="ub-more ub-log"><summary>Show everything I did</summary><ol aria-label="Setup log">{t.log.map((l, i) => <li key={i}><time>{clock(l.at)}</time> {l.text}</li>)}</ol></details>;
+}
+
+/** The steps with their times, the exact thing being done now, and how far the whole setup is. */
+function SetupLive({ t, download }: { t: Telemetry; download: number | null }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const i = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(i); }, []);
+  const percent = overall(t); const done = t.steps.filter((s) => s.state === 'done').length;
+  return (
+    <>
+      <div className="ub-total"><progress max={100} value={percent} aria-label="Setup progress" /><span>{percent}%</span></div>
+      <p className="ub-count">Step {Math.min(done + 1, t.steps.length)} of {t.steps.length} · {lasting(now - t.startedAt)} so far</p>
+      <ol className="ub-live" aria-label="Setup steps">
+        {t.steps.map((s) => (
+          <li key={s.id} data-state={s.state}>
+            <i aria-hidden="true" /><span>{s.label}<em>{s.state === 'done' ? ' (done)' : s.state === 'now' ? ' (now)' : ' (not yet)'}</em></span>
+            <time>{s.startedAt !== null && lasting((s.endedAt ?? now) - s.startedAt)}</time>
+            {s.state === 'now' && s.now && <small>{s.now}</small>}
+            {s.state === 'now' && s.id === 'brain' && download !== null && <progress max={100} value={download} aria-label="Download progress" />}
+          </li>
+        ))}
+      </ol>
+      <SetupLog t={t} />
+    </>
+  );
 }
 
 const TITLES: Record<Exclude<EasyPhase, 'off'>, string> = {
@@ -242,7 +277,7 @@ const TITLES: Record<Exclude<EasyPhase, 'off'>, string> = {
 };
 
 export function EasyView({ easy, heading, onChoose, onFinish }: { easy: ReturnType<typeof useEasySetup>; heading: React.Ref<HTMLHeadingElement>; onChoose: () => void; onFinish: () => void }) {
-  const { phase, offer, failure, status, percent, stopped } = easy;
+  const { phase, offer, failure, status, percent, stopped, live } = easy;
   if (phase === 'off') return null;
   const nothing = offer ? offer.plan.todo.length === 0 : false;
   const choose = <button type="button" className="ub-btn link" onClick={onChoose}>I’ll choose myself</button>;
@@ -272,7 +307,7 @@ export function EasyView({ easy, heading, onChoose, onFinish }: { easy: ReturnTy
         {phase === 'running' && (
           <div className="ub-card">
             <p role="status" aria-live="polite">{status || 'Starting…'}</p>
-            {percent !== null ? <progress max={100} value={percent} aria-label="Download progress" /> : <div className="ub-flow" aria-hidden="true"><i /></div>}
+            {live ? <SetupLive t={live} download={percent} /> : <div className="ub-flow" aria-hidden="true"><i /></div>}
             <p>You can leave this open. If you close it, I carry on from here next time.</p>
           </div>
         )}
@@ -280,6 +315,7 @@ export function EasyView({ easy, heading, onChoose, onFinish }: { easy: ReturnTy
         {phase === 'failed' && failure && (
           <>
             <div role="alert" className="ub-card warn"><p>{failure.sentence}</p></div>
+            {live && <SetupLog t={live} />}
             {failure.detail && <details className="ub-more"><summary>Show the details</summary><p>{failure.detail}</p></details>}
           </>
         )}
