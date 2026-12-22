@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, onDesktopEvent } from './bridge';
 import { elapsed } from './ui';
-import { describeStep, missionActiveMs, missionHeadline, missionHeartbeatMs, missionProgress, visibleMissions, type MissionView, type StepView } from './missionModel';
+import { describeStep, missionHeadline, missionHeartbeatMs, missionProgress, visibleMissions, type MissionView, type StepView } from './missionModel';
 import { WorkerPanels } from './MissionControlPane';
 import { workersInChat } from './workerModel';
 import { AgentApprovalCard } from './AgentApprovalCard';
@@ -115,7 +115,7 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
               <span className={`dot ${b.state === 'failed' || b.state === 'stalled' ? 'danger' : b.state === 'completed' ? 'done' : ['running'].includes(b.state) ? 'live' : 'attention'}`} aria-hidden="true" />
               <span className="mission-title"><strong>{b.origin.kind === 'workflow' ? 'Workflow step' : 'From ChatGPT'} · {b.stateLabel}</strong><span className="mission-objective">{b.instruction}</span></span>
             </span>
-            <span className="mission-meta">{b.executor ?? 'no executor yet'}{b.elapsedMs !== null && !BRIDGE_DONE.has(b.state) ? ` · ${elapsed(b.elapsedMs)}` : ''}{b.heartbeatAgeMs !== null && b.heartbeatAgeMs > STALE_MS && !BRIDGE_DONE.has(b.state) ? ` · no news for ${elapsed(b.heartbeatAgeMs)}` : ''}</span>
+            <span className="mission-meta">{b.heartbeatAgeMs !== null && b.heartbeatAgeMs > STALE_MS && !BRIDGE_DONE.has(b.state) ? `no news for ${elapsed(b.heartbeatAgeMs)}` : ''}</span>
             {b.conversationId && <button type="button" className="btn small" onClick={() => void openTask(b)}>Open</button>}
             {BRIDGE_DONE.has(b.state) && <button type="button" className="ghost-icon" title="Hide this card" aria-label="Hide task card" onClick={() => setHidden({ ...hidden, [b.id]: true })}>×</button>}
           </header>
@@ -124,8 +124,9 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
       ))}
       {shown.map((m) => {
         const progress = missionProgress(m);
-        // Build 263: a running mission is one line (title, progress bar, Stop); its steps open on click. Open by itself only when it needs you.
-        const expanded = open[m.id] ?? m.pendingApprovals.length > 0;
+        // A mission is one line (title, progress, Stop); its steps open on click. An approval is outside the fold, so
+        // neither a collapsed card nor an earlier click can hide it.
+        const expanded = open[m.id] ?? false;
         const quietMs = missionHeartbeatMs(m, now);
         const elsewhere = m.conversationId !== conversationId;
         const files = m.steps.flatMap((s) => s.artifacts.filter((a) => a.exists));
@@ -138,17 +139,14 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
                 <span className={`dot ${m.pendingApprovals.length ? 'attention' : m.status === 'failed' ? 'danger' : m.status === 'running' ? 'live' : m.status === 'completed' ? 'done' : 'attention'}`} aria-hidden="true" />
                 <span className="mission-title"><strong>{missionHeadline(m)}</strong><span className="mission-objective">{m.objective}</span></span>
               </button>
-              <span className="mission-meta">{progress.done}/{progress.total}{m.status === 'running' && missionActiveMs(m, now) !== null ? ` · ${elapsed(missionActiveMs(m, now) as number)}` : ''}{m.status === 'running' && quietMs > STALE_MS ? ` · no news for ${elapsed(quietMs)}` : ''}{elsewhere ? ' · other chat' : ''}</span>
+              <span className="mission-meta">{progress.done}/{progress.total}{m.status === 'running' && quietMs > STALE_MS ? ` · no news for ${elapsed(quietMs)}` : ''}{elsewhere ? ' · other chat' : ''}</span>
               {m.status === 'running' && <button type="button" className="btn small" disabled={busy === m.id || Boolean(m.cancelRequestedAt)} onClick={() => void act(m, 'missionCancel')}>{m.cancelRequestedAt ? 'Stopping…' : 'Stop'}</button>}
               {(m.status === 'failed' || m.status === 'cancelled' || m.status === 'interrupted') && <button type="button" className="btn small" disabled={busy === m.id} onClick={() => void act(m, 'missionContinue')}>Continue</button>}
               {m.status !== 'running' && <button type="button" className="ghost-icon" title="Hide this card (the report stays in the chat)" aria-label="Hide mission card" onClick={() => setHidden({ ...hidden, [m.id]: true })}>×</button>}
             </header>
             <div className="mission-bar" role="progressbar" aria-valuemin={0} aria-valuemax={progress.total} aria-valuenow={progress.done}><span style={{ width: `${progress.percent}%` }} /></div>
-            {expanded && (
+            {m.pendingApprovals.length > 0 && (
               <div className="mission-body">
-                <ol className="mission-steps">
-                  {m.steps.map((s) => <StepRow key={s.id} step={s} mission={m} now={now} />)}
-                </ol>
                 {m.pendingApprovals.map((a) => (
                   <div key={a.approvalId} className="mission-approval" role="group" aria-label="Needs your OK">
                     <div className="mission-approval-text"><span className="dot attention" aria-hidden="true" /><span><strong>Needs your OK{a.agentName ? ` · ${a.agentName} agent` : ''}</strong><br />{a.text}</span></div>
@@ -158,6 +156,16 @@ export function MissionDock({ conversationId, narrow, onReport }: { conversation
                     </div>
                   </div>
                 ))}
+                {!expanded && note?.id === m.id && <p className={`mission-note${note.error ? ' error' : ''}`} role={note.error ? 'alert' : 'status'}>{note.text}</p>}
+              </div>
+            )}
+            {/* A step that did not finish is said without opening the card. */}
+            {!expanded && m.status !== 'running' && m.status !== 'completed' && m.resultSummary && <div className="mission-body"><p className="mission-summary">{m.resultSummary}</p></div>}
+            {expanded && (
+              <div className="mission-body">
+                <ol className="mission-steps">
+                  {m.steps.map((s) => <StepRow key={s.id} step={s} mission={m} now={now} />)}
+                </ol>
                 {primary.length > 0 && (
                   <div className="mission-files">
                     <span className="label">Files on disk</span>

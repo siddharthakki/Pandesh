@@ -3,21 +3,18 @@ import { VOICE_LABELS } from './composer';
 import { JumpToLatest, useStickToBottom } from './stickToBottom';
 import { followsSelection, type ChatWorkspace } from './chatWorkspace';
 import { MissionDock } from './Missions';
-import { MissionControlPane } from './MissionControlPane';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
-import { retrySummary, type ReceiptLike } from './receiptModel';
+import { retrySummary, showsReceipt, type ReceiptLike } from './receiptModel';
 import { RehearsalPane } from './RehearsalPane';
 import { type RehearsalPlan, type RehearsalMove } from './rehearsalModel';
 import { type Receipt } from './receiptModel';
-import { type MissionView } from './missionModel';
 import { api, errorText, onDesktopEvent, type ApprovalCard, type BriefAction, type BriefItem, type Snapshot, type TranscriptMessage } from './bridge';
-import { Icon, Mark, elapsed, dayKeyOf, dayLabelOf, timeOf } from './ui';
+import { Icon, Mark, dayKeyOf, dayLabelOf, timeOf } from './ui';
 import { ActivityAside } from './Activity';
 import { asideOpen as computeAsideOpen } from './chatPaneModel';
 import { windowConversation } from './chatWorkspace';
 import { newRun } from './runModel';
 import { liveLine } from './liveStatus';
-import { PlanChecklist } from './PlanChecklist';
 import { runFor, useRuns } from './runStore';
 import { useWorkshop } from './workshop/useWorkshop';
 import { WorkshopPanel } from './workshop/WorkshopPanel';
@@ -153,10 +150,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   textNow.current = text;
   const [busy, setBusy] = useState(false);
   const [deciding, setDeciding] = useState(false);
-  const [closedFor, setClosedFor] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<Receipt | null>(null);
   const [receiptMissionId, setReceiptMissionId] = useState<string | null>(null);
-  const [activeMission, setActiveMission] = useState<MissionView | null>(null);
   const [rehearsalPlan, setRehearsalPlan] = useState<RehearsalPlan | null>(null);
 
   // P7: the receipt of each turn that was not a plain answer, shown under its reply (state, four dimensions, evidence, controls).
@@ -227,8 +222,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     } catch { /* ignore */ }
   };
   const [forcedOpen, setForcedOpen] = useState(false);
-  /** Build 263: the plan checklist of a running task is shown only when asked for. */
-  const [stepsOpen, setStepsOpen] = useState(false);
+  /** The reply whose checks the person asked to see: Activity opens with that receipt first. */
+  const [focusReceipt, setFocusReceipt] = useState<string | null>(null);
   const [declined, setDeclined] = useState(false);
   const [routeOpen, setRouteOpen] = useState(false);
   const [brief, setBrief] = useState<BriefItem[] | null>(null);
@@ -289,23 +284,6 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   // Build 309: the turn ends before the saved reply has loaded. The streamed text of this chat's last task stays on
   // screen until the transcript load that replaces it clears it, so the answer is swapped in place, with no blank gap.
   const settling = !runningHere && Boolean(live.text) && live.attemptId != null && live.attemptId === snapshot?.attemptId && (snapshot?.activeConversationId ?? null) === convId;
-
-  // Poll missions for the contextual Mission Control pane.
-  useEffect(() => {
-    if (!convId) { setActiveMission(null); return; }
-    let cancelled = false;
-    const load = async () => {
-      try {
-        const r = await api.household('missions', { conversationId: convId }) as { missions: MissionView[] };
-        if (cancelled) return;
-        const running = (r.missions ?? []).find((m) => m.status === 'running');
-        setActiveMission(running ?? null);
-      } catch { /* ignore */ }
-    };
-    void load();
-    const t = setInterval(load, 2000);
-    return () => { cancelled = true; clearInterval(t); };
-  }, [convId]);
 
   // Open the conversation the user picked so the next send goes there.
   useEffect(() => {
@@ -549,7 +527,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const openApps = [...new Map(activities.filter((a) => a.state === 'completed' && a.preview?.personalApp).map((a) => [a.preview!.personalApp!.appId, a.preview!.personalApp!])).values()];
   // The Workshop: what Pandesh made in this chat, opened in a viewer that fits it (third context beside Chat and Activity).
   const workshop = useWorkshop(convId, snapshot?.coreState === 'connected' || snapshot?.coreState === 'ready');
-  const workshopFull = Boolean(workshop.ui && workshop.ui.mode === 'full' && !narrow);
+  // Never while a decision waits: the full view replaces the transcript, where the approval card is.
+  const workshopFull = Boolean(workshop.ui && workshop.ui.mode === 'full' && !narrow && !decision);
   // A picture or clip that just finished opens in the Studio by itself (Core's own Workshop tools ask the window to open
   // what they made). Artifacts that existed when the chat was opened never reopen on their own.
   const seenMedia = useRef<{ conv: string | null; ids: Set<string> } | null>(null);
@@ -564,27 +543,23 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       if (target) workshop.setUi({ workshopId: target.workshopId, artifactId: fresh[fresh.length - 1], mode: workshop.ui?.mode ?? 'side' });
     });
   }, [activities.map((a) => `${a.id}:${a.state}`).join(','), convId]);
-  // The aside opens by itself once per task, when that task first shows a viewable step; closed stays closed for that task.
   useRuns(); // re-render on every live-run change
   const liveRun = runningHere && snapshot?.attemptId ? (runFor(snapshot.attemptId) ?? newRun(snapshot.attemptId, runStart.current?.at ?? now)) : null;
   const lastTaskId = [...activities].reverse().find((a) => a.taskId)?.taskId ?? null;
   const sameChat = (snapshot?.activeConversationId ?? null) === convId;
   const shownRun = liveRun ?? (!runningHere ? ((lastTaskId ? runFor(lastTaskId) : null) ?? (sameChat ? runFor(snapshot?.attemptId) : null)) : null);
-  const activeTaskKey = (runningHere && snapshot?.attemptId) || lastTaskId || convId || 'none';
-  // A request that has run a while opens the panel by itself (a quick answer does not), so a long wait shows what it is made of.
-  const longRun = runningHere && runStart.current != null && now - runStart.current.at > 8000;
-  // Build 263 "Simple Pandesh": a finished task that worked keeps the chat calm (its steps stay one click away, the
-  // "Activity" button). The panel opens by itself only during a long wait or when the task itself did not finish;
-  // a step that failed and was retried inside a task that succeeded is not news.
-  const viewable = longRun;
-  const failedRun = shownRun != null && (shownRun.outcome === 'failed' || shownRun.outcome === 'cancelled' || shownRun.outcome === 'interrupted');
-  // A pending approval always wins over the pane (chatPaneModel.ts): it never opens it by itself, and where the pane
-  // overlays the chat (narrow) it stays closed so the Allow / Don't allow bar is visible.
-  const asideOpen = computeAsideOpen({ forcedOpen, longRun: viewable, failedRun, closedForThisTask: closedFor === activeTaskKey, hasContent: activities.length > 0 || runningHere || shownRun != null, decisionPending: Boolean(barDecision), overlays: narrow });
+  // Activity is opened on request only, and never over an approval (chatPaneModel.ts).
+  const hasRecord = activities.length > 0 || runningHere || shownRun != null || messages.length > 0;
+  const asideOpen = computeAsideOpen({ forcedOpen, hasContent: hasRecord, decisionPending: Boolean(barDecision), overlays: narrow });
+  useEffect(() => { setForcedOpen(false); setFocusReceipt(null); }, [convId]);
+  const openActivity = (receiptFor: string | null = null) => { setFocusReceipt(receiptFor); setForcedOpen(true); };
+  const closeActivity = () => { setForcedOpen(false); setFocusReceipt(null); };
   // Resizable split between the chat and the side pane. When the area is too narrow for both minimums the pane overlays the chat, as on a narrow window.
   const wsSide = Boolean(workshop.ui) && !workshopFull;
   const split = useSidePaneSplit(!narrow && (wsSide || asideOpen), wsSide && asideOpen ? 420 : 0);
   const paneNarrow = narrow || split.cramped;
+  /** A pane that lies over the chat (a narrow or cramped window) steps aside while a decision waits. */
+  const paneCovers = paneNarrow && Boolean(barDecision);
   const step = [...activities].reverse().find((a) => a.state === 'running');
   const modelLabel = describeModel(snapshot);
   const isLocal = (snapshot?.provider ?? snapshot?.selectedInferenceProvider ?? 'ollama') === 'ollama';
@@ -594,6 +569,12 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const [controlNotice, setControlNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const attach = useAttachments({ snapshot, refresh, onNotice: setControlNotice, disabled: Boolean(coreDown) || !snapshot });
   const controls = useComposerControls({ snapshot, refresh, onNotice: setControlNotice, disabled: Boolean(coreDown) || !snapshot });
+  const wasConfirming = useRef(false);
+  useEffect(() => {
+    if (controls.pendingCloud) { wasConfirming.current = true; setRouteOpen(false); return; }
+    if (wasConfirming.current && (!document.activeElement || document.activeElement === document.body)) routeBtn.current?.focus();
+    wasConfirming.current = false;
+  }, [controls.pendingCloud]);
   const folder = useFolderControl({
     snapshot, refresh, onNotice: setControlNotice, disabled: Boolean(coreDown) || !snapshot,
     onSendHeld: (held, turnId) => submitNow(held, turnId),
@@ -637,6 +618,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     void voice.listen('wake');
   }, [wakeTurn?.id]);
   const voiceBusy = busy || voice.state === 'listening' || voice.state === 'transcribing' || voice.state === 'speaking';
+  const composerHidden = showDecisionBar || voice.state === 'listening' || voice.state === 'transcribing' || voice.state === 'speaking';
+  const ended = runningHere ? null : endedLine({ outcome: sameChat ? snapshot?.lastTurnOutcome ?? null : null, run: shownRun, blockedReason: snapshot?.blockedReason ?? null, declined, stopSaid: Boolean(notice) });
   useEffect(() => { onVoiceBusy?.(voiceBusy); }, [voiceBusy]);
   useEffect(() => () => onVoiceBusy?.(false), []);
   const wakeStatus = wake?.status;
@@ -659,17 +642,16 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
 
   const route = (
     <div className="route-wrap">
-      <button type="button" ref={routeBtn} className="route-btn" aria-expanded={routeOpen} aria-haspopup="dialog" title="How this chat is routed" onClick={() => setRouteOpen(!routeOpen)}>
+      <button type="button" ref={routeBtn} className="route-btn" aria-expanded={routeOpen} aria-haspopup="dialog" title={snapshot?.modelServerReachable === false ? `${routeLabel}: the model server is not answering` : `${routeLabel}: model and how this chat is routed`} onClick={() => setRouteOpen(!routeOpen)}>
         <span className="dot" style={{ width: 6, height: 6, background: snapshot?.modelServerReachable === false ? 'var(--danger)' : 'var(--pulse)' }} aria-hidden="true" />
         <span>{routeLabel}</span>
       </button>
       {routeOpen && (
-        <div ref={routePanel} className="popover" role="dialog" aria-label="How this chat is routed" style={{ top: 34, right: 0, width: 360 }}>
+        <div ref={routePanel} className="popover route-pop" role="dialog" aria-label="How this chat is routed">
           <div className="kv"><span className="k">Provider</span><span>{isLocal ? `Local · ${localEngineName(snapshot)} on this PC` : `Cloud · ${snapshot?.provider}`} (in use now)</span></div>
-          <div className="kv"><span className="k">Model</span><span>{modelLabel}</span></div>
+          <div className="kv"><span className="k">Model</span><span>{controls.modelControl}</span></div>
           {onOpenSettings && <div className="kv"><span className="k">Change</span><span><button type="button" className="btn small" onClick={() => { setRouteOpen(false); onOpenSettings(); }}>Model and permission settings</button></span></div>}
-          <div className="kv"><span className="k">Context</span><span>{snapshot?.contextEnvelope ? `${Math.round(snapshot.contextEnvelope / 1024)}K tokens` : 'Not reported'}</span></div>
-          <div className="kv"><span className="k">Model server</span><span>{snapshot?.modelServerReachable === false ? 'Not answering' : snapshot?.modelServerReachable ? 'Answering' : 'Unknown'}</span></div>
+          {snapshot?.modelServerReachable === false && <div className="kv"><span className="k">Model server</span><span>Not answering</span></div>}
           <div className="kv"><span className="k">Outward actions</span><span>{snapshot?.permission?.mode === 'plan' ? 'None: Plan only changes nothing' : snapshot?.permission?.mode === 'auto' ? 'Ask you first, except what Auto covers' : 'Ask you first (approval rules)'}</span></div>
           <div className="kv"><span className="k">Speech</span><span>{speechReady ? `Local recognition ready${(snapshot?.localSpeech as { engine?: string } | undefined)?.engine ? ` (${(snapshot?.localSpeech as { engine?: string }).engine})` : ''}` : speechBlocker}</span></div>
           <div className="kv"><span className="k">Speak replies</span><span><button type="button" className="btn small" onClick={() => void voice.setVoiceMode(!snapshot?.voiceMode).then(refresh)}>{snapshot?.voiceMode ? 'On — turn off' : 'Off — turn on'}</button></span></div>
@@ -711,6 +693,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
           </span>
         )}
         <span className="grow" />
+        {route}
         {(workshop.list.length > 0 || workshop.ui) && (
           <button type="button" className="btn small" aria-pressed={Boolean(workshop.ui)} title="What Pandesh made in this chat, to look at, change and export"
             onClick={() => workshop.setUi(workshop.ui ? null : { workshopId: workshop.list[0]?.workshopId ?? null, artifactId: null, mode: 'side' })}>
@@ -718,13 +701,13 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
           </button>
         )}
         {convId && (openTasksByChat?.[convId] ?? 0) > 0 && <button type="button" className="btn small" title="Tasks started from this chat that are still open, in Work" onClick={onOpenBoard}>Tasks · {openTasksByChat![convId]}</button>}
-        {(activities.length > 0 || shownRun != null) && !asideOpen && <button type="button" className="btn small" title="Show what Pandesh did in this chat" onClick={() => { setClosedFor(null); setForcedOpen(true); }}>Activity{activities.length ? ` · ${activities.length}` : ''}</button>}
+        {hasRecord && <button type="button" className="btn small" aria-expanded={asideOpen} disabled={narrow && Boolean(barDecision)} title={narrow && barDecision ? 'Answer the approval first' : 'Steps, checks and technical details for this chat'} onClick={() => (asideOpen ? closeActivity() : openActivity())}>Activity</button>}
         {workspace === 'main' && <button type="button" className="ghost-icon" title="Open this chat in its own window" aria-label="Open this chat in its own window" disabled={!convId || !api.capsuleOpen} onClick={() => { if (convId) void api.capsuleOpen?.(convId).catch(() => undefined); }}><Icon name="popout" size={18} /></button>}
         <button type="button" className="ghost-icon" title="New chat" aria-label="New chat" onClick={() => { void api.newConversation().then(() => { onNewChat?.(); setMessages([]); setLoadedFor(null); refresh(); }); }}><Icon name="plus" size={18} /></button>
         <button type="button" className="search-btn" title="Search everything (Ctrl K)" onClick={onOpenPalette}><Icon name="search" size={16} /><span>Search</span>{!narrow && <kbd>Ctrl K</kbd>}</button>
       </div>
 
-      <div className={`body${idle && !narrow && !workshopFull ? ' idle-wide' : ''}${workshopFull ? ' ws-full' : ''}`}>
+      <div className={`body${idle && !decision && !narrow && !workshopFull ? ' idle-wide' : ''}${workshopFull ? ' ws-full' : ''}`}>
         <div className="spacer-v" />
         <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</div>
         {coreDown && (
@@ -734,13 +717,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
         )}
         {snapshotError && <div className="notice error" role="alert">{snapshotError}</div>}
 
-        {/* R9: the model switcher lives in the chat's top bar, not under the composer —
-            the same route popover the composer used to host, opened downward from here. */}
-        <div className="route-bar">{route}</div>
-
         {workshopFull ? (
           <WorkshopPanel conversationId={convId} workshop={workshop} narrow={narrow} />
-        ) : idle ? (
+        ) : idle && !decision ? (
           <div className="hero-wrap">
             <div className="hero">
               <div className="dateline"><Mark size={28} /><span>{new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</span></div>
@@ -792,14 +771,14 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                       <div className="meta">
                         {/* Build 249: Copy the whole reply (Markdown text + the formatting as shown), on every reply, old ones too. */}
                         <CopyButton label="Copy" getText={() => m.content} getHtml={() => richHtmlOf(document.querySelector(`[data-msg="${m.id}"] .md-body`))} />
-                        <span>{[m.model, timeOf(m.createdAt)].filter(Boolean).join(' · ')}</span>
+                        <span>{timeOf(m.createdAt)}</span>
                         {/* Build 307 (owner, option 1): a cloud model never reads files on this PC; one click asks again locally. */}
                         {localRetry && m.id === lastAssistantId && (
                           <button type="button" className="btn link small" disabled={busy} title="Cloud models never get files from this PC. This switches the chat to a model on this PC and sends your last message again."
                             onClick={() => void askLocally()}>Ask a local model instead</button>
                         )}
                       </div>
-                      {turnReceipts[m.id] && <TurnReceiptCard receipt={turnReceipts[m.id]} handlers={receiptHandlers(turnReceipts[m.id])} note={receiptNote[turnReceipts[m.id].attemptId]} />}
+                      {turnReceipts[m.id] && <TurnReceiptCard receipt={turnReceipts[m.id]} handlers={receiptHandlers(turnReceipts[m.id])} note={receiptNote[turnReceipts[m.id].attemptId]} onDetails={() => openActivity(m.id)} />}
                     </div>
                   </div>
                     )}
@@ -808,7 +787,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
               {pendingUser && <div className="msg-user"><span className="sr-only">Sending: </span>{pendingUser}{pendingFiles.length ? <AttachmentChips items={pendingFiles} /> : null}</div>}
               {receipt && (
                 <div style={{ margin: '16px 0' }}>
-                  <OutcomeReceipt receipt={receipt} onNext={() => setReceipt(null)} />
+                  <OutcomeReceipt receipt={receipt} onDetails={() => openActivity()} />
                   <div style={{ textAlign: 'center', marginTop: '8px' }}>
                     <button type="button" className="btn link" onClick={() => setReceipt(null)}>Dismiss receipt</button>
                   </div>
@@ -824,33 +803,27 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                   <Mark />
                   <div className="content">
                     {live.text ? <p className="text">{live.text}</p> : null}
-                    {/* Build 263: one live line in plain words; the plan is one click away and the technical detail is in Activity. */}
+                    {/* One short line in plain words. The plan, timings and tool calls are in Activity. */}
                     {runningHere && (() => {
                       const line = liveLine({ run: liveRun, plan: liveRun?.plan, stepTitle: step?.title ?? null, awaitingApproval: Boolean(snapshot?.awaitingApproval), hasText: Boolean(live.text), now });
-                      const hasPlan = (liveRun?.plan?.length ?? 0) > 1;
                       return (
                         <div className="thinking">
-                          <div className="row">
-                            <span className={`dot${line.quietTooLong ? ' attention' : ''}`} aria-hidden="true" />
-                            <span style={{ fontWeight: 500, flex: '1 1 auto', minWidth: 0 }}>{line.text}</span>
-                            <span className="elapsed">{[line.progress, runStart.current ? elapsed(now - runStart.current.at) : ''].filter(Boolean).join(' · ')}</span>
-                            {hasPlan && <button type="button" className="btn small" aria-expanded={stepsOpen} onClick={() => setStepsOpen(!stepsOpen)}>{stepsOpen ? 'Hide steps' : 'Steps'}</button>}
-                            <button type="button" className="btn small" onClick={() => void stop()}>Stop</button>
-                          </div>
-                          {hasPlan && stepsOpen && <PlanChecklist plan={liveRun?.plan} />}
+                          <span className={`dot${line.quietTooLong ? ' attention' : ''}`} aria-hidden="true" />
+                          <span className="what" title={line.text}>{line.text}</span>
+                          {line.progress && <span className="progress-words">{line.progress}</span>}
+                          {/* The composer has Stop; the line offers it only while the composer is replaced. */}
+                          {composerHidden && <button type="button" className="btn small" onClick={() => void stop()}>Stop</button>}
                         </div>
                       );
                     })()}
                   </div>
                 </div>
               )}
-              {!runningHere && !declined && snapshot?.lastTurnOutcome === 'failed' && snapshot.activeConversationId === convId && (
-                <div className="notice error" role="status">The last turn failed{snapshot.blockedReason ? `: ${snapshot.blockedReason}` : '.'}</div>
-              )}
+              {ended && <div className={`notice${ended.error ? ' error' : ''}`} role="status">{ended.text}</div>}
               {decision && (
                 <section className="approval" aria-label={`Approval needed: ${decision.title}`}>
                   <div className="approval-head"><span className="dot attention" aria-hidden="true" /><span className="title">Needs your OK · {decision.title}</span></div>
-                  <dl>{decision.rows.map(([k, v]) => <React.Fragment key={k}><dt>{k}</dt><dd className={k === 'Affects' ? 'code' : undefined} style={{ whiteSpace: 'pre-wrap' }}>{v}</dd></React.Fragment>)}</dl>
+                  <dl>{decision.rows.filter(([k]) => decision.kind !== 'tool' || (k !== 'Tool' && k !== 'Action')).map(([k, v]) => <React.Fragment key={k}><dt>{k}</dt><dd className={k === 'Affects' ? 'code' : undefined} style={{ whiteSpace: 'pre-wrap' }}>{v}</dd></React.Fragment>)}</dl>
                   {decision.detail && <div className="detail">{decision.detail}</div>}
                   {!narrow && (
                     <div className="actions">
@@ -859,7 +832,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                       <button type="button" className="btn" disabled={deciding} onClick={() => void resolve('rejected')}>Don't allow</button>
                     </div>
                   )}
-                  <div className="foot">Nothing runs until you choose. Core records the decision.</div>
+                  <div className="foot">Nothing runs until you choose.</div>
                 </section>
               )}
               {notice && <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'}>{notice.text}</div>}
@@ -877,13 +850,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 if (done) void fetchReceipt(done.id);
               } catch { /* ignore */ }
             })(); }} />
-            {activeMission && !narrow && (
-              <MissionControlPane mission={activeMission} onStop={() => void (async () => { try { await api.household('missionCancel', { id: activeMission.id }); } catch { /* ignore */ } })()} onAllow={(id) => void (async () => { try { await api.resolveAssistantApproval(id, 'approved'); } catch { /* ignore */ } })()} onDeny={(id) => void (async () => { try { await api.resolveAssistantApproval(id, 'rejected'); } catch { /* ignore */ } })()} />
-            )}
             {!showDecisionBar && controls.panel}
             {!showDecisionBar && folder.card}
             {/* On the home screen there is no transcript to hold a send error, so it shows here. */}
-            {idle && notice && <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'} style={{ margin: 0 }}>{notice.text} <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => setNotice(null)}>OK</button></div>}
+            {idle && !decision && notice && <div className={`notice${notice.error ? ' error' : ''}`} role={notice.error ? 'alert' : 'status'} style={{ margin: 0 }}>{notice.text} <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => setNotice(null)}>OK</button></div>}
             {controlNotice && <div className={`notice${controlNotice.error ? ' error' : ''}`} role={controlNotice.error ? 'alert' : 'status'} style={{ margin: 0 }}>{controlNotice.text} <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => setControlNotice(null)}>OK</button></div>}
             {wakeStatus?.kind === 'failed' && wakeFailureSeen !== wakeStatus.reason && <div className="notice error" role="alert" style={{ margin: 0 }}>The wake word is not listening: {wakeStatus.reason}. <button type="button" className="btn link" style={{ minHeight: 0, padding: 0 }} onClick={() => setWakeFailureSeen(wakeStatus.reason ?? null)}>OK</button></div>}
             {showDecisionBar && barDecision ? (
@@ -930,7 +900,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
             {!showDecisionBar && (
               <div className="composer-controls">
                 {folder.chip}
-                {controls.controls}
+                {controls.modeControl}
                 <span className="grow" />
               </div>
             )}
@@ -941,10 +911,31 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     </div>
     {attach.overlay}
     {split.split && <SplitHandle s={split} />}
-    {workshop.ui && !workshopFull && <WorkshopPanel conversationId={convId} workshop={workshop} narrow={paneNarrow} />}
-    {asideOpen && <ActivityAside activities={activities} conversationId={convId} narrow={paneNarrow} run={shownRun} running={runningHere} now={now} currentTaskId={runningHere ? snapshot?.attemptId ?? null : lastTaskId} onClose={() => { setClosedFor(activeTaskKey); setForcedOpen(false); }} />}
+    {workshop.ui && !workshopFull && !paneCovers && <WorkshopPanel conversationId={convId} workshop={workshop} narrow={paneNarrow} />}
+    {asideOpen && !paneCovers && <ActivityAside activities={activities} conversationId={convId} narrow={paneNarrow} run={shownRun} running={runningHere} now={now} currentTaskId={runningHere ? snapshot?.attemptId ?? null : lastTaskId} onClose={closeActivity}
+      plan={shownRun?.plan} checksFirst={Boolean(focusReceipt)}
+      checks={(receipt || messages.some((m) => turnReceipts[m.id] && showsReceipt(turnReceipts[m.id].state))) ? <>
+        {receipt && <OutcomeReceipt receipt={receipt} />}
+        {[...messages].reverse().filter((m) => turnReceipts[m.id]).sort((a, b) => Number(b.id === focusReceipt) - Number(a.id === focusReceipt)).map((m) => (
+          <TurnReceiptCard key={`${m.id}:${m.id === focusReceipt}`} receipt={turnReceipts[m.id]} handlers={receiptHandlers(turnReceipts[m.id])} note={receiptNote[turnReceipts[m.id].attemptId]} defaultOpen={m.id === focusReceipt} />
+        ))}
+      </> : null}
+      diagnostics={[
+        `Context: ${snapshot?.contextEnvelope ? `${Math.round(snapshot.contextEnvelope / 1024)}K tokens` : 'not reported'}`,
+        `Model server: ${snapshot?.modelServerReachable === false ? 'not answering' : snapshot?.modelServerReachable ? 'answering' : 'unknown'}`,
+        ...messages.filter((m) => m.role === 'assistant' && m.model).slice(-10).map((m) => `Reply at ${timeOf(m.createdAt)} answered by ${m.model}`),
+      ]} />}
     </div>
   );
+}
+
+/** How the last task here ended, in plain words, when it did not simply finish. */
+function endedLine(i: { outcome: 'completed' | 'failed' | 'cancelled' | null; run: { outcome?: string; reason?: string } | null; blockedReason: string | null; declined: boolean; stopSaid: boolean }): { text: string; error?: boolean } | null {
+  const outcome = i.outcome ?? i.run?.outcome ?? null;
+  if (i.run?.outcome === 'interrupted' && i.outcome !== 'completed') return { text: `The last task was interrupted${i.run.reason ? `: ${i.run.reason}` : '.'}`, error: true };
+  if (outcome === 'failed' && !i.declined) { const why = i.blockedReason ?? i.run?.reason; return { text: `The last turn failed${why ? `: ${why}` : '.'}`, error: true }; }
+  if (outcome === 'cancelled' && !i.stopSaid) return { text: 'The last task was stopped before it finished.' };
+  return null;
 }
 
 function greeting(): string {

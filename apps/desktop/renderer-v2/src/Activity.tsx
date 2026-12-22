@@ -1,10 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText, type ArtifactView, type ToolPreview, type WorkspaceActivity } from './bridge';
 import { elapsed, timeOf } from './ui';
 import { describePhase, type RunState } from './runModel';
 import { buildTimeline, entryFromActivity, whoIsWorking, type TimelineEntry } from './timelineModel';
 import { maskSecrets } from '../../../../core/shared/secretMask';
 import { shortReason } from './boardModel';
+import { PlanChecklist } from './PlanChecklist';
+import { useDialogFocus } from './dialogFocus';
 
 /**
  * The Activity/Preview aside. One chronological timeline of what Core and the host recorded for the request: model
@@ -107,8 +109,19 @@ function Row({ e, now, tech, open, onToggle, onOpen, retried = false }: { e: Tim
   );
 }
 
-export function ActivityAside({ activities, conversationId, narrow, onClose, run, running, now, currentTaskId }: { activities: WorkspaceActivity[]; conversationId: string | null; narrow: boolean; onClose: () => void; run?: RunState | null; running?: boolean; now?: number; currentTaskId?: string | null }) {
+export function ActivityAside({ activities, conversationId, narrow, onClose, run, running, now, currentTaskId, plan, checks, checksFirst, diagnostics }: { activities: WorkspaceActivity[]; conversationId: string | null; narrow: boolean; onClose: () => void; run?: RunState | null; running?: boolean; now?: number; currentTaskId?: string | null;
+  /** The running or last task's own step list. */
+  plan?: RunState['plan'];
+  /** The receipts of this chat's replies, in full. */
+  checks?: React.ReactNode;
+  /** The person asked for one reply's checks: they come first. */
+  checksFirst?: boolean;
+  /** Plain technical facts about the chat, shown with the technical details. */
+  diagnostics?: string[] }) {
   const [tech, setTech] = useState(false);
+  // Opened on request: focus moves in, and goes back to what opened it when it closes.
+  const aside = useRef<HTMLElement | null>(null);
+  useDialogFocus(true, aside, { initial: 'panel' });
   const [artifacts, setArtifacts] = useState<ArtifactView[]>([]);
   const [note, setNote] = useState('');
   const [opened, setOpened] = useState<Record<string, boolean>>({});
@@ -136,7 +149,7 @@ export function ActivityAside({ activities, conversationId, narrow, onClose, run
   const images = artifacts.filter((f) => f.kind === 'image' && f.availability === 'ready').slice(0, 8);
 
   return (
-    <aside className={`tl${narrow ? ' narrow' : ''}`} aria-label="Activity and preview">
+    <aside ref={aside} className={`tl${narrow ? ' narrow' : ''}`} aria-label="Activity and preview">
       <div className="tl-head">
         <span className="tl-title">Activity</span>
         <span className="tl-dim">{running ? 'Live' : `${activities.length} step${activities.length === 1 ? '' : 's'} recorded by Core`}</span>
@@ -147,15 +160,20 @@ export function ActivityAside({ activities, conversationId, narrow, onClose, run
       {run && <Banner run={run} now={tick} tech={tech} onTech={() => setTech((t) => !t)} />}
       <div className="tl-body">
         {note && <p role="status" className="tl-note">{note}</p>}
+        {checksFirst && checks && <section aria-label="Checks on replies" className="tl-checks"><h3 className="tl-kicker">CHECKS ON REPLIES</h3>{checks}</section>}
         <section aria-label={live ? 'Current request' : 'Last request'}>
           {(entries.length > 0 || !run) && <div className="tl-kicker">{live ? 'CURRENT REQUEST' : 'LAST REQUEST'}</div>}
           {liveEventsMissing && tech && <p className="tl-dim tl-note">These are the tool calls Pandesh saved. The model, approval and timing events are kept only while the window is open, so they are not listed here.</p>}
           {entries.length === 0 && <p className="tl-dim">{run ? 'Nothing has been recorded for this request yet.' : 'No steps yet.'}</p>}
+          <PlanChecklist plan={plan} />
           <ol className="tl-list">
             {entries.map((e) => <Row key={e.id} e={e} now={tick} tech={tech} open={isOpen(e)} retried={retriedIds.has(e.id)} onToggle={() => setOpened((m) => ({ ...m, [e.id]: !isOpen(e) }))} onOpen={open} />)}
           </ol>
           {!run && <button type="button" className="btn small tl-tech" aria-pressed={tech} onClick={() => setTech((t) => !t)}>{tech ? 'Hide technical details' : 'Technical details'}</button>}
+          {tech && diagnostics?.length ? <ul className="tl-mono tl-dim tl-diag" aria-label="Diagnostics">{diagnostics.map((d, i) => <li key={i}>{d}</li>)}</ul> : null}
         </section>
+
+        {!checksFirst && checks && <section aria-label="Checks on replies" className="tl-checks"><h3 className="tl-kicker">CHECKS ON REPLIES</h3>{checks}</section>}
 
         {earlier.length > 0 && (
           <details className="tl-earlier">
