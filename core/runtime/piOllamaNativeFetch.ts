@@ -62,6 +62,8 @@ export interface PiOllamaFetchOptions {
   baseUrl: string;
   /** Context window for this call; may grow with the request. */
   numCtx: (estimatedPromptTokens: number) => number;
+  /** What an answer may take when the caller's own limit leaves it no room but this call's window has some. */
+  answerTokens?: number;
   /**
    * Used when the request carries no reasoning_effort. undefined = omit the field, so the model's own default applies
    * (Build 315 deep lane: Gemma 4 thinks by default and answers an explicit `true` with HTTP 400). A function is read
@@ -251,6 +253,9 @@ function singleInlineCall(text: string, offered: ReadonlySet<string>): { name: s
   }
 }
 
+/** Below this an answer (or a tool call) is cut off before it says anything. */
+export const MIN_ANSWER_TOKENS = 1_024;
+
 export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch {
   const passthrough = globalThis.fetch.bind(globalThis);
   return (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
@@ -278,7 +283,13 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
       : typeof options.think === 'function' ? options.think() : options.think;
     const ollamaOptions: Record<string, unknown> = { num_ctx: numCtx };
     const maxTokens = params.max_tokens ?? params.max_completion_tokens;
-    if (typeof maxTokens === 'number') ollamaOptions.num_predict = maxTokens;
+    // Pi cuts the answer to what is left of the window IT knows (32K). When this call grew the window for a long prompt, that left one
+    // single token for the answer, and the turn ended without a reply (the 07:00 briefing, 2026-12-17 and 12-21). An answer needs room:
+    // it gets what the window really has left. A limit that is small for any other reason in a window with no room stays as it is.
+    if (typeof maxTokens === 'number') {
+      const room = numCtx - Math.ceil(estimatePromptTokens(sentChars, String(params.model)) * 1.05) - 256;
+      ollamaOptions.num_predict = maxTokens < MIN_ANSWER_TOKENS && room > maxTokens && options.answerTokens ? Math.min(options.answerTokens, room) : maxTokens;
+    }
     for (const key of ['temperature', 'top_p', 'seed', 'stop'] as const) {
       if (params[key] != null) ollamaOptions[key] = params[key];
     }

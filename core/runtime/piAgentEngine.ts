@@ -214,6 +214,7 @@ import { isApprovedLocalModel } from '../shared/approvedModels';
 import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
 import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { toolsWithheldForOwnData } from './chatToolSelection';
+import { personsRequest } from './scheduledRequest';
 import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
@@ -1597,7 +1598,11 @@ export class PiAgentEngine implements EngineAdapter {
     }
   }
 
-  async executeAssistantTurn(ctx: PiRunContext): Promise<EngineExecutionResult> {
+  async executeAssistantTurn(run: PiRunContext): Promise<EngineExecutionResult> {
+    // A scheduled run's message is the person's instruction inside guidance for the model. The model gets it whole (prompt, history);
+    // everything here that asks what the PERSON wanted reads the instruction alone.
+    const sentMessage = run.currentMessage ?? run.prompt;
+    const ctx: PiRunContext = personsRequest(sentMessage) === sentMessage ? run : { ...run, currentMessage: personsRequest(sentMessage) };
     const { db, broadcaster, attemptId, requestId, conversationId, prompt, fenceToken, signal } = ctx;
     const appInstallDir = path.resolve(process.cwd());
     const processCwd = process.cwd();
@@ -1970,6 +1975,7 @@ export class PiAgentEngine implements EngineAdapter {
       },
     }) : createPiOllamaFetch({
       baseUrl: ollamaRoot,
+      answerTokens: PI_MAX_OUTPUT_TOKENS,
       // Grow only when the prompt genuinely needs it: a different num_ctx makes Ollama reload the model.
       numCtx: (estimated) => {
         // D15 / re-run F1: the chars/4 estimate tracks Ollama's real count closely (25.6K est vs 26.1K actual), but the
@@ -6836,8 +6842,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       if (conversationId) {
         try {
           const userTexts = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
-          if (userTexts.length > 0 && userTexts[userTexts.length - 1] === (ctx.currentMessage ?? prompt)) userTexts.pop();
-          previousUserText = userTexts[userTexts.length - 1] ?? '';
+          if (userTexts.length > 0 && userTexts[userTexts.length - 1] === sentMessage) userTexts.pop();
+          previousUserText = personsRequest(userTexts[userTexts.length - 1] ?? '');
           recentToolNames = db.all<{ toolName: string }>(
             `SELECT DISTINCT ti.toolName AS toolName FROM tool_invocations ti JOIN attempts a ON a.id = ti.attemptId
               WHERE a.requestId IN (SELECT id FROM requests WHERE conversationId = ? ORDER BY createdAt DESC LIMIT 4) AND a.id != ?`,
@@ -7817,7 +7823,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // task-history section already states that the earlier turn failed.
         let turns = dbMsgs.filter(m => (m.role === 'user' || m.role === 'assistant') && m.content && !(m.role === 'assistant' && isUnansweredTurnNotice(String(m.content))));
         // Exclude current user prompt if already appended by submission.ts so agent.prompt(prompt) doesn't duplicate it
-        if (turns.length > 0 && turns[turns.length - 1].role === 'user' && turns[turns.length - 1].content === (ctx.currentMessage ?? prompt)) {
+        if (turns.length > 0 && turns[turns.length - 1].role === 'user' && turns[turns.length - 1].content === sentMessage) {
           turns = turns.slice(0, -1);
         }
         // Private-data boundary (SEC-2): a cloud model sees only the exchanges that already ran on a cloud model.
