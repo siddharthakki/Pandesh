@@ -114,13 +114,14 @@ export function parseInstantCommand(message: string): InstantCommand | null {
   if (open[2] || open[3]) return site ? { tool: 'open_in_my_browser', args: { kind: 'web', url: site } } : null;
   const name = what.replace(/\s+(?:app|application|programm)$/i, '');
   if (!/^[\p{L}\p{N}][\p{L}\p{N} .+&-]{1,39}$/u.test(name) || name.split(' ').length > 4) return null;
+  if (/^(?:file|windows|datei)[ -]?explorer$/i.test(name)) return { tool: 'open_app', args: { name } };
   if (NOT_ONLY_AN_APP.test(name) || SECOND_WISH.test(name) || FILE_NAME.test(name)) return null;
   return { tool: 'open_app', args: { name }, ...(site ? { site } : {}) };
 }
 
 /** What the person reads. Tool texts carry advice for the model ("Say ...", "tell the user so"); that part is left out. */
 export function instantReply(text: string): string {
-  return text.replace(/^NOT DONE(?: \([^)]*\))?: /, 'Not done: ').replace(/^NOT OPENED: /, 'Not opened: ')
+  return text.replace(/^NOT DONE(?: \([^)]*\))?: /, 'Not done: ').replace(/^NOT OPENED: /, 'Not opened: ').replace(/\bon the user's screen\b/g, 'on your screen')
     .replace(/\s*(?:Say both:|Say it was|Do not (?:claim|say)|Nothing was opened; tell the user so|I cannot see the page|Pandesh could not check)[^]*$/, '')
     .replace(/^(Asked Windows to open [^]*)$/, '$1 I could not check that its window appeared.').trim();
 }

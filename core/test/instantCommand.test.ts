@@ -13,7 +13,7 @@ describe('commands that need no model', () => {
     ['Lautstärke auf 30 Prozent', v({ action: 'set', level: 30 })], ['Stell die Lautstärke auf 30%', v({ action: 'set', level: 30 })], ['mach die Lautstärke etwas runter', v({ action: 'down', step: 10 })], ['Mach es bitte lauter', v({ action: 'up' })], ['lauter', v({ action: 'up' })], ['Ton aus', v({ action: 'mute' })], ['Ton an', v({ action: 'unmute' })], ['Wie hoch ist die Lautstärke?', v({ action: 'get' })],
     ['set the screen brightness to 60', { tool: 'windows_brightness', args: { action: 'set', level: 60 } }], ['What is the screen brightness?', { tool: 'windows_brightness', args: { action: 'get' } }],
     ['Pause the music', k('pause')], ['resume the music', k('play')], ['Stop the music', k('stop')], ['next song', k('next')], ['skip this track', k('next')], ['previous track', k('previous')], ['Nächstes Lied', k('next')], ['Musik pausieren', k('pause')],
-    ['Open Calculator', { tool: 'open_app', args: { name: 'Calculator' } }], ['please launch the VS Code app', { tool: 'open_app', args: { name: 'VS Code' } }], ['Öffne Spotify', { tool: 'open_app', args: { name: 'Spotify' } }], ['Kannst du bitte den Taschenrechner öffnen?', { tool: 'open_app', args: { name: 'Taschenrechner' } }],
+    ['Open Calculator', { tool: 'open_app', args: { name: 'Calculator' } }], ['please launch the VS Code app', { tool: 'open_app', args: { name: 'VS Code' } }], ['Open File Explorer', { tool: 'open_app', args: { name: 'File Explorer' } }], ['Öffne Spotify', { tool: 'open_app', args: { name: 'Spotify' } }], ['Kannst du bitte den Taschenrechner öffnen?', { tool: 'open_app', args: { name: 'Taschenrechner' } }],
     ['open youtube', { tool: 'open_app', args: { name: 'youtube' }, site: 'https://www.youtube.com/' }], ['open example.com', web('https://example.com')], ['go to https://example.com/docs', web('https://example.com/docs')], ['geh auf Kleinanzeigen', web('https://www.kleinanzeigen.de/')],
   ])('%s', (text, expected) => {
     expect(parseInstantCommand(text)).toEqual(expected);
@@ -44,6 +44,7 @@ describe('commands that need no model', () => {
   it('the reply leaves out what a tool tells the model', () => {
     expect(instantReply('NOT OPENED: Pandesh does not open shells. Nothing was opened; tell the user so.')).toBe('Not opened: Pandesh does not open shells.');
     expect(instantReply('Asked your default browser to open example.com. I cannot see the page, so I cannot confirm it loaded; tell the owner it was requested.')).toBe('Asked your default browser to open example.com.');
+    expect(instantReply("Opened Calculator on the user's screen (checked).")).toBe('Opened Calculator on your screen (checked).');
     expect(instantReply('Volume 20% -> 30%, read back from Windows.')).toBe('Volume 20% -> 30%, read back from Windows.');
     expect(instantReply('NOT DONE: the user declined this action, so nothing was done. Do not claim it happened and do not retry it unless they ask again.')).toBe('Not done: the user declined this action, so nothing was done.');
   });
