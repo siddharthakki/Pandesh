@@ -1,6 +1,6 @@
 /**
  * The permission panel's lookups: a mode changed during a lookup is shown, a Core that answers without a catalogue is not
- * polled in a loop, and the panel recovers by itself after repeated failures.
+ * polled in a loop, and a later read recovers after repeated failures.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { DesktopSession } from '../src/host/desktopSession';
 
-type Internals = { client: unknown; coreState: string; selectedConversationId: string | null; permission: { mode: string }; permissionFor(id: string | null): { mode: string }; refreshPermission(): Promise<void> };
+type Internals = { client: unknown; coreState: string; selectedConversationId: string | null; permission: { mode: string; conversationId?: string | null }; permissionFor(id: string | null): { mode: string }; refreshPermission(): Promise<void> };
 let dataDir: string; let internal: Internals;
 const flush = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); };
 
@@ -31,6 +31,20 @@ describe('permission lookups', () => {
     const after = internal.refreshPermission();
     release(); await running; await after;
     expect(internal.permission.mode).toBe('auto');
+  });
+
+  it.each([['answers', false], ['fails', true]])('shows the conversation opened during a lookup that then %s', async (_word, fails) => {
+    let release = () => {}; const gate = new Promise<void>((r) => { release = r; });
+    internal.client = { getConversationPermission: async (id: string) => {
+      if (id === 'c1') { await gate; if (fails) throw new Error('404'); }
+      return { mode: id === 'c1' ? 'auto' : 'plan', authorizations: [], categories: { a: 'A' } };
+    } };
+    internal.selectedConversationId = 'c1';
+    const running = internal.refreshPermission(); await flush();
+    internal.selectedConversationId = 'c2';
+    internal.permissionFor('c2');
+    release(); await running;
+    expect(internal.permission).toMatchObject({ conversationId: 'c2', mode: 'plan' });
   });
 
   it('does not poll in a loop when Core reports no catalogue, over hundreds of snapshots', async () => {

@@ -60,7 +60,7 @@ describe('wand: one press', () => {
     const out = await wand.trigger();
     expect(out.opened).toMatch(/^[a-z0-9]{8,16}$/);
     expect(fake.wins).toHaveLength(1);
-    expect(calls.cast).toBe(1); expect(calls.notices).toEqual([]);
+    expect(calls.cast).toBe(1); expect(calls.notices).toEqual(['Captured — it is in a new capsule.']);
     const rec = stored()[0];
     expect(rec.conversationId).toBeNull();
     expect(rec.selection.map((r: any) => r.kind)).toEqual(['file', 'text']);
