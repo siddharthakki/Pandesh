@@ -160,7 +160,7 @@ import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './result
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
-import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
+import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { canonicalPath, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
@@ -203,6 +203,7 @@ import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/co
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
 import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
+import { quotedTextNote } from './forgivingAnchor';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
 import { googleActivity, mergeActivities } from '../shared/googleActivity';
 import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
@@ -210,7 +211,7 @@ import { KandevClient } from './kandev/kandevClient';
 import { engineLoadLogLine, ensureModelResident, isKnownResident, noteResidentNow, residentModels } from './ollamaResidency';
 import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
-import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS } from './contextBudget';
+import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS, toolResultCapChars } from './contextBudget';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -219,7 +220,8 @@ import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
 import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, LOCAL_ENGINE_REASONING_EFFORT, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
-import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
+import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
+import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
@@ -535,15 +537,28 @@ export function createBoundedCapture(headMax = 100_000, tailMax = 100_000) {
 }
 
 /**
- * What the model sees of a command's output: the general tool-result cap minus room for the "Check failed. <why>" line and the
- * notice, so the whole result stays under that cap and is not cut a second time (which would keep only its start).
+ * What the model sees of a command's output: the tool-result cap minus room for the "Check failed. <why>" line and the
+ * notice, so the whole result stays under that cap and is not cut a second time.
  */
-export const COMMAND_OUTPUT_TAIL_CHARS = TOOL_RESULT_MODEL_CAP_CHARS - 400;
+export const COMMAND_OUTPUT_MARGIN_CHARS = 400;
+export const COMMAND_OUTPUT_CHARS = TOOL_RESULT_MODEL_CAP_CHARS - COMMAND_OUTPUT_MARGIN_CHARS;
 
-/** The last `max` characters of a command's output for the model, saying how many earlier characters were left out. */
-export function tailWithNotice(text: string, max = COMMAND_OUTPUT_TAIL_CHARS): string {
+/**
+ * The beginning and the end of a long command output, cut at line breaks, saying how many characters are left out between
+ * them. Both matter: the first compiler error stands at the top, the test summary and the last error at the bottom.
+ */
+export function headTailWithNotice(text: string, max = COMMAND_OUTPUT_CHARS): string {
   if (text.length <= max) return text;
-  return `[output cut: the first ${text.length - max} characters are not shown; this is the end of the output]\n${text.slice(-max)}`;
+  const headRoom = Math.floor(max * 0.4);
+  const tailRoom = max - headRoom;
+  // A line break is used only when it does not waste half of that side's room (one very long line is cut inside).
+  const lastBreak = text.lastIndexOf('\n', headRoom - 1);
+  const headEnd = lastBreak >= headRoom / 2 ? lastBreak + 1 : headRoom;
+  let tailStart = text.length - tailRoom;
+  const nextBreak = text.indexOf('\n', tailStart - 1);
+  if (nextBreak >= 0 && nextBreak + 1 - tailStart <= tailRoom / 2) tailStart = nextBreak + 1;
+  const head = text.slice(0, headEnd);
+  return `${head}${head.endsWith('\n') ? '' : '\n'}[output cut: ${tailStart - headEnd} characters are left out here; above is the beginning of the output, below is its end]\n${text.slice(tailStart)}`;
 }
 
 /** Runs a shell command without blocking Core's event loop. On timeout, cancel or Stop-all the whole process tree is
@@ -953,6 +968,15 @@ export function isPublicResearchTask(text: string | null | undefined): boolean {
   // local tool and the earlier read, and the user's question went to a search engine. A reference to a specific
   // earlier/saved posting is local recall, not a vacancy search.
   if (/\b(?:that|this|the same|the earlier|the previous|the saved|my saved|the one|which)\s+(?:job\s+)?(?:postings?|ads?|adverts?|vacanc(?:y|ies)|listings?|offers?)\b|\b(?:posting|vacancy|job ad|listing)\s+(?:you|i|we)\s+(?:read|opened|saved|summari[sz]ed|looked at)\b|\b(?:you|i|we)\s+(?:read|opened|saved)\s+(?:earlier|before|yesterday)\b/i.test(t)) {
+    return false;
+  }
+
+  // The person's own list, script, sheet or program: "find the cheapest item in the price list", "the cron jobs in this script". Eleven such
+  // sentences lost every local tool and were sent to a search engine as they stand (22 Dec 2026). Words that name the web win (above).
+  // Saying no here costs little: web_research stays on offer, and the model can still choose it.
+  if (/\b(?:changelogs?|release\s+notes|scripts?|cron|task\s+scheduler|spreadsheets?|workbooks?|price\s*lists?|files|folders|quotations?|installed)\b/i.test(t)
+    || /\b(?:the|this|these|those|both|two|three|my|our)\s+(?:(?!cheapest|best|latest|newest|lowest)\w+\s+)?(?:sheets?|quotes?|invoices?|reports?|logs?|folder|file|documents?|portfolio|backlog|columns?|rows?|offers?|bids?|estimates?|proposals?)\b/i.test(t)
+    || /\b(?:the|this|my|our)\s+(?:code|source|table|database|list|function|class)\b/i.test(t)) {
     return false;
   }
 
@@ -2027,6 +2051,8 @@ export class PiAgentEngine implements EngineAdapter {
       : undefined;
     const windowTokens = engineWindow && engineWindow >= 8_192 ? Math.min(engineWindow, 131_072) : (otherEngine && !cloudTarget ? baseNumCtx : PI_CONTEXT_WINDOW);
     const fitWindowTokens = otherEngine && !cloudTarget ? windowTokens : baseNumCtx;
+    // One cap for the whole turn, so a command output already cut to it is not cut again. A cloud model's window is not known here.
+    const resultCapChars = toolResultCapChars(cloudTarget ? undefined : fitWindowTokens, selectedModel);
     const modelConfig: any = {
       id: engineModel,
       name: cloudTarget ? `${cloudTarget.label} model` : otherEngine ? `${otherEngine.id} model` : 'ollama-model',
@@ -4905,10 +4931,12 @@ export class PiAgentEngine implements EngineAdapter {
           if (isInvalidWindowsFileName(path.basename(full))) return refuse(`NOT WRITTEN: "${path.basename(full)}" is not a valid file name on this PC (an illegal character, a name that ends in a dot or space, or a reserved name such as NUL or CON). Choose another name. Nothing was written.`, 'invalid file name');
           // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
           // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
+          let quotedNote = '';
           if (typeof args.find === 'string') {
             const anchored = anchoredWriteContent(full, args.find, typeof args.replace === 'string' ? args.replace : undefined, workspaceRelative(full) ?? path.basename(full));
             if (!anchored.ok) return refuse(anchored.text, anchored.reason);
             args.content = anchored.content;
+            quotedNote = quotedTextNote(anchored.matched);
           } else if (typeof args.content !== 'string') {
             return refuse('Error: write_file needs either content (the whole text) or find and replace (a change to part of an existing file). Nothing was written.', 'no text content');
           } else {
@@ -5064,7 +5092,7 @@ export class PiAgentEngine implements EngineAdapter {
               ? `\nThe file was written, but Pandesh could not finish its undo record ${strict.receipt.id}${grant.before ? ` (the previous version is saved at ${grant.before.file})` : ''}. Tell the user this; Undo completes the record when it next can.`
               : replaced ? `\nReplaced ${path.basename(full)}; its previous version is saved — undo available (receipt ${strict.receipt.id}).` : `\nCreated ${path.basename(full)} — undo available (receipt ${strict.receipt.id}).`}${strict.note ? `\n${strict.note}` : ''}`
               : newFileReceipt ? `\nCreated ${path.basename(full)} — undo available (receipt ${newFileReceipt.id}).` : '';
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
@@ -5688,7 +5716,7 @@ export class PiAgentEngine implements EngineAdapter {
           };
           if (run.code === 0 && !run.timedOut) {
             return {
-              content: [{ type: 'text', text: `Check passed with output:\n${tailWithNotice(combined)}` }],
+              content: [{ type: 'text', text: `Check passed with output:\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}` }],
               details: { success: true, output: run.stdout, activity: checkView },
             };
           }
@@ -5696,7 +5724,7 @@ export class PiAgentEngine implements EngineAdapter {
             ? `Timed out after ${timeoutMs / 1000}s; the command and all of its child processes were stopped.`
             : run.code === null ? 'Stopped before it finished (Stop-all or cancel); the command and its child processes were stopped.' : `Exit code ${run.code}.`;
           return {
-            content: [{ type: 'text', text: `Check failed. ${why}\n${tailWithNotice(combined)}` }],
+            content: [{ type: 'text', text: `Check failed. ${why}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}` }],
             details: { success: false, error: why, activity: checkView },
             isError: true,
           };
@@ -7675,7 +7703,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (asksAboutOfficeFile(requestText)) addTurnFact('OFFICE FILE: read_file opens .xlsx, .xlsm and .docx files itself (every sheet, values and formulas), also outside the selected folder. Call it with the path from the request, then answer from what it returns.');
     if (!cloudTarget && availableToolNames.has('operate_draw') && /\bpaint\b/i.test(requestText) && /\b(?:draw|sketch)\b/i.test(requestText)) addTurnFact('PAINT DRAWING: draw with operate_draw {app: "paint", strokes}: each stroke is a list of [x, y] points in PERCENT of the canvas, drawn as connected lines (a square = [[30,60],[70,60],[70,90],[30,90],[30,60]], a roof = [[25,60],[50,35],[75,60]]). Do not click shape tools (they need a drag on the canvas that a click does not make). Then save with one operate_act step {action: "save_as", text: "<full path>.png"}.');
     // Chat runs 2026-12-13: "Use File Explorer: ... copy ... rename" was answered "I cannot use File Explorer" or done with file tools.
-    if (!cloudTarget && availableToolNames.has('operate_open_app') && /\b(?:file explorer|windows explorer|(?:in|use|using|with|through) (?:the )?explorer)\b/i.test(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: {action: "select", name: "<file>"} selects one file (a click would open it), click "Copy", {action: "open_folder", text: "<full path>"} goes to another folder, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
+    if (!cloudTarget && availableToolNames.has('operate_open_app') && explorerWorkOrdered(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: {action: "select", name: "<file>"} selects one file (a click would open it), click "Copy", {action: "open_folder", text: "<full path>"} goes to another folder, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
     if (tools.some((t) => t.name === 'update_plan') && multiStepRequest(requestText)) addTurnFact(`SEVERAL STEPS: this request has ${multiStepRequest(requestText)} distinct steps. Call update_plan FIRST with one short step per part, then advance it as each part is done. The person watches the list.`);
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
@@ -8254,7 +8282,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
         if (toolName === 'open_app' || toolName === 'copy_file' || toolName === 'move_file') {
-          const explorer = explorerRequestRefusal(toolName, (args ?? {}) as Record<string, unknown>, requestText, toolCallsRecorded);
+          const explorer = explorerRequestRefusal(toolName, (args ?? {}) as Record<string, unknown>, requestText, toolCallsRecorded, availableToolNames.has('operate_open_app'));
           if (explorer) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName, app: 'explorer' }, actor);
             return { block: true, reason: explorer };
@@ -8275,7 +8303,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
         if (toolName === 'create_office_document') {
-          const rebuild = officeRebuildRefusal(requestText, selectedWorkspace ?? null);
+          const rebuild = officeRebuildRefusal(requestText, selectedWorkspace ?? null, typeof (args as Record<string, unknown> | undefined)?.output === 'string' ? String((args as Record<string, unknown>).output) : null);
           if (rebuild) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_rebuild_refused', { toolName }, actor);
             return { block: true, reason: rebuild };
@@ -8458,7 +8486,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                     const urls = [...new Set([...String(output?.content?.[0]?.text ?? '').matchAll(/^URL: (\S+)/gm)].map((m) => m[1]))].slice(0, 20);
                     return urls.length ? { sourceUrls: urls } : {};
                   })(),
-                  ...(callFileShas.has(callId) ? { fileSha256: callFileShas.get(callId), ...(toolName === 'read_file' ? { readWhole: readWhole(output?.details, extractToolResultText(output).length, TOOL_RESULT_MODEL_CAP_CHARS) } : {}) } : {}),
+                  ...(callFileShas.has(callId) ? { fileSha256: callFileShas.get(callId), ...(toolName === 'read_file' ? { readWhole: readWhole(output?.details, extractToolResultText(output).length, resultCapChars) } : {}) } : {}),
                   ...(sanitizeToolActivity(output?.details?.activity) ? { activity: sanitizeToolActivity(output?.details?.activity) } : {}),
                 },
               });
@@ -8503,8 +8531,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // One tool result may not flood the model's window (a 50-message Gmail search added ~25K characters). The journal
         // above and the evidence list keep the complete result; the model gets a bounded view that says it is partial.
         const modelText = extractToolResultText(output);
-        if (modelText.length > TOOL_RESULT_MODEL_CAP_CHARS) {
-          const bounded = boundToolResultText(modelText);
+        if (modelText.length > resultCapChars) {
+          const bounded = boundToolResultText(modelText, resultCapChars);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
           return { content: [{ type: 'text', text: bounded.text }] };
         }
@@ -10210,6 +10238,13 @@ ${screenCorrection}`;
             const cleaned = withoutWrongRemedy(finalReply, block);
             finalReply = `${cleaned.text}\n\n${permissionBlockNotice(block)}`;
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'permission_block_reported', { block, wrongRemedySentencesRemoved: cleaned.removed }, actor);
+          } else {
+            // One of Core's own fixed rules left it undone: the person reads that reason, not a guess about models.
+            const rule = coreRuleRefusalOf(db, attemptId);
+            if (rule) {
+              finalReply = `${finalReply}\n\n${coreRuleNotice(rule)}`;
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'permission_block_reported', { block: rule, coreRule: true }, actor);
+            }
           }
         } catch { /* the reply stands as it is */ }
       }
@@ -10779,6 +10814,7 @@ ${screenCorrection}`;
           db, dataDir: ctx.dataDir, attemptId, requestText, receipt, model: String(selectedModel ?? ''), workspaceRoot: selectedWorkspace || null,
           local: !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? '')), chief: !agentScope || agentScope.agentId === 'chief', appliedSkillIds,
         });
+        if (learned.lesson) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_lesson_drafted', learned.lesson, actor);
         if (learned.learned && learned.save && ctx.dataDir) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_learned', { id: learned.save.id, version: learned.save.version, action: learned.save.action, steps: learned.steps?.length ?? 0, mode: learned.mode, promotion: learned.promotion }, actor);
           let promote = learned.promotion === 'auto';

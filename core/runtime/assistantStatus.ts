@@ -77,6 +77,14 @@ const REMINDER_CHANGE = /\b(?:create|add|set|delete|cancel|remove|change|move|re
 /** A question about one reminder's details is answered by the assistant ("What time zone is this reminder in?", REM-021). */
 const REMINDER_DETAIL = /\b(?:time\s*zone|timezone|why|how\s+(?:do|does|can|often)|(?:this|that|the\s+\w+)\s+reminder\b(?!s))/i;
 
+/** A text to be written, or a mail as a thing ("an unread email from the bank", "the mail merge"): nothing Pandesh recorded answers that. */
+const ABOUT_A_TEXT = /\b(?:write|draft|compose|word|phrase|say|reply|respond|answer)\b[^.?!]{0,40}\b(?:e-?mails?|mails?|message|reply)\b|\bmail\s+merge\b|\bunread\b/i;
+/** Pandesh's own work on the mailbox. A mail word next to "still", "finished" or "status" alone is everyday talk. */
+const MAIL_WORK = /\b(?:organi[sz]\w*|label\w*|sort(?:ed|ing)?|clean(?:ed|ing|-?up)?|batch(?:es)?|process\w*|archiv\w*|handled|moved|task|job|queue|plan|how\s+far|progress|done\s+yet)\b|\bstatus\b(?!\s+update)/i;
+/** A device or program that has notifications of its own. */
+const OTHER_PRODUCT = /\b(?:windows|android|iphone|ios|ipad|mac(?:os)?|outlook|teams|slack|whatsapp|telegram|discord|chrome|edge|firefox|youtube|facebook|instagram|linux)\b/i;
+const ABOUT_PANDESH = /\bpandesh\b|\byour\b|\b(?:do|did|will|would|have|are)(?:n'?t|\s+not)?\s+you\b/i;
+
 /** Which status topics a short request is asking about; null when it is not one of these questions. */
 export function classifyStatusRequest(text: string, hasRecentGmailWork = false): StatusTopic[] | null {
   const t = String(text || '').trim();
@@ -92,8 +100,8 @@ export function classifyStatusRequest(text: string, hasRecentGmailWork = false):
 function classifyStatusWords(t: string, hasRecentGmailWork: boolean): StatusTopic[] | null {
   const topics: StatusTopic[] = [];
   const asksQuestion = /\?|\b(?:how|why|what|which|show|list|tell|explain|configur\w*|status|enabled|working|didn.?t|did not|never)\b/i.test(t);
-  if (/\bnotif\w*\b/i.test(t) && asksQuestion && !/\b(?:send|create|write|draft)\b/i.test(t)) topics.push('notifications');
-  if (/\b(?:reminders?)\b/i.test(t) && /\b(?:show|list|what|which|any|my|open|upcoming|pending)\b/i.test(t) && !/\bremind me\b/i.test(t) && !REMINDER_CHANGE.test(t) && !REMINDER_DETAIL.test(t)) topics.push('reminders');
+  if (/\bnotif\w*\b/i.test(t) && asksQuestion && !/\b(?:send|create|write|draft)\b/i.test(t) && !(OTHER_PRODUCT.test(t) && !ABOUT_PANDESH.test(t))) topics.push('notifications');
+  if (/\b(?:reminders?)\b/i.test(t) && /\b(?:show|list|what|which|any|my|open|upcoming|pending)\b/i.test(t) && !/\bremind me\b/i.test(t) && !REMINDER_CHANGE.test(t) && !REMINDER_DETAIL.test(t) && !/\breminders?\s+(?:apps?|tools?|programs?|software|systems?|e-?mails?|letters?|texts?)\b/i.test(t)) topics.push('reminders');
   // "What tasks do I have / my pending tasks / due this week" are the user's own to-dos (Projects, list_tasks), not
   // Pandesh's background work; only questions about what Pandesh is running go to the recorded background state.
   const usersOwnTasks = /\b(?:my|i have|do i have|i've got|due|overdue|deadline|project)\b/i.test(t) && !/\b(?:you|pandesh)\b[^.?!]{0,30}\b(?:running|doing|working)\b/i.test(t);
@@ -101,7 +109,7 @@ function classifyStatusWords(t: string, hasRecentGmailWork: boolean): StatusTopi
   // "label", "organize" and "finance" alone are everyday words ("tell me what the status label says" in a UI test); they mean
   // Gmail only next to a mail word or right after Gmail work.
   const gmailContext = GMAIL_STRONG_WORDS.test(t) || (hasRecentGmailWork && GMAIL_WORDS.test(t));
-  if (gmailContext && PROGRESS_WORDS.test(t) && asksQuestion && !IMPERATIVE.test(t)) topics.push('gmail');
+  if (gmailContext && PROGRESS_WORDS.test(t) && asksQuestion && !IMPERATIVE.test(t) && MAIL_WORK.test(t) && !ABOUT_A_TEXT.test(t)) topics.push('gmail');
   if (topics.length === 0 && hasRecentGmailWork && BARE_FOLLOW_UP.test(t)) topics.push('gmail');
   return topics.length ? topics : null;
 }
@@ -348,6 +356,8 @@ export function asksAboutConversationTask(text: string, objective: string): bool
   if (BARE_FOLLOW_UP.test(t)) return true;
   // A question that names one of Pandesh's own status topics ("status of my Gmail organization") keeps its answer.
   if (!OWN_TASK_STATUS_WORDS.test(t) || classifyStatusRequest(t, false)) return false;
+  // "Is the script ready for Python 3.12 or does it need changes?", "How do I add a progress bar?" ask about the thing itself: the model answers.
+  if (/^\s*(?:how|what|why|where|when|which|can|could|should)\s+(?:do|does|can|could|should|would|to|i|you|we)\b/i.test(t) || /\bready\s+for\b|\bprogress\s+bars?\b|\bupdate\s+(?:to|from)\b/i.test(t)) return false;
   const wanted = contentWords(objective);
   for (const word of contentWords(t)) if (wanted.has(word)) return true;
   return false;

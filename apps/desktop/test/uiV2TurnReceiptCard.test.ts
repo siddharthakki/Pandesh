@@ -19,6 +19,14 @@ describe('turn receipt card', () => {
     expect(html('OUT_OF_SCOPE')).toContain('outside what you asked');
     expect(html('ANSWERED')).toBe('');
   });
+  it('figures nobody compared: the stamp does not say "checked", in the chat and in the details', () => {
+    const r = receipt('VERIFIED'); r.dimensions.correctness = { result: 'confirmed', checks: [{ tool: 't', name: 'file_exists', ok: true }], notCompared: 'whether the figures are right' };
+    for (const onDetails of [undefined, () => {}]) {
+      const out = renderToStaticMarkup(createElement(TurnReceiptCard, { receipt: r, handlers: {}, ...(onDetails ? { onDetails } : {}) }));
+      expect(out).toContain('Done, but not checked'); expect(out).not.toContain('Done and checked'); expect(out).toContain('stamp attention');
+      expect(out).toContain('Not checked: whether the figures are right (checked: the file is there)');
+    }
+  });
   it('shows no control without a handler', () => {
     const bare = html('PARTIAL');
     for (const label of ['Open folder', 'Re-run checks', 'Retry', 'Copy report', 'Export']) expect(bare).not.toContain(label);

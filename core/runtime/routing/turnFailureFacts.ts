@@ -17,8 +17,22 @@ export const EXTERNAL_TOOL_FAILURE = /\b(?:not connected|reconnect|no (?:google|
 /** Core refused a call on policy grounds (production event types, 2026-12-01). */
 export const POLICY_EVENTS = [
   'repeated_failed_call_refused', 'pdf_tool_refused', 'journal_foreign_reference_refused', 'web_research_query_refused',
-  'connector_action_refused_by_request_intent', 'memory_secret_refused', 'memory_invented_date_refused', 'turn_blocked',
+  'memory_secret_refused', 'memory_invented_date_refused', 'turn_blocked',
 ] as const;
+/**
+ * Refusals Core makes by a fixed rule on the words of the request, each with what the person should read. A bigger
+ * model gets the same request and meets the same rule, so the turn is not handed up for it.
+ */
+export const CORE_RULE_REFUSALS: Readonly<Record<string, string>> = {
+  office_rebuild_refused: 'the request starts from an existing Word, Excel or PowerPoint file, and Pandesh does not write such a file again from scratch, because that would lose what it holds',
+  operator_bypass_refused: 'the work was asked for in an app on the screen, and Pandesh does not write or copy the file behind that app instead',
+  office_question_redirected: 'the request reads as a question about the file, so Pandesh did not change the file',
+  unasked_action_refused: 'the message reads as a question or a remark, not as an order, so Pandesh did not create, change, run, open or send anything',
+  scheduled_work_done_now_refused: 'the work was asked for on a schedule, so Pandesh set up the schedule and did not also do the work now',
+  connector_action_refused_by_request_intent: 'the request asked only to look or to suggest (or said not to change anything), so Pandesh changed nothing in the calendar or the mailbox',
+  mission_plan_refused: 'Pandesh refused the plan for the background work before anything started',
+};
+const CORE_RULE_EVENTS = Object.keys(CORE_RULE_REFUSALS);
 const ENGINE_WORD = /\((oom|partial_offload|load_timeout|engine_down|model_not_found|refused_no_lease|lease_wait|context_exceeded|truncated|unsupported)\)/;
 
 type Db = Pick<CoreDatabase, 'get' | 'all'>;
@@ -40,6 +54,24 @@ export function enginesThatTimedOutLoading(db: Db, attemptIds: readonly string[]
     if (selected?.selectedProvider === 'ollama') stuck.add(parseLocalModelRef(String(selected.selectedModel ?? '')).engine);
   }
   return stuck;
+}
+
+/**
+ * The fixed rule that left this turn's work undone, in plain words, or null. Only the last such refusal counts, and
+ * only when no tool succeeded after it: a turn that was refused once and then went on another way (office_app_edit in
+ * place of a rebuild, a lookup in place of an unasked action) was not stopped by the rule, and stays open to a
+ * stronger model like any other turn.
+ */
+export function coreRuleRefusalOf(db: Db, attemptId: string): string | null {
+  const row = db.get<{ eventType: string; metadata: string; createdAt: string }>(
+    `SELECT eventType, metadata, createdAt FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType IN (${CORE_RULE_EVENTS.map(() => '?').join(',')}) ORDER BY sequence DESC LIMIT 1`, [attemptId, ...CORE_RULE_EVENTS]);
+  if (!row) return null;
+  const wentOn = db.all<{ toolName: string }>(
+    "SELECT toolName FROM tool_invocations WHERE attemptId = ? AND status IN ('succeeded','completed') AND startedAt > ?", [attemptId, row.createdAt])
+    .some((c) => !NON_ACTING.test(c.toolName));
+  if (wentOn) return null;
+  const detail = meta(row).reason;
+  return typeof detail === 'string' && detail.trim() ? `${CORE_RULE_REFUSALS[row.eventType]}: ${detail.replace(/\s+/g, ' ').trim().slice(0, 300)}` : CORE_RULE_REFUSALS[row.eventType];
 }
 
 export function turnFailureFacts(db: Db, attemptId: string, opts: { isMutatingTool: (tool: string) => boolean; permissionBlock?: boolean }): TurnFailureFacts {
@@ -70,7 +102,7 @@ export function turnFailureFacts(db: Db, attemptId: string, opts: { isMutatingTo
     "SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'model_call' ORDER BY sequence DESC LIMIT 3", [attemptId])
     .some((r) => meta(r).contextExhausted === true);
   const policyBlock = Boolean(db.get(
-    `SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType IN (${POLICY_EVENTS.map(() => '?').join(',')}) LIMIT 1`, [attemptId, ...POLICY_EVENTS]));
+    `SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType IN (${POLICY_EVENTS.map(() => '?').join(',')}) LIMIT 1`, [attemptId, ...POLICY_EVENTS])) || coreRuleRefusalOf(db, attemptId) !== null;
   const consentDeclined = Boolean(db.get("SELECT 1 FROM approvals WHERE attemptId = ? AND status = 'rejected' LIMIT 1", [attemptId]));
 
   const fingerprint = failureReason ? classifyFailureFingerprint(failureReason) : undefined;

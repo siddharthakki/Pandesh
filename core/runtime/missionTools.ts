@@ -19,6 +19,7 @@ import {
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
+import { leadModelPicked } from './missionModels';
 import { fileRoleInRequest } from './callVerifiers';
 import { namedInputs } from './turnReceipt';
 import { DEFAULT_LIST_WORK_MS, durationWords, isOpen, listSummary, listViewFile, MAX_LIST_WORK_MS } from './missionList';
@@ -401,6 +402,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         if (!agent) return text(`NOT DONE: step ${i + 1} names the agent "${agentId}", which does not exist or is turned off. Available: ${[...usable.keys()].join(', ')}. Call mission_start again with a valid plan.`, true);
         const brief = String(s.brief ?? '').trim();
         const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? (limits ? noFolderRefusal(agent, brief, String(s.done_when ?? '')) : null) ?? deps.checkStep(agentId, brief);
+        if (refusal) deps.record('mission_plan_refused', { step: i + 1, agentId, reason: `step ${i + 1} for the ${agent.name} agent: ${refusal}`.slice(0, 300) });
         if (refusal) return text(`NOT DONE (refused by Pandesh Core before anything started): step ${i + 1} for the ${agent.name} agent: ${refusal}. Nothing was started. Tell the user exactly that; fix the plan only if the refusal says how.`, true);
         steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s, from) : {}) });
       }
@@ -444,7 +446,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       // Build 334: a separate, off-by-default choice. Only while a free cloud model is set up right now, it names that model; a decline,
       // no answer or an error means no cloud permission and the mission starts exactly as before.
       let cloudGrant: { approvalId: string; provider: string; model: string } | null = null;
-      const cloudOffer = deps.askCloud ? deps.cloudOffer?.() : undefined;
+      const cloudOffer = deps.askCloud && !leadModelPicked(db, deps.attemptId) ? deps.cloudOffer?.() : undefined; // a picked model is the only one
       if (cloudOffer && deps.askCloud) {
         try {
           const asked = await deps.askCloud(`Separate choice (it is off unless you approve this card): if the local models cannot finish a step of this mission, Pandesh may run that ONE step on the free cloud model ${cloudOffer.model} (${cloudProviderLabel(cloudOffer.provider)}).\nWhat is sent: only that step's request text and the results of earlier steps, and only if Pandesh finds nothing private in them. Your files, folders, attachments, email, calendar, memory, tasks and reminders are not sent: Pandesh does not give a cloud model the tools that read them. The mission's report says which step ran there. The permission ends with the mission. If you decline, nothing ever goes to a cloud model and the mission runs as before.`, cloudOffer);

@@ -11,6 +11,7 @@ import { isItemDone, type Mission, type MissionStep, type OpenCause, type SeenFi
 import type { CoreDatabase } from '../db/connection';
 import type { TurnFailureCause } from './routing/failureCause';
 import type { TurnReceipt } from './turnReceipt';
+import { checkedWords } from '../shared/receiptView';
 import { writeTextFileAtomic } from './fileWriteStyle';
 import { needsOf, personsLines } from './itemNeeds';
 import { fileSha256 } from './replayGuard';
@@ -32,6 +33,9 @@ const clip = (s: string, n: number) => { const t = s.replace(/\s+/g, ' ').trim()
 
 export type ItemClose = { status: 'succeeded' | 'unverified'; open: string[] } | { status: 'failed'; reason: string; open: string[] };
 
+/** What Core's passed checks of an item show, in plain words. */
+export const checkedIn = (receipt: Pick<TurnReceipt, 'dimensions'> | null): string => checkedWords(receipt?.dimensions.correctness.checks ?? []);
+
 /**
  * An item is done only on a VERIFIED receipt. Work that ran without that proof is done but not checked, with what is
  * missing named. A receipt that says failed, blocked or only partly done leaves the item open.
@@ -44,9 +48,10 @@ export function closeItem(receipt: Pick<TurnReceipt, 'state' | 'dimensions'> | n
   if (receipt && ['FAILED', 'BLOCKED', 'PARTIAL', 'CANCELLED'].includes(receipt.state)) {
     return { status: 'failed', reason: reason || `its own check ended as ${receipt.state.toLowerCase()}`, open: withNote(open, answer) };
   }
-  if (receipt?.state === 'VERIFIED' && !caveats.length) return { status: 'succeeded', open: withNote(open, answer) };
+  if (receipt?.state === 'VERIFIED' && !d?.correctness.notCompared && !caveats.length) return { status: 'succeeded', open: withNote(open, answer) };
   if (receipt?.state === 'OUT_OF_SCOPE') open.push(`Went beyond the item: ${d!.scope.extras.slice(0, 5).map((e) => clip(e.target || e.tool, 80)).join(', ')}`);
   for (const c of d?.correctness.checks ?? []) if (c.ok && /could not be judged/.test(c.detail ?? '')) open.push(`Not checked: ${c.name.replace(/_/g, ' ')}`);
+  if (d?.correctness.notCompared) open.push(`Not checked: ${d.correctness.notCompared}`);
   if (d?.scope.result === 'not_assessed') open.push('Not checked: whether everything it did was asked for');
   open.push(...caveats.map((c) => clip(c, 200)));
   if (!open.length) open.push('Not checked: no check compared the result with what was asked');
@@ -212,8 +217,7 @@ export function listSummary(m: Mission): string {
 
 const files = (s: MissionStep) => s.artifacts.filter((a) => a.exists).map((a) => a.path);
 function proofOf(s: MissionStep): string {
-  const tools = s.evidence?.verified.map((v) => `${v.tool}${v.count > 1 ? ` ×${v.count}` : ''}`).join(', ');
-  return tools ? `Pandesh checked the result (${tools})` : 'Pandesh checked the result';
+  return s.evidence?.checked ? `Checked: ${s.evidence.checked}` : '';
 }
 
 /** The list as text: the same content for the report in the chat and for the view on disk. */
@@ -227,7 +231,7 @@ export function renderList(m: Mission, agentName: (id: string) => string, note: 
   const made = (s: MissionStep) => (files(s).length ? [`Files: ${files(s).slice(0, 6).map((f) => `\`${f}\``).join(', ')}${files(s).length > 6 ? ` and ${files(s).length - 6} more` : ''}`] : []);
   if (note) out.push('', note);
   section('Open', m.steps.filter(isOpen), (s) => [s.cause?.text ?? s.error ?? 'it did not finish', ...s.open, ...made(s)]);
-  section('Done, but not checked', m.steps.filter((s) => s.status === 'unverified'), (s) => [...s.open, ...made(s)]);
+  section('Done, but not checked', m.steps.filter((s) => s.status === 'unverified'), (s) => [...s.open, proofOf(s), ...made(s)]);
   section('Done and checked', m.steps.filter((s) => s.status === 'succeeded'), (s) => [proofOf(s), ...made(s), ...s.open]);
   section('In work', m.steps.filter((s) => s.status === 'running'), (s) => [`${agentName(s.agentId)} agent`]);
   section('Not started', m.steps.filter((s) => !isItemDone(s) && !isOpen(s) && s.status !== 'running'), (s) => [s.doneWhen ? `Done when: ${s.doneWhen}` : '']);

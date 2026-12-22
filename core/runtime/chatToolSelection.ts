@@ -140,7 +140,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   reminders: {
     short: 'reminders and quick notes',
     purpose: 'reminders and quick notes',
-    pattern: /\b(?:remind\w*|reminders?|notes?|jot|log (?:my|the|a) |journal|diary|mood|write (?:this|that|it) down|alarm|nudge)\b/i,
+    pattern: /\berinner(?:e|t?)?\s+mich\b(?=.*\b(?:um|an|am|morgen|heute|in|daran|nächste\w*)\b)(?<!\bich\s+erinnere\s+mich)|\berinnerungen\b|\b(?:remind\w*|reminders?|notes?|jot|log (?:my|the|a) |journal|diary|mood|write (?:this|that|it) down|alarm|nudge)\b/i,
   },
   scheduling: {
     short: 'scheduled tasks, commitments, follow-ups',
@@ -262,12 +262,15 @@ const NOT_PLAIN_KNOWLEDGE = /\b(?:this|these|those|here|there|my|our|your|me|i|w
 /** A short follow-up to a plain knowledge question ("And in one sentence, what is a hash collision?"): same tools, so the prompt prefix stays cacheable. */
 export function continuesKnowledgeQuestion(text: string, previousUserText: string | undefined): boolean {
   const t = text.trim();
-  return Boolean(previousUserText) && t.length > 0 && t.split(/\s+/).length <= 14 && !NOT_PLAIN_KNOWLEDGE.test(t) && isPlainKnowledgeQuestion(previousUserText!);
+  return Boolean(previousUserText) && t.length > 0 && t.split(/\s+/).length <= 14 && !NOT_PLAIN_KNOWLEDGE.test(t) && !FILE_TOKEN.test(t) && isPlainKnowledgeQuestion(previousUserText!);
 }
 /** Verbs that act on the PC, a file or an app (the old COMMAND_START list without the content verbs). Content verbs (make, add, change, write, show, list, edit, update, fix ...) are left to asksToMakeSomething. */
 const ACT_ON_PC_START = /^\s*(?:please\s+|pls\s+|can you\s+|could you\s+)?(?:open|run|start|launch|close|kill|stop|read|find|search|delete|remove|rename|move|copy|send|save|print|install|download|upload|go|navigate|call|check|turn|play|take)\b/i;
 /** Words that name a thing the plain-chat trim must not hide tools from: files, this PC, apps, the user's mail, calendar, tasks and stored facts. */
 const NOT_PLAIN_THING = /\b(?:this|these|those|here|there|files?|folders?|directory|disk|drives?|pc|computer|machine|screen|window|windows|app|apps|project|projects|e-?mails?|mail|calendar|remember|remind\w*|notes?|tasks?|saved|stored|installed|running|desktop|document|documents)\b/i;
+/** The same in German. A list, not a language check: one that is missing costs the tools of that message, so the common words are here. */
+const GERMAN_THING = /(?<!\p{L})(?:datei(?:en)?|ordner\p{L}*|verzeichnis\p{L}*|unterordner|laufwerk\p{L}*|festplatte\p{L}*|speicherplatz|rechner|computer|bildschirm\p{L}*|fenster|programme?|projekte?|dokumente?|tabelle|rechnungen|fotos?|bilder|downloads?|desktop|kalender|termine?|notiz(?:en)?|aufgaben?|gespeichert\p{L}*|erinnerungen|hier|diese[rnms]?)(?!\p{L})/iu;
+const GERMAN_ACT_START = /^\s*(?:bitte\s+|kannst\s+du\s+|könntest\s+du\s+)?(?:öffne|starte|schließe?|beende|lies|finde|suche?|lösche?|entferne?|benenne?|verschiebe?|kopiere?|sende|schicke?|speicher\p{L}*|drucke?|installiere?|lade|räume?|sortiere?|ordne|erinnere?\s+mich)(?!\p{L})/iu;
 const PLAIN_CHAT_MAX_WORDS = 80;
 const POSSESSIVE = /\b(?:my|our|mine)\b/i;
 /** A first-person statement (no question mark anywhere): with automatic learning on it may state a lasting fact, so the memory tools are offered. */
@@ -278,7 +281,8 @@ const FILE_TOKEN = /[\\/]|\b[\w-]+\.[a-z0-9]{2,5}\b/i;
 const KNOWLEDGE_TOOLS = new Set(['request_tools', 'resolve_time', 'calculate', 'memory_recall']);
 export function isPlainKnowledgeQuestion(text: string): boolean {
   const t = text.trim();
-  return t.length > 0 && t.split(/\s+/).length <= 25 && KNOWLEDGE_QUESTION_START.test(t) && !NOT_PLAIN_KNOWLEDGE.test(t);
+  // "How many rows does customers.csv have?" names a file: it lost every file tool, because only the plain-chat branch looked for one (22 Dec 2026).
+  return t.length > 0 && t.split(/\s+/).length <= 25 && KNOWLEDGE_QUESTION_START.test(t) && !NOT_PLAIN_KNOWLEDGE.test(t) && !FILE_TOKEN.test(t);
 }
 
 export const NATIVE_GROUP: Record<string, string> = {
@@ -499,7 +503,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // what decides is that nothing points at a tool group, nothing names a file, the PC or the user's records, and the message is not one that
   // asksToMakeSomething (the existing make/act classifier) or starts with a PC or file action.
   const plainChat = matched.size === 0 && words <= PLAIN_CHAT_MAX_WORDS
-    && !NOT_PLAIN_THING.test(input.requestText) && !ACT_ON_PC_START.test(input.requestText) && !FILE_TOKEN.test(input.requestText) && !asksToMakeSomething(input.requestText);
+    && !NOT_PLAIN_THING.test(input.requestText) && !ACT_ON_PC_START.test(input.requestText) && !FILE_TOKEN.test(input.requestText) && !GERMAN_THING.test(input.requestText) && !GERMAN_ACT_START.test(input.requestText) && !asksToMakeSomething(input.requestText);
   const knowledgeOnly = plainChat || ([...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText)));
   for (const name of allNames) {
     if (BASE_TOOLS.has(name)) { if (!knowledgeOnly || KNOWLEDGE_TOOLS.has(name)) offered.add(name); continue; }
@@ -531,9 +535,13 @@ export function hiddenGroups(allNames: readonly string[], offered: ReadonlySet<s
   return Object.keys(TOOL_GROUPS).filter((g) => groups.has(g));
 }
 
+/** Base tools for files. They are in no group, so once a message was taken for plain talk, request_tools could not bring them back. */
+const BASE_FILE_TOOLS = new Set(['list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'open_local_file', 'move_file', 'copy_file']);
+
 export function toolsInGroups(allNames: readonly string[], groups: readonly string[], capabilities?: ReadonlyMap<string, CapabilityMark>): string[] {
   const wanted = new Set(groups);
   return allNames.filter((name) => {
+    if (BASE_FILE_TOOLS.has(name)) return wanted.has('files_more');
     const g = groupOfTool(name, capabilities?.get(name));
     return g !== null && wanted.has(g);
   });

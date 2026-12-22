@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../../db/connection';
 import { getMetadata, setMetadata } from '../../db/metadata';
 import { BUILTIN_SKILLS } from './builtinSkills';
+import { HERMES_ORIGIN } from './hermesSkillDrafts';
 import { draftsDir } from './skillCatalog';
 import { skillsDir, resetSkillCache } from './skillService';
 import { parseSkillMarkdown } from './skillRuntime';
@@ -47,10 +48,13 @@ export interface SkillRow {
   steps: number;
   learnedAt: string | null;
   needsRepairReason: string | null;
+  /** Lines of an imported skill that were not taken over: shown on its card, so the person decides knowing them. */
+  leftOut?: string[];
   actions: Array<'inspect' | 'enable' | 'disable' | 'promote' | 'demote' | 'delete' | 'export'>;
 }
 
-const MAX_TEXT = 6_000;
+/** More than a skill can hold (MAX_SKILL_BODY_CHARS and its header): the person sees all of what they turn on. */
+const MAX_TEXT = 12_000;
 
 function frontOf(text: string): Record<string, string> {
   const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---/.exec(text);
@@ -79,7 +83,7 @@ export function folderPath(dataDir: string, folder: SkillFolder): string {
 function statusOf(folder: SkillFolder, workflow: SkillWorkflow | null, front: Record<string, string>): SkillStatus {
   if (folder === DISABLED_DIR) return 'disabled';
   if (folder === 'skill-proposals') return workflow?.needsRepair ? 'needs_repair' : 'suggested';
-  if (workflow) return 'learned';
+  if (workflow) return workflow.provenance.origin === 'hermes' ? 'imported' : 'learned';
   return /^https?:\/\//i.test(front.source ?? '') || /^(?:true|yes)$/i.test(front.imported ?? '') ? 'imported' : 'user';
 }
 
@@ -119,7 +123,7 @@ export async function listCatalog(dataDir: string | undefined, db: CoreDatabase 
         add({
           id, name: front.name || id, description: front.description || '', status, folder, version: workflow ? String(workflow.version) : front.version || '1',
           permissions: workflow || !caps.length ? NO_EXTRA_PERMISSION : caps.join(', '), steps: workflow?.steps.length ?? 0,
-          learnedAt: workflow?.provenance.firstLearnedAt ?? null, needsRepairReason: workflow?.needsRepair?.reason ?? null, actions: actionsOf(status, Boolean(workflow)),
+          learnedAt: workflow?.provenance.firstLearnedAt ?? null, needsRepairReason: workflow?.needsRepair?.reason ?? null, ...(workflow?.leftOut?.length ? { leftOut: workflow.leftOut } : {}), actions: actionsOf(status, Boolean(workflow)),
         });
       }
     }
@@ -143,7 +147,7 @@ export async function inspectSkill(dataDir: string | undefined, id: string, db: 
   return {
     id, name: row.name, status: row.status, text: (readSkillText(dir) ?? '').slice(0, MAX_TEXT), versions,
     steps: (w?.steps ?? []).map((s) => ({ tool: s.tool, params: s.params.map((p) => p.name), checks: s.checks, asksFirst: s.consequential })),
-    origin: w ? `learned from ${w.counters.learned} verified run(s)` : null,
+    origin: w?.provenance.origin === 'hermes' ? `${HERMES_ORIGIN}; not tried in Pandesh yet` : w ? `learned from ${w.counters.learned} verified run(s)` : null,
   };
 }
 

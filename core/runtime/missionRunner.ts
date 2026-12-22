@@ -51,7 +51,8 @@ import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { interactiveLane } from './interactiveLane';
 import { holdAwaitedApproval } from './cancellationRecovery';
-import { closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { leadModelPicked, modelsLine } from './missionModels';
+import { checkedIn, closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
@@ -571,7 +572,7 @@ export class MissionRunner {
   }
 
   private modelWasPicked(mission: Mission): boolean {
-    try { return Boolean(getAttemptContext(this.deps.db, mission.parentAttemptId).modelSelection?.userOverrode); } catch { return false; }
+    return leadModelPicked(this.deps.db, mission.parentAttemptId);
   }
 
   /** Why an item is open: from its own attempt's receipt and records. */
@@ -856,7 +857,9 @@ ${change.lesson}` : '';
       let open: string[] = [];
       if (mission.list) {
         // A list item is done only on its own VERIFIED receipt. One finished before a cut-off (kept) has no receipt of its own.
-        const closed = closeItem(kept.length ? null : getTurnReceipt(db, childAttemptId), out.answer, evidence.caveats);
+        const receipt = kept.length ? null : getTurnReceipt(db, childAttemptId);
+        const closed = closeItem(receipt, out.answer, evidence.caveats);
+        const checked = checkedIn(receipt); if (checked) evidence.checked = checked;
         if (closed.status === 'failed') {
           updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open });
           return fail(closed.reason);
@@ -881,6 +884,8 @@ ${change.lesson}` : '';
     const fresh = getMission(db, mission.id);
     if (fresh.status !== 'running') return; // it has ended, and its report is there
     let report = (fresh.list ? renderListReport : renderMissionReport)({ ...fresh, status }, this.agentName, note);
+    const models = modelsLine(db, fresh);
+    if (models) report = `${report}\n\n${models}`;
     if (report.length > MAX_REPORT_CHARS) report = `${report.slice(0, MAX_REPORT_CHARS)}\n\n(The report is longer than a chat message can be; the rest is on the card.)`;
     const open = openCaveats(fresh.steps);
     const summary = fresh.list ? `${listSummary(fresh)}.${note ? ` ${note}` : ''}` : note ?? (status === 'completed' ? 'All steps finished and each is backed by recorded tool calls.' : open.length ? `Finished, but not everything was checked or delivered: ${open[0].slice(0, 200)}${open.length > 1 ? ` (and ${open.length - 1} more)` : ''}` : 'Finished, with points that need your attention.');

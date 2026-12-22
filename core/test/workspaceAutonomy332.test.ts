@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import * as os from 'node:os';
 import { folderAutoEscalation } from '../domain/permissionModes';
 import { historyBudgetChars, TOOL_RESULT_MODEL_CAP_CHARS } from '../runtime/contextBudget';
-import { COMMAND_OUTPUT_TAIL_CHARS, tailWithNotice } from '../runtime/piAgentEngine';
+import { COMMAND_OUTPUT_CHARS, headTailWithNotice } from '../runtime/piAgentEngine';
 
 const where = os.tmpdir();
 const esc = (command: string) => folderAutoEscalation({ command }, where);
@@ -97,19 +97,20 @@ describe('item C: the history budget follows the window the turn really uses', (
   });
 });
 
-describe('item D: a command\'s output keeps the general tool-result tail', () => {
-  it('30,000 characters: the end is kept, the notice counts what was cut, and the whole result stays under the general cap', () => {
+describe('item D: a command\'s output keeps the general tool-result beginning and end', () => {
+  it('30,000 characters: start and end are kept, the notice counts what was cut, and the whole result stays under the general cap', () => {
     const out = `${'a'.repeat(29_000)}${'END'.repeat(300)}\nTests: 2 failed`;
-    const shown = tailWithNotice(out);
-    expect(shown.endsWith(out.slice(-COMMAND_OUTPUT_TAIL_CHARS))).toBe(true);
-    expect(shown).toMatch(/^\[output cut: the first \d+ characters are not shown/);
-    expect(COMMAND_OUTPUT_TAIL_CHARS).toBeGreaterThan(TOOL_RESULT_MODEL_CAP_CHARS - 1_000);
+    const shown = headTailWithNotice(out);
+    expect(shown.startsWith('a'.repeat(1_000))).toBe(true);
+    expect(shown.endsWith('Tests: 2 failed')).toBe(true);
+    expect(shown).toMatch(/\[output cut: \d+ characters are left out here/);
+    expect(COMMAND_OUTPUT_CHARS).toBeGreaterThan(TOOL_RESULT_MODEL_CAP_CHARS - 1_000);
     const longestPrefix = 'Check failed. Timed out after 3600s; the command and all of its child processes were stopped.\n';
     expect((longestPrefix + shown).length).toBeLessThanOrEqual(TOOL_RESULT_MODEL_CAP_CHARS); // not cut a second time
   });
   it('3,000 characters are shown unchanged', () => {
     const out = 'x'.repeat(3_000);
-    expect(tailWithNotice(out)).toBe(out);
+    expect(headTailWithNotice(out)).toBe(out);
   });
 });
 

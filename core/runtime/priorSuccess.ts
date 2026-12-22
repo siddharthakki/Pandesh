@@ -5,8 +5,10 @@
  * lead model is told which tools did it, in order. It only reads records Core wrote itself (the judged outcome and the
  * tool journal); it writes nothing, and it never carries tool arguments, results or other users' content: the earlier
  * request is quoted in a shortened form so the model can judge whether it really is the same kind of work.
+ * Academy practice is left out: its receipts do not say whether the result was right, the exercise's own check does.
  */
 import type { CoreDatabase } from '../db/connection';
+import { PRACTICE_ACTOR } from '../platform/skills/practiceTurns';
 
 export interface PriorSuccess {
   attemptId: string;
@@ -48,8 +50,8 @@ export function findPriorSuccess(db: CoreDatabase, requestText: string, opts: { 
          FROM runtime_events e
          JOIN attempts a ON a.id = e.entityId
          JOIN requests r ON r.id = a.requestId
-        WHERE e.domain = 'execution_quality' AND e.eventType = 'final_verification_recorded' AND e.createdAt >= ?
-        ORDER BY e.sequence DESC LIMIT 400`, [since]);
+        WHERE e.domain = 'execution_quality' AND e.eventType = 'final_verification_recorded' AND e.createdAt >= ? AND r.clientId <> ?
+        ORDER BY e.sequence DESC LIMIT 400`, [since, PRACTICE_ACTOR]);
   } catch { rows = []; }
   // The judged receipt (attempt_receipts, migration 58) is the source of truth since the receipt landed: only 1 of 2,329
   // older final_verification events ever said "verified", so the hint almost never fired. A VERIFIED receipt counts as one.
@@ -57,8 +59,8 @@ export function findPriorSuccess(db: CoreDatabase, requestText: string, opts: { 
     const verified = db.all<{ entityId: string; createdAt: string; requestId: string; currentMessage: string }>(
       `SELECT a.attemptId AS entityId, a.judgedAt AS createdAt, r.id AS requestId, r.currentMessage
          FROM attempt_receipts a JOIN requests r ON r.id = a.requestId
-        WHERE a.state = 'VERIFIED' AND a.judgedAt >= ?
-        ORDER BY a.judgedAt DESC LIMIT 400`, [since]);
+        WHERE a.state = 'VERIFIED' AND a.judgedAt >= ? AND r.clientId <> ?
+        ORDER BY a.judgedAt DESC LIMIT 400`, [since, PRACTICE_ACTOR]);
     for (const v of verified) rows.push({ ...v, metadata: '{"state":"verified"}' });
   } catch { /* no receipts table: the older events above stand */ }
   let best: (PriorSuccess & { shared: number }) | null = null;

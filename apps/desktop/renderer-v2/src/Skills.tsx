@@ -89,6 +89,12 @@ export function Skills({ initialFilter }: { initialFilter?: { filter: Filter; n:
               <span className="meta" data-testid={`skill-usage-${r.id}`}>{usageText(r)} · last used {lastRunText(r.lastRun)} · version {r.version}{r.steps ? ` · ${r.steps} step${r.steps === 1 ? '' : 's'}` : ''}</span>
               <span className="meta">Permissions: {r.permissions}</span>
               {r.needsRepairReason && <span className="meta" role="status">Needs repair: {r.needsRepairReason}.</span>}
+              {r.leftOut && r.leftOut.length > 0 && (
+                <div className="meta" role="note" data-testid={`skill-left-out-${r.id}`}>
+                  Not taken over from the original, because it tells Pandesh not to ask you:
+                  <ul style={{ margin: 0, paddingLeft: 18 }}>{r.leftOut.map((l, i) => <li key={i}>{l}</li>)}</ul>
+                </div>
+              )}
               {r.recentUses.length > 0 && (
                 <ul className="meta" aria-label={`Last uses of ${r.name}`} data-testid={`skill-recent-${r.id}`} style={{ margin: 0, paddingLeft: 18 }}>
                   {r.recentUses.map((u) => <li key={u.attemptId}>{new Date(u.at).toLocaleString()} · {stateWord(u.state)}</li>)}

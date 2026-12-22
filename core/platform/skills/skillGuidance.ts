@@ -2,7 +2,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-interface GuidanceWorkflow { schema?: number; counters?: { learned?: number }; steps?: Array<{ tool: string; params?: Array<{ name: string }>; checks?: string[]; effect?: string; consequential?: boolean }> }
+interface GuidanceWorkflow { schema?: number; provenance?: { origin?: string }; counters?: { learned?: number }; steps?: Array<{ tool: string; params?: Array<{ name: string }>; checks?: string[]; effect?: string; consequential?: boolean }> }
 
 /** The procedure without the look-ups that only confirmed it at the end (Core re-checks every change itself). */
 export function procedureSteps<T extends { effect?: string; consequential?: boolean }>(steps: readonly T[]): T[] {
@@ -16,6 +16,8 @@ export function workflowGuidanceFrom(skillDir: string, id: string): string | nul
   let w: GuidanceWorkflow;
   try { w = JSON.parse(fs.readFileSync(path.join(skillDir, 'workflow.json'), 'utf8')) as GuidanceWorkflow; } catch { return null; }
   if (!w || w.schema !== 1 || !Array.isArray(w.steps) || !w.steps.length) return null;
+  // A lesson says its steps in words (SKILL.md, already in the guidance); its tool list only serves the ledger.
+  if (w.provenance?.origin === 'practice' || w.provenance?.origin === 'recovery') return null;
   // Build 324 acceptance (skill on/off comparison): "re-check" lines made the model re-read and re-list what Core already
   // verifies after every change, so a guided turn cost MORE model calls than an unguided one. Core's checks are named once.
   const steps = procedureSteps(w.steps);

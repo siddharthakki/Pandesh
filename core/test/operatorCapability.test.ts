@@ -2,7 +2,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { CuaDriverClient, LINK_ACTION, explorerRequestRefusal, splitAppArguments, TEST_CHROME_FLAGS, createOperatorCapabilityAdapter, describeStep, drawingArea, forbiddenStepReason, freshDocumentTitle, newTabsSince, normalizeBrowserSteps, resolveBrowserTarget, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
+import { CuaDriverClient, LINK_ACTION, explorerRequestRefusal, explorerWorkOrdered, splitAppArguments, TEST_CHROME_FLAGS, createOperatorCapabilityAdapter, describeStep, drawingArea, forbiddenStepReason, freshDocumentTitle, newTabsSince, normalizeBrowserSteps, resolveBrowserTarget, routineStepRefusal, savePathRefusal, shortcutKeys } from '../runtime/operatorCapability';
 import { groupsForText } from '../runtime/chatToolSelection';
 
 describe('drawing in Paint (owner run 2026-12-03)', () => {
@@ -452,6 +452,37 @@ describe('work the user asked for in File Explorer (chat run 2026-12-13)', () =>
     expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, ask, [])).toMatch(/asked for this to be done in File Explorer/);
     expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, 'copy the Q4 report into archive', [])).toBeNull();
     expect(explorerRequestRefusal('open_app', { name: 'Notepad' }, ask, [])).toBeNull();
+  });
+});
+
+describe('File Explorer only opened or looked at afterwards (2026-12-22)', () => {
+  it.each([
+    'Use File Explorer: open the incoming folder, copy the Q4 report into archive and rename the copy.',
+    'In File Explorer, copy report.pdf into the archive folder',
+    'Copy the Q4 report into archive in File Explorer',
+    'Open File Explorer and move the photos into the 2026 folder',
+    'Copy the Q4 report into archive, do it in the Explorer',
+    'Rename draft.docx to final.docx using Windows Explorer',
+  ])('the work is ordered in Explorer, so a file tool in its place is refused: %s', (ask) => {
+    expect(explorerWorkOrdered(ask)).toBe(true);
+    expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, ask, [])).toMatch(/asked for this to be done in File Explorer/);
+  });
+  it.each([
+    'Copy report.pdf into the archive folder and then open File Explorer so I can see it',
+    'Move the invoices to D:\\Archive and show me the folder in File Explorer',
+    'Copy a.txt to the backup folder. Afterwards open Windows Explorer.',
+    'Rename draft.docx to final.docx, then open the folder in File Explorer and check it is there',
+  ])('Explorer is only opened or looked at, so the file tools and a plain launch are allowed: %s', (ask) => {
+    expect(explorerWorkOrdered(ask)).toBe(false);
+    expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, ask, [])).toBeNull();
+    expect(explorerRequestRefusal('move_file', { from: 'a', to: 'b' }, ask, [])).toBeNull();
+    expect(explorerRequestRefusal('open_app', { name: 'File Explorer' }, ask, [])).toBeNull();
+  });
+  it('without operate_open_app in the turn there is nothing to send the model to, so nothing is refused', () => {
+    const ask = 'Use File Explorer: open the incoming folder, copy the Q4 report into archive and rename the copy.';
+    expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, ask, [], false)).toBeNull();
+    expect(explorerRequestRefusal('open_app', { name: 'File Explorer' }, ask, [], false)).toBeNull();
+    expect(explorerRequestRefusal('copy_file', { from: 'a', to: 'b' }, ask, [], true)).toMatch(/operate_open_app/);
   });
 });
 
