@@ -111,7 +111,7 @@ export class AcademyPractice {
   }
 
   /** Starts one family in the background. Throws when it may not start; the result is in status() and in the report file. */
-  start(input: { family: string; limits?: Partial<PracticeLimits>; /** Start although the person wrote less than five minutes ago (they asked for it just now). */ now?: boolean }): { family: string; done: Promise<PracticeReport> } {
+  start(input: { family: string; /** Only measure this many throwaway draws. */ measure?: number; limits?: Partial<PracticeLimits>; /** Start although the person wrote less than five minutes ago (they asked for it just now). */ now?: boolean }): { family: string; done: Promise<PracticeReport> } {
     const refuse = (message: string): never => { throw new CoreError('conflict', message); };
     const family = exerciseFamily(input.family);
     if (!family) throw new CoreError('invalid_request', `practice must be one of ${EXERCISE_FAMILIES.map((f) => f.id).join(', ')}`);
@@ -135,7 +135,7 @@ export class AcademyPractice {
       gate: async () => this.inTheWay(startedMs) ?? (await (this.o.gpuBusy ?? defaultGpuBusy)()) ?? this.inTheWay(startedMs),
       now: () => new Date(), model: model!,
     };
-    const done = practiseFamily({ dataDir: this.o.dataDir, family, deps, limits: { maxTurns: limit('maxTurns'), maxMinutes: limit('maxMinutes') }, mayPromote: mode !== 'review' })
+    const done = practiseFamily({ dataDir: this.o.dataDir, family, deps, limits: { maxTurns: limit('maxTurns'), maxMinutes: limit('maxMinutes') }, mayPromote: mode !== 'review', ...(input.measure ? { measure: Math.min(10, Math.max(1, Math.floor(input.measure))) } : {}) })
       .then((report) => { this.last = report; this.writeReport(report); return report; })
       .finally(() => { this.running = null; });
     done.catch((err) => console.error(`[karkedikha-core ${new Date().toISOString()}] academy practice ${family.id} failed:`, err instanceof Error ? err.message : err));

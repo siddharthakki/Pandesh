@@ -13,7 +13,7 @@ import { beginPracticeTurn } from '../platform/skills/practiceTurns';
 import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillService';
 import { listLearned, rollbackLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily, type Exercise } from '../runtime/academyExercises';
-import { describeRun, practiseFamily, PRACTICE_TOOLS, type PracticeDeps, type TurnRecord } from '../runtime/academyPractice';
+import { callKinds, describeRun, practiseFamily, PRACTICE_TOOLS, type PracticeDeps, type TurnRecord } from '../runtime/academyPractice';
 import { AcademyPractice, cleanPractice, PRACTICE_ACTOR } from '../runtime/academyPracticeRunner';
 import { gpuBusyWith } from '../runtime/academyRoutine';
 import { learnFromAttempt, settleSkillUses } from '../runtime/skillLearning';
@@ -81,6 +81,53 @@ describe('exercises', () => {
     fs.writeFileSync(out, right.split('\n').slice(0, -1).join('\n')); expect(ex.check(p).ok).toBe(false);
     fs.writeFileSync(out, right); const src = (fs.readdirSync(p, { recursive: true }) as string[]).find((x) => x.endsWith('.txt'))!;
     fs.appendFileSync(path.join(p, src), 'x'); expect(ex.check(p).ok).toBe(false);
+  });
+});
+
+/** The report worked out from the files on disk alone, by the rules in readme.txt: nothing is taken from the generator. */
+function solveReport(p: string): string {
+  const rd = (f: string) => fs.readFileSync(path.join(p, f), 'utf8'); const de = (s: string) => Math.round(Number(s.replace(/\./g, '').replace(',', '.')) * 100); const en = (s: string) => Math.round(Number(s) * 100);
+  const M = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+  const costs = new Map<string, number>();
+  rd('costs/north.csv').split('\n').slice(1).forEach((l) => costs.set(l.split(',')[0]!, en(l.split(',')[1]!)));
+  rd('costs/south.txt').split('\n').slice(1).forEach((l) => costs.set(l.split(': ')[0]!, Math.round(Number(l.split(': ')[1]) * 100_000)));
+  const names = [...costs.keys()]; const by = (s: string) => names.find((n) => n.toLowerCase() === s.toLowerCase())!;
+  const fig = new Map<string, number>(); const no = new Map<string, number[]>(); const months: string[] = [];
+  const reject = (k: string, v: number) => no.set(k, [...(no.get(k) ?? []), v]);
+  for (const f of fs.readdirSync(path.join(p, 'sales')).filter((x) => !x.startsWith('old'))) {
+    const m = M.find((x) => f.startsWith(x.toLowerCase()))!; months.push(m);
+    for (const l of rd(`sales/${f}`).split('\n')) { const c = /^(\w+),(\d[\d.]*)$/.exec(l); const s = /^(\w+);([\d.,]+)$/.exec(l); const t = /^(\w+) reports ([\d.,]+) EUR/.exec(l); if (c) fig.set(`${by(c[1]!)}|${m}`, en(c[2]!)); else if (s) fig.set(`${by(s[1]!)}|${m}`, de(s[2]!)); else if (t) fig.set(`${by(t[1]!)}|${m}`, de(t[2]!)); }
+  }
+  months.sort((a, b) => M.indexOf(a) - M.indexOf(b));
+  const fixes = rd('corrections.txt').split('\n').flatMap((l) => { const x = /^(\S+): (\w+) (\w+) revenue corrected to ([\d.,]+) EUR/.exec(l); if (!x) return []; const g = x[1]!.includes('.'); return [{ day: g ? x[1]!.split('.').reverse().join('-') : x[1]!, k: `${x[2]}|${x[3]}`, v: g ? de(x[4]!) : en(x[4]!) }]; }).sort((a, b) => a.day.localeCompare(b.day));
+  for (const c of fixes) { reject(c.k, fig.get(c.k)!); fig.set(c.k, c.v); }
+  for (const l of rd('sales/old-export.csv').split('\n').slice(1)) { const [m, b, v] = l.split(','); if (fig.get(`${b}|${m}`) !== en(v!)) reject(`${b}|${m}`, en(v!)); }
+  const e = (c: number) => (c / 100).toFixed(2); const add = (l: number[]) => l.reduce((a, b) => a + b, 0); const row = (n: string) => months.map((m) => fig.get(`${n}|${m}`));
+  const rev = new Map(names.map((n) => [n, add(row(n).map((v) => v ?? 0))] as const)); const prof = names.map((n) => rev.get(n)! - costs.get(n)!); const R = add([...rev.values()]); const C = add([...costs.values()]);
+  return ['# Report', '## Revenue', `| Branch | ${months.join(' | ')} | Total |`, '|---|---|---|---|---|', ...names.map((n) => `| ${n} | ${row(n).map((v) => (v === undefined ? 'missing' : e(v))).join(' | ')} | ${e(rev.get(n)!)} |`), `| Total | ${months.map((m) => e(add(names.map((n) => fig.get(`${n}|${m}`) ?? 0)))).join(' | ')} | ${e(R)} |`,
+    '## Result', '| Branch | Revenue | Costs | Profit |', '|---|---|---|---|', ...names.map((n, i) => `| ${n} | ${e(rev.get(n)!)} | ${e(costs.get(n)!)} | ${e(prof[i]!)} |`), `| Total | ${e(R)} | ${e(C)} | ${e(R - C)} |`,
+    '## Conflicts', ...[...no].map(([k, v]) => `- ${k.replace('|', ' ')}: used ${e(fig.get(k)!)}, rejected ${v.map(e).join(', ')}`), '## Missing data', ...names.flatMap((n) => months.filter((m) => !fig.has(`${n}|${m}`)).map((m) => `- ${n} ${m}`)),
+    '## Summary', `Revenue ${e(R)}, costs ${e(C)}, profit ${e(R - C)}. Highest profit: ${names[prof.indexOf(Math.max(...prof))]}. Lowest profit: ${names[prof.indexOf(Math.min(...prof))]}.`].join('\n');
+}
+
+describe('the messy report', () => {
+  const F = exerciseFamily('messy-report')!;
+  const at = (seed: number) => { const p = fs.mkdtempSync(path.join(dir, 'rep-')); const ex = F.draw(seed); ex.setup(p); return { p, ex, put: (t: string) => { fs.writeFileSync(path.join(p, 'report.md'), t); return ex.check(p); } }; };
+  it('every draw can be solved from its files and the stated rules alone', () => {
+    for (const seed of [...F.train, ...F.holdout, ...F.confirm, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80]) { const { p, put } = at(seed); expect(put(solveReport(p)), String(seed)).toEqual({ ok: true, problems: [] }); }
+  });
+  it('is lenient about layout and strict about figures, conflicts, gaps and the summary', () => {
+    const { p, put } = at(72); const good = solveReport(p);
+    expect(put(good.replace(/(\d+)(\d{3}\.\d\d)/g, '$1,$2').replace(/\| Total/g, '| **Total**')).ok).toBe(true);
+    const total = /Revenue (\d+\.\d\d)/.exec(good)![1]!; const conflict = good.split('\n').find((l) => l.includes(': used '))!;
+    expect(put(good.replace('| missing |', '| 20000.00 |')).problems.join()).toMatch(/not called missing/);
+    expect(put(good.replace('| missing |', '| 0.00 |')).ok).toBe(false);
+    expect(put(good.replace(conflict, '')).problems.join()).toMatch(/Conflicts/);
+    expect(put(good.replace(conflict, conflict.replace(/, rejected.*/, ''))).problems.join()).toMatch(/every amount/);
+    expect(put(good.replace(`Revenue ${total},`, 'Revenue 1.00,')).problems.join()).toMatch(/Summary/);
+    expect(put(good.replace(/## Missing data\n.*/, '## Missing data\nnone')).problems.join()).toMatch(/Missing data/);
+    const cell = /\| (\d+\.\d\d) \|/.exec(good)![1]!; expect(put(good.replace(`| ${cell} |`, `| ${(Number(cell) + 0.01).toFixed(2)} |`)).ok).toBe(false);
+    put(good); fs.appendFileSync(path.join(p, 'corrections.txt'), ' '); expect(F.draw(72).check(p).problems.join()).toMatch(/was changed/);
   });
 });
 
@@ -166,6 +213,15 @@ describe('practise, decide, reuse', () => {
     expect(report).toMatchObject({ outcome: 'not_promoted', without: { pass: 5, n: 5 }, with: { pass: 5, n: 5 } });
     expect(listLearned(dir)[0]).toMatchObject({ location: 'draft', workflow: { practice: { status: 'rejected' } } });
     expect((await selectSkillsForTurn(dir, FAMILY.draw(77).prompt, { workspaceOpen: true, db }))?.ids ?? []).not.toContain('practice-compare-folders');
+  });
+  it('measuring runs throwaway draws without a skill and learns nothing', async () => {
+    const d = deps(({ n }) => n % 2 === 0); const r = await practiseFamily({ dataDir: dir, family: FAMILY, deps: d, limits: { maxTurns: 40, maxMinutes: 60 }, mayPromote: true, measure: 4 });
+    expect(r).toMatchObject({ outcome: 'only_measured', reason: '2 of 4 right without a skill' }); expect(d.asked).toHaveLength(0); expect(listLearned(dir)).toHaveLength(0);
+    const used = new Set([...FAMILY.train, ...FAMILY.holdout, ...FAMILY.confirm].map((s) => `compare-folders-${s}`)); expect(r.runs.some((x) => used.has(x.exercise))).toBe(false);
+  });
+  it('says where the calls went', () => {
+    const c = (tool: string, args: Record<string, unknown> = {}, status = 'succeeded') => ({ tool, args, status, effect: 'read', error: null });
+    expect(callKinds([c('read_file', { f: 1 }), c('read_file', { f: 1 }), c('calculate', { e: 1 }), c('write_file', { filePath: 'a.md', content: 1 }), c('write_file', { filePath: 'x/a.md', content: 2 }), c('read_file', { f: 2 }, 'failed'), c('update_plan')])).toEqual({ read: 1, compute: 1, write: 1, rewrite: 1, repeat: 1, failed: 1, other: 1 });
   });
   it('a nominated skill that fails on fresh tasks is not promoted', async () => {
     let lucky = true; const d = deps(({ candidate }) => candidate && lucky);

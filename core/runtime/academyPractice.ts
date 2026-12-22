@@ -22,12 +22,13 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { evaluateSteps, readCheckpoint } from './academy';
+import { CALIBRATE } from './academyExerciseKit';
 import { EXERCISE_FAMILIES, type Exercise, type ExerciseFamily } from './academyExercises';
 import { checkLesson, collisions, countPairs, creationStopped, existingPracticeSkill, judgePairs, LESSON_LIMITS, LESSON_SCHEMA, listCandidates, noteCandidate, PROMOTION_PAIRS, recordExam, refusesCandidate, savePracticeSkill, type Lesson } from '../platform/skills/practiceSkill';
 import { promoteLearned, type PracticeArm, type PracticePairs, type PracticeStatus, type WorkflowStep } from '../platform/skills/skillWorkflow';
 
 /** All a practice turn may use. Nothing here deletes, sends, runs a program or leaves the folder. */
-export const PRACTICE_TOOLS: ReadonlySet<string> = new Set(['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'find_duplicate_files', 'file_hash', 'write_file', 'move_file', 'copy_file', 'calculate', 'update_plan']);
+export const PRACTICE_TOOLS: ReadonlySet<string> = new Set(['read_file', 'list_directory', 'search_files', 'search_content', 'find_files', 'find_duplicate_files', 'file_hash', 'write_file', 'move_file', 'copy_file', 'calculate', 'prove_figures', 'update_plan']);
 
 export interface PracticeLimits { maxTurns: number; maxMinutes: number }
 export const DEFAULT_PRACTICE_LIMITS: PracticeLimits = { maxTurns: 24, maxMinutes: 60 };
@@ -47,7 +48,9 @@ export interface PracticeDeps {
   now(): Date;
 }
 
-export interface PracticeRun { exercise: string; phase: 'train' | Exam; arm: 'without' | 'with'; ok: boolean; problems: string[]; toolCalls: number; failedCalls: number; seconds: number; skills: string[]; attemptId: string }
+export interface PracticeRun { exercise: string; phase: 'train' | 'measure' | Exam; arm: 'without' | 'with'; ok: boolean; problems: string[]; toolCalls: number; failedCalls: number; calls: CallKinds; seconds: number; skills: string[]; attemptId: string }
+/** Where the calls of a run went. A rewrite is a second write to the same file; a repeat is a call made before with the same arguments. */
+export interface CallKinds { read: number; compute: number; write: number; rewrite: number; repeat: number; failed: number; other: number }
 export type Exam = 'holdout' | 'confirm';
 interface PracticeCheckpoint { inputs: string; exam: Exam; runs: PracticeRun[]; lesson: Lesson | null; skill: NonNullable<PracticeReport['skill']>; dir: string }
 
@@ -63,6 +66,22 @@ export interface PracticeReport {
 }
 
 const arm = (runs: readonly PracticeRun[]): PracticeArm => ({ pass: runs.filter((r) => r.ok).length, n: runs.length, toolCalls: runs.reduce((n, r) => n + r.toolCalls, 0), seconds: Math.round(runs.reduce((n, r) => n + r.seconds, 0)) });
+const COMPUTE = new Set(['calculate', 'prove_figures', 'file_hash', 'find_duplicate_files']);
+export function callKinds(calls: readonly TurnCall[]): CallKinds {
+  const n: CallKinds = { read: 0, compute: 0, write: 0, rewrite: 0, repeat: 0, failed: 0, other: 0 };
+  const seen = new Set<string>(); const written = new Set<string>();
+  for (const c of calls) {
+    const same = `${c.tool} ${JSON.stringify(c.args)}`; const again = seen.has(same); seen.add(same);
+    if (c.status !== 'succeeded') n.failed++;
+    else if (again) n.repeat++;
+    else if (c.tool === 'write_file') { const f = path.basename(String(c.args.filePath ?? '')).toLowerCase(); if (written.has(f)) n.rewrite++; else { written.add(f); n.write++; } }
+    else if (c.tool === 'move_file' || c.tool === 'copy_file') n.write++;
+    else if (COMPUTE.has(c.tool)) n.compute++;
+    else if (/^(?:read_file|list_directory|search_|find_)/.test(c.tool)) n.read++;
+    else n.other++;
+  }
+  return n;
+}
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** What the lesson writer sees of a run: the made-up goal, each call with its arguments, errors, and the check's findings. Never what a tool read. */
@@ -105,7 +124,7 @@ export function toolsOf(turn: TurnRecord): WorkflowStep[] {
   return [...seen.values()];
 }
 
-export async function practiseFamily(input: { dataDir: string; family: ExerciseFamily; deps: PracticeDeps; limits: PracticeLimits; /** False: a skill that passed both exams waits as a draft for the person. */ mayPromote: boolean; /** A draft someone else wrote (in the drafts folder, with its workflow.json): it takes the same exams, without training or a lesson. */ candidate?: { dir: string; skill: NonNullable<PracticeReport['skill']> }; families?: readonly ExerciseFamily[] }): Promise<PracticeReport> {
+export async function practiseFamily(input: { dataDir: string; family: ExerciseFamily; deps: PracticeDeps; limits: PracticeLimits; /** False: a skill that passed both exams waits as a draft for the person. */ mayPromote: boolean; /** A draft someone else wrote (in the drafts folder, with its workflow.json): it takes the same exams, without training or a lesson. */ /** Only measure: this many throwaway draws without a skill, nothing learned. */ measure?: number; candidate?: { dir: string; skill: NonNullable<PracticeReport['skill']> }; families?: readonly ExerciseFamily[] }): Promise<PracticeReport> {
   const { dataDir, family, deps, limits } = input;
   const started = deps.now(); const deadline = started.getTime() + limits.maxMinutes * 60_000;
   const runs: PracticeRun[] = []; const refusedLessons: string[] = [];
@@ -123,11 +142,15 @@ export async function practiseFamily(input: { dataDir: string; family: ExerciseF
       const turn = await deps.runTurn({ prompt: ex.prompt, folder: folder.path, candidate });
       if (turn.stopped) return turn.stopped;
       const check = ex.check(folder.path);
-      runs.push({ exercise: ex.id, phase, arm: which, ok: check.ok, problems: check.problems, toolCalls: turn.calls.length, failedCalls: turn.calls.filter((c) => c.status !== 'succeeded').length, seconds: turn.seconds, skills: turn.skills, attemptId: turn.attemptId });
+      runs.push({ exercise: ex.id, phase, arm: which, ok: check.ok, problems: check.problems, toolCalls: turn.calls.length, failedCalls: turn.calls.filter((c) => c.status !== 'succeeded').length, calls: callKinds(turn.calls), seconds: turn.seconds, skills: turn.skills, attemptId: turn.attemptId });
       return { turn, check };
     } finally { folder.remove(); }
   };
 
+  if (input.measure) {
+    for (const seed of CALIBRATE.slice(0, input.measure)) { const r = await run(family.draw(seed), 'measure', 'without', null); if (typeof r === 'string') return finish('stopped', r); }
+    return finish('only_measured', `${runs.filter((r) => r.ok).length} of ${runs.length} right without a skill`);
+  }
   const checkpointFile = path.join(dataDir, 'academy', `checkpoint-practice-${family.id}.json`);
   const tasksOf = (e: Exam) => (e === 'confirm' ? family.confirm : family.holdout).slice(0, PROMOTION_PAIRS).map((seed) => family.draw(seed));
   /** What an exam is about: the model, the tasks and the exact text of the draft. A draft that was edited after its nomination starts over. */
