@@ -150,10 +150,10 @@ export const UNBOXING_CSS = `
 .ub-card progress{display:block;width:100%;height:10px;margin:12px 0;appearance:none;border:0;border-radius:9px;overflow:hidden;background:rgba(150,175,255,.16)}
 .ub-card progress::-webkit-progress-bar{background:rgba(150,175,255,.16)}
 .ub-card progress::-webkit-progress-value{background:linear-gradient(90deg,var(--teal),var(--violet));border-radius:9px;transition:width .6s}
-.ub-total{display:flex;align-items:flex-end;gap:12px;margin-bottom:8px}.ub-pull{position:relative;flex:1;padding:62px 62px 0 0}.ub-card .ub-pull progress{margin:0}
-.ub-tug{position:absolute;bottom:-5px;width:62px;height:74px;opacity:0;transition:left .6s,opacity .5s}.ub-tug.is-here{opacity:1}.ub-tug canvas{position:absolute;inset:0;width:100%;height:100%}
-.ub-tug i{position:absolute;left:0;bottom:22px;width:26px;height:2px;border-radius:2px;background:linear-gradient(90deg,var(--violet),#e6c98a);transform:rotate(-32deg);transform-origin:0 100%;bottom:9px}.m-full .ub-tug.is-here i{animation:ub-taut .5s ease-in-out infinite}
-@keyframes ub-taut{50%{transform:rotate(-29deg) scaleX(1.05)}}
+.ub-total{display:flex;align-items:flex-end;gap:12px;margin-bottom:8px}.ub-pull{position:relative;flex:1;padding:76px 74px 0 0}.ub-card .ub-pull progress{margin:0}
+.ub-tug{position:absolute;bottom:-7px;width:74px;height:100px;opacity:0;transition:left .6s,opacity .5s}.ub-tug.is-here{opacity:1}.ub-tug canvas{position:absolute;left:-13px;bottom:0;width:100px;height:100px}
+.ub-tug i{position:absolute;left:0;bottom:22px;width:34px;height:2px;border-radius:2px;background:linear-gradient(90deg,var(--violet),#e6c98a);transform:rotate(-36deg);transform-origin:0 100%;bottom:9px}.m-full .ub-tug.is-here i{animation:ub-taut .5s ease-in-out infinite}
+@keyframes ub-taut{50%{transform:rotate(-33deg) scaleX(1.05)}}
 .ub-total>span{line-height:1}
 .ub-total>span{min-width:3.2em;text-align:right;color:var(--ink);font-variant-numeric:tabular-nums}
 .ub-card .ub-count{font-size:13px;margin:0 0 8px;font-variant-numeric:tabular-nums}

@@ -123,7 +123,7 @@ export function TugPanda({ percent, motion }: { percent: number; motion: Motion 
     })();
     return () => { live = false; engine.current?.dispose(); engine.current = null; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  return <div className={`ub-tug${here ? ' is-here' : ''}`} style={{ left: `calc((100% - 62px) * ${Math.max(0, Math.min(100, percent)) / 100})` }} aria-hidden="true"><i /><canvas ref={canvas} /></div>;
+  return <div className={`ub-tug${here ? ' is-here' : ''}`} style={{ left: `calc((100% - 74px) * ${Math.max(0, Math.min(100, percent)) / 100})` }} aria-hidden="true"><i /><canvas ref={canvas} /></div>;
 }
 
 /** The same #21 as a picture, for a PC that cannot show him in 3D. Without his picture there is only the light: never another panda. */

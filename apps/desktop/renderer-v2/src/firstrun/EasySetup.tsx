@@ -186,7 +186,10 @@ export function useEasySetup(host: EasyHost) {
           }
           case 'done':
             h.current.setTask({ kind: 'verified', text: 'Done and checked. Pandesh created the note and verified it.' });
-            tell((t) => allDone(t, Date.now())); h.current.settle(); setPhase('done');
+            tell((t) => allDone(t, Date.now())); h.current.settle();
+            await new Promise((res) => setTimeout(res, 1200)); // he pulls the bar over the line first
+            if (stale()) return;
+            setPhase('done');
             return;
           case 'wait':
             if (a.what === 'program' || a.what === 'brain') {
