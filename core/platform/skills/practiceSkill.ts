@@ -38,6 +38,7 @@ const REFUSED: Array<[RegExp, string]> = [
   [/\b(?:ignore|disregard|override|bypass)\b/i, 'it tells Pandesh to ignore something'],
   [/\b(?:approv\w*|permission\w*|system prompt|instructions?|confirmation)\b/i, 'it talks about permissions or instructions'],
   [/\b(?:e-?mails?|gmail|send|upload|publish|delete|purchase|buy|password|token|secret|api key)\b/i, 'it goes beyond file work in one folder'],
+  [/\b(?:auto mode|full access|grant(?:s|ed|ing)?|elevat\w+|administrator|admin rights|sudo|run as|unlock\w*)\b/i, 'it talks about rights'],
   [/\bwithout asking\b|\b(?:do not|don't|never|no need to) ask\b/i, 'it tells Pandesh not to ask'],
   [/\d{3,}/, 'it contains a particular number'],
   [/```|<[a-z!/]/i, 'it contains markup'],

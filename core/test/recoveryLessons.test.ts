@@ -13,6 +13,7 @@ import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillSe
 import { listLearned } from '../platform/skills/skillWorkflow';
 import { EXERCISE_FAMILIES, exerciseFamily } from '../runtime/academyExercises';
 import { practiseFamily, type PracticeDeps } from '../runtime/academyPractice';
+import { checkLesson } from '../platform/skills/practiceSkill';
 import { callError, TASK_WORDS } from '../runtime/recoveryLessons';
 import { DAILY_CAP, learnFromAttempt, learnFromJob } from '../runtime/skillLearning';
 import { getTurnReceipt, saveTurnReceipt, type ReceiptState, type TurnReceipt } from '../runtime/turnReceipt';
@@ -20,7 +21,8 @@ import { getTurnReceipt, saveTurnReceipt, type ReceiptState, type TurnReceipt } 
 let dir: string; let db: CoreDatabase; let conversation: string; let clock = 0; let n = 0;
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recovery-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; resetSkillCache();
-  setSkillLearningMode(db, 'auto_low_risk', 'test'); conversation = newChat(); clock = Date.parse('2026-12-22T10:00:00Z');
+  for (const { name } of db.all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'attempt_contexts'")) db.run(`DROP TRIGGER ${name}`); // the bench writes its own conditions
+  setSkillLearningMode(db, 'auto_low_risk', 'test'); conversation = newChat(); last = null; clock = Date.parse('2026-12-22T10:00:00Z');
 });
 afterEach(() => { db.close(); resetSkillCache(); fs.rmSync(dir, { recursive: true, force: true }); });
 const newChat = () => createConversation(db, { mode: 'saath_kar', actor: 'user', title: 't' }).id;
@@ -28,25 +30,37 @@ const newChat = () => createConversation(db, { mode: 'saath_kar', actor: 'user',
 const PARTICULAR = 'Kowalczyk-7731';
 const REQ = `Compare the two folders in C:\\Users\\Kowalczyk\\books and write the differences for ${PARTICULAR} to result.csv`;
 type Call = [tool: string, status: string, effect: string, args: Record<string, unknown>, result?: string, agentId?: string];
-interface Turn { state?: ReceiptState; message?: string; calls: Call[]; over?: (r: TurnReceipt) => void; broke?: string }
+interface Turn { state?: ReceiptState; message?: string; calls: Call[]; over?: (r: TurnReceipt) => void; broke?: string; /** The attempt this one retries; by default the last one in this chat with the same message. */ after?: string | null; ctx?: Record<string, unknown>; model?: string; person?: boolean; refs?: Array<Array<{ kind: string; id: string; role: string }>> }
+const CTX = { workspaceRoot: 'C:\\w', selectedProvider: 'ollama', selectedModel: 'local-test', permittedCapabilities: '{"allowedTools":["read_file"]}', approvalPolicy: '{"permission":{"mode":"ask","frozenAt":"x"}}', retryGuidance: null as string | null };
+let last: { id: string; requestId: string; message: string; conversation: string } | null = null;
 
 /** One finished turn in the current conversation, with its journal and its stored receipt. */
-function turn({ state = 'VERIFIED', message = REQ, calls, over, broke }: Turn): string {
+function turn({ state = 'VERIFIED', message = REQ, calls, over, broke, after, ctx, model = 'local-test', person, refs }: Turn): string {
   clock += 60_000; const at = new Date(clock).toISOString();
-  const req = createRequest(db, { clientId: 'desktop', conversationId: conversation, currentMessage: message, requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt', contextPolicy: {}, correlationId: `c${n}`, idempotencyKey: `k${n++}`, actor: 'user' } as never);
-  const id = createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'user' }).id;
+  const prior = after === null ? null : after ? db.get<{ id: string; requestId: string }>('SELECT id, requestId FROM attempts WHERE id = ?', [after])! : last && last.conversation === conversation && last.message === message ? last : null;
+  const req = prior ? { id: prior.requestId } : createRequest(db, { clientId: 'desktop', conversationId: conversation, currentMessage: message, requestedMode: 'saath_kar', resolvedMode: 'saath_kar', routeReason: 'user_prompt', contextPolicy: {}, correlationId: `c${n}`, idempotencyKey: `k${n++}`, actor: 'user' } as never);
+  const id = prior ? `att_retry_${n++}` : createAttempt(db, { requestId: req.id, kind: 'saath_kar', actor: 'user' }).id;
+  if (prior) db.run("INSERT INTO attempts (id, requestId, kind, status, createdAt, updatedAt, revision) VALUES (?, ?, 'saath_kar', 'completed', ?, ?, 1)", [id, req.id, at, at]);
+  db.run('UPDATE attempts SET predecessorAttemptId = ?, createdAt = ?, startedAt = ? WHERE id = ?', [prior?.id ?? null, at, at, id]);
+  if (!prior) db.run('UPDATE requests SET createdAt = ?, toolPermissionPolicy = ? WHERE id = ?', [at, person ? '{"personOrigin":true}' : '{}', req.id]);
+  last = { id, requestId: req.id, message, conversation };
   if (broke) db.run('UPDATE attempts SET failureReason = ? WHERE id = ?', [broke, id]);
   db.run('PRAGMA foreign_keys = OFF');
-  for (const [tool, status, effect, args, result = '', agentId = null] of calls) db.run('INSERT INTO tool_execution_journal (invocationId, conversationId, requestId, attemptId, agentId, toolName, status, effect, argsJson, resultText, startedAt, endedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [`inv_${n++}`, conversation, req.id, id, agentId, tool, status, effect, JSON.stringify(args), result, at, at]);
+  const c = { ...CTX, ...ctx };
+  db.run('DELETE FROM attempt_contexts WHERE attemptId = ?', [id]);
+  if (ctx?.missing !== true) db.run("INSERT INTO attempt_contexts (id, contextIdentity, requestId, attemptId, resolvedMode, workspaceRoot, taskInput, selectedProvider, selectedModel, permittedCapabilities, approvalPolicy, schemaVersion, createdAt, contextHash, retryGuidance) VALUES (?, 'c', ?, ?, 'saath_kar', ?, '', ?, ?, ?, ?, 1, ?, '', ?)", [`ctx_${id}`, req.id, id, c.workspaceRoot, c.selectedProvider, c.selectedModel, c.permittedCapabilities, c.approvalPolicy, at, c.retryGuidance]);
+  answered(id, model, 'succeeded');
+  calls.forEach(([tool, status, effect, args, result = '', agentId = null], i) => { const t = new Date(clock + (i + 1) * 1_000).toISOString(); db.run('INSERT INTO tool_execution_journal (invocationId, conversationId, requestId, attemptId, agentId, toolName, status, effect, argsJson, resultText, startedAt, endedAt, refsJson) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [`inv_${n++}`, conversation, req.id, id, agentId, tool, status, effect, JSON.stringify(args), result, t, t, JSON.stringify(refs?.[i] ?? [])]); });
   db.run('PRAGMA foreign_keys = ON');
   const receipt: TurnReceipt = {
-    schemaVersion: 1, attemptId: id, requestId: req.id, conversationId: conversation, state, judgedState: 'x', cause: 'x', reason: 'x', judgedAt: at,
-    dimensions: { completion: { result: 'met', reason: '' }, correctness: { result: 'confirmed', checks: [] }, scope: { result: 'within', extras: [], pending: [] }, honesty: { result: 'consistent', withheldClaims: 0, leadLine: false } },
+    schemaVersion: 1, attemptId: id, requestId: req.id, conversationId: conversation, state, judgedState: 'x', cause: 'x', reason: 'x', judgedAt: new Date(clock + 30_000).toISOString(),
+    dimensions: { completion: { result: 'met', reason: '' }, correctness: { result: 'confirmed', checks: [] }, scope: { result: 'within', extras: [], pending: [] }, honesty: { result: 'consistent', withheldClaims: 0, leadLine: false } }, // judged when the last call is over
     evidence: { objective: '', toolCalls: [], filesRead: [], filesCreated: [], filesModified: [], appsTouched: [], externalActions: [], approvals: [], unfinished: [] },
   };
   over?.(receipt); saveTurnReceipt(db, receipt, null);
   return id;
 }
+function answered(attemptId: string, model: string, status: string, at = clock + 500): void { const t = new Date(at).toISOString(); db.run('INSERT INTO model_invocations (id, attemptId, requestedProvider, requestedModel, policyProvider, policyModel, actualProvider, actualModel, status, startedAt, endedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [`minv_${n++}`, attemptId, 'ollama', model, 'ollama', model, 'ollama', model, status, t, t]); }
 const learn = (attemptId: string, message = REQ) => learnFromAttempt({ db, dataDir: dir, attemptId, requestText: message, receipt: getTurnReceipt(db, attemptId), local: true, chief: true, model: 'local-test', now: new Date(clock) });
 const lessons = () => listLearned(dir).filter((l) => l.workflow.provenance.origin === 'recovery');
 const text = () => fs.readFileSync(path.join(lessons()[0]!.dir, 'SKILL.md'), 'utf8');
@@ -77,15 +91,10 @@ describe('a lesson from a turn that went wrong and then right', () => {
   it('a missing file, a wider reach and an unfinished task teach from the receipt', () => {
     const cases: Array<[Turn, RegExp]> = [
       [{ state: 'PARTIAL', calls: RIGHT, over: (r) => { r.evidence.deliverables = { expected: ['a', 'b'], present: ['a'], missing: [PARTICULAR] }; } }, /compare the list of files that were asked for/],
-      [{ state: 'OUT_OF_SCOPE', calls: RIGHT, over: (r) => { r.dimensions.scope.result = 'exceeded'; } }, /only the files and folders that the request names/],
+      [{ state: 'OUT_OF_SCOPE', calls: RIGHT, over: (r) => { r.dimensions.scope = { result: 'exceeded', extras: [{ kind: 'read', tool: 'read', target: `C:\\w\\${PARTICULAR}.txt`, reason: 'x', decidedBy: 'model' }], pending: [] }; } }, /only the files and folders that the request names/],
       [{ state: 'PARTIAL', calls: [RIGHT[0]!] }, /Do the step that makes the result \(write_file\)/],
     ];
-    for (const [bad, expected] of cases) { conversation = newChat(); fs.rmSync(path.join(dir, 'skill-proposals'), { recursive: true, force: true }); turn(bad); expect(learn(turn({ calls: RIGHT })).lesson).toBeTruthy(); expect(text()).toMatch(expected); expect(text()).not.toContain(PARTICULAR); }
-  });
-  it('a correction in other words counts when it changes the file the first turn got wrong', () => {
-    const file = (r: TurnReceipt) => { r.evidence.filesCreated = ['C:\\w\\result.csv']; };
-    turn({ state: 'UNVERIFIED', calls: [GUESSED], over: (r) => { file(r); r.dimensions.correctness.result = 'contradicted'; } });
-    const fix = 'No, that is not right, look again'; expect(learn(turn({ message: fix, calls: RIGHT, over: file }), fix).lesson).toBeTruthy();
+    for (const [bad, expected] of cases) { conversation = newChat(); fs.rmSync(path.join(dir, 'skill-proposals'), { recursive: true, force: true }); turn(bad); expect(learn(turn({ calls: RIGHT, over: (r) => { r.evidence.deliverables = { expected: ['a', PARTICULAR], present: ['a', PARTICULAR], missing: [] }; } })).lesson).toBeTruthy(); expect(text()).toMatch(expected); expect(text()).not.toContain(PARTICULAR); }
   });
   it('the same lesson again only counts, and the same attempt counts once', () => {
     let last = ''; for (let i = 0; i < 2; i++) { conversation = newChat(); turn({ state: 'FAILED', calls: [GUESSED] }); last = turn({ calls: RIGHT }); learn(last); }
@@ -108,6 +117,7 @@ describe('no lesson', () => {
   it('from a turn that broke off', () => { none({ state: 'FAILED', calls: [GUESSED], broke: 'model backend error' }, /technical/); });
   it('when the records do not show the difference', () => { none({ state: 'FAILED', calls: RIGHT }, /do not show/); });
   it('from a repair inside a turn in which something was refused', () => { none(null, /nothing went wrong/, { calls: [GUESSED, ['write_file', 'failed', 'created', {}, 'outside the selected folder'], ...RIGHT] }); });
+  it('the very same call that simply worked later', () => { none({ state: 'FAILED', calls: [GUESSED] }, /very same call/, { calls: [RIGHT[0]!, ['read_file', 'succeeded', 'read', GUESSED[3]], RIGHT[2]!] }); });
   it('when nothing went wrong, or it was another request', () => { none(null, /nothing went wrong/); conversation = newChat(); none({ state: 'FAILED', message: 'Plan a birthday party for my sister', calls: [GUESSED] }, /nothing went wrong/); });
   it('when the turn before was verified', () => { none({ calls: RIGHT }, /already verified/); });
   it('from delegated work', () => { none({ state: 'FAILED', calls: [[...GUESSED.slice(0, 5), 'agent_x'] as Call] }, /delegated/); });
@@ -124,6 +134,54 @@ it('an error is sorted by Core, a refusal before anything else', () => {
   expect(callError('failed', 'ENOENT: no such file')).toBe('not_found'); expect(callError('failed', 'not found or not allowed')).toBe('refused');
   expect(callError('failed', 'path is required')).toBe('arguments'); expect(callError('failed', 'hm')).toBe('unknown'); expect(callError('declined', '')).toBe('refused');
   expect(TASK_WORDS.has('compare')).toBe(true);
+});
+
+describe('the later attempt must be a recorded successor under the same conditions', () => {
+  const BAD: Turn = { state: 'FAILED', calls: [GUESSED] };
+  /** The pair that does teach; each case changes one thing about it. */
+  const pair = (bad: Partial<Turn>, good: Partial<Turn>, between?: (bad: string) => void) => { const b = turn({ ...BAD, ...bad }); between?.(b); return learn(turn({ calls: RIGHT, ...good }), good.message); };
+  const nothing = (out: ReturnType<typeof learn>, why: RegExp) => { expect(out.lesson).toBeUndefined(); expect(out.noLesson).toMatch(why); expect(lessons()).toHaveLength(0); };
+  it('teaches when only the way of working differs', () => { expect(pair({}, {}).lesson).toMatchObject({ action: 'created' }); expect(lessons()[0]!.location).toBe('draft'); });
+  it('not a recorded successor: the same words asked again', () => { nothing(pair({}, { after: null }), /nothing went wrong/); });
+  it('another objective in the same line', () => { const b = turn(BAD); const m = 'Compare the two folders and write a report on the differences'; const g = turn({ message: m, calls: RIGHT, after: null }); db.run('UPDATE attempts SET predecessorAttemptId = ? WHERE id = ?', [b, g]); nothing(learn(g, m), /another objective/); });
+  it('another folder (scope)', () => { nothing(pair({}, { ctx: { workspaceRoot: 'D:\\other' } }), /different folders/); });
+  it('other rights: tools', () => { nothing(pair({}, { ctx: { permittedCapabilities: '{"allowedTools":["read_file","run_command"]}' } }), /other rights/); });
+  it('other rights: mode; when they were frozen does not matter', () => { nothing(pair({}, { ctx: { approvalPolicy: '{"permission":{"mode":"auto","frozenAt":"x"}}' } }), /other rights/); conversation = newChat(); expect(pair({}, { ctx: { approvalPolicy: '{"permission":{"frozenAt":"y","mode":"ask"}}' } }).lesson).toBeTruthy(); });
+  it('a permission given in between', () => { nothing(pair({}, {}, () => db.run("INSERT INTO standing_authorizations (id, conversationId, workspaceRoot, categoriesJson, createdAt, createdBy, expiresAt) VALUES ('s', ?, 'C:\\w', '[]', ?, 'user', '2027-01-01T00:00:00Z')", [conversation, new Date(clock + 40_000).toISOString()])), /permission was given/); });
+  it('the permission mode changed in between', () => { nothing(pair({}, {}, () => db.run("INSERT OR REPLACE INTO conversation_permission_modes (conversationId, mode, updatedAt, updatedBy) VALUES (?, 'auto', ?, 'user')", [conversation, new Date(clock + 40_000).toISOString()])), /permission mode/); });
+  it('another model, chosen or as a stand-in', () => { nothing(pair({}, { ctx: { selectedModel: 'bigger' }, model: 'bigger' }), /another model/); conversation = newChat(); nothing(pair({}, { model: 'stand-in' }), /another model/); });
+  it('a model that did not answer and came back', () => { nothing(pair({}, {}, (b) => answered(b, 'local-test', 'failed')), /came back/); });
+  it('a server that came back', () => { nothing(pair({ calls: [GUESSED, ['search_files', 'failed', 'read', {}, 'fetch failed ECONNRESET']] }, {}), /technical fault/); });
+  it('help from the person: guidance with the retry, or a message in between', () => { nothing(pair({}, { ctx: { retryGuidance: 'Look in the other folder first' } }), /said how/); conversation = newChat(); nothing(pair({}, {}, (b) => { const l = last; turn({ message: 'It is in the archive', person: true, calls: [], after: null }); last = l; expect(b).toBeTruthy(); }), /wrote something/); });
+  it('conditions that were not recorded', () => { nothing(pair({ ctx: { missing: true } }, {}), /not recorded/); });
+  it('a check the later turn was not put to, or a file it was not asked for', () => {
+    const failing = (r: TurnReceipt) => { r.dimensions.correctness = { result: 'contradicted', checks: [{ tool: 'write_file', name: 'texts_saved', ok: false }] }; };
+    nothing(pair({ over: failing }, {}), /not put to the check/); conversation = newChat();
+    expect(pair({ over: failing }, { over: (r) => { r.dimensions.correctness.checks = [{ tool: 'write_file', name: 'texts_saved', ok: true }]; } }).lesson).toBeTruthy(); fs.rmSync(path.join(dir, 'skill-proposals'), { recursive: true });
+    conversation = newChat(); nothing(pair({ state: 'PARTIAL', over: (r) => { r.evidence.deliverables = { expected: ['a'], present: [], missing: ['a'] }; } }, {}), /not asked for the file/);
+  });
+  it('the same reach, only judged differently', () => { const file = 'C:\\w\\x.txt'; nothing(pair({ state: 'OUT_OF_SCOPE', calls: RIGHT, over: (r) => { r.dimensions.scope = { result: 'exceeded', extras: [{ kind: 'read', tool: 'read', target: file, reason: 'x', decidedBy: 'model' }], pending: [] }; } }, { over: (r) => { r.evidence.filesRead = [file]; } }), /do not show/); });
+  describe('files', () => {
+    const file = () => path.join(dir, 'input.txt'); const read = () => [[], [{ kind: 'file', id: file(), role: 'read' }], []];
+    const stamp = (ms: number) => fs.utimesSync(file(), new Date(ms), new Date(ms));
+    beforeEach(() => { clock = Date.now() + 3_600_000; fs.writeFileSync(file(), 'x'); }); // made before the first attempt
+    it('untouched: teaches', () => { expect(pair({}, { refs: read() }).lesson).toBeTruthy(); });
+    it('changed by someone else in between', () => { nothing(pair({}, { refs: read() }, () => stamp(clock + 40_000)), /changed by someone else/); });
+    it('gone afterwards', () => { nothing(pair({}, { refs: read() }, () => fs.rmSync(file())), /is gone/); });
+    it('changed by Pandesh itself: teaches', () => { expect(pair({}, { refs: [[], read()[1]!, [{ kind: 'file', id: file(), role: 'modified' }]] }, () => stamp(clock + 40_000)).lesson).toBeTruthy(); });
+  });
+  it('the same inside one turn: rights, person, service and test file', () => {
+    const ok: Call[] = [GUESSED, ...RIGHT]; const at = (ms: number) => new Date(clock + 60_000 + ms).toISOString();
+    db.run("INSERT INTO standing_authorizations (id, conversationId, workspaceRoot, categoriesJson, createdAt, createdBy, expiresAt) VALUES ('s', ?, 'C:\\w', '[]', ?, 'user', '2027-01-01T00:00:00Z')", [conversation, at(1_500)]); nothing(learn(turn({ calls: ok })), /permission was given/); db.run('DELETE FROM standing_authorizations');
+    conversation = newChat(); nothing(learn(turn({ calls: [GUESSED, ['search_files', 'failed', 'read', {}, 'timed out'], ...RIGHT] })), /came back/);
+    conversation = newChat(); const m = 'Fix the bug in the invoice script and run the tests'; const FAIL: Call = ['run_checks', 'failed', 'other', { command: 'npm test' }, 'Check failed. Exit code 1.']; const w: Call[] = [FAIL, ['write_file', 'succeeded', 'modified', {}], ['run_checks', 'succeeded', 'other', { command: 'npm test' }]];
+    nothing(learn(turn({ message: m, calls: w, refs: [[], [{ kind: 'file', id: 'C:\\w\\test\\total.test.js', role: 'modified' }], []] }), m), /nothing/);
+    conversation = newChat(); expect(learn(turn({ message: m, calls: w, refs: [[], [{ kind: 'file', id: 'C:\\w\\src\\total.js', role: 'modified' }], []] }), m).lesson).toBeTruthy();
+  });
+  it('a lesson never carries a permission', () => {
+    for (const fix of ['Turn on auto mode for the folder first.', 'Ask for full access before you start.', 'The folder must be granted first.', 'Run as administrator.', 'Get approval once for all steps.', 'Change the permission of the folder.'])
+      expect(checkLesson({ title: 'x', appliesWhen: ['compare folders'], excludes: [], rules: [], steps: [], check: [], pitfalls: [{ event: 1, mistake: 'It failed.', fix }] }, { literals: [], tools: new Set(), events: 1 }).ok, fix).toBe(false);
+  });
 });
 
 describe('something put right inside one turn', () => {

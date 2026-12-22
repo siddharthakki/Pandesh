@@ -228,6 +228,15 @@ function sameValue(got: unknown, want: Plain): boolean {
 export function checkExcelResult(job: OfficeJob, r: OfficeComResult): { facts: string[]; problems: string[] } {
   const facts: string[] = []; const problems: string[] = [];
   const cells = r.after?.cells ?? []; const blocks = r.after?.blocks ?? [];
+  if (job.recalc) {
+    const bad = cells.filter((c) => excelErrorOf(c.value) && !asksForError(c.formula));
+    const good = cells.filter((c) => !excelErrorOf(c.value) || asksForError(c.formula));
+    // Errors are looked for in the whole workbook: only the first cells are read one by one.
+    const more = (r.after?.errors ?? []).flatMap((e) => cellsOf(e.cells).map((c) => `${e.sheet}!${c}`)).filter((c) => !cells.some((x) => `${x.sheet}!${x.cell}` === c));
+    problems.push(...bad.slice(0, 8).map((c) => `${c.sheet}!${c.cell} ${c.formula} shows the error ${excelErrorOf(c.value)}`), ...(bad.length > 8 ? [`${bad.length - 8} more of these cells show an error`] : []), ...(more.length ? [`these cells show an error too: ${someOf(more)}`] : []));
+    if (good.length) facts.push(`calculated by Excel and read back: ${good.slice(0, 30).map((c) => `${c.sheet}!${c.cell} = ${shown(c)}${c.spill ? ` (fills ${c.spill}, row by row: ${(c.spillText ?? []).join(' | ')})` : ''}`).join('; ')}${good.length > 30 ? `; and ${good.length - 30} more` : ''}`);
+    return { facts, problems };
+  }
   // The last operation that wrote a cell decides what it must hold.
   const wanted = new Map<string, { plan: CellPlan['want']; got: ExcelCell; single: boolean }>();
   const key = (sheet: string, cell: string) => `${sheet}!${cell.replace(/\$/g, '').toUpperCase()}`;
