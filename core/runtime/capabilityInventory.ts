@@ -151,6 +151,11 @@ const RECOMMEND_FOR: Partial<Record<CapabilityKey, string>> = {
   pdf_text: 'poppler', office_documents: 'libreoffice', archives: '7zip',
 };
 
+/** The one way Pandesh asks winget for a package: exact id, no prompts. Shared by pc_install_utility and the first-run engine install. */
+export function wingetInstallArgs(packageId: string): string[] {
+  return ['install', '--id', packageId, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'];
+}
+
 export interface ExecResult { code: number | null; stdout: string; stderr: string }
 export type ExecRunner = (file: string, args: string[], timeoutMs: number) => Promise<ExecResult>;
 
@@ -533,7 +538,7 @@ export function createCapabilityInventoryAdapter(deps: InventoryProbeDeps): Gove
     if (!rec) return failed(`"${utility}" is not one of the utilities Pandesh can install (${Object.keys(INSTALLABLE_UTILITIES).join(', ')}).`, 'install_not_vetted');
     const winget = resolveExecutable(['winget'], deps.env ?? process.env);
     if (!winget) return failed('winget is not available on this PC, so nothing was installed.', 'install_unavailable');
-    const r = await (deps.exec ?? defaultExec)(winget, ['install', '--id', rec.wingetId, '--exact', '--silent', '--accept-package-agreements', '--accept-source-agreements', '--disable-interactivity'], 15 * 60_000);
+    const r = await (deps.exec ?? defaultExec)(winget, wingetInstallArgs(rec.wingetId), 15 * 60_000);
     const inv = await probeCapabilityInventory(deps, { refresh: true });
     const now = inv.capabilities.find((c) => c.key === rec.capability);
     const tail = `${r.stdout}\n${r.stderr}`.trim().split(/\r?\n/).slice(-6).join('\n');
