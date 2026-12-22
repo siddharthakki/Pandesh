@@ -7138,7 +7138,7 @@ ${memoryWriteRulesText}` : '';
     try {
       // "Use the skill X" (spoken or typed) applies to this conversation's next turn only: reading it clears it.
       const forcedSkill = !agentScope || agentScope.agentId === 'chief' ? takeNextTurnSkill(db, conversationId || null) : null;
-      const skillSel = await selectSkillsForTurn(ctx.dataDir, requestText, { workspaceOpen: Boolean(ctx.workspaceRoot), db, forceId: forcedSkill });
+      const skillSel = await selectSkillsForTurn(ctx.dataDir, requestText, { workspaceOpen: Boolean(ctx.workspaceRoot), db, forceId: forcedSkill, attemptId });
       if (skillSel) {
         skillGuidance = skillSel.guidance;
         for (const skillId of skillSel.ids) skillsUsedThisTurn.add(skillId);

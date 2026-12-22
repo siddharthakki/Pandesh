@@ -247,6 +247,14 @@ describe('learning modes', () => {
     expect((await acceptPromotion({ db, dataDir: dir, id: out.save!.id })).ok).toBe(true);
     expect(fs.existsSync(path.join(dir, 'skills', out.save!.id, 'SKILL.md'))).toBe(true);
   });
+  it('auto_low_risk never turns a one-step skill on by itself: the person is asked', () => {
+    setSkillLearningMode(db, 'auto_low_risk', 'test');
+    const made = (n: string) => ({ filesCreated: [path.join(ws, n)] }); const book: Row = ['create_office_document', 'succeeded', 'created', { template: 'x', outputPath: 'y' }];
+    const one = turn('Build the quarterly workbook', [book]);
+    expect(learn(one.attemptId, { requestText: 'Build the quarterly workbook', receipt: receipt(one.attemptId, 'VERIFIED', made('a.xlsx')) })).toMatchObject({ learned: true, promotion: 'card' });
+    const two = turn('List the folder and summarise it in a presentation', [THREE[0]!, book]);
+    expect(learn(two.attemptId, { requestText: 'List the folder and summarise it in a presentation', receipt: receipt(two.attemptId, 'VERIFIED', made('b.pptx')) }).promotion).toBe('auto');
+  });
   it('auto_low_risk still asks when a step is external, consequential, or leaves the folder', () => {
     setSkillLearningMode(db, 'auto_low_risk', 'test');
     const mail = turn('Send the weekly summary mail', [['list_directory', 'succeeded', 'read', { path: 'ws' }], ['write_file'], ['gmail_send_draft', 'succeeded', 'created']]);
