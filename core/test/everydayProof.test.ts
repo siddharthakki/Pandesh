@@ -11,6 +11,7 @@ import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { coversRequest, verifyOfficeFile, xmlText } from '../runtime/callVerifiers';
+import { launchApp } from '../runtime/appLaunch';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 import { writeDocx, writeXlsx } from '../runtime/officeDocuments';
 import { asksOnlyToOpen, contentAsStated, scheduleObjective, statedCells, statedContent, verifyAppWindow, verifyDownload, verifyOfficeRequest } from '../runtime/resultVerifiers';
@@ -204,6 +205,26 @@ describe('opened apps', () => {
     expect(verifyAppWindow(['chrome.exe'], before, w(4, [1, 'pandesh'], [2, 'chrome'], [4, 'notepad']), true)).toBeUndefined();
     expect(verifyAppWindow(['chrome.exe'], null, before, true)).toBeUndefined();
   });
+  it('watches for the window during the launch: no wait of its own, and none for a process that will not come', async () => {
+    const notepad = { ok: true, builtin: true, name: 'Notepad', start: 'notepad.exe', process: 'notepad.exe' } as const;
+    const open = async (running: number, answer: (since: unknown) => Promise<ReturnType<typeof w> | null>, waitMs = 8_000) => {
+      let started = false; const reads: unknown[] = []; const t = Date.now();
+      const r = await launchApp(notepad, { start: () => { started = true; }, count: async () => running + (started && !running ? 1 : 0), waitMs, windows: async (wait) => { reads.push(wait); return wait ? answer(wait.since) : w(1, [1, 'pandesh'], [2, 'notepad']); } });
+      return { ...r, ms: Date.now() - t, reads };
+    };
+    const fresh = await open(0, async () => w(5, [5, 'notepad']));
+    expect(fresh).toMatchObject({ opened: true, window: { ok: true, checks: [{ name: 'new_window_of_the_app' }] } });
+    expect(fresh.reads).toHaveLength(1); // nothing to read before: it was not running
+    const again = await open(1, async () => w(6, [1, 'pandesh'], [2, 'notepad'], [6, 'notepad']));
+    expect(again.ms).toBeLessThan(2_000);
+    expect(again.text).toMatch(/already running; a new window of it is open now/);
+    const none = await open(1, async () => w(1, [1, 'pandesh'], [2, 'notepad']), 600);
+    expect(none.window).toBeUndefined();
+    expect(none.text).toMatch(/Say it was already open/);
+    const slow = await open(0, () => new Promise((r) => setTimeout(() => r(w(5, [5, 'notepad'])), 4_000)));
+    expect(slow.window).toBeUndefined();
+    expect(slow.ms).toBeLessThan(2_500);
+  }, 20_000);
   it('is the whole task only when nothing but opening was asked', () => {
     for (const t of ['Open Calculator', 'please open the calculator app.', 'Can you open Calculator for me?', 'Open the Calculator app and confirm that it is running.', 'Pandesh, start calculator and tell me when it is open']) expect(asksOnlyToOpen(t, ['Calculator']), t).toBe(true);
     for (const t of ['Open Calculator and type 5+5', 'Do not open Calculator', 'Open Notepad', 'Open Calculator and confirm that my tax is right', 'How do I open Calculator?']) expect(asksOnlyToOpen(t, ['Calculator']), t).toBe(false);

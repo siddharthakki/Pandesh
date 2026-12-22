@@ -157,7 +157,7 @@ import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../dom
 import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { readAppWindows } from './appWindows';
-import { asksOnlyToOpen, verifyAppWindow, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
+import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
@@ -5300,8 +5300,6 @@ export class PiAgentEngine implements EngineAdapter {
           if (process.platform !== 'win32') return fail('NOT AVAILABLE: opening an app by name works on Windows only.', 'not Windows');
           if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return fail('NOT DONE (Plan Only mode): nothing is started in Plan Only. Describe this step in the plan instead.', 'Plan Only');
           if (raw.length < 2 || raw.length > 60 || /[\\/:*?"<>|\r\n]/.test(raw)) return fail('NOT OPENED: give the app name only (2-60 characters, no path). Nothing was opened.', 'not an app name');
-          // The windows before the launch are read while the app is looked up, so checking costs the person no wait.
-          let windowsBefore = readAppWindows();
           let target: Awaited<ReturnType<typeof findAppToOpen>>;
           try { target = await findAppToOpen(raw); } catch (err: any) {
             return fail(`NOT OPENED: Windows did not answer the installed-app lookup: ${err?.message ?? String(err)}. Nothing was opened.`, 'lookup failed');
@@ -5318,18 +5316,13 @@ export class PiAgentEngine implements EngineAdapter {
             if (outcome.outcome === 'rejected') return fail(`Not opened: the user did not approve opening ${target.name}. Nothing was opened.`, 'the user declined');
             if (outcome.outcome !== 'approved') return fail(`Not opened: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was opened.`, `approval ${outcome.outcome}`);
             approvalId = outcome.approvalId ?? null;
-            windowsBefore = readAppWindows(); // the card may have waited for minutes
           }
           // Test runs record what this launch started (new processes, or new windows of a running one) so the scratch stop ends
           // exactly that (2026-12-13: Excel and Word opened by open_app stayed after the run). Production records nothing.
           const programs = [target.process ?? (target.builtin ? target.start : path.basename(target.file))].filter((p): p is string => !!p && /\.exe$|^[\w.-]+$/i.test(p));
-          const shownBefore = await windowsBefore;
-          const { result } = await withLaunchLedger(programs, () => launchApp(target), { source: 'open_app' });
-          // The evidence that it is open: a window of that program that was not there before, or that came to the front.
-          const program = target.process ?? (target.builtin && /\.exe$/i.test(target.start) ? target.start : null);
-          const shownAfter = result.opened && program && shownBefore ? await readAppWindows({ programs: [program], since: shownBefore }) : null;
-          const verification = program ? verifyAppWindow([program], shownBefore, shownAfter, asksOnlyToOpen(requestText, [raw, target.name])) : undefined;
-          if (verification && !result.verified) { result.verified = true; result.text = `Opened ${target.name} on the user's screen (checked: its window is there).`; }
+          const { result } = await withLaunchLedger(programs, () => launchApp(target, { windows: readAppWindows }), { source: 'open_app' });
+          // The evidence is the window; it is the whole task only when nothing but opening was asked.
+          const verification = result.window && asksOnlyToOpen(requestText, [raw, target.name]) ? { ...result.window, coversObjective: true } : result.window;
           safeRecordRuntimeEvent(db, broadcaster, attemptId, result.opened ? 'app_opened' : 'app_open_refused', { name: target.name, builtin: target.builtin, file: target.builtin ? null : target.file, verified: result.verified, processesBefore: result.before, processesAfter: result.after, approvalId, ...(result.opened ? {} : { reason: 'no process appeared' }) }, actor);
           if (!result.opened) return { content: [{ type: 'text', text: result.text }], details: { success: false, error: 'no process appeared' }, isError: true };
           return { content: [{ type: 'text', text: result.text }], details: { success: true, verified: result.verified, ...(verification ? { verification } : {}), activity: { kind: 'tool', title: `Opened ${target.name}` } } };

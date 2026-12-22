@@ -14,6 +14,8 @@ import { createPandeshSecretFreeEnvironment } from '../security/childEnvironment
 import * as fs from 'fs';
 import * as path from 'path';
 import type { InstalledAppLookup } from './installedAppLookup';
+import { verifyAppWindow, type AppWindows } from './resultVerifiers';
+import type { CallVerification } from './turnOutcome';
 
 export interface BuiltinApp { label: string; start: string; process: string | null }
 
@@ -140,33 +142,56 @@ export const startApp: AppStarter = (target) => {
   child.unref();
 };
 
-export interface AppLaunchResult { opened: boolean; verified: boolean; text: string; before: number | null; after: number | null }
+/** window: the evidence of a new window of the app, or of one that came to the front; absent when none was seen in time. */
+export interface AppLaunchResult { opened: boolean; verified: boolean; text: string; before: number | null; after: number | null; window?: CallVerification }
+/** Reads the windows; with `since`, waits for one of the programs' windows to appear or come to the front. */
+export type WindowReader = (wait?: { programs: readonly string[]; since: AppWindows; waitMs?: number }) => Promise<AppWindows | null>;
+/** How long a slow window may still hold up the answer once the process is there. Later than this it is "not checked". */
+const WINDOW_GRACE_MS = 1_000;
 
 /**
  * Starts the app and checks that Windows shows its process. "Opened" is only reported from that check; an app whose
  * process cannot be counted (File Explorer is always running) is reported as requested, not as verified.
  */
-export async function launchApp(target: Extract<AppTarget, { ok: true }>, deps: { start?: AppStarter; count?: ProcessCounter; waitMs?: number } = {}): Promise<AppLaunchResult> {
+export async function launchApp(target: Extract<AppTarget, { ok: true }>, deps: { start?: AppStarter; count?: ProcessCounter; waitMs?: number; windows?: WindowReader } = {}): Promise<AppLaunchResult> {
   const start = deps.start ?? startApp;
   const count = deps.count ?? countProcesses;
   const waitMs = deps.waitMs ?? 8_000;
   const before = target.process ? await count(target.process) : null;
+  const program = target.process ?? (target.builtin && /\.exe$/i.test(target.start) ? target.start : null);
+  // A program that was not running had no window, so the windows are read before the launch only when it was.
+  const shownBefore: AppWindows | null = !deps.windows || !program ? null : before === 0 ? { front: 0, windows: [] } : await deps.windows();
   try { start(target); } catch (err: any) {
     return { opened: false, verified: false, before, after: before, text: `NOT OPENED: Windows did not start ${target.name}: ${err?.message ?? String(err)}. Nothing was opened; tell the user so.` };
   }
+  // The window is watched for while the process is counted: the check costs no time of its own, and a window that is there
+  // ends the wait (an app that was already running starts no new process, and the person waited 8 s for nothing).
+  let window: CallVerification | undefined;
+  const watching = shownBefore && program && deps.windows
+    ? deps.windows({ programs: [program], since: shownBefore, waitMs: Math.min(waitMs, 5_000) }).then((now) => { window = verifyAppWindow([program], shownBefore, now, false); }).catch(() => undefined)
+    : null;
+  const upTo = (ms: number) => Promise.race([watching ?? new Promise<void>((r) => setTimeout(r, ms)), new Promise<void>((r) => setTimeout(r, ms))]);
+  const seen = (): CallVerification | undefined => window;
   if (!target.process || before === null) {
+    if (watching) await upTo(Math.min(waitMs, 3_000));
+    if (seen()) return { opened: true, verified: true, before, after: null, window: seen(), text: `Opened ${target.name} on the user's screen (checked: its window is there).` };
     return { opened: true, verified: false, before, after: null, text: `Asked Windows to open ${target.name}. Pandesh could not check that its window appeared, so say it was asked to open, not that it is open.` };
   }
   let after: number | null = before;
   const deadline = Date.now() + waitMs;
   do {
-    await new Promise((r) => setTimeout(r, Math.min(500, Math.max(1, waitMs))));
+    const pause = Math.min(500, Math.max(1, waitMs));
+    const started = Date.now();
+    await upTo(pause);
+    if (!seen() && Date.now() - started < pause) await new Promise((r) => setTimeout(r, pause - (Date.now() - started)));
     after = await count(target.process);
-  } while ((after ?? 0) <= before && Date.now() < deadline);
+  } while ((after ?? 0) <= before && !seen() && Date.now() < deadline);
+  if (watching && !seen()) await upTo(WINDOW_GRACE_MS);
+  if (before > 0 && seen()) return { opened: true, verified: true, before, after, window: seen(), text: `${target.name} was already running; ${seen()!.checks[0].name === 'window_came_to_front' ? 'its window is in front now' : 'a new window of it is open now'} (checked on the screen). Say both.` };
   // An app that was running before the request was not "opened" by it, even when one more process appears (Chrome adds
   // a process for every new window): live acceptance, "I have opened Google Chrome" while Chrome had been open all along.
   if (before > 0 && (after ?? 0) > before) return { opened: true, verified: true, before, after, text: `${target.name} was already running (${before} ${target.process} process${before === 1 ? '' : 'es'} before); Windows was asked to open it again and now shows ${after}. Say both: it was already running, and it is open now.` };
-  if ((after ?? 0) > before) return { opened: true, verified: true, before, after, text: `Opened ${target.name} on the user's screen (checked: Windows now shows ${after} ${target.process} process${after === 1 ? '' : 'es'}, ${before} before).` };
+  if ((after ?? 0) > before) return { opened: true, verified: true, before, after, ...(seen() ? { window: seen() } : {}), text: `Opened ${target.name} on the user's screen (checked: Windows now shows ${after} ${target.process} process${after === 1 ? '' : 'es'}, ${before} before).` };
   if (before > 0 && (after ?? 0) >= before) return { opened: true, verified: true, before, after, text: `${target.name} was already running (${before} ${target.process} process${before === 1 ? '' : 'es'}); Windows was asked to open it again and it is still running. Say it was already open.` };
   // A Store app's package can name a helper as its program (Spotify): not seeing that process does not mean it did not open.
   if (!target.builtin && /^shell:/i.test(target.file)) return { opened: true, verified: false, before, after, text: `Asked Windows to open ${target.name}. Pandesh could not check that its window appeared, so say it was asked to open, not that it is open.` };
