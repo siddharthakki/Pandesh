@@ -10484,10 +10484,9 @@ ${screenCorrection}`;
       const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [], memoryOperationInScope });
       for (const w of guarded.withheld) withheldKinds.add(w.kind);
       withheldCount += guarded.withheld.length;
-      if (guarded.withheld.length > 0) {
-        finalReply = guarded.text;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: guarded.withheld }, actor);
-      }
+      if (guarded.withheld.length > 0) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: guarded.withheld }, actor);
+      else if (guarded.text !== finalReply) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_claim_put_right', {}, actor);
+      finalReply = guarded.text;
     }
     // Grounded self-assessment: an ability the records do not back ("I can control your entire PC", "I manage your GPU",
     // "autonomously, without asking you") is replaced by what Core's records show. These are claims about ability, not about
