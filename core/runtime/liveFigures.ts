@@ -47,6 +47,40 @@ export function withLiveFigures(rows: readonly (readonly CellInput[])[]): CellIn
 }
 
 /**
+ * A formula that reads its own cell, directly or through others: Excel opens such a sheet with an error and shows 0. "=SUM(B2:B7)" in B2
+ * was written twice for "the total of this row" (2026-12-23). Null when there is none. Other sheets are not followed.
+ */
+export function circularFormula(rows: readonly (readonly CellInput[])[]): string | null {
+  const formulas = new Map<string, { formula: string; reads: Array<[number, number, number, number]> }>();
+  const column = (s: string): number => [...s.toUpperCase()].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
+  rows.forEach((r, y) => r.forEach((v, x) => {
+    if (!v || typeof v !== 'object') return;
+    const reads = [...v.formula.replace(/"[^"]*"/g, '').matchAll(/(?<![\w!'.])\$?([A-Z]{1,3})\$?(\d{1,7})(?::\$?([A-Z]{1,3})\$?(\d{1,7}))?(?![\w(!])/gi)]
+      .map((m) => { const c = [column(m[1]), column(m[3] ?? m[1])], l = [Number(m[2]), Number(m[4] ?? m[2])]; return [Math.min(...l), Math.min(...c), Math.max(...l), Math.max(...c)] as [number, number, number, number]; });
+    formulas.set(`${y + 1}:${x + 1}`, { formula: v.formula, reads });
+  }));
+  const done = new Set<string>(); const open = new Set<string>();
+  const name = (k: string): string => { const [r, c] = k.split(':').map(Number); return `${colName(c)}${r}`; };
+  const visit = (k: string): string | null => {
+    if (open.has(k)) return k;
+    if (done.has(k) || open.size > 2_000) return null;
+    open.add(k);
+    for (const [r1, c1, r2, c2] of formulas.get(k)!.reads) for (const next of formulas.keys()) {
+      const [r, c] = next.split(':').map(Number);
+      if (r < r1 || r > r2 || c < c1 || c > c2) continue;
+      const hit = visit(next); if (hit) return hit;
+    }
+    open.delete(k); done.add(k); return null;
+  };
+  if (formulas.size > 3_000) return null;
+  for (const k of formulas.keys()) {
+    const hit = visit(k);
+    if (hit) { const f = formulas.get(hit)!; return `${name(hit)} reads itself: =${f.formula} counts the cell it stands in. What belongs to one row is worked out from the cells of that row (=B2*C2), and only a cell outside the column's numbers adds them up`; }
+  }
+  return null;
+}
+
+/**
  * "=118*7" in one row after the other: the sheet works, and nobody can change a price in it, because there is no cell with a price.
  * Why such a sheet is not made yet, in words the model can act on; null when it is fine. One such cell alone may be meant that way.
  */

@@ -25,6 +25,9 @@ describe('letters', () => {
     expect((await part(r.file, 'word/document.xml'))!.match(/<w:p[ >]/g)!.length).toBeGreaterThanOrEqual(5);
   }, 90_000);
 });
+it('the kind of a block as its key, and a level without a kind (a letter, 23 Dec 2026)', () => {
+  expect(normalizeDocBlocks([{ level: 1, text: 'Heizung' }, { paragraph: 'Guten Tag,' }, { bullets: [{ text: 'Mira' }, 'Jonas'] }, { table: [['a', 'b']] }])).toMatchObject({ blocks: [{ type: 'heading', level: 1, text: 'Heizung' }, { type: 'paragraph', text: 'Guten Tag,' }, { type: 'bullets', items: ['Mira', 'Jonas'] }, { type: 'table', rows: [['a', 'b']] }] });
+});
 describe('no card for what cannot be written', () => {
   it.each([['letter.docx', { blocks: [p('Hello'), { type: 'paragraph' }] }, /block 2 \(paragraph\) has no "text"/], ['costs.xlsx', { sheets: [{ name: 'A', rows: [['x', { formula: 'SUM(B2:' }]] }] }, /cell B1/], ['costs.xlsx', { blocks: [p('x')] }, /"sheets": \[/], ['deck.pptx', { blocks: [head('Our garden'), p('Since 2019')] }, /"slides": \[\{"title"/]] as const)('%s', async (output, args, says) => {
     const r = await make({ output, ...args }, `Make ${output} for me`); expect(r.told).toMatch(says); expect(cards()).toBe(0); expect(r.there).toBe(false);

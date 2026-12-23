@@ -1,6 +1,6 @@
 /** A workbook works out itself what can be worked out (holiday budget, 23 December 2026: "the train price can still change"). */
 import { describe, expect, it } from 'vitest';
-import { bakedInNumbers, liveFiguresNote, withLiveFigures } from '../runtime/liveFigures';
+import { bakedInNumbers, circularFormula, liveFiguresNote, withLiveFigures } from '../runtime/liveFigures';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -28,6 +28,12 @@ describe('figures that follow', () => {
   it('numbers inside the formulas of a list are no cells to change; one alone, and formulas that read cells, are fine', () => {
     expect(bakedInNumbers([['What', 'Total', 'Each'], ['Flat', f('118*7'), f('(118*7)/4')], ['Total', f('SUM(B2:B2)'), f('B3/4')]])).toMatch(/^B2, C2 have their numbers inside the formula \(=118\*7\).*"=B2\*C2"/);
     expect(bakedInNumbers([['a', f('24*60')], ['b', f('B1*2')], ['c', f('-5')], ['d', 3]])).toBeNull();
+  });
+  it('a formula that reads its own cell is named, also through another one; ordinary sheets have none', () => {
+    expect(circularFormula([['Item', 'Total'], ['Flat', f('SUM(B2:B7)')], ['Train', f('SUM(B3:B7)')]])).toMatch(/^B2 reads itself: =SUM\(B2:B7\)/);
+    expect(circularFormula([[f('B1+1'), f('A1*2')]])).toMatch(/^A1 reads itself/);
+    expect(circularFormula([['a', f('Costs!B1:B9')], ['b', f('SUM($B$1:B1)')], ['c', f('IF(A3="B3",1,2)')]])).toBeNull();
+    expect(circularFormula(withLiveFigures(HOLIDAY))).toBeNull();
   });
   it('a total under single amounts, also after an empty row', () => {
     expect(withLiveFigures([['Rent', 900], ['Food', 300], ['Total', 1200]])[2][1]).toEqual(f('SUM(B1:B2)'));

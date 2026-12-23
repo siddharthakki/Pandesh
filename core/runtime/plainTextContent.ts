@@ -51,7 +51,7 @@ function fileAsked(host: PlainContentHost, ending: RegExp): string | null {
 
 const FORM: Record<Kind, (slides: number | null) => string> = {
   pptx: (n) => `${n ? `Then exactly ${n} slides, the title slide is the first of them. ` : ''}Each slide begins with a line "## " and its title; below it its points, each on its own line with "- ".`,
-  xlsx: () => 'For each sheet a line "## " and its name, then one table with | between the cells, the column titles in the first row. Numbers without unit and without thousands separators; formulas as =SUM(B2:B5).',
+  xlsx: () => 'For each sheet a line "## " and its name, then one table with | between the cells, the column titles in the first row. Numbers without unit and without thousands separators. Every quantity and every price has a column of its own, and what is worked out from them is a formula that reads those cells: =B2*C2 in the row, =SUM(D2:D6) below the column.',
   docx: () => '"# " and the title, "## " for each heading, plain paragraphs, "- " or "1. " for lists, tables with | between the cells.',
 };
 /** What the model is asked, in place of the call. */

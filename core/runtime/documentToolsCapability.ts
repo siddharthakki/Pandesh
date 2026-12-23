@@ -42,7 +42,7 @@ import { textsSent, verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
 import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 import { fixedFiguresNote } from './sheetRecalc';
-import { bakedInNumbers, liveFiguresNote, withLiveFigures } from './liveFigures';
+import { bakedInNumbers, circularFormula, liveFiguresNote, withLiveFigures } from './liveFigures';
 import { slidesAsked } from './plainTextContent';
 
 const MAX_OCR_CHARS = 120_000;
@@ -1115,7 +1115,11 @@ export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { pro
       : inner(b0.paragraph) ? { ...b0, ...inner(b0.paragraph), type: 'paragraph' }
         : typeof b0.heading === 'number' ? { ...b0, type: 'heading', level: b0.level ?? b0.heading }
           : inner(b0.heading) ? { ...b0, ...inner(b0.heading), type: 'heading' }
-            : b0;
+            // {"bullets": ["a", "b"]}, {"table": [[...]]}, {"level": 1, "text": "Title"} (a letter, 23 December 2026).
+            : (['bullets', 'numbered'] as const).some((k) => Array.isArray(b0[k])) ? { ...b0, type: Array.isArray(b0.bullets) ? 'bullets' : 'numbered', items: b0.bullets ?? b0.numbered }
+              : Array.isArray(b0.table) || Array.isArray(b0.rows) ? { ...b0, type: 'table', rows: b0.table ?? b0.rows }
+                : typeof b0.level === 'number' && typeof b0.text === 'string' ? { ...b0, type: 'heading' }
+                  : b0;
     const type = String(b.type ?? 'paragraph') as DocBlock['type'];
     const text = [b.text, b.content, b.value].find((v) => typeof v === 'string' && v.trim().length > 0) as string | undefined;
     // The points of a list: under another of its names, as the lines of a text, or one point for each block (then joined to one list below).
@@ -1190,7 +1194,7 @@ export function normalizeSheets(raw: unknown): { sheets: SheetInput[] } | { prob
       }
       rows.push(out);
     }
-    const live = withLiveFigures(rows); const baked = bakedInNumbers(live);
+    const live = withLiveFigures(rows); const baked = circularFormula(live) ?? bakedInNumbers(live);
     if (baked) return { problem: `sheet ${s + 1}: ${baked}` };
     sheets.push({ ...(sheet as unknown as SheetInput), rows: live });
   }

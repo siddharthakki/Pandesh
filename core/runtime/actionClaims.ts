@@ -430,13 +430,15 @@ function filesSpokenOf(sentence: string): number {
   const said = /\b(\d{1,3}|two|both|three|four|five|six|seven|eight|nine|ten)\s+(?:[\w-]+\s+){0,2}?(?:files|documents|attachments|pdfs|reports|pictures|images)\b/i.exec(sentence)?.[1]?.toLowerCase();
   return said ? HOW_MANY[said] ?? Number(said) : /\b(?:files|documents|attachments|pdfs)\b/i.test(sentence) ? 2 : 1;
 }
+/** "... based on `costs.csv`", "from notes.txt": where it came from, not what was made (a workbook that was there counted as not made, 23 Dec 2026). */
+const CAME_FROM = /\b(?:based\s+on|from|using|out\s+of|with\s+the\s+(?:data|numbers|figures|contents?)\s+(?:of|in|from)|aus|anhand\s+von|auf\s+(?:der\s+)?(?:basis|grundlage)\s+(?:von|der))\s+(?:\w+\s+){0,3}?[`"'*]*[\w.\\/:-]+\.\w{1,5}\b[`"'*]*/gi;
 /**
  * "The file costs.xlsx has been created", "I saved the attachment": true for the files Core's own read-backs found in this turn, and only
  * when the sentence speaks of no other file and of no more files than there are.
  */
 function saysDocumentWasMade(sentence: string, made: readonly string[] | undefined): boolean {
   if (!made?.length || DONE_TO_A_FILE.test(sentence)) return false;
-  sentence = sentence.replace(PLACE, ' ');
+  sentence = sentence.replace(PLACE, ' ').replace(CAME_FROM, ' ');
   const names = [...sentence.matchAll(OUTPUT_FILE)].map((m) => (m[0].split(/[\\/]/).pop() ?? '').toLowerCase());
   const have = new Set(made.map((m) => m.toLowerCase()));
   if (names.length) return /\bconverted\b/i.test(sentence) ? have.has(names[names.length - 1]) : names.every((n) => have.has(n));
