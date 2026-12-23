@@ -28,7 +28,6 @@ export function elementsOf(snapshot: unknown): PageElement[] {
   return [...out.values()];
 }
 export const isField = (e: PageElement): boolean => FIELD.test(e.role);
-export const isButton = (e: PageElement): boolean => BUTTON.test(e.role) && !e.actions.includes('upload');
 
 export const elementLine = (e: PageElement): string => `[${e.ref}] ${e.role} ${e.name ? JSON.stringify(e.name.slice(0, 200)) : ''}${e.value && e.value !== e.name ? ` = ${JSON.stringify(e.value.slice(0, 200))}` : ''}${e.href ? ` -> ${e.href.slice(0, 160)}` : ''}`.replace(/\s+/g, ' ').trim();
 const named = (e: PageElement) => Boolean(e.name || e.value) || CONTROL.test(e.role);

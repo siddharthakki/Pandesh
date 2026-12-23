@@ -30,6 +30,7 @@ function booking(does: Does) {
     }
     if (name === 'browser_type') { form[FIELDS[Number(String(args.ref).split(':')[1])]] = String(args.text); return ok({ status: 'ok' }); }
     if (name === 'browser_click') {
+      if (args.routine) return { text: 'this button sends the form that was filled in. Nothing was clicked', structured: { status: 'refused' }, isError: true };
       presses.push(String(args.ref));
       if (does === 'receipt') { state = 'receipt'; tabs[0].url = `${url}book`; }
       if (does === 'answers') said = 'Thank you, booked for Mia Berg, 4 people, 2027-02-14, window seat';
@@ -58,6 +59,16 @@ describe.skipIf(!chrome || !!process.env.PANDESH_OPERATOR_CHROME_PROFILE)('a for
     const b = await open('nothing'); await b.read(); const r = await b.send({ action: 'click', ref: 'p1:4' });
     expect(r.status).toBe('failed'); expect(r.output).toMatch(/"Name" is only text on the page \(statictext\).*p1:8 "Book table"/); expect(b.d.presses).toEqual([]); expect(b.d.calls).not.toContain('browser_type');
   });
+  it('a filled form is sent only with a card, whatever the button is called; "p8" is p1:8', async () => {
+    const b = await open('receipt'); await b.read(); const steps = [...TYPE, { action: 'click', ref: 'p8' }];
+    const act = await b.run('operate_browser_act', { steps }); expect(act.resultCategory).toBe('operator_use_send'); expect(act.output).toMatch(/"Book table" sends the form: call operate_browser_send/); expect(b.d.presses).toEqual([]);
+    const r = await b.run('operate_browser_send', { steps: [...TYPE, { action: 'click', name: 'Book table' }], summary: 'Book' }); expect(r.status, r.output).toBe('succeeded'); expect(b.d.presses).toHaveLength(1);
+  }, 20_000);
+  it('the missing click alone is enough when the form was filled in the call before', async () => {
+    const b = await open('receipt'); await b.read(); expect((await b.run('operate_browser_act', { steps: TYPE })).status).toBe('succeeded');
+    const r = await b.run('operate_browser_send', { steps: [{ action: 'click', ref: 'p1:8' }], summary: 'Book' }); expect(r.status, r.output).toBe('succeeded'); expect(r.verification?.coversObjective).toBe(true);
+    const empty = await open('receipt'); await empty.read(); const no = await empty.run('operate_browser_send', { steps: [{ action: 'click', ref: 'p1:8' }], summary: 'Book' }); expect(no.output).toMatch(/NOT sent: every field on the page is still empty/); expect(empty.d.presses).toEqual([]);
+  }, 20_000);
   it('a button that does nothing: clicked, not sent, never verified', async () => {
     const b = await open('nothing'); await b.read(); const r = await b.send({ action: 'click', name: 'Book table' });
     expect(b.d.presses).toHaveLength(1); expect(r.status).toBe('failed'); expect(r.verification).toMatchObject({ ok: false });

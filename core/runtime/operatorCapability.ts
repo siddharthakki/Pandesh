@@ -38,6 +38,7 @@ import { editHolds, isEdit, planEdit } from './documentEdit';
 import { done, failed, onlyLeads, runOperatorSteps, seenOnDisk, sent, type StepResult } from './operatorSteps';
 import { MemoryStepStore, type StepStore } from './toolSteps';
 import { folderStep, isFolderStep } from './folderSteps';
+import { OwnChrome, SENDS_FORM } from './ownChrome';
 import { elementsOf, isField, onlyText, pageChanged, pageLines, reactionTo, type PageElement, type PageLook, type Reaction } from './browserPage';
 import { snapshot, verify, type FileSnapshot, type UndoPlace } from './fileCommit';
 import { recordStartedChild } from './serviceLaunches';
@@ -439,7 +440,8 @@ export function normalizeBrowserSteps(raw: Array<Record<string, unknown>>, last:
     if (s.action === 'type' && String(s.text ?? '') === '') return `type ${String(s.name ?? s.ref ?? '')} has no text: give the text to type in "text"`;
     const action = String(s.action ?? '');
     if (action === 'switch_tab') { if (s.tab === undefined) s.tab = s.ref ?? s.index ?? s.text ?? s.name; delete s.ref; switched = true; out.push(s); continue; }
-    if (/^\d+$/.test(String(s.ref ?? '').trim()) && last.page) s.ref = `${last.page}:${String(s.ref).trim()}`;
+    // The number alone, or "p2" for "p1:2" (2026-12-23): an element of the page that was read last.
+    if (/^p?\d+$/.test(String(s.ref ?? '').trim()) && last.page) s.ref = `${last.page}:${String(s.ref).trim().replace('p', '')}`;
     if (s.ref !== undefined && /^p\d+:\d+$/.test(String(s.ref))) {
       if (switched) return `${action} ${String(s.ref)} comes after switch_tab in the same call, but that tab was not read yet: switch_tab alone, then operate_browser_read, then act with the refs it shows`;
       // Refs of every read of this page count (a read narrowed by a query shows only a few); the page changing forgets them.
@@ -2622,7 +2624,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   function forgetPage(t: ChromeTab): void { for (const m of [t.labels, t.refs, t.fields, t.links, t.roles, t.fileInputs, t.actions]) m.clear(); t.refPage = undefined; }
   /** The tab as it is now, remembered; null when it cannot be read. */
   async function lookAt(t: ChromeTab, tab: { target_id: string; tab_id: string }, signal?: AbortSignal): Promise<(PageLook & { text: string }) | null> {
-    const r = await driver!.call('get_browser_state', { ...tab, snapshot_format: 'semantic_v2' }, signal);
+    const r = await web.call('get_browser_state', { ...tab, snapshot_format: 'semantic_v2' }, signal);
     if (r.isError || String(r.structured.status ?? '') === 'refused') return null;
     const elements = elementsOf(r.structured); remember(t, elements);
     return { url: String(r.structured.url ?? (r.structured.page as Record<string, unknown> | undefined)?.url ?? ''), elements, text: r.text };
@@ -2643,27 +2645,17 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     try { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify(prefs)); } catch { /* best effort */ }
   }
 
-  /** The main process of the test Chrome (its command line names the test profile and it is not a child "--type=" process). */
-  function testChromePids(profile: string): number[] {
-    if (options.chromePids) return options.chromePids(profile);
-    if (process.platform !== 'win32') return [];
-    const ps = `Get-CimInstance Win32_Process -Filter "Name='${ownBrowser?.image ?? 'chrome.exe'}'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${profile.replace(/'/g, "''")}') -and -not $_.CommandLine.Contains('--type=') } | ForEach-Object { $_.ProcessId }`;
-    const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', timeout: 20_000 });
-    return String(r.stdout ?? '').split(/\s+/).map(Number).filter((n) => n > 0);
-  }
+  /** The browser tools speak to Pandesh's own Chrome directly; a pretend Chrome (tests) answers through the pretend driver. */
+  const own = new OwnChrome(testProfile, (what, ms) => new DriverTimeoutError(`the browser did not answer ${what} within ${Math.round(ms / 1000)} s`));
+  const web: Pick<OwnChrome, 'call'> = options.launchChrome ? { call: (...a) => driver!.call(...a) } : own;
+  /** The main process of Pandesh's own Chrome; none when it is not running. */
+  const chromeMain = async (profile: string): Promise<number[]> => { if (options.chromePids) return options.chromePids(profile); const pid = await own.pid(); return pid ? [pid] : []; };
 
-  /** Binds a Chrome window (attaching once, exactly as the driver asks) and returns its target id and tabs. */
+  /** The tabs of Pandesh's Chrome. */
   async function bindChrome(win: WindowRow, signal?: AbortSignal): Promise<{ targetId: string; tabs: TabRow[] } | string> {
-    let bound = await driver!.call('get_browser_state', { pid: Number(win.pid), window_id: Number(win.window_id) }, signal);
-    if (String(bound.structured.status ?? '') === 'refused') {
-      const next = ((bound.structured.next_call as Record<string, unknown> | undefined)?.arguments ?? {}) as Record<string, unknown>;
-      // The test Chrome may sit minimized behind the user's work: attach to it in the background.
-      const prepared = await driver!.call('browser_prepare', { pid: Number(next.pid ?? win.pid), window_id: Number(next.window_id ?? win.window_id), strategy: { kind: 'existing_profile' }, delivery_mode: testProfile() ? 'background' : 'foreground' }, signal, 60_000);
-      if (prepared.isError || String(prepared.structured.status ?? '') === 'refused') return `could not attach to Chrome: ${(prepared.text || JSON.stringify(prepared.structured)).slice(0, 300)}`;
-      bound = await driver!.call('get_browser_state', { pid: Number(win.pid), window_id: Number(win.window_id) }, signal);
-    }
+    const bound = await web.call('get_browser_state', { pid: Number(win.pid), window_id: Number(win.window_id) }, signal);
     const targetId = String(bound.structured.target_id ?? '');
-    if (!targetId) return `Chrome did not bind (${(bound.text || JSON.stringify(bound.structured)).slice(0, 300)})`;
+    if (!targetId) return `Chrome did not answer (${(bound.text || JSON.stringify(bound.structured)).slice(0, 300)})`;
     return { targetId, tabs: tabsOf(bound.structured) };
   }
 
@@ -2704,7 +2696,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       // reaches it there). Only its browser windows ("<page> - Google Chrome"): a run on 2026-12-13 also listed 7 passing
       // popups and helper windows of that process, and each refused attach cost 5 s.
       const rows: WindowRow[] = [];
-      for (const pid of testChromePids(profile)) rows.push(...(((await driver!.call('list_windows', { pid, on_screen_only: false }, ctx?.signal)).structured.windows ?? []) as WindowRow[]).filter((w) => Number(w.pid) === pid && ownBrowser!.title.test(String(w.title ?? ''))));
+      for (const pid of await chromeMain(profile)) rows.push(...(((await driver!.call('list_windows', { pid, on_screen_only: false }, ctx?.signal)).structured.windows ?? []) as WindowRow[]).filter((w) => Number(w.pid) === pid && ownBrowser!.title.test(String(w.title ?? ''))));
       return rows;
     };
     const beforeWins = await candidateWindows();
@@ -2719,7 +2711,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const launchedAt = Date.now();
     if (profile && beforeWins.length === 0) prepareTestProfile(profile);
     {
-      // The driver will not start Chrome with a DevTools port (it keeps that for browser_prepare), so Pandesh's Chrome is
+      // The driver will not start Chrome with a DevTools port itself, so Pandesh's Chrome is
       // started here, always with its own --user-data-dir; when it is already running, Chrome hands the address to it.
       const args = [`--user-data-dir=${profile}`, ...TEST_CHROME_FLAGS, url];
       if (options.launchChrome) options.launchChrome(exe, args);
@@ -2727,16 +2719,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     }
     if (profile && beforeWins.length === 0) {
       // Pandesh started this Chrome: record its main process for the scratch stop (the test profile's processes only).
-      for (let i = 0; i < 20 && testChromePids(profile).length === 0; i++) await new Promise((r) => setTimeout(r, 300));
-      for (const pid of testChromePids(profile)) recordLaunchedProcess({ pid, exe: ownBrowser!.image, launchStartedMs: launchedAt, role: 'app' });
+      for (let i = 0; i < 40 && (await chromeMain(profile)).length === 0; i++) await new Promise((r) => setTimeout(r, 300));
+      for (const pid of await chromeMain(profile)) recordLaunchedProcess({ pid, exe: ownBrowser!.image, launchStartedMs: launchedAt, role: 'app' });
     }
     let found: { win: WindowRow; targetId: string; tab: TabRow; all: TabRow[] } | null = null;
     let unclear = '';
-    for (let i = 0; i < 16 && !found; i++) {
+    for (let i = 0; i < 30 && !found; i++) {
       // Build 326: Stop and Pause are honoured while Pandesh waits for the new tab (Chrome was already handed the address).
       const between = await gate(under, ctx?.signal);
       if (between) return between;
-      await new Promise((r) => setTimeout(r, i === 0 ? 1500 : 500));
+      await new Promise((r) => setTimeout(r, options.launchChrome ? 500 : 300));
       for (const w of await candidateWindows()) {
         const b = await bindOnce(w);
         if (typeof b === 'string') continue;
@@ -2778,7 +2770,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // Pandesh's own tabs, by the ids they were found with: current address and title, or gone when closed.
     const live: PandeshTab[] = [];
     for (const x of t.tabs) {
-      const r = await driver!.call('get_browser_state', { target_id: x.targetId, tab_id: x.tabId }, signal);
+      const r = await web.call('get_browser_state', { target_id: x.targetId, tab_id: x.tabId }, signal);
       if (r.isError || String(r.structured.status ?? '') === 'refused') continue;
       const page = (r.structured.page ?? {}) as Record<string, unknown>;
       x.url = String(r.structured.url ?? page.url ?? x.url); x.title = String(r.structured.title ?? page.title ?? x.title);
@@ -2813,7 +2805,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
    */
   async function siteDrift(t: ChromeTab, cur: PandeshTab, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<string | null> {
     const signal = ctx?.signal;
-    const r = await driver!.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId }, signal);
+    const r = await web.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId }, signal);
     if (r.isError || String(r.structured.status ?? '') === 'refused') return null;
     const url = String(r.structured.url ?? (r.structured.page as Record<string, unknown> | undefined)?.url ?? '');
     if (!url) return null;
@@ -2828,7 +2820,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (!t.tabs.length) return failure("Pandesh's Chrome tabs were closed; open the page again with operate_browser_open", 'operator_browser_tab_missing');
     const query = String((call.arguments as Record<string, unknown>)?.query ?? '').trim();
     const cur = currentTab(t);
-    const r = await driver!.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId, snapshot_format: 'semantic_v2' }, ctx?.signal);
+    const r = await web.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId, snapshot_format: 'semantic_v2' }, ctx?.signal);
     if (r.isError || String(r.structured.status ?? '') === 'refused') return failure(`could not read the tab: ${(r.text || JSON.stringify(r.structured)).slice(0, 300)}`, 'operator_read_failed');
     const url = String(r.structured.url ?? (r.structured.page as Record<string, unknown> | undefined)?.url ?? '');
     if (url && !mayBeOn(url, t.site, ctx)) return failure(`the tab is now on ${siteOf(url) ?? url}, which you have not approved; ask with operate_browser_open`, 'operator_site_not_approved');
@@ -2841,7 +2833,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // A long page comes in parts: what the question is about may stand in a later one, so the driver looks for it there.
     let later: PageElement[] = [];
     if (query && /"continuation":"/.test(JSON.stringify(r.structured))) {
-      const more = await driver!.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId, snapshot_format: 'semantic_v2', query }, ctx?.signal);
+      const more = await web.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId, snapshot_format: 'semantic_v2', query }, ctx?.signal);
       if (!more.isError && String(more.structured.status ?? '') !== 'refused') { const known = new Set(elements.map((e) => `${e.role}|${e.name}|${e.value}`)); later = elementsOf(more.structured).filter((e) => !known.has(`${e.role}|${e.name}|${e.value}`)); }
     }
     remember(t, elements); remember(t, later);
@@ -2899,12 +2891,6 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (!path.isAbsolute(file) || !fs.existsSync(file) || !fs.statSync(file).isFile()) return failure(`upload needs the full path of an existing file ("file"), got "${file}"`, 'invalid_arguments');
         if (!insideRoots(file)) return failure(`only files inside ${roots.join(' or ')} are uploaded`, 'operator_upload_path');
       }
-    }
-    // A send that clicks while every field of the page is still empty submits an empty form (chat run 2026-12-13: the order
-    // went in with no name, email or quantity while the summary named them). The values go in first, in the same call.
-    if (sending && t.fields.size && steps.some((s) => s.action === 'click') && !steps.some((s) => s.action === 'type' || s.action === 'upload' || s.empty_ok === true)
-      && [...t.fields.values()].every((x) => !x.value)) {
-      return failure(`every field on this page is empty (${[...t.fields].map(([r, x]) => `${x.name || 'unnamed'} ${r}`).join(', ')}): put the values in first with type steps in this same call, before the click. If the form really is meant to go empty, add empty_ok: true to the click`, 'invalid_arguments');
     }
     /** Fields typed into in this call (their names), checked again right before a submitting click. */
     const typed: string[] = [];
@@ -2986,7 +2972,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const dir = ctx?.cwd ? path.join(ctx.cwd, 'downloads') : path.join(sandbox, 'downloads');
         fs.mkdirSync(dir, { recursive: true });
         const before = new Set(fs.readdirSync(dir));
-        const r = await driver!.call('browser_download', { ...args, ref: String(s.ref), destination_root: fs.realpathSync(dir) }, ctx?.signal, 120_000);
+        const r = await web.call('browser_download', { ...args, ref: String(s.ref), destination_root: fs.realpathSync(dir) }, ctx?.signal, 120_000);
         if (r.isError || String(r.structured.status ?? '') !== 'completed') return failed(`${(r.text || JSON.stringify(r.structured)).slice(0, 200)}`);
         const added = fs.readdirSync(dir).filter((f) => !before.has(f));
         const id = String(r.structured.download_id ?? '');
@@ -3002,8 +2988,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
       if (action === 'upload') {
         const file = path.resolve(String(s.file ?? s.text ?? '').trim());
-        let r = await driver!.call('browser_set_input_files', { ...args, ref: String(s.ref), files: [file] }, ctx?.signal);
-        if (isStale(r)) { const again = await freshRef(args, String(s.ref)); if (again) { s.ref = again; r = await driver!.call('browser_set_input_files', { ...args, ref: again, files: [file] }, ctx?.signal); } }
+        let r = await web.call('browser_set_input_files', { ...args, ref: String(s.ref), files: [file] }, ctx?.signal);
+        if (isStale(r)) { const again = await freshRef(args, String(s.ref)); if (again) { s.ref = again; r = await web.call('browser_set_input_files', { ...args, ref: again, files: [file] }, ctx?.signal); } }
         if (r.isError || String(r.structured.status ?? '') !== 'ok') return failed(`${(r.text || JSON.stringify(r.structured)).slice(0, 200)}`);
         fileChosen = true;
         chosenFiles.push(path.basename(file));
@@ -3038,14 +3024,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         }
       }
       if (sending && action === 'click' && !atClick && !FIELD_ROLE.test(t.roles.get(String(s.ref ?? '')) ?? '')) atClick = await lookAt(t, args, ctx?.signal);
-      const send = () => (action === 'navigate' ? driver!.call('browser_navigate', { ...args, url: String(s.url) }, ctx?.signal)
-        : action === 'type' ? driver!.call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.append !== true && s.replace !== false }, ctx?.signal)
-          : driver!.call('browser_click', { ...args, ref: String(s.ref ?? ''), ...(testProfile() ? {} : { delivery_mode: 'foreground' }) }, ctx?.signal));
+      const send = () => (action === 'navigate' ? web.call('browser_navigate', { ...args, url: String(s.url) }, ctx?.signal)
+        : action === 'type' ? web.call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.append !== true && s.replace !== false }, ctx?.signal)
+          : web.call('browser_click', { ...args, ref: String(s.ref ?? ''), ...(sending ? {} : { routine: true }) }, ctx?.signal));
       let r = await send();
       if (action !== 'navigate' && isStale(r)) { const again = await freshRef(args, String(s.ref ?? '')); if (again) { s.ref = again; r = await send(); } }
+      if (r.isError && r.text.startsWith(SENDS_FORM)) return failed(`"${label}" sends the form: call operate_browser_send with these same steps now; Pandesh shows the user a card and waits for their OK (do not ask in your reply). Nothing was sent`, undefined, 'operator_use_send');
       if (r.isError || String(r.structured.status ?? '') === 'refused') {
         return failed(`${(r.text || JSON.stringify(r.structured)).slice(0, 200)}`);
       }
+      if (typeof r.structured.dialog === 'string') note(r.structured.dialog);
       if (action === 'type') typed.push(label);
       if (action === 'navigate') { forgetPage(t); }
       if (action === 'click') {

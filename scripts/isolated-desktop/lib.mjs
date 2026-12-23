@@ -27,9 +27,11 @@ export function sandboxConfig({ kit, input, output, memoryMb = 6144, command }) 
 
 // ---- The model relay -------------------------------------------------------------------------------------------------
 
+/** Another way to the model server of this PC, such as one that watches the card's heat: PANDESH_ISOLATED_MODEL_PORT. */
+const MODEL_PORT = /^\d{4,5}$/.test(process.env.PANDESH_ISOLATED_MODEL_PORT ?? '') ? process.env.PANDESH_ISOLATED_MODEL_PORT : '11434';
 /** What may pass to the host's model server. Nothing that downloads, deletes, copies, creates or uploads a model. */
 export const RELAY_ROUTES = {
-  ollama: { base: 'http://127.0.0.1:11434', routes: ['GET /api/version', 'GET /api/tags', 'GET /api/ps', 'POST /api/show', 'POST /api/chat', 'POST /api/generate'] },
+  ollama: { base: `http://127.0.0.1:${MODEL_PORT}`, routes: ['GET /api/version', 'GET /api/tags', 'GET /api/ps', 'POST /api/show', 'POST /api/chat', 'POST /api/generate'] },
   gateway: { base: 'http://127.0.0.1:18090', routes: ['GET /v1/models', 'POST /v1/chat/completions'] },
 };
 export const RELAY_MAX_BODY = 48 * 1024 * 1024;
