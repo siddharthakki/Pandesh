@@ -123,10 +123,8 @@ async function main() {
   return evidence.pass ? 0 : 1;
 }
 
-/**
- * Runs one task in a sandbox of its own and returns the evidence. `model` puts a model of this PC in place of the scripted answers;
- * `kit` is a kit that is already built and stays as it is. */
-export async function runTask(text, { model, kit: ready, stopped = () => false } = {}) {
+/** Runs one task in a sandbox of its own and returns the evidence. `model` puts a model of this PC in place of the scripted answers. */
+export async function runTask(text, { model, stopped = () => false } = {}) {
   let task = parseTask(text);
   if (model) {
     const { script, ...rest } = task;
@@ -135,7 +133,7 @@ export async function runTask(text, { model, kit: ready, stopped = () => false }
   }
   if (running().length) throw new Error('A Windows Sandbox is already open. It may be yours, so nothing was started or closed.');
 
-  const kit = ready ?? await buildKit({ log: () => {} });
+  const kit = await buildKit({ log: () => {} });
   const runs = path.join(HOME, 'runs');
   fs.mkdirSync(runs, { recursive: true });
   for (const old of oldRuns(fs.readdirSync(runs), 59)) fs.rmSync(path.join(runs, old), { recursive: true, force: true });
@@ -183,8 +181,12 @@ export async function runTask(text, { model, kit: ready, stopped = () => false }
         if (back.window) { windows.push(back.window); remember(); }
         if (!back.ok) throw new Error(`the sandbox's desktop did not open again: ${back.text.slice(0, 300)}`);
         mark('desktopInEnglish');
-        // Windows Sandbox runs its logon command only at the first sign-in. This call returns when the task is over, so it is not waited for.
-        spawn('wsb.exe', ['exec', '--id', id, '--run-as', 'ExistingLogin', '--command', logon], { stdio: 'ignore', windowsHide: true }).on('error', () => undefined);
+        // Windows Sandbox runs its logon command only at the first sign-in. This call returns when the task is over, so it is not waited
+        // for; when it returns before the task began, the sign-in was not ready yet (a busy PC, twice on 2026-12-23), and it is sent again.
+        const begun = () => { try { return (fs.readFileSync(path.join(output, 'guest.log'), 'utf8').match(/ task /g) ?? []).length > 1; } catch { return false; } };
+        const begin = (left) => spawn('wsb.exe', ['exec', '--id', id, '--run-as', 'ExistingLogin', '--command', logon], { stdio: 'ignore', windowsHide: true })
+          .on('error', () => undefined).on('close', () => { if (left && id && !problem && !begun() && !fs.existsSync(file)) setTimeout(() => { if (!result && !problem) begin(left - 1); }, 3000).unref(); });
+        begin(10);
       }
       if (stopped()) throw new Error('stopped by the user');
       if (Date.now() > deadline) throw new Error(`no result within the time limit (${task.timeLimitS} s)`);
