@@ -79,7 +79,7 @@ export interface TurnNow {
   trial?: Trial | null;
 }
 
-export interface Finding { id: string; /** Tells two findings of one row apart: the same one is said at most twice. */ key?: string; /** Names for the event: what is missing or left. */ facts?: readonly string[]; /** What the model reads. */ say: string; /** Kept in the event, never the person's text. */ reason?: string; /** Tools that have to be on for it. */ tools?: string[] }
+export interface Finding { id: string; /** Something to look at, not something open: read once, and the turn is no less done for it. */ toLookAt?: boolean; /** Tells two findings of one row apart: the same one is said at most twice. */ key?: string; /** Names for the event: what is missing or left. */ facts?: readonly string[]; /** What the model reads. */ say: string; /** Kept in the event, never the person's text. */ reason?: string; /** Tools that have to be on for it. */ tools?: string[] }
 interface Check {
   id: string;
   /** Needs something made, changed or started: not after talk, not against a question or a refusal. */
@@ -238,6 +238,11 @@ const SHOWN = 600;
 export function gateMessage(open: readonly Finding[], t: TurnNow): string {
   const asked = t.requestText.replace(/\s+/g, ' ').trim();
   const bans = asked.length > SHOWN ? bansOf(t.requestText.slice(SHOWN)) : [];
+  if (open.every((f) => f.toLookAt)) return [
+    open.map((f) => f.say).join('\n\n'),
+    `The request, in the user's words: "${asked.length > 1_500 ? `${asked.slice(0, 1_500)}…` : asked}"`,
+    'Then write the complete final answer for the user, with what is really so. Do not mention this look.',
+  ].join('\n\n');
   const list = open.length === 1 ? open[0].say : open.map((f, i) => `${i + 1}. ${f.say}`).join('\n');
   const how = t.actionWanted
     ? 'Do this now with your tools, and nothing that is already done a second time. Then write the complete final answer for the user, with what really happened; if something cannot be done, say which and why. Do not mention this check.'
@@ -271,6 +276,8 @@ export interface GateDeps {
   stopped: () => boolean;
   /** Tries the command the request gives, once nothing else is open. */
   trial?: (t: TurnNow) => Promise<Trial | null>;
+  /** Facts for the model to look at once, when nothing is open: what the program prints, what a document leaves out. */
+  toLookAt?: (t: TurnNow) => Promise<Finding | null>;
   /** One closed question when nothing else is open: does the reply answer at all? */
   lastLook?: (t: TurnNow) => Promise<Finding | null>;
 }
@@ -293,6 +300,7 @@ export async function runCompletionGate(deps: GateDeps): Promise<{ now: TurnNow;
   while (rounds < MAX_ROUNDS && !deps.stopped()) {
     // Colours are said once; what the model read once is not sent again.
     let say = open.filter((f) => (told.get(keyOf(f)) ?? 0) < (ONCE.test(f.id) ? 1 : MAX_SAME));
+    if (!say.length && !open.length && deps.toLookAt && !now.cannot && !now.running && now.actionWanted && !now.settledOtherwise) { const f = await deps.toLookAt(now); if (f) say = [f]; }
     if (!say.length && !rounds && !now.cannot && !now.running && deps.lastLook) { const last = await deps.lastLook(now); if (last) say = [last]; }
     if (!say.length) break;
     rounds += 1;

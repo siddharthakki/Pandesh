@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { askedCommand, onlyShows, tryAsked, type Ran } from '../runtime/trialRun';
+import { askedCommand, commandsIn, onlyShows, printedMessage, printedNow, tryAsked, type Ran } from '../runtime/trialRun';
 import type { Call } from '../runtime/turnFacts';
 import { listApprovalsForAttempt } from '../domain/approvals';
 import { createPiHarness, type PiHarness } from './support/piHarness';
@@ -67,6 +67,25 @@ describe('what is said', () => {
   it('without a change of code nothing is tried', async () => expect(await go({}, [])).toEqual({ kind: null, started: [] }));
 });
 
+describe('what it prints, to look at', () => {
+  const change: Call = { tool: 'write_file', status: 'completed', args: {}, result: { details: { absolutePath: 'C:/x/boats.mjs', activity: { diff: '+a' } } } } as Call;
+  const ran = (command: string, out: string): Call => ({ tool: 'run_checks', status: 'completed', args: { command }, result: { content: [{ type: 'text', text: `Check passed with output:\n${out}` }] } } as Call);
+  const look = async (calls: Call[], reply = 'It works.', free: Record<string, string> = {}, requestText = 'Let the program show knots.') => { const started: string[] = []; const p = await printedNow({ requestText, reply, root: folder({ 'test/a.test.mjs': '', 'lib.mjs': '' }), calls, run: async (c) => { started.push(c); return c in free ? { ok: true, text: `Check passed with output:\n${free[c]}` } : null; } }); return { shown: p?.map((x) => x.command) ?? null, started }; };
+  const ON = 'node boats.mjs show --knots', OFF = 'node boats.mjs show';
+  it('the commands of a reply', () => expect(commandsIn('Use `node boats.mjs show --knots`, `boats.mjs` or `node missing.mjs`.\n```bash\n$ python x.py\nnode boats.mjs data/a.json\n```\nnode boats.mjs plain', folder())).toEqual(['node boats.mjs data/a.json', ON]));
+  it("the model's own run after the change, with the one without the option when it is free", async () => {
+    expect(await look([change, ran(ON, 'Speed 10 km/h')])).toEqual({ shown: [ON], started: [OFF] });
+    expect(await look([change, ran(ON, 'Speed 5')], 'It works.', { [OFF]: 'Speed 10' })).toEqual({ shown: [ON, OFF], started: [OFF] });
+  });
+  it('what the reply tells the person to type, when it is free', async () => expect(await look([change], `Type \`${ON}\`.`, { [ON]: 'Speed 5', [OFF]: 'Speed 10' })).toEqual({ shown: [ON, OFF], started: [ON, OFF] }));
+  it('nothing: no change, no run, only tests, an earlier run, or shown in the reply already', async () => {
+    for (const calls of [[ran(ON, 'Speed 5')], [change], [change, ran('npm test', '3 passed')], [change, ran('node --test', '3 passed')], [change, ran('node test/a.test.mjs', 'ok 1')], [ran(ON, 'Speed 5'), change]]) expect((await look(calls)).shown).toBeNull();
+    expect((await look([change, ran(ON, 'Boat A   Speed 5 kn\nBoat B   Speed 7 kn')], 'It prints:\n```text\nBoat A Speed 5 kn\nBoat B Speed 7 kn\n```')).shown).toBeNull();
+    expect((await look([change, ran(ON, 'Boat A   Speed 5 kn')], 'It correctly shows knots.')).shown).toEqual([ON]);
+  });
+  it('long output is cut', () => expect(printedMessage([{ command: ON, output: 'x'.repeat(5_000) }]).length).toBeLessThan(1_500));
+});
+
 describe('in a turn', () => {
   const OLD = "const speed = 10;\nconsole.log(`Speed ${speed} km/h`);\n";
   const ASK = 'Change boats.mjs so that it shows knots when I type `node boats.mjs --knots`.';
@@ -98,6 +117,28 @@ describe('in a turn', () => {
   it('a declined card ends it, and the work is not called open for that', async () => {
     h = await start([RIGHT], { declines: true }); const t = await h.run(ASK);
     expect(cards(t)).toHaveLength(1); expect(t.reply).toContain('boats.mjs shows knots now.'); expect(t.reply).not.toMatch(/NOT DONE|BLOCKED|Missing|declined/i); expect(t.outcome.state).not.toMatch(/blocked|failed/i);
+  }, 90_000);
+  /** Each reply or call in turn; `codes` are written one after the other. */
+  const looked = async (codes: string[]) => {
+    let wrote = 0;
+    h = await createPiHarness({ files: { 'boats.mjs': OLD }, script: (c) => {
+      const last = JSON.stringify(c.messages.at(-1)); const said = JSON.stringify(c.messages);
+      if (!said.includes('(lines 1-')) return { tool: { name: 'read_file', args: { filePath: 'boats.mjs' } } };
+      if (wrote < codes.length && (wrote === 0 || last.includes('This is what the program prints now'))) { wrote += 1; return { tool: { name: 'write_file', args: { filePath: 'boats.mjs', content: codes[wrote - 1] } } }; }
+      if (last.includes('Successfully wrote')) return { tool: { name: 'run_checks', args: { command: COMMAND } } };
+      return { text: 'boats.mjs shows knots now when you type the option behind the command, and nothing else has changed.' };
+    } });
+    const t = await h.run('Change boats.mjs so that it can show knots too.'); return { t, looks: t.events.filter((e) => e.eventType === 'completion_gate_round').length };
+  };
+  const WRONG = "const speed = 10;\nconst knots = process.argv.includes('--knots');\nconsole.log(knots ? `Speed ${speed} km/h!` : `Speed ${speed} km/h`);\n";
+  it('a right program costs exactly one more call of the model', async () => {
+    const { t, looks } = await looked([RIGHT]);
+    expect(looks).toBe(1); expect(t.modelCalls).toHaveLength(5); // read, write, run, answer; then the look
+    expect(t.reply).toContain('shows knots now'); expect(t.reply).not.toMatch(/NOT DONE|PARTLY|Missing/i);
+  }, 90_000);
+  it('a corrected one is looked at once more, and never a third time', async () => {
+    const { looks } = await looked([WRONG, WRONG.replace('!', '!!'), RIGHT, WRONG]);
+    expect(looks).toBe(2); expect(fs.readFileSync(path.join(h!.workspace, 'boats.mjs'), 'utf8')).toBe(RIGHT);
   }, 90_000);
   it('what stays wrong is said', async () => {
     h = await start([BROKEN]); const t = await h.run(ASK);

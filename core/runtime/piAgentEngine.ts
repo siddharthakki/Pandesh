@@ -68,7 +68,8 @@ import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { fitReply, turnStatus } from './wordChecks';
 import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
-import { lastChange, trialLeft, tryAsked, type Trial } from './trialRun';
+import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
+import { lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
@@ -9544,21 +9545,39 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     };
     // One trial per change of the code; a card that was declined is not shown a second time.
     let tried: { change: number; found: Trial | null } | null = null; let trialCard = false;
+    /** Core runs a command by itself: `how.mayAsk` false = only when no card is needed. */
+    const tryCommand = async (command: string, how: { mayAsk: boolean }) => {
+      // At most one card in the turn; a run that would need another one is left out, before anything is started or recorded.
+      const free = decidePermission(db, { attemptIds: [attemptId], toolName: 'run_checks', arguments: commandSummary(command, selectedWorkspace!, true), mutating: true, workspaceRoot: selectedWorkspace || null, localModelTurn: turnIsLocal(), publicWeb: null }).decision === 'auto_authorize';
+      const mayAsk = how.mayAsk && !trialCard; if (!free && !mayAsk) return null;
+      const args = { command, timeoutSeconds: 60 }; trialRuns.set(args, { mayAsk }); if (!free) trialCard = true;
+      const before = toolCallsRecorded.length; const r = await coreRunTool('run_checks', args, 'core_trial_run');
+      // It is Core's own extra: not run is no failed step of the work.
+      if (/^Not run:/.test(r.text)) { toolCallsRecorded.splice(before, 1); return null; }
+      return r;
+    };
+    const canTry = () => !cloudTarget && Boolean(selectedWorkspace) && requestKind === 'action' && tools.some((t) => t.name === 'run_checks');
+    const madeNow = () => [...new Set([...filesWritten(toolCallsRecorded, selectedWorkspace!), ...committedFiles(attemptId, startTime)])];
+    // The program is looked at once, and once more when the model corrected it; the source of a document once.
+    let looks = 0; let lookedAt = -1; let factsNamed = false;
     const gate = await runCompletionGate({
+      toLookAt: async (now) => {
+        if (cloudTarget || !selectedWorkspace || agentScope) return null;
+        const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow() });
+        if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
+        const change = lastChange(toolCallsRecorded);
+        if (looks >= 2 || change < 0 || change === lookedAt || !canTry()) return null;
+        lookedAt = change;
+        const printed = await printedNow({ requestText, reply: now.reply, root: selectedWorkspace, calls: toolCallsRecorded, run: (command) => tryCommand(command, { mayAsk: false }) });
+        if (!printed) return null;
+        looks += 1;
+        return { id: 'printed', key: String(looks), toLookAt: true, say: printedMessage(printed), facts: [String(printed.length)], tools: ['write_file', 'edit_file', 'read_file', 'run_checks'] };
+      },
       trial: async () => {
-        if (cloudTarget || !selectedWorkspace || requestKind !== 'action' || !tools.some((t) => t.name === 'run_checks')) return null;
+        if (!canTry() || !selectedWorkspace) return null;
         const change = lastChange(toolCallsRecorded);
         if (tried?.change === change) return tried.found;
-        const found = await tryAsked({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, run: async (command, how) => {
-          // At most one card in the turn; a run that would need another one is left out, before anything is started or recorded.
-          const free = decidePermission(db, { attemptIds: [attemptId], toolName: 'run_checks', arguments: commandSummary(command, selectedWorkspace!, true), mutating: true, workspaceRoot: selectedWorkspace || null, localModelTurn: turnIsLocal(), publicWeb: null }).decision === 'auto_authorize';
-          const mayAsk = how.mayAsk && !trialCard; if (!free && !mayAsk) return null;
-          const args = { command, timeoutSeconds: 60 }; trialRuns.set(args, { mayAsk }); if (!free) trialCard = true;
-          const before = toolCallsRecorded.length; const r = await coreRunTool('run_checks', args, 'core_trial_run');
-          // It is Core's own extra: not run is no failed step of the work.
-          if (/^Not run:/.test(r.text)) { toolCallsRecorded.splice(before, 1); return null; }
-          return r;
-        } });
+        const found = await tryAsked({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, run: tryCommand });
         tried = { change, found };
         if (found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'trial_run', { kind: found.kind, option: found.option }, actor);
         return found;
@@ -9914,6 +9933,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const statusNotes: string[] = [];
     const coreNotes: string[] = [...buildCheckNotes, ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
     if (leftAtTheEnd.length > leftForSure.length) coreNotes.push(`**Checked by Pandesh:** the old value is also in ${namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak'))}; it may mean something else there.`);
+    const stillOut = factsNamed && !signal?.aborted && selectedWorkspace ? await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow() }) : null;
+    if (stillOut) coreNotes.push(leftOutNote(stillOut));
     if (trialNow?.kind === 'same') coreNotes.push(`**Tried by Pandesh:** ${trialLeft(trialNow)}.`);
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
     // A plan the model never ticked off is not unfinished work when Core verified the work itself (f12-s6).

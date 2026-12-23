@@ -1,5 +1,5 @@
 /**
- * "... show francs when I put --chf at the end, like: node shop.mjs receipt orders/1.json --chf". The person gave the proof along with the
+ * "... show knots when I put --knots at the end, like: node boats.mjs show --knots". The person gave the proof along with the
  * order, and the turn ended without it: the program's own tests passed, and the new option did nothing or printed NaN. So the command is
  * tried once after the last change, with run_checks and all its rules and cards. If the model ran the same command after its last change,
  * that output is taken.
@@ -47,7 +47,7 @@ export function askedCommand(request: string, root: string): AskedCommand | null
     const isOption = (w: string) => /^--?[\p{L}]/u.test(w);
     const last = words.map(isOption).lastIndexOf(true); if (last < 1 || !ended) continue;
     const after = words.slice(last + 1);
-    // "--chf and ..." ends at the option; "--lang de" keeps its value; anything else could be either.
+    // "--knots and ..." ends at the option; "--lang de" keeps its value; anything else could be either.
     if (after.length && GOES_ON.test(after[0])) words.splice(last + 1); else if (after.length > 1) continue;
     const script = words[0].replace(/\\/g, '/'); if (!CODE.test(script) || path.isAbsolute(script) || script.split('/').includes('..')) continue;
     const start = m[1].replace(/\s+/g, ' ');
@@ -106,3 +106,62 @@ export const trialFinding = (t: Trial): string => (t.kind === 'same'
   : `The command from the request, \`${t.command}\`, ${t.kind === 'fails' ? 'fails' : 'shows a value that could not be worked out'}:\n${t.shown}\nFind the cause in the code and put it right.`);
 /** For the person, when it stays that way. */
 export const trialLeft = (t: Trial): string => (t.kind === 'fails' ? `\`${t.command}\` fails` : t.kind === 'broken' ? `\`${t.command}\` shows "${t.shown.split('\n')[0].replace(/\s+/g, ' ').slice(0, 80)}"` : `\`${t.command}\` prints the same with and without ${t.option}`);
+
+// ---- What the program prints, once, for the model to compare with the request
+
+/** A command that runs a program of this folder, as it stands in code marks: of the request, the reply or a call. */
+export function programCommand(text: string, root: string): { command: string; script: string; without: string | null } | null {
+  const m = new RegExp(`^(?:[$>]\\s+)?(${RUNNER})\\s+(\\S[^\\r\\n]*)$`, 'iu').exec(text.trim()); if (!m) return null;
+  const words = m[2].trim().split(/\s+/); if (!words.every((w) => WORD.test(w))) return null;
+  const script = words[0].replace(/\\/g, '/').replace(/^\.\//, ''); if (!CODE.test(script) || TEST.test(script)) return null;
+  const files = words.slice(1).filter((w) => /\.\p{L}[\p{L}\p{N}]{1,4}$/u.test(w) && !w.startsWith('-') && !w.includes('='));
+  if (![script, ...files].every((f) => !path.isAbsolute(f) && !f.split(/[\\/]/).includes('..') && fs.existsSync(path.join(root, f)))) return null;
+  const last = words.map((w) => /^--?\p{L}/u.test(w)).lastIndexOf(true); const start = m[1].replace(/\s+/g, ' ');
+  return { command: [start, ...words].join(' '), script, without: last === words.length - 1 && last > 0 ? [start, ...words.slice(0, last)].join(' ') : null };
+}
+/** The commands a reply tells the person to use. */
+export function commandsIn(reply: string, root: string): string[] {
+  const marked = [...reply.matchAll(/```[^\n]*\n([\s\S]*?)```/g)].flatMap((m) => m[1].split(/\r?\n/)).concat([...reply.replace(/```[\s\S]*?```/g, '').matchAll(/`([^`\n]+)`/g)].map((m) => m[1]));
+  return [...new Set(marked.map((t) => programCommand(t, root)?.command).filter((c): c is string => Boolean(c)))];
+}
+
+export interface Printed { command: string; output: string }
+const MAX_SHOWN = 4; const MAX_OUTPUT = 900;
+const squeeze = (s: string): string => s.replace(/[\s|*`]+/g, ' ').trim();
+/** The reply shows these lines itself, so the model has looked at them. */
+function shownIn(reply: string, output: string): boolean {
+  const lines = output.split('\n').map(squeeze).filter((l) => /\d/.test(l)); const said = squeeze(reply);
+  return lines.length > 0 && lines.filter((l) => said.includes(l)).length >= Math.max(1, Math.ceil(Math.min(lines.length, 6) / 2));
+}
+
+/** What the program prints after the last change; null when nothing was run, or the reply already shows it. `run` never asks. */
+export async function printedNow(q: { requestText: string; reply: string; root: string; calls: readonly Call[]; run: (command: string) => Promise<Ran | null> }): Promise<Printed[] | null> {
+  const from = lastChange(q.calls); if (from < 0) return null;
+  const inRoot = (p: unknown) => typeof p !== 'string' || !p.trim() || path.resolve(q.root, p).toLowerCase() === path.resolve(q.root).toLowerCase();
+  const seen = new Map<string, Printed | null>(); // by the plain command; null: tried, nothing to show
+  const keep = (command: string, r: Ran | null) => { const output = r && r.ok && started(r) ? body(r.text) : ''; seen.set(plain(command), output ? { command, output } : null); };
+  for (const c of q.calls.slice(from + 1)) {
+    const a = c.args as { command?: unknown; workspacePath?: unknown } | undefined; const p = c.tool === 'run_checks' && inRoot(a?.workspacePath) ? programCommand(String(a?.command ?? ''), q.root) : null;
+    if (p) keep(p.command, { ok: c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError, text: extractToolResultText(c.result) });
+  }
+  let runs = 0;
+  const show = async (command: string): Promise<void> => {
+    if (seen.has(plain(command)) || runs >= MAX_SHOWN) return;
+    const p = programCommand(command, q.root); if (!p || !onlyShows({ command, without: command, option: '', files: [], script: p.script }, q.root)) return;
+    runs += 1; keep(command, await q.run(command));
+  };
+  const asked = askedCommand(q.requestText, q.root);
+  for (const c of [...(asked ? [asked.command] : []), ...commandsIn(q.reply, q.root)]) await show(c);
+  const main = [...seen.values()].filter((p): p is Printed => p !== null);
+  if (!main.length || main.every((p) => shownIn(q.reply, p.output))) return null;
+  const out: Printed[] = [];
+  const add = (p: Printed | null | undefined) => { if (p && out.length < MAX_SHOWN && !out.some((o) => plain(o.command) === plain(p.command))) out.push(p); };
+  // The one with the option first, the one without right after it. What is asked about comes before the rest.
+  for (const p of [...main].sort((a, b) => Number(shownIn(q.reply, a.output)) - Number(shownIn(q.reply, b.output)))) {
+    const without = programCommand(p.command, q.root)?.without; if (without) await show(without);
+    if (out.some((o) => plain(o.command) === plain(p.command))) continue;
+    add(p); if (without) add(seen.get(plain(without)));
+  }
+  return out;
+}
+export const printedMessage = (printed: readonly Printed[]): string => `This is what the program prints now.\n${printed.map((p) => `\`${p.command}\`\n\`\`\`text\n${p.output.length > MAX_OUTPUT ? `${p.output.slice(0, MAX_OUTPUT)}\n(cut here)` : p.output}\n\`\`\``).join('\n')}\nCompare it with the request, point by point. If a line is wrong, put the code right. If all is right, change nothing and give your answer again.`;
