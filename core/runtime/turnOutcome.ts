@@ -252,6 +252,7 @@ const PRODUCING_TOOL = /^(?:write_file|propose_file_change|propose_text_edit|del
 export function fileProvenBy(call: TurnToolCall | undefined): string | null {
   const v = verificationOf(call?.result);
   if (!v?.ok || v.coversObjective === false || (call!.status !== undefined && call!.status !== 'completed') || (call!.result as ToolResultShape | undefined)?.isError) return null;
+  if (/^UNCHANGED:/i.test(resultText(call!.result).trim())) return null; // it is there, as before: this call made nothing
   const check = v.checks.find((c) => /^(?:file|destination)_exists$/.test(c.name) && c.ok);
   if (!check) return null;
   const said = (call!.result as { details?: { output?: unknown } }).details?.output;

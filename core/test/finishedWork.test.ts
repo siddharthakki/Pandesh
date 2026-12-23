@@ -33,6 +33,11 @@ describe('the end state decides', () => {
     expect(madeGoodLater(calls, 0)).toBe(true); expect(fileProvenBy(calls[1])).toBe(at('a.epub'));
     const bare = [calls[0], done('make_booklet', { target: at('a.epub') })]; expect(madeGoodLater(bare, 0)).toBe(false); // it only says so
   });
+  it('there as before is not made: a call that found the text there already proves no work', () => {
+    const same = done('write_file', { filePath: at('notes.txt') }, file('notes.txt', true), 'UNCHANGED: notes.txt already contains exactly this text, so nothing was written.');
+    expect(fileProvenBy(same)).toBeNull(); expect(madeGoodLater([no('export_notes', { output: at('notes.txt') }), same], 0)).toBe(false);
+    expect(judge([same], { unchangedFiles: ['notes.txt'] })).toMatchObject({ state: 'partial', cause: 'verification_failed' });
+  });
   it('a reminder that was refused for its time and then stored', () => {
     const calls = [no('create_reminder', { title: 'Call mum' }, 'NOT DONE: the time is in the past'), done('create_reminder', { title: 'call mum' }, row(true))];
     expect(judge(calls)).toMatchObject({ state: 'verified', refused: [] }); expect(lead(calls, 'Done, I set the reminder.')).toBeNull();

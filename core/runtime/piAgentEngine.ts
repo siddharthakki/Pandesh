@@ -10826,12 +10826,12 @@ ${screenCorrection}`;
       // (typed intent) or a memory/note tool was attempted (operation record). Plain conversation is not one.
       const memoryOperationInScope = isMemorySaveIntent(requestText) || clearSaveRequest(requestText) !== null
         || toolCallsRecorded.some((t) => isMemoryOperationTool(t.tool));
+      const proof = fileProof();
       // Files made in this turn, by name: they prove that sentence for themselves and for no other file. Read from each tool's own
       // read-back (fileProvenBy), so a new tool that checks itself needs no entry anywhere.
       const madeDocuments = toolCallsRecorded.filter((t) => t.tool === 'create_office_document' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError)
         .map((t) => path.basename(String((t.args as { output?: string } | undefined)?.output ?? '').trim())).filter((n) => n && fileExists(n))
-        .concat(toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null).map((f) => path.basename(f)));
-      const proof = fileProof();
+        .concat(toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && !(proof && proofFor(f, proof) === 'unchanged')).map((f) => path.basename(f))); // there as before the turn is not made in it
       if (proof && !chatTextOnlyRequest) {
         const onlyFiles = toolCallsRecorded.every((t) => t.status !== 'completed' || /^(?:operate_(?!browser_)|read_|list_|search_|find_|glob_|document_read|write_file|edit_file|propose_|update_plan|update_task_outcome|request_tools|run_checks)/.test(t.tool));
         const wrong = withholdUnprovenFileChanges(finalReply, proof, { onlyFiles, changeAsked: changesTheFile(requestText, proof.watched) });
