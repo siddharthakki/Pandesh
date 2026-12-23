@@ -139,6 +139,13 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
     const folder = text(args.folder) || text(args.path) || turn.workspace;
     return refusal && tool === 'open_app' && folder ? { kind: 'use', tool: 'operate_open_app', args: { app: 'explorer', folder: full(folder, turn) }, note: 'File Explorer was opened with operate_open_app, so that you can work in the window with operate_act' } : refuse(refusal);
   } },
+  // Opened with open_app, the window counts as the person's own, and Pandesh then refuses to work in it (2026-12-23).
+  { id: 'work-in-the-app', event: 'app_opened_to_work_in', tools: ['open_app'], decide: ({ args }, turn) => {
+    const app = text(args.name);
+    const worksInIt = app && turn.requestText.toLowerCase().includes(app.toLowerCase()) && /\b(?:type|write|save|enter|click|paste|draw|fill|add|change|replace|insert)\b|(?<!\p{L})(?:tipp\p{L}*|schreib\p{L}*|speicher\p{L}*|klick\p{L}*|zeichne\p{L}*|füg\p{L}*|änder\p{L}*|ersetz\p{L}*|trag\p{L}*)(?!\p{L})/iu.test(turn.requestText);
+    const triedBefore = turn.calls.some((c) => c.tool === 'operate_open_app');
+    return worksInIt && !triedBefore && turn.has('operate_open_app') ? { kind: 'use', tool: 'operate_open_app', args: { app }, note: `${app} was opened with operate_open_app, so that you can work in its window with operate_act` } : null;
+  } },
   { id: 'office-file-already-checked', event: 'office_reopen_redirected', tools: ['open_app', 'open_local_file'], decide: ({ tool, args }, turn) => refuse(officeReopenRefusal(tool, args, turn.calls, turn.requestText)) },
   { id: 'a-question-is-read', event: 'office_question_redirected', tools: ['office_app_edit'], decide: ({ args }, turn) => (turn.has('read_file') && asksOnlyAbout(args, turn.requestText)
     ? { kind: 'use', tool: 'read_file', args: { filePath: text(args.source) }, note: 'the user asked a question about the file, so it was read with read_file and not changed' } : null) },

@@ -229,6 +229,9 @@ describe('a key list written as a string (Notepad pass Y, 2026-12-13: each press
   });
   it('an unknown key name is refused, never sent', () => {
     expect(forbiddenStepReason({ action: 'key', key: '[weird' })).toMatch(/not a key name/);
+    // The next letter of a menu shortcut lands in the text when the menu is not open yet.
+    for (const steps of [[{ action: 'key', key: 'alt+f' }], [{ action: 'hotkey', keys: ['alt', 'f'] }], [{ action: 'key', key: '%f' }]]) expect(stepsOf(steps).map(forbiddenStepReason).find(Boolean), JSON.stringify(steps)).toMatch(/save_as/);
+    for (const step of [{ action: 'hotkey', keys: ['ctrl', 'a'] }, { action: 'key', key: 'a' }, { action: 'key', key: 'enter' }]) expect(stepsOf([step]).map(forbiddenStepReason).find(Boolean) ?? null, JSON.stringify(step)).toBeNull();
     expect(forbiddenStepReason({ action: 'key', key: 'How are you?' })).toMatch(/not a key name/);
     expect(forbiddenStepReason({ action: 'key', key: 'enter' })).toBeNull();
     expect(forbiddenStepReason({ action: 'hotkey', keys: ['ctrl', 's'] })).toBeNull();

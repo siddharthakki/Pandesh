@@ -314,6 +314,8 @@ export function forbiddenStepReason(step: OperatorStep): string | null {
     // The user's own Stop / Pause keys and the Windows launchers are never pressed by the model (checked first: a chord given as one string).
     const chords = step.keys?.length ? keySequence(step.keys) : [keyChord(String(step.key ?? step.text ?? ''))];
     for (const chord of chords) { const reserved = chordRefusal(chord); if (reserved) return reserved; }
+    // Alt+F, then A for "Save As": the menu was not open yet, the "a" went into the note, and the note was saved with it (2026-12-23).
+    if (chords.some((c) => c.some((k) => /^\{?alt\}?$/i.test(k)) && c.some((k) => /^[a-z]$/i.test(k)))) return 'a menu opened with Alt and a letter may not be open when the next key comes, and that key then lands in the text: nothing was pressed. To save under a name use one step {action: "save_as", text: "<full path>"}; for another menu click its item by name';
     const bad = names.find((k) => !KEY_NAME.test(String(k).trim().replace(/^\{|\}$/g, '')));
     if (bad !== undefined) return `"${bad}" is not a key name (use one key per step, such as "enter", "tab", "backspace", or a shortcut such as ["ctrl","s"]; text goes in a type step)`;
   }

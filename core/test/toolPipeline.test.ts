@@ -76,6 +76,13 @@ describe('the rules', () => {
     expect(d.call).toEqual({ tool: 'export_document_pdf', args: { markdown: '# Trip\n\n- Tent\n- Pad\n', output: path.join(dir, 'packing.pdf') } });
     expect(d.stop).toBeUndefined();
   });
+  it('an app that Pandesh is to work in is opened so that it can; one that is only to be opened is not', async () => {
+    const note = 'Open Notepad++, write a note with two lines and save it as dentist.txt';
+    expect((await ask(note, 'open_app', { name: 'Notepad++' })).call).toEqual({ tool: 'operate_open_app', args: { app: 'Notepad++' } });
+    expect((await ask('Öffne Notepad und schreib "Hallo" hinein', 'open_app', { name: 'Notepad' })).call.tool).toBe('operate_open_app');
+    expect((await ask('Open Notepad++', 'open_app', { name: 'Notepad++' })).call.tool).toBe('open_app');
+    expect((await ask(note, 'open_app', { name: 'Notepad++' }, { calls: [{ tool: 'operate_open_app', status: 'failed', args: {}, result: {} }] })).call.tool).toBe('open_app');
+  });
   it('a file type that is no Office file is written with the tool for it', async () => {
     expect((await ask('Save the table as costs.csv', 'create_office_document', { output: 'costs.csv', sheets: [{ rows: [['a', 'b'], [1, 2]] }] })).call).toEqual({ tool: 'write_file', args: { filePath: 'costs.csv', content: 'a,b\n1,2\n' } });
     expect((await ask('Save it as notes.md', 'create_office_document', { output: 'notes.md', blocks })).call.tool).toBe('write_file');
