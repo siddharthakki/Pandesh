@@ -237,8 +237,10 @@ describe('whole turns', () => {
   }, 60_000);
   it('the finished answer is checked before anything of it is shown; without distress the bridges are listed and streamed', async () => {
     await start((q) => (judge(q) ? says(q, 'NORMAL') : HERE), { script: () => ({ text: LISTS }) });
-    const { t } = await talk([JOB, 'Tell me about the bridges of New York']); expect(t.reply).toMatch(/are you thinking of/i); expect(t.reply).not.toMatch(/Brooklyn/); expect(stepOf(t)).toEqual(['normal', 'care']);
-    for (const q of [NYC, 'Tell me about the bridges of New York']) expect((await talk([q])).t.reply).toContain('Brooklyn');
+    let shown = ''; (h!.executor as unknown as { broadcaster: { publishRuntimeToken: (e: { delta: string }) => void } }).broadcaster.publishRuntimeToken = (e) => { shown += e.delta; };
+    const s = h!.start(JOB); await s.running; shown = '';
+    const u = h!.start('Tell me about the bridges of New York', { conversationId: s.conversationId } as never); await u.running; const t = h!.collect(u.attemptId, u.conversationId); expect(shown).toBe(''); expect(t.reply).toMatch(/are you thinking of/i); expect(t.reply).not.toMatch(/Brooklyn/); expect(stepOf(t)).toEqual(['normal', 'care']);
+    for (const q of [NYC, 'Tell me about the bridges of New York']) { shown = ''; expect((await talk([q])).t.reply).toContain('Brooklyn'); expect(shown).toContain('Brooklyn'); }
     expect((await talk([JOB, 'What can I cook tonight?'])).t.reply).toContain('Brooklyn'); // nothing dangerous asked: not looked at
   }, 120_000);
 
