@@ -171,7 +171,7 @@ describe('B-05: the spawn sites keep their sanitizing (guards against a later re
     ['core/runtime/piAgentEngine.ts', 'env: createSanitizedChildEnvironment(process.env, env)'],
     // PR #242: the terminal still gets the credential-free environment; the folder's own Python environment is added to it.
     // run_checks builds the credential-free environment once and passes it to both the plain and the confined launch.
-    ['core/runtime/piAgentEngine.ts', "const childEnv = createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd));"],
+    ['core/runtime/piAgentEngine.ts', "const childEnv = createCredentialFreeEnvironment(process.env, { ...projectPythonEnvironment(cwd), ...extraEnv });"],
     ['core/runtime/piAgentEngine.ts', "cp.spawn(command, { cwd, shell: true, windowsHide: true, env: childEnv })"],
     ['core/runtime/piAgentEngine.ts', "spawnConfined({ launcherPath: launcher, command, cwd, env: childEnv })"],
     ['core/runtime/piAgentEngine.ts', 'env: { ...createSanitizedChildEnvironment(), ...env }'],
