@@ -1,5 +1,5 @@
 /** Saving a mail's attachment: the plan, the bytes, and whole turns with a scripted model and a stand-in for Gmail. */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -13,6 +13,7 @@ import { acquireFence } from '../domain/fence';
 import { OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from '../runtime/opaqueHandles';
 import { afterToolResult, startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
 import { allowOneSave, deliverAttachment, planAttachmentSave, verifySavedAttachment, ZONE_MARK, type MailAttachment } from '../runtime/mailAttachmentSave';
+import * as userFolderPlaces from '../platform/userFolders';
 import { listPendingApprovals, resolveApproval } from '../domain/approvals';
 
 const mail = (filename: string): MailAttachment => ({ from: 'Garden Shop <shop@garden.example>', subject: 'Your order', received: 'Tue, 22 Dec 2026, yesterday', filename, size: 5, mimeType: '' });
@@ -99,6 +100,19 @@ describe('whole turns', () => {
     expect(t.fetched.map((f) => f.attachmentId)).toEqual(['REAL_ID']);
     expect(fs.readFileSync(path.join(t.box, 'orders', 'order.pdf')).equals(PDF)).toBe(true);
     expect(t.told).toMatch(/the same as Gmail delivered/); expect(t.reply).toBe('It is saved.');
+  }, 60_000);
+  it('Documents was moved: the card and the file are in the real one, and none is made under the home folder', async () => {
+    const home = path.join(dir, 'home'); const moved = path.join(dir, 'OneDrive', 'Documents'); fs.mkdirSync(home); fs.mkdirSync(moved, { recursive: true });
+    vi.stubEnv('USERPROFILE', home); vi.stubEnv('HOME', home);
+    try {
+      userFolderPlaces.userFolders({ refresh: true }); const places = userFolderPlaces.userFolders(); const before = { ...places }; Object.assign(places, { Documents: fs.realpathSync.native(moved) });
+      try {
+        for (const [i, folder] of ['Dokumente', path.join(home, 'Documents')].entries()) {
+          await turn(`order${i}.pdf`, save({ folder })); expect(cards.at(-1), folder).toContain(`Into: ${fs.realpathSync.native(moved)}`);
+          expect(fs.existsSync(path.join(moved, `order${i}.pdf`)), folder).toBe(true); expect(fs.existsSync(path.join(home, 'Documents'))).toBe(false);
+        }
+      } finally { Object.assign(places, before); }
+    } finally { vi.unstubAllEnvs(); userFolderPlaces.userFolders({ refresh: true }); }
   }, 60_000);
   it('declined: nothing is fetched and nothing is there', async () => {
     answer = 'rejected'; const t = await turn('order.pdf', save());

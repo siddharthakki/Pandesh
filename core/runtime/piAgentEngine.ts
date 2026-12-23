@@ -280,7 +280,7 @@ import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewe
 import { asksForMemoryToo, drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
 import { searchContent, findFiles } from './fastFiles';
 import { parseDirectFileRequest, directFileToolArgs, formatDirectAnswer } from './directFileRequest';
-import { resolveUserFolderAlias, userFolders, userFoldersLine } from '../platform/userFolders';
+import { resolveSaveFolder, resolveUserFolderAlias, SEARCHED_BY_DEFAULT, USER_FOLDER_LIST, userFolders, userFoldersLine } from '../platform/userFolders';
 import {
   isGmailContractExtractionRequest,
   isTaskStatusRequest,
@@ -3007,7 +3007,7 @@ export class PiAgentEngine implements EngineAdapter {
       // Live 2026-12-01: 13 of 51 failed searches were "no search roots" (no workspace, no folder named). The user's own
       // folders are the sensible place to look; reading them still needs a card or a remembered grant.
       const authorized = Array.from(new Set([...authorizedSearchRoots, ...rememberedReadRoots]));
-      return authorized.length > 0 ? authorized : Object.values(userFolders()).filter((p): p is string => Boolean(p));
+      return authorized.length > 0 ? authorized : SEARCHED_BY_DEFAULT.map((n) => userFolders()[n]).filter((p): p is string => Boolean(p));
     };
 
     // Construct native tools
@@ -6402,12 +6402,13 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         const handle = !found.ok || found.via === 'passthrough' ? null : attachmentHandles.candidates(gmailScope(account, messageId)).find((c) => c.id === found.args.attachmentId)?.handle;
         const about = handle ? attachmentSeen(attachmentHandles, messageId, handle) : null;
         if (!found.ok || !about) return refuse(`NOT SAVED: no attachment is known by that name in that message. Call gmail_search with includeAttachments: true, then use the message id and the handle it lists. Nothing was saved and no approval was asked.`, 'not a listed attachment');
-        const said = String(args?.folder ?? '').trim().replace(/^"|"$/g, ''); const own = /^(?:my\s+)?(downloads|documents|desktop|pictures)(?:\s+folder)?$/i.exec(said)?.[1];
-        const folder = own ? path.join(os.homedir(), own[0].toUpperCase() + own.slice(1).toLowerCase()) : !said || path.isAbsolute(said) ? said : selectedWorkspace ? path.resolve(selectedWorkspace, said) : '';
+        // The real places: OneDrive or another drive may hold Documents, Desktop and Pictures.
+        const said = resolveSaveFolder(String(args?.folder ?? '').trim().replace(/^"|"$/g, ''));
+        const folder = !said || path.isAbsolute(said) ? said : selectedWorkspace ? path.resolve(selectedWorkspace, said) : '';
         const plan = planAttachmentSave(about, folder);
         if (!plan.ok) return refuse(plan.text, 'not possible');
         if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return refuse('NOT DONE (Plan Only mode): saving would write a file, so nothing was saved. Describe this step in the plan instead.', 'Plan Only');
-        const inOwn = ['Downloads', 'Documents', 'Desktop', 'Pictures'].some((d) => reallyInside(plan.folder, path.join(os.homedir(), d)));
+        const inOwn = USER_FOLDER_LIST.some((d) => { const real = userFolders()[d]; return Boolean(real && reallyInside(plan.folder, real)); });
         if (isPathAuthorized(plan.folder) ? frozenWorkspaceAccess(db, [attemptId]) === 'read' : !inOwn) return refuse(isPathAuthorized(plan.folder) ? 'NOT SAVED (read-only folder): the user let Pandesh read this folder but not change it. The user can allow changes and ask again.' : 'NOT SAVED: that folder is not the selected one, nor Downloads, Documents, Desktop or Pictures. Ask the user to select the folder, or offer one of these.', 'folder not allowed');
         const guarded = protectedWriteReason(plan.file) ?? (isCredentialFilePath(plan.file) ? 'credential files are not written from a mail' : null);
         if (guarded) return refuse(`NOT SAVED: ${guarded}. Nothing was changed.`, guarded);
@@ -7798,7 +7799,7 @@ ${has('send_to_phone') ? `\nPHONE: "Send/put that document on my phone" means ca
       `Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone} (UTC${utcOffsetLabel()}). Reference days: ${upcomingDaysTable(Date.now(), localTimeZone, 4)}.`,
       // A cloud turn gets neither PC details nor earlier local requests (verification of #78, L3/L5).
       // The user's real folders, so "my downloads" is never guessed as another account name (a live check found the real folder under the user's own profile).
-      cloudTarget || !(has('list_directory') || has('search_files') || has('read_file')) ? '' : `USER FOLDERS ON THIS PC: home ${os.homedir()}${['Downloads', 'Documents', 'Desktop', 'Pictures', 'Videos', 'Music'].map((d) => { const p = path.join(os.homedir(), d); return fs.existsSync(p) ? `; ${d} ${p}` : ''; }).join('')}`,
+      cloudTarget || !(has('list_directory') || has('search_files') || has('read_file')) ? '' : `USER FOLDERS ON THIS PC: home ${os.homedir()}${['Downloads', 'Documents', 'Desktop', 'Pictures', 'Videos', 'Music'].map((d) => { const p = userFolders()[d as keyof ReturnType<typeof userFolders>] ?? path.join(os.homedir(), d); return fs.existsSync(p) ? `; ${d} ${p}` : ''; }).join('')}`,
       cloudTarget || !(pairedPhones > 0 || has('send_to_phone')) ? '' : `MOBILE COMPANION STATUS:\n${mobileCompanionState}`,
       activeTask && !cloudTarget ? `ACTIVE WORKFLOW IN THIS CONVERSATION:
 - Objective: ${activeTask.objective}

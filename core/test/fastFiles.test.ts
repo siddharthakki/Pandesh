@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { searchContent, findFiles, findRipgrep, globToRegExp } from '../runtime/fastFiles';
-import { parseRegQuery, resolveUserFolderAlias, userFolders } from '../platform/userFolders';
+import { parseRegQuery, resolveSaveFolder, resolveUserFolderAlias, SEARCHED_BY_DEFAULT, userFolders } from '../platform/userFolders';
 
 /**
  * Build 247 Fast Files. Live baseline 2026-12-01: chat matched file NAMES only, so "find the invoice that mentions
@@ -95,6 +95,23 @@ describe('user folders (real locations, never an invented account)', () => {
     expect(resolveUserFolderAlias('my documents', folders, home)).toBe(folders.Documents);
     expect(resolveUserFolderAlias('~/Desktop/a.txt', folders, home)).toBe(path.join(folders.Desktop!, 'a.txt'));
     expect(resolveUserFolderAlias('C:\\Users\\SomeoneInvented\\Documents\\cv.pdf', folders, home)).toBe(path.join(folders.Documents!, 'cv.pdf'));
+  });
+
+  it('knows Pictures and the German names; a search without a folder does not look in the photos', () => {
+    const pics = fs.mkdtempSync(path.join(os.tmpdir(), 'onedrive-pics-')); const f = userFolders({ home, shellValues: new Map([...shell, ['My Pictures', pics]]) });
+    for (const said of ['Pictures', 'my pictures folder', 'Bilder', 'meine Bilder', 'Bilder-Ordner']) expect(resolveUserFolderAlias(said, f, home), said).toBe(fs.realpathSync.native(pics));
+    expect(resolveUserFolderAlias('Dokumente', f, home)).toBe(f.Documents); expect(resolveUserFolderAlias('den Schreibtisch', f, home)).toBe(f.Desktop);
+    expect(SEARCHED_BY_DEFAULT).not.toContain('Pictures');
+    expect(resolveUserFolderAlias('Bilder von Oma', f, home)).toBe('Bilder von Oma');
+  });
+
+  it('a new file for <home>\\Documents goes to the moved folder, also when an empty one was left behind', () => {
+    const old = path.join(home, 'Documents');
+    expect(resolveSaveFolder(path.join(old, 'Bills'), folders, home)).toBe(path.join(folders.Documents!, 'Bills')); expect(fs.existsSync(old)).toBe(false);
+    fs.mkdirSync(old); try { expect(resolveSaveFolder(old, folders, home)).toBe(folders.Documents); } finally { fs.rmdirSync(old); }
+    expect(resolveSaveFolder('Dokumente', folders, home)).toBe(folders.Documents);
+    for (const p of ['D:\\Work\\Documents', path.join(home, 'Projects'), home]) expect(resolveSaveFolder(p, folders, home), p).toBe(path.resolve(p));
+    expect(resolveSaveFolder('orders', folders, home)).toBe('orders');
   });
 
   it('leaves ordinary paths alone', () => {

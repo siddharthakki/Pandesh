@@ -24,7 +24,7 @@ const WRITTEN_PATH = String.raw`(?:"(?:[A-Za-z]:[\\/]|\\\\|~?/)[^"\n]+"|(?:[A-Za
 function describesWrittenPath(t: string, start: number, end: number, name: string): boolean {
   if (new RegExp(String.raw`^\s*(?:[,:(–-]\s*)?(?:(?:at|under|which\s+is|unter|bei)\s+)?${WRITTEN_PATH}`).test(t.slice(end))) return true;
   if (new RegExp(String.raw`${WRITTEN_PATH}\s*[,(–-]\s*(?:(?:the|my|our|that|this|mein|dem|der)\s+)?$`, 'i').test(t.slice(0, start))) return true;
-  // Or it is a word of that path ("the everyday folder in D:\\x\\everyday-box").
+  // Or it is a word of that path ("the bills folder in D:\\x\\bills-2026").
   return [...t.matchAll(new RegExp(WRITTEN_PATH, 'g'))].some((m) => norm(m[0].replace(/^"|"$/g, '')).split('/').some((seg) => seg.split(/[^\p{L}\p{N}]+/u).includes(name.toLowerCase())));
 }
 

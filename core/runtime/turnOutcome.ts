@@ -108,6 +108,7 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   'propose_text_edit',
   'gmail_create_draft',
   'gmail_save_attachment',
+  'gmail_fetch_attachment',
   'gmail_send_draft',
   'gmail_apply_plan',
   'gmail_undo_plan',
