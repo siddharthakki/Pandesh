@@ -32,6 +32,7 @@ import { changedFraction, checkLooksLike, decodePng, locateTarget } from './visu
 import { notePandeshProcess } from './pandeshProcesses';
 import { insertedBy, missingInFile, nativeWindowText, textArrived, treeShows, type TextControl, type TextTarget, type WindowText } from './windowText';
 import { CONSEQUENTIAL_CONTROL, clipboardRefusal, foundControlRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
+import { actionName, choicesText, chooseSameNamed, plainLabel, sameNamed, stepFieldRefusal, type OnScreen } from './operatorStepFields';
 import { recordStartedChild } from './serviceLaunches';
 import { notAPublicPage } from '../domain/publicWebRead';
 
@@ -59,7 +60,7 @@ const FILE_NAME_FIELD = /file ?name|dateiname/i;
 
 /** look: what the target looks like, for a control UI Automation does not name or a spot on a canvas (found with the local
  *  vision model); expect: what the window should show after the step (checked on a fresh capture). */
-export interface OperatorStep { action: string; role?: string; name?: string; text?: string; key?: string; keys?: string[]; direction?: string; look?: string; expect?: string }
+export interface OperatorStep { action: string; role?: string; name?: string; text?: string; key?: string; keys?: string[]; direction?: string; look?: string; expect?: string; /** Which of several controls with the same name, 0 for the first. */ nth?: number }
 
 const ACTIONABLE_ROLE = /^(?:menuitem|button|splitbutton|tabitem|listitem|checkbox|radiobutton|hyperlink|link|treeitem|combobox)$/i;
 /** From the driver's "N elements match" message: the one actionable role among the candidates, when the rest are only labels. */
@@ -107,8 +108,8 @@ export function editorValue(treeMarkdown: string): string | null {
  * that is split into role and name. A save dialog's "File name" is a Text label, a ComboBox and an Edit at once; writing goes to the
  * Edit (2026-12-13: every "File name" step failed as ambiguous and nothing was saved).
  */
-export function stepTarget(s: OperatorStep): { name?: string; role?: string } {
-  let name = String(s.name ?? '').trim();
+export function stepTarget(s: OperatorStep): { name?: string; role?: string; nth?: number } {
+  let name = String(s.name ?? '').replace(/\t.*$/s, '').trim(); // "Save\tCtrl+S": the key is not part of the name
   let role = s.role ? String(s.role) : undefined;
   const row = /^\[?\d*\]?\s*([A-Za-z]+)\s+"([^"]+)"/.exec(name);
   // The row's own role is what operate_read showed; a role the model added next to it is a guess (pass D: role "text").
@@ -116,9 +117,9 @@ export function stepTarget(s: OperatorStep): { name?: string; role?: string } {
   const paren = /^([^(]+?)\s*\(\s*[A-Za-z]+\s+"[^"]+"\s*\)\s*$/.exec(name);
   if (paren) name = paren[1].trim();
   name = name.replace(/\s*(?:\.\.\.|…)$/, '');
-  if (!name) return {};
+  if (!name) return s.nth !== undefined && role ? { role, nth: s.nth } : {};
   if ((s.action === 'type' || s.action === 'set_value') && FILE_NAME_FIELD.test(name)) return { name: 'File name', role: 'edit' };
-  return { name, ...(role ? { role } : {}) };
+  return { name, ...(role ? { role } : {}), ...(s.nth !== undefined ? { nth: s.nth } : {}) };
 }
 
 const SAVE_PATH_TEXT = /^[A-Za-z]:[\\/].*\.[A-Za-z0-9]{1,8}$/;
@@ -957,8 +958,8 @@ export function stepsOf(raw: unknown): OperatorStep[] {
     const o: Record<string, unknown> = alias !== undefined ? { ...o0, name: alias } : o0;
     // Models write "set_text", or set_value with no control named: both mean "put this text in the editor", which type does
     // and then reads back (2026-12-13: "set_value requires an admitted element target", and the run fell back to write_file).
-    const rawAction = String(o.action ?? '').trim().toLowerCase();
-    const named = o.name !== undefined && String(o.name).trim() !== '';
+    const rawAction = actionName(o.action);
+    const named = (o.name !== undefined && String(o.name).trim() !== '') || (o.nth !== undefined && o.role !== undefined);
     const action = rawAction === 'set_text' || rawAction === 'settext' || (rawAction === 'set_value' && !named) ? 'type' : rawAction;
     return {
       action,
@@ -973,6 +974,7 @@ export function stepsOf(raw: unknown): OperatorStep[] {
       ...(typeof o.key === 'string' && /^[\^+%]/.test(o.key.trim()) ? { keys: shortcutKeys(o.key) } : {}),
       ...(o.direction !== undefined ? { direction: String(o.direction) } : {}),
       ...(lookOf(o) ? { look: lookOf(o) } : {}),
+      ...(o.nth !== undefined && /^\d{1,3}$/.test(String(o.nth)) ? { nth: Number(o.nth) } : {}),
       ...(typeof o.expect === 'string' && o.expect.trim() ? { expect: o.expect.trim() } : {}),
     };
   });
@@ -1823,6 +1825,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   }
 
   async function runActSteps(call: ModelToolCall, ctx: ToolExecutionContext | undefined, sending: boolean, g: Exclude<ReturnType<typeof grantOf>, string>, rawSteps: Array<Record<string, unknown>>, startEpoch: number, held: Held): Promise<ToolExecutionResult> {
+    const misplaced = stepFieldRefusal((call.arguments as Record<string, unknown>)?.steps);
+    if (misplaced) return failure(`${misplaced}. Nothing in this call ran`, 'invalid_arguments');
     const parsed = collapseSaveShortcuts(stepsOf((call.arguments as Record<string, unknown>)?.steps));
     // In File Explorer, copy / cut / paste are its toolbar buttons (chat run 2026-12-13: {action: "paste"} was refused as unknown).
     const steps = parsed;
@@ -1866,7 +1870,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const chord = (keys: string[]) => ({ tool: 'hotkey', args: { keys, ...(native && keys.length > 1 ? { delivery_mode: 'foreground' } : {}) } });
     const toDriver = (s: OperatorStep) => {
       switch (s.action) {
-        case 'click': return { tool: 'click', args: target(s) };
+        // `nth` is used once the driver has listed the controls of that name, so that the one meant is checked by its own name.
+        case 'click': { const { nth: _nth, ...args } = target(s); return { tool: 'click', args }; }
         // A save dialog's File name box is a combo box: set_value writes it whole and reads it back; typed keys may not reach it.
         case 'type': return s.name && FILE_NAME_FIELD.test(s.name) ? { tool: 'set_value', args: { value: String(s.text ?? ''), ...target(s) } } : { tool: 'type_text', args: { text: String(s.text ?? ''), ...target(s) } };
         case 'set_value': return { tool: 'set_value', args: { value: String(s.text ?? ''), ...target(s) } };
@@ -2215,6 +2220,33 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         r = await run(ds);
         stepOk = !r.isError && r.structured.ok !== false;
         message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
+      }
+      // Several controls with this name: the open menu's item or the menu bar's own command, else the one the step counts, else the
+      // choices go to the model (2026-12-23: "Save" fits five items of Notepad++'s menus, and nothing could be saved by menu).
+      const several = !stepOk && ds.tool === 'click' && steps[i].name ? sameNamed(message) : [];
+      if (several.length) {
+        const wanted = String(stepTarget(steps[i]).name ?? '');
+        let pick = steps[i].nth !== undefined ? several.find((c) => c.nth === steps[i].nth) ?? null : null;
+        if (steps[i].nth === undefined) {
+          if (several.some((c) => c.role === 'menuitem') && (!steps[i].role || /menu/i.test(String(steps[i].role))) && await native?.menuCommand(Number(win.window_id), g.pid, wanted).catch(() => false)) {
+            stepOk = true; message = 'run as a menu command';
+          } else {
+            const seen = await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, tree_format: 'elements', max_elements: 600, timeout_ms: 5000 }, ctx?.signal);
+            pick = chooseSameNamed(several, wanted, (seen.structured.elements ?? []) as OnScreen[]);
+          }
+        }
+        if (pick) {
+          // What that one is called decides whether it may be clicked, not the shorter name the step gave.
+          const why = foundControlRefusal(pick.label) ?? (sending ? null : routineStepRefusal({ action: 'click', name: plainLabel(pick.label) }, String(win.title ?? '')));
+          if (why) { lines.push(`FAILED: ${describeStep(steps[i])} — that one is "${pick.label}": ${why}`); observed = 'nothing was clicked'; ok = false; break; }
+          ds = { ...ds, args: { ...ds.args, nth: pick.nth } };
+          r = await run(ds);
+          stepOk = !r.isError && r.structured.ok !== false;
+          message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
+        } else if (!stepOk && !steps[i].look) {
+          lines.push(`FAILED: ${describeStep(steps[i])} — ${choicesText(wanted, several)}`);
+          observed = 'nothing was clicked'; ok = false; break;
+        }
       }
       let notFound = !stepOk && /no (?:element|\w+) "/.test(message);
       // An item of a classic menu: the menu did not open behind the person's window, so the item is not there to click.
@@ -3008,6 +3040,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // Owner directive 2026-12-15 (CU-1, CU-3): a step that is never run gets no card (a card cannot override ownership).
     precheck: (toolName, args) => {
       if (toolName !== 'operate_send' && toolName !== 'operate_act') return null;
+      const misplaced = stepFieldRefusal((args as Record<string, unknown>)?.steps);
+      if (misplaced) return `NOT DONE: ${misplaced}. Nothing in this call ran.`;
       for (const st of stepsOf((args as Record<string, unknown>)?.steps)) { const why = ownershipRefusal(st) ?? clipboardRefusal(st); if (why) return `NOT DONE: ${why}.`; }
       return null;
     },
