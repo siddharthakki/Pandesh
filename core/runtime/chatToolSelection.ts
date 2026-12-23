@@ -518,7 +518,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   const writeLookup = matched.has('email_write') && !matched.has('email');
   // Something is to be made, changed or repaired: the tools for that thing, one by one (makingThing.ts). "Make it bigger" means the thing of the message before.
   const own = thingToMake(input.requestText, input);
-  const inGeneral = own.kinds.size || (input.alsoNeeded ?? []).length ? null : asksAboutThings(input.requestText);
+  const inGeneral = own.kinds.size || (input.alsoNeeded ?? []).length || asksWhatIsInFront(input.requestText) ? null : asksAboutThings(input.requestText);
   if (inGeneral !== null) for (const [g, source] of [...matched]) if (source === 'request' && TOOL_GROUPS[g] && !TOOL_GROUPS[g].pattern.test(inGeneral)) matched.delete(g);
   const making = own.kinds.size || !(matched.size === 0 || refersBack) || !changesSomething(input.requestText) ? own : { ...thingToMake(input.previousUserText ?? '', input), change: true };
   const offered = new Set<string>();
