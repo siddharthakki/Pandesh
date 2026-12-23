@@ -69,6 +69,18 @@ describe('a document is not saved over another file (payments.txt, 23 Dec 2026)'
     expect(r.output).toMatch(/The old version is kept: undo_last_change/); expect(fs.readFileSync(file('a.txt'), 'utf8')).toBe('xone\n');
     expect(undoReceipt(dir, 'c').ok).toBe(true); expect(fs.readFileSync(file('a.txt'), 'utf8')).toBe('one\n');
   });
+  it('whole words means every place, as in the app itself, and a refusal says its reason once (menu.txt, 23 Dec 2026)', async () => {
+    const menu = 'Monday: rice with beans\nTuesday: rice soup\nThursday: fried rice, no price given\n';
+    fs.writeFileSync(file('menu.txt'), menu); const e = editor(); await e.open();
+    expect((await e.act({ action: 'open_file', text: file('menu.txt') })).status).toBe('succeeded');
+    const no = await e.act({ action: 'replace_text', find: 'rice', replace: 'potato' });
+    expect(no.status).toBe('failed'); expect(e.now()).toBe(menu);
+    expect(no.output).toContain('{"action":"replace_text","find":"rice","text":"potato","all":true}');
+    expect(no.output).not.toMatch(/What the window shows now|before telling the user it worked/);
+    const yes = await e.act({ action: 'replace_text', find: 'rice', replace: 'potato', whole_word: true });
+    expect(yes.status, yes.output).toBe('succeeded'); expect(yes.output).toMatch(/"whole_word" was read as every place/);
+    expect(e.now()).toBe('Monday: potato with beans\nTuesday: potato soup\nThursday: fried potato, no price given\n');
+  });
   it('is saved over the file that is open in the window', async () => {
     fs.writeFileSync(file('a.txt'), 'one\n'); const e = editor(); await e.open();
     const r = await e.act({ action: 'open_file', name: file('a.txt') }, { action: 'append_text', text: 'two' }, { action: 'save_as', text: file('a.txt') });

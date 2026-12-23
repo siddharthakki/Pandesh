@@ -20,11 +20,11 @@ const MUTATING_NATIVE_TOOLS: readonly string[] = [
   'wish_owner_decision', 'write_file',
 ];
 
-/** Native tool names as the engine defines them (name + label/description in piAgentEngine.ts). */
+/** Native tool names as the engine and its own modules define them (name + label/description). */
 function registeredNativeTools(): string[] {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'runtime', 'piAgentEngine.ts'), 'utf8');
+  const src = ['piAgentEngine.ts', 'skillTurn.ts'].map((f) => fs.readFileSync(path.join(__dirname, '..', 'runtime', f), 'utf8')).join('\n');
   const names = new Set<string>();
-  const re = /\n\s*name: '([a-z][a-z0-9_]*)',\r?\n\s*(?:label: [^\n]*\n\s*)?description:/g;
+  const re = /\n\s*name: '([a-z][a-z0-9_]*)',\s*(?:label: [^\n]*\n\s*)?description:/g;
   for (let m = re.exec(src); m; m = re.exec(src)) names.add(m[1]);
   return [...names].sort();
 }

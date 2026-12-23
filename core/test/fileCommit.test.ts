@@ -47,6 +47,14 @@ describe('compare and swap', () => {
     expect(write('a.txt', 'new\n', { undo: { dataDir: null } })).toMatchObject({ ok: false, code: 'no_undo' });
     expect(write('a.txt', 'new\n', { undo: { dataDir: null }, order: { by: 'approval', namedLoss: true } })).toMatchObject({ ok: true, undoId: null, note: expect.stringMatching(/cannot be undone/) });
   });
+  it('knows the folder under every name it has: a short name or a junction for the folder, the real name for the file', () => {
+    const other = path.join(root, 'other-name'); fs.symlinkSync(ws, other, 'junction');
+    expect(write('new.txt', 'one\n', { within: other })).toMatchObject({ ok: true });
+    const now = diskState(at('new.txt'));
+    expect(commitFile({ path: path.join(other, 'new.txt'), content: { text: 'two\n' }, believed: believedNow(now), intent: 'edit', within: ws, undo: undo() })).toMatchObject({ ok: true });
+    expect(read('new.txt')).toBe('two\n');
+    expect(write('../x.txt', 'x', { within: other })).toMatchObject({ ok: false, code: 'outside' });
+  });
   it('stays in the folder, also behind a junction, and takes no folder it made along when it fails', () => {
     const out = path.join(root, 'elsewhere'); fs.mkdirSync(out); fs.symlinkSync(out, at('link'), 'junction');
     expect(write('link/x.txt', 'x', { within: ws })).toMatchObject({ ok: false, code: 'outside' });

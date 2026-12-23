@@ -132,8 +132,8 @@ function publishDocumentRef(db: CoreDatabase, householdId: string, doc: IndexedD
 /** Runs the pipeline on one file that already sits inside the household's inbox. Throws only for a precondition failure; step failures are reported in `steps`. */
 export async function ingestDocument(db: CoreDatabase, dataDir: string, householdId: string, filePath: string, opts: IntakeOptions = {}): Promise<IntakeResult> {
   const dirs = householdDirs(dataDir, householdId);
-  const real = fs.realpathSync(filePath);
-  const inbox = fs.realpathSync(dirs.inbox);
+  const real = fs.realpathSync.native(filePath);
+  const inbox = fs.realpathSync.native(dirs.inbox);
   const rel = path.relative(inbox, real);
   if (rel.startsWith('..') || path.isAbsolute(rel)) throw new Error('the document is not in this household\'s inbox');
   const index = openHouseholdIndex(dataDir, householdId);
