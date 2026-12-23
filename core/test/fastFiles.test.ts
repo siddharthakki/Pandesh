@@ -115,6 +115,12 @@ describe('user folders (real locations, never an invented account)', () => {
   });
 
   it('leaves ordinary paths alone', () => {
+    // A folder of that name in the selected folder is meant first, unless the person says "my".
+    const project = path.join(home, 'project'); fs.mkdirSync(path.join(project, 'Downloads'), { recursive: true });
+    expect(resolveUserFolderAlias('downloads', folders, home, project)).toBe('downloads');
+    expect(resolveSaveFolder('downloads', folders, home, project)).toBe('downloads');
+    expect(resolveUserFolderAlias('my downloads', folders, home, project)).toBe(folders.Downloads);
+    expect(resolveUserFolderAlias('Documents', folders, home, project)).toBe(folders.Documents);
     expect(resolveUserFolderAlias('D:\\Work\\Downloads', folders, home)).toBe('D:\\Work\\Downloads');
     expect(resolveUserFolderAlias('notes.md', folders, home)).toBe('notes.md');
   });

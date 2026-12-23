@@ -66,6 +66,9 @@ function exchange(messages: object[], config = path.join(dir, 'host-config.json'
   });
 }
 
+// Each case starts real host processes; alone they need up to 15 s.
+vi.setConfig({ testTimeout: 45_000 });
+
 describe('native messaging host', () => {
   it('pairs, relays a task once, and never reveals Core credentials', async () => {
     const { code } = createPairingCode(db);

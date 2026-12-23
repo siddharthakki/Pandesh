@@ -3003,7 +3003,7 @@ export class PiAgentEngine implements EngineAdapter {
      * resolve to the user's real ones; with none named, the authorized workspace and folders. Authorization is judged later. */
     const searchRootsFrom = (named: unknown): string[] => {
       const list = Array.isArray(named) ? named.map((r) => String(r ?? '').trim()).filter(Boolean) : [];
-      if (list.length > 0) return [...new Set(list.map((r) => path.resolve(resolveUserFolderAlias(r))))];
+      if (list.length > 0) return [...new Set(list.map((r) => path.resolve(selectedWorkspace || '.', resolveUserFolderAlias(r, undefined, undefined, selectedWorkspace || null))))];
       // Live 2026-12-01: 13 of 51 failed searches were "no search roots" (no workspace, no folder named). The user's own
       // folders are the sensible place to look; reading them still needs a card or a remembered grant.
       const authorized = Array.from(new Set([...authorizedSearchRoots, ...rememberedReadRoots]));
@@ -3139,7 +3139,7 @@ export class PiAgentEngine implements EngineAdapter {
         },
         execute: async (_id: string, args: any) => {
           let roots: string[] = Array.isArray(args?.searchRoots) && args.searchRoots.length > 0
-            ? args.searchRoots.map((r: string) => path.resolve(resolveUserFolderAlias(r)))
+            ? args.searchRoots.map((r: string) => path.resolve(selectedWorkspace || '.', resolveUserFolderAlias(r, undefined, undefined, selectedWorkspace || null)))
             : Array.from(authorizedSearchRoots);
 
           if (roots.length === 0) {
@@ -4819,7 +4819,7 @@ export class PiAgentEngine implements EngineAdapter {
           // Build 247: several independent reads in one call. Folders are authorized together (one card at most), then
           // the files are read in parallel through the same single-file path below.
           if (Array.isArray(args?.files) && args.files.length > 0 && !args.filePath) {
-            const batch = args.files.slice(0, 10).map((f: any) => ({ ...f, filePath: resolveUserFolderAlias(String(f?.filePath ?? '').trim()) }));
+            const batch = args.files.slice(0, 10).map((f: any) => ({ ...f, filePath: resolveUserFolderAlias(String(f?.filePath ?? '').trim(), undefined, undefined, selectedWorkspace || null) }));
             const dirs = [...new Set(batch.map((f: any) => f.filePath).filter((p: string) => path.isAbsolute(p)).map((p: string) => path.dirname(path.resolve(p))))] as string[];
             const unauth = dirs.filter((d) => !isReadAuthorized(d));
             if (unauth.length > 0) {
@@ -4836,7 +4836,7 @@ export class PiAgentEngine implements EngineAdapter {
               details: { batch: results.map((r: any) => r.details ?? null), failed },
             };
           }
-          const rawPath = resolveUserFolderAlias(String(args.filePath || '').trim());
+          const rawPath = resolveUserFolderAlias(String(args.filePath || '').trim(), undefined, undefined, selectedWorkspace || null);
           if (!rawPath) {
             return { content: [{ type: 'text', text: 'Error: filePath is required' }], isError: true };
           }
@@ -6403,7 +6403,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         const about = handle ? attachmentSeen(attachmentHandles, messageId, handle) : null;
         if (!found.ok || !about) return refuse(`NOT SAVED: no attachment is known by that name in that message. Call gmail_search with includeAttachments: true, then use the message id and the handle it lists. Nothing was saved and no approval was asked.`, 'not a listed attachment');
         // The real places: OneDrive or another drive may hold Documents, Desktop and Pictures.
-        const said = resolveSaveFolder(String(args?.folder ?? '').trim().replace(/^"|"$/g, ''));
+        const said = resolveSaveFolder(String(args?.folder ?? '').trim().replace(/^"|"$/g, ''), undefined, undefined, selectedWorkspace || null);
         const folder = !said || path.isAbsolute(said) ? said : selectedWorkspace ? path.resolve(selectedWorkspace, said) : '';
         const plan = planAttachmentSave(about, folder);
         if (!plan.ok) return refuse(plan.text, 'not possible');

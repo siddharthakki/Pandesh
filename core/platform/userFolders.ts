@@ -56,6 +56,10 @@ function readShellFolders(): Map<string, string> {
   }
 }
 
+function isFolder(p: string): boolean {
+  try { return fs.statSync(p).isDirectory(); } catch { return false; }
+}
+
 function realOrNull(p: string): string | null {
   try { return fs.realpathSync.native(p); } catch { return null; }
 }
@@ -82,8 +86,9 @@ export function userFolders(options: { refresh?: boolean; home?: string; shellVa
  * Resolves a folder the model named: "Downloads", "my downloads", "~/Downloads" or a path under ANOTHER account's
  * profile folder that ends in Documents/Downloads/Desktop (an invented user name) become the real folder. Anything else
  * is returned unchanged, so ordinary paths are untouched and authorization still judges the result.
+ * `workspace`: a folder of that very name in the selected folder is meant first ("pictures" while sorting a project), unless they say "my".
  */
-export function resolveUserFolderAlias(input: string, folders: Partial<Record<UserFolderName, string>> = userFolders(), home: string = os.homedir()): string {
+export function resolveUserFolderAlias(input: string, folders: Partial<Record<UserFolderName, string>> = userFolders(), home: string = os.homedir(), workspace: string | null = null): string {
   const raw = String(input ?? '').trim();
   if (!raw) return raw;
   const bare = new RegExp(`^(?:(?:my|the|mein|meine|meinen|meinem|den|der|die|dem)\\s+)?(${SAID})(?:[\\s-]+(?:folder|ordner))?[\\\\/]*$`, 'i').exec(raw);
@@ -93,7 +98,7 @@ export function resolveUserFolderAlias(input: string, folders: Partial<Record<Us
     const base = folders[MEANT[name.toLowerCase()]];
     return base ? path.join(base, rest.replace(/^[\\/]+/, '')) : raw;
   };
-  if (bare) return pick(bare[1]);
+  if (bare) return workspace && !/^(?:my|mein\w*)\s/i.test(raw) && isFolder(path.join(workspace, bare[1])) ? bare[1] : pick(bare[1]);
   if (tilde) return pick(tilde[1], tilde[2] ?? '');
   if (otherUser && otherUser[1].toLowerCase() !== path.basename(home).toLowerCase()) {
     const literal = path.resolve(raw);
@@ -106,8 +111,8 @@ export function resolveUserFolderAlias(input: string, folders: Partial<Record<Us
  * Where a NEW file goes: as above, and a full path to `<home>\\Documents` means the real folder when it was moved (OneDrive), also
  * when an empty one was left behind. Nothing is written, and no folder made, where the person never looks.
  */
-export function resolveSaveFolder(input: string, folders: Partial<Record<UserFolderName, string>> = userFolders(), home: string = os.homedir()): string {
-  const named = resolveUserFolderAlias(input, folders, home);
+export function resolveSaveFolder(input: string, folders: Partial<Record<UserFolderName, string>> = userFolders(), home: string = os.homedir(), workspace: string | null = null): string {
+  const named = resolveUserFolderAlias(input, folders, home, workspace);
   if (!path.isAbsolute(named)) return named;
   const rel = path.relative(home, path.resolve(named)); const [first, ...rest] = rel.split(/[\\/]/);
   const real = rel.startsWith('..') || path.isAbsolute(rel) ? undefined : folders[MEANT[(first ?? '').toLowerCase()]];
