@@ -731,7 +731,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>> : []);
     const lines: string[] = [];
     if (toolName === 'create_office_document') {
-      lines.push(`${args.overwrite === true ? 'Write (and replace, if it exists)' : 'Create'} this file:\n${name(args.output)}`, '');
+      lines.push(`${args.overwrite === true ? 'Write (and replace, if it exists)' : 'Create'} this file:\n${name(args.output)}`, '', ...(typeof args.placeholders === 'string' ? [args.placeholders, ''] : []));
       for (const s of list(args.sheets)) lines.push(`Sheet "${String(s.name ?? 'Sheet')}": ${Array.isArray(s.rows) ? s.rows.length : 0} rows`);
       for (const b of list(args.blocks)) lines.push(`${String(b.type ?? 'text')}: ${String(b.text ?? (Array.isArray(b.items) ? b.items.join('; ') : Array.isArray(b.rows) ? `${b.rows.length} rows` : '')).slice(0, 160)}`);
       list(args.slides).forEach((s, i) => lines.push(`Slide ${i + 1}: ${String(s.title ?? '').slice(0, 120)}`));
@@ -900,7 +900,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
       {
         name: 'create_office_document',
-        description: 'Create a real Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file, then read it back from disk and verify it (text, headings and tables; every Excel formula result recomputed by Pandesh; slide titles and bullets). Use this whenever the user wants a document, spreadsheet, budget, table or presentation, instead of write_file or clicking through Word/Excel/PowerPoint. Excel: put real formulas as {"formula": "SUM(B2:B5)"} so totals stay live. Never invent figures: use numbers the user gave or that a tool returned. Consequential: the person approves the file first.',
+        description: 'Create a real Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file, then read it back from disk and verify it (text, headings and tables; every Excel formula result recomputed by Pandesh; slide titles and bullets). Use this whenever the user wants a Word document, spreadsheet, budget, table or presentation (for a PDF call export_document_pdf directly, never this first), instead of write_file or clicking through Word/Excel/PowerPoint. Excel: put real formulas as {"formula": "SUM(B2:B5)"} so totals stay live. Never invent figures: use numbers the user gave or that a tool returned. Consequential: the person approves the file first.',
         parameters: {
           type: 'object',
           properties: {
@@ -934,7 +934,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
       {
         name: 'export_document_pdf',
-        description: 'Turn a report into a real PDF file on this PC. Give either "source" (a .md or .txt file, e.g. one you just wrote with write_file) or "markdown" (the report text, with headings, lists and tables) plus "output" (the .pdf path). Markdown formatting is kept; the PDF is printed locally and verified before success is reported. Use this instead of pandoc, LibreOffice or installing a converter. Consequential: the person approves the output file first.',
+        description: 'Make a real PDF file on this PC in ONE call: "markdown" (the whole content you write: headings, lists, tables) plus "output" (the .pdf path). No Word or .md file is needed first. Only to convert a file the user already has, give "source" (a .md or .txt file) instead. Markdown formatting is kept; the PDF is printed locally and verified before success is reported. Use this instead of pandoc, LibreOffice or installing a converter. Consequential: the person approves the output file first.',
         parameters: {
           type: 'object',
           properties: {
@@ -971,7 +971,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       }
       return { state: 'available', checkedAt: nowIso() };
     },
-    prepare: async (toolName, args) => (toolName === 'office_app_edit' || toolName === 'create_office_document' ? { ...args, card: officeCard(toolName, args) } : args),
+    prepare: async (toolName, args) => (toolName === 'office_app_edit' || toolName === 'create_office_document' ? { ...args, card: officeCard(toolName, args) }
+      : toolName === 'export_document_pdf' && typeof args.placeholders === 'string' ? { ...args, card: `Create this file:\n${String(args.output ?? '')}\n\n${args.placeholders}\n\n${String(args.markdown ?? '').slice(0, 1500)}` } : args),
     // An export that cannot happen (no source, bad arguments, an existing PDF without overwrite) gets no approval card.
     precheck: (toolName, args, context) => {
       // A relative output is resolved against the selected folder only when it runs; the precheck judges full paths.
