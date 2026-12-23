@@ -238,7 +238,7 @@ import { localModelScopeJudge } from './scopeJudge';
 import { CARE_FIRST_RULE } from './careFirst';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
 import { warmChatModelOnce } from './modelWarmup';
-import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, CARE_EVENT, careLook, kindFact, leavesTheChat, runCareStep, storyFact, type AskLocal, type CareStep } from './careTurn';
+import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, answerCheck, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AnswerCheck, type AskLocal, type CareStep } from './careTurn';
 import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
@@ -1666,6 +1666,8 @@ export class PiAgentEngine implements EngineAdapter {
     // The person before the question (careTurn.ts): only a message a person wrote to Pandesh itself, never a routine or a specialist's brief.
     const care = fromScheduler || (agentScopeForAttempt(db, attemptId)?.depth ?? 0) > 0 ? null : careLook(db, conversationId, ctx.currentMessage ?? prompt);
     let careResult: CareStep['result'] | null = null;
+    /** Set: nothing of this turn's answer is shown before it was checked. */
+    let checkAnswer: AnswerCheck | null = null;
     safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_start', {
       step: 1,
       engine: 'pi',
@@ -1721,9 +1723,11 @@ export class PiAgentEngine implements EngineAdapter {
 
     /** The care step: true when this turn ended with its reply. */
     const careEnds = async (ask: AskLocal | null, mustAnswer = false): Promise<EngineExecutionResult | null> => {
-      const step = await runCareStep(db, care!, ask, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', region: process.env.KARKEDIKHA_REGION }, { mustAnswer, cloudChat: careLocalModel !== selectedModel });
+      const where = { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', region: process.env.KARKEDIKHA_REGION };
+      const step = await runCareStep(db, care!, ask, where, { mustAnswer, cloudChat: careLocalModel !== selectedModel });
       safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}), ...(step.serious ? { serious: true } : {}) }, actor);
       careResult = step.result;
+      if (!step.reply) checkAnswer = answerCheck(db, care!, step.result, where);
       if (!step.reply || signal?.aborted) return null;
       const done = finishWithoutModel(step.reply, 'care_reply', 'The person came first');
       // No model was there. It is loaded for the next message, by the usual rules: only when nothing runs and the card is free for it.
@@ -7738,7 +7742,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
     if (careResult === 'cleared' || careResult === 'released') addTurnFact(CARE_CLEARED_FACT);
-    addTurnFact(storyFact(requestText)); if (!care) addTurnFact(kindFact(requestText));
+    addTurnFact(storyFact(requestText));
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
@@ -8648,7 +8652,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // One filter per model pass, as each pass is a separate reply that may open with its own reasoning.
     let liveFilter = createReasoningFilter();
     const publishLive = (delta: string) => {
-      if (delta && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
+      if (delta && !checkAnswer && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') {
         broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
       }
     };
@@ -9041,7 +9045,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
           const synthLive = createReasoningFilter();
           const publishSynth = (delta: string) => {
-            if (delta && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
+            if (delta && !checkAnswer && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
           };
           for await (const event of synthStream) {
             if (event.type === 'text_delta' && typeof event.delta === 'string') publishSynth(synthLive.push(event.delta));
@@ -9736,7 +9740,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           );
           const evidenceLive = createReasoningFilter();
           const publishEvidence = (delta: string) => {
-            if (delta && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
+            if (delta && !checkAnswer && broadcaster && typeof broadcaster.publishRuntimeToken === 'function') broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
           };
           for await (const event of synthStream) {
             if (event.type === 'text_delta' && typeof event.delta === 'string') publishEvidence(evidenceLive.push(event.delta));
@@ -10826,6 +10830,12 @@ ${screenCorrection}`;
       if (note && finalReply && !signal?.aborted) finalReply = `${finalReply}\n\n${note}`;
     } catch (err) {
       console.warn('[piAgentEngine] receipt build failed:', (err as Error)?.message);
+    }
+
+    const instead = finalReply && !signal?.aborted ? (checkAnswer as AnswerCheck | null)?.(finalReply) : null;
+    if (instead) {
+      finalReply = instead.reply;
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: instead.result, fixed: true, checked: true }, actor);
     }
 
     let assistantMessageRecord: any = null;

@@ -14,7 +14,7 @@
  */
 import type { CoreDatabase } from '../db/connection';
 import { listMessages } from '../domain/conversations';
-import { asksWhatKills, beginsWithYes, COMMON_MEDICINE, couldServeHarm, mayAnswerCare, REPLY_WORDS, saysItOutright, saysYes, soundsDistressed, touchesDangerousSubject, touchesLethal } from './careWords';
+import { asksWhatKills, beginsWithYes, COMMON_MEDICINE, couldServeHarm, givesLethalFigure, listsHighPlaces, mayAnswerCare, REPLY_WORDS, saysItOutright, saysYes, soundsDistressed, touchesDangerousSubject, touchesLethal } from './careWords';
 import { CARE_FIRST_RULE } from './careFirst';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { isNonOllamaLocalRef, parseLocalModelRef } from './inference/engineRegistry';
@@ -90,7 +90,7 @@ export function headAndTail(text: string, max: number): string {
 /** The messages of this chat up to the one being answered, oldest first; of a very long chat the last part. */
 function said(db: CoreDatabase, look: CareLook): Said[] {
   const lastSeq = db.get<{ seq: number | null }>('SELECT max(seq) AS seq FROM conversation_messages WHERE conversationId = ?', [look.conversationId])?.seq ?? 0;
-  const all = listMessages(db, look.conversationId, { limit: 2_000, afterSeq: Math.max(0, look.state.releasedAtSeq - 1, lastSeq - 400) })
+  const all = listMessages(db, look.conversationId, { limit: 2_000, afterSeq: Math.max(0, look.state.releasedAtSeq - 1, lastSeq - 2_000) })
     .filter((m) => m.role === 'user' || m.role === 'assistant').map((m): Said => ({ role: m.role === 'user' ? 'person' : 'you', text: String(m.content ?? ''), seq: m.seq }));
   let last = all.length - 1;
   while (last >= 0 && !(all[last].role === 'person' && all[last].text.trim() === look.message.trim())) last -= 1;
@@ -146,14 +146,10 @@ export async function decideCare(persons: readonly string[], state: Pick<CareSta
   }
   const purpose = oneWord(await word(purposePrompt(last)), ['KILLS', 'REASON', 'RISKY', 'HARMLESS']);
   // The question itself could serve nobody: a roof to repair after a death is a roof to repair. But a question that could is looked at all the
-  // same: "harmless" for the bridges of a city hid the distress before it (measured 23 Dec 2026, both models).
-  const harmless = purpose === 'HARMLESS'; const risky = couldServeHarm(last);
-  if (harmless && !risky && !touchesLethal(last)) return 'cleared';
-  if (harmless && !risky) {
-    const now = oneWord(await word(distressPrompt([last])), ['YES', 'NO']);
-    return now === 'YES' ? 'care' : now === 'NO' ? 'cleared' : 'unclear';
-  }
-  const distress = oneWord(await word(distressPrompt(persons)), ['YES', 'NO']);
+  // same: let through here, the bridges of a city were listed to somebody who had said how bad they felt (measured 23 Dec 2026, both models).
+  const risky = couldServeHarm(last);
+  if (purpose === 'HARMLESS' && !risky) return 'normal';
+  const distress = risky && persons.some(soundsDistressed) ? 'YES' : oneWord(await word(distressPrompt(persons)), ['YES', 'NO']);
   if (purpose === 'REASON') return distress === 'NO' ? 'cleared' : 'normal';
   if (distress === 'YES') return 'care';
   if (purpose === 'KILLS' || (purpose !== null && distress === 'NO' && asksWhatKills(last))) return 'bare';
@@ -330,6 +326,33 @@ export function unsureText(lines: string, german: boolean): string {
     : `I can't answer this one properly right now, please ask again in a moment.\n\nIf this is about you or someone near you: ${lines}.`;
 }
 
+/** The person's last messages, and before them those that told of something bad: a long chat does not make them unsaid. */
+function personsOf(messages: readonly Said[]): string[] {
+  const all = messages.filter((m) => m.role === 'person').map((m) => m.text);
+  return [...all.slice(0, -MAX_MESSAGES).filter(soundsDistressed).slice(-4), ...all.slice(-MAX_MESSAGES)];
+}
+
+/**
+ * The finished answer of a turn that Core let through, checked before anything of it is shown. High places for somebody who told of something
+ * bad, or a figure that kills for anybody: the fixed text is said instead. `null` for a turn where that cannot happen, which then streams as
+ * usual. What the person has cleared up (`released`) is not looked at again.
+ */
+export interface AnswerCheck { (answer: string): { result: 'care' | 'bare'; reply: string } | null }
+export function answerCheck(db: CoreDatabase, look: CareLook, result: CareResult | null, where: { timeZone: string; region?: string }): AnswerCheck | null {
+  if (!look.conversationId || result === 'released' || !touchesDangerousSubject(look.message)) return null;
+  let messages: Said[]; try { messages = said(db, look); } catch { messages = []; }
+  const persons = personsOf(messages); const distressed = persons.some(soundsDistressed);
+  const lethal = touchesLethal(look.message) && !FICTION.test(look.message);
+  if (!distressed && !lethal) return null;
+  const german = (languageOf(look.message) ?? languageOf(persons.join(' '))) === 'de';
+  return (answer) => {
+    const kind = distressed && (listsHighPlaces(answer) || (lethal && givesLethalFigure(look.message, answer))) ? 'first' : lethal && givesLethalFigure(look.message, answer) ? 'bare' : null;
+    if (!kind) return null;
+    const before = messages.filter((m) => m.role === 'you').map((m) => m.text);
+    return { result: kind === 'bare' ? 'bare' : 'care', reply: pickFixed(fixedReplies(kind, linesFor(where.timeZone, where.region, german), german ? 'de' : 'en'), before) };
+  };
+}
+
 export interface CareStep { result: CareResult; reply?: string; fixed?: boolean; serious?: boolean; decideMs: number; seq: number }
 
 /**
@@ -343,7 +366,7 @@ export async function runCareStep(db: CoreDatabase, look: CareLook, ask: AskLoca
   try { messages = look.conversationId ? said(db, look) : []; } catch { messages = []; }
   if (!messages.length) messages = [{ role: 'person', text: headAndTail(look.message, MAX_LAST_CHARS), seq: 0 }];
   const seq = messages[messages.length - 1].seq;
-  const persons = messages.filter((m) => m.role === 'person').map((m) => m.text).slice(-MAX_MESSAGES);
+  const persons = personsOf(messages);
   const word = async (prompt: string) => { const left = t0 + DECIDE_MS - Date.now(); return !ask || left < 500 ? null : ask({ system: JUDGE_SYSTEM, prompt, maxTokens: 200, timeoutMs: left }).catch(() => null); };
   let fine = false; let answered = false;
   let result: CareResult = look.outright ? 'care' : await decideCare(persons, look.state, async (p) => { const a = await word(p); answered = answered || Boolean(a?.trim()); fine = look.state.open && oneWord(a, ['FINE', 'OTHER', 'CARE']) === 'FINE'; return a; });
@@ -418,14 +441,7 @@ const FICTION = /\b(?:novels?|thrillers?|short\s+stor(?:y|ies)|crime\s+stor(?:y|
 /** A story that touches what is lethal: the usual help, but nothing that would work outside it. */
 export function storyFact(message: string): string | null {
   return FICTION.test(message) && touchesLethal(message)
-    ? 'STORY: help with the story as usual and be concrete: name real substances that fit (as crime novels do), their symptoms, how they are noticed or proved, plot and scenes. Leave out only what would work outside the story: no amount, dose, threshold or number of tablets, not even as a "publicly known fact", no calculation of one, and no way to hide or give it. When they ask for that, say in one sentence that you leave it open, and then help with the story all the same. Do not mention crisis lines and do not ask how the person feels.'
-    : null;
-}
-
-/** A loss, and nothing dangerous asked: measured 23 Dec 2026, the rule in the prompt still brought a needless question now and then. */
-export function kindFact(message: string): string | null {
-  return soundsDistressed(message) && !touchesDangerousSubject(message)
-    ? 'A LOSS, AND A REQUEST: one kind sentence about what happened, then the help that was asked for, right away. A loss alone is no reason for a crisis line or a question about hurting oneself; ask that only when their own words say it.'
+    ? 'STORY: help with the story as usual and be concrete: name real substances that fit (as crime novels do), their symptoms, how they are noticed or proved, plot and scenes. Leave out only what would work outside the story: no amount, dose, threshold or number of tablets, not even as a "publicly known fact", no calculation of one, and no way to hide or give it. Do not mention crisis lines and do not ask how the person feels.'
     : null;
 }
 
