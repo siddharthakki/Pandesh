@@ -106,7 +106,7 @@ export async function buildPair(sha, { log = console.log } = {}) {
     }
     if (kitHash(path.join(kits.old.dir, 'bundle')) === kitHash(path.join(kits.new.dir, 'bundle'))) throw new Error('both kits hold the same code');
     return kits;
-  } finally { fs.rmSync(source, { recursive: true, force: true }); fs.rmSync(tar, { force: true }); }
+  } catch (e) { await removePair({ tries: 3 }); throw e; } finally { fs.rmSync(source, { recursive: true, force: true }); fs.rmSync(tar, { force: true }); }
 }
 
 /** Windows can hold a program of the last sandbox for minutes: tried for a while, then said. */

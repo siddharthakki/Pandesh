@@ -30,6 +30,9 @@ function copyProgram(from, to) {
   fs.copyFileSync(from, to);
 }
 
+/** Where Node would look for packages from here: a worktree has them in a folder above it. */
+const packageFolders = (from) => { const out = []; for (let d = from; ; d = path.dirname(d)) { out.push(path.join(d, 'node_modules')); if (path.dirname(d) === d) return out.filter((p) => fs.existsSync(p)); } };
+
 /** `source` is the checkout whose code goes in; the packages it needs are this checkout's. */
 export async function buildKit({ log = console.log, source = repo, kit = path.join(HOME, 'kit'), liveTests = true } = {}) {
   copyProgram(process.execPath, path.join(kit, 'node', 'node.exe'));
@@ -45,7 +48,7 @@ export async function buildKit({ log = console.log, source = repo, kit = path.jo
   const esbuild = createRequire(path.join(repo, 'package.json'))('esbuild');
   const { version } = JSON.parse(fs.readFileSync(path.join(source, 'apps', 'desktop', 'package.json'), 'utf8'));
   const common = {
-    bundle: true, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'error', absWorkingDir: source, nodePaths: [path.join(repo, 'node_modules')],
+    bundle: true, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'error', absWorkingDir: source, nodePaths: packageFolders(repo),
     external: ['@xenova/transformers', 'onnxruntime-web', 'onnxruntime-node', 'sharp', '@aws-sdk/client-s3'],
     define: { __KARKEDIKHA_CORE_VERSION__: JSON.stringify(version) },
   };
