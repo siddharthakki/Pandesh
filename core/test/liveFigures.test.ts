@@ -1,7 +1,10 @@
 /** A workbook works out itself what can be worked out (holiday budget, 23 December 2026: "the train price can still change"). */
 import { describe, expect, it } from 'vitest';
-import { liveFiguresNote, withLiveFigures } from '../runtime/liveFigures';
-import { computeSheet, type CellInput } from '../runtime/officeDocuments';
+import { bakedInNumbers, liveFiguresNote, withLiveFigures } from '../runtime/liveFigures';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { computeSheet, writeXlsx, type CellInput } from '../runtime/officeDocuments';
 
 const f = (formula: string) => ({ formula });
 const HOLIDAY: CellInput[][] = [['Holiday costs'], [''], ['Item', 'How many', 'Each', 'Total'], ['Flat', 7, 118, 826], ['Train', 4, 64.5, 258], ['Ferry', 4, 31, 124], ['Bike hire', 1, 48, 48], ['', '', 'Altogether', 1256]];
@@ -22,6 +25,10 @@ describe('figures that follow', () => {
     expect(withLiveFigures(rows).slice(1).map((r) => r[3])).toEqual([f('B2*C2'), f('B3*C3'), f('SUM(D2:D3)'), f('D4/4')]);
     expect(withLiveFigures([['a', f('2+3')], ['b', f('NOW()')]])).toEqual([['a', f('2+3')], ['b', f('NOW()')]]);
   });
+  it('numbers inside the formulas of a list are no cells to change; one alone, and formulas that read cells, are fine', () => {
+    expect(bakedInNumbers([['What', 'Total', 'Each'], ['Flat', f('118*7'), f('(118*7)/4')], ['Total', f('SUM(B2:B2)'), f('B3/4')]])).toMatch(/^B2, C2 have their numbers inside the formula \(=118\*7\).*"=B2\*C2"/);
+    expect(bakedInNumbers([['a', f('24*60')], ['b', f('B1*2')], ['c', f('-5')], ['d', 3]])).toBeNull();
+  });
   it('a total under single amounts, also after an empty row', () => {
     expect(withLiveFigures([['Rent', 900], ['Food', 300], ['Total', 1200]])[2][1]).toEqual(f('SUM(B1:B2)'));
     expect(withLiveFigures([['Rent', 900], ['Food', 300], [], ['Total', 1200]])[3][1]).toEqual(f('SUM(B1:B2)'));
@@ -37,5 +44,13 @@ describe('figures that follow', () => {
       [['only text']],
     ] as CellInput[][][]) expect(withLiveFigures(rows)).toEqual(rows);
     expect(liveFiguresNote([{ rows: [['a', 1]] }])).toBeNull();
+  });
+  it('a column is as wide as its texts, not as wide as a title above the table; a width that was given stays', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-width-')); const file = path.join(dir, 'a.xlsx');
+    try {
+      await writeXlsx(file, [{ name: 'A', rows: [['The costs of our holiday at the lake in the summer'], ['Item', 'Price per unit (EUR)'], ['Ferry (there and back)', 31]], columnWidths: [0, 12] }]);
+      const wb = new (await import('exceljs')).default.Workbook(); await wb.xlsx.readFile(file); const width = (c: number) => wb.getWorksheet('A')!.getColumn(c).width!;
+      expect(width(1)).toBeGreaterThanOrEqual(22); expect(width(1)).toBeLessThan(35); expect(width(2)).toBe(12);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

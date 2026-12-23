@@ -42,7 +42,7 @@ import { textsSent, verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
 import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 import { fixedFiguresNote } from './sheetRecalc';
-import { liveFiguresNote, withLiveFigures } from './liveFigures';
+import { bakedInNumbers, liveFiguresNote, withLiveFigures } from './liveFigures';
 import { slidesAsked } from './plainTextContent';
 
 const MAX_OCR_CHARS = 120_000;
@@ -1190,7 +1190,9 @@ export function normalizeSheets(raw: unknown): { sheets: SheetInput[] } | { prob
       }
       rows.push(out);
     }
-    sheets.push({ ...(sheet as unknown as SheetInput), rows: withLiveFigures(rows) });
+    const live = withLiveFigures(rows); const baked = bakedInNumbers(live);
+    if (baked) return { problem: `sheet ${s + 1}: ${baked}` };
+    sheets.push({ ...(sheet as unknown as SheetInput), rows: live });
   }
   return { sheets };
 }

@@ -274,6 +274,10 @@ export async function writeXlsx(file: string, sheets: SheetInput[], title?: stri
       } else target.value = cell as string | number | boolean | null;
       if (r === 0 && typeof cell === 'string') target.font = { bold: true };
     }));
+    // Wide enough for what stands in it: "Holiday flat (nig" is not a table one can share. A lone line (a title) runs over the empty cells beside it.
+    const width = new Map<number, number>();
+    rows.forEach((row, r) => { if (row.filter((c) => c !== null && c !== '').length < 2) return; row.forEach((cell, c) => { const text = typeof cell === 'string' ? cell : cell && typeof cell === 'object' ? String(Math.round((results.get(`${r + 1}:${c + 1}`) ?? 0) * 100) / 100) : String(cell ?? ''); width.set(c, Math.max(width.get(c) ?? 0, Math.min(60, text.length * (r === 0 ? 1.15 : 1.05) + 2))); }); });
+    width.forEach((w, c) => { if (w > 9) ws.getColumn(c + 1).width = Math.ceil(w); });
     (s.columnWidths ?? []).forEach((w, c) => { if (Number(w) > 0) ws.getColumn(c + 1).width = Math.min(Number(w), 100); });
   }
   // A formula that breaks its column's pattern is refused before anything is written.

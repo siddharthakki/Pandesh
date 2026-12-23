@@ -46,6 +46,16 @@ export function withLiveFigures(rows: readonly (readonly CellInput[])[]): CellIn
   return out;
 }
 
+/**
+ * "=118*7" in one row after the other: the sheet works, and nobody can change a price in it, because there is no cell with a price.
+ * Why such a sheet is not made yet, in words the model can act on; null when it is fine. One such cell alone may be meant that way.
+ */
+export function bakedInNumbers(rows: readonly (readonly CellInput[])[]): string | null {
+  const cells = rows.flatMap((r, y) => r.flatMap((v, x) => (v && typeof v === 'object' && /^[\d\s.+\-*/()]+$/.test(v.formula) && /\d\s*\)*\s*[*/]\s*\(*\s*\d/.test(v.formula) ? [{ at: `${colName(x + 1)}${y + 1}`, formula: v.formula }] : [])));
+  if (cells.length < 2) return null;
+  return `${cells.slice(0, 6).map((c) => c.at).join(', ')} have their numbers inside the formula (=${cells[0].formula}), so no price or amount can be changed in the sheet. Give every number a cell of its own and let the formula read the cells, for example ["Flat", 7, 118, "=B2*C2"]`;
+}
+
 /** For the model: which cells follow a change, whoever put the formulas in. Null without formulas. */
 export function liveFiguresNote(sheets: readonly { name?: string; rows: readonly (readonly CellInput[])[] }[]): string | null {
   const cells = sheets.flatMap((s) => s.rows.flatMap((r, y) => r.flatMap((v, x) => (v && typeof v === 'object' ? [`${sheets.length > 1 && s.name ? `${s.name}!` : ''}${colName(x + 1)}${y + 1} (=${v.formula.slice(0, 40)})`] : []))));
