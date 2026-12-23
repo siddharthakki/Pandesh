@@ -32,6 +32,7 @@ import { closeQuotes } from '../shared/workshop/htmlQuotes';
 import { missingFromPage } from '../shared/workshop/pageKeeps';
 import { pagesInFolder, readDesignSource } from './designSource';
 import { openFolder } from './pictures/newPicture';
+import { hardToReadLine, unreadableOnPage } from './pageContrast';
 import { reviseDesign, writeDesign } from './workshopDesignWriter';
 import { VIDEO_ASPECTS, aspectFromText, applyVideoChanges, describeRecipe, parseVideoRecipe, secondsForTotal } from '../shared/workshop/video';
 import { keepPictures, picturesOf, renderRecipe, resolvePictures, type PictureFile } from './workshopVideo';
@@ -61,6 +62,8 @@ export interface WorkshopCapabilityOptions {
   /** Test seams: writes and revises a design page with the local model (workshopDesignWriter.ts). */
   pageWriter?: typeof writeDesign;
   pageReviser?: typeof reviseDesign;
+  /** Test seam: opens a design page and says which texts cannot be read (pageContrast.ts). */
+  pageLook?: typeof unreadableOnPage;
   /** Test seams: writes a 3D scene function with the local model, and has its pictures looked at (workshopSceneWriter.ts). */
   sceneWriter?: typeof writeSceneCode;
   sceneJudge?: typeof judgeScenePictures;
@@ -293,7 +296,7 @@ export function createWorkshopCapabilityAdapter(options: WorkshopCapabilityOptio
         const model = localModelFor(db, conversationId);
         if (!model) return fail('NOT CREATED: writing a page from a description needs a local (Ollama) model selected for this chat; nothing was sent anywhere.', 'workshop_no_local_model');
         const progress = (stage: string) => recordWorkshopProgress(db, { workshopId: null, conversationId, attemptId: ctx.attemptId ?? null, stage, actor: 'core:workshop', publish: options.publish });
-        const written = await (options.pageWriter ?? writeDesign)(description, { model, signal: ctx.signal, onStage: progress, ...(page ? { source: page.html } : {}) });
+        const written = await (options.pageWriter ?? writeDesign)(description, { model, signal: ctx.signal, onStage: progress, look: (made) => (options.pageLook ?? unreadableOnPage)(made, ctx.signal), ...(page ? { source: page.html } : {}) });
         if (!written.ok && written.missing?.length) return lost(written.missing);
         if (!written.ok) return fail(`NOT CREATED: ${model} could not write a page that can be shown: ${written.error}. Nothing was saved.`, 'workshop_design_failed');
         html = written.html; writtenBy = model; warnings = written.warnings;
@@ -418,6 +421,7 @@ export function createWorkshopCapabilityAdapter(options: WorkshopCapabilityOptio
       const pageBefore = shownNow?.open && shownNow.workshopId === summary.workshopId ? await inspectInWindow(ctx, summary.workshopId, base.artifactId) : undefined;
       let next: { ok: true; html: string; summary: string } | { ok: false; errors: string[] };
       let revisedBy: string | null = null;
+      let dimNow = '';
       if (Array.isArray(a.replacements) || typeof a.html === 'string') {
         next = applyDesignEdits(html, { replacements: a.replacements, html: a.html });
       } else {
@@ -429,6 +433,11 @@ export function createWorkshopCapabilityAdapter(options: WorkshopCapabilityOptio
         const revised = await (options.pageReviser ?? reviseDesign)(html, instruction, { model, signal: ctx.signal, onStage: progress });
         next = revised.ok ? revised : { ok: false, errors: [revised.error] };
         revisedBy = revised.ok ? model : null;
+        // The person asked for this change, so it stays; what cannot be read now and could be before is said.
+        const dim = revised.ok ? await (options.pageLook ?? unreadableOnPage)(revised.html, ctx.signal) : null;
+        const before = dim?.length ? await (options.pageLook ?? unreadableOnPage)(html, ctx.signal) : null;
+        const fresh = (dim ?? []).filter((t) => before && !before.some((b) => b.selector === t.selector && b.color === t.color && b.background === t.background));
+        if (fresh.length) dimNow = hardToReadLine(fresh).slice(2);
       }
       if (!next.ok) return fail(`NOT CHANGED: ${next.errors.join('; ')}.`, 'workshop_invalid_edit');
       const diff = lineDiff(html, next.html);
@@ -442,7 +451,7 @@ export function createWorkshopCapabilityAdapter(options: WorkshopCapabilityOptio
         notes: ['Shown in a sandboxed, offline preview: no network, no forms, no access to Pandesh.'],
         actor: 'core:workshop', clientId: null,
       });
-      const result = await finishVersion(ctx, summary.workshopId, artifact.id, 'edit', `CHANGED: ${next.summary} (${added} line(s) added, ${removed} removed). Earlier versions are kept.`);
+      const result = await finishVersion(ctx, summary.workshopId, artifact.id, 'edit', `CHANGED: ${next.summary} (${added} line(s) added, ${removed} removed). Earlier versions are kept.${dimNow ? ` ${dimNow}. Tell the user.` : ''}`);
       // What the person sees, measured in the preview before and after, so the reply cannot claim a change that does
       // not show at the size on screen (a phone-size rule can override the edited one).
       if (result.status === 'succeeded' && pageBefore !== undefined) {

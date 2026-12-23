@@ -6,6 +6,7 @@
  * works, the checks are what is repaired, and if some still do not pass, one closed question decides whose fault it is.
  */
 import { askLoadedModel, type AnswerCheckDeps } from './answerDelivered';
+import { hardToReadIn } from './pageContrast';
 import { worksInOwnLook, type WebArtifactReport } from './webArtifactCheck';
 
 /** A page that was run, or the reason why it could not be. */
@@ -19,7 +20,7 @@ export function nextRoundPrompt(pages: RunPage[]): string {
   const seen = `Build check by Pandesh — Pandesh opened and ran what you built:\n${pages.map((p) => p.text).join('\n\n')}\n\n`;
   const last = 'Only then give the final answer, saying exactly what the checks proved and what still does not work.';
   if (open.length && open.every(onlyChecksOpen)) {
-    return `${seen}The page works: it opens without errors and reacts to input. What is open are your checks. Do not rewrite the page for them. Look at each check that did not pass: does it point to something that is on the page (see the list), does it take all the steps, does it expect the words the page really shows? Correct it and call verify_web_artifact again with behaviour checks for EVERY feature the user asked for, using known answers. Change the page only where a correct check shows that it does the wrong thing. ${last}`;
+    return `${seen}The page works: it opens without errors and reacts to input. What is open are your checks. Do not rewrite the page for them${open.some((p) => hardToReadIn(p.text)) ? '; change in it only the colours that are named as hard to read' : ''}. Look at each check that did not pass: does it point to something that is on the page (see the list), does it take all the steps, does it expect the words the page really shows? Correct it and call verify_web_artifact again with behaviour checks for EVERY feature the user asked for, using known answers. Change the page only where a correct check shows that it does the wrong thing. ${last}`;
   }
   return `${seen}The user asked for a working product. Fix what fails now (rewrite the file with write_file), then call verify_web_artifact on it with behaviour checks for EVERY feature the user asked for, using known answers. ${last}`;
 }

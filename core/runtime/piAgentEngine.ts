@@ -81,6 +81,7 @@ import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
+import { hardToReadIn, readablePrompt } from './pageContrast';
 import { buildNote, nextRoundPrompt, pageIsAtFault, type RunPage } from './webCheckRounds';
 import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from './taskCompletion';
 import { discoverCodingAgents, housekeepingRoot, spawnPlan } from './codingAgents';
@@ -10167,7 +10168,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // own verify_web_artifact counts when it passed after the last write; otherwise Core runs the page (with the model's
     // last checks for it), and a failure goes back to the model to fix, up to three rounds in all. What is still failing
     // or unverified is said under the answer and marks the build unfinished (a stronger model gets one try).
-    const buildCheckNotes: string[] = [];
+    const buildCheckNotes = new Map<string, string>();
     let webBuildUnverified = false;
     // The page works in Pandesh's own look and only the model's checks for it stayed open: not verified, and no other model's job.
     let webChecksOpen = false;
@@ -10176,7 +10177,35 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const WRITES = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
       const pageOf = (t: { args?: unknown }) => { const p = (t.args as { path?: unknown } | undefined)?.path; return typeof p === 'string' && p.trim() ? path.resolve(root, p.trim()) : null; };
       const pagesWritten = () => [...outputChecks.keys()].filter((f) => /\.html?$/i.test(f) && fs.existsSync(f) && !path.relative(root, f).startsWith('..'));
-      for (let round = 0; round < 3 && !signal?.aborted; round += 1) {
+      const tellBuilder = async (prompt: string) => {
+        const floor = agent.state.messages.length;
+        for (const name of ['write_file', 'edit_file', 'read_file', 'verify_web_artifact']) activeToolNames.add(name);
+        await promptWithinBudget(prompt);
+        await agent.waitForIdle();
+        const fixed = lastAssistantTextFrom(floor);
+        // Live 2026-12-03: after the repair rounds the 26B model's last text was a write_file call as raw JSON; the
+        // earlier answer stays rather than that.
+        if (fixed && !isTruncationArtifact(fixed) && !/^\s*\{\s*"(?:content|filePath|path|name|arguments)"\s*:/.test(fixed)) finalReply = fixed;
+      };
+      // Text that cannot be read (pageContrast.ts) goes back once, also when the page passes and when the model ran it itself.
+      const hardToRead = () => pagesWritten().map((f) => {
+        const look = toolCallsRecorded.filter((t) => t.tool === 'verify_web_artifact' && pageOf(t) === path.resolve(f) && t.result).at(-1);
+        return { file: path.relative(root, f).replace(/\\/g, '/'), line: look ? hardToReadIn(extractToolResultText(look.result)) : '' };
+      }).filter((p) => p.line);
+      let rounds = 3;
+      let coloursTold = !tools.some((t) => t.name === 'write_file');
+      const sendColoursBack = async (): Promise<boolean> => {
+        const pages = coloursTold || signal?.aborted ? [] : hardToRead();
+        if (!pages.length) return false;
+        coloursTold = true;
+        rounds += 1;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unreadable_text_sent_back', { files: pages.map((p) => p.file) }, actor);
+        try { await tellBuilder(readablePrompt(pages)); return true; } catch (err: any) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check_failed', { error: err?.message ?? String(err) }, actor);
+          return false;
+        }
+      };
+      for (let round = 0; round < rounds && !signal?.aborted; round += 1) {
         const calls = toolCallsRecorded.filter((t) => t.status === 'completed' || t.status === 'failed');
         let lastWrite = -1;
         calls.forEach((t, i) => { if (t.status === 'completed' && WRITES.test(t.tool)) lastWrite = i; });
@@ -10191,7 +10220,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           });
           if (!verifiedAfter) pending.push({ file, checks });
         }
-        if (!pending.length) break;
+        if (!pending.length) { if (await sendColoursBack()) continue; break; }
         const ran: RunPage[] = [];
         for (const p of pending) {
           const rel = path.relative(root, p.file).replace(/\\/g, '/');
@@ -10212,25 +10241,21 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           for (const page of ran) {
             const atFault = !page.report?.passed && (signal?.aborted === true || await pageIsAtFault({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, page));
             if (atFault) webBuildUnverified = true; else if (!page.report?.passed) webChecksOpen = true;
-            buildCheckNotes.push(buildNote(page, atFault));
+            buildCheckNotes.set(page.report?.file ?? page.text, buildNote(page, atFault));
           }
         };
-        if (ran.every((p) => p.report?.passed) || round === 2 || !tools.some((t) => t.name === 'write_file')) { await endRounds(); break; }
+        if (ran.every((p) => p.report?.passed)) { await endRounds(); if (await sendColoursBack()) continue; break; }
+        if (round === rounds - 1 || !tools.some((t) => t.name === 'write_file')) { await endRounds(); break; }
         try {
-          const floor = agent.state.messages.length;
-          for (const name of ['write_file', 'read_file', 'verify_web_artifact']) activeToolNames.add(name);
-          await promptWithinBudget(nextRoundPrompt(ran));
-          await agent.waitForIdle();
-          const fixed = lastAssistantTextFrom(floor);
-          // Live 2026-12-03: after the repair rounds the 26B model's last text was a write_file call as raw JSON; the
-          // earlier answer stays rather than that.
-          if (fixed && !isTruncationArtifact(fixed) && !/^\s*\{\s*"(?:content|filePath|path|name|arguments)"\s*:/.test(fixed)) finalReply = fixed;
+          if (ran.some((p) => hardToReadIn(p.text))) coloursTold = true;
+          await tellBuilder(nextRoundPrompt(ran));
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check_failed', { error: err?.message ?? String(err) }, actor);
           await endRounds();
           break;
         }
       }
+      for (const p of hardToRead()) if (![...buildCheckNotes.values()].some((n) => n.includes(p.line))) buildCheckNotes.set(`${p.file} colours`, `**Checked by Pandesh (ran it):** ${p.file}\n${p.line}`);
     }
 
     // Live evaluation 2026-11-28 (E02): a file the user named to be read does not exist, and the reply talked about an
@@ -10641,7 +10666,7 @@ ${screenCorrection}`;
     // Alpha e2e T7: a check failed, a file was changed to fix it, and the turn ended without running the check again
     // (the reply then said "rerun … passed"). Core re-runs that check itself, through the same tool and approval, so
     // the answer carries the real result. Core's notes are appended after the claim guard, which judges model text only.
-    const coreNotes: string[] = [...buildCheckNotes];
+    const coreNotes: string[] = [...buildCheckNotes.values()];
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
     // A plan the model never ticked off is not unfinished work when Core verified the work itself (f12-s6).
     // Nor is it when the disk shows the whole result, or when the file to work on is not there and the person said what to do then.

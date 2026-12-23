@@ -15,6 +15,7 @@
  * External requests are blocked (the page must work on its own; nothing leaves the PC) and reported.
  */
 import * as fs from 'node:fs';
+import { hardToReadLine, READ_TEXTS, unreadableTexts, type TextOnPage, type UnreadableText } from './pageContrast';
 import * as path from 'node:path';
 import {
   applyStep,
@@ -75,6 +76,8 @@ export interface WebArtifactReport {
   /** What a check can point to on this page, as "locator: what it shows". */
   elements: string[];
   checks: WebCheckOutcome[];
+  /** Texts with hardly more contrast than none (pageContrast.ts). Named, but no reason to call a working page broken. */
+  unreadable?: UnreadableText[];
   screenshotPath?: string;
   pageTextSample: string;
 }
@@ -420,6 +423,9 @@ export async function checkWebArtifact(input: {
     const pageTextSample = String(await evaluate(cdp, sessionId, '(document.body ? document.body.innerText : "").slice(0, 1500)').catch(() => ''));
 
     const elements = (await evaluate(cdp, sessionId, LIST_ELEMENTS).catch(() => [])) as string[];
+    // Once as it opens and once after everything was tried: a game shows its end screen only then.
+    const texts = async () => (await evaluate(cdp, sessionId, READ_TEXTS).catch(() => [])) as TextOnPage[];
+    const textsSeen = await texts();
     const listens = await inputListeners(cdp, sessionId);
     // A page that moves by itself changes anyway, so a change says nothing about its answer to input.
     const still = await fingerprint(cdp, sessionId) === await settle(cdp, sessionId, 500);
@@ -468,6 +474,8 @@ export async function checkWebArtifact(input: {
     }
     const deadControls = idle.filter((c) => !QUIET_OK.test(c.name)).map((c) => c.name);
     const quietControls = idle.filter((c) => QUIET_OK.test(c.name)).map((c) => c.name);
+
+    textsSeen.push(...await texts());
 
     // Keyboard: only judged when the page has key handlers and is otherwise still.
     phase = 'while reloading';
@@ -522,6 +530,7 @@ export async function checkWebArtifact(input: {
       unreadChecks: input.unreadChecks ?? 0,
       elements,
       checks,
+      unreadable: unreadableTexts(textsSeen),
       ...(screenshotPath ? { screenshotPath } : {}),
       pageTextSample,
     };
@@ -586,6 +595,7 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
   const verdict = r.passed ? 'PASSED' : !r.loadErrors.length && r.reaction !== 'none' && (!r.checks.length || worksInOwnLook(r)) ? 'NOT VERIFIED' : 'FAILED';
   const lines: string[] = [`${verdict}: ${r.file} (opened and run in an isolated browser by Pandesh)`];
   lines.push(r.loadErrors.length ? `- Errors (each one fails the build): ${r.loadErrors.join(' | ')}` : '- No errors while loading or using it.');
+  if (r.unreadable?.length) lines.push(hardToReadLine(r.unreadable));
   if (r.controlsTried) {
     lines.push(r.deadControls.length
       ? `- Warning — controls that changed nothing visible when clicked: ${r.deadControls.map((n) => `"${n}"`).join(', ')} (${r.controlsTried - r.deadControls.length - r.quietControls.length}/${r.controlsTried} did). Fine only if they act elsewhere (download, clipboard).`

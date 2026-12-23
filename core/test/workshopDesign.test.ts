@@ -145,6 +145,7 @@ describe('the Design workshop through the governed tools', () => {
     const asked: string[] = [];
     const adapter = createWorkshopCapabilityAdapter({
       db, dataDir: dir, commandTimeoutMs: 200,
+      pageLook: async () => [],
       pageWriter: async (description, opts) => { asked.push(`write ${opts.model}: ${description}`); opts.onStage?.('Writing the page'); return { ok: true, html: PAGE, title: 'Kha ke dikha', warnings: [] }; },
       pageReviser: async (html, instruction, opts) => {
         asked.push(`revise ${opts.model}: ${instruction} (${html.length} chars)`);
