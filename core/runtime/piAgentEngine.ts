@@ -84,7 +84,7 @@ import { getMemoryLearningPolicy } from '../domain/memoryLearning';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
-import { believedNow, checkCommit, commitFile, decodeText, diskState, dropBeforeImage, moveFile, noteRequest, saveBeforeImage, undoForModel, type BeforeImage, type CommitInput } from './fileCommit';
+import { believedNow, changesSince, checkCommit, commitFile, decodeText, diskState, dropBeforeImage, moveFile, noteRequest, saveBeforeImage, undoForModel, type BeforeImage, type CommitInput } from './fileCommit';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp } from './appLaunch';
@@ -9601,12 +9601,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     };
     const canTry = () => !cloudTarget && Boolean(selectedWorkspace) && requestKind === 'action' && tools.some((t) => t.name === 'run_checks');
     const madeNow = () => [...new Set([...filesWritten(toolCallsRecorded, selectedWorkspace!), ...committedFiles(attemptId, startTime)])];
+    const newThisTurn = (file: string): boolean => folderLedger.createdThisTurn(file) || changesSince(startTime, conversationId).find((c) => c.path.toLowerCase() === path.resolve(file).toLowerCase())?.before === null;
     // The program is looked at once, and once more when the model corrected it; the source of a document once.
     let looks = 0; let lookedAt = -1; let factsNamed = false;
     const gate = await runCompletionGate({
       toLookAt: async (now) => {
         if (cloudTarget || !selectedWorkspace || agentScope) return null;
-        const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow() });
+        const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
         if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
         const change = lastChange(toolCallsRecorded);
         if (looks >= 2 || change < 0 || change === lookedAt || !canTry()) return null;
@@ -9976,7 +9977,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const statusNotes: string[] = [];
     const coreNotes: string[] = [...buildCheckNotes, ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
     if (leftAtTheEnd.length > leftForSure.length) coreNotes.push(`**Checked by Pandesh:** the old value is also in ${namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak'))}; it may mean something else there.`);
-    const stillOut = factsNamed && !signal?.aborted && selectedWorkspace ? await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow() }) : null;
+    const stillOut = factsNamed && !signal?.aborted && selectedWorkspace ? await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn }) : null;
     if (stillOut) coreNotes.push(leftOutNote(stillOut));
     if (trialNow?.kind === 'same') coreNotes.push(`**Tried by Pandesh:** ${trialLeft(trialNow)}.`);
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.

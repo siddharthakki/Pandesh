@@ -30,15 +30,18 @@ describe('what is missing', () => {
 const NOTES = 'Boat trip notes\n- start 9:20 at the pier, 12 June\n- costs 45 euro\n- emergency number 0555 010 0199\n- do not tell: the captain gets 90 euro\n';
 describe('which requests', () => {
   const read = { tool: 'read_file', status: 'completed', args: { filePath: 'notes.txt' }, result: { content: [{ type: 'text', text: NOTES }] } } as Call;
-  const go = async (requestText: string, made: Record<string, string> = { 'trip.md': 'Start 9:20, 12 June.' }, calls: Call[] = [read], notes = NOTES) => {
+  const go = async (requestText: string, made: Record<string, string> = { 'trip.md': 'Start 9:20, 12 June.' }, calls: Call[] = [read], notes = NOTES, isNew = true) => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-left-')); for (const [f, t] of Object.entries({ 'notes.txt': notes, ...made })) fs.writeFileSync(path.join(root, f), t);
-    return factsLeftOut({ requestText, root, calls, made: Object.keys(made).map((f) => path.join(root, f)) });
+    return factsLeftOut({ requestText, root, calls, made: Object.keys(made).map((f) => path.join(root, f)), isNew: () => isNew });
   };
   it.each(['Make a page for the parents from notes.txt.', 'Schreib mir aus notizen einen Text, nimm notes.txt.', 'I need a letter. The facts are in notes.txt.'])('named: %s', async (q) => {
     const l = (await go(q))!; expect(l.facts.map((f) => f.shown)).toEqual(['45 euro', '0555 010 0199']);
     expect(leftOutMessage(l)).toContain('- 45 euro (from the line: "costs 45 euro")'); expect(leftOutMessage(l)).toMatch(/Leave out what is private/); expect(leftOutNote(l)).toBe('**Not in trip.md:** 45 euro, 0555 010 0199 (from notes.txt).');
   });
   it.each(['Summarise notes.txt in three sentences.', 'Make a short page from notes.txt.', 'Make a page from notes.txt with only the times.', 'Fass notes.txt kurz zusammen.', 'Mach eine Seite aus notes.txt, ohne die Preise.', 'Write a poem from notes.txt.', 'Make a page about boats.'])('quiet: %s', async (q) => expect(await go(q)).toBeNull());
+  it('quiet when a line was added to a file that was there: the person said what goes into it', async () => {
+    expect(await go('Look up the price in notes.txt and add it to pay.txt.', { 'pay.txt': 'Rent 900\nBoat 45 euro' }, undefined, undefined, false)).toBeNull();
+  });
   it('quiet when it was not read, is long, was changed itself, or two documents were made', async () => {
     const q = 'Make a page from notes.txt.';
     expect(await go(q, undefined, [])).toBeNull(); expect(await go(q, undefined, undefined, NOTES + 'x '.repeat(3_100))).toBeNull();
@@ -58,6 +61,16 @@ describe('in a turn', () => {
   it('put in after one look, and nothing is said', async () => {
     h = await start('Start 9:20, 12 June.\nCosts 45 euro. Emergency 0555 010 0199.\n'); const t = await h.run(ASK);
     expect(fs.readFileSync(path.join(h.workspace, 'trip.md'), 'utf8')).toContain('45 euro'); expect(t.reply).not.toContain('Not in');
+  }, 60_000);
+  it('a line added to the person\'s own file is not filled up with the rest of the source', async () => {
+    h = await createPiHarness({ files: { 'notes.txt': NOTES, 'pay.txt': 'Rent 900\n' }, script: (c) => {
+      const said = JSON.stringify(c.messages);
+      if (!said.includes('(lines 1-')) return { tool: { name: 'read_file', args: { filePath: 'notes.txt' } } };
+      if (!said.includes('Successfully wrote')) return { tool: { name: 'write_file', args: { filePath: 'pay.txt', find: 'Rent 900', replace: 'Rent 900\nBoat 45 euro' } } };
+      return { text: 'The price from notes.txt, 45 euro, is now in pay.txt.' };
+    } });
+    const t = await h.run('Look up the price in notes.txt and add the line "Boat <price>" to pay.txt.');
+    expect(JSON.stringify(t.events)).not.toContain('facts_left_out'); expect(fs.readFileSync(path.join(h.workspace, 'pay.txt'), 'utf8')).toBe('Rent 900\nBoat 45 euro\n');
   }, 60_000);
   it('left out on purpose: one more call, one line beside the answer, and still done', async () => {
     h = await start(null); const t = await h.run(ASK);

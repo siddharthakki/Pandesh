@@ -314,7 +314,8 @@ export async function runCompletionGate(deps: GateDeps): Promise<{ now: TurnNow;
     await look();
     // Only standing still counts. An answer that was cut off gets one more try at writing in parts.
     still = stepsFinished(now.calls) > before.steps || open.length < before.open ? 0 : still + 1;
-    if (still > (now.cutOff ? 1 : 0)) break;
+    // Nothing at all was begun: a small model that only repeats its announcement often starts at the second word.
+    if (still > (now.cutOff || (!actedAtAll(now) && open.some((f) => f.reason === 'announced_next_step')) ? 1 : 0)) break;
   }
   const end = now.running ? 'running' : now.cannot ? 'cannot' : open.length ? 'open' : 'done';
   if (rounds || end !== 'done') deps.record('completion_gate_settled', { rounds, open: open.map((f) => f.id), end, ...(now.cannot ? { cause: now.cannot.slice(0, 200) } : {}) });

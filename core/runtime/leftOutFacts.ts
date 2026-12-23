@@ -100,12 +100,14 @@ export async function documentText(file: string): Promise<string | null> {
 const madeFrom = (request: string, name: string): boolean => new RegExp(String.raw`(?<!\p{L})(?:in|from|of|on|with|using|use|see|take|out\s+of|aus|von|mit|nach|im|nimm|siehe)\s+(?:\p{L}+\s+){0,3}["'\x60(]?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\w-])`, 'iu').test(request.replace(/\\/g, '/'));
 
 /** `made`: the files this turn wrote. Null: nothing left out, or not that kind of request. */
-export async function factsLeftOut(q: { requestText: string; root: string; calls: readonly Call[]; made: readonly string[] }): Promise<LeftOut | null> {
+export async function factsLeftOut(q: { requestText: string; root: string; calls: readonly Call[]; made: readonly string[]; /** The file was not there before this turn. */ isNew: (file: string) => boolean }): Promise<LeftOut | null> {
   if (CHOOSES.test(q.requestText)) return null;
   const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
   const names = fileNamesIn(q.requestText).filter((n) => SOURCE.test(n) && madeFrom(q.requestText, n));
   const sources = names.map((n) => path.resolve(q.root, n)).filter((f) => fs.existsSync(f) && !q.made.some((m) => same(m, f)));
   const documents = [...new Set(q.made.map((f) => path.resolve(f)))].filter((f) => DOCUMENT.test(f) && fs.existsSync(f));
+  // "Add the line with the total to payments.txt": the person said what goes into their file, and the other figures of the invoice do not.
+  if (documents.length === 1 && !q.isNew(documents[0])) return null;
   if (sources.length !== 1 || documents.length !== 1) return null; // more than one: which fact belongs where is not plain
   const base = path.basename(sources[0]).toLowerCase();
   if (!succeeded(q.calls).some((c) => /^(?:read_|document_)/.test(c.tool) && (JSON.stringify(c.args ?? {}).toLowerCase().includes(base) || extractToolResultText(c.result).slice(0, 400).toLowerCase().includes(base)))) return null;

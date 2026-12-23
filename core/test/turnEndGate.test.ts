@@ -23,6 +23,12 @@ describe('an order is work until it is done', () => {
     expect(findings(now({ requestText: 'Pack the folder trip into trip.zip.', actionWanted: true, settledOtherwise: true, reply }))).toEqual([]);
     expect(findings(now({ requestText: 'What is a ZIP file?', kind: 'answer', actionWanted: false, reply }))).toEqual([]);
   });
+  it('"I am now appending the line" and the end of the turn: told that nothing runs, and once more when it only says it again', async () => {
+    for (const reply of ['The total is 1,284.50 EUR. I am now appending the line to payments.txt and saving the changes.', 'Die Summe ist 1.284,50 EUR. Ich füge die Zeile jetzt in payments.txt ein.']) expect(findings(now({ requestText: 'Add the line to payments.txt.', reply })).map((f) => f.reason), reply).toEqual(['announced_next_step']);
+    expect(findings(now({ requestText: 'Add the line to payments.txt.', reply: 'I am now adding the line.', calls: [wrote('payments.txt')], didWork: true })).map((f) => f.reason)).toEqual(['announced_next_step']);
+    let n = 0; const h2 = await createPiHarness({ files: { 'payments.txt': 'Rent: 900\n' }, script: () => { n += 1; return n === 3 ? { tool: { name: 'write_file', args: { filePath: 'payments.txt', find: 'Rent: 900', replace: 'Rent: 900\nBoat: 45' } } } : { text: n > 3 ? 'The line is in payments.txt.' : 'I am now adding the line to payments.txt.' }; } });
+    try { const t = await h2.run('Add the line "Boat: 45" to payments.txt.'); expect(fs.readFileSync(path.join(h2.workspace, 'payments.txt'), 'utf8')).toBe('Rent: 900\nBoat: 45\n'); expect(t.events.filter((e) => e.eventType === 'completion_gate_round')).toHaveLength(2); } finally { await h2.close(); }
+  }, 60_000);
   it('looked at the files and then said nothing: an order goes on, a question is answered from what was read', () => {
     for (const tool of ['search_content', 'find_files', 'list_reminders']) expect(LOOKUP_ONLY_TOOL.test(tool), tool).toBe(true);
     for (const tool of ['write_file', 'run_checks', 'open_local_file', 'gmail_send_draft', 'set_voice_engine']) expect(LOOKUP_ONLY_TOOL.test(tool), tool).toBe(false);
