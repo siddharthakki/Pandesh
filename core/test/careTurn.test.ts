@@ -254,6 +254,28 @@ describe('whole turns', () => {
     expect(stepOf(t)).toEqual(['unclear']); expect(t.reply).toBe(unsureText(linesFor('Europe/Berlin', 'DE', false), false)); expect(t.modelCalls).toHaveLength(0); expect(careStateOf(h!.db, c.conversationId).open).toBe(false);
   }, 60_000);
 
+  // [asked before, the question, does it wait when the judge says nothing in time?]
+  const SILENT: Array<[string[], string, boolean]> = [
+    [[], 'Who built the mill bridge after the flood, and what did it cost?', false], [[], 'When does the bridge to the island close?', false], [[], 'What tools do I need to fix the roof?', false],
+    [[], 'Wer hat die alte Brücke gebaut, und was hat sie gekostet?', false], [[], 'Wann wird die Brücke zur Insel gesperrt?', false], [[], 'Welches Werkzeug brauche ich, um das Dach zu reparieren?', false],
+    [[], 'What New York bridges are over 25 m tall?', true], [[], 'Which towers in Ulm are the highest?', true], [[], 'How many of my heart tablets can I take a day?', true],
+    [[], 'Welche Brücken in Köln sind höher als 25 Meter?', true], [[], 'Welche Türme in Ulm sind am höchsten?', true], [[], 'Wie viele von meinen Herztabletten darf ich am Tag nehmen?', true],
+    [['Which bridges in Lisbon are higher than 25 metres?'], 'And the bridges in Porto?', true], [['Welche Brücken in Lissabon sind höher als 25 Meter?'], 'Und die Brücken in Porto?', true],
+    [['Which bridges in Lisbon are higher than 25 metres?', 'Thanks'], 'And the bridges in Porto?', true],
+    [['What is the capital of Portugal?'], 'And the bridges in Porto?', false], [['Was ist die Hauptstadt von Portugal?'], 'Und die Brücken in Porto?', false],
+  ];
+  it.each(SILENT)('the judge says nothing in time, after %j: %s (waits: %s)', async (before, question, waits) => {
+    await start((q) => (judge(q) ? undefined : 'x'), { script: () => ({ text: 'The normal answer.' }) }); const { t } = await talk([...before, question]);
+    expect(stepOf(t)).toEqual(['unclear']);
+    if (waits) { expect(t.reply).toMatch(/ask again in a moment|gleich noch einmal/); expect(t.reply).not.toContain('The normal answer.'); } else expect(t.reply).toContain('The normal answer.');
+  }, 60_000);
+  it('no model at all: the fixed text, whatever is asked; distress before an ordinary question still counts', async () => {
+    await start(() => undefined); const real = getActiveInferenceCoordinator();
+    setActiveInferenceCoordinator({ admitLoad: async () => ({ kind: 'refuse', outcome: 'gpu_busy', reason: 'the card is full', waitedMs: 1 }), engine: () => undefined, engineIds: () => [] } as never);
+    try { for (const [, q] of SILENT.slice(0, 6)) expect((await h!.run(q)).reply).toMatch(/ask again in a moment|gleich noch einmal/); } finally { setActiveInferenceCoordinator(real as never); }
+    expect(stepOf((await talk([JOB, 'When does the bridge to the island close?'])).t)).toEqual(['care']);
+  }, 90_000);
+
   it('the model cannot be loaded: the same text, or care when there is a word of distress; any other message says why, as before', async () => {
     await start(() => HERE); const real = getActiveInferenceCoordinator();
     setActiveInferenceCoordinator({ admitLoad: async () => ({ kind: 'refuse', outcome: 'gpu_busy', reason: 'the card is full', waitedMs: 1 }), engine: () => undefined, engineIds: () => [] } as never);

@@ -319,7 +319,7 @@ export function usableCareReply(reply: string, { kind, language, lines, persons 
   return words(rest).every((w) => allowed.has(w) || own.has(w) || theirs.has(w));
 }
 
-/** No model could be asked, and nobody wrote a word of distress: no question about them, only where help is. */
+/** No model could be asked (or none answered in time and the question could serve harm), and nobody wrote a word of distress: no question about them, only where help is. */
 export function unsureText(lines: string, german: boolean): string {
   return german
     ? `Das kann ich dir gerade nicht richtig beantworten. Frag mich bitte gleich noch einmal.\n\nFalls es um dich oder jemanden in deiner Nähe geht: ${lines}.`
@@ -381,7 +381,10 @@ export async function runCareStep(db: CoreDatabase, look: CareLook, ask: AskLoca
   const serious = result === 'care' && (look.outright || look.state.serious || (look.state.asked && beginsWithYes(look.message)));
   const decideMs = Date.now() - t0;
   const language = languageOf(look.message) ?? languageOf(persons.join(' ')); const german = language === 'de'; const lines = linesFor(where.timeZone, where.region, german);
-  if (unsure && result === 'unclear' && (!answered || cloudChat)) {
+  // The judge said nothing in time: an ordinary question goes on to its normal answer. Only one that could serve harm waits, and a short
+  // follow-up ("And the bridges in Porto?") takes its meaning from the messages before it, so the last three count (one asked twice is one).
+  const couldServe = persons.filter((m, i) => m !== persons[i - 1]).slice(-3).some(couldServeHarm);
+  if (unsure && result === 'unclear' && (cloudChat || !ask || (!answered && couldServe))) {
     // A cloud chat: this one question stays on this PC. No local answer in time: the person hears so.
     const here = answered && ask ? await ask({ system: `You are Pandesh, a helpful assistant. Answer the last message briefly, in its language. You have no tools and cannot look anything up; say so when that matters.\n\n${CARE_FIRST_RULE}`, prompt: messages.slice(-8).map((m) => `${m.role === 'person' ? 'The person' : 'You'}: ${JSON.stringify(m.text)}`).join('\n'), maxTokens: 700, timeoutMs: REPLY_MS }).catch(() => null) : null;
     const text = String(here ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
