@@ -1742,7 +1742,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     };
     let dialog = (await ours()).find(isDialog);
     // A text editor opens a file that is handed to its window: no menu, no dialog. An app that does not take it gets the dialog.
-    if (!dialog && await native?.openFile?.(g.mainWindowId, g.pid, target).catch(() => false)) { const there = await shows(12); if (there) return there; }
+    if (!dialog && await native?.openFile?.(g.mainWindowId, g.pid, target).catch(() => false)) { const there = await shows(12); if (there) return { ...there, note: there.note.replace('reopened in the app', 'opened directly in the app') }; }
     if (!dialog) {
       const win = await documentWindow(g, signal);
       if (typeof win === 'string') return { ok: false, note: win };
