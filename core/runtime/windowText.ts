@@ -10,7 +10,7 @@
  * Every call names the window AND the process it must belong to; anything else is left alone. A password field is never read
  * and never offered as a place to type.
  */
-import { spawn } from 'node:child_process';
+import { runPowerShellScript } from './windowsShellExec';
 
 export interface TextControl {
   /** The control's own window handle: what is sent to it cannot reach any other window. */
@@ -101,19 +101,9 @@ public static class PandeshText {
   }
 }`;
 
-function powershell(script: string, timeoutMs: number): Promise<string> {
-  return new Promise((resolve) => {
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '-'], { windowsHide: true });
-    let out = '';
-    const timer = setTimeout(() => { try { child.kill(); } catch { /* it ended */ } resolve(out); }, timeoutMs);
-    child.stdout.on('data', (d) => { out += String(d); });
-    child.stdin.on('error', () => undefined);
-    child.on('error', () => { clearTimeout(timer); resolve(''); });
-    child.on('close', () => { clearTimeout(timer); resolve(out); });
-    // As one encoded block: standard input is read line by line, and a here-string would end early.
-    const body = Buffer.from(`$ErrorActionPreference='SilentlyContinue'\nAdd-Type -TypeDefinition @'\n${TYPES}\n'@\n${script}`, 'utf16le').toString('base64');
-    child.stdin.end(`Invoke-Expression ([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${body}')))\n`);
-  });
+/** Through the one governed runner: Stop-all refuses it and ends one that is running. */
+async function powershell(script: string, timeoutMs: number): Promise<string> {
+  return (await runPowerShellScript(`$ErrorActionPreference='SilentlyContinue'\nAdd-Type -TypeDefinition @'\n${TYPES}\n'@\n${script}`, { timeoutMs, maxOutputChars: 12_000_000 })).output;
 }
 
 const b64 = (s: string) => Buffer.from(s, 'utf16le').toString('base64');
