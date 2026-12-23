@@ -168,6 +168,7 @@ import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingToo
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
 import { withholdRecalcClaims } from './sheetRecalc';
+import { findLeftovers, namePlaces, onlyOneThatFits, replacedValues, type Leftover } from './folderLook';
 import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut, withholdOutwardClaims } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
@@ -10078,11 +10079,21 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // asks nor declines, gets the same single continuation. Any acting call (even a failed one) rules it out: Core never
       // asks for a consequential operation to be repeated.
       const adviceInsteadOfAction = !announcesNextStep && !endsOnColon && !startsWithoutWork && !startsWithNoToolCall
-        && requestKind === 'action' && !pageOpenedAsAsked() && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
+        && requestKind === 'action' && !pageOpenedAsAsked() && !toolCallsRecorded.some((t) => !/^(?:update_task_outcome|update_plan|request_tools)$/.test(t.tool) && (isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))) // a note in the task record changed nothing
         && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !nothingToForget && !hasActiveWorker(db, conversationId, attemptId)
         && !permissionBlockOf(db, attemptId) // "Don't allow" is an answer: the model is never told to call the tool again
         && !inputsGone().length && !saidNotThere(requestText, finalReply, selectedWorkspace).files.length;
-      if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
+      // "Which page do you mean?" when the open folder has exactly one: Core looks, and the question goes back once with its name.
+      const theOne = selectedWorkspace && !cloudTarget && requestKind === 'action' && !didRealWork ? onlyOneThatFits(selectedWorkspace, requestText, finalReply) : null;
+      if (theOne) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'asked_which_file_answered', { what: theOne.what }, actor);
+        try {
+          const floor = agent.state.messages.length;
+          await pushOn(`Do not ask which file: the open folder has exactly one ${theOne.what}, ${theOne.file}, so that is the one meant. Read it and carry out the request on it now with your tools, then say what really changed.`);
+          const continued = lastAssistantTextFrom(floor);
+          if (continued && !isTruncationArtifact(continued)) finalReply = continued;
+        } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continue_failed', { error: err?.message ?? String(err) }, actor); }
+      } else if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), ...(actionWanted ? {} : { lookupsOnly: true }), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
         try {
           const floor = agent.state.messages.length;
@@ -10328,6 +10339,21 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (again && !isTruncationArtifact(again)) finalReply = again;
       } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'stopped_with_open_steps_nudge_failed', { error: err?.message ?? String(err) }, actor); }
     }
+    // An old value ("our phone number") replaced in one file and still in another: told once, with file and line (folderLook.ts).
+    const stillOld = (): Leftover[] => (!selectedWorkspace || cloudTarget ? [] : findLeftovers(selectedWorkspace, replacedValues(toolCallsRecorded.filter((t) => t.status === 'completed').flatMap((t) => {
+      const d = (t.result as { details?: { absolutePath?: string; activity?: { diff?: string } } } | undefined)?.details;
+      return d?.absolutePath && d.activity?.diff ? [{ file: d.absolutePath, diff: d.activity.diff }] : [];
+    })), requestText));
+    const leftNow = signal?.aborted || !finalReply ? [] : stillOld();
+    if (leftNow.length) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'old_value_left', { places: leftNow.length }, actor);
+      try {
+        const floor = agent.state.messages.length;
+        await pushOn(`Not finished: a value you replaced still stands in other places of the open folder: ${namePlaces(leftNow)}. Replace it there too with write_file (find and replace), unless it means something else there; then give the final answer and name every file you changed.`);
+        const again = lastAssistantTextFrom(floor);
+        if (again && !isTruncationArtifact(again)) finalReply = again;
+      } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continue_failed', { error: err?.message ?? String(err) }, actor); }
+    }
     // M1 deliverable ledger: what the request asked to exist, checked against the file system (audit S21: six files asked,
     // four written, "verified"). One "still missing" nudge, then whatever is still absent makes the turn PARTIAL.
     let deliverables: LedgerResult | null = null;
@@ -10491,6 +10517,13 @@ ${screenCorrection}`;
         deliverables.expected.push(screenCorrection); deliverables.missing.push(screenCorrection);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'screenshot_claim_unbacked', { tools: toolCallsRecorded.map((t) => `${t.tool}:${t.status}`) }, actor);
       }
+    }
+
+    const leftAtTheEnd = leftNow.length && !signal?.aborted ? stillOld() : [];
+    if (leftAtTheEnd.length) {
+      const sure = leftAtTheEnd.filter((l) => l.value.kind !== 'weak'); const german = /(?<!\p{L})(?:die|der|das|und|nicht|ist|bitte|unsere?[rnms]?)(?!\p{L})/iu.test(requestText);
+      if (sure.length) { deliverables = deliverables ?? { expected: [], missing: [], present: [] }; const gap = `the new value in ${namePlaces(sure)}`; deliverables.expected.push(gap); deliverables.missing.push(gap); }
+      finalReply += german ? `\n\nNicht überall geändert: Der alte Wert steht noch in ${namePlaces(leftAtTheEnd)}.` : `\n\nNot changed everywhere: the old value is still in ${namePlaces(leftAtTheEnd)}.`;
     }
 
     const neverTold = signal?.aborted ? null : correctNeverTold(finalReply, wholeChat, omittedTurnsCount, requestText, toolCallsRecorded.some((t) => t.tool === 'recall_conversation' && t.status === 'completed'));
