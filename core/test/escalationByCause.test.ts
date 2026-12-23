@@ -76,12 +76,12 @@ describe('maybeEscalate / maybeAutoReroute by cause (Build 242)', () => {
   const tool = (a: string, name: string, status = 'succeeded', evidence = '') =>
     db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?)', [`t-${++n}`, a, name, '{}', status, new Date().toISOString(), evidence]);
   const event = (a: string, eventType: string, metadata: Record<string, unknown>) => recordRuntimeEvent(db, { domain: 'attempt', entityId: a, eventType, actor: 'test', metadata });
-  const unfinished = (a: string) => { db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [a]); event(a, 'turn_unfinished', { reason: 'nothing_built' }); };
+  const unfinished = (a: string) => { db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [a]); event(a, 'turn_unfinished', { reason: 'step_failed_twice' }); };
   const fail = (a: string, reason: string) => db.run("UPDATE attempts SET status = 'failed', failureReason = ? WHERE id = ?", [reason, a]);
   const skipped = (a: string) => db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'escalation_skipped_cause'", [a]);
   const chat = () => listMessages(db, conversationId).map((m: { content: string }) => m.content);
 
-  it('advice instead of action goes to a stronger model, as before', async () => {
+  it('a model that failed the same step twice goes to a stronger model', async () => {
     const a = submit('Remind me tomorrow at 9 to call the dentist', G12);
     unfinished(a);
     event(a, 'final_verification_recorded', { state: 'failed', cause: 'advice_instead_of_action' });

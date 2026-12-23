@@ -15,6 +15,7 @@
  * External requests are blocked (the page must work on its own; nothing leaves the PC) and reported.
  */
 import * as fs from 'node:fs';
+import { brokenValues, READ_VALUES, type BrokenValue } from './pageValues';
 import { hardToReadLine, READ_TEXTS, unreadableTexts, type TextOnPage, type UnreadableText } from './pageContrast';
 import * as path from 'node:path';
 import {
@@ -78,6 +79,8 @@ export interface WebArtifactReport {
   checks: WebCheckOutcome[];
   /** Texts with hardly more contrast than none (pageContrast.ts). Named, but no reason to call a working page broken. */
   unreadable?: UnreadableText[];
+  /** NaN, undefined and the like where a value belongs (pageValues.ts). The page does not do what it is for. */
+  brokenValues?: BrokenValue[];
   screenshotPath?: string;
   pageTextSample: string;
 }
@@ -426,6 +429,8 @@ export async function checkWebArtifact(input: {
     // Once as it opens and once after everything was tried: a game shows its end screen only then.
     const texts = async () => (await evaluate(cdp, sessionId, READ_TEXTS).catch(() => [])) as TextOnPage[];
     const textsSeen = await texts();
+    const values = async () => (await evaluate(cdp, sessionId, READ_VALUES).catch(() => [])) as BrokenValue[];
+    const valuesSeen = await values();
     const listens = await inputListeners(cdp, sessionId);
     // A page that moves by itself changes anyway, so a change says nothing about its answer to input.
     const still = await fingerprint(cdp, sessionId) === await settle(cdp, sessionId, 500);
@@ -447,6 +452,9 @@ export async function checkWebArtifact(input: {
     };
     let idle: typeof order = [];
     for (const c of order) if (await clickControl(c) === false) idle.push(c);
+
+    // Before Pandesh types filler into the fields: what is broken now is the page's own doing.
+    valuesSeen.push(...await values());
 
     // The rest of what can be clicked, until something answers.
     phase = 'after clicking on the page';
@@ -505,6 +513,7 @@ export async function checkWebArtifact(input: {
       await settle(cdp, sessionId, 200);
       phase = `during check "${check.name}"`;
       checks.push(await runCheck(cdp, sessionId, check));
+      valuesSeen.push(...await values());
     }
 
     let screenshotPath: string | undefined;
@@ -515,7 +524,7 @@ export async function checkWebArtifact(input: {
     } catch { screenshotPath = undefined; }
 
     const reaction = reactionOf({ kinds: listens.kinds.size || (hasKeys ? 1 : 0), outOfSight: listens.outOfSight, controls: order.length, still: still && keyboard !== 'animates', reacted });
-    const passed = passesBuildCheck({ loadErrors, reaction, checks, deadControls, quietControls, stubSigns: signs, unreadChecks: input.unreadChecks ?? 0 });
+    const passed = passesBuildCheck({ loadErrors, reaction, checks, deadControls, quietControls, stubSigns: signs, unreadChecks: input.unreadChecks ?? 0, brokenValues: brokenValues(valuesSeen) });
     return {
       file: relativePath,
       passed,
@@ -531,6 +540,7 @@ export async function checkWebArtifact(input: {
       elements,
       checks,
       unreadable: unreadableTexts(textsSeen),
+      brokenValues: brokenValues(valuesSeen),
       ...(screenshotPath ? { screenshotPath } : {}),
       pageTextSample,
     };
@@ -582,6 +592,7 @@ export function reactionOf(seen: { /** How many kinds of input it listens for. *
  * a page that listens for input and answers to none.
  */
 export function passesBuildCheck(r: Pick<WebArtifactReport, 'loadErrors' | 'reaction' | 'checks'> & Partial<WebArtifactReport>): boolean {
+  if (r.brokenValues?.length) return false;
   if (nothingToOperate(r)) return true;
   return r.loadErrors.length === 0 && r.reaction !== 'none' && r.checks.length > 0 && r.checks.every((c) => c.passed);
 }
@@ -591,19 +602,20 @@ export function passesBuildCheck(r: Pick<WebArtifactReport, 'loadErrors' | 'reac
  * 2026-12-23 a changed phone number on such a page went back to the model for checks and was then called "not working yet".
  */
 function nothingToOperate(r: Pick<WebArtifactReport, 'loadErrors' | 'reaction' | 'checks'> & Partial<WebArtifactReport>): boolean {
-  return !r.loadErrors.length && r.reaction === 'static' && !r.checks.length && r.deadControls?.length === 0 && r.quietControls?.length === 0 && r.stubSigns?.length === 0 && !r.unreadChecks;
+  return !r.brokenValues?.length && !r.loadErrors.length && r.reaction === 'static' && !r.checks.length && r.deadControls?.length === 0 && r.quietControls?.length === 0 && r.stubSigns?.length === 0 && !r.unreadChecks;
 }
 
 /** Pandesh's own look found nothing wrong: no error, it answers input, no dead control, no stand-in. Says nothing about features. */
 export function worksInOwnLook(r: WebArtifactReport): boolean {
-  return !r.loadErrors.length && r.reaction === 'reacts' && !r.deadControls.length && !r.stubSigns.length;
+  return !r.loadErrors.length && r.reaction === 'reacts' && !r.brokenValues?.length && !r.deadControls.length && !r.stubSigns.length;
 }
 
 /** The report as the model and the user read it. */
 export function formatWebArtifactReport(r: WebArtifactReport): string {
-  const verdict = r.passed ? 'PASSED' : !r.loadErrors.length && r.reaction !== 'none' && (!r.checks.length || worksInOwnLook(r)) ? 'NOT VERIFIED' : 'FAILED';
+  const verdict = r.passed ? 'PASSED' : !r.loadErrors.length && !r.brokenValues?.length && r.reaction !== 'none' && (!r.checks.length || worksInOwnLook(r)) ? 'NOT VERIFIED' : 'FAILED';
   const lines: string[] = [`${verdict}: ${r.file} (opened and run in an isolated browser by Pandesh)`];
   lines.push(r.loadErrors.length ? `- Errors (each one fails the build): ${r.loadErrors.join(' | ')}` : '- No errors while loading or using it.');
+  if (r.brokenValues?.length) lines.push(`- Shows a value that could not be worked out (this fails the build): ${r.brokenValues.map((v) => `${v.selector} shows "${v.text}"`).join('; ')}`);
   if (r.unreadable?.length) lines.push(hardToReadLine(r.unreadable));
   if (r.controlsTried) {
     lines.push(r.deadControls.length

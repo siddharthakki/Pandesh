@@ -20,6 +20,7 @@ import { declaredProjectName, loadProjects, projectAllows, repoIdentity, resolve
 import { asksForChange, deriveMutationPolicy } from '../../domain/mutationPolicy';
 import { consumeApproval, decideApproval, expireStaleApproval, pendingApproval, recordDirectApproval, requestApproval, usableApproval, withdrawApproval, type ExternalApprovalRequest } from '../../domain/bridgeApprovals';
 import { getAttempt, requestCancelAttempt } from '../../domain/attempts';
+import { listMessages } from '../../domain/conversations';
 import { isTerminalAttemptStatus } from '../../domain/attemptTransitions';
 import { submitRequest } from '../../domain/submission';
 import { newId } from '../../domain/ids';
@@ -1020,7 +1021,7 @@ export async function refreshBridgeTask(rt: BridgeRuntime, taskId: string): Prom
     // It is the model's own answer: labelled worker-only, never "verified".
     let result: BridgeTaskResult | undefined;
     if (attempt.status === 'completed' && task.conversationId) {
-      const row = db.get<{ content: string }>("SELECT content FROM conversation_messages WHERE conversationId = ? AND role = 'assistant' ORDER BY seq DESC LIMIT 1", [task.conversationId]);
+      const row = listMessages(db, task.conversationId, { limit: 2000 }).filter((m) => m.role === 'assistant').at(-1);
       if (row?.content) result = { verification: 'worker-only', evidence: redactPaths(row.content).slice(0, 3_000), changedFiles: [], commit: null, pendingApprovals: [], activity: [], timeline: [] };
     }
     recordBridgeStatus(db, taskId, task.control === 'cancelled' && isTerminalAttemptStatus(attempt.status) ? 'cancelled' : status, detail, result);

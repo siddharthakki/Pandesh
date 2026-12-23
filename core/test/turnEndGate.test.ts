@@ -10,7 +10,7 @@ import { createPiHarness, type PiHarness } from './support/piHarness';
 
 const now = (over: Partial<TurnNow> = {}): TurnNow => ({
   requestText: 'Write the plan to plan.md', reply: 'All good.', incomplete: false, calls: [], offers: () => true, kind: 'action', actionWanted: true, makes: true, didWork: false,
-  settledOtherwise: false, claimsWithoutTool: false, theOne: null, evidence: [], deliverables: null, heldWrite: false, steps: [], plan: [], leftovers: [], tasks: [], claimedFiles: [], pages: [], ...over,
+  settledOtherwise: false, claimsWithoutTool: false, theOne: null, openFolder: null, evidence: [], deliverables: null, heldWrite: false, steps: [], plan: [], leftovers: [], tasks: [], claimedFiles: [], pages: [], ...over,
 });
 const missing = { expected: ['plan.md'], missing: ['plan.md'], present: [] };
 const ids = (t: TurnNow) => findings(t).map((f) => f.id);

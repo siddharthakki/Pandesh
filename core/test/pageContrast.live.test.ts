@@ -7,7 +7,7 @@ import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { resolveHostBrowserBin } from '../runtime/hostBrowserBin';
 import { unreadableOnPage } from '../runtime/pageContrast';
-import { checkWebArtifact, parseWebChecks } from '../runtime/webArtifactCheck';
+import { checkWebArtifact, formatWebArtifactReport, parseWebChecks } from '../runtime/webArtifactCheck';
 
 const live = process.env.PANDESH_LIVE_BROWSER === '1' && resolveHostBrowserBin() !== null;
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-contrast-'));
@@ -70,6 +70,14 @@ describe.skipIf(!live)('contrast in a real browser', () => {
   it('looks below the edge of the window too', async () => {
     const found = await seen('<p>quiet</p><div style="height:4000px"></div><p style="color:#ddd" id="end">The end</p>');
     expect(found.map((t) => t.selector)).toEqual(['#end']);
+  }, 60_000);
+
+  it('NaN where a price belongs fails the page, also when it comes only after a click; code that shows the word does not', async () => {
+    fs.writeFileSync(path.join(ws, 'shop.html'), `<!doctype html><button id="chf">CHF</button><ul><li id="tea">Green tea 4.50 EUR</li></ul><pre>x = NaN</pre><p>Null Zucker</p>
+      <script>chf.onclick = () => { tea.textContent = 'Green tea ' + (undefined * 2).toFixed(2) + ' CHF'; };</script>`);
+    const r = await checkWebArtifact({ workspaceRoot: ws, relativePath: 'shop.html', checks: parseWebChecks([{ name: 'opens', steps: [], expect: [{ locator: { css: '#tea' }, textIncludes: 'Green tea' }] }]) });
+    expect(r.brokenValues).toEqual([{ selector: '#tea', text: 'Green tea NaN CHF' }]); expect(r.passed).toBe(false);
+    expect(formatWebArtifactReport(r)).toMatch(/^FAILED[\s\S]*#tea shows "Green tea NaN CHF"/);
   }, 60_000);
 
   it('a working page stays a working page, and an end screen is looked at too', async () => {

@@ -11,6 +11,7 @@ import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './
 import { changesTheFile, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { withholdOutwardClaims, type OutwardFacts } from './outwardClaims';
 import { extractToolResultText } from './replyReading';
+import type { TurnStatus } from '../shared/receiptView';
 import { withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './selfAssessment';
 import { withholdRecalcClaims } from './sheetRecalc';
 import { succeeded, type Call } from './turnFacts';
@@ -35,7 +36,7 @@ export interface WordFacts {
   abilities: CapabilityEvidence | null;
 }
 
-interface Fitted { text: string; event: string; facts: Record<string, unknown>; /** Kinds of claims about this turn that had nothing behind them. */ kinds?: string[]; /** Claims about checking only. */ checking?: number; files?: string[] }
+interface Fitted { text: string; event: string; facts: Record<string, unknown>; /** Kinds of claims about this turn that had nothing behind them. */ kinds?: string[]; /** Claims about checking only. */ checking?: number; files?: string[]; /** For the status, not for the text. */ note?: string }
 type Row = (reply: string, f: WordFacts) => Fitted | null | Promise<Fitted | null>;
 
 const RECORD_ONLY = /^(?:update_task_outcome|update_plan|request_tools)$/;
@@ -69,9 +70,9 @@ const ROWS: readonly Row[] = [
   async (r, f) => { const x = await withholdRecalcClaims(r, f.workbooks); return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld.map((claim) => ({ kind: 'recalculates', claim })) }, kinds: x.withheld.map(() => 'recalculates') } : null; },
   // Every other "I have done": a tool of that kind has to have succeeded.
   (r, f) => {
-    const x = withholdUnsupportedActionClaims(r, f.tools, f.actions);
+    const x = withholdUnsupportedActionClaims(r, f.tools, { ...f.actions, noteApart: true });
     const missed = x.withheld.filter((w) => !w.putRight);
-    return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld }, kinds: missed.map((w) => w.kind), checking: missed.filter((w) => ABOUT_CHECKING.has(w.kind)).length } : null;
+    return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld }, kinds: missed.map((w) => w.kind), checking: missed.filter((w) => ABOUT_CHECKING.has(w.kind)).length, ...(x.note ? { note: x.note } : {}) } : null;
   },
   // An ability the records do not back ("I can control your entire PC"). About ability, not about this turn: not counted.
   (r, f) => { const x = f.abilities ? withholdUnbackedCapabilityClaims(r, f.abilities) : null; return x?.withheld.length ? { text: x.text, event: 'unbacked_capability_claims_withheld', facts: { withheld: x.withheld } } : null; },
@@ -83,10 +84,10 @@ const ROWS: readonly Row[] = [
   },
 ];
 
-export interface FittedReply { text: string; /** Kinds of the claims taken back. */ kinds: Set<string>; count: number; /** Of those, claims about checking only: the work itself is not in question. */ checking: number; /** Files said to be changed that are as they were. */ filesNotChanged: string[] }
+export interface FittedReply { text: string; /** Kinds of the claims taken back. */ kinds: Set<string>; count: number; /** Of those, claims about checking only: the work itself is not in question. */ checking: number; /** Files said to be changed that are as they were. */ filesNotChanged: string[]; /** For the status of the turn. */ notes: string[] }
 
 export async function fitReply(reply: string, facts: WordFacts, record: (event: string, facts: Record<string, unknown>) => void): Promise<FittedReply> {
-  const out: FittedReply = { text: reply, kinds: new Set(), count: 0, checking: 0, filesNotChanged: [] };
+  const out: FittedReply = { text: reply, kinds: new Set(), count: 0, checking: 0, filesNotChanged: [], notes: [] };
   for (const row of ROWS) {
     const x = await row(out.text, facts);
     if (!x) continue;
@@ -94,14 +95,15 @@ export async function fitReply(reply: string, facts: WordFacts, record: (event: 
     for (const k of x.kinds ?? []) { out.kinds.add(k); out.count += 1; }
     out.checking += x.checking ?? 0;
     out.filesNotChanged.push(...(x.files ?? []));
+    if (x.note) out.notes.push(x.note);
     record(x.event, x.facts);
   }
   return out;
 }
 
-/** The finished reply: the outcome first, the answer, then once what is open and not yet named, then what Pandesh checked itself. */
-export function composeReply(q: { lead: string | null; reply: string; gaps: readonly string[]; notes: readonly string[] }): string {
+/** What is said beside the answer: the outcome first, then once what is open and not yet named. Everyone without a result view reads it with the answer (receiptView withStatus). */
+export function turnStatus(q: { lead: string | null; reply: string; gaps: readonly string[]; after: ReadonlyArray<string | null | undefined> }): TurnStatus {
   const said = `${q.lead ?? ''}\n${q.reply}`;
   const open = [...new Set(q.gaps)].filter((g) => !said.includes(g));
-  return [q.lead, q.reply.trimEnd(), open.length ? `**Checked by Pandesh — not done:** ${open.join('; ')}.` : null, ...q.notes].filter(Boolean).join('\n\n');
+  return { lead: q.lead, after: [open.length ? `**Checked by Pandesh — deliverables:** Missing: ${open.join('; ')}.` : null, ...q.after].filter((x): x is string => Boolean(x)) };
 }

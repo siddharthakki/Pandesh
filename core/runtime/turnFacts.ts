@@ -125,3 +125,20 @@ export function previousAnswer(db: CoreDatabase, conversationId: string | null |
     return String([...all.slice(0, asked)].reverse().find((m) => m.role === 'assistant')?.content ?? '');
   } catch { return ''; }
 }
+
+/**
+ * The pages a changed file belongs to: the page itself, or the pages that load the changed script, style or data, directly or through a
+ * script of theirs. A corrected prices.js is seen in the page that shows the prices.
+ */
+export function pagesOf(changed: readonly string[], root: string): string[] {
+  const pages = new Set(changed.filter((f) => /\.html?$/i.test(f)));
+  const parts = changed.filter((f) => /\.(?:m?js|css|json|csv|txt|svg)$/i.test(f));
+  if (!parts.length) return [...pages];
+  const here = [...snapshotFiles(root).keys()].map((k) => (path.isAbsolute(k) ? k : path.resolve(root, k)));
+  const read = (f: string): string => { try { return fs.statSync(f).size <= 500_000 ? fs.readFileSync(f, 'utf8') : ''; } catch { return ''; } };
+  const names = (text: string, list: readonly string[]): boolean => list.some((n) => text.includes(n));
+  const wanted = parts.map((p) => path.basename(p));
+  const through = here.filter((f) => /\.m?js$/i.test(f)).slice(0, 60).filter((f) => names(read(f), wanted)).map((f) => path.basename(f));
+  for (const page of here.filter((f) => /\.html?$/i.test(f)).slice(0, 60)) if (pages.size < 4 && names(read(page), [...wanted, ...through])) pages.add(page);
+  return [...pages];
+}

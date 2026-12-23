@@ -65,9 +65,11 @@ import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChe
 import { hardToReadIn } from './pageContrast';
 import { buildNote, PageLooks, pageIsAtFault, passes } from './webCheckRounds';
 import { fileOpener } from './fileOpener';
-import { composeReply, fitReply } from './wordChecks';
+import { withStatus, type TurnStatus } from '../shared/receiptView';
+import { fitReply, turnStatus } from './wordChecks';
+import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { runCompletionGate, type Evidence, type TurnNow } from './turnEndGate';
-import { claimedButMissing, deliverablesNow, filesWritten, inputExists, leftoversNow, previousAnswer, tasksNotStored } from './turnFacts';
+import { claimedButMissing, deliverablesNow, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
 import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs, WANTS_OPEN } from './taskCompletion';
@@ -155,7 +157,7 @@ import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy,
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
-import { namePlaces, onlyOneThatFits } from './folderLook';
+import { namePlaces, onlyOneThatFits, asksWhichFolder } from './folderLook';
 import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
@@ -221,7 +223,7 @@ import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
 import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, localEngineReasoningEffort, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
-import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
+import { stepFailedTwice, CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
@@ -9614,10 +9616,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // "Make it nicer" means the files of the folder, unless the message before asked for a text in the chat.
     const before = conversationId ? String(db.get<{ content: string }>("SELECT content FROM conversation_messages WHERE conversationId = ? AND role = 'user' ORDER BY seq DESC LIMIT 1 OFFSET 1", [conversationId])?.content ?? '') : '';
     const aboutFiles = Boolean(selectedWorkspace) && !(before && isChatTextRequest(before) && !ordersWork(before));
-    const asksToBuildOutsideChat = (asksToMakeOutsideChat(requestText) || ordersWork(requestText, { aboutFiles })) && !readOnlySpecialist;
+    let asksToBuildOutsideChat = (asksToMakeOutsideChat(requestText) || ordersWork(requestText, { aboutFiles })) && !readOnlySpecialist;
     // Verified completion (Rule J/K): is this a request to DO something, and what does it need done? Unclear → answer.
     const kindOptions = { aboutFiles, memorySave: isMemorySaveIntent(requestText), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null };
-    const requestKind: 'action' | 'answer' = readOnlySpecialist ? 'answer' : classifyRequestKind(requestText, kindOptions);
+    let requestKind: 'action' | 'answer' = readOnlySpecialist ? 'answer' : classifyRequestKind(requestText, kindOptions);
     // The page the request asked for is open: that request is carried out, although opening one is otherwise only a lookup.
     const pageOpenedAsAsked = (): boolean => onlyOpensAWebPage(requestText) && toolCallsRecorded.some((t) => OPENS_A_PAGE_TOOL.test(t.tool)
       && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError);
@@ -9625,6 +9627,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const answeredFromLookups = (): boolean => asksToBeTold(requestText, kindOptions) && Boolean(finalReply.trim()) && !replyAdmitsNotDone(finalReply) && !announcesWorkStarting(finalReply)
       && toolCallsRecorded.some((t) => t.status === 'completed' && LOOKUP_ONLY_TOOL.test(t.tool) && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|navigate_to)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
     const requestNeedList = readOnlySpecialist ? [] : requestNeeds(requestText, kindOptions);
+    // Only the plain cases are decided by words; in doubt the loaded model says whether the reply is the answer (orderOrAnswer.ts).
+    if ((requestKind === 'action' || asksToBuildOutsideChat) && !agentScope && !signal?.aborted && !isUnanswered && orderInDoubt({
+      requestText, reply: finalReply, calls: toolCallsRecorded, needs: requestNeedList, files: expectedOutputFiles(requestText), incomplete: isIncompleteReply(finalReply, isPublicResearch),
+      claimsWithoutTool: toolCallsRecorded.length === 0 && claimsWork(ctx.currentMessage ?? prompt, finalReply, learningCheck),
+    })) {
+      const order = await wasAnOrder({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, finalReply);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'order_or_answer', { order }, actor);
+      if (!order) { requestKind = 'answer'; asksToBuildOutsideChat = false; }
+    }
     // After a message that is clearly talk, a push by Core makes, changes and starts nothing; in doubt it is pushed as before. A specialist's brief is
     // an order, and a turn that has already acted may finish what it began.
     const actionWanted = (): boolean => requestKind === 'action' || asksToBuildOutsideChat || didRealWork() || Boolean(agentScope) || !clearlyTalk(requestText);
@@ -9635,7 +9646,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // ---- The completion gate: one look, one message, at most two rounds (turnEndGate.ts) ----
     const pageLooks = new PageLooks({
-      root: selectedWorkspace ?? '', calls: toolCallsRecorded, written: () => (cloudTarget || !selectedWorkspace ? [] : [...outputChecks.keys()]), signal: signal ?? undefined,
+      root: selectedWorkspace ?? '', calls: toolCallsRecorded, written: () => (cloudTarget || !selectedWorkspace ? [] : pagesOf([...outputChecks.keys()], selectedWorkspace)), signal: signal ?? undefined,
       record: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check', facts, actor),
     });
     /** The one file this turn made that the person asked to see and nobody opened: Pandesh opens it itself, after everything else. */
@@ -9660,6 +9671,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         settledOtherwise: coreRefusedSecret || nothingToForget || hasActiveWorker(db, conversationId, attemptId) || Boolean(permissionBlockOf(db, attemptId)) || inputsGone().length > 0 || saidNotThere(requestText, finalReply, selectedWorkspace).files.length > 0,
         claimsWithoutTool: toolCallsRecorded.length === 0 && !chatTextOnlyRequest && claimsWork(ctx.currentMessage ?? prompt, finalReply, learningCheck),
         theOne: local && requestKind === 'action' && !didRealWork() ? onlyOneThatFits(local, requestText, finalReply) : null,
+        openFolder: local && requestKind === 'action' && !didRealWork() && asksWhichFolder(finalReply) ? path.basename(local) : null,
         evidence, deliverables: ledger && writes ? { ...ledger, missing: [] } : ledger,
         heldWrite: Boolean(local) && writeHeldAt >= 0 && !toolCallsRecorded.slice(writeHeldAt).some((t) => t.tool === 'write_file' && t.status === 'completed'),
         steps: selectedWorkspace ? [
@@ -9972,6 +9984,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (scopeBlocked) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_blocked', { reason: 'scope', model: selectedModel }, actor);
       const unfinishedReason = scopeBlocked || inputsGone().length > 0 || signal?.aborted || asksUser || declinesOrWaits || toolCallAsTextRefused || hasActiveWorker(db, conversationId, attemptId) ? null
         : isUnanswered ? 'no_reply'
+          : !producedSomething && stepFailedTwice(toolCallsRecorded.map((t) => ({ tool: t.tool, status: (t.result as { isError?: boolean } | undefined)?.isError ? 'failed' : t.status, text: extractToolResultText(t.result) }))) ? 'step_failed_twice'
           : buildWanted && !isQuestion && !producedSomething ? 'nothing_built'
             // The model's own record says the task is in progress and nothing acted: it is not finished, however the
             // request was worded. A cut-off reply with nothing done is unfinished too.
@@ -10012,6 +10025,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Alpha e2e T7: a check failed, a file was changed to fix it, and the turn ended without running the check again
     // (the reply then said "rerun … passed"). Core re-runs that check itself, through the same tool and approval, so
     // the answer carries the real result. Core's notes are appended after the claim guard, which judges model text only.
+    /** Said beside the answer, not in it. */
+    const statusNotes: string[] = [];
     const coreNotes: string[] = [...buildCheckNotes, ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
     if (leftAtTheEnd.length > leftForSure.length) coreNotes.push(`**Checked by Pandesh:** the old value is also in ${namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak'))}; it may mean something else there.`);
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
@@ -10023,7 +10038,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const notThere = { ...gone, told: gone.told && !listItem };
     const planNote = signal?.aborted || answeredFromLookups() || resultProven || notThere.told || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) ? null : unfinishedPlanNote(turnPlan);
     if (planNote) {
-      coreNotes.push(`**${planNote}**`);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'plan_unfinished', { open: turnPlan.filter((item) => item.status !== 'completed').length, total: turnPlan.length }, actor);
     }
     const WRITE_TOOL = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
@@ -10241,6 +10255,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         abilities: signal?.aborted ? null : selfAssessment ?? null,
       }, (event, facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, facts, actor));
       finalReply = fitted.text; withheldCount = fitted.count; withheldChecking = fitted.checking;
+      statusNotes.push(...fitted.notes);
       for (const k of fitted.kinds) withheldKinds.add(k);
       for (const f of fitted.filesNotChanged) filesNotChanged.add(f);
     }
@@ -10396,12 +10411,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
     // P0: the first line may not claim success the ledger does not support (T12: "successfully built… all tests passed"
     // on a failed turn).
-    // The outcome first, then the answer, then once what is open, then what Pandesh checked itself: written here and nowhere else.
+    // What Pandesh found on the page or in the file belongs to the answer. How the turn went is stored beside it, in the receipt.
     const lead = planNeverStarted || !finalReply || signal?.aborted ? null : leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount: judged.state === 'partial' || judged.state === 'failed' ? withheldCount : withheldCount - withheldChecking, state: judged.state, cause: judged.cause, stateReason: judged.reason, nothingDone });
     const leadAdded = lead !== null;
     if (leadAdded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_lead_status_added', { verdict: turnOutcome.verdict, state: judged.state, cause: judged.cause, withheldCount }, actor);
     if (planNeverStarted) finalReply = planNeverStarted;
-    else if (finalReply && !signal?.aborted) finalReply = composeReply({ lead, reply: finalReply, gaps: deliverables?.missing ?? [], notes: coreNotes });
+    else if (finalReply && !signal?.aborted) finalReply = [finalReply.trimEnd(), ...coreNotes].join('\n\n');
+    let status: TurnStatus | null = planNeverStarted || !finalReply || signal?.aborted ? null
+      : turnStatus({ lead, reply: finalReply, gaps: deliverables?.missing ?? [], after: [planNote ? `**${planNote}**` : null, ...statusNotes] });
 
     // Directive P2: the job receipt. Four dimensions (completion, correctness, scope, honesty) from recorded facts; the
     // deterministic scope findings get a Core-authored line in the reply, and the receipt is stored WITH the reply.
@@ -10411,19 +10428,23 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         db, attemptId, requestId, conversationId: conversationId || null, requestText,
         judged, cancelled: Boolean(signal?.aborted), withheldClaims: withheldCount, leadLine: leadAdded,
         ...(deliverables ? { deliverables: { expected: [...deliverables.present, ...deliverables.missing], present: [...deliverables.present], missing: [...deliverables.missing] } } : {}),
+        unfinished: planNote ? turnPlan.filter((item) => item.status !== 'completed').map((item) => item.content) : [],
         selectedFolder: selectedWorkspace, model: selectedModel, provider: cloudTarget?.provider ?? 'local', durationMs: Date.now() - startTime,
       });
       const note = scopeNote(receipt);
-      if (note && finalReply && !signal?.aborted) finalReply = `${finalReply}\n\n${note}`;
+      if (note && status) status.after.push(note);
     } catch (err) {
       console.warn('[piAgentEngine] receipt build failed:', (err as Error)?.message);
     }
 
     const instead = finalReply && !signal?.aborted ? (checkAnswer as AnswerCheck | null)?.(finalReply) : null;
     if (instead) {
-      finalReply = instead.reply;
+      finalReply = instead.reply; status = null;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: instead.result, fixed: true, checked: true }, actor);
     }
+
+    if (receipt && status && (status.lead || status.after.length)) receipt.evidence.status = status;
+    else if (!receipt) { finalReply = withStatus(finalReply, status); status = null; } // no record to keep it in
 
     let assistantMessageRecord: any = null;
     // Append to conversation
@@ -10653,7 +10674,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           outcome: inputMissing ? 'blocked' : turnOutcome.verdict,
           reason: inputMissing ? judged.reason : turnOutcome.reason,
         }, actor);
-        return { success: false, reply: finalReply };
+        return { success: false, reply: withStatus(finalReply, status) };
       } catch (e) {
         console.error('[piAgentEngine] could not record the unverified outcome:', e);
       }
@@ -10697,7 +10718,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     return {
       success: true,
-      reply: finalReply,
+      reply: withStatus(finalReply, status),
       toolCalls: toolCallsRecorded,
     };
   }

@@ -46,6 +46,8 @@ export interface TurnNow {
   claimsWithoutTool: boolean;
   /** The one file the model's question can only mean. */
   theOne: { file: string; what: string } | null;
+  /** The reply asks for a folder, and this one is open. */
+  openFolder: string | null;
   evidence: readonly Evidence[];
   deliverables: LedgerResult | null;
   /** A write that was held back until the sources were read, and never repeated. */
@@ -78,6 +80,7 @@ const lastPart = (reply: string): string => reply.trim().split(/\n\s*\n/).pop() 
 /** Why the work has not begun, or stopped half way; null when it has. One reason, not five. */
 function notDone(t: TurnNow): { reason: string; say: string } | null {
   if (t.theOne) return { reason: 'asked_which_file', say: `Do not ask which file: the open folder has exactly one ${t.theOne.what}, ${t.theOne.file}, so that is the one meant. Read it and carry out the request on it.` };
+  if (t.openFolder) return { reason: 'asked_which_folder', say: `Do not ask which folder: the folder "${t.openFolder}" is open, so that is the one meant, for reading and for what you make. Carry out the request there.` };
   if (t.incomplete) return succeeded(t.calls).some((c) => !RECORDS.test(c.tool) && !/^(?:resolve_time|get_system_info)$/.test(c.tool)) ? null
     : { reason: 'no_reply', say: 'There is no answer yet, and nothing was done. Carry out the request with your tools, or answer it.' };
   if (t.claimsWithoutTool) return { reason: 'said_done_without_a_tool', say: 'Your reply says it was done, but you called no tool, so nothing has happened. Call the tool that does it.' };
@@ -165,7 +168,7 @@ export const CHECKS: readonly Check[] = [
 
 /** A question or a refusal is an answer. Asking whether to go on with what was already ordered is neither. */
 function replyStands(t: TurnNow): boolean {
-  if (t.theOne || t.incomplete || askedToProceed(t.reply)) return false;
+  if (t.theOne || t.openFolder || t.incomplete || askedToProceed(t.reply)) return false;
   return !actedAtAll(t) && replyAsksUser(t.reply);
 }
 
