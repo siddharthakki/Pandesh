@@ -1,6 +1,6 @@
 /**
- * "The rate is in config.json", and the new code has `0.94` written into it: right today, wrong as soon as the file changes, while the
- * reply says that the rate comes from the file (live 2026-12-23). A fact from the disk, so no model is asked.
+ * "The tax is in settings.json", and the new code has `0.077` written into it: right today, wrong as soon as the file changes, while the
+ * reply says that the tax comes from the file (live 2026-12-23). A fact from the disk, so no model is asked.
  *
  * Kept narrow: only a single setting of a file the request names as the place of a value, only lines of program code this turn added,
  * no tests, no comments, no text in quotes, and no number that stands everywhere anyway.
@@ -33,7 +33,7 @@ export function saysNothing(value: string): boolean {
 }
 
 const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-/** "... is in config.json", "read it from settings.yaml", "steht in der config.json". */
+/** "... is in settings.json", "read it from settings.yaml", "steht in der settings.json". */
 const namedAsPlace = (request: string, name: string): boolean => new RegExp(String.raw`(?<!\p{L})(?:in|inside|from|of|by|via|reads?|uses?|loads?|takes?|see|aus|im|von|nach|laut|nimm|lies|nutze?|verwende)\s+(?:[\p{L}]+\s+){0,3}["'\x60(]?(?:\.{0,2}[\\/])?${escaped(name)}(?![\w-])`, 'iu').test(request.replace(/\\/g, '/'));
 
 /** The numbers of a settings file with their names. A name that comes more than once belongs to a table, not to a setting. */
@@ -80,5 +80,5 @@ export function copiedValues(root: string, requestText: string, changes: Readonl
   return out.slice(0, 10);
 }
 
-/** "CHF from config.json (src/list.mjs line 4 has 0.94 written in)" */
+/** "tax from settings.json (src/sum.mjs line 4 has 0.077 written in)" */
 export const nameCopied = (found: readonly CopiedValue[]): string => found.map((c) => `${c.key} from ${c.source} (${c.file} line ${c.line} has ${c.value} written in)`).join('; ');
