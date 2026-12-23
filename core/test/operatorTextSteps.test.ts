@@ -141,7 +141,7 @@ describe('a step written in another way, with one meaning', () => {
     [{ action: 'type', value: 'x y' }, [{ action: 'type', text: 'x y' }]],
     [{ action: 'type', key: 'Dentist on Thursday' }, [{ action: 'type', text: 'Dentist on Thursday' }]],
     [{ action: 'type', key: 'enter' }, [{ action: 'key', key: 'enter' }]],
-    [{ action: 'type', look: 'the text area', text: 'x' }, [{ action: 'click', look: 'the text area' }, { action: 'type', text: 'x' }]],
+    [{ action: 'type', look: 'the note about Jonas', text: 'x' }, [{ action: 'click', look: 'the note about Jonas' }, { action: 'type', text: 'x' }]],
     [{ action: 'rename', name: 'a', new_name: 'b' }, [{ action: 'rename', name: 'a', text: 'b' }]],
     [{ action: 'click', name: 'New', text: 'New' }, [{ action: 'click', name: 'New' }]],
     [{ action: 'click', text: 'Save' }, [{ action: 'click', name: 'Save' }]],

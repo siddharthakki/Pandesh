@@ -36,6 +36,28 @@ describe('a step under another name', () => {
   it('is not a click when it names nothing', () => { expect(stepFieldRefusal(repairSteps([{ action: 'menu_click', id: 4 }]).steps)).toMatch(/"id" is not used/); });
 });
 
+describe('the menus of File Explorer', () => {
+  const trip = { action: 'right_click', name: 'trip', role: 'folder' };
+  it.each([
+    ['Send to, Compressed folder', [trip, { action: 'click', name: 'Send to', role: 'menuitem' }, { action: 'click', name: 'Compressed (zipped) folder', role: 'menuitem' }], [{ action: 'zip', name: 'trip' }]],
+    ['Compress to ZIP file', [trip, { action: 'click', name: 'Compress to ZIP file' }], [{ action: 'zip', name: 'trip' }]],
+    ['Compress to, ZIP File', [trip, { action: 'click', name: 'Compress to...' }, { action: 'click', name: 'ZIP File' }], [{ action: 'zip', name: 'trip' }]],
+    ['German, with the new name typed', [trip, { action: 'click', name: 'In ZIP-Datei komprimieren' }, { action: 'type', text: 'reise.zip' }, { action: 'key', key: 'enter' }], [{ action: 'zip', name: 'trip', text: 'reise.zip' }]],
+  ])('packing by the menu is the one step zip: %s', (_n, raw, want) => { const r = repairSteps(raw); expect(r.steps).toEqual(want); expect(r.notes.join()).toMatch(/zip/); expect(stepFieldRefusal(r.steps)).toBeNull(); });
+  it('any other menu item is clicked', () => { const raw = [trip, { action: 'click', name: 'Properties' }]; expect(repairSteps(raw).steps).toEqual(raw); const other = [trip, { action: 'click', name: 'Send to' }, { action: 'click', name: 'Desktop' }]; expect(repairSteps(other).steps).toEqual(other); });
+});
+
+describe('typing into "the text area"', () => {
+  it('needs no look at the screen: typing goes to the document', () => {
+    const typed = { action: 'type', text: 'Dentist' };
+    expect(repairSteps([{ ...typed, look: 'text area' }]).steps).toEqual([typed]);
+    expect(repairSteps([{ action: 'click', look: 'the main text area' }, { ...typed, look: 'text area' }]).steps).toEqual([typed]);
+    expect(repairSteps([{ action: 'click', look: 'editing area' }, typed]).steps).toEqual([typed]);
+    expect(repairSteps([{ ...typed, look: 'the search box' }]).steps).toEqual([{ action: 'click', look: 'the search box' }, typed]);
+    expect(repairSteps([{ action: 'click', look: 'text area' }]).steps).toEqual([{ action: 'click', look: 'text area' }]);
+  });
+});
+
 describe('the end of a file that was just opened', () => {
   const C = 'C:\\p\\payments.txt'; const open = { action: 'open_file', text: C }; const save = { action: 'hotkey', keys: ['ctrl', 's'] };
   const mended = (...raw: unknown[]) => repairSteps(raw).steps;

@@ -124,7 +124,10 @@ describe('the rules', () => {
     const zip = 'Open File Explorer and make a zip of the trip folder';
     expect((await ask(zip, 'operate_open_app', { app: 'explorer' })).call).toEqual({ tool: 'operate_open_app', args: { app: 'explorer', folder: dir } });
     expect((await ask(zip, 'operate_open_app', { app: 'File Explorer', path: 'trip' })).call).toEqual({ tool: 'operate_open_app', args: { app: 'File Explorer', folder: path.join(dir, 'trip') } });
-    expect((await ask('Show D:\\Photos in File Explorer', 'operate_open_app', { app: 'explorer' })).call.args).toEqual({ app: 'explorer' });
+    // The folder the person named, with the words after it left out; one that is not there is not guessed.
+    fs.mkdirSync(path.join(dir, 'my trips'), { recursive: true });
+    expect((await ask(`In File Explorer, pack the folder trip in ${path.join(dir, 'my trips')} into a ZIP file`, 'operate_open_app', { app: 'explorer' })).call.args).toEqual({ app: 'explorer', folder: path.join(dir, 'my trips') });
+    expect((await ask('Show Q:\\Not\\there in File Explorer', 'operate_open_app', { app: 'explorer' })).call.args).toEqual({ app: 'explorer' });
     expect((await ask(zip, 'operate_open_app', { app: 'Notepad++' })).call.args).toEqual({ app: 'Notepad++' });
     expect((await ask('Use File Explorer: copy a.txt to the folder b', 'open_app', { name: 'explorer' })).call).toEqual({ tool: 'operate_open_app', args: { app: 'explorer', folder: dir } });
     expect((await ask('Use File Explorer: copy a.txt to the folder b', 'copy_file', { from: 'a.txt', to: 'b' })).stop?.kind).toBe('refuse');

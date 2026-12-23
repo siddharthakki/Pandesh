@@ -339,6 +339,13 @@ describe('saving by the menus, and a line break that came as two characters (202
     ['with the shortcut beside the name', [{ action: 'click', target: 'MenuItem "File"' }, { action: 'click', target: 'MenuItem "Save As...\tCtrl+Alt+S"' }, { action: 'type', text: P }, { action: 'key', key: 'enter' }]],
     ['in German', [{ action: 'click', name: 'Datei' }, { action: 'click', name: 'Speichern unter...' }, { action: 'click', name: 'Dateiname:' }, { action: 'type', text: P }, { action: 'click', name: 'Speichern' }]],
   ])('File, Save As, the path, Save is one save_as: %s', (_n, steps) => { expect(fold([{ action: 'type', text: 'Hello' }, ...steps])).toEqual([{ action: 'type', text: 'Hello' }, { action: 'save_as', text: P }]); });
+  // 2026-12-23: with nothing changed "Save" is grey and not listed; the model was told of three other items and never that nothing had changed.
+  it('File, Save is the save shortcut, which says when nothing was waiting', () => {
+    const s = { action: 'hotkey', keys: ['ctrl', 's'] };
+    expect(fold([{ action: 'click', name: 'File', role: 'menuitem' }, { action: 'click', name: 'Save', role: 'menuitem' }])).toEqual([s]);
+    expect(fold([{ action: 'click', name: 'Datei' }, { action: 'click', name: 'Speichern' }])).toEqual([s]);
+    expect(fold([{ action: 'click', name: 'Save', role: 'button' }])).toEqual([{ action: 'click', name: 'Save', role: 'button' }]);
+  });
   it('without a path nothing is clicked, and the step that saves is named', () => {
     const [step] = fold([{ action: 'click', target: 'MenuItem "Save As..."' }]);
     expect(forbiddenStepReason(step)).toMatch(/nothing was clicked[\s\S]*save_as/);

@@ -10,6 +10,8 @@ import { decodePng, jpegProfile, MAX_PIXELS, type Pixels } from './png';
 
 export const PICTURE_FILES = /\.(?:png|jpe?g|webp|bmp|gif|tiff?|heic|heif|avif)$/i;
 const MAX_BYTES = 80 * 1024 * 1024;
+/** Windows' picture decoder starts slowly on a busy PC (over a minute on GitHub's machines, 2026-12-23). */
+const OPEN_MS = 150_000;
 
 /** A path as data inside the script: nothing in a file name can become a command. */
 const quoted = (p: string): string => `[Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${Buffer.from(p, 'utf16le').toString('base64')}'))`;
@@ -37,10 +39,10 @@ export async function loadPicture(file: string, signal?: AbortSignal): Promise<L
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-picture-')); const out = path.join(dir, 'open.png');
   try {
     // The governed runner: Stop-all refuses it and ends one that is running.
-    const opened = await runPowerShellScript(script(path.resolve(file), out), { timeoutMs: 60_000, signal });
+    const opened = await runPowerShellScript(script(path.resolve(file), out), { timeoutMs: OPEN_MS, signal });
     const failed = opened.succeeded ? '' : opened.output || 'not opened';
     const pixels = failed || !fs.existsSync(out) ? null : decodePng(fs.readFileSync(out));
-    if (!pixels) return { ok: false, reason: /too many pixels/.test(failed) ? `${path.basename(file)} has more than ${MAX_PIXELS / 1e6} million pixels` : `Windows cannot open ${path.basename(file)} as a picture` };
+    if (!pixels) return { ok: false, reason: /too many pixels/.test(failed) ? `${path.basename(file)} has more than ${MAX_PIXELS / 1e6} million pixels` : /timed out after/.test(failed) ? `Windows did not open ${path.basename(file)} in time; the PC may be busy, so try again` : `Windows cannot open ${path.basename(file)} as a picture` };
     const profile = jpegProfile(bytes);
     return { ok: true, bytes, pixels: { ...pixels, colour: profile ? [profile] : [] } };
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }

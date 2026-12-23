@@ -85,7 +85,7 @@ describe('PNG as pixels', () => {
     const raw = fs.readFileSync(jpg); const exif = Buffer.from('ffe100224578696600004d4d002a00000008000101120003000000010006000000000000', 'hex'); fs.writeFileSync(jpg, Buffer.concat([raw.subarray(0, 2), exif, raw.subarray(2)]));
     const r = await loadPicture(jpg); expect(r.ok && [r.pixels.width, r.pixels.height]).toEqual([H, W]);
     if (r.ok) { const d = (80 * H + 60) * 4; expect(r.pixels.data[d]).toBeGreaterThan(80); expect(r.pixels.data[d + 1]).toBeLessThan(60); }
-  }, 60_000);
+  }, 300_000);
 });
 
 describe('a change of colour is worked out, not drawn', () => {

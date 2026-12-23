@@ -117,6 +117,16 @@ function contentAs(ending: string, call: PipelineCall, output: string, turn: Tur
   return content ? { kind: 'use', tool: 'write_file', args: { filePath: output, content }, note: `${base(output)} is no Office file, so the same content was written with write_file` } : null;
 }
 
+/** The folder a request names by its full path, without the words after it; '' when it names none, null when it is not there. */
+function folderNamed(request: string): string | null {
+  const m = /(?<![\p{L}\d])[a-z]:[\\/][^"<>|?*\r\n]*/iu.exec(request); if (!m) return '';
+  for (let p = m[0].trim(); p.length > 2; p = p.replace(/(?:[\s,;.:)'’”]+|[^\s,;.:)'’”]+)$/u, '')) {
+    try { return fs.statSync(p).isDirectory() ? path.resolve(p) : path.dirname(path.resolve(p)); } catch { /* a word shorter */ }
+    if (/^[a-z]:[\\/]?$/i.test(p)) break;
+  }
+  return null;
+}
+
 export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
   // ---- the turn itself
   { id: 'only-lookups', event: 'unasked_action_refused', decide: ({ tool, args }, turn) => refuse(turn.onlyLookups && !turn.onlyLookups(tool) && !asksAReader(tool, args) ? NOT_ASKED_REFUSAL : null) },
@@ -142,8 +152,9 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
   // Without a folder File Explorer is not opened; the one that is worked in is known (2026-12-23: the same call, refused, was sent until the turn ended).
   { id: 'explorer-shows-the-folder', event: 'explorer_folder_filled_in', tools: ['operate_open_app'], decide: ({ args }, turn) => {
     if (!/^(?:(?:file|windows|datei)[ -]?)?explorer(?:\.exe)?$/i.test(text(args.app)) || text(args.folder)) return null;
-    const named = text(args.path) || text(args.directory);
-    if (!named && (!turn.workspace || /(?<!\p{L})[a-z]:[\\/]/iu.test(turn.requestText))) return null;
+    const inRequest = folderNamed(turn.requestText);
+    const named = text(args.path) || text(args.directory) || inRequest;
+    if (!named && (!turn.workspace || inRequest === null)) return null;
     const { path: _path, directory: _directory, ...rest } = args; const folder = named ? full(named, turn) : turn.workspace!;
     return { kind: 'args', args: { ...rest, folder }, note: `File Explorer needs a folder to show, so it was opened on ${folder}` };
   } },

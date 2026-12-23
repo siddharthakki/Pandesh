@@ -936,6 +936,7 @@ const SAVE_AS_ITEM = /^(?:save as|speichern unter)(?:\s*(?:\.{3}|…))?$/i;
 function foldMenuSaves(input: OperatorStep[]): OperatorStep[] {
   const out: OperatorStep[] = [];
   for (let i = 0; i < input.length; i += 1) {
+    if (clicks(input[i], /^(?:save|speichern)$/i) && clicks(out.at(-1), /^(?:file|datei)$/i)) { out.pop(); out.push({ action: 'hotkey', keys: ['ctrl', 's'] }); continue; }
     if (!clicks(input[i], SAVE_AS_ITEM)) { out.push(input[i]); continue; }
     let at = i + 1; if (clicks(input[at], /^(?:file ?name|dateiname)\b/i)) at += 1;
     const text = String(input[at]?.text ?? '').trim();

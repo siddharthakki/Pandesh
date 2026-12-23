@@ -74,6 +74,27 @@ function lineAtTheEnd(steps: unknown[], notes: string[]): unknown[] {
   }
   return out;
 }
+const clickOn = (s: unknown, label: RegExp): boolean => { const o = (s && typeof s === 'object' ? s : {}) as Raw; return actionName(o.action) === 'click' && label.test(plainLabel(String([...NAME, ...LOOK].map((k) => o[k]).find((v) => typeof v === 'string' && v.trim()) ?? ''))); };
+/**
+ * Packing by the right-click menu is the one step "zip", which Pandesh does on disk and checks. The menu differs from Windows to Windows
+ * ("Send to", "Compress to ZIP file", "Compress to..."), and its items are there only while it is open (2026-12-23: 3 of 5 runs failed on it).
+ */
+function zipByMenu(steps: unknown[], notes: string[]): unknown[] {
+  const out: unknown[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    const o = steps[i] as Raw; const name = o && typeof o === 'object' && actionName(o.action) === 'right_click' ? NAME.map((k) => o[k]).find((v) => typeof v === 'string' && v.trim()) : undefined;
+    let k = i + 1; if (name && clickOn(steps[k], /^(?:send to|senden an)$/i)) k++;
+    if (!name || !clickOn(steps[k], /^(?:compress(?:ed)?\b.*|(?:in |zu )?zip\b.*|(?:zip-)?komprimier.*)$/i)) { out.push(steps[i]); continue; }
+    if (clickOn(steps[k + 1], /^zip\b/i)) k++;
+    const typed = steps[k + 1] as Raw | undefined; const called = typed && typeof typed === 'object' && actionName(typed.action) === 'type' && /^[^\\/:]+(?:\.zip)?$/i.test(String(typed.text ?? '').trim()) ? String(typed.text).trim() : '';
+    if (called) { k++; if (keysOf(steps[k + 1]) === 'enter') k++; }
+    out.push({ action: 'zip', name, ...(called ? { text: called } : {}) }); notes.push(`step ${i + 1} to ${k + 1}: packing by the menu was read as the one step {action: "zip"}`);
+    i = k;
+  }
+  return out;
+}
+/** Words for the document itself: what is typed goes there anyway, and the vision model is not needed to find it. */
+const THE_DOCUMENT = /^(?:the )?(?:main |large |empty |blank |white )*(?:text[ -]?area|text editor|editor|edit(?:ing|or)? area|typing area|document(?: area)?|textbereich|textfläche)(?: of .*)?$/i;
 const KEY_WORD = /^\{?(?:enter|return|tab|esc(?:ape)?|backspace|delete|del|home|end|up|down|left|right|pageup|pagedown|space|f\d{1,2})\}?$|^\^|\+/i;
 /**
  * A field in the wrong place whose meaning is beyond doubt is put in the right one, and said so; anything that could mean two
@@ -114,7 +135,11 @@ export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
       }
       // "type into what looks like ...": a click there, then the typing.
       const look = filled(LOOK);
-      if (kind === 'type' && look.length === 1 && typeof o.text === 'string' && !filled(NAME).length) {
+      const before = steps.at(-1) as Raw | undefined; const spot = before && typeof before === 'object' && actionName(before.action) === 'click' && !NAME.some((k) => has(before, k)) ? LOOK.filter((k) => has(before, k)) : [];
+      if (kind === 'type' && !filled(NAME).length && look.length < 2 && look.every((k) => THE_DOCUMENT.test(String(o[k]).trim())) && (look.length || spot.length)) {
+        if (look.length) { delete o[look[0]]; say('typing goes to the document itself'); }
+        if (spot.length === 1 && THE_DOCUMENT.test(String(before![spot[0]]).trim())) { steps.pop(); say('the click on the text area was left out: typing goes there anyway'); }
+      } else if (kind === 'type' && look.length === 1 && typeof o.text === 'string' && !filled(NAME).length) {
         steps.push({ action: 'click', look: o[look[0]] }); delete o[look[0]];
         say('read as a click on what "look" describes, then typing');
       }
@@ -151,7 +176,7 @@ export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
     if (typeof o.nth === 'string' && /^first$/i.test(o.nth)) o.nth = 0;
     steps.push(o);
   });
-  return { steps: lineAtTheEnd(steps, notes), notes };
+  return { steps: lineAtTheEnd(zipByMenu(steps, notes), notes), notes };
 }
 
 /** Why the steps cannot be used as they are written, with the field to use instead; null when every field has its place. */
