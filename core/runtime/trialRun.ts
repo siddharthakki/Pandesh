@@ -77,25 +77,26 @@ export function lastChange(calls: readonly Call[]): number {
 }
 
 /** Tries the command, or reads what the model's own run of it showed. null: nothing certain to say. */
-export async function tryAsked(q: { requestText: string; root: string; calls: readonly Call[]; run: (command: string) => Promise<Ran> }): Promise<Trial | null> {
+export async function tryAsked(q: { requestText: string; root: string; calls: readonly Call[]; run: (command: string, how: { /** Whether a card may be shown for it. */ mayAsk: boolean }) => Promise<Ran | null> }): Promise<Trial | null> {
   const from = lastChange(q.calls); if (from < 0) return null;
   const asked = askedCommand(q.requestText, q.root); if (!asked) return null;
   const inRoot = (p: unknown) => typeof p !== 'string' || !p.trim() || path.resolve(q.root, p).toLowerCase() === path.resolve(q.root).toLowerCase();
   let may: boolean | null = null;
-  const show = async (command: string): Promise<Ran | null> => {
+  // The comparison never costs the person a card, and nothing does that they already decided about in this turn.
+  const show = async (command: string, mayAsk: boolean): Promise<Ran | null> => {
     const own = q.calls.slice(from + 1).filter((c) => c.tool === 'run_checks' && plain((c.args as { command?: unknown })?.command) === plain(command) && inRoot((c.args as { workspacePath?: unknown })?.workspacePath)).pop();
-    const r = own ? { ok: own.status === 'completed' && !(own.result as { isError?: boolean } | undefined)?.isError, text: extractToolResultText(own.result) } : (may ??= onlyShows(asked, q.root)) ? await q.run(command) : null;
+    const r = own ? { ok: own.status === 'completed' && !(own.result as { isError?: boolean } | undefined)?.isError, text: extractToolResultText(own.result) } : (may ??= onlyShows(asked, q.root)) ? await q.run(command, { mayAsk: mayAsk && !q.calls.some((c) => c.tool === 'run_checks' && plain((c.args as { command?: unknown })?.command) === plain(command)) }) : null;
     return r && started(r) ? r : null;
   };
   const say = (kind: Trial['kind'], shown: string): Trial => ({ command: asked.command, option: asked.option, kind, shown: shown.slice(0, 800) });
-  const on = await show(asked.command); if (!on) return null;
+  const on = await show(asked.command, true); if (!on) return null;
   const text = body(on.text);
   if (!on.ok) return NOT_HERE.test(text) || /\b(?:exit\s*code|exits?|fails?|errors?|invalid|abort\w*|fehler\w*|ungültig\w*)\b/i.test(q.requestText) ? null : say('fails', text.split('\n').slice(-12).join('\n') || on.text);
   // In what a program prints, NaN has no other meaning; "undefined" can be a word of a sentence.
   const broken = text.split('\n').filter((l) => /(?<![\w-])NaN(?![\w-])|\[object \w+\]/.test(l) || (/undefined/.test(l) && brokenValue(l)));
   if (broken.length && !/\bNaN\b|\bundefined\b|\[object/.test(q.requestText)) return say('broken', broken.slice(0, 5).map((l) => l.trim()).join('\n'));
   if (!text) return null;
-  const off = await show(asked.without);
+  const off = await show(asked.without, false);
   return off?.ok && body(off.text) === text ? say('same', text.split('\n').slice(0, 8).join('\n')) : null;
 }
 

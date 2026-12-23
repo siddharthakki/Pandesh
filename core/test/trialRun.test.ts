@@ -5,6 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { askedCommand, onlyShows, tryAsked, type Ran } from '../runtime/trialRun';
 import type { Call } from '../runtime/turnFacts';
+import { listApprovalsForAttempt } from '../domain/approvals';
 import { createPiHarness, type PiHarness } from './support/piHarness';
 
 let root = ''; let h: PiHarness | null = null;
@@ -58,26 +59,45 @@ describe('what is said', () => {
     expect(await go({ [OFF]: ok('Speed 9') }, [change, ran('node  ./boats.mjs --knots', 'Check passed with output:\nSpeed 9')])).toEqual({ kind: 'same', started: [OFF] });
     expect(await go({ [ON]: ok('Speed 5 kn'), [OFF]: ok('Speed 9') }, [ran(ON, 'Check failed. Exit code 1.\nold', false), change])).toEqual({ kind: null, started: [ON, OFF] });
   });
+  it('only the first run of the command may ask, the comparison never, and nothing that was run before', async () => {
+    const how = async (calls: Call[]) => { const asked: string[] = []; await tryAsked({ requestText: ASK, root: folder(), calls, run: async (c, h2) => { asked.push(`${c === ON ? 'on' : 'off'}:${h2.mayAsk}`); return ok('Speed 9'); } }); return asked; };
+    expect(await how([change])).toEqual(['on:true', 'off:false']); expect(await how([ran(ON, 'Check passed with output:\nx'), change])).toEqual(['on:false', 'off:false']);
+    expect(await how([ran(ON, 'Not run: the user did not approve this command.', false), change])).toEqual(['on:false', 'off:false']);
+  });
   it('without a change of code nothing is tried', async () => expect(await go({}, [])).toEqual({ kind: null, started: [] }));
 });
 
 describe('in a turn', () => {
   const OLD = "const speed = 10;\nconsole.log(`Speed ${speed} km/h`);\n";
   const ASK = 'Change boats.mjs so that it shows knots when I type `node boats.mjs --knots`.';
-  const start = (codes: string[], answer?: 'none') => createPiHarness({ files: { 'boats.mjs': OLD }, ...(answer ? { answer } : {}), script: (c) => {
+  const COMMAND = 'node boats.mjs --knots';
+  const cards = (t: { attemptId: string }) => listApprovalsForAttempt(h!.db, t.attemptId).map((a) => a.summary as { toolName?: string; cardText?: string }).filter((s) => s.toolName === 'run_checks');
+  const runs = (t: { toolRows: Array<{ toolName: string }> }) => t.toolRows.filter((r) => r.toolName === 'run_checks').length;
+  const start = (codes: string[], how: { runsFirst?: boolean; declines?: boolean } = {}) => createPiHarness({ files: { 'boats.mjs': OLD }, script: (c) => {
     const said = JSON.stringify(c.messages); const wrote = said.match(/Successfully wrote/g)?.length ?? 0;
     const asked = said.includes('The command from the request');
     if (!said.includes('(lines 1-')) return { tool: { name: 'read_file', args: { filePath: 'boats.mjs' } } };
+    if (how.runsFirst && !said.includes('Check passed')) return { tool: { name: 'run_checks', args: { command: COMMAND } } };
     if (codes[wrote] && (wrote === 0 || asked)) return { tool: { name: 'write_file', args: { filePath: 'boats.mjs', content: codes[wrote] } } };
+    if (how.declines) h!.answer = 'reject';
     return { text: 'boats.mjs shows knots now.' };
   } });
   const BROKEN = "const speed = 10;\nconst knots = process.argv.includes('--knots');\nconsole.log(knots ? `Speed ${speed / undefined} kn` : `Speed ${speed} km/h`);\n";
   const RIGHT = BROKEN.replace('speed / undefined', '(speed / 1.852).toFixed(1)');
-  it('NaN goes back to the model once, and the repaired program is tried again', async () => {
+  it('NaN goes back to the model once, for one card that says why it comes', async () => {
     h = await start([BROKEN, RIGHT]); const t = await h.run(ASK);
     expect(t.events.filter((e) => e.eventType === 'completion_gate_round')).toHaveLength(1);
-    expect(t.toolRows.filter((r) => r.toolName === 'run_checks').length).toBe(3); // broken; then with and without
+    expect(runs(t)).toBe(1); expect(cards(t)).toHaveLength(1); // the second try and the comparison would each need a card of their own
+    expect(cards(t)[0].cardText).toMatch(/^Pandesh wants to try the command you named, to see that it works after the change\./); expect(cards(t)[0].cardText).toContain(COMMAND);
     expect(fs.readFileSync(path.join(h.workspace, 'boats.mjs'), 'utf8')).toBe(RIGHT); expect(t.reply).not.toContain('Missing');
+  }, 90_000);
+  it('no card when the person already decided about this command in the turn', async () => {
+    h = await start([BROKEN], { runsFirst: true }); const t = await h.run(ASK);
+    expect(runs(t)).toBe(1); expect(cards(t)).toHaveLength(1); expect(cards(t)[0].cardText).toMatch(/^Pandesh wants to run a command/); // the model's own, before the change
+  }, 90_000);
+  it('a declined card ends it, and the work is not called open for that', async () => {
+    h = await start([RIGHT], { declines: true }); const t = await h.run(ASK);
+    expect(cards(t)).toHaveLength(1); expect(t.reply).toContain('boats.mjs shows knots now.'); expect(t.reply).not.toMatch(/NOT DONE|BLOCKED|Missing|declined/i); expect(t.outcome.state).not.toMatch(/blocked|failed/i);
   }, 90_000);
   it('what stays wrong is said', async () => {
     h = await start([BROKEN]); const t = await h.run(ASK);
