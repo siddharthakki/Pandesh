@@ -35,6 +35,7 @@ import { isCheckOrReadCommand, isNonMutatingShellCommand } from '../domain/mutat
 import { workspaceInFrozenAutoFolder } from '../domain/permissionModes';
 import { listEntriesForAttempt } from '../domain/toolJournal';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
+import { heldAndLocal } from './heldCommand';
 import { argsHash } from './replayGuard';
 import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
 import { getTurnReceipt } from './turnReceipt';
@@ -237,21 +238,29 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
   if (end === 'interrupted') {
     if (!options.afterRestart) return { action: 'none' }; // the shutdown wrote its own record; the tick decides after the start
     const restarts = chain.filter((id) => { try { return /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''); } catch { return false; } }).length;
-    if (restarts > JOB_MAX_RESTARTS) return stop('restarts', `Pandesh restarted ${restarts} times while this job ran, which is more than it is taken up again by itself`);
+    if (restarts > JOB_MAX_RESTARTS) {
+      const over = cutOffEachTime(db, chain);
+      return stop('restarts', `Pandesh restarted ${restarts} times while this job ran, which is more than it is taken up again by itself${over ? `. Stuck: ${stuckWords(over.command, over.cuts)}; look at what it does, then say "continue"` : ''}`);
+    }
     if (!already) return { action: 'none' };
   }
 
   const blocked = mayNotGoOn(db, attemptId, chain, nowMs);
   if (blocked) return stop(blocked.cause, blocked.reason);
   if (chain.length >= JOB_MAX_ROUNDS) return stop('rounds', `it used all ${JOB_MAX_ROUNDS} rounds a job may take`);
-  if (progress === 0) {
+  // A round that a restart cut off had no chance to bring anything: it is not one "without progress" (JOB_MAX_RESTARTS bounds it).
+  const wasCut = (id: string) => { try { return /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''); } catch { return false; } };
+  if (progress === 0 && end !== 'interrupted') {
     // The round before this one: its own decision holds what it had added.
     let quiet = 1;
     for (let i = chain.length - 2; i >= 0 && quiet < JOB_NO_PROGRESS_ROUNDS; i -= 1) {
+      if (wasCut(chain[i])) continue;
       const before = eventMeta<{ progress?: number }>(db, chain[i], JOB_CONTINUED_EVENT);
       if (!before || Number(before.progress ?? 1) > 0) break;
       quiet += 1;
     }
+    const over = quiet >= JOB_NO_PROGRESS_ROUNDS ? stuckOver(db, attemptId) : null;
+    if (over) return stop('command_stuck', `it is stuck over one command: ${quoted(over)} was cut off by a restart, and nobody knows whether it did its work, so it was not run again. Look at that, then say what to do or "continue"`);
     if (quiet >= JOB_NO_PROGRESS_ROUNDS) return stop('no_progress', `${JOB_NO_PROGRESS_ROUNDS} rounds in a row brought nothing new: no file changed, no check newly passed, no new action completed`);
   }
   return { action: 'continue', round: chain.length + 1, progress };
@@ -382,6 +391,28 @@ export function isJobRound(db: CoreDatabase, attemptId: string): boolean {
   return hasEvent(db, attemptId, JOB_ROUND_EVENT);
 }
 
+/** How often one command is repeated after a restart cut it off. */
+export const CUT_OFF_REPEATS = 2;
+const quoted = (command: string) => `"${command.length > 160 ? `${command.slice(0, 159)}…` : command}"`;
+const stuckWords = (command: string, cuts: number) => `the command ${quoted(command)} was cut off ${cuts} times before it ended`;
+/** What to do about a command that may have happened: the model has to be told, or it asks for the same again until the job ends. */
+const cutOffReason = (command: string) => `NOT DONE: an earlier round started exactly this command and was cut off, so it may or may not have happened. It is not run again in these words. Do this instead: 1) look at what ${quoted(command)} should have left behind (list_directory, read_file). 2) If it is there, go on with the next step. 3) If it is not, or only a part, run a new command that does only what is missing. 4) If you cannot tell and it may have sent, paid or deleted something, leave it and say so in your answer.`;
+
+/** The command this round was refused because of a cut-off run, if any: the reason a job names when it ends over it. */
+function stuckOver(db: CoreDatabase, attemptId: string): string | null {
+  const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'replay_prevented' AND json_extract(metadata, '$.kind') IN ('unknown','stuck') AND json_extract(metadata, '$.command') IS NOT NULL ORDER BY sequence DESC LIMIT 1", [attemptId]);
+  try { return row ? String((JSON.parse(row.metadata) as { command?: unknown }).command ?? '') || null : null; } catch { return null; }
+}
+/** The command that was running each time the job was cut off, when it was the same one more than once. */
+function cutOffEachTime(db: CoreDatabase, chain: string[]): { command: string; cuts: number } | null {
+  const counts = new Map<string, number>();
+  for (const r of db.all<{ argsSummary: string }>(`SELECT argsSummary FROM tool_invocations WHERE attemptId IN (${chain.map(() => '?').join(',')}) AND toolName IN ('run_checks','run_command') AND status IN ('pending','running','outcome_unknown')`, chain)) {
+    try { const c = String((JSON.parse(r.argsSummary) as { command?: unknown }).command ?? '').replace(/\s+/g, ' ').trim(); if (c) counts.set(c, (counts.get(c) ?? 0) + 1); } catch { /* too long to be kept */ }
+  }
+  const [command, cuts] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? ['', 0];
+  return cuts > 1 ? { command, cuts } : null;
+}
+
 /** Files a program reads to do its work. Texts and documents are left out: those are what a job makes, and writing one is no reason to send or install again. */
 const COMMAND_INPUT = /\.(?:[cm]?[jt]sx?|py|ps1|psm1|bat|cmd|sh|rb|php|go|rs|java|kt|cs|c|h|cc|cpp|hpp|vue|svelte|html?|css|scss|sql|json|jsonc|ya?ml|toml|ini|cfg|xml|csv|tsv|xlsx|gradle|csproj)$/i;
 
@@ -390,9 +421,10 @@ const COMMAND_INPUT = /\.(?:[cm]?[jt]sx?|py|ps1|psm1|bat|cmd|sh|rb|php|go|rs|jav
  * this round, which does not remember it, wants to run again. Null = it may run: outside a job, never run before, only ever
  * failed, a check or a read, run in this round already, last run in another folder, or something it may depend on was written since:
  * a file it names, or any code, settings or data file (`python main.py` after a change to the helper.py it imports).
- * Otherwise the reason it does not: it finished ('done'), or it started and its end is not on record ('unknown').
+ * Otherwise the reason it does not: it finished ('done'), or it started and its end is not on record ('unknown'). One that Windows holds inside
+ * the folder and that has no way to the network may run again after an interruption ('again'), CUT_OFF_REPEATS times at most ('stuck').
  */
-export function repeatedCommandRefusal(db: CoreDatabase, attemptId: string, args: Record<string, unknown>): { kind: 'done' | 'unknown'; reason: string } | null {
+export function repeatedCommandRefusal(db: CoreDatabase, attemptId: string, args: Record<string, unknown>): { kind: 'done' | 'unknown' | 'stuck' | 'again'; reason: string } | null {
   const root = getAttemptContext(db, attemptId).workspaceRoot ?? null;
   const line = (v: unknown) => String((v as { command?: unknown } | null)?.command ?? '').replace(/\s+/g, ' ').trim();
   // `npm install` in a second folder is another command.
@@ -405,8 +437,16 @@ export function repeatedCommandRefusal(db: CoreDatabase, attemptId: string, args
       WHERE ti.attemptId IN (${chain.map(() => '?').join(',')}) AND ti.toolName IN ('run_checks','run_command') AND ti.status IN ('succeeded','pending','running','outcome_unknown') ORDER BY ti.startedAt DESC`, chain)
     .filter((r) => { try { const ran = JSON.parse(r.argsSummary); return line(ran) === command && where(ran) === where(args); } catch { return false; } })
     .filter((r) => !(r.attemptId === attemptId && r.status !== 'succeeded') && !REFUSED_PATTERN.test(String(r.result ?? '').split('\n')[0]) && !/^(?:ALREADY DONE|NOT DONE|Not run)\b/.test(String(r.result ?? '')));
-  if (runs.some((r) => r.status !== 'succeeded' && !repeatAllowed(db, r.id))) {
-    return { kind: 'unknown', reason: 'NOT DONE: an earlier round of this job started exactly this command and its end is not on record, so it may or may not have happened. It is not run again by itself. Look at the real state first (files, logs), then go on another way or tell the person.' };
+  const open = runs.filter((r) => r.status !== 'succeeded' && !repeatAllowed(db, r.id));
+  if (open.length) {
+    // Held inside the folder and off the network, a second run touches nothing outside: it may run again, but not for ever.
+    const cwd = where(args);
+    const harmless = heldAndLocal(db, { attemptId, interruptedIn: open.map((r) => r.attemptId), command, cwd, root });
+    const doneAt = runs.find((r) => r.status === 'succeeded')?.startedAt ?? '';
+    const cuts = harmless ? open.filter((r) => r.startedAt > doneAt).length : open.length; // cut off once and then finished: settled
+    if (!harmless) return { kind: 'unknown', reason: cutOffReason(command) };
+    if (cuts > CUT_OFF_REPEATS) return { kind: 'stuck', reason: `NOT DONE: ${stuckWords(command, cuts)}, so it is not started again. Do not send it once more. Do what else can be done; if nothing can, say in your answer that this command is stuck and what is missing because of it.` };
+    if (cuts) return { kind: 'again', reason: `cut off ${cuts} time(s) before; held inside the folder and off the network, so it runs again` };
   }
   const last = runs.find((r) => r.status === 'succeeded');
   if (!last || last.attemptId === attemptId) return null;
