@@ -4505,6 +4505,8 @@ export class PiAgentEngine implements EngineAdapter {
             action: { type: 'string', description: 'read | search | subtitle | hot | node | user' },
             target: { type: 'string', description: 'A short public search query, or a public link to read.' },
             limit: { type: 'number', description: 'Maximum results for a search (1-10, default 5).' },
+            from: { type: 'number', description: 'Reading only: the character to read on from, as the last result named it.' },
+            find: { type: 'string', description: 'Reading only: a word or phrase to look for in the whole page.' },
           },
           required: ['channel', 'action', 'target'],
         },
@@ -4540,7 +4542,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (!judgedOneByOne(decision.category)) agentReachApproved = true;
           }
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'agent_reach_started', { channel: call.channel, action: call.action, targetChars: call.target.length }, actor);
-          const result = await runAgentReach(agentReachConfig, call);
+          const result = await runAgentReach(agentReachConfig, call, { from: args?.from, find: args?.find, roomChars: resultRoom() - 600 });
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'agent_reach_finished', { channel: call.channel, action: call.action, ok: result.ok, items: result.items, backend: result.backend ?? null, errorCode: result.errorCode ?? null }, actor);
           if (!result.ok) return { content: [{ type: 'text', text: result.text }], isError: true };
           return {
@@ -6585,7 +6587,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     async function dispatchCapabilityTool(bridge: NonNullable<typeof ctx.capabilities>, toolName: string, args: Record<string, unknown>) {
       let outcome;
       try {
-        outcome = await bridge.dispatch(toolName, args);
+        outcome = await bridge.dispatch(toolName, args, resultRoom() - 300);
       } catch (err: any) {
         // A capability that throws must be reported as a failure, not as a
         // successful tool call with an exception message as its output.
@@ -6600,7 +6602,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             ? `NOT DONE: ${unansweredEnding(decision === 'superseded' || decision === 'stopped' ? decision : undefined, 'no answer to the approval request was recorded')}. Do not claim it happened; tell the user and offer to ask again.`
             : 'NOT DONE: the user declined this action, so nothing was done. Do not claim it happened and do not retry it unless they ask again.', true);
         }
-        outcome = await bridge.dispatch(toolName, args);
+        outcome = await bridge.dispatch(toolName, args, resultRoom() - 300);
       }
       switch (outcome.outcome) {
         case 'executed': {

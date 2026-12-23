@@ -7,12 +7,14 @@
  *  - an isolated home folder (its logins, caches and settings live there, never in the person's profile), and the
  *    GitHub CLI's own login is hidden so the lookup is anonymous;
  *  - a search query must pass the same public-query guard as web research; a link must be a public http(s) address;
- *  - the result is capped, stripped of upstream raw data, and labelled untrusted.
+ *  - the result is shown in parts that say which part they are (pageText.ts), stripped of upstream raw data, and marked untrusted.
  * Consent is asked by the caller (a card, like web research); this module only validates and runs.
  */
 import { execFile } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { partEnd, showText, type TextView } from './pageText';
+import { untrustedBlock } from './untrustedBlock';
 
 export interface AgentReachConfig { command: string[]; home: string }
 
@@ -26,8 +28,7 @@ export const AGENT_REACH_ALLOWED: Readonly<Record<string, readonly string[]>> = 
 };
 
 export const AGENT_REACH_TIMEOUT_MS = 90_000;
-const MAX_ITEM_CHARS = 4_000;
-const MAX_TOTAL_CHARS = 16_000;
+const DEFAULT_ROOM_CHARS = 12_000;
 
 export function readAgentReachConfig(dataDir: string | undefined): AgentReachConfig | null {
   if (!dataDir) return null;
@@ -88,7 +89,7 @@ function isolatedEnv(home: string): NodeJS.ProcessEnv {
 }
 
 /** Runs one validated lookup. Never throws; a failure is reported as such, with the tool's own error code. */
-export function runAgentReach(config: AgentReachConfig, call: AgentReachCall, opts: { timeoutMs?: number } = {}): Promise<AgentReachResult> {
+export function runAgentReach(config: AgentReachConfig, call: AgentReachCall, opts: { timeoutMs?: number; roomChars?: number } & TextView = {}): Promise<AgentReachResult> {
   const [exe, ...base] = config.command;
   const argv = [...base, call.channel, call.action, ...(call.target ? [call.target] : []), ...(call.action !== 'read' && call.action !== 'subtitle' ? ['--limit', String(call.limit)] : [])];
   return new Promise((resolve) => {
@@ -104,15 +105,28 @@ export function runAgentReach(config: AgentReachConfig, call: AgentReachCall, op
         return resolve({ ok: false, text: `Agent Reach could not read it: ${String(e.code ?? 'ERROR')}${e.message ? ` — ${String(e.message).slice(0, 200)}` : ''}${e.hint ? `. ${String(e.hint).slice(0, 200)}` : ''}. Nothing was read.`, items: 0, channel: call.channel, action: call.action, errorCode: String(e.code ?? 'ERROR') });
       }
       const items = Array.isArray(parsed.items) ? parsed.items : [];
-      let total = 0;
-      const lines: string[] = [];
-      for (const [i, it] of items.entries()) {
-        const text = String(it?.text ?? '').slice(0, MAX_ITEM_CHARS);
-        const block = `[${i + 1}] ${String(it?.title ?? '').slice(0, 200)}\n${String(it?.url ?? '')}${it?.author ? ` — ${String(it.author).slice(0, 80)}` : ''}${it?.published_at ? ` — ${String(it.published_at).slice(0, 40)}` : ''}\n${text}`;
-        if (total + block.length > MAX_TOTAL_CHARS) { lines.push(`[… ${items.length - i} more result(s) omitted for length]`); break; }
-        total += block.length; lines.push(block);
+      const room = Math.max(2_000, opts.roomChars ?? DEFAULT_ROOM_CHARS) - 700; // the marks, and the lines that say what is shown
+      const blockOf = (it: any, i: number, text: string) => `[${i + 1}] ${String(it?.title ?? '').slice(0, 200)}\n${String(it?.url ?? '')}${it?.author ? ` — ${String(it.author).slice(0, 80)}` : ''}${it?.published_at ? ` — ${String(it.published_at).slice(0, 40)}` : ''}\n${text}`;
+      let text = 'The lookup succeeded but returned no items.';
+      if (items.length && (call.action === 'read' || call.action === 'subtitle')) {
+        // One page, post or transcript: read in parts, or looked through.
+        const whole = items.map((it: any, i: number) => blockOf(it, i, String(it?.text ?? '').replace(/\r\n/g, '\n'))).join('\n\n');
+        const part = showText(whole, opts, room, 'the page', (v) => `the same agent_reach call with ${JSON.stringify(v).slice(1, -1)}`);
+        text = [part.head, part.shown ? untrustedBlock(part.shown) : '', part.next].filter(Boolean).join('\n');
+      } else if (items.length) {
+        const each = Math.max(400, Math.floor(room / items.length) - 420);
+        const lines: string[] = [];
+        let total = 0;
+        for (const [i, it] of items.entries()) {
+          const full = String(it?.text ?? '');
+          const to = partEnd(full, 0, each);
+          const block = blockOf(it, i, to < full.length ? `(characters 0 to ${to} of ${full.length}; read its link for the rest)\n${full.slice(0, to)}` : full);
+          if (total + block.length > room) { lines.push(`[… ${items.length - i} more result(s) omitted for length]`); break; }
+          total += block.length + 2; lines.push(block);
+        }
+        text = untrustedBlock(lines.join('\n\n'));
       }
-      resolve({ ok: true, text: lines.join('\n\n') || 'The lookup succeeded but returned no items.', items: items.length, channel: call.channel, action: call.action, backend: typeof parsed.backend === 'string' ? parsed.backend : undefined });
+      resolve({ ok: true, text, items: items.length, channel: call.channel, action: call.action, backend: typeof parsed.backend === 'string' ? parsed.backend : undefined });
     });
   });
 }

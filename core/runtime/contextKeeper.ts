@@ -20,6 +20,7 @@
  */
 import { addSize, estimatePromptTokens, IMAGE_TOKENS, promptCeilingTokens, boundToolResultText, charsPerToken, textSize, type TextSize } from './contextBudget';
 import { standingRules } from './standingRules';
+import { cutKeepingBlock } from './untrustedBlock';
 
 type Part = { type?: string; text?: string; id?: string; name?: string; arguments?: unknown; thinking?: string };
 export interface KeeperMessage { role?: string; content?: unknown; timestamp?: number; toolCallId?: string; toolName?: string; isError?: boolean }
@@ -120,7 +121,7 @@ function outcomeInShort(text: string, failed: boolean, max: number): string {
   if (!whole) return state;
   if (whole.length <= max) return `${state}: ${whole}`;
   const telling = failed ? text.split('\n').find((l) => /\b(?:error|failed|failure|expected|exception)\b|Error:/i.test(l)) : undefined;
-  return `${state}: ${oneLine(telling ?? whole, max)} (${text.length} characters in all)`;
+  return `${state}: ${telling ? oneLine(telling, max) : `${cutKeepingBlock(whole, 0, max - 1)}…`} (${text.length} characters in all)`;
 }
 
 interface RecordLine { text: string; tool?: string; targets?: string[]; failed?: boolean }

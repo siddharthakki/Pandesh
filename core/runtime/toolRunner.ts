@@ -40,6 +40,8 @@ import { confinedLauncherForUse, launcherFailed, spawnConfined } from './confine
 export interface ToolExecutionContext {
   /** Working directory tool processes run in. */
   cwd: string;
+  /** How many characters of a result the turn's model has room for; absent when the caller does not know. */
+  resultRoomChars?: number;
   signal?: AbortSignal;
   /**
    * Frozen task envelope used as the last Core execution fence. Absent means

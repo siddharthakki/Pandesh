@@ -450,6 +450,8 @@ export interface DispatchCapabilityInput {
   actor: string;
   clientId: string;
   signal?: AbortSignal;
+  /** Core-owned: how many characters of a result the turn's model has room for. It only shapes the answer; never part of approvals. */
+  resultRoomChars?: number;
   /** Core-owned: the turn runs on a LOCAL model. Owner 2026-12-18/19: then reading an ordinary file anywhere on the PC
    * (wholePcRead.ts) asks no card. A cloud turn never sets it. HTTP callers never supply it. */
   localModelTurn?: boolean;
@@ -765,6 +767,7 @@ async function executeAndRecord(
     result = await registry.run({ name: input.toolName, arguments: input.arguments }, {
       cwd: policyEnvelope.workspaceRoot,
       signal: controller.signal,
+      ...(input.resultRoomChars ? { resultRoomChars: input.resultRoomChars } : {}),
       // M39: the governed identities this call already has. Core sets them —
       // a caller can never fabricate or widen them.
       correlationId: input.correlationId,
