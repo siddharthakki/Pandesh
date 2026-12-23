@@ -264,7 +264,7 @@ export const CATEGORIES: ActionClaimCategory[] = [
     kind: 'verified',
     object: /\b(?:files?|dashboard|report|page|html|output|result|app|script|code|data|everything|it|calculations?|totals?)\b/i,
     verbs: '',
-    claim: /\b(?:(?:has|have|was|were|been|is|are)\s+(?:now\s+|also\s+|successfully\s+|fully\s+)*(?:verified|validated|double-checked)|i\s+(?:have\s+|also\s+|successfully\s+)*(?:verified|validated|double-checked))\b/i,
+    claim: /\b(?:(?:has|have|was|were|been|is|are)\s+(?:now\s+|also\s+|successfully\s+|fully\s+|\w+ed\s+and\s+)*(?:verified|validated|double-checked)|i\s+(?:have\s+|also\s+|successfully\s+|\w+ed\s+and\s+)*(?:verified|validated|double-checked))\b/i,
     exclude: /\b(?:not|never|cannot|unable|could(?:n't| not)|would|should|will|please|if|before)\b|n't\b/i,
     tools: /^(?:run_checks|read_file|inspect_page|file_hash|download_file)$/,
     label: 'verification of the result',
@@ -413,7 +413,18 @@ const NEGATED_DONE = /\b(?:not|never|n't|no)\s+(?:(?:yet|actually|really|success
 /** "opened gruss.txt" / "opened the file report.pdf": the verb's object is a file, not an app Pandesh launched. */
 const OPENED_FILE = /\b(?:opened|launched|displayed)\s+(?:up\s+|again\s+)?(?:the\s+|your\s+)?(?:file\s+)?["'`]?[\w.-]+\.(?:pdf|md|txt|html?|png|jpe?g|svg|gif|webp|docx|xlsx|pptx)\b/i;
 
-export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
+/** Claims about checking, not about work: taken out of the reply, they leave what was done as it is. */
+export const ABOUT_CHECKING: ReadonlySet<string> = new Set(['verified', 'tests_passed']);
+const DONE_TO_A_FILE = /\b(?:converted|moved|renamed|copied|deleted|removed|downloaded|printed|organi[sz]ed|updated|modified|edited|rewritten|rewrote)\b/i;
+/** "The file costs.xlsx has been created": true for a document made in this turn, and only when the sentence speaks of no other file. */
+function saysDocumentWasMade(sentence: string, made: readonly string[] | undefined): boolean {
+  if (!made?.length || DONE_TO_A_FILE.test(sentence)) return false;
+  const names = [...sentence.matchAll(OUTPUT_FILE)].map((m) => (m[0].split(/[\\/]/).pop() ?? '').toLowerCase());
+  const have = new Set(made.map((m) => m.toLowerCase()));
+  return names.length ? names.every((n) => have.has(n)) : have.size === 1 && !/\b(?:files|folders?|pdfs)\b/i.test(sentence);
+}
+
+export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
   sentence = sentence.replace(NEGATED_DONE, ' ');
   for (const category of COMPILED) {
     if (options.skipKinds?.includes(category.kind)) continue;
@@ -430,6 +441,7 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
       return category;
     }
     if (succeededTools.some((tool) => supportsClaim(category, sentence, tool))) continue;
+    if (category.kind === 'file' && saysDocumentWasMade(sentence, options.madeDocuments)) continue;
     if (category.kind === 'open' && succeededTools.includes('operate_open_app') && !OPENED_FILE.test(sentence)) continue;
     return category;
   }
@@ -447,6 +459,8 @@ export interface ActionClaimOptions {
    * whatever tools ran: a successful write of report.md is not evidence for report.pdf.
    */
   fileExists?: (reference: string) => boolean;
+  /** Names of the documents create_office_document made in this turn, by Core's record. */
+  madeDocuments?: readonly string[];
   /**
    * Whether a check really passed after the last file change of this turn. When given, a "tests pass / re-run passed"
    * sentence stands only if it is true (a pass before a later edit, or a failed re-run, is not evidence).

@@ -403,6 +403,8 @@ export interface JudgeTurnInput {
   /** The reply asks the user something, declines on safety grounds or waits for their go-ahead. */
   asksOrDeclines: boolean;
   withheldCount: number;
+  /** Of those, claims about checking only ("verified"): no gap in the work. */
+  withheldChecking?: number;
   missingDeliverables: number;
   /** A non-lookup tool did something this turn although none of it is consequential (open a file, run a check). */
   otherWork?: boolean;
@@ -591,7 +593,8 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     if (plain) gaps.push(`${plain} call${plain === 1 ? '' : 's'} of ${t} reported a failure`);
   }
   if (input.missingDeliverables) gaps.push(legacy.verdict === 'partial' ? legacy.reason.replace(/^Partly done:\s*/i, '') : `${input.missingDeliverables} deliverable(s) missing`);
-  if (input.withheldCount) gaps.push(`${input.withheldCount} claim(s) in the reply had no tool behind them`);
+  const claimedWork = input.withheldCount - (input.withheldChecking ?? 0);
+  if (claimedWork > 0) gaps.push(`${claimedWork} claim(s) in the reply had no tool behind them`);
   for (const n of uncovered) gaps.push(n === 'reminder' ? 'no reminder was created' : n === 'memory' ? 'nothing was saved to memory' : n === 'note' ? 'nothing was saved as a note' : n === 'note_or_memory' ? 'nothing was saved as a note or to memory' : n === 'forget' ? 'nothing was removed from memory' : `${n} was not done`);
   if (gaps.length) {
     const cause = readBackFailed.length ? 'verification_failed' : uncovered.length ? 'need_uncovered' : 'partial';

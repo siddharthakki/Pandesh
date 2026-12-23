@@ -16,7 +16,7 @@ import {
   type ModelToolDefinition,
 } from './modelBackend';
 import { CostGuard, compactForCloud } from '../platform/cloudSkills';
-import { createReasoningFilter } from './reasoningMarkers';
+import { createEmptyChannelFilter, createReasoningFilter } from './reasoningMarkers';
 
 export const OPENROUTER_OFFICIAL_API_BASE = 'https://openrouter.ai/api/v1';
 export const OPENROUTER_API_KEY_ENV = 'KARKEDIKHA_OPENROUTER_API_KEY';
@@ -126,6 +126,7 @@ export class OpenAICompatibleModelBackend implements ModelBackend {
 
     let content = '';
     const reasoning = createReasoningFilter();
+    const channel = createEmptyChannelFilter(request.model);
     let actualModel = request.model;
     let promptTokens: number | null = null;
     let completionTokens: number | null = null;
@@ -164,7 +165,7 @@ export class OpenAICompatibleModelBackend implements ModelBackend {
           const delta = chunk.choices?.[0]?.delta;
           if (!delta) continue;
           if (delta.content) {
-            const visible = reasoning.push(delta.content);
+            const visible = reasoning.push(channel.push(delta.content));
             if (visible) { content += visible; onToken(visible); }
           }
           for (const tc of delta.tool_calls ?? []) {
@@ -186,7 +187,7 @@ export class OpenAICompatibleModelBackend implements ModelBackend {
       try { await reader.cancel(); } catch { /* ignore */ }
     }
 
-    const tail = reasoning.flush();
+    const tail = reasoning.push(channel.end(toolCallAccum.size > 0)) + reasoning.flush();
     if (tail) { content += tail; onToken(tail); }
     const toolCalls: ModelToolCall[] = [...toolCallAccum.entries()]
       .sort(([a], [b]) => a - b)

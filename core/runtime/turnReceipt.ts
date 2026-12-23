@@ -26,6 +26,7 @@ import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingToo
 import { moveFollowsRule, sortFor, type PlainSort } from './sortRule';
 import type { JudgedTurn } from './turnOutcome';
 import { isConsequentialTool } from './turnOutcome';
+import { wordsForScope } from './personsLines';
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 
@@ -409,7 +410,9 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   });
   const hashes = fingerprints(evidence);
   if (hashes) evidence.fileHashes = hashes;
-  const { extras, candidates } = partitionScope(evidence, input.requestText, input.attachments ?? [], input.selectedFolder ?? null, sortFor(input.db, input.attemptId, input.requestText));
+  // The person's line can only add names to those of the brief. A brief that names no file leaves the question to the judge, who reads both.
+  const scopeWords = namedInputs(input.requestText).length ? wordsForScope(input.db, input.attemptId, input.requestText) : input.requestText;
+  const { extras, candidates } = partitionScope(evidence, scopeWords, input.attachments ?? [], input.selectedFolder ?? null, sortFor(input.db, input.attemptId, input.requestText));
   const incomplete = (evidence.unjournaledCalls ?? 0) > 0;
   const scope: ReceiptDimensions['scope'] = {
     result: extras.length ? 'exceeded' : candidates.length || incomplete ? 'not_assessed' : 'within',

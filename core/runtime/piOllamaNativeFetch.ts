@@ -15,6 +15,7 @@ import { resolveKeepAlive } from './ollamaResidency';
 import { streamOllamaChatNdjson } from './ollamaStreamTransport';
 import { exactToolCallShape, parseInlineToolCalls } from './inlineToolCalls';
 import { contextExhausted, estimatePromptTokens, recordPromptCalibration } from './contextBudget';
+import { createEmptyChannelFilter } from './reasoningMarkers';
 import type { ModelToolDefinition } from './modelBackend';
 
 /** One model call as Ollama measured it, plus what Core sent. Durations are milliseconds. */
@@ -390,6 +391,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
           if (removed) metrics.controlTokensRemoved = (metrics.controlTokensRemoved ?? 0) + removed;
           return out;
         };
+        const channel = createEmptyChannelFilter(String(params.model));
         const inline: { mode: 'undecided' | 'holding' | 'streaming'; held: string } = { mode: 'undecided', held: '' };
         let sawDone = false;
         // Silence watchdog: until the first frame the whole first-output allowance applies, then the idle allowance.
@@ -421,7 +423,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
               metrics.thinkingChars += msg.thinking.length;
               push(chunk({ reasoning: msg.thinking }));
             }
-            const content = msg?.content ? cleanText(msg.content) : '';
+            const content = (msg?.content ? channel.push(cleanText(msg.content)) : '') + (frame.done ? channel.end(metrics.toolCalls > 0 || Boolean(msg?.tool_calls?.length)) : '');
             if (msg?.content) firstToken();
             if (content) {
               // A reply that starts like a JSON object or a code fence may be a tool call written as text: hold it.

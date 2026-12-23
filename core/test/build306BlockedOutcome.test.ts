@@ -94,7 +94,7 @@ describe('a requested input that was not found: the attempt does not end "comple
 
   it('the engine passes the evidence to the judge and ends such an attempt as failed with Core\'s reason', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'runtime', 'piAgentEngine.ts'), 'utf8');
-    expect(src).toMatch(/inputsNotFound: requestedInputsNotFound\(requestText, toolCallsRecorded, extractToolResultText\)/);
+    expect(src).toMatch(/inputsNotFound: \[\.\.\.new Set\(\[\.\.\.requestedInputsNotFound\(requestText, toolCallsRecorded, extractToolResultText\)/);
     expect(src).toMatch(/const inputMissing = judged\.cause === 'input_not_found';\s+if \(turnOutcome\.verdict === 'unverified' \|\| turnOutcome\.verdict === 'partial' \|\| inputMissing\)/);
     expect(src).toMatch(/failureReason: inputMissing \? judged\.reason : turnOutcome\.reason/);
   });

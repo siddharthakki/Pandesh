@@ -14,6 +14,20 @@ export function personsLines(db: CoreDatabase, m: Pick<Mission, 'parentAttemptId
   } catch { return []; }
 }
 
+/** Whether this attempt does an item of a list (any try of it). */
+export function isListItem(db: CoreDatabase, attemptId: string): boolean {
+  try {
+    const row = db.get<{ m: string }>('SELECT s.missionId AS m FROM attempts t JOIN attempts c ON c.requestId = t.requestId JOIN mission_steps s ON s.childAttemptId = c.id WHERE t.id = ? LIMIT 1', [attemptId]);
+    return Boolean(row && getMission(db, row.m).list);
+  } catch { return false; }
+}
+
+/** What an action is measured by: the request and, where a model wrote it, the person's own line too ("the target script" is a file in their words). */
+export function wordsForScope(db: CoreDatabase, attemptId: string, requestText: string): string {
+  const person = personsWordsFor(db, attemptId);
+  return person.own || !person.line ? requestText : `${requestText}\n\nThe person's own words for this work: ${person.line}`;
+}
+
 /**
  * What the person said for the work of this attempt. `own`: the request is their own message. Otherwise a model wrote the request: `line` is the
  * person's line for this item, or null when there is none to compare with.

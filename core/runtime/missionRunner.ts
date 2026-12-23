@@ -46,7 +46,9 @@ import { classifyRequestKind } from './makeIntent';
 import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
-import { completeFromCutOff, notSafeToRepeat, unknownCalls, callInWords, unknownOutcomes } from './replayGuard';
+import { changedAnything, filesWithoutSource, NO_SOURCE, onlyAsksToGoOn, ordersAChange, YES_IS_GIVEN } from './itemActs';
+import { personsLines } from './personsLines';
+import { completeFromCutOff, notSafeToRepeat, predecessorChain, unknownCalls, callInWords, unknownOutcomes } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { interactiveLane } from './interactiveLane';
@@ -618,8 +620,10 @@ export class MissionRunner {
     const tried: StepRung[] = [];
     const usedModels: string[] = [];
     let change: StepRetryChange & { cloudTarget?: { provider: string; model: string } } = {};
+    let toldYes = false;
     for (;;) {
       const outcome = await this.runStep(mission, step, change);
+      if (mission.list) this.nameWithoutSource(mission, step);
       if (outcome !== 'failed' || this.shuttingDown) return outcome;
       let failed: MissionStep;
       try { failed = getMission(db, mission.id).steps[step.idx]; } catch { return outcome; }
@@ -627,10 +631,20 @@ export class MissionRunner {
       const childId = failed.childAttemptId;
       // No child attempt (Core refused to start it, an internal error): nothing to classify, nothing to retry.
       if (!childId) return outcome;
+      // It only asked for the yes the list already has: told so once, whatever else was tried.
+      if (mission.list && !toldYes && this.folderAllowed(mission.id) && onlyAsksToGoOn(failed.resultText ?? '') && !this.changedIn(childId, mission.workspaceRoot)) {
+        toldYes = true;
+        change = { ...(change.model ? { model: change.model } : {}), lesson: YES_IS_GIVEN };
+        this.event(mission, 'mission_step_told_yes', { step: step.idx, previousChild: childId });
+        continue;
+      }
       let cause: ReturnType<typeof classifyTurnFailure> = 'none';
       let model: string | null = null;
       try {
-        cause = classifyTurnFailure(turnFailureFacts(db, childId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true) }));
+        const facts = turnFailureFacts(db, childId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true) });
+        // What it works from is not there. Another try finds nothing either, and a push for the result is what makes one up.
+        if (facts.judgedCause === 'input_not_found') { this.event(mission, 'mission_step_recovery_stopped', { step: step.idx, cause: 'input_not_found', reason: 'its input is not there', tried }); return outcome; }
+        cause = classifyTurnFailure(facts);
         // The model server went away after the step had already changed something. The next run is this child's successor, so the replay
         // guard keeps what was done from being done again; the model is what is missing, and that is waited for. (Whether it may
         // run again at all is decided below, for every cause that is waited for.)
@@ -681,6 +695,25 @@ export class MissionRunner {
       }
       if (this.shuttingDown) return outcome;
     }
+  }
+
+  /** The person's permission for the list's folder is in force. */
+  private folderAllowed(missionId: string): boolean {
+    const m = getMission(this.deps.db, missionId);
+    return Boolean(m.fileGrantApprovalId && m.fileGrantFolder && !m.fileGrantRevokedAt && m.fileGrantExpiresAt && Date.parse(m.fileGrantExpiresAt) > Date.now());
+  }
+  private changedIn(attemptId: string, folder: string | null): boolean {
+    return changedAnything(this.deps.db.all<{ toolName: string; status: string; args: string }>('SELECT toolName, status, argsSummary AS args FROM tool_invocations WHERE attemptId = ?', [attemptId]), folder ?? '');
+  }
+  /** A file an item left behind with made-up content is named with the item, whichever try wrote it. It is not deleted. */
+  private nameWithoutSource(mission: Mission, step: MissionStep): void {
+    if (this.shuttingDown) return;
+    try {
+      const now = getMission(this.deps.db, mission.id).steps[step.idx];
+      const lines = now.childAttemptId ? filesWithoutSource(this.deps.db, now.childAttemptId) : [];
+      const open = [...now.open.filter((o) => !o.startsWith(NO_SOURCE)), ...lines];
+      if (open.join('\n') !== now.open.join('\n')) updateMissionStep(this.deps.db, step.id, { open });
+    } catch { /* the database is closing */ }
   }
 
   /** Waits for the model with the step shown as waiting, and stops waiting when the person cancels or Core shuts down. */
@@ -859,7 +892,8 @@ ${change.lesson}` : '';
       if (mission.list) {
         // A list item is done only on its own VERIFIED receipt. One finished before a cut-off (kept) has no receipt of its own.
         const receipt = kept.length ? null : getTurnReceipt(db, childAttemptId);
-        const closed = closeItem(receipt, out.answer, evidence.caveats);
+        const orders = [step.brief, personsLines(db, mission)[step.idx] ?? ''].some(ordersAChange);
+        const closed = closeItem(receipt, out.answer, [...(evidence.caveats ?? []), ...filesWithoutSource(db, childAttemptId)], kept.length || step.kind === 'review' ? undefined : { orders, changed: [childAttemptId, ...predecessorChain(db, childAttemptId)].some((id) => this.changedIn(id, mission.workspaceRoot)) });
         const checked = checkedIn(receipt); if (checked) evidence.checked = checked;
         if (closed.status === 'failed') {
           updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open });

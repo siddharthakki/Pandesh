@@ -2,7 +2,7 @@ import { withLaunchLedger, withWindowLedger } from './launchLedger';
 import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
 import { asksAboutOfficeFile, officeLook, officeQuestionRedirect, onlySaysProtected } from './officeLook';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
-import { claimedOutputFiles, isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
+import { ABOUT_CHECKING, claimedOutputFiles, isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
 import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './selfAssessment';
 import { userFacingToolFailure, withoutEchoedToolDirectives, withoutModelDirectives } from './userFacingToolText';
@@ -26,6 +26,8 @@ import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
 import { requestedInputsNotFound, withBlockedNextStep } from './blockedNextStep';
+import { missingInputs } from './missingInputs';
+import { isListItem, wordsForScope } from './personsLines';
 import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
 import { appendCitedSourceLinks, buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
 import { correctWeekdayDates } from './dateConsistency';
@@ -9849,6 +9851,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       lookupsOnly = !actionWanted;
       try { await promptWithinBudget(text); await agent.waitForIdle(); } finally { lookupsOnly = false; }
     };
+    // A file the request works from that is not there: from then on nothing pushes for its output (missingInputs.ts).
+    const listItem = isListItem(db, attemptId);
+    const inputsGone = () => missingInputs({ requestText, reply: finalReply, calls: toolCallsRecorded, resultText: extractToolResultText, workspace: selectedWorkspace ?? null, listItem });
     // Set where the reply is judged for escalation, below; read when the turn's outcome is decided.
     let replyAsksOrDeclines = false;
     if (projectEvidence && !didRealWork && !asksToMakeSomething && !isReplyGroundedInProject(finalReply, projectEvidence)) {
@@ -9882,7 +9887,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const adviceInsteadOfAction = !announcesNextStep && !endsOnColon && !startsWithoutWork && !startsWithNoToolCall
         && requestKind === 'action' && !pageOpenedAsAsked() && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
         && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !hasActiveWorker(db, conversationId, attemptId)
-        && !permissionBlockOf(db, attemptId); // "Don't allow" is an answer: the model is never told to call the tool again
+        && !permissionBlockOf(db, attemptId) // "Don't allow" is an answer: the model is never told to call the tool again
+        && !inputsGone().length;
       if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), ...(actionWanted ? {} : { lookupsOnly: true }), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
         try {
@@ -10185,7 +10191,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       };
       try {
         deliverables = judge();
-        if (deliverables.missing.length > 0 && tools.some((t) => t.name === 'write_file')) {
+        if (deliverables.missing.length > 0 && tools.some((t) => t.name === 'write_file') && !inputsGone().length) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'deliverables_missing', { missing: deliverables.missing, present: deliverables.present }, actor);
           const floor = agent.state.messages.length;
           activeToolNames.add('write_file');
@@ -10362,7 +10368,7 @@ ${screenCorrection}`;
       // model, which then tried to copy the file. A permission or scope refusal is a block for the user, never a model failure.
       const scopeBlocked = toolCallsRecorded.some((t) => (t.result as { details?: { blocked?: string } } | undefined)?.details?.blocked === 'scope');
       if (scopeBlocked) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_blocked', { reason: 'scope', model: selectedModel }, actor);
-      const unfinishedReason = scopeBlocked || signal?.aborted || asksUser || declinesOrWaits || toolCallAsTextRefused || hasActiveWorker(db, conversationId, attemptId) ? null
+      const unfinishedReason = scopeBlocked || inputsGone().length > 0 || signal?.aborted || asksUser || declinesOrWaits || toolCallAsTextRefused || hasActiveWorker(db, conversationId, attemptId) ? null
         : isUnanswered ? 'no_reply'
           : buildWanted && !isQuestion && !producedSomething ? 'nothing_built'
             // The model's own record says the task is in progress and nothing acted: it is not finished, however the
@@ -10453,6 +10459,8 @@ ${screenCorrection}`;
     let testsVerified = false;
     const withheldKinds = new Set<string>();
     let withheldCount = 0;
+    /** Of those, claims about checking only: the work itself is not in question. */
+    let withheldChecking = 0;
     {
       const done = finishedCalls();
       const lastWrite = lastIndexWhere(done, (t) => t.status === 'completed' && WRITE_TOOL.test(t.tool));
@@ -10465,14 +10473,19 @@ ${screenCorrection}`;
     let outputsVerified = false;
     {
       const done = finishedCalls();
-      const lastWrite = lastIndexWhere(done, (t) => t.status === 'completed' && WRITE_TOOL.test(t.tool));
+      // A document made here is written too: reading its sources before it was made verifies nothing about it.
+      const lastWrite = lastIndexWhere(done, (t) => t.status === 'completed' && (WRITE_TOOL.test(t.tool) || t.tool === 'create_office_document'));
       // file_hash and download_file measure the bytes on disk (Build 305: "I verified the SHA-256" was withheld after
       // file_hash had succeeded, and the reply lost the hash it was asked for).
       const lastLook = lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:run_checks|read_file|inspect_page|verify_web_artifact|file_hash|download_file)$/.test(t.tool));
       // Values flagged at write time are checked again against everything the turn produced (F13d computed them with
       // calculate afterwards); what remains wrong is shown under the answer, whatever the model says.
       const finalCorpus = [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', ...toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t)).map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
-      for (const [file, c] of outputChecks) if (c.ungrounded.length) outputChecks.set(file, { ...c, ungrounded: ungroundedValues(c.ungrounded.join(' '), finalCorpus) });
+      for (const [file, c] of outputChecks) if (c.ungrounded.length) {
+        const ungrounded = ungroundedValues(c.ungrounded.join(' '), finalCorpus);
+        outputChecks.set(file, { ...c, ungrounded });
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_values_checked_again', { path: file, ungrounded }, actor);
+      }
       const coreChecksPass = outputChecks.size > 0 && [...outputChecks.entries()].every(([file, c]) => c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length) && fs.existsSync(file));
       outputsVerified = !webBuildUnverified && (lastWrite < 0 ? lastLook >= 0 : (coreChecksPass || lastLook > lastWrite));
       for (const [file, c] of outputChecks) {
@@ -10568,7 +10581,7 @@ ${screenCorrection}`;
       // Build 305: a reply that stops at "the file does not exist" also says what the person can do next.
       if (!signal?.aborted) {
         const wroteAFile = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:write_file|create_office_document|office_app_edit|export_document_pdf|download_file|move_file|copy_file)$/.test(t.tool));
-        const withNext = withBlockedNextStep(finalReply, toolCallsRecorded.map((t) => extractToolResultText(t.result)), { turnWroteAFile: wroteAFile, requestedMissing: requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText) });
+        const withNext = withBlockedNextStep(finalReply, toolCallsRecorded.map((t) => extractToolResultText(t.result)), { turnWroteAFile: wroteAFile, requestedMissing: [...new Set([...requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText), ...inputsGone()])] });
         if (withNext !== finalReply) { finalReply = withNext; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'blocked_next_step_added', {}, actor); }
       }
       // Build 304: every source marker the reply cites gets its address, from this turn's research results (not from the model).
@@ -10633,10 +10646,14 @@ ${screenCorrection}`;
       // (typed intent) or a memory/note tool was attempted (operation record). Plain conversation is not one.
       const memoryOperationInScope = isMemorySaveIntent(requestText) || clearSaveRequest(requestText) !== null
         || toolCallsRecorded.some((t) => isMemoryOperationTool(t.tool));
-      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [], memoryOperationInScope });
+      // Files create_office_document made in this turn, by name: they prove that sentence for themselves and for no other file.
+      const madeDocuments = toolCallsRecorded.filter((t) => t.tool === 'create_office_document' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError)
+        .map((t) => path.basename(String((t.args as { output?: string } | undefined)?.output ?? '').trim())).filter((n) => n && fileExists(n));
+      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [], memoryOperationInScope });
       const missed = guarded.withheld.filter((w) => !w.putRight);
       for (const w of missed) withheldKinds.add(w.kind);
       withheldCount += missed.length;
+      withheldChecking += missed.filter((w) => ABOUT_CHECKING.has(w.kind)).length;
       if (guarded.withheld.length > 0) {
         finalReply = guarded.text;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: guarded.withheld }, actor);
@@ -10800,12 +10817,12 @@ ${screenCorrection}`;
       requestKind: pageOpenedAsAsked() ? 'answer' : requestKind,
       needs: requestNeedList,
       asksOrDeclines: replyAsksOrDeclines,
-      withheldCount,
+      withheldCount, withheldChecking,
       missingDeliverables: deliverables?.missing.length ?? 0,
       otherWork: otherCalls.some((t) => t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError),
       otherFailed: [...new Set(otherCalls.filter((t) => t.status !== 'completed' || (t.result as { isError?: boolean } | undefined)?.isError).map((t) => t.tool))],
       workInProgress: hasActiveWorker(db, conversationId, attemptId),
-      inputsNotFound: requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText),
+      inputsNotFound: [...new Set([...requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText), ...inputsGone()])],
       checksAsked: asksToRunChecks(requestText),
     });
     // Build 262: a looping sentence is kept once in the stored reply.
@@ -10814,7 +10831,7 @@ ${screenCorrection}`;
     // on a failed turn).
     let leadAdded = false;
     if (finalReply && !signal?.aborted) {
-      const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount, state: judged.state, cause: judged.cause, stateReason: judged.reason });
+      const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount: judged.state === 'partial' || judged.state === 'failed' ? withheldCount : withheldCount - withheldChecking, state: judged.state, cause: judged.cause, stateReason: judged.reason });
       if (lead) {
         leadAdded = true;
         finalReply = `${lead}\n\n${finalReply}`;
@@ -10872,7 +10889,7 @@ ${screenCorrection}`;
       const judge = pending.length && !signal?.aborted ? localModelScopeJudge(selectedModel, { cloud: Boolean(cloudTarget), onIssue: (reason) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_receipt_scope_unjudged', { reason, candidates: pending.length }, actor) }) : null;
       if (judge) {
         try {
-          const answers = await judge({ request: requestText, candidates: pending, signal });
+          const answers = await judge({ request: wordsForScope(db, attemptId, requestText), candidates: pending, signal });
           const updated = withScopeJudgement(receipt, answers);
           if (judgementSettled(receipt, updated)) {
             saveTurnReceipt(db, updated, assistantMessageRecord?.id ?? null);

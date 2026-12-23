@@ -14,6 +14,7 @@ import type { TurnReceipt } from './turnReceipt';
 import { checkedWords } from '../shared/receiptView';
 import { writeTextFileAtomic } from './fileWriteStyle';
 import { needsOf } from './itemNeeds';
+import { onlyAsksToGoOn, realQuestionIn } from './itemActs';
 import { personsLines } from './personsLines';
 import { fileSha256 } from './replayGuard';
 
@@ -40,14 +41,20 @@ export const checkedIn = (receipt: Pick<TurnReceipt, 'dimensions'> | null): stri
 /**
  * An item is done only on a VERIFIED receipt. Work that ran without that proof is done but not checked, with what is
  * missing named. A receipt that says failed, blocked or only partly done leaves the item open.
+ * `acts`, when known: an item that orders a change, or only waits for a yes, is open while nothing was changed.
  */
-export function closeItem(receipt: Pick<TurnReceipt, 'state' | 'dimensions'> | null, answer: string, caveats: readonly string[] = []): ItemClose {
+export function closeItem(receipt: Pick<TurnReceipt, 'state' | 'dimensions'> | null, answer: string, caveats: readonly string[] = [], acts?: { orders: boolean; changed: boolean }): ItemClose {
   const open: string[] = [];
   const d = receipt?.dimensions;
   for (const c of d?.correctness.checks ?? []) if (!c.ok) open.push(`Check failed: ${c.name.replace(/_/g, ' ')}${c.detail ? ` (${clip(c.detail, 120)})` : ''}`);
   const reason = clip(d?.completion.reason ?? '', 300);
+  const question = acts && !acts.changed ? realQuestionIn(answer) : null;
+  if (question) open.push(`It asks you: ${clip(question, 240)}`);
   if (receipt && ['FAILED', 'BLOCKED', 'PARTIAL', 'CANCELLED'].includes(receipt.state)) {
     return { status: 'failed', reason: reason || `its own check ended as ${receipt.state.toLowerCase()}`, open: withNote(open, answer) };
+  }
+  if (acts && !acts.changed && receipt?.state !== 'VERIFIED' && (acts.orders || onlyAsksToGoOn(answer))) {
+    return { status: 'failed', reason: question ? 'it needs an answer from you before it can go on; nothing was changed' : onlyAsksToGoOn(answer) ? 'it only asked whether to go on; nothing was changed' : 'it orders a change, and no tool changed anything', open: withNote(open, answer) };
   }
   if (receipt?.state === 'VERIFIED' && !d?.correctness.notCompared && !caveats.length) return { status: 'succeeded', open: withNote(open, answer) };
   if (receipt?.state === 'OUT_OF_SCOPE') open.push(`Went beyond the item: ${d!.scope.extras.slice(0, 5).map((e) => clip(e.target || e.tool, 80)).join(', ')}`);
@@ -68,7 +75,7 @@ function withNote(open: string[], answer: string): string[] {
 
 /** What an item's agent is told beyond its brief. */
 export function itemInstructions(step: Pick<MissionStep, 'doneWhen'>): string {
-  return `${step.doneWhen ? `\nDone when: ${step.doneWhen}` : ''}\nDo only this item. If something it needs is missing, say so and stop; never invent it. End with one line "Still open: ..." that names what you did not do or could not check, or "Still open: nothing".`;
+  return `${step.doneWhen ? `\nDone when: ${step.doneWhen}` : ''}\nDo only this item. The person allowed this list before it started and nobody is there to answer: do the work with your tools, do not ask whether to go on. If something it needs is missing, say so and stop; never invent it. End with one line "Still open: ..." that names what you did not do or could not check, or "Still open: nothing".`;
 }
 
 const MODEL_CAUSES = new Set<TurnFailureCause>(['engine_down', 'model_not_found', 'load_timeout', 'oom', 'partial_offload', 'lease_refused', 'lease_wait']);
