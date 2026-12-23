@@ -22,7 +22,8 @@ export interface ScriptedModelCall {
 /**
  * What the script answers one model call with. Besides plain text and tool calls (args may be a raw string, which is how a
  * model's malformed arguments arrive), it can fail the HTTP call (`status`: 500, 429, ...), stall (`stall`: headers sent,
- * then silence until the client gives up or the server closes) or send an arbitrary message frame (`raw`).
+ * then silence until the client gives up or the server closes) or send an arbitrary message frame (`raw`). `frames` are sent as
+ * they are, the last one included (done_reason, a call in the closing frame); with `drop` the connection breaks after them.
  */
 export type ScriptedReply =
   | { text: string }
@@ -30,6 +31,7 @@ export type ScriptedReply =
   | { tools: Array<{ name: string; args: unknown }> }
   | { status: number; body?: string }
   | { stall: true }
+  | { frames: Array<Record<string, unknown>>; drop?: true }
   | { raw: Record<string, unknown>; error?: string };
 
 export interface ScriptedOllama {
@@ -94,6 +96,11 @@ export async function startScriptedOllama(script: (call: ScriptedModelCall) => S
       if ('status' in reply) { res.writeHead(reply.status, { 'content-type': 'application/json' }); res.end(reply.body ?? JSON.stringify({ error: `scripted ${reply.status}` })); return; }
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
       if ('stall' in reply) { res.on('close', () => { if (!res.writableEnded) state.aborted += 1; }); res.write(''); return; }
+      if ('frames' in reply) {
+        for (const f of reply.frames) res.write(`${JSON.stringify({ model: 'fake', done: false, ...f })}\n`);
+        if (reply.drop) setTimeout(() => res.destroy(), 30); else res.end();
+        return;
+      }
       if ('raw' in reply) { frame(res, reply.raw, false); if (reply.error) { res.write(`${JSON.stringify({ error: reply.error })}\n`); res.end(); return; } frame(res, {}, true); res.end(); return; }
       if ('tool' in reply) frame(res, { tool_calls: [{ function: { name: reply.tool.name, arguments: reply.tool.args } }] }, false);
       else if ('tools' in reply) frame(res, { tool_calls: reply.tools.map((t) => ({ function: { name: t.name, arguments: t.args } })) }, false);

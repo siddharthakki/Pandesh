@@ -88,7 +88,8 @@ describe('Full Access through the real engine', () => {
     const notes = path.join(ws, 'notes.md');
     fs.writeFileSync(notes, 'my old notes\n');
     const { conversationId, attemptId } = await turn('Write letter.md in my Documents, replace notes.md with new notes, then move notes.md into Documents.', [
-      write(letter, 'Dear bank\n'), write(notes, 'new notes\n'), { tool: { name: 'move_file', args: { from: notes, to: path.join(home, 'Documents', 'moved.md') } } },
+      // A rewrite replaces only what the model has seen (2026-12-23), so it reads the old notes first.
+      write(letter, 'Dear bank\n'), { tool: { name: 'read_file', args: { filePath: notes } } }, write(notes, 'new notes\n'), { tool: { name: 'move_file', args: { from: notes, to: path.join(home, 'Documents', 'moved.md') } } },
     ]);
     expect(cards).toEqual([]);
     expect(fs.readFileSync(letter, 'utf8')).toBe('Dear bank\n');

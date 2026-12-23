@@ -104,6 +104,8 @@ import { carriesADocument, LOOK_IN_THE_MAIL, speaksOfAnAttachment } from './miss
 import { forgetNotSettled, forgetRequest, resolveForgetTarget, verifyMemoryForget } from './memoryForget';
 import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTool } from './instantCommand';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
+import { createReadRoom, fairShare, isWhole, readFileResult } from './filePage';
+import { SeenContent, unseenRewrite } from './seenContent';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
 import { confinedLauncherForUse, launcherFailed, prepareConfinedFolder, spawnConfined } from './confinedRunner';
@@ -230,6 +232,8 @@ import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, endsMidSentence, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS, toolResultCapChars, windowNeeded } from './contextBudget';
 import { createContextKeeper, NOT_SENT_TOO_LONG } from './contextKeeper';
+import { createCutReplyNotice } from './cutReply';
+import { createModelRetry } from './modelRetry';
 import { alreadyRunning, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
@@ -2148,6 +2152,8 @@ export class PiAgentEngine implements EngineAdapter {
     const resultCapChars = toolResultCapChars(cloudTarget ? undefined : fitWindowTokens, selectedModel);
     /** The same, held to the room the turn has left once its fixed text is known. */
     let resultRoom = (): number => resultCapChars;
+    /** What the file reads of one reply may bring together. */
+    let stepReadRoom = (): number => resultCapChars * 4;
     const modelConfig: any = {
       id: engineModel,
       name: cloudTarget ? `${cloudTarget.label} model` : otherEngine ? `${otherEngine.id} model` : 'ollama-model',
@@ -2182,6 +2188,8 @@ export class PiAgentEngine implements EngineAdapter {
     const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown; callId?: string }> = [];
     // Audit C1: which files this turn listed, read and wrote, for questions about a folder's files as a set.
     const folderLedger = new FolderReadLedger(requestText);
+    /** The file contents the model has seen in full in this conversation: only those may be replaced as a whole. */
+    const seenContent = new SeenContent(db, conversationId);
     /** Audit D12: Core-verified reports of this turn's coding delegations, appended to the final reply. */
     const delegationReports: string[] = [];
     /** Core's own check of each file written this turn (syntax + values grounded in what was read), latest per path. */
@@ -2201,24 +2209,48 @@ export class PiAgentEngine implements EngineAdapter {
      * Core runs the real read_file tool (same authorization, credential refusal and redaction) on documents the model
      * skipped, recorded as tool invocations, so the completeness check is tool execution, not a model saying it checked.
      */
+    let coreCalls = 0;
     async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files' | 'drive_read_file' | BatchTool | InstantTool, args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
       const tool = tools.find((t) => t.name === toolName);
       if (!tool || signal?.aborted) return { ok: false, text: `the ${toolName} tool is not available` };
       let invId: string | undefined;
       try { mutateWithBroadcast(db, broadcaster, () => { invId = startToolInvocation(db, { attemptId, toolName, argsSummary: args, actor })?.id; }); } catch {}
       let result: any;
-      try { result = await pipeline.core(toolName, args, initiatedBy, { partOfACall: initiatedBy === 'list_of_files' }); } catch (err: any) { result = { content: [{ type: 'text', text: `Error: ${err?.message ?? String(err)}` }], isError: true }; }
+      const coreCallId = `completeness_${toolName}_${++coreCalls}_${Date.now()}`;
+      try { result = await pipeline.core(toolName, args, initiatedBy, { id: coreCallId, partOfACall: initiatedBy === 'list_of_files' }); } catch (err: any) { result = { content: [{ type: 'text', text: `Error: ${err?.message ?? String(err)}` }], isError: true }; }
       const text = String(result?.content?.[0]?.text ?? '');
       const ok = !result?.isError;
       if (invId) {
-        try { mutateWithBroadcast(db, broadcaster, () => completeToolInvocation(db, invId!, { actor, status: ok ? 'succeeded' : 'failed', exitCode: ok ? 0 : 1, result: { text: extractToolResultText(result), details: result?.details }, evidence: { output: text.slice(0, 500), initiatedBy, ...(sanitizeToolActivity(result?.details?.activity) ? { activity: sanitizeToolActivity(result?.details?.activity) } : {}) } })); } catch {}
+        try { mutateWithBroadcast(db, broadcaster, () => completeToolInvocation(db, invId!, { actor, status: ok ? 'succeeded' : 'failed', exitCode: ok ? 0 : 1, result: { text: extractToolResultText(result), details: result?.details }, evidence: { output: text.slice(0, 500), initiatedBy, ...seenContent.evidenceOf(coreCallId), ...(sanitizeToolActivity(result?.details?.activity) ? { activity: sanitizeToolActivity(result?.details?.activity) } : {}) } })); } catch {}
       }
       toolCallsRecorded.push({ tool: toolName, args, result, status: ok ? 'completed' : 'failed' });
       return { ok, text };
     }
-    async function coreReadDocuments(files: string[]): Promise<Array<{ file: string; ok: boolean; text: string }>> {
+    /** The room of a read whose caller has shared it out, by its arguments; any other read gets what the step has left. */
+    const readRooms = new WeakMap<object, number>();
+    const readRoom = createReadRoom({ cap: () => resultRoom(), stepRoom: () => stepReadRoom(), step: () => modelCalls.length });
+    /** Reads on where the model stopped, page by page. All of it together fits `roomChars`; a document that does not is read as far as it does. */
+    async function coreReadDocuments(files: string[], roomChars: number): Promise<Array<{ file: string; ok: boolean; text: string }>> {
       const reads: Array<{ file: string; ok: boolean; text: string }> = [];
-      for (const file of files) reads.push({ file, ...(await coreRunTool('read_file', { filePath: file })) });
+      let left = roomChars;
+      for (const [i, file] of files.entries()) {
+        let mine = Math.max(1_500, Math.floor(left / (files.length - i)));
+        const pages: Array<{ ok: boolean; text: string }> = [];
+        for (let from = folderLedger.unseenFrom(file) ?? 1; ;) {
+          const args = { filePath: file, ...(from > 1 ? { startLine: from } : {}) };
+          readRooms.set(args, mine);
+          const page = await coreRunTool('read_file', args);
+          pages.push(page);
+          mine -= page.text.length;
+          left -= page.text.length;
+          const next = folderLedger.unseenFrom(file);
+          if (!page.ok || next === null || next <= from || mine < 1_500) break;
+          from = next;
+        }
+        folderLedger.settle(file);
+        const good = pages.filter((p) => p.ok);
+        reads.push({ file, ok: good.length > 0, text: (good.length ? good : pages).map((p) => p.text).join('\n\n') });
+      }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'folder_evidence_read_by_core', { read: reads.filter((r) => r.ok).map((r) => path.basename(r.file)), failed: reads.filter((r) => !r.ok).map((r) => path.basename(r.file)) }, actor);
       return reads;
     }
@@ -2236,14 +2268,14 @@ export class PiAgentEngine implements EngineAdapter {
       } else if (sourceEvidenceRequest && folderLedger.readCount() === 0 && selectedWorkspace) {
         if (!folderLedger.hasListed(selectedWorkspace)) await coreRunTool('list_directory', { dirPath: selectedWorkspace });
         missing = folderLedger.unread(target ?? undefined);
-      }
+      } else if (sourceEvidenceRequest) missing = folderLedger.unfinished(target ?? undefined); // one page or one line is not the source
       if (!missing.length) return null;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'write_held_for_source_evidence', { tool: toolName, unread: missing.map((f) => path.basename(f)) }, actor);
       writeHeldAt = toolCallsRecorded.length;
-      const reads = await coreReadDocuments(missing);
+      const reads = await coreReadDocuments(missing, resultRoom() - 1_200);
       const gathered = reads.filter((r) => r.ok).map((r) => r.text).join('\n\n');
       const failedReads = reads.filter((r) => !r.ok).map((r) => `${path.basename(r.file)}: ${r.text.slice(0, 160)}`);
-      return `NOT WRITTEN YET: the content must come from the user's documents, and you had not read ${unreadFilesNotice(missing)}. Pandesh has now read them; their real contents are below. Use ONLY these figures and facts (do not invent any), then call ${toolName} again with the corrected content.${failedReads.length ? ` Could not be read: ${failedReads.join('; ')} — say so in your answer.` : ''}\n\n${gathered}`;
+      return `NOT WRITTEN YET: the content must come from the user's documents, and you had not read ${unreadFilesNotice(missing)} (or not to the end). Pandesh has now read on; the real contents are below. Use ONLY these figures and facts (do not invent any), then call ${toolName} again with the corrected content.${failedReads.length ? ` Could not be read: ${failedReads.join('; ')} — say so in your answer.` : ''}\n\n${gathered}`;
     }
     const invocationMap = new Map<string, string>();
     /** What the files of a read or a write held, by tool call: kept in the call's evidence for the replay guard. */
@@ -2888,7 +2920,7 @@ export class PiAgentEngine implements EngineAdapter {
      * human to authorize a write envelope for this task (Core's mission authorization); later in-scope writes within
      * its limits need no further card. Anything else is one human approval for that exact file. Unknown fails closed.
      */
-    async function authorizeFileWrite(full: string, content: string, commit: Pick<CommitInput, 'believed' | 'intent'>): Promise<WriteGrant> {
+    async function authorizeFileWrite(full: string, content: string, commit: Pick<CommitInput, 'believed' | 'intent'>, note = ''): Promise<WriteGrant> {
       const notDone = (reason: string, text: string): WriteGrant => ({ ok: false, reason, text });
       if (frozenPermissionFor(db, [attemptId]).mode === 'plan') {
         return notDone('Plan Only', 'NOT DONE (Plan Only mode): write_file would change something, so nothing was written. Describe this step in the plan instead.');
@@ -2904,7 +2936,7 @@ export class PiAgentEngine implements EngineAdapter {
         const before = fs.existsSync(full) ? saveBeforeImage(ctx.dataDir, full) : null;
         const summary = { toolName: 'write_file', filePath: full, arguments: { path: full, bytes, contentSha256: crypto.createHash('sha256').update(content).digest('hex') }, workspaceRoot: selectedWorkspace || null, ...(before ? { beforeImageSha256: before.sha256 } : {}) };
         if (fullAccessCovers(summary)) {
-          const outcome = await requestToolApproval({ ...summary, cardText: `Pandesh wants to write ${full} (${bytes} bytes).` });
+          const outcome = await requestToolApproval({ ...summary, cardText: `Pandesh wants to write ${full} (${bytes} bytes).${redactCredentialShapes(note)}` });
           if (outcome.outcome === 'approved') return { ok: true, source: 'full_access', reason: `Full Access covers writing ${full}`, approvalId: outcome.approvalId, ...(before ? { before } : {}) };
         }
         dropBeforeImage(before);
@@ -3019,7 +3051,7 @@ export class PiAgentEngine implements EngineAdapter {
         filePath: full,
         arguments: { path: full, bytes },
         workspaceRoot: selectedWorkspace || null,
-        cardText: `Pandesh wants to write ${full} (${bytes} bytes):${reviewNote}\n${fs.existsSync(full) ? 'This replaces the existing contents of ' + path.basename(full) + '.\n' : ''}${redactCredentialShapes(content.slice(0, 600))}`,
+        cardText: `Pandesh wants to write ${full} (${bytes} bytes):${redactCredentialShapes(note)}${reviewNote}\n${fs.existsSync(full) ? 'This replaces the existing contents of ' + path.basename(full) + '.\n' : ''}${redactCredentialShapes(content.slice(0, 600))}`,
       });
       if (outcome.outcome === 'approved') {
         return { ok: true, source: 'human_approval', reason: `the user approved writing ${full}`, approvalId: outcome.approvalId };
@@ -3392,7 +3424,6 @@ export class PiAgentEngine implements EngineAdapter {
             if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, unauthorized) }], isError: true };
           }
           const r = await searchContent({ pattern, roots, glob: args?.glob ? String(args.glob) : undefined, regex: args?.regex === true, caseSensitive: args?.caseSensitive === true, maxResults: Number(args?.maxResults ?? 50), signal, exclude: (p) => isCredentialFilePath(p) });
-          for (const m of r.matches) folderLedger.noteRead(m.path);
           const lines = r.matches.map((m) => `${m.path}:${m.line}: ${redactCredentialShapes(m.text)}`);
           const head = r.matches.length === 0
             ? `No matches for ${JSON.stringify(pattern)} in ${roots.join(', ')}${r.note ? ` (${r.note})` : ''}.`
@@ -4894,7 +4925,13 @@ export class PiAgentEngine implements EngineAdapter {
               if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, unauth) }], isError: true };
             }
             const self = (tools as any[]).find((t) => t.name === 'read_file');
-            const results = await Promise.all(batch.map((f: any) => self.execute(_id, { filePath: f.filePath, startLine: f.startLine, endLine: f.endLine })));
+            // The files share the room of one result: a short one whole, the long ones an equal part each.
+            const share = fairShare(batch.map((f: any) => { try { return Math.ceil(fs.statSync(path.resolve(selectedWorkspace || inspectedPath || '.', f.filePath)).size * 1.3) + 600; } catch { return 600; } }), readRoom.next() - 2 * batch.length);
+            const results = await Promise.all(batch.map((f: any) => {
+              const one = { filePath: f.filePath, startLine: f.startLine, endLine: f.endLine };
+              readRooms.set(one, share);
+              return self.execute(_id, one);
+            }));
             const text = results.map((r: any) => r.content?.[0]?.text ?? '').join('\n\n');
             const failed = results.filter((r: any) => r.isError).length;
             return {
@@ -4955,17 +4992,23 @@ export class PiAgentEngine implements EngineAdapter {
               };
             }
 
+            const onDisk = diskState(full);
             const text = await readFileTextForModel(full, stat.size);
             const lines = text.split(/\r?\n/);
-            const start = typeof args.startLine === 'number' && args.startLine >= 1 ? args.startLine : 1;
-            const end = typeof args.endLine === 'number' && args.endLine >= start ? Math.min(args.endLine, lines.length) : Math.min(start + 400, lines.length);
-
-            const slice = lines.slice(start - 1, end).map((line, idx) => `${start + idx}: ${line}`).join('\n');
-            folderLedger.noteRead(full);
+            const lineNo = (v: unknown) => (typeof v === 'number' && v >= 1 ? v : undefined);
+            const { text: shown, page, hidden } = readFileResult({
+              path: full, lines, asked: { startLine: lineNo(args.startLine), endLine: lineNo(args.endLine) }, roomChars: readRooms.get(args) ?? readRoom.next(),
+              hide: redactCredentialShapes, ...(/\.xls[xm]$/i.test(full) ? { after: (last: number) => restOfWorkbook(lines, last) } : {}),
+            });
+            readRoom.used(shown.length);
+            if (page.end < page.start) return { content: [{ type: 'text', text: shown }], details: { path: full, totalLines: lines.length } };
+            const { start, end } = page;
+            folderLedger.noteRead(full, { start, end, total: page.total, incomplete: hidden || Boolean(page.cutLine), ...(onDisk.kind === 'file' ? { sha256: onDisk.sha256 } : {}) });
+            seenContent.note(String(_id), folderLedger.wholeContentSeen(full));
             return {
-              content: [{ type: 'text', text: redactCredentialShapes(`[${full} (lines ${start}-${end} of ${lines.length})]:\n${slice}${/\.xls[xm]$/i.test(full) ? restOfWorkbook(lines, end) : ''}`) }],
+              content: [{ type: 'text', text: shown }],
               details: {
-                path: full, totalLines: lines.length, startLine: start, endLine: end,
+                path: full, totalLines: lines.length, startLine: start, endLine: end, ...(page.cutLine ? { cutLine: page.cutLine.line } : {}), ...(isWhole(page) ? {} : { partial: true }),
                 activity: fileActivity(full, { excerpt: redactCredentialShapes(lines.slice(start - 1, end).join('\n').slice(0, 1_200)) }),
               },
             };
@@ -5032,6 +5075,7 @@ export class PiAgentEngine implements EngineAdapter {
             content: { type: 'string', description: 'The complete text of the file (new file or whole rewrite). Leave out when you give find and replace.' },
             find: { type: 'string', description: 'For a partial change: exact text in the existing file, occurring exactly once (copy it from read_file).' },
             replace: { type: 'string', description: 'For a partial change: the text that takes the place of find (may be empty to remove it).' },
+            replaceAll: { type: 'boolean', description: 'true: change every exact occurrence of find, not just one.' },
           },
           required: ['filePath'],
         },
@@ -5055,11 +5099,13 @@ export class PiAgentEngine implements EngineAdapter {
           // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
           // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
           let quotedNote = '';
+          let placesNote = '';
           if (typeof args.find === 'string') {
-            const anchored = anchoredWriteContent(full, args.find, typeof args.replace === 'string' ? args.replace : undefined, workspaceRelative(full) ?? path.basename(full));
+            const anchored = anchoredWriteContent(full, args.find, typeof args.replace === 'string' ? args.replace : undefined, workspaceRelative(full) ?? path.basename(full), args.replaceAll === true);
             if (!anchored.ok) return refuse(anchored.text, anchored.reason);
             args.content = anchored.content;
-            quotedNote = quotedTextNote(anchored.matched);
+            if (anchored.places) placesNote = ` It changes ${anchored.places} place${anchored.places === 1 ? '' : 's'}: every "${args.find.slice(0, 80)}" becomes "${String(args.replace).slice(0, 80)}".`;
+            quotedNote = anchored.places ? ` (${anchored.places} place${anchored.places === 1 ? '' : 's'} changed.)` : quotedTextNote(anchored.matched);
           } else if (typeof args.content !== 'string') {
             return refuse('Error: write_file needs either content (the whole text) or find and replace (a change to part of an existing file). Nothing was written.', 'no text content');
           } else {
@@ -5101,10 +5147,18 @@ export class PiAgentEngine implements EngineAdapter {
             return { content: [{ type: 'text', text: `${guard.text} The file is already as requested: ${full}` }] };
           }
           if (guard) return refuse(guard.text, guard.reason);
+          // A whole rewrite replaces only what the model has seen: all of the present content, in this conversation.
+          if (commit.intent === 'replace' && shown.kind === 'file' && shown.size > 0 && !folderLedger.createdThisTurn(full) && !seenContent.has(shown.sha256)) {
+            const present = isReadAuthorized(full) && !isCredentialFilePath(full) ? await readFileTextForModel(full, shown.size).catch(() => null) : null;
+            const unseen = unseenRewrite({ path: full, text: present, roomChars: resultRoom(), hide: redactCredentialShapes });
+            if (unseen.shown) folderLedger.noteRead(full, { ...unseen.shown, incomplete: unseen.shown.hidden, sha256: shown.sha256 });
+            if (unseen.shown) seenContent.note(String(_id), folderLedger.wholeContentSeen(full));
+            return refuse(unseen.text, 'the present content was not read');
+          }
           const cannot = checkCommit({ ...commit, order: { by: 'approval' }, text: args.content });
           if (cannot) return refuse(cannot.message, cannot.code === 'bad_name' ? 'invalid file name' : cannot.code);
 
-          const grant = await authorizeFileWrite(full, args.content, commit);
+          const grant = await authorizeFileWrite(full, args.content, commit, placesNote);
           if (!grant.ok) return refuse(grant.text, grant.reason);
 
           try {
@@ -5126,6 +5180,8 @@ export class PiAgentEngine implements EngineAdapter {
             if (!done.changed) return { content: [{ type: 'text', text: `UNCHANGED: ${path.basename(full)} already holds exactly this text, so nothing was written. The file is already as requested: ${full}` }] };
             const writtenText = done.text!;
             callFileShas.set(String(_id), { [canonicalPath(full, null)]: done.after });
+            // After a rewrite the model knows the whole text; after a find and replace only when it knew the text before.
+            if (commit.intent !== 'edit' || (shown.kind === 'file' && seenContent.has(shown.sha256))) seenContent.note(String(_id), done.after);
             folderLedger.noteWritten(full);
             if (!existedBefore) folderLedger.noteCreated(full);
             const changeView = fileActivity(full, { diff: redactCredentialShapes(unifiedDiff(before, writtenText, workspaceRelative(full) ?? path.basename(full))) });
@@ -8268,6 +8324,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       alsoTrue: () => (conversationId && !agentScope ? runningCommandsFact(conversationId) : ''),
     });
     resultRoom = () => Math.min(resultCapChars, cloudTarget ? resultCapChars : contextKeeper.resultRoomChars());
+    // resultRoomChars is half of what is free; the reads of one reply together stay a little under all of it.
+    if (!cloudTarget) stepReadRoom = () => Math.floor(contextKeeper.resultRoomChars() * 1.8);
+    // A failed call is sent again below the loop, so a tool that ran never runs again for it (modelRetry.ts).
+    const modelRetry = createModelRetry({ onRetry: (info) => { liveFilter = createReasoningFilter(); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', { ...info }, actor); } });
     const agent = new Agent({
       initialState: {
         systemPrompt,
@@ -8280,8 +8340,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // A small slip in a call (the name's case or separators, a list sent as JSON text) is put right in the model's finished
       // message, before the loop looks the tool up: the repaired call then meets every check below like any other call.
       streamFn: (model: any, context: any, streamOptions: any) => (conversationId && !agentScope && !cloudTarget ? rememberToolOrder(conversationId, activeToolNames) : undefined, simpleInteractive || modelWithoutTools
-        ? models.streamSimple(model, context, { ...streamOptions, fetch: piFetch })
-        : withRepairedToolCalls(models.streamSimple(model, offerActiveTools(context, activeToolNames, cloudTarget ? Infinity : toolDefinitionBudget(fitWindowTokens)), { ...streamOptions, fetch: piFetch }), {
+        ? modelRetry.stream(piFetch, streamOptions?.signal, (f) => models.streamSimple(model, context, { ...streamOptions, fetch: f }))
+        : withRepairedToolCalls(modelRetry.stream(piFetch, streamOptions?.signal, (f) => models.streamSimple(model, offerActiveTools(context, activeToolNames, cloudTarget ? Infinity : toolDefinitionBudget(fitWindowTokens)), { ...streamOptions, fetch: f })), {
             tools: () => tools,
             offered: () => activeToolNames,
             onRepair: (record) => safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { ...record }, actor),
@@ -8411,6 +8471,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                     return urls.length ? { sourceUrls: urls } : {};
                   })(),
                   ...(callFileShas.has(callId) ? { fileSha256: callFileShas.get(callId), ...(toolName === 'read_file' ? { readWhole: readWhole(output?.details, extractToolResultText(output).length, resultRoom()) } : {}) } : {}),
+                  ...seenContent.evidenceOf(callId),
                   ...(sanitizeToolActivity(output?.details?.activity) ? { activity: sanitizeToolActivity(output?.details?.activity) } : {}),
                 },
               });
@@ -8498,8 +8559,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
       }
     };
+    const cutReply = createCutReplyNotice(() => modelCalls[modelCalls.length - 1]);
     agent.subscribe((event: any) => {
       try {
+        if (event.type === 'message_end') cutReply.onReply(event.message);
         if (event.type === 'turn_start') {
           passNo += 1; passPhase = ''; passToolCalls = 0; passTextChars = 0; passReasoned = false; passStartedAt = Date.now();
           liveFilter = createReasoningFilter();
@@ -8536,6 +8599,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             const line = failedTool && first && typeof first === 'object' && typeof first.text === 'string' ? expectedParametersHint(failedTool.parameters, sentArgs, true) : null;
             if (line) first.text = `${first.text}\n${line}`;
           }
+          if (cutReply.onResult(event.toolCallId, event.result)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cut_reply_told', { toolName: String(event.toolName ?? '') }, actor);
           unknownToolStreak = event.isError && (isUnknownToolResult(resultText) || isInvalidArgumentsResult(resultText)) ? unknownToolStreak + 1 : 0;
           if (unknownToolStreak >= UNKNOWN_TOOL_STREAK_LIMIT) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_loop_stopped', { toolName: String(event.toolName ?? ''), streak: unknownToolStreak }, actor);
@@ -8717,29 +8781,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'evidence_retry_requested', { agent: agentScope.agentId, toolCalls: toolCallsRecorded.length }, actor);
         await tolerateSupersede(async () => {
           await promptWithinBudget(evidenceRetryPrompt([...activeToolNames]));
-          await agent.waitForIdle();
-        });
-      }
-      // CI flake (PR #75/#76, 2026-11-12): add_task succeeded, then the model call that should have answered failed at
-      // the transport in 1 ms. Nothing re-asked the model, so the turn fell through to Core's fallbacks and showed the raw
-      // tool receipt. A model call that fails right after tool results is sent once more from the same transcript: the
-      // tools are not run again, and the model's own answer stays the reply.
-      const messagesNow: any[] = agent.state.messages;
-      const failedCall: any = messagesNow[messagesNow.length - 1];
-      const beforeFailure: any = messagesNow[messagesNow.length - 2];
-      if (!signal?.aborted && supersedeWith === null
-        && failedCall?.role === 'assistant' && (failedCall.stopReason === 'error' || failedCall.errorMessage)
-        // A call that had begun to write and was then cut off is retried too: its half sentence is not an answer
-        // (2026-11-23: "Now the detailed build ...:" and nothing after it). A call that already issued a tool call is not.
-        && !(failedCall.content || []).some((c: any) => c.type === 'toolCall')
-        && (beforeFailure?.role === 'toolResult' || beforeFailure?.role === 'tool')) {
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', {
-          error: String(failedCall.errorMessage ?? '').slice(0, 300),
-          partialChars: (failedCall.content || []).reduce((n: number, c: any) => n + (c.type === 'text' ? String(c.text ?? '').length : 0), 0),
-        }, actor);
-        agent.state.messages = messagesNow.slice(0, -1);
-        await tolerateSupersede(async () => {
-          await agent.continue();
           await agent.waitForIdle();
         });
       }
@@ -9456,7 +9497,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const evidenceLimits: string[] = [];
     if (unreadAtAnswer.length) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'folder_evidence_incomplete', { unread: unreadAtAnswer.map((f) => path.basename(f)) }, actor);
-      const reads = await coreReadDocuments(unreadAtAnswer);
+      const reads = await coreReadDocuments(unreadAtAnswer, Math.floor(stepReadRoom() * 0.6)); // they go out in a message that is never shortened
       const gathered = reads.filter((r) => r.ok);
       for (const r of reads.filter((x) => !x.ok)) evidenceLimits.push(`${path.basename(r.file)} could not be read (${r.text.replace(/^Error:\s*/i, '').slice(0, 160)})`);
       if (gathered.length && !signal?.aborted) {
@@ -9474,6 +9515,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
     if (wholeFolderRequest) {
+      for (const p of folderLedger.partlyRead()) evidenceLimits.push(`${path.basename(p.file)} was read only in part (${p.seen} of ${p.total} lines)`);
       for (const folder of folderLedger.oversizedFolders()) {
         evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents, more than Pandesh examines automatically, so the answer may not cover all of them`);
       }

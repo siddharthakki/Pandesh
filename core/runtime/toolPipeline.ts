@@ -15,6 +15,7 @@
 import { onlyRemarks, unknownFields, unknownFieldText } from './toolShapes';
 import { isConsequentialTool } from './turnOutcome';
 import { takeUnreadable } from './unreadableCall';
+import { isDeepStrictEqual } from 'node:util';
 import { normalizeArguments, type RepairableTool, type ToolArgumentRepairKind } from './toolCallRepair';
 
 export type Args = Record<string, unknown>;
@@ -201,13 +202,14 @@ export class ToolPipeline {
   settled(id: string): { call: PipelineCall; notes: readonly string[] } | null { return this.admitted.get(id) ?? null; }
 
   /** Core's own call of a tool: the same form and check and the same stop, without the rules about what the model wants. */
-  async core(toolName: string, args: Args, reason: string, options: { /** One item of a call that is counted already. */ partOfACall?: boolean } = {}): Promise<any> {
+  async core(toolName: string, args: Args, reason: string, options: { /** The caller's own name for this call, when it reads something about it later. */ id?: string; /** One item of a call that is counted already. */ partOfACall?: boolean } = {}): Promise<any> {
     const tool = this.tools().find((t) => t.name === toolName);
     if (!tool) return failed(`the ${toolName} tool is not available`);
-    const id = `core_${reason}_${++this.serial}`;
+    const id = options.id ?? `core_${reason}_${++this.serial}`;
     this.own.set(id, options.partOfACall === true);
     try {
-      const formed = normalizeArguments(tool, args).args as Args;
+      // Arguments that are right already stay the caller's own object: it may know something about them (the room for a read).
+      const { args: fitted } = normalizeArguments(tool, args); const formed = isDeepStrictEqual(fitted, args) ? args : fitted as Args;
       const problem = this.check({ tool: toolName, args: formed });
       return problem ? failed(problem) : await tool.execute(id, formed);
     } finally { this.own.delete(id); }

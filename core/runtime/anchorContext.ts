@@ -107,7 +107,7 @@ export function buildAnchorContext(input: AnchorContextInput): string {
       ? ` (occurs on line${listed.length === 1 ? '' : 's'} ${listed.join(', ')})`
       : '';
     return `edit_anchor_ambiguous in ${input.relativePath}: the find text ${anchor}${where}. `
-      + 'Extend the find text with exact neighbouring text so it occurs exactly once, or use propose_file_change with the COMPLETE file content.';
+      + 'Extend the find text with exact neighbouring text so it occurs exactly once.';
   }
 
   // Not found: a whole line of the anchor that does exist is the strongest

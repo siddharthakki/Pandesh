@@ -248,8 +248,8 @@ export function shasForRead(args: Record<string, unknown>, workspaceRoot: string
 }
 /** Whether the model was given every line of what it asked read_file for: a plain read stops after some hundred lines, and a long result is shortened. */
 export function readWhole(details: unknown, shown: number, cap: number): boolean {
-  const d = (details ?? {}) as { batch?: unknown[]; startLine?: number; endLine?: number; totalLines?: number };
-  if (shown > cap) return false;
+  const d = (details ?? {}) as { batch?: unknown[]; startLine?: number; endLine?: number; totalLines?: number; cutLine?: number };
+  if (shown > cap || d.cutLine) return false;
   return Array.isArray(d.batch) ? d.batch.every((x) => readWhole(x, 0, cap)) : d.startLine === 1 && typeof d.totalLines === 'number' && Number(d.endLine) >= d.totalLines;
 }
 /** The reads in one read_file call: one file, or several. `whole` is false for a range of lines. */
@@ -415,6 +415,8 @@ export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot:
       const finds = find ? text.split(find).length - 1 : 0;
       // A find that was only quoted differently may still be waiting: without this a deletion would read as done.
       const forgiven = finds === 0 && find ? resolveAnchoredEdit(have, String(args.find), String(args.replace)) : null;
+      // All places are changed in one write: one of the old ones left means that it did not happen.
+      if (args.replaceAll === true && finds > 0 && !replace.includes(find)) return 'differs';
       if (forgiven?.ok && norm(forgiven.content) !== text) return replace === '' || !text.includes(replace) ? 'differs' : 'unverifiable';
       if (finds === 0 && (replace === '' || text.includes(replace))) return 'in_place';
       if (finds === 1 && (replace === '' || !text.includes(replace) || find.includes(replace))) return 'differs';

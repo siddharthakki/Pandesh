@@ -571,6 +571,8 @@ export function withRepairedToolCalls<T extends AssistantStreamLike>(
         return async function* () {
           for await (const event of target) {
             const e = event as ToolCallDelta;
+            // A call that begins at a place begins anew: a try that broke off (modelRetry.ts) leaves nothing of its text in the next one.
+            if (e?.type === 'toolcall_start' && typeof e.contentIndex === 'number') raw.delete(e.contentIndex);
             if (e?.type === 'toolcall_delta' && typeof e.contentIndex === 'number' && typeof e.delta === 'string') raw.set(e.contentIndex, (raw.get(e.contentIndex) ?? '') + e.delta);
             yield event;
           }

@@ -19,6 +19,8 @@ describe('a tool call that nobody could read', () => {
     h = await createPiHarness({ script: (call) => { const r = afterToolResult(call); return r === null ? broken as never : /^2\+3 = 5/.test(r) ? { text: 'The answer is 5.' } : { tool: { name: 'calculate', args: { expression: '2+3' } } }; } });
     const turn = await h.run('What is 2+3? Use the calculator.');
     expect(told(turn)[0]).toMatch(name === 'calculate' ? /^Validation failed for tool "calculate":\n {2}- arguments: they could not be read as JSON[\s\S]*Nothing was done[\s\S]*Example: calculate/ : /The engine could not read your tool call/);
+    // Sent once: the model is told at once, the same request is not tried again (modelRetry.ts).
+    expect(turn.modelCalls.filter((c) => afterToolResult(c) === null)).toHaveLength(1);
     expect(turn.reply).toMatch(/The answer is 5/);
     expect(turn.reply).not.toMatch(/cut off/);
     expect(turn.toolRows.map((r) => `${r.toolName}:${r.status}`)).toEqual(['calculate:succeeded']);

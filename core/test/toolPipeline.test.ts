@@ -171,7 +171,7 @@ it('architecture: no tool is run around the pipeline', () => {
   const engine = fs.readFileSync(path.join(__dirname, '..', 'runtime', 'piAgentEngine.ts'), 'utf8').replace(/\r\n/g, '\n');
   const direct = engine.split('\n').map((l) => l.trim()).filter((l) => /\.execute\s*\(/.test(l) && !l.startsWith('//') && !l.startsWith('*'));
   // read_file reads a list of files with itself, inside its own admitted call.
-  expect(direct).toEqual([expect.stringContaining('batch.map((f: any) => self.execute(_id')]);
+  expect(direct).toEqual(['return self.execute(_id, one);']);
   // Core's own answers from a capability go the same way. (Free disk space is answered before the turn has any tools.)
   const afterTools = engine.slice(engine.indexOf('const agent = new Agent({'));
   expect(afterTools.split('\n').filter((l) => /\.dispatch\(/.test(l) && !l.includes('pipeline.dispatch('))).toEqual([]);

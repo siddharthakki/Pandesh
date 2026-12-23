@@ -19,6 +19,7 @@
  * the rule that a usage number older than a compaction says nothing about the prompt after it (hence the time stamp).
  */
 import { addSize, estimatePromptTokens, IMAGE_TOKENS, promptCeilingTokens, boundToolResultText, charsPerToken, textSize, type TextSize } from './contextBudget';
+import { fairShare } from './filePage';
 import { standingRules } from './standingRules';
 import { partEnd } from './pageText';
 import { cutKeepingBlock } from './untrustedBlock';
@@ -381,17 +382,6 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
   };
 }
 
-/** The cap under which the sizes add up to no more than `total`: small ones stay whole, large ones share what is left. */
-function fairShare(sizes: number[], total: number): number {
-  let left = total;
-  const sorted = [...sizes].sort((a, b) => a - b);
-  for (let i = 0; i < sorted.length; i += 1) {
-    const share = left / (sorted.length - i);
-    if (sorted[i] > share) return Math.floor(share);
-    left -= sorted[i];
-  }
-  return total;
-}
 
 /** The message with the long texts inside its calls shortened. */
 function shortArguments(message: KeeperMessage): KeeperMessage {

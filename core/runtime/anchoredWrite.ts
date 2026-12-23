@@ -16,9 +16,9 @@ import type { AnchorMatchKind } from './forgivingAnchor';
 
 const MAX_ANCHORED_BYTES = 8 * 1024 * 1024;
 
-export type AnchoredWrite = { ok: true; content: string; matched: AnchorMatchKind } | { ok: false; reason: string; text: string };
+export type AnchoredWrite = { ok: true; content: string; matched: AnchorMatchKind; places?: number } | { ok: false; reason: string; text: string };
 
-export function anchoredWriteContent(full: string, find: string, replace: string | undefined, label: string): AnchoredWrite {
+export function anchoredWriteContent(full: string, find: string, replace: string | undefined, label: string, all = false): AnchoredWrite {
   const name = label;
   if (replace === undefined) return { ok: false, reason: 'find without replace', text: `NOT WRITTEN: find was given without replace. Give replace (the new text for that part; empty to remove it). Nothing was written.` };
   let stat: fs.Stats;
@@ -32,15 +32,17 @@ export function anchoredWriteContent(full: string, find: string, replace: string
   const crlf = text.includes('\r\n') && !find.includes('\r\n');
   const findIn = crlf ? find.replace(/\r?\n/g, '\r\n') : find;
   const replaceIn = crlf ? replace.replace(/\r?\n/g, '\r\n') : replace;
-  const r = resolveAnchoredEdit(text, findIn, replaceIn, { relativePath: label });
+  const r = resolveAnchoredEdit(text, findIn, replaceIn, { relativePath: label, all });
   if (r.ok) {
     if (r.content === text) return { ok: false, reason: 'the file already has this text', text: `UNCHANGED: replace is the same as find, so ${name} would not change. Nothing was written.` };
-    return { ok: true, content: r.content, matched: r.matched };
+    return { ok: true, content: r.content, matched: r.matched, ...(r.places ? { places: r.places } : {}) };
   }
   const how = r.code === 'anchor_not_found'
-    ? 'the find text is not in the file (it must match exactly, including spaces and line breaks; copy it from read_file)'
+    ? r.alreadyThere
+      ? 'the find text is not in the file, but the new text is: this change seems to be made already. Look at the place with read_file before you change anything more'
+      : 'the find text is not in the file (it must match exactly, including spaces and line breaks; copy it from read_file)'
     : r.code === 'anchor_ambiguous'
-      ? `${r.reason}; give a longer find that includes nearby lines so it is unique`
+      ? `${r.reason}; give a longer find that includes nearby lines so it is unique, or replaceAll: true to change every place`
       : 'find is empty';
   return { ok: false, reason: r.code, text: `NOT WRITTEN: ${how}. Nothing was written.${r.context ? `\n\n${r.context}` : ''}` };
 }

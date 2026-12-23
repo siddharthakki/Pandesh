@@ -24,6 +24,7 @@ import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore
 import { buildUnifiedDiff, describeBaseline, readBaselineIdentity, sameBaseline, sha256OfBuffer, type WriteBaselineIdentity } from './writeProposal';
 import type { ToolActivity } from '../shared/toolActivity';
 import { resolveAnchoredEdit } from './textEditProposal';
+import { filePage } from './filePage';
 import { quotedTextNote } from './forgivingAnchor';
 import { believedNow, commitFile, diskState, type Believed, undoOf } from './fileCommit';
 import {
@@ -207,16 +208,10 @@ function readLineRange(text: string, range: LineRange): string {
   const from = range.startLine ?? 1;
   const requestedTo = Math.min(range.endLine ?? total, total);
   if (from > requestedTo) return `LINES ${from}-${from - 1} of ${total}\n(no lines in the requested range; the file has ${total} lines)`;
-  const picked: string[] = [];
-  let chars = 0;
-  for (let n = from; n <= requestedTo; n += 1) {
-    if (picked.length > 0 && chars + lines[n - 1].length + 1 > MAX_OUTPUT_CHARS) break;
-    picked.push(lines[n - 1]);
-    chars += lines[n - 1].length + 1;
-  }
-  const to = from + picked.length - 1;
-  const cut = to < requestedTo ? `\n…[truncated at line ${to}; continue with startLine=${to + 1}]` : '';
-  return `LINES ${from}-${to} of ${total}\n${bound(picked.join('\n'))}${cut}`;
+  const page = filePage(lines, range, MAX_OUTPUT_CHARS);
+  const part = page.cutLine ? `\n…[only the beginning of line ${page.end}, which has ${page.cutLine.chars} characters]` : '';
+  const cut = page.end < requestedTo ? `\n…[truncated at line ${page.end}; continue with startLine=${page.end + 1}]` : '';
+  return `LINES ${from}-${page.end} of ${total}\n${page.text}${part}${cut}`;
 }
 
 /** Models emit `command` as a string or as an argv array (`["echo","hi"]`). */
@@ -416,7 +411,7 @@ export class CoreToolRunner implements ToolRunner {
       return {
         status: 'succeeded',
         exitCode: 0,
-        output: redactSecrets(`${correction}${range ? readLineRange(text, range) : bound(text)}`),
+        output: redactSecrets(`${correction}${range || text.length > MAX_OUTPUT_CHARS ? readLineRange(text, range ?? {}) : text}`),
         resultCategory: recovery.status === 'corrected' ? 'path_corrected' : 'read_succeeded',
         normalizedArguments,
         pathRecovery: recovery,
