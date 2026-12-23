@@ -656,6 +656,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       return { ...x, op, ...pick, ...cellFix, ...(typeof x.image === 'string' ? { image: abs(x.image) } : {}) } as unknown as OfficeOp;
     });
     const source = abs(args.source) || (openStep && fs.existsSync(openStep) ? openStep : '');
+    // "Change it in place" without saying what: a new file with one cell in it was made and reported as the finished budget (2026-12-23).
+    if (args.replace_source === true && !source && output && !fs.existsSync(output)) return { problem: `replace_source changes a file that is there, but no "source" was given and ${path.basename(output)} does not exist, so the result would hold only these changes and nothing of the file you mean. Give the file to change as "source"` };
     // The source named as the output too: the output must be the new copy.
     if (source && output && ops.length > 0 && path.resolve(source).toLowerCase() === path.resolve(output).toLowerCase()) return { problem: `output is the file to open (${path.basename(source)}); give the NEW file as output and the existing one as source${app === 'excel' ? ', or, when the person asked to change this file itself, leave output out and pass replace_source: true' : ''}` };
     if (output && isProtectedDocumentPath(output)) return { problem: 'that location holds credentials or protected application data; nothing is written there' };

@@ -118,6 +118,6 @@ export async function factsLeftOut(q: { requestText: string; root: string; calls
 /** For the model: the lines of the source, each with what is missing of it. */
 export function leftOutMessage(l: LeftOut): string {
   const by = new Map<string, string[]>(); for (const f of l.facts) by.set(f.line, [...(by.get(f.line) ?? []), f.shown]);
-  return `These facts of ${l.source} are nowhere in ${l.made}:\n${[...by].slice(0, 15).map(([line, shown]) => `- ${shown.join(', ')} (from the line: "${line}")`).join('\n')}\nPut in what the reader needs, in the same file. Leave out what is private or not meant for them. If all that is needed is already there, change nothing.`;
+  return `These facts of ${l.source} are nowhere in ${l.made}:\n${[...by].slice(0, 15).map(([line, shown]) => `- ${shown.join(', ')} (from the line: "${line}")`).join('\n')}\nPut in what the reader needs, in the same file${/\.pptx$/i.test(l.made) ? ', on the slides that are there: when the user said how many slides, that number stays' : ''}. Leave out what is private or not meant for them. If all that is needed is already there, change nothing.`;
 }
 export const leftOutNote = (l: LeftOut): string => `**Not in ${l.made}:** ${l.facts.slice(0, 10).map((f) => f.shown).join(', ')}${l.facts.length > 10 ? ` and ${l.facts.length - 10} more` : ''} (from ${l.source}).`;

@@ -178,3 +178,15 @@ describe('a deck whose slides were all given (2026-12-23)', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe('an edit that does not say which file it means (2026-12-23)', () => {
+  it('makes no new file with only the change in it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edit-nothing-'));
+    try {
+      const a = createDocumentToolsAdapter({ browserBin: null });
+      const r = await a.run({ id: 't', name: 'office_app_edit', arguments: { app: 'excel', operations: [{ op: 'set_cell', cell: 'A1', value: 'Holiday Costs' }], output: 'costs_fixed.xlsx', replace_source: true } } as never, { cwd: dir } as never);
+      expect(r.status).toBe('failed'); expect(r.output).toMatch(/no "source" was given and costs_fixed\.xlsx does not exist/);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
