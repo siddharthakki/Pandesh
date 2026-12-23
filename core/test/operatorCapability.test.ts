@@ -746,10 +746,15 @@ describe('clipboard (CU-4) and File Explorer copy_to / move_to', () => {
   function explorerFake(folderTitle: string) {
     const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
     let shown = false;
+    const shows = { folder: 'organize' };
     const win = { window_id: 901, pid: 777, app_name: 'explorer.exe', title: folderTitle, z_index: 1 };
     return {
       calls,
       launch: () => { shown = true; },
+      hide: () => { shown = false; },
+      // As the Windows shell answers: which window shows this folder.
+      find: async (w: { folder: string; not?: number[]; hwnd?: number }) => (shown && !(w.not ?? []).includes(901) && (w.hwnd ?? 901) === 901 && path.basename(w.folder) === shows.folder ? 901 : null),
+      shows,
       stop: () => undefined,
       call: async (name: string, args: Record<string, unknown>) => {
         calls.push({ name, args });
@@ -760,6 +765,59 @@ describe('clipboard (CU-4) and File Explorer copy_to / move_to', () => {
     };
   }
 
+  it('finds its window on a Windows in any language: by the folder it shows, not by "File Explorer" in the title', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'op-de-'));
+    const src = path.join(ws, 'organize'); fs.mkdirSync(path.join(src, 'text'), { recursive: true });
+    const d = explorerFake('organize – Explorer');
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch, findExplorer: d.find, navigateExplorer: async (_h, folder) => { d.shows.folder = path.basename(folder); return true; } });
+    const c = { cwd: ws, correlationId: 'de-1' } as never;
+    expect((await a.run(call('operate_open_app', { app: 'explorer', folder: src }), c)).status).toBe('succeeded');
+    const nav = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'open_folder', text: path.join(src, 'text') }] }), c);
+    expect(nav.status, nav.output).toBe('succeeded');
+    // A new Explorer window that shows some other folder is not Pandesh's.
+    const other = explorerFake('organize - File Explorer'); other.shows.folder = 'somewhere-else';
+    const b = createOperatorCapabilityAdapter({ driver: other, dataDir: ws, launchExplorer: other.launch, findExplorer: other.find });
+    expect((await b.run(call('operate_open_app', { app: 'explorer', folder: src }), { cwd: ws, correlationId: 'de-2' } as never)).resultCategory).toBe('operator_no_window');
+    fs.rmSync(ws, { recursive: true, force: true });
+  });
+
+  it('renames only the file it was asked to, although the one renamed before is still selected (isolated desktop, 2026-12-23)', async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'op-ren-')); const src = path.join(ws, 'organize'); fs.mkdirSync(src);
+    for (const n of ['a.txt', 'b.txt', 'c.txt']) fs.writeFileSync(path.join(src, n), n);
+    const d = explorerFake('organize - File Explorer');
+    let selected = ['a.txt'];
+    // As Explorer does it: the new name goes to every selected file.
+    const base = d.call;
+    d.call = async (name: string, args: Record<string, unknown>) => {
+      if (name === 'get_window_state') {
+        const elements = fs.readdirSync(src).sort().flatMap((n, i) => [{ element_index: i * 2, element_token: `item:${n}`, role: 'ListItem', label: n, value: n, selected: selected.includes(n) }, { element_index: i * 2 + 1, parent_index: i * 2, element_token: `edit:${n}`, role: 'Edit', label: 'Name' }]);
+        return { text: '', structured: { tree_markdown: '', elements }, isError: false } as never;
+      }
+      if (name === 'set_value') {
+        const target = String(args.element_token).slice(5); const all = [...new Set([...selected, target])]; const to = String(args.value);
+        all.forEach((n, i) => fs.renameSync(path.join(src, n), path.join(src, all.length === 1 ? to : to.replace('.txt', ` (${i + 1}).txt`))));
+        selected = all.length === 1 ? [to] : [];
+      }
+      return base(name, args);
+    };
+    const make = (only: boolean) => createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch, findExplorer: d.find, selectOnlyInExplorer: async (_h, n) => { if (only) selected = [n]; return only; } });
+    const steps = (from: string, to: string) => ({ app: 'explorer', steps: [{ action: 'rename', name: from, text: to }] });
+    const c = { cwd: ws, correlationId: 'ren' } as never;
+    const a = make(true); await a.run(call('operate_open_app', { app: 'explorer', folder: src }), c);
+    const r = await a.run(call('operate_act', steps('b.txt', 'b2.txt')), c);
+    expect(r.status, r.output).toBe('succeeded');
+    expect(fs.readdirSync(src).sort()).toEqual(['a.txt', 'b2.txt', 'c.txt']);
+    // When the selection cannot be narrowed, nothing is renamed at all. (A second window of the same pretend Explorer.)
+    selected = ['a.txt'];
+    const stuck = make(false);
+    d.hide();
+    await stuck.run(call('operate_open_app', { app: 'explorer', folder: src }), { cwd: ws, correlationId: 'ren2' } as never);
+    const n = await stuck.run(call('operate_act', steps('c.txt', 'c2.txt')), { cwd: ws, correlationId: 'ren2' } as never);
+    expect(n.output).toMatch(/"a.txt" would be renamed as well.*nothing was renamed/);
+    expect(fs.readdirSync(src).sort()).toEqual(['a.txt', 'b2.txt', 'c.txt']);
+    fs.rmSync(ws, { recursive: true, force: true });
+  });
+
   it('move_to and copy_to go through the shell file operation, are checked on disk, and never replace a file', async () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'op-move-'));
     const src = path.join(ws, 'organize'); fs.mkdirSync(path.join(src, 'text'), { recursive: true });
@@ -767,7 +825,7 @@ describe('clipboard (CU-4) and File Explorer copy_to / move_to', () => {
     fs.writeFileSync(path.join(src, 'text', 'b.txt'), 'already there');
     const d = explorerFake('organize - File Explorer');
     const ops: string[] = [];
-    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch,
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch, findExplorer: d.find,
       shellFileOp: async (op, source, dest) => { ops.push(`${op} ${path.basename(source)}`); if (op === 'move') fs.renameSync(source, path.join(dest, path.basename(source))); else fs.copyFileSync(source, path.join(dest, path.basename(source))); return true; } });
     const c = { cwd: ws, correlationId: 'mv-1' } as never;
     expect((await a.run(call('operate_open_app', { app: 'explorer', folder: src }), c)).status).toBe('succeeded');

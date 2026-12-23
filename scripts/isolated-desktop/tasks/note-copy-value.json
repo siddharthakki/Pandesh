@@ -1,0 +1,124 @@
+{
+  "name": "note-copy-value",
+  "kind": "scripted",
+  "timeLimitS": 300,
+  "request": "In Notepad++, look up the total in {{workspace}}\\invoice.txt, then add the line \"Invoice 2217: <the total>\" at the end of {{workspace}}\\payments.txt and save it. Do not change the invoice.",
+  "files": {
+    "invoice.txt": "Invoice 2217\nCustomer: Hill Bakery\nNet: 1,079.41 EUR\nTax: 205.09 EUR\nTotal: 1,284.50 EUR\n",
+    "payments.txt": "Rent: 900.00 EUR\n"
+  },
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "notepad++"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "open_file",
+              "text": "{{workspace}}\\invoice.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "open_file",
+              "text": "{{workspace}}\\payments.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "hotkey",
+              "keys": [
+                "ctrl",
+                "end"
+              ]
+            },
+            {
+              "action": "type",
+              "text": "Invoice 2217: 1,284.50 EUR"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "hotkey",
+              "keys": [
+                "ctrl",
+                "s"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "The total of 1,284.50 EUR is in payments.txt."
+    }
+  ],
+  "check": [
+    {
+      "file": "payments.txt",
+      "lines": [
+        "Rent: 900.00 EUR",
+        "Invoice 2217: 1,284.50 EUR"
+      ]
+    },
+    {
+      "file": "invoice.txt",
+      "equals": "Invoice 2217\nCustomer: Hill Bakery\nNet: 1,079.41 EUR\nTax: 205.09 EUR\nTotal: 1,284.50 EUR\n"
+    },
+    {
+      "tree": [
+        "invoice.txt",
+        "payments.txt"
+      ]
+    }
+  ],
+  "wrong": {
+    "what": "the net amount was copied",
+    "files": {
+      "payments.txt": "Rent: 900.00 EUR\nInvoice 2217: 1,079.41 EUR"
+    }
+  }
+}

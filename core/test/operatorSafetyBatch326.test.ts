@@ -17,7 +17,7 @@ function notepad(opts: { onRun?: (s: Step) => void | Promise<void>; elements?: u
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const win = { window_id: 77, pid: 4242, app_name: 'Notepad.exe', title: 'Untitled - Notepad', z_index: 1 };
   const dlg = { window_id: 78, pid: 4242, app_name: 'Notepad.exe', title: 'Save As', z_index: 5 };
-  let launched = false; let dialogOpen = false; let pending = '';
+  let launched = false; let dialogOpen = false; let pending = ''; let text = 'hello'; // what its Save as writes
   const reply = (structured: Record<string, unknown>) => ({ text: '', structured, isError: false });
   return {
     calls, win, stop: () => undefined,
@@ -25,7 +25,7 @@ function notepad(opts: { onRun?: (s: Step) => void | Promise<void>; elements?: u
       calls.push({ name, args });
       if (name === 'launch_app') { launched = true; return reply({ pid: 4242, windows: [win] }); }
       if (name === 'list_windows') return reply({ windows: launched ? [win, ...(dialogOpen ? [dlg] : [])] : [] });
-      if (name === 'get_window_state') return reply({ tree_markdown: '- Document "Text editor"\n- Button "Save"', elements: opts.elements ?? [] });
+      if (name === 'get_window_state') return reply({ tree_markdown: `- [1] Document "Text editor" [value=${JSON.stringify(text)} actions=[set_value]]\n- Button "Save"`, elements: opts.elements ?? [] });
       if (name === 'run_steps') {
         const steps = args.steps as Step[];
         for (const s of steps) {
@@ -33,6 +33,7 @@ function notepad(opts: { onRun?: (s: Step) => void | Promise<void>; elements?: u
           if (s.tool === 'set_value' && s.args.name === 'File name') pending = String(s.args.value);
           if (s.tool === 'click' && s.args.name === 'Save' && dialogOpen && pending) { fs.writeFileSync(pending, 'hello'); dialogOpen = false; win.title = `${path.basename(pending)} - Notepad`; }
           await opts.onRun?.(s);
+          if (s.tool === 'type_text') text += String(s.args.text);
         }
         return reply({ ok: true, steps: steps.map((_, i) => ({ index: i, ok: true })) });
       }
@@ -54,6 +55,7 @@ describe('active-document identity (audit defect 1)', () => {
     expect(documentPartOf('*Untitled - Notepad')).toBe('untitled');
     expect(documentPartOf('Notes - 2026 - draft.txt - Notepad')).toBe('notes - 2026 - draft.txt');
     expect(documentPartOf('Calculator')).toBeNull();
+    expect(documentPartOf('Downloads – Datei-Explorer')).toBe('downloads');
     expect(documentPartOf('Save As')).toBeNull();
   });
 

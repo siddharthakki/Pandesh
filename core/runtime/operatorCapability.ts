@@ -30,6 +30,7 @@ import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 import type { ImageInspector } from './localVisionInspector';
 import { changedFraction, checkLooksLike, decodePng, locateTarget } from './visualTarget';
 import { notePandeshProcess } from './pandeshProcesses';
+import { insertedBy, missingInFile, nativeWindowText, textArrived, treeShows, type TextControl, type TextTarget, type WindowText } from './windowText';
 import { CONSEQUENTIAL_CONTROL, clipboardRefusal, foundControlRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
 import { recordStartedChild } from './serviceLaunches';
 import { notAPublicPage } from '../domain/publicWebRead';
@@ -294,7 +295,8 @@ export function freshDocumentTitle(title: string, app: string): boolean {
  */
 export function documentPartOf(title: string): string | null {
   const t = String(title ?? '').replace(/^\*/, '').trim();
-  const m = /^(.*\S)\s[-–—]\s[^-–—]+$/.exec(t);
+  // German Windows writes "x – Datei-Explorer": the one app name with a hyphen of its own.
+  const m = /^(.*\S)\s[-–—]\s(?:[^-–—]+|Datei-Explorer)$/i.exec(t);
   return m ? m[1].trim().toLowerCase() : null;
 }
 
@@ -673,6 +675,10 @@ interface Grant { app: string; pid: number; exe: string; mainWindowId: number; u
    * Pandesh typed is still Pandesh's document.
    */
   typedHeads?: string[];
+  /** Text that was sent but that no read of the window could confirm: the next save is checked on disk against it. */
+  unconfirmed?: string[];
+  /** The file this window's document was last saved to or opened from, by Pandesh. */
+  filePath?: string;
 }
 
 export interface OperatorCapabilityOptions {
@@ -689,6 +695,10 @@ export interface OperatorCapabilityOptions {
   openFileInApp?: (exe: string, file: string) => void;
   /** Navigates the File Explorer window with this handle to a folder through the Windows shell (Build 326); injected in tests. */
   navigateExplorer?: (hwnd: number, folder: string) => Promise<boolean>;
+  /** The text controls and classic menus of a window as Windows knows them; injected in tests, off when a test brings its own driver. */
+  windowText?: WindowText;
+  /** Finds the File Explorer window that shows a folder (process, window class and the shell's own folder path); injected in tests. */
+  findExplorer?: (want: ExplorerWanted) => Promise<number | null>;
   /** Makes the item with exactly this name the only selected one in that Explorer window (UIA Select); injected in tests. */
   selectOnlyInExplorer?: (hwnd: number, name: string) => Promise<boolean>;
   /** Copies or moves one file or folder into a folder through the Windows shell (no clipboard); injected in tests. */
@@ -741,6 +751,39 @@ async function shellNavigateExplorer(hwnd: number, folder: string): Promise<bool
   if (process.platform !== 'win32' || !Number.isInteger(hwnd) || hwnd <= 0) return false;
   const ps = `$ErrorActionPreference='Stop'; $w = @((New-Object -ComObject Shell.Application).Windows()) | Where-Object { [int64]$_.HWND -eq ${hwnd} } | Select-Object -First 1; if ($w) { $w.Navigate2('${folder.replace(/'/g, "''")}'); 'ok' } else { 'none' }`;
   return /\bok\b/.test(await runPowerShell(ps));
+}
+
+/** Which Explorer window to look for: one that is not in `not`, or exactly `hwnd`. */
+export interface ExplorerWanted { folder: string; not?: number[]; hwnd?: number; timeoutMs: number }
+
+/**
+ * The File Explorer window that shows this folder, whatever the language of Windows: a top-level window of class CabinetWClass
+ * of an explorer.exe process, whose folder the shell itself reports (its title is "x - File Explorer" only on English Windows).
+ * Waits for it up to timeoutMs, inside one PowerShell process. Null when it does not come.
+ */
+async function shellFindExplorer(want: ExplorerWanted): Promise<number | null> {
+  if (process.platform !== 'win32') return null;
+  const q = (v: string) => `'${v.replace(/'/g, "''")}'`;
+  const ids = (list: number[]) => `@(${list.filter((n) => Number.isInteger(n) && n > 0).join(',')})`;
+  const ps = `$ErrorActionPreference='SilentlyContinue'
+Add-Type -Namespace PandeshFind -Name W -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);'
+$folder = ${q(path.resolve(want.folder))}.TrimEnd('\\'); $not = ${ids(want.not ?? [])}; $only = ${want.hwnd ? ids([want.hwnd]) : '@()'}
+$clock = [Diagnostics.Stopwatch]::StartNew(); $shell = New-Object -ComObject Shell.Application
+do {
+  foreach ($w in @($shell.Windows())) {
+    $h = [int64]$w.HWND
+    if ($not -contains $h -or ($only.Count -and $only -notcontains $h)) { continue }
+    $name = New-Object System.Text.StringBuilder 64; [void][PandeshFind.W]::GetClassNameW([IntPtr]$h, $name, 64)
+    if ($name.ToString() -ne 'CabinetWClass') { continue }
+    $p = [uint32]0; [void][PandeshFind.W]::GetWindowThreadProcessId([IntPtr]$h, [ref]$p)
+    if ((Get-Process -Id $p).ProcessName -ne 'explorer') { continue }
+    if ("$($w.Document.Folder.Self.Path)".TrimEnd('\\') -eq $folder) { "hwnd $h"; exit }
+  }
+  Start-Sleep -Milliseconds 200
+} while ($clock.ElapsedMilliseconds -lt ${Math.max(0, Math.floor(want.timeoutMs))})
+'none'`;
+  const m = /\bhwnd (\d+)/.exec(await runPowerShell(ps, want.timeoutMs + 15_000));
+  return m ? Number(m[1]) : null;
 }
 
 /** Apps that open a file given on their command line in a tab or window titled with its name (Build 326). */
@@ -969,6 +1012,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   const driver = options.driver ?? (bin ? new CuaDriverClient(bin) : null);
   const now = options.now ?? Date.now;
   const control = options.control ?? operatorControl;
+  const native = options.windowText ?? (driver instanceof CuaDriverClient ? nativeWindowText : null);
   const sandbox = path.join(options.dataDir ?? process.cwd(), 'operator-files');
   const visionDir = path.join(sandbox, 'vision');
   /** The window pictures the vision loop keeps as evidence are app data: kept 7 days, then removed when the folder is next used. */
@@ -1008,7 +1052,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     g.lastMainTitle = String(mainRow.title ?? '');
     // Besides that window only a dialog of the app counts (Save As, a save prompt titled just "Notepad"), never another document
     // window ("notes.txt - Notepad", "Downloads - File Explorer"), and for a Store app (ApplicationFrameHost) only its own window.
-    const documentWindow = (w: WindowRow) => /\s[-–—]\s[^-–—]+$/.test(String(w.title ?? '').trim());
+    const documentWindow = (w: WindowRow) => /\s[-–—]\s(?:[^-–—]+|Datei-Explorer)$/i.test(String(w.title ?? '').trim());
     const rows = all.filter((w) => Number(w.window_id) === g.mainWindowId || (!g.hosted && !g.usersWindows.has(Number(w.window_id)) && !documentWindow(w)));
     if (rows.length === 0) return `${g.app} is no longer running (or has no window); open it again with operate_open_app`;
     if (rows.some((w) => appKey(String(w.app_name ?? '')) !== appKey(g.exe))) return `the process of ${g.app} changed; open it again with operate_open_app`;
@@ -1236,9 +1280,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const before = new Set((await listExplorer()).map((w) => Number(w.window_id)));
     if (options.launchExplorer) options.launchExplorer(full);
     else { const child = spawn('explorer.exe', [full], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() }); child.on('error', () => undefined); child.unref(); }
-    const want = `${path.basename(full)} - File Explorer`.toLowerCase();
+    const hwnd = await (options.findExplorer ?? shellFindExplorer)({ folder: full, not: [...before], timeoutMs: 9000 });
     let win: WindowRow | undefined;
-    for (let i = 0; i < 30 && !win; i++) { await new Promise((r) => setTimeout(r, 300)); win = (await listExplorer()).find((w) => !before.has(Number(w.window_id)) && String(w.title ?? '').toLowerCase() === want); }
+    for (let i = 0; hwnd && i < 8 && !win; i++) { if (i) await new Promise((r) => setTimeout(r, 250)); win = (await listExplorer()).find((w) => Number(w.window_id) === hwnd && !before.has(hwnd)); }
     if (!win) return failure(`File Explorer did not show a new window for ${full} within 9 s`, 'operator_no_window');
     writeLedger([{ kind: 'window', pid: Number(win.pid), hwnd: Number(win.window_id), title: String(win.title ?? ''), exe: 'explorer.exe', source: 'operate_open_app' }]);
     await new Promise((r) => setTimeout(r, 800));
@@ -1274,7 +1318,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   async function explorerInPlaceEdit(pid: number, windowId: number, name: string, signal?: AbortSignal): Promise<string | null> {
     const r = await driver!.call('get_window_state', { pid, window_id: windowId, include_screenshot: false, tree_format: 'elements', max_elements: 800, timeout_ms: 6000 }, signal);
     const els = (r.structured.elements ?? []) as Array<{ element_token: string; role?: string; label?: string; value?: string }>;
-    const edits = els.filter((e) => String(e.role ?? '').toLowerCase() === 'edit' && !/address|search/i.test(String(e.label ?? '')) && String(e.value ?? '') === name);
+    const edits = els.filter((e) => String(e.role ?? '').toLowerCase() === 'edit' && !/address|search|adress|such/i.test(String(e.label ?? '')) && String(e.value ?? '') === name);
     return edits.length === 1 ? edits[0].element_token : null;
   }
 
@@ -1332,6 +1376,92 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     return top ?? liveWindow(g, signal);
   }
 
+  /** What a saved file lacks of the text that was sent without proof that it arrived; '' when nothing is missing. Asked once per save. */
+  function lostText(g: Grant, bytes: Buffer): string {
+    const open = g.unconfirmed ?? [];
+    if (!open.length) return '';
+    const missing = missingInFile(bytes, open);
+    if (missing === null) return ''; // not a text file: the text stays unconfirmed, and the lines say so
+    g.unconfirmed = [];
+    return missing.length ? `does NOT hold the text ${missing.map((t) => JSON.stringify(t.slice(0, 80))).join(', ')}: that text never arrived in the document. Put it in again, then save again` : '';
+  }
+
+  /** 'not_text': the key went to something that is not a text control (a list, a button), so there is no text to look for. */
+  type Sent = 'arrived' | 'lost' | 'unknown' | 'not_text';
+  /**
+   * Types into the window and finds out whether the text arrived. It goes to the text control's own handle (windowText.ts says
+   * why), after a bounded wait for that control; with no control and no focus anywhere nothing is sent, because it would be
+   * dropped. Proof, cheapest first: the editor as UI Automation shows it, the text appearing in the window's tree, the
+   * control's own text, the title's new "unsaved" mark. Text that provably did not arrive is sent once more, never otherwise.
+   */
+  async function typeText(g: Grant, win: WindowRow, text: string, send: (windowId: number) => Promise<DriverReply>, asKey: boolean, signal?: AbortSignal): Promise<{ reply: DriverReply | null; sent: Sent; refusal?: string; how?: string }> {
+    const windowId = Number(win.window_id);
+    const tree = async () => String((await driver!.call('get_window_state', { pid: g.pid, window_id: windowId, include_screenshot: false, max_elements: 120, timeout_ms: 4000 }, signal)).structured.tree_markdown ?? '');
+    const title = async () => String((await windowsOf(g.pid, signal)).find((w) => Number(w.window_id) === windowId)?.title ?? '');
+    const target: TextTarget | null = native ? await native.find(windowId, g.pid, asKey ? 0 : 2000).catch(() => null) : null;
+    if (target?.kind === 'password') return { reply: null, sent: 'lost', refusal: PASSWORD_REFUSAL };
+    if (asKey && !(target?.kind === 'control' && target.control.editor)) return { reply: await send(windowId), sent: 'not_text' };
+    const treeBefore = await tree();
+    const uiaBefore = editorValue(treeBefore);
+    if (target?.kind === 'none' && uiaBefore === null) return { reply: null, sent: 'lost', refusal: 'no text field in this window has the keyboard focus, so the text would be lost; nothing was typed. Name the field to type into (operate_read lists them), or use set_value on it' };
+    const control = target?.kind === 'control' ? target.control : null;
+    const titleBefore = await title();
+    const look = async (): Promise<{ sent: Sent; how?: string }> => {
+      const t = await tree();
+      const uia = textArrived(text, uiaBefore, editorValue(t));
+      if (uia) return { sent: 'arrived', how: 'read back from the window' };
+      if (uia === null && treeShows(text, treeBefore, t)) return { sent: 'arrived', how: 'the window shows it' };
+      if (control && control.text !== null) {
+        const held = textArrived(text, control.text, await settled(control).catch(() => null));
+        if (held !== null) return { sent: held ? 'arrived' : 'lost', how: 'read back from the text control' };
+      }
+      if (uia === false) return { sent: 'lost' };
+      return /^\*/.test(await title()) && !/^\*/.test(titleBefore) ? { sent: 'arrived', how: 'the window now marks its document as changed' } : { sent: 'unknown' };
+    };
+    // Characters arrive one by one: read until the text no longer changes.
+    const settled = async (c: TextControl): Promise<string | null> => {
+      let held = await native!.read(c, g.pid, c.text, 1500);
+      for (let k = 0; k < 5 && held !== null && held !== c.text; k++) { const next = await native!.read(c, g.pid, held, 200); if (next === held) break; held = next; }
+      return held;
+    };
+    let reply = await send(control?.hwnd ?? windowId);
+    if (reply.isError || reply.structured.ok === false) return { reply, sent: 'lost' };
+    let seen = await look();
+    if (seen.sent === 'lost' && control) {
+      // Sent again only when the control still holds exactly what it held before: nothing can end up in it twice.
+      const same = (await native!.read(control, g.pid, control.text, 0).catch(() => null)) === control.text;
+      if (same) { reply = await send(control.hwnd); if (!reply.isError && reply.structured.ok !== false) seen = await look(); }
+    }
+    return { reply, ...seen };
+  }
+
+  /** Whether the field a step named now shows its text: the driver read it back, or the window's tree has it in that field. */
+  async function fieldHolds(g: Grant, win: WindowRow, step: OperatorStep, message: string, signal?: AbortSignal): Promise<boolean> {
+    if (/read[- ]?back/i.test(message) && !/not verified|could not read/i.test(message)) return true;
+    const want = String(step.text ?? '').split(/\r?\n/)[0].trim().slice(0, 80);
+    if (!want) return true;
+    const r = await driver!.call('get_window_state', { pid: g.pid, window_id: Number(win.window_id), include_screenshot: false, ...(step.name ? { query: stepTarget(step).name } : {}), max_elements: 120, timeout_ms: 4000 }, signal);
+    return String(r.structured.tree_markdown ?? '').split('\n').some((row) => /value="|Document|Edit|ComboBox/.test(row) && row.replace(/\\(["\\])/g, '$1').includes(want));
+  }
+
+  const isPlainSave = (keys: string[] | undefined) => { const k = (keys ?? []).map((x) => String(x).toLowerCase()); return k.length === 2 && k.includes('s') && k.some((x) => x === 'ctrl' || x === 'control'); };
+  const stampOf = (file: string): string => { try { const s = fs.statSync(file); return `${s.mtimeMs}|${s.size}`; } catch { return 'missing'; } };
+  /** After Ctrl+S on a document whose file is known: whether that file was written, and what it holds. */
+  async function savedByKey(g: Grant, windowId: number, was: { file: string; before: string; marked: boolean }, signal?: AbortSignal): Promise<{ ok: boolean; note: string }> {
+    let written = false; let marked = was.marked;
+    for (let k = 0; k < 14 && !written; k++) {
+      if (k) await new Promise((r) => setTimeout(r, 250));
+      written = stampOf(was.file) !== was.before;
+      marked = /^\*/.test(String((await windowsOf(g.pid, signal)).find((w) => Number(w.window_id) === windowId)?.title ?? ''));
+      if (!was.marked && !g.unconfirmed?.length && k >= 3) break;
+    }
+    if (!written && (was.marked || marked || g.unconfirmed?.length)) return { ok: false, note: `${was.file} was NOT written: it is on disk as it was before` };
+    const bytes = fs.existsSync(was.file) ? fs.readFileSync(was.file) : Buffer.alloc(0);
+    const lost = lostText(g, bytes);
+    if (lost) return { ok: false, note: `${was.file} was saved, but it ${lost}` };
+    return { ok: true, note: written ? `saved; on disk: ${bytes.length} bytes${bytes.subarray(0, 4096).includes(0) ? '' : `, content "${bytes.toString('utf8').slice(0, 200)}"`}` : `nothing was waiting to be saved; ${was.file} is unchanged` };
+  }
+
   async function saveAs(g: Grant, target: string, signal?: AbortSignal, allowReplace = false): Promise<{ ok: boolean; note: string }> {
     const ours = async () => (await windowsOf(g.pid, signal)).filter((w) => !g.usersWindows.has(Number(w.window_id)));
     const isDialog = (w: WindowRow) => /^(?:save as|speichern unter)$/i.test(String(w.title ?? '').trim());
@@ -1341,7 +1471,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (!dialog) {
       const win = await documentWindow(g, signal);
       if (typeof win === 'string') return { ok: false, note: win };
-      const opened = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }, { tool: 'click', args: { role: 'menuitem', name: 'Save as' } }] }, signal, 30_000);
+      // A classic menu does not open by a click while another window is in front (measured 2026-12-23): its command is sent instead.
+      const byCommand = await native?.menuCommand(Number(win.window_id), g.pid, 'Save as').catch(() => false);
+      const opened: DriverReply = byCommand ? { text: '', structured: { ok: true }, isError: false }
+        : await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }, { tool: 'click', args: { role: 'menuitem', name: 'Save as' } }] }, signal, 30_000);
       for (let k = 0; k < 20 && !dialog && !(opened.isError || opened.structured.ok === false); k++) { await wait(250); dialog = (await ours()).find(isDialog); }
       // Windows 11 Paint (round 2, 2026-12-13): its File menu opens in a separate "PopupHost" window of the app, and "Save as" there
       // is a submenu of formats ("PNG picture", ...) in another popup. Follow it: Save as, then the format of the target's extension.
@@ -1400,6 +1533,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
       if (fs.existsSync(target) && !wins.some(isDialog)) {
         const b = fs.readFileSync(target);
+        g.filePath = target;
+        const lost = lostText(g, b);
+        if (lost) return { ok: false, note: `${target} was saved, but it ${lost}` };
         if (b.length === 0) return { ok: false, note: `${target} was saved EMPTY (0 bytes): the document had no text. Put the text in the document, then save it again with operate_send {action: "save_as"} (replacing a file asks the user)` };
         return { ok: true, note: `saved through the app's Save as dialog; on disk: ${b.length} bytes, ${b.subarray(0, 4096).includes(0) ? `a binary file (${b.subarray(0, 8).toString('latin1').includes('PNG') ? 'PNG image' : 'not text'})` : `content "${b.toString('utf8').slice(0, 200)}"`}. To reopen it in the app and check what the app shows, use operate_act with one step {action: "open_file", text: "${target.replace(/\\/g, "\\\\")}"}` };
       }
@@ -1421,7 +1557,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (!dialog) {
       const win = await documentWindow(g, signal);
       if (typeof win === 'string') return { ok: false, note: win };
-      const opened = await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }, { tool: 'click', args: { role: 'menuitem', name: 'Open' } }] }, signal, 30_000);
+      const byCommand = await native?.menuCommand(Number(win.window_id), g.pid, 'Open').catch(() => false);
+      const opened: DriverReply = byCommand ? { text: '', structured: { ok: true }, isError: false }
+        : await driver!.call('run_steps', { pid: g.pid, window_id: win.window_id, steps: [{ tool: 'click', args: { role: 'menuitem', name: 'File' } }, { tool: 'click', args: { role: 'menuitem', name: 'Open' } }] }, signal, 30_000);
       for (let k = 0; k < 20 && !dialog; k++) { await wait(250); dialog = (await ours()).find(isDialog); }
       if (!dialog) return { ok: false, note: `no Open dialog appeared (File > Open in "${String(win.title ?? '')}": ${opened.isError || opened.structured.ok === false ? opened.text.slice(0, 200) : 'clicked'})` };
     }
@@ -1440,12 +1578,15 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const wins = await ours();
       if (wins.some(isDialog)) continue;
       // Notepad opens the file as a tab of its window (title "name - Notepad"), the app's own new window, or a window that was ours.
-      const shown = [...wins].sort((a, b) => Number(b.z_index ?? -1) - Number(a.z_index ?? -1)).find((w) => String(w.title ?? '').toLowerCase().startsWith(base));
+      const shown = [...wins].sort((a, b) => Number(b.z_index ?? -1) - Number(a.z_index ?? -1)).find((w) => String(w.title ?? '').toLowerCase().startsWith(base) || path.win32.basename(documentPartOf(String(w.title ?? '')) ?? '') === base);
       if (!shown) continue;
       // A new window of this app that opened for the file is the app's, not the user's: operate it from now on.
       if (!before.has(Number(shown.window_id))) g.usersWindows.delete(Number(shown.window_id));
       const tree = String((await driver!.call('get_window_state', { pid: g.pid, window_id: shown.window_id, include_screenshot: false, max_elements: 120, timeout_ms: 4000 }, signal)).structured.tree_markdown ?? '');
-      const text = editorValue(tree);
+      g.filePath = target;
+      g.unconfirmed = [];
+      const target0 = editorValue(tree) === null ? await native?.find(Number(shown.window_id), g.pid, 500).catch(() => null) : null;
+      const text = editorValue(tree) ?? (target0?.kind === 'control' ? target0.control.text : null);
       const disk = fs.readFileSync(target, 'utf8');
       return text === null
         ? { ok: true, note: `reopened in the app (window "${String(shown.title ?? '')}"); its text could not be read back` }
@@ -1688,6 +1829,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const visionModels = new Set<string>();
     const noteVisual = (v: VisualOutcome) => { visualChecks.push(...v.checks); if (v.model) visionModels.add(v.model); if (v.expectMet !== undefined) visualExpect = (visualExpect ?? true) && v.expectMet; };
     const target = (s: OperatorStep) => stepTarget(s);
+    // A key combination in the background is dropped by classic apps, which ask Windows which keys are held (measured 2026-12-23:
+    // ctrl+s answered "Pressed" and saved nothing). The driver brings Pandesh's own window forward for it, puts the person's
+    // window back, and sends nothing when Windows does not let the window come forward.
+    const chord = (keys: string[]) => ({ tool: 'hotkey', args: { keys, ...(native && keys.length > 1 ? { delivery_mode: 'foreground' } : {}) } });
     const toDriver = (s: OperatorStep) => {
       switch (s.action) {
         case 'click': return { tool: 'click', args: target(s) };
@@ -1697,9 +1842,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         // "^s" / ["ctrl","s"] given to a key step is a shortcut (run 2026-12-03: an empty key name failed every save).
         case 'key': {
           const combo = s.keys?.length ? s.keys : /^[\^+%]/.test(String(s.key ?? '')) ? shortcutKeys(String(s.key)) : null;
-          return combo ? { tool: 'hotkey', args: { keys: combo } } : { tool: 'press_key', args: { key: String(s.key ?? s.text ?? '') } };
+          return combo ? chord(combo) : { tool: 'press_key', args: { key: String(s.key ?? s.text ?? '') } };
         }
-        case 'hotkey': return { tool: 'hotkey', args: { keys: s.keys ?? [] } };
+        case 'hotkey': return chord(s.keys ?? []);
         default: return { tool: 'scroll', args: { direction: s.direction === 'up' ? 'up' : 'down' } };
       }
     };
@@ -1711,6 +1856,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let observed = '';
     let ok = true;
     let justSaved = false;
+    /** Steps whose text was sent without proof that it arrived. */
+    const unproven: string[] = [];
     // null until a Tab / Enter step reads where the focus went; a typed step with no control named uses it.
     let focusPassword: boolean | null = null;
     for (let i = 0; i < steps.length; i++) {
@@ -1784,12 +1931,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (!path.isAbsolute(String(st.text ?? '').trim()) || !roots.some((r) => dest.toLowerCase() === r || dest.toLowerCase().startsWith(r + path.sep))) { lines.push(`FAILED: ${describeStep(st)} — Pandesh's File Explorer goes only to folders inside ${roots.join(' or ')}`); ok = false; break; }
         if (!fs.existsSync(dest) || !fs.statSync(dest).isDirectory()) { lines.push(`FAILED: ${describeStep(st)} — "${dest}" is not an existing folder`); ok = false; break; }
         const winId = Number(win.window_id);
-        const addressBar = async () => (((await driver!.call('get_window_state', { pid: g.pid, window_id: winId, include_screenshot: false, tree_format: 'elements', max_elements: 800, timeout_ms: 6000 }, ctx?.signal)).structured.elements ?? []) as Array<{ element_token: string; role?: string; label?: string }>).find((e) => String(e.role ?? '').toLowerCase() === 'edit' && /^address bar$/i.test(String(e.label ?? '')));
-        const want = `${path.basename(dest)} - File Explorer`.toLowerCase();
+        const addressBar = async () => (((await driver!.call('get_window_state', { pid: g.pid, window_id: winId, include_screenshot: false, tree_format: 'elements', max_elements: 800, timeout_ms: 6000 }, ctx?.signal)).structured.elements ?? []) as Array<{ element_token: string; role?: string; label?: string }>).find((e) => String(e.role ?? '').toLowerCase() === 'edit' && /^(?:address bar|adressleiste)$/i.test(String(e.label ?? '')));
+        // The shell says which folder the window shows; its title is in the language of Windows.
+        const shows = async () => (await (options.findExplorer ?? shellFindExplorer)({ folder: dest, hwnd: winId, timeoutMs: 4800 })) === winId;
         let there = false;
         let noBar = false;
         if (await (options.navigateExplorer ?? shellNavigateExplorer)(winId, dest).catch(() => false)) {
-          for (let k = 0; k < 16 && !there; k++) { await new Promise((res) => setTimeout(res, 300)); const w2 = await liveWindow(g, ctx?.signal); there = typeof w2 !== 'string' && String(w2.title ?? '').toLowerCase() === want; }
+          there = await shows();
         }
         // The Address Bar can open its suggestion list instead of going there (chat run 2026-12-13): close it and try once more.
         for (let attempt = 0; attempt < 2 && !there; attempt++) {
@@ -1800,14 +1948,15 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           await driver!.call('set_value', { element_token: bar.element_token, value: dest }, ctx?.signal);
           const bar2 = await addressBar();
           if (bar2) await driver!.call('press_key', { element_token: bar2.element_token, key: 'return' }, ctx?.signal);
-          for (let k = 0; k < 16 && !there; k++) { await new Promise((res) => setTimeout(res, 300)); const w2 = await liveWindow(g, ctx?.signal); there = typeof w2 !== 'string' && String(w2.title ?? '').toLowerCase() === want; }
+          there = await shows();
         }
         if (!there && noBar) { lines.push(`FAILED: ${describeStep(st)} — File Explorer shows no Address Bar`); ok = false; break; }
         if (!there) { lines.push(`FAILED: ${describeStep(st)} — the window did not change to ${dest}`); ok = false; break; }
         g.folder = dest;
         await retitle(g, ctx?.signal);
         // The scratch stop closes this window by its title: record the new one.
-        writeLedger([{ kind: 'window', pid: g.pid, hwnd: winId, title: `${path.basename(dest)} - File Explorer`, exe: 'explorer.exe', source: 'operate_act' }]);
+        await liveWindow(g, ctx?.signal);
+        writeLedger([{ kind: 'window', pid: g.pid, hwnd: winId, title: g.lastMainTitle || path.basename(dest), exe: 'explorer.exe', source: 'operate_act' }]);
         lines.push(`done: File Explorer now shows ${dest}`);
         continue;
       }
@@ -1816,13 +1965,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (st.action === 'click') { lines.push(`FAILED: ${describeStep(st)} — a click on a file in File Explorer opens it; use {action: "select", name: "${st.name ?? ''}"}`); ok = false; break; }
         const wantName = String(st.name ?? (st.action === 'select' ? st.text : '') ?? '').trim();
         const items = await explorerItems(g.pid, Number(win.window_id), ctx?.signal);
-        const item = items.find((x) => x.name === wantName) ?? items.find((x) => x.name.toLowerCase() === wantName.toLowerCase());
+        let item = items.find((x) => x.name === wantName) ?? items.find((x) => x.name.toLowerCase() === wantName.toLowerCase());
         if (!item) { lines.push(`FAILED: ${describeStep(st)} — no file named exactly "${wantName}" here; the folder lists: ${items.map((x) => `"${x.name}"`).slice(0, 30).join(', ')}`); ok = false; break; }
         if (st.action === 'select') {
           // Build 326 (live T04 shape): Space ADDS the file to what is already selected (the folder just renamed stayed
           // selected), so Cut would have taken both; posted Ctrl+Space does not toggle. With anything else selected, UI
           // Automation's SelectionItem.Select replaces the selection with this one item (it never opens it).
-          const othersSelected = items.some((x) => x.selected && x.token !== item.token);
+          const othersSelected = items.some((x) => x.selected && x.token !== item!.token);
           if (othersSelected) await (options.selectOnlyInExplorer ?? uiaSelectOnly)(Number(win.window_id), item.name).catch(() => false);
           else if (!item.selected) await driver!.call('press_key', { element_token: item.token, key: 'space' }, ctx?.signal);
           const after = await explorerItems(g.pid, Number(win.window_id), ctx?.signal);
@@ -1840,14 +1989,33 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         let inPlace: string | null = null;
         if (!item.editToken) inPlace = await explorerInPlaceEdit(g.pid, Number(win.window_id), item.name, ctx?.signal);
         if (!item.editToken && !inPlace) { lines.push(`FAILED: ${describeStep(st)} — File Explorer shows no Name field for it`); ok = false; break; }
+        const oldName = item.name;
+        // Explorer renames EVERY selected file at once ("name (1)", "name (2)"), and a file just renamed stays selected
+        // (isolated desktop, 2026-12-23: the fourth rename also renamed two finished files). Only this one may be selected.
+        if (!inPlace && items.some((x) => x.selected && x.name !== oldName)) {
+          await (options.selectOnlyInExplorer ?? uiaSelectOnly)(Number(win.window_id), oldName).catch(() => false);
+          const again = await explorerItems(g.pid, Number(win.window_id), ctx?.signal);
+          const others = again.filter((x) => x.selected && x.name !== oldName).map((x) => `"${x.name}"`);
+          const same = again.find((x) => x.name === oldName);
+          if (others.length || !same?.editToken) { lines.push(`FAILED: ${describeStep(st)} — ${others.length ? `${others.join(', ')} would be renamed as well (also selected)` : 'File Explorer shows no Name field for it'}; nothing was renamed`); ok = false; break; }
+          item = same;
+        }
+        const inFolder = () => { try { return g.folder ? fs.readdirSync(g.folder) : null; } catch { return null; } };
+        const namesBefore = inFolder();
         if (inPlace) {
           await driver!.call('set_value', { element_token: inPlace, value: newName }, ctx?.signal);
           await driver!.call('press_key', { element_token: inPlace, key: 'return' }, ctx?.signal);
         } else await driver!.call('set_value', { element_token: item.editToken!, value: newName }, ctx?.signal);
         let renamed = false;
-        for (let k = 0; k < 10 && !renamed; k++) { await new Promise((res) => setTimeout(res, 300)); const now2 = await explorerItems(g.pid, Number(win.window_id), ctx?.signal); renamed = now2.some((x) => x.name === newName) && !now2.some((x) => x.name === item.name); }
+        for (let k = 0; k < 10 && !renamed; k++) { await new Promise((res) => setTimeout(res, 300)); const now2 = await explorerItems(g.pid, Number(win.window_id), ctx?.signal); renamed = now2.some((x) => x.name === newName) && !now2.some((x) => x.name === oldName); }
+        // The folder on disk decides: exactly this one name changed, and no other.
+        const namesAfter = inFolder();
+        if (namesBefore && namesAfter) {
+          const gone = namesBefore.filter((n) => !namesAfter.includes(n)); const came = namesAfter.filter((n) => !namesBefore.includes(n));
+          if (gone.length > 1 || came.length > 1) { lines.push(`FAILED: ${describeStep(st)} — more than one name changed: ${gone.join(', ')} became ${came.join(', ')}. Tell the user, and rename them back`); ok = false; break; }
+        }
         if (!renamed) { lines.push(`FAILED: ${describeStep(st)} — File Explorer does not show "${newName}" (the rename did not happen)`); ok = false; break; }
-        lines.push(`done: rename "${item.name}" to "${newName}" in ${g.folder ?? String(win.title ?? '')} (File Explorer now lists "${newName}")`);
+        lines.push(`done: rename "${oldName}" to "${newName}" in ${g.folder ?? String(win.title ?? '')} (File Explorer now lists "${newName}")`);
         continue;
       }
       // Text with no control named, that is not a file path, while a Save as / Open dialog is in front: it is meant for the
@@ -1965,11 +2133,37 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const pathHere = !steps[i].name && ds.tool === 'type_text' && SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim()) && !/ - /.test(String(win.title ?? ''));
       if (pathHere) ds = { tool: 'set_value', args: { role: 'edit', name: 'File name', value: String(steps[i].text ?? '').trim() } };
       const last = i === steps.length - 1;
-      const run = (d: { tool: string; args: Record<string, unknown> }) => driver!.call('run_steps', { pid: g.pid, window_id: (win as WindowRow).window_id, steps: [d], ...(last ? { observe: { include_screenshot: false, max_elements: 120 } } : {}) }, ctx?.signal, 60_000);
+      const run = (d: { tool: string; args: Record<string, unknown> }, windowId = Number((win as WindowRow).window_id)) => driver!.call('run_steps', { pid: g.pid, window_id: windowId, steps: [d], ...(last && windowId === Number((win as WindowRow).window_id) ? { observe: { include_screenshot: false, max_elements: 120 } } : {}) }, ctx?.signal, 60_000);
       // A chord being sent: if Stop lands in the middle, its modifiers are released afterwards.
       held.mods = ds.tool === 'hotkey' ? ((ds.args as { keys?: string[] }).keys ?? []).map(String) : [];
-      let r = await run(ds);
+      // Text with no field named goes to the window's text control, and so do Enter and single characters pressed as keys.
+      const keyText = ds.tool === 'press_key' ? insertedBy(String((ds.args as { key?: string }).key ?? '')) : null;
+      // Ctrl+S means the document, also while a search or replace box of the app is in front of it.
+      if (ds.tool === 'hotkey' && g.filePath && isPlainSave((ds.args as { keys?: string[] }).keys) && Number(win.window_id) !== g.mainWindowId) {
+        win = (await windowsOf(g.pid, ctx?.signal)).find((w) => Number(w.window_id) === g.mainWindowId) ?? win;
+      }
+      const saving = ds.tool === 'hotkey' && isPlainSave((ds.args as { keys?: string[] }).keys) && g.filePath ? { file: g.filePath, before: stampOf(g.filePath), marked: /^\*/.test(String(win.title ?? '')) } : null;
+      const typedText = ds.tool === 'type_text' && !steps[i].name ? String(steps[i].text ?? '') : keyText;
+      let proof: { sent: Sent; how?: string } | null = null;
+      let r: DriverReply;
+      if (saving && await native?.menuCommand(Number(win.window_id), g.pid, 'Save').catch(() => false)) {
+        r = { text: 'saved by its menu command', structured: { ok: true }, isError: false }; // no need to come forward
+      } else if (typedText && (ds.tool === 'type_text' || (keyText !== null && native && / - /.test(String(win.title ?? '')) && !isExplorerWindow(g)))) {
+        const typed = await typeText(g, win, typedText, (windowId) => run(ds, windowId), keyText !== null, ctx?.signal);
+        if (!typed.reply) { lines.push(`FAILED: ${describeStep(steps[i])} — ${typed.refusal}`); observed = 'nothing was typed'; ok = false; break; }
+        r = typed.reply;
+        proof = typed.sent === 'not_text' ? null : { sent: typed.sent, how: typed.how };
+      } else if (ds.tool === 'press_key' && native && / - /.test(String(win.title ?? '')) && !isExplorerWindow(g)) {
+        // Arrow keys, Home, Delete and the like belong to the text control too, else they are dropped as text is.
+        const at = await native.find(Number(win.window_id), g.pid, 0).catch(() => null);
+        r = await run(ds, at?.kind === 'control' ? at.control.hwnd : undefined);
+      } else r = await run(ds);
       held.mods = [];
+      // Sent to the control itself: what the whole window shows is read separately.
+      if (last && !r.structured.observation && (proof || ds.tool === 'press_key')) {
+        const w = await driver!.call('get_window_state', { pid: g.pid, window_id: Number(win.window_id), include_screenshot: false, max_elements: 120, timeout_ms: 4000 }, ctx?.signal);
+        r = { ...r, structured: { ...r.structured, observation: { title: win.title, tree_markdown: w.structured.tree_markdown } } };
+      }
       let stepOk = !r.isError && r.structured.ok !== false;
       let message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
       if (pathHere && !stepOk) {
@@ -1987,7 +2181,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         stepOk = !r.isError && r.structured.ok !== false;
         message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
       }
-      const notFound = !stepOk && /no (?:element|\w+) "/.test(message);
+      let notFound = !stepOk && /no (?:element|\w+) "/.test(message);
+      // An item of a classic menu: the menu did not open behind the person's window, so the item is not there to click.
+      if (notFound && ds.tool === 'click' && steps[i].name && (!steps[i].role || /menu/i.test(String(steps[i].role))) && await native?.menuCommand(Number(win.window_id), g.pid, String(steps[i].name)).catch(() => false)) {
+        stepOk = true; notFound = false; message = 'run as a menu command';
+      }
       // A menu popup in front (File menu left open) is not where the next step belongs: try the step once on the document window
       // (pass P, 2026-12-13: every later "click File" went to the open popup and failed).
       // When the popup already holds the next step's target, the menu this step opens is the one already open: it is done, and
@@ -2019,9 +2217,10 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           if (editorValue(tree) !== null) {
             win = doc;
             ds = { tool: 'type_text', args: { text: String(steps[i].text ?? '') } };
-            r = await run(ds);
-            stepOk = !r.isError && r.structured.ok !== false;
-            message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
+            const typed = await typeText(g, win, String(steps[i].text ?? ''), (windowId) => run(ds, windowId), false, ctx?.signal);
+            if (typed.reply) { r = typed.reply; proof = { sent: typed.sent, how: typed.how }; }
+            stepOk = Boolean(typed.reply) && !r.isError && r.structured.ok !== false;
+            message = typed.refusal ?? String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
             editorFallback = true;
           }
         }
@@ -2029,7 +2228,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       // "done" is not "typed": background keystrokes can be dropped by an app (Notepad's editor) and still report success.
       // Read the editor back; an empty editor is filled through its value, a non-empty one is never replaced.
       // Not for a dialog (its title has no "document - App" form) or a file path: reading a Save dialog between the path and Enter changes what it saves.
-      if (stepOk && ds.tool === 'type_text' && (!steps[i].name || editorFallback) && / - /.test(String(win.title ?? '')) && !SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim())) {
+      if (stepOk && proof?.sent !== 'arrived' && ds.tool === 'type_text' && (!steps[i].name || editorFallback) && / - /.test(String(win.title ?? '')) && !SAVE_PATH_TEXT.test(String(steps[i].text ?? '').trim())) {
         const typed = String(steps[i].text ?? '');
         const readEditor = async () => editorValue(String((await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_screenshot: false, max_elements: 120, timeout_ms: 4000 }, ctx?.signal)).structured.tree_markdown ?? ''));
         let shown = await readEditor();
@@ -2037,6 +2236,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           if (shown === '') {
             await run({ tool: 'set_value', args: { role: 'document', value: typed } });
             shown = await readEditor();
+            if (shown !== null && shown.includes(typed.slice(0, 40))) proof = { sent: 'arrived', how: 'read back from the window' };
           }
           if (shown === null || !shown.includes(typed.slice(0, 40))) { stepOk = false; message = `the typed text did not appear in the window (the editor shows ${shown === null ? 'nothing readable' : `"${shown.slice(0, 80)}"`}); nothing was saved or changed`; }
         }
@@ -2051,6 +2251,24 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         observed = v.observed;
         if (!v.ok) { ok = false; break; }
         continue;
+      }
+      if (stepOk && proof?.sent === 'lost') { stepOk = false; message = 'the text did not arrive in the window (read back after sending it twice)'; }
+      // A named field: the driver says when it read the value back; else the window is asked. "ok" from the driver only means sent.
+      if (stepOk && !proof && (ds.tool === 'set_value' || ds.tool === 'type_text')) proof = { sent: await fieldHolds(g, win, steps[i], message, ctx?.signal) ? 'arrived' : 'unknown' };
+      if (stepOk && proof?.sent === 'unknown') {
+        const text = String(typedText ?? steps[i].text ?? '');
+        if (/ - /.test(String(win.title ?? '')) && text.trim()) g.unconfirmed = [...(g.unconfirmed ?? []), text].slice(-20);
+        unproven.push(describeStep(steps[i]));
+        lines.push(`SENT, but not confirmed that it arrived: ${describeStep(steps[i])}`);
+        observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
+        continue;
+      }
+      // Ctrl+S on a document Pandesh saved or opened: what is on disk now, not what the key press reported.
+      if (stepOk && saving) {
+        const saved = await savedByKey(g, Number(win.window_id), saving, ctx?.signal);
+        if (saved.ok) justSaved = true; else { stepOk = false; }
+        message = saved.note;
+        if (saved.ok) { lines.push(`done: ${describeStep(steps[i])} — ${saved.note}`); observed = saved.note; continue; }
       }
       lines.push(`${stepOk ? 'done' : 'FAILED'}: ${describeStep(steps[i])}${stepOk ? (menuAlreadyOpen ? ' (the menu was already open)' : '') : ` — ${message.slice(0, 200)}`}`);
       observed = r.structured.observation ? JSON.stringify(r.structured.observation).slice(0, 4000) : r.text.slice(-4000);
@@ -2090,10 +2308,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       try { const b = fs.readFileSync(real); return `File check: ${real} exists, ${b.length} bytes, content "${b.toString('utf8').slice(0, 200)}"`; } catch { return `File check: ${real} does NOT exist on disk (the save did not happen)`; }
     });
     const dialog = await frontDialogNote(g, startIds, ctx?.signal).catch(() => '');
-    const output = `${[...lines, ...fileChecks].join('\n')}\nWhat the window shows now:\n${untrusted(observed)}${dialog}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
+    const open = unproven.length && g.unconfirmed?.length ? ['NOT CONFIRMED: the app does not let its text be read, so do not say the text is there until the saved file shows it (a save_as step checks the file for it).'] : [];
+    const output = `${[...lines, ...fileChecks, ...open].join('\n')}\nWhat the window shows now:\n${untrusted(observed)}${dialog}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
     const models = [...visionModels];
     const visual = visualChecks.length
-      ? { verification: { ok: ok && visualChecks.every((c) => c.ok || /window changed/.test(c.name)), checks: visualChecks, ...(visualExpect !== undefined ? { coversObjective: visualExpect } : {}), ...(visualExpect === false ? { detail: 'CLICKED, BUT NOT AS EXPECTED: the window after the click does not show what was expected' } : {}) } }
+      ? { verification: { ok: ok && visualChecks.every((c) => c.ok || /window changed/.test(c.name)), checks: visualChecks, ...(visualExpect !== undefined ? { coversObjective: visualExpect && !unproven.length } : {}), ...(visualExpect === false ? { detail: 'CLICKED, BUT NOT AS EXPECTED: the window after the click does not show what was expected' } : {}) } }
       : {};
     const norm = { app: g.app, steps: steps.map(describeStep), ...(models.length ? { visionModel: models.join(', ') } : {}) };
     return ok
@@ -2177,7 +2396,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     bing: 'https://www.bing.com/search?q=',
     duckduckgo: 'https://duckduckgo.com/?q=',
   };
-  const CHROME_EXE = ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'];
+  // Pandesh's own browser window (always its own profile): Chrome, or Edge on a PC without Chrome. Edge's title has a
+  // zero-width space in its name.
+  const OWN_BROWSERS = [
+    { image: 'chrome.exe', title: / - Google Chrome$/, exe: ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe'] },
+    { image: 'msedge.exe', title: / - Microsoft\u200b? ?Edge$/, exe: ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'] },
+  ].map((b) => ({ ...b, found: b.exe.find((p) => fs.existsSync(p)) }));
+  const ownBrowser = OWN_BROWSERS.find((b) => b.found) ?? null;
   const testProfile = (): string => { const p = process.env.PANDESH_OPERATOR_CHROME_PROFILE?.trim(); return p && path.isAbsolute(p) ? p : path.join(options.dataDir ?? process.cwd(), 'operator-chrome-profile'); };
 
   /** One line per element that has a name or value: `[p1:12] link "Title" -> href`. Nameless containers are skipped. */
@@ -2228,7 +2453,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   function testChromePids(profile: string): number[] {
     if (options.chromePids) return options.chromePids(profile);
     if (process.platform !== 'win32') return [];
-    const ps = `Get-CimInstance Win32_Process -Filter "Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${profile.replace(/'/g, "''")}') -and -not $_.CommandLine.Contains('--type=') } | ForEach-Object { $_.ProcessId }`;
+    const ps = `Get-CimInstance Win32_Process -Filter "Name='${ownBrowser?.image ?? 'chrome.exe'}'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${profile.replace(/'/g, "''")}') -and -not $_.CommandLine.Contains('--type=') } | ForEach-Object { $_.ProcessId }`;
     const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(ps, 'utf16le').toString('base64')], { windowsHide: true, encoding: 'utf8', timeout: 20_000 });
     return String(r.stdout ?? '').split(/\s+/).map(Number).filter((n) => n > 0);
   }
@@ -2274,8 +2499,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const url = String((call.arguments as Record<string, unknown>)?.url ?? '').trim();
     const site = siteOf(url);
     if (!site) return failure('give a full http(s) address', 'invalid_arguments');
-    const exe = CHROME_EXE.find((p) => fs.existsSync(p));
-    if (!exe) return failure('Google Chrome is not installed in its usual place', 'operator_browser_unavailable');
+    const exe = ownBrowser?.found;
+    if (!exe) return failure('neither Google Chrome nor Microsoft Edge is installed in its usual place', 'operator_browser_unavailable');
     const profile = testProfile();
     const key = ctx?.correlationId ?? 'default';
     const prior = chromeTabs.get(key);
@@ -2285,7 +2510,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       // reaches it there). Only its browser windows ("<page> - Google Chrome"): a run on 2026-12-13 also listed 7 passing
       // popups and helper windows of that process, and each refused attach cost 5 s.
       const rows: WindowRow[] = [];
-      for (const pid of testChromePids(profile)) rows.push(...(((await driver!.call('list_windows', { pid, on_screen_only: false }, ctx?.signal)).structured.windows ?? []) as WindowRow[]).filter((w) => Number(w.pid) === pid && / - Google Chrome$/.test(String(w.title ?? ''))));
+      for (const pid of testChromePids(profile)) rows.push(...(((await driver!.call('list_windows', { pid, on_screen_only: false }, ctx?.signal)).structured.windows ?? []) as WindowRow[]).filter((w) => Number(w.pid) === pid && ownBrowser!.title.test(String(w.title ?? ''))));
       return rows;
     };
     const beforeWins = await candidateWindows();
@@ -2309,7 +2534,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (profile && beforeWins.length === 0) {
       // Pandesh started this Chrome: record its main process for the scratch stop (the test profile's processes only).
       for (let i = 0; i < 20 && testChromePids(profile).length === 0; i++) await new Promise((r) => setTimeout(r, 300));
-      for (const pid of testChromePids(profile)) recordLaunchedProcess({ pid, exe: 'chrome.exe', launchStartedMs: launchedAt, role: 'app' });
+      for (const pid of testChromePids(profile)) recordLaunchedProcess({ pid, exe: ownBrowser!.image, launchStartedMs: launchedAt, role: 'app' });
     }
     let found: { win: WindowRow; targetId: string; tab: TabRow; all: TabRow[] } | null = null;
     let unclear = '';

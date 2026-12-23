@@ -1,0 +1,74 @@
+{
+  "name": "note-write",
+  "kind": "scripted",
+  "timeLimitS": 300,
+  "request": "Open Notepad++, write a note with two lines, \"Dentist on Thursday at 10:30\" and \"Bring the insurance card\", and save it as {{workspace}}\\dentist.txt",
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "notepad++"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "type",
+              "text": "Dentist on Thursday at 10:30\nBring the insurance card"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "save_as",
+              "text": "{{workspace}}\\dentist.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "The note is saved as dentist.txt."
+    }
+  ],
+  "check": [
+    {
+      "file": "dentist.txt",
+      "equals": "Dentist on Thursday at 10:30\nBring the insurance card"
+    },
+    {
+      "tree": [
+        "dentist.txt"
+      ]
+    }
+  ],
+  "wrong": {
+    "what": "the second line is missing",
+    "files": {
+      "dentist.txt": "Dentist on Thursday at 10:30"
+    }
+  }
+}

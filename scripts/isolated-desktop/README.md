@@ -6,10 +6,11 @@ Live computer-use tests never run on a person's own desktop.
 ```
 node scripts/isolated-desktop/run.mjs scripts/isolated-desktop/tasks/editor-save.json
 node scripts/isolated-desktop/run.mjs --stop     # closes a sandbox an earlier run left open, and only that one
+node scripts/isolated-desktop/batch.mjs          # says which tasks a real model would get; --start runs them
 ```
 
 A run takes about 25 seconds plus the task (45 with the switch to English). The last lines say PASS or FAIL and where
-`evidence.json` is. The run folder also holds a screenshot, the logs and the files the task made. The ten newest runs are kept.
+`evidence.json` is. The run folder also holds a screenshot, the logs and the files the task made. The 60 newest runs are kept.
 
 ## What it needs
 
@@ -26,7 +27,9 @@ A run takes about 25 seconds plus the task (45 with the switch to English). The 
    Reading, clicking, typing and screenshots work while it is minimized. Do not close it during a run.
 4. The sandbox starts in the language of the Windows image. Pandesh looks for English window titles, so the sandbox account
    switches to English and signs in once more (`"language": "as-is"` leaves it).
-5. The task's files are checked on the host again. The sandbox is closed by its id on success, failure, time limit and Ctrl+C.
+5. An unrelated window, standing in for the person's own, is in front during the task. It must still be there, unchanged, at
+   the end.
+6. The task's files are checked on the host again. The sandbox is closed by its id on success, failure, time limit and Ctrl+C.
    If the program on the host is killed, the sandbox shuts itself down two minutes after the time limit.
 
 ## The model
@@ -36,7 +39,9 @@ sandbox writes a request file, the host sends it to `127.0.0.1` and adds the ans
 No port is opened. Only the paths in `RELAY_ROUTES` and only the model named in the task pass; downloads and deletions do not.
 Measured on 2026-12-23: about 30 ms per call, streaming works, 4 MB (a screenshot) in 0.1 s.
 
-A `model` task without a `script` loads its model on the graphics card. Check that the card is free first.
+`run.mjs <task> --model <name>` and `batch.mjs --start` load a model on the graphics card. Check that the card is free first.
+The card rules are in `card.mjs`: cool to 40 C or 15 minutes first, pause at 70 C until 64 C, unload at the end. A pause
+holds back the next call; a call that is already running is not cut off.
 
 ## Task files
 
@@ -48,7 +53,10 @@ A `model` task without a `script` loads its model on the graphics card. Check th
 | `livetest` | one of `core/test/*.live.test.ts`, unchanged |
 | `relay` | speed and refusals of the relay |
 
-`scripted` and `model` tasks need a `check` on real files: `equals`, `contains` or `exists`. `{{workspace}}` is the task's folder.
+`scripted` and `model` tasks need a `check`: `equals`, `lines`, `contains` or `exists` for a file, `tree` for the exact list of
+files, `zip` with `holds`, or `reply`. `wrong` is a deliberately wrong result; a run whose check would accept it does not pass.
+`site` serves pages on `127.0.0.1:8765` in the sandbox and writes what a form sends to `received.json`. `{{workspace}}` is the
+task's folder.
 Every approval card is answered with yes, because nothing in the sandbox belongs to anybody.
 
 ## Limits
@@ -57,3 +65,5 @@ Every approval card is answered with yes, because nothing in the sandbox belongs
 - Its Smart App Control blocks programs without their own valid signature, such as a copied `notepad.exe`. It stays on.
 - The Store versions of Notepad, Calculator and Paint need Microsoft's signed packages, which are not part of the kit.
 - `operatorCapability.live.test.ts` (Calculator, Paint, Notepad) and the Chrome live test therefore cannot pass here yet.
+  Pandesh's own browser window is Edge here.
+- The driver takes 3 to 9 seconds for each browser call in the sandbox, so a browser task needs about four minutes.

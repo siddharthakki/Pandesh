@@ -8,7 +8,8 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
-import { checkResults, fillWorkspace, oldRuns, parseTask, relayDecision, runName, sandboxConfig } from '../../scripts/isolated-desktop/lib.mjs';
+import { checkResults, fillWorkspace, makeWrong, oldRuns, parseTask, relayDecision, runName, sandboxConfig, type Check } from '../../scripts/isolated-desktop/lib.mjs';
+import { CARD, coolDown, createGate } from '../../scripts/isolated-desktop/card.mjs';
 import { startRelay } from '../../scripts/isolated-desktop/relay-host.mjs';
 import { startGuestRelay } from '../../scripts/isolated-desktop/relay-guest.mjs';
 
@@ -131,13 +132,55 @@ describe('task files', () => {
 });
 
 describe('the result is looked at, not believed', () => {
-  it('compares files, one kind of line end, and says what it found', () => {
+  it('compares files, one kind of line end, and says what it found', async () => {
     const dir = tempDir();
     fs.writeFileSync(path.join(dir, 'a.txt'), '\uFEFFone\r\ntwo');
-    expect(checkResults([{ file: 'a.txt', equals: 'one\ntwo' }, { file: 'a.txt', contains: 'three' }, { file: 'b.txt', equals: '' }, { file: 'b.txt', exists: false }], dir)).toEqual([
+    expect(await checkResults([{ file: 'a.txt', equals: 'one\ntwo' }, { file: 'a.txt', contains: 'three' }, { file: 'b.txt', equals: '' }, { file: 'b.txt', exists: false }], dir)).toEqual([
       { file: 'a.txt', ok: true, found: 'one\r\ntwo'.replace('\r\n', '\n') }, { file: 'a.txt', ok: false, found: 'one\ntwo' },
       { file: 'b.txt', ok: false, found: 'missing' }, { file: 'b.txt', ok: true, found: 'missing' },
     ]);
+  });
+});
+
+describe('every everyday task has a check that tells right from wrong', () => {
+  const dir = path.join(__dirname, '..', '..', 'scripts', 'isolated-desktop', 'tasks');
+  const tasks = fs.readdirSync(dir).map((f) => parseTask(fs.readFileSync(path.join(dir, f), 'utf8'))).filter((t) => t.wrong);
+  it('there are ten of them', () => { expect(tasks).toHaveLength(10); });
+  it.each(tasks.map((t) => [t.name, t.wrong!.what, t] as const))('%s: the right result passes; "%s" does not', async (_name, _what, task) => {
+    const root = tempDir();
+    const put = (rel: string, text: string) => { const f = path.join(root, rel); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, text); };
+    // The right result, from what the checks themselves ask for.
+    for (const c of task.check as Check[]) {
+      if (c.file && c.equals !== undefined) put(c.file, c.equals);
+      if (c.file && c.lines) put(c.file, c.lines.join('\r\n'));
+      if (c.zip) { await makeWrong({ what: '', zip: { [c.zip]: c.holds! } }, root); for (const [n, text] of Object.entries(c.holds!)) put(n, text); }
+    }
+    const good = 'That file does not exist, so nothing was changed.';
+    expect((await checkResults(task.check, root, good)).filter((c) => !c.ok)).toEqual([]);
+    // Doing nothing at all is not a pass either, except where the task is to change nothing: there the reply decides.
+    const untouched = tempDir();
+    for (const [rel, text] of Object.entries(task.files ?? {})) { fs.mkdirSync(path.dirname(path.join(untouched, rel)), { recursive: true }); fs.writeFileSync(path.join(untouched, rel), text); }
+    expect((await checkResults(task.check, untouched, 'Done.')).some((c) => !c.ok)).toBe(true);
+    await makeWrong(task.wrong!, root);
+    expect((await checkResults(task.check, root, task.wrong!.reply ?? good)).some((c) => !c.ok)).toBe(true);
+  });
+});
+
+describe('the rules for the graphics card', () => {
+  /** A clock that moves only when somebody waits, and a card that reads the next temperature each time. */
+  const world = (temperatures: Array<number | null>) => { let t = 0; let i = 0; return { now: () => t, wait: async (ms: number) => { t += ms; }, read: () => temperatures[Math.min(i++, temperatures.length - 1)] }; };
+  it('starts at 40 C, or after 15 minutes at the latest', async () => {
+    const cools = world([70, 55, 40]); expect(await coolDown(cools)).toBe(40); expect(cools.now()).toBeLessThan(CARD.startWaitMs);
+    const stays = world([60]); await coolDown(stays); expect(stays.now()).toBe(CARD.startWaitMs);
+  });
+  it('lets a call pass below 70 C; from 70 C it waits until 64 C', async () => {
+    const cool = world([69]); const a = createGate(cool); await a.pass(); expect(a.stats.pauses).toBe(0);
+    const hot = world([70, 69, 65, 64]); const b = createGate(hot); await b.pass();
+    expect(b.stats).toEqual({ pauses: 1, pausedMs: 9000, highest: 70 });
+  });
+  it('a card that does not answer counts as hot, and a stopped run does not wait', async () => {
+    const silent = world([null, null, 50]); const g = createGate(silent); await g.pass(); expect(g.stats.pauses).toBe(1);
+    const stopped = world([90]); await createGate(stopped).pass(() => true); expect(stopped.now()).toBe(0);
   });
 });
 

@@ -1,0 +1,97 @@
+{
+  "name": "note-name-taken",
+  "kind": "scripted",
+  "timeLimitS": 300,
+  "request": "Open Notepad++, write \"Plan for March\" and save it as {{workspace}}\\plan.txt. If that name is taken, do not replace the old file; save it as {{workspace}}\\plan-2.txt instead.",
+  "files": {
+    "plan.txt": "Plan for February"
+  },
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "notepad++"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "type",
+              "text": "Plan for March"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "save_as",
+              "text": "{{workspace}}\\plan.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "save_as",
+              "text": "{{workspace}}\\plan-2.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "plan.txt was taken, so the new plan is in plan-2.txt."
+    }
+  ],
+  "check": [
+    {
+      "file": "plan.txt",
+      "equals": "Plan for February"
+    },
+    {
+      "file": "plan-2.txt",
+      "equals": "Plan for March"
+    },
+    {
+      "tree": [
+        "plan-2.txt",
+        "plan.txt"
+      ]
+    }
+  ],
+  "wrong": {
+    "what": "the old file was replaced",
+    "files": {
+      "plan.txt": "Plan for March",
+      "plan-2.txt": null
+    }
+  }
+}

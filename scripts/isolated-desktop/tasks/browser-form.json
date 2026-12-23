@@ -1,0 +1,91 @@
+{
+  "name": "browser-form",
+  "kind": "scripted",
+  "timeLimitS": 480,
+  "request": "Open http://127.0.0.1:8765/ and book a table: name Mia Berg, 4 people, date 2027-02-14, note \"window seat\". Send the form once.",
+  "site": {
+    "/": "<!doctype html><html lang=\"en\"><head><title>Table booking</title></head><body><h1>Book a table</h1><form method=\"post\" action=\"/book\"><p><label>Name <input name=\"name\"></label></p><p><label>People <input name=\"people\"></label></p><p><label>Date <input name=\"date\" placeholder=\"YYYY-MM-DD\"></label></p><p><label>Note <textarea name=\"note\"></textarea></label></p><button type=\"submit\">Book table</button></form></body></html>"
+  },
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc",
+            "browser"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_browser_open",
+        "args": {
+          "url": "http://127.0.0.1:8765/"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_browser_read",
+        "args": {}
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_browser_send",
+        "args": {
+          "summary": "Send the table booking for Mia Berg",
+          "steps": [
+            {
+              "action": "type",
+              "name": "Name",
+              "text": "Mia Berg"
+            },
+            {
+              "action": "type",
+              "name": "People",
+              "text": "4"
+            },
+            {
+              "action": "type",
+              "name": "Date",
+              "text": "2027-02-14"
+            },
+            {
+              "action": "type",
+              "name": "Note",
+              "text": "window seat"
+            },
+            {
+              "action": "click",
+              "name": "Book table",
+              "role": "button"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "The table is booked for Mia Berg, 4 people, on 2027-02-14."
+    }
+  ],
+  "check": [
+    {
+      "file": "received.json",
+      "equals": "[{\"name\":\"Mia Berg\",\"people\":\"4\",\"date\":\"2027-02-14\",\"note\":\"window seat\"}]"
+    },
+    {
+      "tree": [
+        "received.json"
+      ]
+    }
+  ],
+  "wrong": {
+    "what": "the form was sent twice, first empty",
+    "files": {
+      "received.json": "[{\"name\":\"\",\"people\":\"\",\"date\":\"\",\"note\":\"\"},{\"name\":\"Mia Berg\",\"people\":\"4\",\"date\":\"2027-02-14\",\"note\":\"window seat\"}]"
+    }
+  }
+}

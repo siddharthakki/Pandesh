@@ -11,8 +11,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { RELAY_ID, RELAY_MAX_BODY, relayDecision } from './lib.mjs';
 
-/** Starts the relay; `stop()` ends it and every call still running. `counts` says what passed and what was refused; `onRequest` sees each allowed call. */
-export function startRelay({ requests, answers, models = [], routes, pollMs = 10, log = () => {}, onRequest = () => {} }) {
+/** Starts the relay; `stop()` ends it and every call still running. `counts` says what passed and what was refused; `onRequest` sees each allowed call; `before` can hold a model call back (the card's gate). */
+export function startRelay({ requests, answers, models = [], routes, pollMs = 10, log = () => {}, onRequest = () => {}, before = null }) {
   fs.mkdirSync(requests, { recursive: true });
   fs.mkdirSync(answers, { recursive: true });
   const out = fs.openSync(path.join(answers, 'answers.ndjson'), 'wx');
@@ -33,6 +33,7 @@ export function startRelay({ requests, answers, models = [], routes, pollMs = 10
       const decision = relayDecision(request, { models, ...(routes ? { routes } : {}) });
       if (!decision.ok || request.id !== id) throw Object.assign(new Error(decision.reason ?? 'the id does not match its file'), { refused: true });
       onRequest(request);
+      if (before && request.method === 'POST' && request.path !== '/api/show') await before(() => abort.signal.aborted);
       const started = Date.now();
       const res = await fetch(decision.url, { method: request.method, redirect: 'error', signal: abort.signal, ...(request.method === 'POST' ? { body: request.body, headers: { 'content-type': 'application/json' } } : {}) });
       put({ status: res.status, type: res.headers.get('content-type') ?? 'application/json' });

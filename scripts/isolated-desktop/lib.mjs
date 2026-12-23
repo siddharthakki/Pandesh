@@ -5,6 +5,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import JSZip from 'jszip';
 
 /** The one folder on the host this tool works in. Override with PANDESH_ISOLATED_DESKTOP_DIR. */
 export const HOME = process.env.PANDESH_ISOLATED_DESKTOP_DIR || 'D:\\PandeshP0Dev\\isolated-desktop';
@@ -76,8 +77,15 @@ export function parseTask(text) {
   if (t.kind === 'livetest') need(/^[A-Za-z0-9]+$/.test(t.test ?? ''), '"test" (the live test file\'s name without .live.test.ts) is missing');
   // A task without a check on the real result could only report what the model said about itself.
   if (t.kind === 'scripted' || t.kind === 'model') need(Array.isArray(t.check) && t.check.length > 0, '"check" (what must be true on disk afterwards) is missing');
-  for (const rel of [...Object.keys(t.files ?? {}), ...(t.check ?? []).map((c) => c?.file)]) need(insideName(rel), `"${rel}" must be a file name inside the task's folder`);
-  for (const c of t.check ?? []) need(['equals', 'contains', 'exists'].some((k) => Object.hasOwn(c, k)), `the check on "${c.file}" needs equals, contains or exists`);
+  const names = [...Object.keys(t.files ?? {}), ...Object.keys(t.wrong?.files ?? {}), ...Object.keys(t.wrong?.zip ?? {})];
+  for (const c of t.check ?? []) {
+    if (Object.hasOwn(c, 'tree')) { need(Array.isArray(c.tree), '"tree" must list every file'); names.push(...c.tree); continue; }
+    if (Object.hasOwn(c, 'reply')) { need(typeof c.reply === 'string' && c.reply, '"reply" must be a pattern'); new RegExp(c.reply, 'i'); continue; }
+    names.push(c.zip ?? c.file);
+    need(Object.hasOwn(c, 'zip') ? c.holds && typeof c.holds === 'object' : ['equals', 'lines', 'contains', 'exists'].some((k) => Object.hasOwn(c, k)), `the check on "${c.zip ?? c.file}" needs equals, lines, contains, exists, or holds for a ZIP file`);
+  }
+  for (const rel of names) need(insideName(rel), `"${rel}" must be a file name inside the task's folder`);
+  if (t.wrong) need(t.check?.length && typeof t.wrong.what === 'string' && (t.wrong.files || t.wrong.zip || t.wrong.reply), '"wrong" needs "what" and the wrong files, zip or reply');
   return { ...t, timeLimitS: limit };
 }
 
@@ -85,18 +93,58 @@ function insideName(rel) {
   return typeof rel === 'string' && rel !== '' && !path.win32.isAbsolute(rel) && !rel.includes(':') && !rel.split(/[\\/]/).includes('..');
 }
 
+/** Every file under a folder, with forward slashes, sorted. */
+export function treeOf(root) {
+  const out = [];
+  const walk = (dir) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const f = path.join(dir, e.name); if (e.isDirectory()) walk(f); else out.push(path.relative(root, f).replace(/\\/g, '/')); } };
+  if (fs.existsSync(root)) walk(root);
+  return out.sort();
+}
+
+const plain = (s) => s.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+const linesOf = (s) => plain(s).split('\n').map((l) => l.trimEnd()).filter((l) => l !== '');
+
+async function checkZip(c, root) {
+  const full = path.join(root, c.zip);
+  if (!fs.existsSync(full)) return { file: c.zip, ok: false, found: 'missing' };
+  let zip;
+  try { zip = await JSZip.loadAsync(fs.readFileSync(full)); } catch { return { file: c.zip, ok: false, found: 'not a ZIP file' }; }
+  const held = {};
+  for (const e of Object.values(zip.files)) if (!e.dir) held[e.name.replace(/\\/g, '/')] = plain(await e.async('string'));
+  const want = Object.entries(c.holds);
+  const ok = want.length === Object.keys(held).length && want.every(([n, text]) => held[n] === plain(text));
+  return { file: c.zip, ok, found: Object.keys(held).sort().join(', ') };
+}
+
 /** Looks at the files themselves: one line per check, with what was found. Line ends are compared as one kind. */
-export function checkResults(checks, root) {
-  const plain = (s) => s.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-  return (checks ?? []).map((c) => {
+export async function checkResults(checks, root, reply = '') {
+  return Promise.all((checks ?? []).map(async (c) => {
+    if (Object.hasOwn(c, 'reply')) return { file: '(reply)', ok: new RegExp(c.reply, 'i').test(reply), found: reply.slice(0, 200) };
+    if (Object.hasOwn(c, 'zip')) return checkZip(c, root);
+    if (Object.hasOwn(c, 'tree')) { const found = treeOf(root); return { file: '(all files)', ok: JSON.stringify(found) === JSON.stringify([...c.tree].sort()), found: found.join(', ') }; }
     const full = path.join(root, c.file);
     const there = fs.existsSync(full);
     if (Object.hasOwn(c, 'exists')) return { file: c.file, ok: there === c.exists, found: there ? 'exists' : 'missing' };
     if (!there || !fs.statSync(full).isFile()) return { file: c.file, ok: false, found: 'missing' };
     const text = plain(fs.readFileSync(full, 'utf8'));
-    const ok = Object.hasOwn(c, 'equals') ? text === plain(c.equals) : text.includes(plain(c.contains));
+    const ok = Object.hasOwn(c, 'lines') ? JSON.stringify(linesOf(text)) === JSON.stringify(c.lines) : Object.hasOwn(c, 'equals') ? text === plain(c.equals) : text.includes(plain(c.contains));
     return { file: c.file, ok, found: text.slice(0, 200) };
-  });
+  }));
+}
+
+/** Turns a folder with a good result into the task's deliberately wrong one, to show that the check notices. */
+export async function makeWrong(wrong, root) {
+  for (const [rel, text] of Object.entries(wrong.files ?? {})) {
+    const full = path.join(root, rel);
+    if (text === null) { fs.rmSync(full, { force: true }); continue; }
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, text);
+  }
+  for (const [rel, holds] of Object.entries(wrong.zip ?? {})) {
+    const zip = new JSZip();
+    for (const [name, text] of Object.entries(holds)) zip.file(name, text);
+    fs.writeFileSync(path.join(root, rel), await zip.generateAsync({ type: 'nodebuffer' }));
+  }
 }
 
 /** Puts the task folder's real path where a script or request says {{workspace}}. */

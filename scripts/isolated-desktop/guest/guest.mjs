@@ -3,9 +3,10 @@
  * everything it found in C:\pandesh\out. The last thing it writes is result.json: while that is missing, the run is not over.
  */
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { CuaDriverClient, createOperatorCapabilityAdapter } from '../../../core/runtime/operatorCapability';
 import { createPiHarness, sequence } from '../../../core/test/support/piHarness';
 import { GUEST, checkResults, fillWorkspace, parseTask } from '../lib.mjs';
@@ -52,6 +53,20 @@ function signOutForEnglish() {
   return true;
 }
 
+/**
+ * The person's own window: a File Explorer window that Pandesh has nothing to do with, in front when the task starts. Apps
+ * then work behind it, as on a real desktop, and it must still be there, unchanged, at the end.
+ */
+async function personsWindow(driver) {
+  const rows = async () => ((await driver.call('list_windows', { app: 'explorer' })).structured.windows ?? []).filter((w) => /^Musi[ck]\b/.test(String(w.title ?? '')));
+  spawn('explorer.exe', [path.join(os.homedir(), 'Music')], { stdio: 'ignore' }).on('error', () => undefined);
+  let win;
+  for (let i = 0; i < 40 && !win; i++) { await sleep(250); win = (await rows())[0]; }
+  if (!win) throw new Error('the stand-in for the person\'s window did not open');
+  await driver.call('bring_to_front', { pid: Number(win.pid), window_id: win.window_id });
+  return async () => (await rows()).some((w) => w.window_id === win.window_id && w.title === win.title && !w.minimized);
+}
+
 // ---- The kinds of task ---------------------------------------------------------------------------------------------------
 
 /**
@@ -81,6 +96,29 @@ async function driverTask() {
   } catch (e) { return { ok: false, error: e.message, steps }; } finally { driver.stop(); }
 }
 
+/** The task's own web pages on 127.0.0.1 inside the sandbox. What a form sends is written to received.json in the task's folder. */
+async function website(pages, workspace) {
+  const server = http.createServer((req, res) => {
+    const parts = [];
+    req.on('data', (c) => parts.push(c));
+    req.on('end', () => {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      const page = String(req.url).split('?')[0];
+      if (req.method === 'POST') {
+        const file = path.join(workspace, 'received.json');
+        const sent = Object.fromEntries(new URLSearchParams(Buffer.concat(parts).toString('utf8')));
+        const before = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : [];
+        fs.writeFileSync(file, JSON.stringify([...before, sent]));
+        const row = ([k, v]) => `<p>${k}: ${String(v).replace(/[&<>]/g, (c) => `&#${c.charCodeAt(0)};`)}</p>`;
+        res.end(`<!doctype html><title>Thank you</title><h1>Thank you, this has arrived</h1>${Object.entries(sent).map(row).join('')}`);
+      } else if (Object.hasOwn(pages, page)) res.end(pages[page]);
+      else { res.statusCode = 404; res.end('<!doctype html><title>Not found</title>Not found'); }
+    });
+  });
+  await new Promise((r) => server.listen(8765, '127.0.0.1', r));
+  return server;
+}
+
 /** One whole Pandesh turn with the real engine and the operator tools; the model is scripted, or the host's through the relay. */
 async function turnTask(task) {
   const driver = new CuaDriverClient(DRIVER);
@@ -92,17 +130,20 @@ async function turnTask(task) {
     script: (c) => answer(c),
     ...(relay ? { realModel: { url: relay.url, model: task.model } } : {}),
   });
+  const site = task.site ? await website(task.site, h.workspace) : null;
   answer = sequence(fillWorkspace(task.script ?? [], h.workspace));
   try {
+    const untouched = await personsWindow(driver);
     const started = Date.now();
     const turn = await h.run(fillWorkspace(task.request, h.workspace)).catch((e) => ({ status: 'not finished', reply: '', error: e.message, toolRows: [], approvals: [], outcome: {}, modelCalls: [] }));
     screenshot('screen.png');
-    const checks = checkResults(task.check, h.workspace);
+    const checks = await checkResults(task.check, h.workspace, turn.reply);
+    const personsWindowUntouched = await untouched();
     fs.cpSync(h.workspace, out('workspace'), { recursive: true });
     const { modelCalls, events, ...rest } = turn;
     fs.writeFileSync(out('turn.json'), JSON.stringify({ ...rest, seconds: (Date.now() - started) / 1000, modelCalls: modelCalls.length, toldTheModel: modelCalls.map((c) => c.messages.at(-1)) }, null, 2));
-    return { ok: checks.every((c) => c.ok), checks, status: turn.status, seconds: (Date.now() - started) / 1000, tools: turn.toolRows.map((t) => `${t.toolName}: ${t.status}`), cards: turn.approvals.length, reply: turn.reply.slice(0, 500), ...(turn.error ? { error: turn.error } : {}) };
-  } finally { driver.stop(); await h.close(); await relay?.close(); }
+    return { ok: checks.every((c) => c.ok) && personsWindowUntouched, checks, personsWindowUntouched, status: turn.status, seconds: (Date.now() - started) / 1000, tools: turn.toolRows.map((t) => `${t.toolName}: ${t.status}`), cards: turn.approvals.length, reply: turn.reply.slice(0, 2000), ...(turn.error ? { error: turn.error } : {}) };
+  } finally { driver.stop(); await h.close(); await relay?.close(); site?.closeAllConnections(); site?.close(); }
 }
 
 /** One of the repository's own live tests, unchanged. */
