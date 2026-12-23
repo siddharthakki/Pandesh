@@ -1,3 +1,4 @@
+import { describeProcesses, PROCESS_SCRIPT, type ProcessRow } from './processMemory';
 import { sharedOrSystemProcessReason } from '../domain/processTerminationPolicy';
 import { isPandeshProcess } from './pandeshProcesses';
 import { readOnlyQueryProblem } from './readOnlyQuery';
@@ -50,7 +51,6 @@ function nonEmptyString(value: unknown, maxChars = 200): string | null {
   return trimmed && trimmed.length <= maxChars ? trimmed : null;
 }
 
-interface ProcessRow { Id?: number; ProcessName?: string; CPU?: number; WorkingSetMB?: number }
 interface ServiceRow { Name?: string; DisplayName?: string; Status?: string }
 interface StartupItemRow { Name?: string; Command?: string; Location?: string }
 interface ScheduledTaskRow { TaskName?: string; TaskPath?: string; State?: string }
@@ -101,9 +101,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
   }
 
   async function listProcesses(): Promise<ToolExecutionResult> {
-    const script = 'Get-Process | Sort-Object CPU -Descending | Select-Object -First 50 Id, ProcessName, CPU, '
-      + "@{N='WorkingSetMB';E={[math]::Round($_.WorkingSet/1MB,1)}} | ConvertTo-Json -Compress";
-    const result = await run(script, { maxOutputChars: JSON_OUTPUT_CHARS });
+    const result = await run(PROCESS_SCRIPT, { maxOutputChars: 400_000 });
     if (!result.succeeded) return failure(result.output || 'Get-Process failed', 'system_process_list_failed');
     let rows: ProcessRow[];
     try {
@@ -111,8 +109,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     } catch {
       return failure(`Could not parse process list: ${result.output}`, 'system_process_list_unparseable');
     }
-    const lines = rows.map((row) => `${row.Id ?? '?'} ${row.ProcessName ?? '?'} (CPU ${row.CPU ?? 0}, ${row.WorkingSetMB ?? 0} MB)`);
-    return { status: 'succeeded', exitCode: 0, output: lines.join('\n') || '(no processes)', resultCategory: 'system_processes_listed' };
+    return { status: 'succeeded', exitCode: 0, output: describeProcesses(rows), resultCategory: 'system_processes_listed' };
   }
 
   /**
@@ -407,8 +404,8 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
 
     try {
       const result = await run(
-        'Get-Process | Sort-Object CPU -Descending | Select-Object -First 30 Id, ProcessName, CPU, '
-          + "@{N='WorkingSetMB';E={[math]::Round($_.WorkingSet/1MB,1)}} | ConvertTo-Json -Compress",
+        'Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 30 Id, ProcessName, CPU, '
+          + "@{N='WorkingSetMB';E={[math]::Round($_.WorkingSet64/1MB,1)}} | ConvertTo-Json -Compress",
         { maxOutputChars: JSON_OUTPUT_CHARS, timeoutMs: 15_000 },
       );
       if (result.succeeded) {
@@ -591,7 +588,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     definitions: () => [
       {
         name: 'system_list_processes',
-        description: 'List the top 50 running processes by CPU time (PID, name, CPU, working set MB). Read-only.',
+        description: 'What is running on this PC and what uses its memory: first the memory by app, largest first (all processes of an app added up, virtual machines named), then single processes with PID, processor time and memory. Use it for "what is eating my memory" and "why is my PC slow". Read-only.',
         parameters: { type: 'object', properties: {}, required: [] },
       },
       {
