@@ -10,6 +10,10 @@ export function askedToProceed(reply: string): boolean {
   if (/\bI(?:'ll| will) (?:now )?(?:proceed|continue|go on|move on|do (?:that|those|the rest))\b[^.?!]{0,80}\b(?:next|now|shortly)?[.!]?\s*(?:\*\*Plan steps[\s\S]*)?$/i.test(tail)) return true;
   return /\b(?:may|shall|should|can) I (?:proceed|go ahead|continue|start|do (?:it|that|this)|copy|move|rename|submit|send|download|upload|save)\b[^?]*\?|\b(?:would|do) you (?:like|want) me to (?:proceed|go ahead|continue|do (?:it|that|this)|copy|move|rename|submit|download|upload|save)\b[^?]*\?|\bready to [^.?!]{0,80}\. (?:may|shall) I\b/i.test(tail) || asksForTheGoAhead(tail);
 }
+/** "Please approve the following action": Pandesh asks by a card of its own when the step is sent, and words bring no card. */
+export function asksForApprovalInWords(reply: string): boolean {
+  return /\bplease (?:approve|confirm)\b[^.?!\n]{0,60}\b(?:action|actions|step|steps|operation|request|this|plan)\b|\b(?:once|when|after|as soon as) you(?:'ve| have)? (?:approved?|confirm(?:ed)?)\b|\bpermission requested\b|\bI need your (?:approval|permission|confirmation) (?:to|before|for)\b|\b(?:waiting for|awaiting) your (?:approval|permission|confirmation)\b|(?<!\p{L})bitte (?:bestätig\p{L}*|genehmig\p{L}*)(?!\p{L})|(?<!\p{L})(?:sobald|wenn) (?:du|sie) (?:zustimm\p{L}*|bestätig\p{L}*|genehmig\p{L}*)/iu.test(reply.trim().slice(-600));
+}
 /** The last question only asks whether to do it. With "or", "which" or "how" in it the person has something to choose. */
 function asksForTheGoAhead(tail: string): boolean {
   const question = tail.slice(0, tail.lastIndexOf('?') + 1).split(/[.!?:]\s+|\n/).pop() ?? '';

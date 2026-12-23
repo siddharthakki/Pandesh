@@ -48,6 +48,16 @@ describe('the menus of File Explorer', () => {
   it('any other menu item is clicked', () => { const raw = [trip, { action: 'click', name: 'Properties' }]; expect(repairSteps(raw).steps).toEqual(raw); const other = [trip, { action: 'click', name: 'Send to' }, { action: 'click', name: 'Desktop' }]; expect(repairSteps(other).steps).toEqual(other); });
 });
 
+describe('a menu item that is really a step of Pandesh', () => {
+  const E = { action: 'click', name: 'Edit' };
+  it('is that step: no app has "Append text" in its menu', () => {
+    expect(repairSteps([E, { action: 'click', name: 'Append text' }, { action: 'type', text: 'Boat: 45' }]).steps).toEqual([{ action: 'append_text', text: 'Boat: 45' }]);
+    expect(repairSteps([E, { action: 'click', name: 'Append text', text: 'Boat: 45' }]).steps).toEqual([{ action: 'append_text', text: 'Boat: 45' }]);
+    expect(repairSteps([{ action: 'click', name: 'append_text', look: 'a new line' }, { action: 'type', text: '\nBoat: 45' }]).steps).toEqual([{ action: 'append_text', text: '\nBoat: 45' }]);
+    const other = [E, { action: 'click', name: 'Paste' }, { action: 'type', text: 'x' }]; expect(repairSteps(other).steps).toEqual(other);
+  });
+});
+
 describe('typing into "the text area"', () => {
   it('needs no look at the screen: typing goes to the document', () => {
     const typed = { action: 'type', text: 'Dentist' };

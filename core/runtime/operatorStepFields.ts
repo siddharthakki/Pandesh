@@ -93,6 +93,18 @@ function zipByMenu(steps: unknown[], notes: string[]): unknown[] {
   }
   return out;
 }
+/** A step of Pandesh written as a click on a menu item of that name, with the text beside it or typed after it (2026-12-23). */
+function stepAsMenuItem(steps: unknown[], notes: string[]): unknown[] {
+  const out: unknown[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    const o = steps[i] as Raw; const next = steps[i + 1] as Raw | undefined;
+    const typed = clickOn(o, /^(?:append|add)[ _](?:text|lines?|to end)$/i) ? (typeof o.text === 'string' && o.text.trim() ? { text: o.text, used: 0 } : next && typeof next === 'object' && actionName(next.action) === 'type' && typeof next.text === 'string' && !NAME.some((k) => has(next, k)) ? { text: next.text, used: 1 } : null) : null;
+    if (!typed) { out.push(steps[i]); continue; }
+    while (clickOn(out.at(-1), /^(?:edit|bearbeiten)$/i)) out.pop();
+    out.push({ action: 'append_text', text: typed.text }); notes.push(`step ${i + 1} (click): "Append text" is a step of its own (append_text), not a menu item`); i += typed.used;
+  }
+  return out;
+}
 /** Words for the document itself: what is typed goes there anyway, and the vision model is not needed to find it. */
 const THE_DOCUMENT = /^(?:the )?(?:main |large |empty |blank |white )*(?:text[ -]?area|text editor|editor|edit(?:ing|or)? area|typing area|document(?: area)?|textbereich|textfläche)(?: of .*)?$/i;
 const KEY_WORD = /^\{?(?:enter|return|tab|esc(?:ape)?|backspace|delete|del|home|end|up|down|left|right|pageup|pagedown|space|f\d{1,2})\}?$|^\^|\+/i;
@@ -176,7 +188,7 @@ export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
     if (typeof o.nth === 'string' && /^first$/i.test(o.nth)) o.nth = 0;
     steps.push(o);
   });
-  return { steps: lineAtTheEnd(zipByMenu(steps, notes), notes), notes };
+  return { steps: lineAtTheEnd(zipByMenu(stepAsMenuItem(steps, notes), notes), notes), notes };
 }
 
 /** Why the steps cannot be used as they are written, with the field to use instead; null when every field has its place. */

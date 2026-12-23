@@ -18,6 +18,13 @@ describe('an order is work until it is done', () => {
   it.each(['Pack the folder trip into trip.zip.', 'Add the line "Tea" to list.txt.', 'Lösche die Datei alt.txt.'])('"Should I proceed?" with nothing begun is a finding: %s', (requestText) => {
     expect(findings(now({ requestText, actionWanted: true, reply: 'Here is my plan. Should I proceed with this plan?' })).map((f) => f.reason)).toEqual(['asked_to_proceed']);
   });
+  // Three ZIP runs of 2026-12-23 ended like this: the approval was asked for in words, and the step that brings the real card was never sent.
+  it.each(['I will zip the folder.\n\nPlease approve the following action:\n**Action:** Zip folder `trip` to `trip.zip`.', 'I will use the menu of File Explorer.\n\n[Permission requested: I need your approval to operate File Explorer to perform these actions.]',
+    "I'll start by opening it.\n\nOnce you approve, I will:\n1. Open File Explorer.\n2. Zip the folder.", 'Bitte bestätige die folgende Aktion: Ordner trip packen.'])('an approval asked for in words is a finding too: %s', (reply) => {
+    const requestText = 'In File Explorer, pack the folder trip in C:\\work into a ZIP file called trip.zip in the same place. Keep the folder.';
+    for (const kind of ['action', 'answer'] as const) expect(findings(now({ requestText, kind, reply })).map((f) => f.reason)).toEqual(['asked_for_approval_in_words']);
+    for (const over of [{ settledOtherwise: true }, { requestText: 'How do I zip a folder?', kind: 'answer' as const, actionWanted: false }]) expect(findings(now({ requestText, reply, ...over })).map((f) => f.reason)).not.toContain('asked_for_approval_in_words');
+  });
   it('but not when a rule or the person stopped it, or the message is a question', () => {
     const reply = 'Here is my plan. Should I proceed with this plan?';
     expect(findings(now({ requestText: 'Pack the folder trip into trip.zip.', actionWanted: true, settledOtherwise: true, reply }))).toEqual([]);
