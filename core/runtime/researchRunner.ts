@@ -3,6 +3,7 @@ import type { CoreDatabase } from '../db/connection';
 import { appendMessage } from '../domain/conversations';
 import { completeResearch, getResearchSession, listResearchSources, recordCitations, recordResearchSource } from '../domain/research';
 import type { ModelBackend } from './modelBackend';
+import { partEnd } from './pageText';
 
 // Keep result processing and network fetches independently bounded. We retain
 // rejected candidates as durable provenance while fetching only four URLs.
@@ -142,7 +143,8 @@ export class GovernedResearchRunner {
       assertSafeSource(url); const res = await this.request(url, deadline, 'manual');
       if ([301, 302, 303, 307, 308].includes(res.status)) { const location = res.headers.get('location'); if (!location) throw new Error('redirect_without_location'); url = new URL(location, url); continue; }
       if (!res.ok) throw new Error(`source_http_${res.status}`);
-      const raw = await boundedText(res); const contentType = res.headers.get('content-type'); const text = extractReadableText(raw).slice(0, MAX_EVIDENCE_CHARS);
+      const raw = await boundedText(res); const contentType = res.headers.get('content-type'); const full = extractReadableText(raw); const to = full.length > MAX_EVIDENCE_CHARS ? partEnd(full, 0, MAX_EVIDENCE_CHARS - 120) : full.length;
+      const text = to < full.length ? `${full.slice(0, to).trimEnd()}\n[Characters 0 to ${to} of ${full.length} of this page; the rest is not shown.]` : full;
       if (text.length < 40) throw new Error('insufficient_readable_text');
       return { finalUrl: url.toString(), status: res.status, contentType, text, rawHash: hash(raw) };
     }

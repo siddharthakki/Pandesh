@@ -71,8 +71,9 @@ beforeEach(() => {
   dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-long-')));
   ws = path.join(dir, 'work');
   fs.mkdirSync(ws);
-  // A server: it prints that it is ready, writes its process id down, and never ends.
-  fs.writeFileSync(path.join(ws, 'server.js'), "const fs = require('fs'); fs.appendFileSync('pids.txt', process.pid + '\\n'); console.log('ready on 5123'); setInterval(() => {}, 1000);");
+  // A server: it prints that it is ready and writes its process id down. It never ends within a test; should the test run itself be
+  // killed, it is gone after a minute.
+  fs.writeFileSync(path.join(ws, 'server.js'), "const fs = require('fs'); fs.appendFileSync('pids.txt', process.pid + '\\n'); console.log('ready on 5123'); setTimeout(() => {}, 60_000);");
   fs.writeFileSync(path.join(ws, 'build.js'), "console.log('step one'); setTimeout(() => { console.log('build done'); }, 4000);");
   db = openCoreDatabase(path.join(dir, 'core.db')).db;
   LocalAutonomySecurityKernel.setInstance(null);
@@ -89,9 +90,13 @@ beforeEach(() => {
 afterEach(async () => {
   clearInterval(approver);
   await longCommand.stopRunningCommands();
+  // Whatever a test did: no process it started is left.
+  const left = pids().filter(alive);
+  for (const pid of left) process.kill(pid);
   LocalAutonomySecurityKernel.setInstance(null);
   db.close();
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  expect(left, 'processes left behind by the test').toEqual([]);
 });
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -185,7 +190,7 @@ describe('what still ends it', () => {
   }, 40_000);
 
   it('the end of the app, and nothing else that runs', async () => {
-    const mine = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
+    const mine = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
     try {
       await start();
       await longCommand.stopRunningCommands();

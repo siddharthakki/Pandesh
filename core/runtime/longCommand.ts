@@ -30,6 +30,8 @@ export const LAST_LIMIT_MS = 30 * 60_000;
 const MAX_RUNNING = 4;
 const MAX_ENDED_KEPT = 8;
 const MAX_WAIT_SECONDS = 120;
+/** How long the end of a command that nobody looked at is still mentioned. */
+const TELL_END_MS = 30 * 60_000;
 
 interface Entry { id: string; conversationId: string; process: RunningProcess; end?: CommandEnd & { at: number }; stoppedBy?: string; reported?: boolean }
 const entries = new Map<string, Entry>();
@@ -70,7 +72,7 @@ export function alreadyRunning(conversationId: string, command: string, cwd: str
 
 /** The commands of this conversation that run, and those that ended without anyone having looked; '' when there are none. */
 export function runningCommandsFact(conversationId: string): string {
-  const lines = [...entries.values()].filter((e) => e.conversationId === conversationId && !(e.end && e.reported))
+  const lines = [...entries.values()].filter((e) => e.conversationId === conversationId && !(e.end && (e.reported || Date.now() - e.end.at > TELL_END_MS)))
     .map((e) => `- ${e.id}: ${short(e.process.command)} (in ${e.process.cwd}), ${e.end ? stateOf(e) : `running for ${lasted(Date.now() - e.process.startedAt)}`}`);
   return lines.length ? `COMMANDS YOU STARTED that went on in the background (as of now):\n${lines.join('\n')}\nDo not start one of them again while it runs: command_status {"id"} shows it, command_stop {"id"} ends it.` : '';
 }

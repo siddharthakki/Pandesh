@@ -852,7 +852,10 @@ class BrowserSession {
   }
 
   async screen(moved: boolean): Promise<BrowserPageState['screen']> {
-    const s = await evaluate(this.cdp, this.sessionId, SCREEN_READ_SCRIPT) as Record<string, unknown> | null;
+    const read = () => evaluate(this.cdp, this.sessionId, SCREEN_READ_SCRIPT) as Promise<Record<string, unknown> | null>;
+    let s = await read();
+    // A part that is only loaded when it comes on screen gets a moment.
+    if (String(s?.text ?? '').length < 40) { await sleep(700); s = await read(); }
     return s ? { text: String(s.text ?? ''), top: Number(s.top) || 0, bottom: Number(s.bottom) || 0, height: Number(s.height) || 0, moved } : undefined;
   }
 

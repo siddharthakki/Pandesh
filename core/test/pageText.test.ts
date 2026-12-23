@@ -9,6 +9,10 @@ import * as path from 'node:path';
 import { createBrowserCapabilityAdapter, formatPageState } from '../runtime/browserCapability';
 import type { BrowserPageState } from '../runtime/browserSession';
 import { boundToolResultText } from '../runtime/contextBudget';
+import { createContextKeeper } from '../runtime/contextKeeper';
+import { openCoreDatabase } from '../db/openCore';
+import { dispatchCapability } from '../domain/capabilityDispatch';
+import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import { runAgentReach } from '../runtime/agentReachTool';
 import { createResearchEvidenceRunner } from '../runtime/researchCapability';
 
@@ -137,6 +141,33 @@ describe('page text stays page text', () => {
     const cut = boundToolResultText(result, 4_000, 'tinv_1').text;
     expect(cut.indexOf(CLOSE)).toBeGreaterThan(0);
     expect(cut.indexOf(CLOSE)).toBeLessThan(cut.indexOf('characters of this result were left out'));
+  });
+});
+
+describe('on the way to the model', () => {
+  it('the page is told the room the turn has', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-room-'));
+    const db = openCoreDatabase(path.join(dir, 'core.db')).db;
+    try {
+      const sessions = { read: async () => page(), screenshot: async () => null, peek: async () => null };
+      const registry = new GovernedCapabilityRegistry().register(createBrowserCapabilityAdapter({ browserBin: process.execPath, sessions: sessions as never }));
+      const read = async (resultRoomChars: number) => {
+        const r = await dispatchCapability(db, registry, { correlationId: 'conv_room', toolName: 'browser_read', arguments: {}, cwd: dir, actor: 'test', clientId: 'desktop', resultRoomChars });
+        expect(r.outcome).toBe('executed');
+        return String(((r as { toolInvocation: { evidence: { output: string } } }).toolInvocation).evidence.output);
+      };
+      expect((await read(3_000)).length).toBeLessThanOrEqual(3_000);
+      expect((await read(11_000)).length).toBeGreaterThan(8_000);
+    } finally { db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+
+  it('a page that became a line of the record is still closed', () => {
+    const messages: any[] = [{ role: 'system', content: 'Rules.' }, { role: 'user', content: 'Read the manual.' }, { role: 'assistant', content: [{ type: 'toolCall', id: 'p', name: 'browser_read', arguments: {} }] }, { role: 'toolResult', toolCallId: 'p', content: [{ type: 'text', text: formatPageState(page()) }] }];
+    for (let i = 0; i < 8; i += 1) messages.push({ role: 'assistant', content: [{ type: 'toolCall', id: `f${i}`, name: 'read_file', arguments: { path: `${i}` } }] }, { role: 'toolResult', toolCallId: `f${i}`, content: [{ type: 'text', text: 'word '.repeat(2_300) }] });
+    const sent = JSON.stringify(createContextKeeper({ windowTokens: 32_768, model: 'm' }).prepare(messages, { requestIndex: 1, tools: [] }).messages);
+    expect(sent).toContain('1. browser_read');
+    expect(sent.split(OPEN).length).toBeGreaterThan(1);
+    expect(sent.split(CLOSE)).toHaveLength(sent.split(OPEN).length);
   });
 });
 
