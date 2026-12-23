@@ -481,6 +481,7 @@ export interface ToolCallRepairRecord {
 
 const remarks = new WeakMap<object, string[]>();
 /** What was put right about these arguments that the model is told with the result. */
+export const remark = (args: object, lines: readonly string[]): void => { if (lines.length) remarks.set(args, [...remarksOf(args), ...lines]); };
 export const remarksOf = (args: unknown): readonly string[] => (args && typeof args === 'object' ? remarks.get(args) : undefined) ?? [];
 
 /** Step 1 of the tool pipeline: a call's arguments in the form its schema wants, as far as they have one meaning. */
@@ -490,8 +491,10 @@ export function normalizeArguments(tool: RepairableTool, args: unknown): { args:
   const formed = repairToolArguments(tool.parameters, placed.args);
   // A known field under a wrong name is put right before anything is said about fields the tool does not know.
   const taken = takeMisnamedFields(tool.name, tool.parameters, formed.args);
+  const earlier = remarksOf(args);
   const fixed = taken.said.length ? repairToolArguments(tool.parameters, taken.args) : formed;
   if (taken.said.length) { fixed.kinds.unshift(...formed.kinds, 'field_renamed'); if (fixed.args && typeof fixed.args === 'object') remarks.set(fixed.args, taken.said); }
+  if (earlier.length && fixed.args !== args && fixed.args && typeof fixed.args === 'object') remark(fixed.args, earlier);
   if (named.renamed) fixed.kinds.unshift('parameter_renamed');
   if (placed.moved) fixed.kinds.unshift('path_moved');
   return fixed;
@@ -551,22 +554,29 @@ interface AssistantStreamLike { [Symbol.asyncIterator](): AsyncIterator<unknown>
  */
 export function withRepairedToolCalls<T extends AssistantStreamLike>(
   stream: T,
-  options: { tools: () => readonly RepairableTool[]; offered: () => Iterable<string>; onRepair?: (record: ToolCallRepairRecord) => void; onUnreadable?: (tools: string[]) => void },
+  options: { tools: () => readonly RepairableTool[]; offered: () => Iterable<string>; onRepair?: (record: ToolCallRepairRecord) => void; onUnreadable?: (tools: string[]) => void;
+    /** Every finished answer, with the tools whose calls could not be read: it may give such a call its arguments (plainTextContent.ts). */
+    mend?: (message: unknown, unreadable: string[]) => Promise<unknown> },
 ): T {
   // The argument text as it came, by its place in the answer: the library only keeps what it could make of it.
   const raw = new Map<number, string>();
-  const repair = (message: unknown): unknown => {
+  const repair = async (message: unknown): Promise<unknown> => {
     try {
       const unreadable = keepUnreadableCalls(message, raw);
       if (unreadable.length) options.onUnreadable?.(unreadable);
+      await options.mend?.(message, unreadable);
+    } catch { /* the call stays unreadable, and the model is told */ }
+    try {
       const record = repairAssistantToolCalls(message, options.tools(), options.offered());
       if (record) options.onRepair?.(record);
     } catch { /* a repair that fails leaves the call as the model wrote it */ }
     return message;
   };
+  // Whoever asks gets the one finished answer: it is not repaired, or asked about, twice.
+  let final: Promise<unknown> | undefined;
   return new Proxy(stream, {
     get(target, prop) {
-      if (prop === 'result') return async () => repair(await target.result());
+      if (prop === 'result') return () => (final ??= (async () => repair(await target.result()))());
       if (prop === Symbol.asyncIterator) {
         return async function* () {
           for await (const event of target) {

@@ -632,7 +632,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     });
     const ops = rawOps.map((o) => {
       const x = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
-      const op = String(x.op ?? x.operation ?? x.action ?? '').trim().toLowerCase();
+      // {cell, value} or {cell, formula} and nothing else has one meaning (doc-budget, 23 December 2026: three refused calls).
+      const onlyACell = Object.keys(x).every((k) => ['sheet', 'cell', 'value', 'formula'].includes(k)) && typeof x.cell === 'string' && (x.value !== undefined) !== (x.formula !== undefined);
+      const op = String(x.op ?? x.operation ?? x.action ?? (onlyACell ? 'set_cell' : '')).trim().toLowerCase();
       // {op:"set_paragraph", type:"heading", level:1} (Word chat run 2026-12-13) names the first heading of that level's order.
       const headingWord = /^heading/i.test(String(x.type ?? x.style ?? ''));
       const pick = op === 'set_paragraph' && headingWord && x.match === undefined && x.index === undefined && x.heading === undefined ? { heading: 1 } : {};

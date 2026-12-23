@@ -198,14 +198,14 @@ describe('DRV-010: an existing file is never silently overwritten under a folder
   }, 60_000);
 
   // Filename occurrence in the request is NOT authorization (reviewer examples).
-  it('"Do not change report.txt" still requires per-file approval', async () => {
+  it('"Do not change report.txt" is not even asked about: the file stays as it is', async () => {
     human(() => 'approved');
     fs.writeFileSync(path.join(ws, 'report.txt'), 'original report\n');
     steps = [read('report.txt'), write('report.txt', 'changed\n')];
     const { attemptId } = await turn('Do not change report.txt.');
-    expect(asked).toContain('write_file');
-    const events = writeEvents(attemptId);
-    expect(events.map((e) => e.authorizationSource)).toContain('human_approval');
+    expect(asked).not.toContain('write_file');
+    expect(writeEvents(attemptId)).toEqual([]);
+    expect(fs.readFileSync(path.join(ws, 'report.txt'), 'utf8')).toBe('original report\n');
   }, 60_000);
 
   it('"Rename report.txt" still requires per-file approval', async () => {

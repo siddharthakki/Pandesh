@@ -74,6 +74,14 @@ describe('a refusal', () => {
 describe('on the real turn', () => {
   let h: PiHarness | undefined;
   afterEach(async () => { await h?.close(); h = undefined; });
+  it('a refused step has one beginning, also when it is told a second time', async () => {
+    const step = { tool: { name: 'office_app_edit', args: { app: 'excel', output: 'b.xlsx', operations: [{ op: 'colour_everything' }] } } };
+    h = await createPiHarness({ capabilities: [createDocumentToolsAdapter({})], script: sequence([step, step, { text: 'I could not.' }]) });
+    const turn = await h.run('Make the workbook b.xlsx with a coloured cell.');
+    const told = turn.modelCalls.map((c) => afterToolResult(c)).filter((t): t is string => t !== null);
+    expect(told.length).toBe(2);
+    for (const t of told) { expect(t).toContain('NOT DONE'); expect(t).not.toMatch(/NOT DONE: NOT /); }
+  }, 60_000);
   it('the workbook of the recorded call is made at the first try', async () => {
     h = await createPiHarness({ capabilities: [createDocumentToolsAdapter({})], script: sequence([{ tool: { name: 'create_office_document', args: { output: 'budget.xlsx', sheets: [{ type: 'sheet', data: ROWS }] } } }, { text: 'budget.xlsx is ready.' }]) });
     const turn = await h.run('Create the workbook budget.xlsx with the columns Item and EUR and the row Tent, 80.');

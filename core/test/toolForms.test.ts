@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { resolveTimeExpression } from '../domain/timeResolution';
 import { evaluateExpression } from '../runtime/arithmeticCheck';
-import { normalizeDocBlocks } from '../runtime/documentToolsCapability';
+import { createDocumentToolsAdapter, normalizeDocBlocks } from '../runtime/documentToolsCapability';
 import { blocksToMarkdown, contentToCsv } from '../runtime/officeMarkdown';
 
 // Forms that a local model really sent and that were refused (recorded runs, December 2026).
@@ -33,4 +36,12 @@ describe('forms that have one meaning are taken', () => {
     expect(contentToCsv({ sheets: [{ rows: [['No', 'Total, EUR'], ['1', 12.5]] }] })).toBe('No,"Total, EUR"\n1,12.5\n');
     expect(contentToCsv({ sheets: [{ rows: [['1', { formula: 'A1' }]] }] })).toBeNull();
   });
+});
+it('an Excel step that is only a cell and what goes in it sets that cell', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-cell-'));
+  try {
+    const check = (step: unknown) => createDocumentToolsAdapter({}).precheck!('office_app_edit', { app: 'excel', output: path.join(dir, 'b.xlsx'), operations: [step] });
+    expect([check({ cell: 'B2', value: 12 }), check({ sheet: 'Costs', cell: 'B3', formula: 'SUM(B1:B2)' })]).toEqual([null, null]);
+    for (const step of [{ cell: 'B2' }, { cell: 'B2', value: 1, formula: 'A1' }, { cell: 'B2', value: 1, colour: 'red' }]) expect(check(step), JSON.stringify(step)).toMatch(/^NOT DONE: (?!NOT DONE)/);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

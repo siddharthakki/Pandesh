@@ -163,6 +163,7 @@ import { batchProblem, type BatchTool } from './fileBatch';
 import { FileActions } from './fileActions';
 import { recycleFile } from './recycleBin';
 import { DbStepStore } from './toolSteps';
+import { PlainTextContent } from './plainTextContent';
 import { UNNAMED_CALL } from './unreadableCall';
 import { decide, resultText, ToolPipeline } from './toolPipeline';
 import { CallMemory, resultFingerprint, TOOL_POLICIES, type TurnFacts } from './toolPolicies';
@@ -257,7 +258,7 @@ import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, f
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
-import { argumentsWereTheProblem, expectedParametersHint, remarksOf, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
+import { argumentsWereTheProblem, expectedParametersHint, remark, remarksOf, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
@@ -6353,7 +6354,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         case 'approval_required':
           return connectorText('This action is still awaiting approval. Nothing was done yet.', true);
         case 'denied':
-          return connectorText(`NOT DONE: ${outcome.reason}`, true);
+          return connectorText(resultText(`NOT DONE: ${outcome.reason}`, true), true);
         case 'unavailable':
           return connectorText(`NOT AVAILABLE: ${outcome.reason}. Tell the user exactly this, and that Google is connected in ${GOOGLE_SETUP_WHERE}.`, true);
         default:
@@ -6494,7 +6495,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         case 'approval_required':
           return connectorText('This memory change is still awaiting approval. Nothing was written yet.', true);
         case 'denied':
-          return connectorText(`NOT DONE: ${outcome.reason}`, true);
+          return connectorText(resultText(`NOT DONE: ${outcome.reason}`, true), true);
         case 'unavailable':
           return connectorText(`NOT AVAILABLE: ${outcome.reason}`, true);
         default:
@@ -6611,7 +6612,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             ? { ...(evidence.activity ? { activity: evidence.activity } : {}), ...(verification ? { verification } : {}) }
             : undefined;
           if (outcome.toolInvocation.status !== 'succeeded') {
-            return { ...connectorText(`NOT DONE (${String(evidence.resultCategory ?? outcome.toolInvocation.status)}): ${output}`, true), ...(details ? { details } : {}) };
+            return { ...connectorText(resultText(`NOT DONE (${String(evidence.resultCategory ?? outcome.toolInvocation.status)}): ${output}`, true), true), ...(details ? { details } : {}) };
           }
           const mismatch = notAsMade && verification?.detail ? `\nNOT VERIFIED: ${verification.detail}. Tell the user exactly this.` : '';
           return { ...connectorText(`${output}${mismatch}`), ...(details ? { details } : {}) };
@@ -6619,7 +6620,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         case 'approval_required':
           return connectorText('This action is still awaiting approval. Nothing was done yet.', true);
         case 'denied':
-          return connectorText(`NOT DONE: ${outcome.reason}`, true);
+          return connectorText(resultText(`NOT DONE: ${outcome.reason}`, true), true);
         case 'unavailable':
           return connectorText(`NOT AVAILABLE: ${outcome.reason}`, true);
         default:
@@ -8256,6 +8257,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!cloudTarget) stepReadRoom = () => Math.floor(contextKeeper.resultRoomChars() * 1.8);
     // A failed call is sent again below the loop, so a tool that ran never runs again for it (modelRetry.ts).
     const modelRetry = createModelRetry({ onRetry: (info) => { liveFilter = createReasoningFilter(); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', { ...info }, actor); } });
+    const plainContent = new PlainTextContent({
+      requestText, workspace: selectedWorkspace || null, built: (args, lines) => remark(args, lines),
+      note: (metadata) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'long_text_asked_as_text', metadata, actor),
+    });
     const agent = new Agent({
       initialState: {
         systemPrompt,
@@ -8273,6 +8278,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             tools: () => tools,
             offered: () => activeToolNames,
             onRepair: (record) => safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { ...record }, actor),
+            // A long text that twice did not come through as JSON is asked for as text; the call then goes its ordinary way.
+            mend: (message, unreadable) => plainContent.mend(message as any, unreadable, context.messages, async (messages) => {
+              const plain = modelRetry.stream(piFetch, streamOptions?.signal, (f) => models.streamSimple(model, offerActiveTools({ ...context, messages: messages as any }, new Set()), { ...streamOptions, fetch: f }));
+              for await (const _ of plain) { /* read to its end */ }
+              const reply = await plain.result();
+              if (cancelRequestedNow() || (reply?.stopReason !== 'stop' && reply?.stopReason !== 'length')) return null;
+              return { text: (reply.content ?? []).filter((c: any) => c?.type === 'text').map((c: any) => String(c.text ?? '')).join(''), cutOff: reply.stopReason === 'length', message: reply };
+            }),
             onUnreadable: (names) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_call_unreadable', { tools: names }, actor),
           })),
       getApiKey: () => piApiKey,
