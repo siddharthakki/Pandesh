@@ -174,7 +174,7 @@ import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, ope
 import { canonicalPath, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { keptFileRefusal } from './keptFiles';
-import { asksToChangeAFile, changesTheFile, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
+import { asksToChangeAFile, changesTheFile, lostLines, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
@@ -10276,7 +10276,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Asked instead of acting (chat run 2026-12-13: File Explorer was open on the folder and the right file found, then "May I
     // proceed?" ended the turn). The user's message is the request; cards ask for whatever needs approval. One nudge, only when
     // no card was declined this turn.
-    if (!cloudTarget && !signal?.aborted && finalReply && askedToProceed(finalReply) && toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_/.test(t.tool))
+    // The same when nothing was begun at all: "I will use File Explorer ... Should I proceed with this plan?" to an order to pack a
+    // folder (2026-12-23). Only for an order to change something, not for a question that needs the person's answer.
+    const orderedAndNotBegun = asksToChangeAFile(requestText) && !toolCallsRecorded.some((t) => t.status === 'completed' && !LOOKUP_ONLY_TOOL.test(t.tool)) && !permissionBlockOf(db, attemptId);
+    if (!cloudTarget && !signal?.aborted && finalReply && askedToProceed(finalReply) && (orderedAndNotBegun || toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_/.test(t.tool)))
       && !toolCallsRecorded.some((t) => /\b(?:you declined|declined by the user|the user declined|rejected by the user)\b/i.test(extractToolResultText(t.result)))) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'asked_instead_of_acting_nudged', {}, actor);
       try {
@@ -10856,6 +10859,13 @@ ${screenCorrection}`;
       if (outward.withheld.length) {
         finalReply = outward.text; withheldKinds.add('outward'); withheldCount += outward.withheld.length;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: outward.withheld }, actor);
+      }
+      const gone = proof ? lostLines(requestText, proof) : null;
+      if (gone) {
+        const list = gone.lines.slice(0, 5).map((l) => `"${l.slice(0, 100)}"`).join(', ');
+        finalReply = `${finalReply.trimEnd()}\n\n[Not right: ${path.basename(gone.file)} no longer holds what was in it before: ${list}${gone.lines.length > 5 ? ` and ${gone.lines.length - 5} more lines` : ''}. This was not asked for.]`;
+        withheldKinds.add('file_unchanged'); withheldCount += 1;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_content_lost', { file: gone.file, lines: gone.lines.length }, actor);
       }
       const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope });
       const missed = guarded.withheld.filter((w) => !w.putRight);

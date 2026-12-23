@@ -34,6 +34,8 @@ import { insertedBy, missingInFile, nativeWindowText, textArrived, treeShows, ty
 import { CONSEQUENTIAL_CONTROL, clipboardRefusal, foundControlRefusal, ownershipRefusal, OperatorControl, PASSWORD_REFUSAL, PAUSED_BY_USER, STOPPED_BY_USER, chordRefusal, consequenceRefusal, operatorControl, systemBoundaryAppRefusal, systemBoundaryWindowRefusal, targetIsPassword, type TreeElementLite } from './operatorControl';
 import { actionName, choicesText, chooseSameNamed, plainLabel, repairSteps, sameNamed, stepFieldRefusal, type OnScreen } from './operatorStepFields';
 import { asksToReplaceFile } from './keptFiles';
+import { editHolds, isEdit, planEdit } from './documentEdit';
+import { happenedOnDisk, onlyLeads, startJournal, takenOver, type StepJournal } from './stepJournal';
 import { recordStartedChild } from './serviceLaunches';
 import { notAPublicPage } from '../domain/publicWebRead';
 
@@ -63,7 +65,7 @@ const EDITOR_WORDS = /^(?:the\s+)?(?:(?:main|text|document|note|code)\s*)?(?:edi
 
 /** look: what the target looks like, for a control UI Automation does not name or a spot on a canvas (found with the local
  *  vision model); expect: what the window should show after the step (checked on a fresh capture). */
-export interface OperatorStep { action: string; role?: string; name?: string; text?: string; key?: string; keys?: string[]; direction?: string; look?: string; expect?: string; /** Which of several controls with the same name, 0 for the first. */ nth?: number }
+export interface OperatorStep { action: string; role?: string; name?: string; text?: string; key?: string; keys?: string[]; direction?: string; look?: string; expect?: string; /** Which of several controls with the same name, 0 for the first. */ nth?: number; /** replace_text */ find?: string; all?: boolean; wholeWord?: boolean; /** insert_text */ after?: string; before?: string }
 
 const ACTIONABLE_ROLE = /^(?:menuitem|button|splitbutton|tabitem|listitem|checkbox|radiobutton|hyperlink|link|treeitem|combobox)$/i;
 /** From the driver's "N elements match" message: the one actionable role among the candidates, when the rest are only labels. */
@@ -215,7 +217,7 @@ export function operatorBypassRefusal(toolName: string, filePath: string, worksp
   try { size = fs.statSync(abs).size; } catch { /* not there */ }
   if (size >= 0 && !saved) return `NOT DONE (refused by Pandesh Core): the user asked for this in the app, and no save in the app has written ${abs} in this turn: it is on disk as it was before (${size} bytes). Do not write the file yourself instead. Read the window with operate_read, put the change in the document, then save it with one step {action: "hotkey", keys: ["ctrl", "s"]}, or tell the user plainly what blocked it.`;
   return size >= 0
-    ? `NOT DONE (refused by Pandesh Core): ${abs} was just saved through the app's own Save dialog (${size} bytes) and is not rewritten. Check it with read_file. If it holds the wrong text, put it right in the app with one operate_send call: {action: "open_file", text: "${abs.replace(/\\/g, '\\\\')}"}, {action: "hotkey", keys: ["ctrl","a"]}, {action: "type", text: "<the whole text>"}, {action: "hotkey", keys: ["ctrl","s"]}; else report what it holds.`
+    ? `NOT DONE (refused by Pandesh Core): ${abs} was just saved through the app's own Save dialog (${size} bytes) and is not rewritten. Check it with read_file. If it holds the wrong text, put it right in the app with one operate_send call: {action: "open_file", text: "${abs.replace(/\\/g, '\\\\')}"}, {action: "replace_text", find: "<the wrong text>", text: "<the right text>"}, {action: "hotkey", keys: ["ctrl","s"]}; else report what it holds.`
     : `NOT DONE (refused by Pandesh Core): the user asked for this in the app, and the app's Save did not produce ${abs}. Do not write the file yourself instead. Read the dialog with operate_read, fix the step and try again, or tell the user plainly what blocked it.`;
 }
 
@@ -298,7 +300,7 @@ export function forbiddenStepReason(step: OperatorStep): string | null {
   const owned = ownershipRefusal(step) ?? clipboardRefusal(step);
   if (owned) return owned;
   if (SECRET_FIELD.test(name)) return `"${name}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those; ask the user to do it`;
-  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder', 'copy_to', 'move_to', 'right_click', 'new_folder'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, or in File Explorer new_folder, select, rename, open_folder, copy_to, move_to and right_click; to draw, use operate_draw)`;
+  if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder', 'copy_to', 'move_to', 'right_click', 'new_folder', 'append_text', 'replace_text', 'insert_text'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, append_text, replace_text, insert_text, or in File Explorer new_folder, select, rename, open_folder, copy_to, move_to and right_click; to draw, use operate_draw)`;
   if (step.action === 'key' || step.action === 'hotkey') {
     const names = step.keys?.length ? step.keys : step.key !== undefined && /^[\^+%]./.test(step.key.trim()) ? shortcutKeys(step.key) : [String(step.key ?? step.text ?? '')];
     // The user's own Stop / Pause keys and the Windows launchers are never pressed by the model (checked first: a chord given as one string).
@@ -725,6 +727,8 @@ interface Grant { app: string; pid: number; exe: string; mainWindowId: number; u
   filePath?: string;
   /** The text typed last, what the document held right after it, and the call it was typed in: the same text again directly behind itself is a slip. */
   lastTyped?: { text: string; after: string; call: number };
+  /** What became of each step of the last call. */
+  journal?: StepJournal;
 }
 
 export interface OperatorCapabilityOptions {
@@ -993,6 +997,8 @@ export function stepsOf(raw: unknown): OperatorStep[] {
       ...(o.direction !== undefined ? { direction: String(o.direction) } : {}),
       ...(lookOf(o) ? { look: lookOf(o) } : {}),
       ...(o.nth !== undefined && /^\d{1,3}$/.test(String(o.nth)) ? { nth: Number(o.nth) } : {}),
+      ...(isEdit(action) ? Object.fromEntries((['find', 'after', 'before'] as const).filter((k) => o[k] !== undefined && o[k] !== null).map((k) => [k, String(o[k])])) : {}),
+      ...(isEdit(action) && o.all === true ? { all: true } : {}), ...(isEdit(action) && o.whole_word === true ? { wholeWord: true } : {}),
       ...(typeof o.expect === 'string' && o.expect.trim() ? { expect: o.expect.trim() } : {}),
     };
   });
@@ -1043,6 +1049,9 @@ export function describeStep(s: OperatorStep): string {
     case 'type': return `type ${JSON.stringify(String(s.text ?? '').slice(0, 120))}${target ? ` into${target}` : ''}`;
     case 'set_value': return `set${target} to ${JSON.stringify(String(s.text ?? '').slice(0, 120))}`;
     case 'key': return `press ${s.key ?? ''}`;
+    case 'append_text': return `add at the end ${JSON.stringify(String(s.text ?? '').slice(0, 120))}`;
+    case 'replace_text': return `replace ${s.all ? 'every ' : ''}${JSON.stringify(String(s.find ?? '').slice(0, 80))} by ${JSON.stringify(String(s.text ?? '').slice(0, 80))}`;
+    case 'insert_text': return `insert ${JSON.stringify(String(s.text ?? '').slice(0, 80))} ${s.after !== undefined ? 'after' : 'before'} ${JSON.stringify(String(s.after ?? s.before ?? '').slice(0, 60))}`;
     case 'new_folder': return `new folder "${s.text ?? s.name ?? ''}"`;
     case 'right_click': return `right-click "${s.name ?? ''}"`;
     case 'select': return `select "${s.name ?? s.text ?? ''}"`;
@@ -1121,7 +1130,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
    * title read by liveWindow() must still carry the document Pandesh opened. A change Pandesh itself causes (Save as, Open,
    * a new tab, another folder) is recorded right after that step by retitle(), so it never trips this. Returns the refusal, or null.
    */
-  const TITLE_GUARDED = (s: { action: string; name?: string }) => ['type', 'set_value', 'save_as', 'open_file', 'key', 'hotkey'].includes(s.action) || (s.action === 'click' && /(?:^|\b)(?:save|close|speichern|schlie(?:ß|ss)en)/i.test(String(s.name ?? '')));
+  const TITLE_GUARDED = (s: { action: string; name?: string }) => ['type', 'set_value', 'save_as', 'open_file', 'key', 'hotkey', 'append_text', 'replace_text', 'insert_text'].includes(s.action) || (s.action === 'click' && /(?:^|\b)(?:save|close|speichern|schlie(?:ß|ss)en)/i.test(String(s.name ?? '')));
   function documentDrift(g: Grant, step: { action: string; name?: string }): string | null {
     if (!g.docTitle || !TITLE_GUARDED(step)) return null;
     const current = documentPartOf(g.lastMainTitle ?? '');
@@ -1389,6 +1398,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (typeof win === 'string') return failure(win, 'operator_window_gone');
     // A read is the fresh observation a resume asks for.
     control.markFreshRead();
+    if (g.journal) g.journal.looked = true;
     if (isExplorerWindow(g)) await showIfMinimized(g.pid, Number(win.window_id), ctx?.signal);
     const query = String((call.arguments as Record<string, unknown>)?.query ?? '').trim();
     const look = String((call.arguments as Record<string, unknown>)?.look ?? '').trim();
@@ -1560,6 +1570,36 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (!old.toString('utf8').trim() || showsFile(g, target) || asksToReplaceFile(asked, target)) return null;
     const shown = old.subarray(0, 4096).includes(0) ? '' : `: "${old.toString('utf8').replace(/\s+/g, ' ').trim().slice(0, 100)}"`;
     return `${target} is already there and is NOT the document in this window${g.lastMainTitle ? ` ("${g.lastMainTitle}")` : ''}. Saving here would throw away what it holds (${old.length} bytes${shown}), and the user did not ask for that. Nothing was saved. To change that file: first {action: "open_file", text: "${target.replace(/\\/g, '\\\\')}"}, then make the change in it, then save. To keep both: save under another name`;
+  }
+
+  /**
+   * One change to the text of the document Pandesh opened, by what is meant (documentEdit.ts): the place is worked out from the text
+   * the control holds, the change is made there, and the text is read back and compared as a whole. Nothing is saved.
+   */
+  async function editDocument(g: Grant, step: OperatorStep, signal?: AbortSignal): Promise<{ ok: boolean; earlier?: boolean; note: string }> {
+    const no = (note: string) => ({ ok: false, note: `${note}. Nothing was changed` });
+    const front = await liveWindow(g, signal);
+    if (typeof front === 'string') return no(front);
+    if (Number(front.window_id) !== g.mainWindowId) return no(`the window "${String(front.title ?? '')}" is in front of the document; close it first`);
+    // The document has to be the one that is meant: a file Pandesh opened or saved here, or Pandesh's own new, untitled one.
+    if (!(g.filePath && showsFile(g, g.filePath)) && !freshDocumentTitle(String(front.title ?? ''), g.app)) return no('it is not known which file this window shows. Open the file first with {action: "open_file", text: "<full path>"}');
+    const target = await native?.find(g.mainWindowId, g.pid, 1500).catch(() => null);
+    const control = target?.kind === 'control' && target.control.editor ? target.control : null;
+    const raw = 'this app does not let its text be changed this way; click the place and use "type" instead, then check it with operate_read';
+    if (!native?.splice || !control || control.text === null) return no(raw);
+    const held = control.text; const key = JSON.stringify([step.action, step.find, step.text, step.after, step.before]);
+    if (g.lastTyped && g.lastTyped.call !== actCalls && g.lastTyped.text === key && g.lastTyped.after === held) return { ok: true, earlier: true, note: 'the call before did this already and nothing changed since, so it was not done a second time' };
+    const plan = planEdit(step, held);
+    if ('refusal' in plan) return no(plan.refusal);
+    const did = await native.splice(control, g.pid, held, plan.splices, plan.splices[0].text);
+    let now = held;
+    for (let k = 0; k < 6; k++) { const t = await native.read(control, g.pid, k ? null : held, k ? 0 : 1500).catch(() => null); if (t !== null) now = t; if (editHolds(plan.expected, held, now)) break; await new Promise((r) => setTimeout(r, 200)); }
+    if (editHolds(plan.expected, held, now)) {
+      g.lastTyped = { text: key, after: now, call: actCalls };
+      return { ok: true, note: `${plan.said} (read back: the rest of the document is as it was). Not saved yet: {action: "hotkey", keys: ["ctrl","s"]}` };
+    }
+    if (now === held) return no(did === 'moved' ? 'the document changed at the same moment; read it and try again' : raw);
+    return { ok: false, note: `the document now holds something else than was asked for: "${now.replace(/\s+/g, ' ').slice(0, 300)}". Take it back with {action: "hotkey", keys: ["ctrl","z"]}, read the document, and do not save it as it is` };
   }
 
   /** Files these steps would save another document over: there, not empty, not shown in the window, and not opened by an earlier step. */
@@ -2001,6 +2041,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let ok = true;
     let justSaved = false;
     let at = 0;
+    const earlier = g.journal; const journal = startJournal(steps); const over = takenOver(earlier, journal.keys);
+    g.journal = journal;
     const savedFiles = new Set<string>();
     /** Steps whose text was sent without proof that it arrived. */
     const unproven: string[] = [];
@@ -2008,6 +2050,16 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let focusPassword: boolean | null = null;
     for (let i = 0; i < steps.length; i++) {
       at = i;
+      if (i) journal.state[i - 1] = lines.at(-1)?.startsWith('SENT') ? 'unknown' : 'done';
+      if (i < over && !onlyLeads(steps[i])) {
+        const happened = earlier!.state[i] === 'done' ? true : happenedOnDisk(steps[i], g.folder, earlier!.startedMs);
+        if (happened) { lines.push(`done earlier: ${describeStep(steps[i])} — finished in the call before, which stopped later on; it was not done a second time`); continue; }
+        if (happened === null && !earlier!.looked && !isEdit(steps[i].action)) {
+          lines.push(`FAILED: ${describeStep(steps[i])} — in the call before it was sent, and it is not known whether it took effect. Look first (operate_read), then send only what is still missing`);
+          observed = 'nothing was done in this call'; ok = false; g.journal = earlier; break;
+        }
+      }
+      journal.state[i] = 'unknown';
       // The user's Stop and Pause keys: checked before every step, so a stop ends the call within one step.
       const cp = await control.checkpoint(startEpoch, ctx?.signal);
       if (cp.kind === 'stopped') { lines.push(`STOPPED: ${STOPPED_BY_USER}`); ok = false; break; }
@@ -2069,6 +2121,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         for (let k = 0; k < 40 && !arrived; k++) { arrived = fs.existsSync(target) && (op === 'copy' || !fs.existsSync(source)); if (!arrived) await new Promise((res) => setTimeout(res, 250)); }
         if (!arrived) { lines.push(`FAILED: ${describeStep(st)} — ${target} is not there${op === 'move' && fs.existsSync(source) ? ` and ${name} is still in ${here}` : ''}`); ok = false; break; }
         lines.push(`done: ${op === 'move' ? 'moved' : 'copied'} "${name}" to ${dest} (checked on disk${op === 'move' ? `; it is no longer in ${here}` : ''}; the clipboard was not used)`);
+        continue;
+      }
+      if (isEdit(steps[i].action)) {
+        const r = await editDocument(g, steps[i], ctx?.signal);
+        lines.push(`${r.ok ? r.earlier ? 'done earlier' : 'done' : 'FAILED'}: ${describeStep(steps[i])} — ${r.note}`);
+        observed = r.note;
+        if (!r.ok) { ok = false; break; }
         continue;
       }
       if (steps[i].action === 'new_folder') {
@@ -2356,7 +2415,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if ((ds.tool === 'type_text' || ds.tool === 'set_value') && steps[i].name && !pathHere && !FILE_NAME_FIELD.test(String(steps[i].name))) {
         const field = await fieldNamed(g, Number(win.window_id), String(stepTarget(steps[i]).name ?? ''), ctx?.signal);
         if (field === 'text') {
-          lines.push(`FAILED: ${describeStep(steps[i])} — "${steps[i].name}" is not a field, it is text that stands in the window, so nothing was typed. To change part of a document: select everything ({action: "hotkey", keys: ["ctrl","a"]}), type the whole text as it shall be ({action: "type", text: "..."}), then save`);
+          lines.push(`FAILED: ${describeStep(steps[i])} — "${steps[i].name}" is not a field, it is text that stands in the window, so nothing was typed. To change text of the document: {action: "replace_text", find: "<what is there now>", text: "<what shall be there>"}, then save`);
           observed = 'nothing was typed'; ok = false; break;
         }
         // "text area", "editor": the document itself, whatever it is called.
@@ -2504,7 +2563,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (!v.ok) { ok = false; break; }
         continue;
       }
-      if (stepOk && proof?.sent === 'changed') { stepOk = false; message = 'something went into the document, but not this text as it is (a line break or a word is different). Look at it with operate_read; to put it right, select everything ({action: "hotkey", keys: ["ctrl","a"]}) and type the whole text again'; }
+      if (stepOk && proof?.sent === 'changed') { stepOk = false; message = 'something went into the document, but not this text as it is (a line break or a word is different). Look at it with operate_read and put it right with {action: "replace_text", find: "<what is there now>", text: "<what shall be there>"}'; }
       if (stepOk && proof?.sent === 'lost') { stepOk = false; message = 'the text did not arrive in the window (read back after sending it twice)'; }
       // A named field: the driver says when it read the value back; else the window is asked. "ok" from the driver only means sent.
       if (stepOk && !proof && (ds.tool === 'set_value' || ds.tool === 'type_text')) proof = { sent: await fieldHolds(g, win, steps[i], message, ctx?.signal) ? 'arrived' : 'unknown' };
@@ -2549,6 +2608,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
     }
     held.inFlight = undefined;
+    if (ok) { journal.state[journal.state.length - 1] = lines.at(-1)?.startsWith('SENT') ? 'unknown' : 'done'; journal.closed = !journal.state.includes('unknown'); }
+    else if (g.journal === journal && !lines.at(-1)?.startsWith('STOPPED')) journal.state[at] = lines.at(-1)?.startsWith('CLICKED') ? 'done' : 'failed';
     // Independent check of a file the steps saved: what is on disk, not what the app said.
     // The steps ended with a file dialog open: say so, with the one step that finishes it (pass T, 2026-12-13: the read after the
     // last step hit the document window under the modal dialog, came back as an error, and the model gave up).
@@ -2565,7 +2626,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const open = unproven.length && g.unconfirmed?.length ? ['NOT CONFIRMED: the app does not let its text be read, so do not say the text is there until the saved file shows it (a save_as step checks the file for it).'] : [];
     const output = `${[...lines, ...fileChecks, ...open, ...[...savedFiles].map((f) => `${SAVED_LINE}${f}`)].join('\n')}\nWhat the window shows now:\n${untrusted(observed)}${dialog}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
     // A call that stopped half way is repeated whole by a model that reads "NOT DONE" first: what is done stands in the first line.
-    const finished = ok ? [] : lines.filter((l) => /^(?:done|SENT)\b/.test(l)).map((l) => l.replace(/^(?:done(?: earlier)?|SENT, but not confirmed that it arrived): /, '').split(' — ')[0].slice(0, 160));
+    const finished = ok ? [] : lines.filter((l) => /^(?:done|SENT|CLICKED)\b/.test(l)).map((l) => l.replace(/^(?:done(?: earlier)?|SENT, but not confirmed that it arrived|CLICKED, BUT NOT AS EXPECTED): /, '').split(' — ')[0].slice(0, 160));
     const stopped = `NOT DONE: ${finished.length ? `stopped at step ${at + 1} of ${steps.length}. ALREADY DONE by this call, do NOT repeat it: ${finished.join('; ')}. Go on from the step that failed.\n` : ''}`;
     const models = [...visionModels];
     const visual = visualChecks.length
@@ -3161,7 +3222,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
 
   const stepSchema = {
     type: 'array',
-    description: 'Steps in order. To save the document as a new file use ONE step {action: "save_as", text: "<full path>"}: Pandesh opens File > Save as, fills the File name box, saves and checks the file on disk. To reopen a file in the app and see what it shows, use ONE step {action: "open_file", text: "<full path>"}. Other steps: {action: click|type|set_value|key|hotkey|scroll|save_as, name?: the control\'s name as operate_read shows it, role?: its role (button, edit, menuitem, ...), text?: for type/set_value, key?: for key (e.g. enter, tab, escape), keys?: for hotkey (e.g. ["ctrl","s"]), direction?: for scroll}. When several controls have the name, the result lists them; repeat the step with nth?: (0 for the first). In File Explorer: {action: "new_folder", text: "<name>"} makes a folder; {action: "right_click", name: "<file or folder>"} opens its menu (its items are then clicked by name, role menuitem). A field that is not named here is refused. A click on something UI Automation does not name (an icon without a name, a shape on a canvas, a custom-drawn button; a control operate_read names is clicked by that name): {action: "click", look: "<how it looks and where, e.g. the green square on the canvas>", expect: "<what the window should show after>"}: Pandesh finds it in the window with the local vision model, clicks there, and checks a fresh picture. A named click that UI Automation cannot find is looked for the same way.',
+    description: 'Steps in order. To save the document as a new file use ONE step {action: "save_as", text: "<full path>"}: Pandesh opens File > Save as, fills the File name box, saves and checks the file on disk. To reopen a file in the app and see what it shows, use ONE step {action: "open_file", text: "<full path>"}. To change the text of the open document: {action: "append_text", text: "<new last line>"}; {action: "replace_text", find: "<text that is there now>", text: "<new text>"} (all: true for every place, whole_word: true to leave longer words alone); {action: "insert_text", after: "<text that is there>", text: "<new text>"} (or before). Pandesh finds the place, reads the text back and never needs the cursor; prefer these to typing. Then save with {action: "hotkey", keys: ["ctrl","s"]}. Other steps: {action: click|type|set_value|key|hotkey|scroll|save_as, name?: the control\'s name as operate_read shows it, role?: its role (button, edit, menuitem, ...), text?: for type/set_value, key?: for key (e.g. enter, tab, escape), keys?: for hotkey (e.g. ["ctrl","s"]), direction?: for scroll}. When several controls have the name, the result lists them; repeat the step with nth?: (0 for the first). In File Explorer: {action: "new_folder", text: "<name>"} makes a folder; {action: "right_click", name: "<file or folder>"} opens its menu (its items are then clicked by name, role menuitem). A field that is not named here is refused. A click on something UI Automation does not name (an icon without a name, a shape on a canvas, a custom-drawn button; a control operate_read names is clicked by that name): {action: "click", look: "<how it looks and where, e.g. the green square on the canvas>", expect: "<what the window should show after>"}: Pandesh finds it in the window with the local vision model, clicks there, and checks a fresh picture. A named click that UI Automation cannot find is looked for the same way.',
     items: { type: 'object' },
   };
 

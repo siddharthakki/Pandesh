@@ -16,6 +16,7 @@ const PLACE = new Set(['id', 'index', 'ref', 'element_id', 'elementid', 'automat
 const POINT = new Set(['x', 'y', 'coordinate', 'coordinates', 'position', 'point', 'pos']);
 
 const FIELDS: Record<string, string[]> = {
+  append_text: ['text', 'expect'], replace_text: ['find', 'text', 'all', 'whole_word', 'expect'], insert_text: ['after', 'before', 'text', 'expect'],
   new_folder: [...NAME, 'text', 'expect'],
   click: [...NAME, ...LOOK, 'role', 'nth', 'expect'], right_click: [...NAME, 'role', 'expect'],
   type: [...NAME, 'role', 'nth', 'text', 'expect'], set_value: [...NAME, 'role', 'nth', 'text', 'expect'],
@@ -31,6 +32,9 @@ export const actionName = (raw: unknown): string => {
   const a = String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (/^(?:right_?click|context_?menu|open_context_menu|rechtsklick)$/.test(a)) return 'right_click';
   if (/^(?:(?:new|create|make|add)_?(?:folder|directory|dir)|mkdir|neuer_ordner|ordner_anlegen)$/.test(a)) return 'new_folder';
+  if (/^(?:append|append_(?:text|lines?)|add_lines?|add_to_end|anhängen)$/.test(a)) return 'append_text';
+  if (/^(?:replace|replace_(?:text|all|lines?)|find_(?:and_)?replace|ersetzen)$/.test(a)) return 'replace_text';
+  if (/^(?:insert|insert_(?:text|lines?)|einfügen)$/.test(a)) return 'insert_text';
   return String(raw ?? '').trim().toLowerCase();
 };
 
@@ -90,6 +94,14 @@ export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
       if (!named.length && !filled(LOOK).length) move('text', 'name');
       else if (named.length === 1 && plainLabel(String(o[named[0]])).toLowerCase() === plainLabel(o.text).toLowerCase()) delete o.text;
     }
+    if (kind === 'replace_text') {
+      if (/all/i.test(String(o.action)) && o.all === undefined) o.all = true;
+      const one = (to: string, test: RegExp) => { if (has(o, to)) return; const f = spelled((k) => k !== to && test.test(k)); if (f.length === 1) move(f[0], to); };
+      one('find', /^(?:old|old_?text|search|find_?what|from|target|name|original|match)$/); if (o.text === undefined) one('text', /^(?:new|new_?text|replace|replacement|replace_?with|with|to|value|content)$/);
+      one('whole_word', /^(?:whole_?words?|words?_?only|match_?whole_?word(?:_?only)?)$/);
+      for (const k of ['all', 'whole_word']) if (typeof o[k] === 'string') o[k] = /^(?:true|yes|1)$/i.test(String(o[k]));
+    }
+    if ((kind === 'append_text' || kind === 'insert_text') && o.text === undefined) { const v = spelled((k) => /^(?:value|content|line|new_?text|input|string)$/.test(k)); if (v.length === 1) move(v[0], 'text'); }
     if (typeof o.nth === 'string' && /^first$/i.test(o.nth)) o.nth = 0;
     steps.push(o);
   });
@@ -123,6 +135,9 @@ export function stepFieldRefusal(raw: unknown): string | null {
       if (kind === 'click' && f === 'text') return `${at}: a click takes no "text"${/^(?:move|copy)_to$|^rename$|^save_as$|^open_f/.test(String(o.name ?? '')) ? `: ${o.name} is an action of its own: {"action": "${o.name}", "text": ${show(o[field])}}` : '. To write, use {"action": "type", "text": "…"}; to name the control, use "name"'}`;
       return `${at}: "${field}" is not a field of this step (it takes ${allowed.filter((a) => !NAME.slice(1).includes(a) && !LOOK.slice(1).includes(a)).join(', ')})`;
     }
+    if (kind === 'replace_text' && !has(o, 'find')) return `${at}: "find" is missing: the text that is there now, exactly`;
+    if (kind === 'insert_text' && has(o, 'after') === has(o, 'before')) return `${at}: give "after" or "before", one of them: the text next to which it goes, exactly as it stands there`;
+    if (/_text$/.test(kind) && typeof o.text !== 'string' && typeof o.text !== 'number') return `${at}: "text" is missing${kind === 'replace_text' ? ' (an empty "text" takes the found text out)' : ''}`;
     if ((kind === 'type' || kind === 'set_value') && typeof o.text !== 'string' && typeof o.text !== 'number') return `${at}: "text" is missing, so there is nothing to type`;
     if (kind === 'type' && String(o.text) === '') return `${at}: "text" is empty, so there is nothing to type (to clear a field use {"action": "set_value", "name": "…", "text": ""})`;
     if (has(o, 'nth') && !/^\d{1,3}$/.test(String(o.nth))) return `${at}: "nth" is a whole number, 0 for the first control of that name`;
