@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { extractDocument } from '../attachments/documentExtraction';
 import { detectContent } from '../attachments/mime';
 import { keptFilesRule, ruleCovers } from './keptFiles';
-import { dropBeforeImage, getReceipt, isLockError, moveExclusive, receiptsWhere, recordReceipt, saveBeforeImage, sha256OfFile, stillAsLeft, strictIo, undoReceipt, writeFileWithUndo, type BeforeImage, type StrictIo, type UndoReceipt, type UndoResult } from './undoReceipts';
+import { dropBeforeImage, getReceipt, isLockError, moveExclusive, receiptsWhere, recordReceipt, saveBeforeBytes, saveBeforeImage, sha256OfFile, stillAsLeft, strictIo, undoReceipt, writeFileWithUndo, type BeforeImage, type StrictIo, type UndoReceipt, type UndoResult } from './undoReceipts';
 
 export { dropBeforeImage, moveExclusive, saveBeforeImage, type BeforeImage } from './undoReceipts';
 
@@ -151,6 +151,15 @@ const otherChat = (a: string | null | undefined, b: string | null | undefined) =
 function note(change: Omit<FileChange, 'atMs' | 'conversationId' | 'attemptId'>, undo: UndoPlace | false | undefined): void {
   changes.push({ ...change, path: path.resolve(change.path), atMs: Date.now(), conversationId: (undo && undo.conversationId) || null, attemptId: (undo && undo.attemptId) || null });
   if (changes.length > 5000) changes.splice(0, 1000);
+}
+/** A command changed this file, and its old content is still known: it is kept, so that the change can be undone like any other. */
+export function noteChangeByOther(file: string, old: Buffer, undo: UndoPlace): string | null {
+  const dataDir = undoDir(undo); const now = diskState(file); const was = createHash('sha256').update(old).digest('hex');
+  if (now.kind !== 'file' || now.sha256 === was) return null;
+  const before = dataDir ? saveBeforeBytes(dataDir, old, was) : null;
+  const undoId = dataDir && before ? recordReceipt(dataDir, { attemptId: undo.attemptId ?? '', conversationId: undo.conversationId ?? null, kind: 'replaced', to: path.resolve(file), before })?.id ?? null : null;
+  note({ path: file, before: was, after: now.sha256, undoId, how: 'app' }, undo);
+  return undoId;
 }
 export const changesSince = (sinceMs: number, conversationId?: string | null): readonly FileChange[] => changes.filter((c) => c.atMs >= sinceMs && !otherChat(c.conversationId, conversationId));
 /**

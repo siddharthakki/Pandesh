@@ -216,6 +216,8 @@ import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
 import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
 import { unreadInputsNote } from './unreadInputs';
+import { afterCommand, effectInWords, keepFiles } from './commandFiles';
+import { lostInRewrite, lostInRewriteText } from './lostInRewrite';
 import { mentalFigures, mentalFiguresReturn } from './mentalFigures';
 import { withoutStrayTagEnds } from './forgivingAnchor';
 import { quotedTextNote } from './forgivingAnchor';
@@ -2208,6 +2210,8 @@ export class PiAgentEngine implements EngineAdapter {
     const callMemory = new CallMemory();
     /** Data files whose beginning the model was shown because its program reads them (unreadInputs.ts). */
     const inputsShown = new Set<string>();
+    /** Programs whose whole rewrite was questioned once in this turn (lostInRewrite.ts). */
+    const rewritesQuestioned = new Set<string>();
     /** Every tool call of this turn, the model's and Core's own, goes through here (toolPipeline.ts). */
     const pipeline = new ToolPipeline(() => tools, {
       validate: (tool, args) => validateArguments(tool, { type: 'toolCall', id: '', name: tool.name, arguments: args }),
@@ -5110,6 +5114,12 @@ export class PiAgentEngine implements EngineAdapter {
             if (unseen.shown) seenContent.note(String(_id), folderLedger.wholeContentSeen(full));
             return refuse(unseen.text, 'the present content was not read');
           }
+          // It has read the file and leaves most of it out: said once, with the lines that would go.
+          if (typeof args.find !== 'string' && commit.intent === 'replace' && shown.kind === 'file' && shown.size <= 512 * 1024 && !folderLedger.createdThisTurn(full) && !rewritesQuestioned.has(full.toLowerCase())) {
+            let old = ''; try { old = decodeText(fs.readFileSync(full)).text; } catch { /* the commit path says it */ }
+            const lost = lostInRewrite(full, old, args.content, requestText);
+            if (lost) { rewritesQuestioned.add(full.toLowerCase()); return refuse(redactCredentialShapes(lostInRewriteText(path.basename(full), lost)), 'the rewrite leaves out most of the program'); }
+          }
           const cannot = checkCommit({ ...commit, order: { by: 'approval' }, text: args.content });
           if (cannot) return refuse(cannot.message, cannot.code === 'bad_name' ? 'invalid file name' : cannot.code);
 
@@ -5763,6 +5773,7 @@ export class PiAgentEngine implements EngineAdapter {
           }
           const ranAt = Date.now();
           const timeoutMs = resolveRunChecksTimeoutMs(args.timeoutSeconds);
+          const kept = readOnlyCommand ? null : keepFiles(targetDir);
           const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
             // Only where the model has the tools to look at it and to stop it.
             conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined);
@@ -5781,9 +5792,16 @@ export class PiAgentEngine implements EngineAdapter {
               isError: true,
             };
           }
+          let effect = '';
+          if (kept) try {
+            const wrote = new Set(folderLedger.writtenFiles().map((p) => p.toLowerCase()));
+            const e = afterCommand(kept, String(args.command), (p) => folderLedger.createdThisTurn(p) || wrote.has(path.resolve(p).toLowerCase()), { attemptId, conversationId: conversationId || null });
+            effect = effectInWords(e);
+            if (effect) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_changed_files', { putBack: e.putBack.length, notPutBack: e.notPutBack.length, changed: e.changed.length, removed: e.removed.length }, actor);
+          } catch (err) { console.error('[piAgentEngine] The files after a command could not be compared:', err); }
           if (run.code === 0 && !run.timedOut) {
             return {
-              content: [{ type: 'text', text: `Check passed with output:\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}` }],
+              content: [{ type: 'text', text: `Check passed with output:\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}${effect}` }],
               details: { success: true, output: run.stdout, activity: checkView },
             };
           }
@@ -5791,7 +5809,7 @@ export class PiAgentEngine implements EngineAdapter {
             ? timeLimitText({ seconds: timeoutMs / 1000, maxSeconds: Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 1000), printed: Boolean(combined.trim()) })
             : run.code === null ? 'Stopped before it finished (Stop-all or cancel); the command and its child processes were stopped.' : `Exit code ${run.code}.`;
           return {
-            content: [{ type: 'text', text: `Check failed. ${why}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}` }],
+            content: [{ type: 'text', text: `Check failed. ${why}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}${effect}` }],
             details: { success: false, error: why, activity: checkView },
             isError: true,
           };

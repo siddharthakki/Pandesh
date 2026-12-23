@@ -81,15 +81,20 @@ function pruneBeforeImages(dir: string, nowMs: number): void {
 export function saveBeforeImage(dataDir: string, target: string, nowMs = Date.now()): BeforeImage | null {
   const now = fingerprint(target);
   if (!now || now.size > MAX_BEFORE_IMAGE_BYTES) return null;
+  try { return saveBeforeBytes(dataDir, fs.readFileSync(target), now.sha256, nowMs); } catch { return null; }
+}
+
+/** The same from the bytes, for a version that is no longer on the disk. */
+export function saveBeforeBytes(dataDir: string, bytes: Buffer, sha256: string, nowMs = Date.now()): BeforeImage | null {
+  if (bytes.length > MAX_BEFORE_IMAGE_BYTES) return null;
   const dir = beforeImagesDir(dataDir);
   const file = path.join(dir, `before_${crypto.randomBytes(8).toString('hex')}.bin`);
   try {
     fs.mkdirSync(dir, { recursive: true });
     pruneBeforeImages(dir, nowMs);
-    const bytes = fs.readFileSync(target);
     const fd = fs.openSync(file, 'wx');
     try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    if (fingerprint(file)?.sha256 === now.sha256) return { file, sha256: now.sha256, size: now.size };
+    if (fingerprint(file)?.sha256 === sha256) return { file, sha256, size: bytes.length };
   } catch { /* not saved */ }
   try { fs.rmSync(file, { force: true }); } catch { /* best effort */ }
   return null;

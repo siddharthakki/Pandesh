@@ -1,6 +1,6 @@
 /** A workbook works out itself what can be worked out (holiday budget, 23 December 2026: "the train price can still change"). */
 import { describe, expect, it } from 'vitest';
-import { bakedInNumbers, circularFormula, liveFiguresNote, withLiveFigures } from '../runtime/liveFigures';
+import { bakedInNumbers, circularFormula, liveFiguresNote, pulledIntoColumns, withLiveFigures } from '../runtime/liveFigures';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -59,4 +59,14 @@ describe('figures that follow', () => {
       expect(width(1)).toBeGreaterThanOrEqual(22); expect(width(1)).toBeLessThan(35); expect(width(2)).toBe(12);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
+});
+
+describe('a total that slipped out of its column', () => {
+  const table = (share: string) => [['Item', 'Amount', 'Price', 'Total'], ['Flat', 7, 118, { formula: 'B2*C2' }], ['Train', 4, 64.5, { formula: 'B3*C3' }], ['TOTAL', '', '', '', { formula: 'SUM(D2:D3)' }], ['Per person', '', '', '', { formula: share }]];
+  it('goes where the formula below it looks for it', () => {
+    const rows = pulledIntoColumns(table('D4/4') as never);
+    expect(rows[3]).toEqual(['TOTAL', '', '', { formula: 'SUM(D2:D3)' }]);
+    expect(rows[4]).toHaveLength(5); // nothing reads it: it stays where it was put
+  });
+  it('stays when the formula reads it where it stands', () => { expect(pulledIntoColumns(table('E4/4') as never)).toEqual(table('E4/4')); });
 });

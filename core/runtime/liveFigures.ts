@@ -47,6 +47,24 @@ export function withLiveFigures(rows: readonly (readonly CellInput[])[]): CellIn
 }
 
 /**
+ * ["Total", "", "", "", {"formula": "SUM(D2:D7)"}] under four columns: one empty cell too many, and the total stands beside the table,
+ * where "=D9/4" below it does not find it (2026-12-23). An empty cell is taken out of such a row, but only where a formula of the sheet
+ * reads exactly the cell the figure belongs in.
+ */
+export function pulledIntoColumns(rows: readonly (readonly CellInput[])[]): CellInput[][] {
+  const out = rows.map((r) => [...r]);
+  const width = out[0]?.length ?? 0; const empty = (v: CellInput | undefined): boolean => v === undefined || v === null || v === '';
+  if (width < 2 || width > 60 || out[0].some(empty)) return out;
+  const read = new Set(out.flatMap((r) => r.flatMap((v) => (v && typeof v === 'object' ? [...v.formula.replace(/"[^"]*"/g, '').matchAll(/(?<![\w!'.:$])\$?([A-Z]{1,3})\$?(\d{1,7})(?![\w(!:])/gi)].map((m) => `${m[1].toUpperCase()}${m[2]}`) : []))));
+  out.forEach((r, y) => {
+    const over = r.length - width; const last = r[r.length - 1];
+    if (y === 0 || over < 1 || empty(last) || typeof last === 'string' || !r.slice(width - 1, -1).every(empty) || !read.has(`${colName(width)}${y + 1}`) || read.has(`${colName(r.length)}${y + 1}`)) return;
+    r.splice(width - 1, over);
+  });
+  return out;
+}
+
+/**
  * A formula that reads its own cell, directly or through others: Excel opens such a sheet with an error and shows 0. "=SUM(B2:B7)" in B2
  * was written twice for "the total of this row" (2026-12-23). Null when there is none. Other sheets are not followed.
  */

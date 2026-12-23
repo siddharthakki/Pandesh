@@ -6,11 +6,10 @@
  */
 type Args = Record<string, unknown>;
 
-const NUMBER = /(?<![\p{L}\d.]|\d,)-?\d{1,3}(?:[.,' ]\d{3})+(?:[.,]\d{1,2})?(?![\d])|(?<![\p{L}\d.]|\d,)-?\d+(?:[.,]\d+)?(?![\d])/gu;
-/** Every way a written number can be meant: 1.250 is 1250 or 1.25, and 118,95 in a table may be two numbers. */
+/** Every way a written number can be meant: 1.250 is 1250 or 1.25. */
 function meanings(raw: string): number[] {
   const s = raw.replace(/[' ]/g, ''); const plain = s.replace(/[.,](?=\d{3}(?:\D|$))/g, '').replace(',', '.');
-  return [Number(plain), Number(s.replace(',', '.')), Number(s.replace(/,/g, '')), ...s.split(',').map(Number)].filter(Number.isFinite).map(Math.abs);
+  return [Number(plain), Number(s.replace(',', '.')), Number(s.replace(/,/g, ''))].filter(Number.isFinite).map(Math.abs);
 }
 const near = (a: number, b: number): boolean => Math.abs(a - b) < 0.006;
 
@@ -36,9 +35,10 @@ function typedIn(args: Args): Array<{ value: number; row: string }> {
  * `sources` is what was read and calculated, `request` the person's words.
  */
 export function mentalFigures(args: Args, sources: string, request: string): Array<{ value: number; row: string }> {
-  const known = [...`${request}\n${sources}`.matchAll(NUMBER)].flatMap((m) => meanings(m[0]));
-  if ([...sources.matchAll(NUMBER)].length < 3) return [];
+  const known = [...`${request}\n${sources}`.matchAll(/\d(?:[\d.,']*\d)?/g)].flatMap((m) => [...meanings(m[0]), ...m[0].split(',').flatMap(meanings)]);
+  if ((sources.match(/\d+/g) ?? []).length < 3) return [];
   const seen = new Set<number>();
+  // In "4,64.50" there are two numbers: a comma may stand between two or inside one.
   // A small whole number is a count or a position, 2026 a year; a figure rounded from a known one is that one.
   return typedIn(args).filter(({ value }) => !(Number.isInteger(value) && (Math.abs(value) <= 12 || (value >= 1900 && value <= 2100))) && !seen.has(value) && Boolean(seen.add(value))
     && !known.some((k) => near(k, Math.abs(value)) || near(Math.round(k), Math.abs(value))));

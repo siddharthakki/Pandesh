@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { mentalFigures, mentalFiguresReturn } from '../runtime/mentalFigures';
 
-const SOURCE = 'item,price,unit\nFlat,118,per night\nTrain,64.50,per person\nFood,95,per day\nTotal of last year: 1.250,00\n64.50 * 4 = 258';
+const SOURCE = 'item,how many,price\nFlat,7,118\nTrain,4,64.50\nFood,7,95\nTotal of last year: 1.250,00\n64.50 * 4 = 258';
 const ASKED = 'We are 4 people for 7 nights. Make an Excel file with what everything costs.';
 const values = (rows: unknown[], source = SOURCE, asked = ASKED) => mentalFigures({ output: 'a.xlsx', sheets: [{ name: 'Costs', rows }] }, source, asked).map((f) => f.value);
 
