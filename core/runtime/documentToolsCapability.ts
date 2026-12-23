@@ -28,7 +28,7 @@ import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { excelOpLine } from './officeExcelOps';
-import { believedNow, checkCommit, commitFile, diskState, type CommitInput, undoOf } from './fileCommit';
+import { believedNow, checkCommit, commitFile, diskState, type CommitInput, undoOf, requestSaid } from './fileCommit';
 import { restOfWorkbook } from '../attachments/spreadsheetText';
 import { readFileTextForModel } from './readFileText';
 import { nowIso } from '../domain/ids';
@@ -43,6 +43,7 @@ import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownl
 import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 import { fixedFiguresNote } from './sheetRecalc';
 import { liveFiguresNote, withLiveFigures } from './liveFigures';
+import { slidesAsked } from './plainTextContent';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -588,7 +589,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       const slides = args.slides as SlideInput[];
       const heading = Array.isArray(args.blocks) ? (args.blocks as Array<Record<string, unknown>>).find((b) => /heading|title/i.test(String(b.type ?? '')) && typeof b.text === 'string')?.text as string | undefined : undefined;
       const deckTitle = title ?? heading;
-      if (deckTitle && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
+      // "Five slides", and five were sent: a sixth on top of them is not what was asked (23 December 2026).
+      const wanted = slidesAsked(requestSaid(ctx?.correlationId));
+      if (deckTitle && !(wanted && slides.length >= wanted) && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
     }
     // Written beside the place it goes to, checked there, and only then put in it.
     const place = placeFor(file, args, ctx); const draft = nextVersionOf(file);
@@ -599,6 +602,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(draft, args.sheets as SheetInput[], title), ctx?.signal)
           : await writePptx(draft, title, args.slides as SlideInput[]);
       const report = { ...written, file };
+      const asked = kind === 'pptx' ? slidesAsked(requestSaid(ctx?.correlationId)) : null;
+      if (asked && asked !== (args.slides as SlideInput[]).length) report.facts.push(`the user asked for ${asked} slides, and this has ${(args.slides as SlideInput[]).length}`);
       const note = kind === 'xlsx' ? fixedFiguresNote(args.sheets as SheetInput[]) : null; if (note) report.facts.push(note);
       const live = kind === 'xlsx' ? liveFiguresNote(args.sheets as SheetInput[]) : null; if (live) report.facts.push(live);
       const output = formatOfficeReport(report);

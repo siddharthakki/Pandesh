@@ -20,27 +20,28 @@ export function withLiveFigures(rows: readonly (readonly CellInput[])[]): CellIn
   const worked = computeSheet(out);
   const key = (r: number, c: number): string => `${r + 1}:${c + 1}`;
   const value = (r: number, c: number): number | null => { const v = out[r]?.[c]; return typeof v === 'number' ? v : v && typeof v === 'object' ? worked.get(key(r, c)) ?? null : null; };
-  const plain = (r: number, c: number): boolean => typeof out[r]?.[c] === 'number';
+  // "=7*118" is a number written as a sum: it reads no cell, so it follows nothing.
+  const plain = (r: number, c: number): boolean => { const v = out[r]?.[c]; return typeof v === 'number' || Boolean(v && typeof v === 'object' && /^[\d\s.+\-*/()]+$/.test(v.formula) && value(r, c) !== null); };
 
   for (let t = 2; t < width; t++) {
     products: for (let a = 0; a < t - 1; a++) for (let b = a + 1; b < t; b++) {
       const block = out.map((_, r) => r).filter((r) => plain(r, t) && value(r, a) !== null && value(r, b) !== null);
-      if (block.length < 2 || !block.every((r) => same(value(r, a)! * value(r, b)!, out[r][t] as number))) continue;
+      if (block.length < 2 || !block.every((r) => same(value(r, a)! * value(r, b)!, value(r, t)!))) continue;
       if (block.filter((r) => Math.abs(value(r, a)!) > 1 && Math.abs(value(r, b)!) > 1).length < 2) continue;
-      for (const r of block) { worked.set(key(r, t), out[r][t] as number); out[r][t] = { formula: `${cell(r, a)}*${cell(r, b)}` }; }
+      for (const r of block) { worked.set(key(r, t), value(r, t)); out[r][t] = { formula: `${cell(r, a)}*${cell(r, b)}` }; }
       break products;
     }
   }
   for (let c = 0; c < width; c++) for (let r = 2; r < out.length; r++) {
-    if (!plain(r, c) || out[r][c] === 0) continue;
+    if (!plain(r, c) || value(r, c) === 0) continue;
     let end = r - 1;
     if (value(end, c) === null && (out[end]?.[c] ?? '') === '') end -= 1; // one empty row between the list and its total
     let from = end; while (from >= 0 && value(from, c) !== null) from -= 1;
     if (end - from < 2) continue;
     let sum = 0; for (let i = from + 1; i <= end; i++) sum += value(i, c)!;
-    if (!same(sum, out[r][c] as number)) continue;
+    if (!same(sum, value(r, c)!)) continue;
     if (end - from === 2 && Math.abs(sum) < 20) continue; // 3, 4 and 7 may simply be three numbers
-    worked.set(key(r, c), out[r][c] as number); out[r][c] = { formula: `SUM(${cell(from + 1, c)}:${cell(end, c)})` };
+    worked.set(key(r, c), value(r, c)); out[r][c] = { formula: `SUM(${cell(from + 1, c)}:${cell(end, c)})` };
   }
   return out;
 }

@@ -47,7 +47,7 @@ async function ask(system: string, user: string, format: unknown, options: Write
   }
 }
 
-const PAGE_RULES = 'You write one self-contained HTML5 page: all CSS inline in a <style> element, no external URLs (no CDN, no web fonts, no remote images; use system fonts and CSS shapes or inline SVG), responsive (a mobile-first layout with a max-width container), accessible (semantic headings, labelled buttons, good contrast). No script unless the request needs behaviour. Fields that people fill in are behaviour: a script takes what they enter and shows it on the page.';
+const PAGE_RULES = 'You write one self-contained HTML5 page: all CSS inline in a <style> element, no external URLs (no CDN, no web fonts, no remote images; use system fonts and CSS shapes or inline SVG), responsive (a mobile-first layout with a max-width container), accessible (semantic headings, labelled buttons, good contrast). No script unless the request needs behaviour. Fields that people fill in are behaviour: a script takes what they enter, shows it on the page, and keeps it for the next time the page is opened (localStorage, inside try and catch). A list that people fill begins empty.';
 
 /** A guest list or a price list is part of the page; cut at 1,000 characters it was half missing. About 2,000 tokens. */
 export const MAX_PAGE_WORDS = 8_000;

@@ -17,6 +17,11 @@ describe('figures that follow', () => {
     expect(withLiveFigures([...live.slice(0, 7), HOLIDAY[7]])).toEqual(live);
     expect(liveFiguresNote([{ rows: live }])).toMatch(/D4 \(=B4\*C4\).*D8 \(=SUM\(D4:D7\)\)/);
   });
+  it('a product written out in numbers reads the cells instead; any other formula stays', () => {
+    const rows: CellInput[][] = [['Item', 'n', 'Each', 'Total'], ['Flat', 7, 118, f('7*118')], ['Train', 4, 64.5, f('4*64.50')], ['Sum', '', '', f('SUM(D2:D3)')], ['Each of us', '', '', f('D4/4')]];
+    expect(withLiveFigures(rows).slice(1).map((r) => r[3])).toEqual([f('B2*C2'), f('B3*C3'), f('SUM(D2:D3)'), f('D4/4')]);
+    expect(withLiveFigures([['a', f('2+3')], ['b', f('NOW()')]])).toEqual([['a', f('2+3')], ['b', f('NOW()')]]);
+  });
   it('a total under single amounts, also after an empty row', () => {
     expect(withLiveFigures([['Rent', 900], ['Food', 300], ['Total', 1200]])[2][1]).toEqual(f('SUM(B1:B2)'));
     expect(withLiveFigures([['Rent', 900], ['Food', 300], [], ['Total', 1200]])[3][1]).toEqual(f('SUM(B1:B2)'));

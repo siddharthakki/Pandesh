@@ -180,6 +180,9 @@ export function noteRequest(conversationId: string | null | undefined, requestTe
   if (words.size > 200) words.delete(words.keys().next().value!);
 }
 
+/** What the person said in the turn that runs in this conversation; '' when nobody noted it. */
+export const requestSaid = (conversationId: string | null | undefined): string => (conversationId ? words.get(conversationId)?.requestText ?? '' : '');
+
 // ------------------------------------------------------------------ the checks
 
 const refused = (file: string, code: CommitRefusal, what: string, next: string, changed = false): CommitRefused =>
