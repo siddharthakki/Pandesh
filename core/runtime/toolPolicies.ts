@@ -17,6 +17,7 @@ import { changesFile, officeRebuildRefusal, officeReopenRefusal } from './office
 import { officeKindOf } from './officeDocuments';
 import { asksOnlyAbout } from './officeLook';
 import { blocksToMarkdown, contentToCsv, docxToMarkdown } from './officeMarkdown';
+import { namedInstead } from './otherFile';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorShellBypassRefusal } from './operatorCapability';
 import { fillToday, PDF_IN_ONE_CALL, PLACEHOLDER_ONLY, wantsOnlyAPdf } from './placeholderContent';
 import { earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal, unreadEarlierWrite } from './replayGuard';
@@ -119,6 +120,16 @@ function contentAs(ending: string, call: PipelineCall, output: string, turn: Tur
   return content ? { kind: 'use', tool: 'write_file', args: { filePath: output, content }, note: `${base(output)} is no Office file, so the same content was written with write_file` } : null;
 }
 
+/** The text editor the person wants the work done in: "In Notepad++, open a.txt ...", "open a.txt with Notepad". */
+function editorNamed(request: string): string | null {
+  const EDITOR = '(Notepad\\+\\+|Notepad|WordPad|Editor)(?![\\p{L}\\d+])';
+  for (const clause of request.split(/(?<=[.!?])\s+|\n+/)) {
+    const m = new RegExp(`(?<!\\p{L})(?:in|im|with|using|mit)\\s+(?:the\\s+|dem\\s+)?${EDITOR}`, 'iu').exec(clause);
+    if (m && /(?<!\p{L})(?:open|change|replace|add|write|type|insert|edit|save|öffne\p{L}*|änder\p{L}*|ersetz\p{L}*|schreib\p{L}*|füg\p{L}*|speicher\p{L}*|trag\p{L}*)(?!\p{L})/iu.test(clause) && !/\b(?:not|don't|without)\b|(?<!\p{L})(?:nicht|ohne|kein\p{L}*)(?!\p{L})/iu.test(clause.slice(Math.max(0, m.index - 30), m.index + 4))) return /^editor$/i.test(m[1]) ? 'Notepad' : m[1];
+  }
+  return null;
+}
+
 /** The folder a request names by its full path, without the words after it; '' when it names none, null when it is not there. */
 function folderNamed(request: string): string | null {
   const m = /(?<![\p{L}\d])[a-z]:[\\/][^"<>|?*\r\n]*/iu.exec(request); if (!m) return '';
@@ -144,6 +155,12 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
     if (!refusal) return null;
     const app = [...turn.calls].reverse().map((c) => (/^operate_(?:act|send)$/.test(c.tool) && c.status === 'completed' ? text((c.args as Args | undefined)?.app) : '')).find(Boolean);
     return app && turn.has('operate_act') ? { kind: 'use', tool: 'operate_act', args: { app, steps: [{ action: 'open_file', text: full(fileOf(args), turn) }] }, note: 'the file was saved in the app, so it was reopened there and read back' } : refuse(refusal);
+  } },
+  { id: 'in-the-named-editor', event: 'operator_bypass_refused', tools: ['write_file', 'edit_file', 'apply_patch'], decide: ({ args }, turn) => {
+    const app = editorNamed(turn.requestText);
+    if (!app || !turn.has('operate_open_app') || turn.calls.some((c) => /^operate_/.test(c.tool))) return null;
+    const file = fileOf(args);
+    return refuse(`NOT DONE: the user asked for this in ${app}, so it is done there and not on the file behind it. Nothing was changed. First operate_open_app {app: "${app}"}, then operate_act with {action: "open_file", text: "${file ? full(file, turn) : '<full path>'}"} and the change (replace_text, insert_text or append_text), then {action: "hotkey", keys: ["ctrl","s"]}. If ${app} cannot be opened, change the file directly and say so.`);
   } },
   { id: 'saved-in-the-app-not-by-command', event: 'operator_bypass_refused', tools: ['run_checks', 'run_command'], decide: ({ args }, turn) => refuse(operatorShellBypassRefusal(String(args.command ?? ''), [...turn.calls], turn.requestText)) },
   { id: 'work-in-file-explorer', event: 'operator_bypass_refused', tools: ['open_app', 'copy_file', 'move_file'], decide: ({ tool, args }, turn) => {
@@ -232,6 +249,20 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
       if (no) return { kind: 'refuse', meta: { asked: true }, reason: `NOT DONE: the person said: "${sentence}" and ${no} for ${files.map(base).join(', ')}. Nothing was done. Go on with the rest without it, and tell the person.` };
     }
     return null;
+  } },
+  // "Move budget-2023.txt": it is not there, and budget-2024.txt is not what was asked for.
+  { id: 'another-file-than-named', event: 'another_file_refused', tools: ['move_file', 'copy_file', 'delete_file', 'write_file', 'edit_file'], decide: ({ tool, args }, turn) => {
+    const items = isBatchTool(tool) ? (isBatch(args) ? itemsOf(tool, args) : [args]) : [args];
+    const at = (i: Args): string => text(i.from) || fileOf(i);
+    const asked = new Set(items.map((i) => base(at(i)).toLowerCase()));
+    const worked = JSON.stringify(turn.calls.filter((c) => c.status === 'succeeded' && isConsequentialTool(c.tool)).map((c) => c.args ?? null)).toLowerCase();
+    const wrong = items.flatMap((i) => {
+      const file = at(i); if (!file || !fs.existsSync(full(file, turn))) return [];
+      const known = (name: string): boolean => asked.has(name.toLowerCase()) || worked.includes(name.toLowerCase()) || fs.existsSync(full(name, turn)) || fs.existsSync(path.join(path.dirname(full(file, turn)), name));
+      const said = namedInstead(turn.requestText, file, text(i.to) || null, known);
+      return said ? [{ file: base(file), said }] : [];
+    });
+    return refuse(wrong.length ? `NOT DONE: ${wrong.map((w) => `the person named ${w.said}, which is not there. ${w.file} is another file and was not named, so it stays as it is`).join('; ')}. Nothing of this call was done and no approval was asked. ${items.length > wrong.length ? 'Send the call again without it' : 'Do the rest of the request'}, and tell the person that ${wrong[0].said} was not found and that ${wrong[0].file} exists, so that they can decide.` : null);
   } },
   { id: 'attachment-from-the-mail', event: 'mail_address_refused', tools: ['download_file'], decide: ({ args }) => refuse(/^https?:\/\/(?:[\w-]+\.)*(?:gmail\.com|mail\.google\.com|mail-attachment\.googleusercontent\.com)(?:[/:?#]|$)|^gmail:/i.test(text(args.url))
     ? 'NOT DONE, and no approval was asked: an attachment of a mail has no web address that can be downloaded. Call gmail_save_attachment with the message id and the attachment handle from gmail_search (includeAttachments: true).' : null) },

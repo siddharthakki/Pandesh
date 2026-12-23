@@ -105,6 +105,7 @@ export const DESKTOP_CHANNELS = {
   summarizeGmailThread: 'desktop:summarizeGmailThread',
   retryGmailProbe: 'desktop:retryGmailProbe',
   setPermissionMode: 'desktop:setPermissionMode',
+  setInternet: 'desktop:setInternet',
   revokeAuthorization: 'desktop:revokeAuthorization',
   setFolderAuto: 'desktop:setFolderAuto',
   folderAutoMigrationPlan: 'desktop:folderAutoMigrationPlan',
@@ -827,6 +828,8 @@ export interface DesktopSnapshot {
    * waiting for the same governed get_weather approval network access
    * always requires here, same as web research. */
   pendingWeatherApproval?: { approvalId: string; attemptId: string | null; presentation: Record<string, unknown> | null } | null;
+  /** The globe next to the message box: whether the next messages may use the internet. Kept across restarts. */
+  internetOn?: boolean;
   taskScope: DesktopTaskScopeView | null;
   coreBuild?: { instanceId?: string; bundleHash?: string; busy?: boolean };
   cockpit: MissionCockpitView;

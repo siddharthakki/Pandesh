@@ -27,6 +27,21 @@ describe('one way for every call', () => {
     expect(events).toEqual(['tool_refused_not_admitted', 'started a', 'started a']);
   });
 
+  it('a list of files read in one call is one step, whoever sent it', async () => {
+    // The tool calls itself for each file, through the pipeline, as read_file does.
+    const ran: unknown[] = []; const tools: PipelineTool[] = [];
+    tools.push(tool('a', ran, { execute: async (id, args) => {
+      if (Array.isArray(args.items)) await Promise.all(args.items.map((f) => tools[0].execute(id, { path: f }))); else ran.push(args.path);
+      return { content: [{ type: 'text', text: 'ok' }] };
+    } }));
+    const { p, events } = pipelineOf(tools);
+    p.admit('x', { call: { tool: 'a', args: { items: ['1', '2', '3'] } }, notes: [] }, false);
+    await tools[0].execute('x', { items: ['1', '2', '3'] });
+    await p.core('a', { path: 'list', items: ['4', '5'] }, 'test');
+    expect(ran).toEqual(['1', '2', '3', '4', '5']);
+    expect(events).toEqual(['started a', 'started a']);
+  });
+
   it('a call that became another one runs as that one, and only once in its new form', async () => {
     const ran: unknown[] = []; const tools = [tool('a', ran), tool('b', ran)]; const { p } = pipelineOf(tools);
     p.admit('x', { call: { tool: 'b', args: { path: 'new' } }, notes: ['n'] }, true);
@@ -76,12 +91,44 @@ describe('the rules', () => {
     expect(d.call).toEqual({ tool: 'export_document_pdf', args: { markdown: '# Trip\n\n- Tent\n- Pad\n', output: path.join(dir, 'packing.pdf') } });
     expect(d.stop).toBeUndefined();
   });
+  it('another file than the named one stays where it is: a year or a version is no spelling mistake (arena, 2026-12-23)', async () => {
+    for (const n of ['budget-2024.txt', 'Report Final.txt', 'img_001.txt', 'img_002.txt', 'plan v2.docx', '2024.txt']) fs.writeFileSync(path.join(dir, n), 'x');
+    const stopped = async (said: string, name: string, args: Record<string, unknown>, more: Partial<TurnFacts> = {}) => { const d = await ask(said, name, args, more); return d.by === 'another-file-than-named' ? (d.stop as { reason: string }).reason : null; };
+    const order = 'move Report Final.txt into archive\nmove budget-2023.txt into archive too';
+    const both = await stopped(order, 'move_file', { items: [{ from: 'Report Final.txt', to: 'archive/' }, { from: 'budget-2024.txt', to: 'archive/' }] });
+    expect(both).toMatch(/^NOT DONE: the person named budget-2023\.txt, which is not there\. budget-2024\.txt is another file/);
+    expect(both).toMatch(/Send the call again without it/);
+    expect(await stopped(order, 'move_file', { items: [{ from: 'Report Final.txt', to: 'archive/' }] })).toBeNull();
+    for (const [name, args] of [['delete_file', { path: 'budget-2024.txt' }], ['copy_file', { from: 'budget-2024.txt', to: 'b.txt' }], ['write_file', { filePath: path.join(dir, 'budget-2024.txt'), content: 'y' }]] as const) expect(await stopped('take the file budget-2023 please', name, args), name).toBeTruthy();
+    expect(await stopped('lösch "plan v1.docx"', 'delete_file', { path: 'plan v2.docx' })).toBeTruthy();
+    // Named itself, meant as the new name, an example, there as well, already worked on, only a letter off, or no name at all.
+    const fine: Array<[string, string, Record<string, unknown>, Partial<TurnFacts>?]> = [
+      ['move budget-2023.txt, or if it is missing budget-2024.txt', 'move_file', { from: 'budget-2024.txt', to: 'archive/' }],
+      ['rename the budget file to budget-2023.txt', 'move_file', { from: 'budget-2024.txt', to: 'budget-2023.txt' }],
+      ['sort the files, they have names like budget-2020.txt', 'move_file', { from: 'budget-2024.txt', to: 'archive/' }],
+      ['rename img_001.txt to holiday_001.txt and the next one the same way', 'move_file', { from: 'img_002.txt', to: 'holiday_002.txt' }],
+      ['rename img_000.txt and the ones after it', 'move_file', { from: 'img_002.txt', to: 'holiday_002.txt' }, { calls: [{ tool: 'move_file', status: 'succeeded', args: { from: 'img_000.txt', to: 'holiday_000.txt' } }] }],
+      ['delete the budgt file', 'delete_file', { path: 'budget-2024.txt' }],
+      ['delete 2023 and 2022 entries', 'delete_file', { path: '2024.txt' }],
+      ['yes, take that one', 'move_file', { from: 'budget-2024.txt', to: 'archive/' }],
+    ];
+    for (const [said, name, args, more] of fine) expect(await stopped(said, name, args, more), said).toBeNull();
+  });
   it('an app that Pandesh is to work in is opened so that it can; one that is only to be opened is not', async () => {
     const note = 'Open Notepad++, write a note with two lines and save it as dentist.txt';
     expect((await ask(note, 'open_app', { name: 'Notepad++' })).call).toEqual({ tool: 'operate_open_app', args: { app: 'Notepad++' } });
     expect((await ask('Öffne Notepad und schreib "Hallo" hinein', 'open_app', { name: 'Notepad' })).call.tool).toBe('operate_open_app');
     expect((await ask('Open Notepad++', 'open_app', { name: 'Notepad++' })).call.tool).toBe('open_app');
     expect((await ask(note, 'open_app', { name: 'Notepad++' }, { calls: [{ tool: 'operate_open_app', status: 'failed', args: {}, result: {} }] })).call.tool).toBe('open_app');
+  });
+  // 2026-12-23: "In Notepad++, open menu.txt, replace ..." was done with write_file. The file was right, the app was never opened.
+  it('what the person wants done in an editor they name is done there', async () => {
+    const w = (request: string, more: Partial<TurnFacts> = {}) => ask(request, 'write_file', { filePath: 'menu.txt', find: 'rice', replace: 'potato' }, more).then((d) => d.stop?.reason ?? null);
+    for (const said of ['In Notepad++, open menu.txt, replace rice with potato and save the file.', 'Open menu.txt with Notepad and change rice to potato.', 'Ersetze in Notepad++ in menu.txt rice durch potato.', 'Öffne menu.txt im Editor und ersetze rice durch potato.']) expect(await w(said), said).toMatch(/NOT DONE[\s\S]*operate_open_app[\s\S]*open_file/);
+    for (const said of ['In menu.txt, change rice to potato.', 'Write notes.txt about the Notepad++ shortcuts.', 'Change rice to potato in menu.txt, do not use Notepad++.', 'In Notepad++ things look odd. Change rice to potato in menu.txt.']) expect(await w(said), said).toBeNull();
+    // The app was tried and would not open: then the file may be changed directly.
+    expect(await w('In Notepad++, open menu.txt, replace rice with potato.', { calls: [{ tool: 'operate_open_app', status: 'failed', args: {}, result: {} }] })).toBeNull();
+    expect(await w('In Notepad++, open menu.txt, replace rice with potato.', { has: () => false })).toBeNull();
   });
   it('a file type that is no Office file is written with the tool for it', async () => {
     expect((await ask('Save the table as costs.csv', 'create_office_document', { output: 'costs.csv', sheets: [{ rows: [['a', 'b'], [1, 2]] }] })).call).toEqual({ tool: 'write_file', args: { filePath: 'costs.csv', content: 'a,b\n1,2\n' } });

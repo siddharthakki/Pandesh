@@ -378,8 +378,14 @@ function urlHosts(args: Record<string, unknown>): string[] {
 export function isNetworkTool(toolName: string): boolean { return matches(NETWORK_TOOLS, toolName); }
 
 /** `media_produce_video` goes online only when a scene names a web page; a video of pictures and files stays offline. */
-function goesOnline(toolName: string, args: Record<string, unknown>): boolean {
+export function goesOnline(toolName: string, args: Record<string, unknown>): boolean {
   return isNetworkTool(toolName) || (toolName === 'media_produce_video' && urlHosts(args).length > 0);
+}
+
+/** True when the call names at least one address and every one of them is on this machine (a local preview). */
+export function namesOnlyThisPc(args: Record<string, unknown>): boolean {
+  const hosts = urlHosts(args);
+  return hosts.length > 0 && hosts.every((h) => LOCAL_HOST.test(h));
 }
 
 /**

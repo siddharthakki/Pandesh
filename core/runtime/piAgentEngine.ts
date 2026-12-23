@@ -177,11 +177,12 @@ import { canonicalPath, predecessorChain, readWhole, shasForRead } from './repla
 import { unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { asksToChangeAFile, lostLines, proofFor, targetStillUnchanged, watchFiles, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
-import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
+import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, calendarWeek, isValidTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
+import { frozenInternet, internetOffRefusal, internetPolicyOf, INTERNET_OFF_FACT, OFFLINE_ENVIRONMENT, onlyWorksOnline } from '../domain/internetAccess';
 import { fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
@@ -189,6 +190,7 @@ import { PUBLIC_WEB_CATEGORY } from '../domain/publicWebRead';
 import { publicWebFacts } from './turnWebFacts';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
+import { FROM_THE_PHONE, buildPromptLine, installedBuildIdentity, pairedPhoneCount } from './ownFacts';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
 import { briefForOfferedTools } from './capabilityBrief';
 import { navigateTo } from '../domain/uiNavigation';
@@ -245,6 +247,7 @@ import { environmentBlockOf, stepFailedTwice, CLOUD_OFFER_DECLINED_REPLY, classi
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
+import { sheetGapOf } from './sheetRecalc';
 import { orderedSort, sortFor, sortProof, SortWatch } from './sortRule';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { needsPriceSearch } from './priceSearchNeed';
@@ -584,7 +587,7 @@ export function headTailWithNotice(text: string, max = COMMAND_OUTPUT_CHARS): st
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
  * registered with the Stop-all machinery (SafeModeManager), so a stop reaches a command that is still running.
  * `keep` is asked at the time limit: with an id the command goes on (longCommand.ts holds it), and all of the above still ends it. */
-export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false, keep?: (running: RunningProcess) => string | null): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean; runningAs?: string }> {
+export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false, keep?: (running: RunningProcess) => string | null, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean; runningAs?: string }> {
   return new Promise((resolve) => {
     const spawnedAtMs = Date.now();
     // Build 334: an automatic approval that relied on the confined runner runs ONLY through it. No launcher (not ready, compile
@@ -594,7 +597,7 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
       resolve({ code: 1, stdout: '', stderr: 'Not run: the confined runner is not available, so this command was not started (it was approved only to run held inside its folder).', timedOut: false, confined: true });
       return;
     }
-    const childEnv = createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd));
+    const childEnv = createCredentialFreeEnvironment(process.env, { ...projectPythonEnvironment(cwd), ...extraEnv });
     const child = launcher
       ? spawnConfined({ launcherPath: launcher, command, cwd, env: childEnv })
       : cp.spawn(command, { cwd, shell: true, windowsHide: true, env: childEnv });
@@ -1470,21 +1473,6 @@ export type { PiMemoryBridge } from './piMemoryBridge';
  */
 export type { PiCapabilityBridge } from './piCapabilityBridge';
 
-/** Phones that completed pairing in this data directory. The host's own pairing token is also in `sessions` and is not a phone. */
-function pairedPhoneCount(dataDir?: string): number {
-  try {
-    const localAppData = process.env.LOCALAPPDATA || (process.platform === 'win32' ? path.join(os.homedir(), 'AppData', 'Local') : '');
-    const dir = dataDir || (localAppData ? path.join(localAppData, 'KarkeDikha', 'desktop') : '');
-    const pairFile = dir ? path.join(dir, 'mobile-pair.json') : '';
-    if (!pairFile || !fs.existsSync(pairFile)) return 0;
-    const data = JSON.parse(fs.readFileSync(pairFile, 'utf8'));
-    const sessions: unknown[] = Array.isArray(data.sessions) ? data.sessions : [];
-    return new Set(sessions.filter((token) => typeof token === 'string' && token && token !== data.token)).size;
-  } catch {
-    return 0;
-  }
-}
-
 export interface PiRunContext {
   db: CoreDatabase;
   connectors?: PiConnectorBridge;
@@ -1807,6 +1795,8 @@ export class PiAgentEngine implements EngineAdapter {
     const otherEngineId = localRef && localRef.engine !== 'ollama' ? localRef.engine : null;
     const otherEngine = otherEngineId ? getActiveInferenceCoordinator()?.engine(otherEngineId) : undefined;
     const engineModel = otherEngineId && localRef ? localRef.model : selectedModel;
+    const internetOff = frozenInternet(db, [attemptId]) === 'off';
+    if (internetOff && cloudTarget) throw new Error(`The internet is switched off for this message (the globe next to the message box), but this chat runs on ${cloudTarget.label} in the cloud. Nothing was sent. Switch the internet on, or pick a model of this PC.`);
     noteActiveModel(selectedModel, cloudTarget ? cloudTarget.provider : (otherEngineId ?? 'ollama'));
     // Build 247: remembered folder reads ("Always allow reading this folder (90 days)"), local turns only.
     const rememberedReadRoots = new Set<string>();
@@ -3430,13 +3420,13 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'resolve_time',
         label: 'resolve_time',
-        description: 'Deterministically resolve a relative or natural date/time ("tomorrow 3pm", "next Friday", "in 8 days", "now") against the real clock in the user time zone. Returns local date, weekday, ISO 8601 with the correct UTC offset (DST-aware) and how it was derived. Always use this instead of calculating dates yourself.',
+        description: 'Deterministically resolve a relative or natural date/time ("tomorrow 3pm", "next Friday", "in 8 days", "45 days after 2027-03-02", "days until Christmas", "now") against the real clock in the user time zone. Returns local date, weekday, calendar week, ISO 8601 with the correct UTC offset (DST-aware) and how it was derived. Always use this instead of calculating dates yourself.',
         parameters: { type: 'object', properties: { expression: { type: 'string' }, timeZone: { type: 'string', description: 'Optional IANA zone; defaults to the user zone.' } }, required: ['expression'] },
         execute: async (_id: string, args: any) => {
           const tz = args.timeZone && isValidTimeZone(String(args.timeZone)) ? String(args.timeZone) : localTimeZone;
           const r = resolveTimeExpression(String(args.expression ?? ''), Date.now(), tz);
           if ('error' in r) return { content: [{ type: 'text', text: `Could not resolve: ${r.error}` }], isError: true };
-          return { content: [{ type: 'text', text: JSON.stringify(r, null, 2) }], details: r };
+          return { content: [{ type: 'text', text: JSON.stringify({ ...r, calendarWeek: calendarWeek(r.date) }, null, 2) }], details: r };
         },
       },
       {
@@ -4421,7 +4411,7 @@ export class PiAgentEngine implements EngineAdapter {
             const runAt = resolveOneTimeRunAt(args ?? {}, { nowMs: Date.now(), timeZone: localTimeZone, toIso: localWallTimeToIso });
             // M3 (audit S07): the routine freezes the folder and the write access it was created with, so a scheduled run
             // works in that folder instead of running with no folder at all and failing silently.
-            const scope = selectedWorkspace ? { workspaceRoot: selectedWorkspace, workspaceAccess: frozenWorkspaceAccess(db, [attemptId]), createdFromAttempt: attemptId } : null;
+            const scope: { workspaceRoot?: string; workspaceAccess?: 'read' | 'read_write'; createdFromAttempt?: string; internet?: 'off' } | null = selectedWorkspace ? { workspaceRoot: selectedWorkspace, workspaceAccess: frozenWorkspaceAccess(db, [attemptId]), createdFromAttempt: attemptId, ...internetPolicyOf(db, attemptId) } : internetOff ? { internet: 'off' } : null;
             const turnStartedAt = db.get<{ createdAt: string }>('SELECT createdAt FROM attempts WHERE id = ?', [attemptId])?.createdAt;
             const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, ...(turnStartedAt ? { createdSince: turnStartedAt } : {}) });
             if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${existing.repeat === 'daily' ? `every day at ${existing.dailyTime} ${existing.timezone}` : 'once'}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
@@ -5784,7 +5774,7 @@ export class PiAgentEngine implements EngineAdapter {
           const kept = readOnlyCommand ? null : keepFiles(targetDir);
           const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
             // Only where the model has the tools to look at it and to stop it.
-            conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined);
+            conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined, internetOff ? OFFLINE_ENVIRONMENT : {});
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
             kind: 'code', title: `Ran ${String(args.command).slice(0, 120)}`, ...(run.confined ? { confined: true } : {}), excerpt: combined.slice(-1_200),
@@ -6909,6 +6899,25 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       }
     }
 
+    // The internet switch: what works only online is not offered at all, and every other call is looked at when it runs.
+    if (internetOff) {
+      const connectorTools = new Set((ctx.connectors?.definitions ?? []).map((d) => d.name));
+      const stays = tools.filter((t) => !onlyWorksOnline(t.name) && !connectorTools.has(t.name));
+      const withheld = tools.filter((t) => !stays.includes(t)).map((t) => t.name);
+      for (const t of stays) {
+        const run = t.execute;
+        t.execute = async (id: string, args: any, ...rest: any[]) => {
+          const off = internetOffRefusal(t.name, (args ?? {}) as Record<string, unknown>);
+          if (!off) return run(id, args, ...rest);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'internet_off_refused', { tool: t.name }, actor);
+          return { content: [{ type: 'text', text: `NOT DONE: ${off}` }], isError: true };
+        };
+      }
+      tools.length = 0;
+      tools.push(...stays);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'internet_off', { withheld: withheld.slice(0, 80) }, actor);
+    }
+
     if (agentScope) {
       // A delegation the user already OK'd for internet use needs no second card inside the child.
       const preapprovedEgress = egressPreapproved(db, agentScope);
@@ -7171,7 +7180,7 @@ ${memoryWriteRulesText}` : '';
     let mobileCompanionState = 'Mobile Companion State: no phone has been paired.';
     const pairedPhones = pairedPhoneCount(ctx.dataDir);
     if (pairedPhones > 0) {
-      mobileCompanionState = `Mobile Companion State: ${pairedPhones} phone session(s) have been paired with KarkeDikha. Pairing does not prove the phone is online right now; to put a file on it use 'send_to_phone'.`;
+      mobileCompanionState = `Mobile Companion State: ${pairedPhones} phone(s) are paired with Pandesh. Pairing does not prove the phone is online right now; to put a file on it use 'send_to_phone'.`;
     }
 
     const priorTaskOutcomes = conversationId ? listTaskOutcomes(db, { conversationId }) : [];
@@ -7574,7 +7583,7 @@ ${memoryWriteRulesText}` : '';
 
     // Build 250: the provider named here is the one this turn really uses (it said "Ollama" for every engine and cloud).
     const runtimeProvider = cloudTarget ? `${cloudTarget.label} (a cloud provider, not this PC)` : otherEngine ? `the local engine ${otherEngine.id} on this PC (not Ollama)` : `Ollama on this PC (${apiBase})`;
-    const modelPromptSection = `MODEL: ${engineModel} via ${runtimeProvider}. When asked which model is running, say exactly that. Ollama's model list is Ollama's only (a model on another engine or a cloud provider is not in it, and that is expected).${modelToolName ? `\n\nMODEL LIST: for installed or running Ollama models call '${modelToolName}' and report its result; never tell the user to run 'ollama list'.` : ''}
+    const modelPromptSection = `MODEL: ${engineModel} via ${runtimeProvider}. When asked which model is running, say exactly that. ${buildPromptLine(installedBuildIdentity())} Ollama's model list is Ollama's only (a model on another engine or a cloud provider is not in it, and that is expected).${modelToolName ? `\n\nMODEL LIST: for installed or running Ollama models call '${modelToolName}' and report its result; never tell the user to run 'ollama list'.` : ''}
 `;
 
     const weatherPromptSection = availableToolNames.has('get_weather') ? `WEATHER & ENVIRONMENT (STRICT RULES):
@@ -7731,7 +7740,7 @@ ${[...authorizedSearchRoots].some((r) => r !== selectedWorkspace) ? `- Task-Auth
 
     let systemPrompt = simpleInteractive ? simpleSystemPrompt : `You are Pandesh, the personal AI assistant for KarkeDikha (KKD).
 Pandesh is your name, not the user's.
-Where you run: ${cloudTarget ? `Pandesh and its tools run on the user's own PC, inside the KarkeDikha desktop app; the model that writes your answers runs at ${cloudTarget.label}, a cloud provider the user picked for this chat.` : "on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are."}
+Where you run: ${cloudTarget ? `Pandesh and its tools run on the user's own PC, inside the Pandesh desktop app; the model that writes your answers runs at ${cloudTarget.label}, a cloud provider the user picked for this chat.` : "on the user's own PC, inside the Pandesh desktop app, with a local model. You are not a cloud or remote service; never say you are."}
 Running on: ${process.platform}. TIME: the current local time, time zone and reference days are in the Pandesh state block at the start of the user's newest message. Interpret every time the user mentions in that zone. NEVER calculate dates or weekdays yourself: call 'resolve_time' for any relative expression (tomorrow, next Friday, in 8 days, 3pm on Thursday) and use its date/time/iso verbatim.
 ${toolPointers ? `\nTOOLS ON HAND:${toolPointers}\n` : ''}
 ${TURN_STATE_PROMPT_RULE}
@@ -7753,6 +7762,7 @@ ${has('request_search_permission') || has('find_project_roots') ? `   - Projects
 ANSWERS: be concise unless the user asked for more detail or has a standing instruction for longer answers. Distinguish verified evidence from inference.
 ${needsWorkspaceRules ? `DO THE WORK, THEN SHOW THE RESULT:
    - Asked to create, write, build, add, fix or organize something in the selected folder, do it with tools; do not print code or instructions in the chat instead. With no folder selected, say so and offer to write it once one is chosen.
+   - What you make is in the language of the request and of the texts given for it, also when a name in it is foreign: goods, headings and opening hours stay in that language and are not translated, unless another language was asked for.
    - After writing code, run it or its tests with 'run_checks' and fix failures before answering.
    - End with the full path of every file you created or changed and the real output that proves it works.
 ` : ''}
@@ -7968,15 +7978,19 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A spoken message may contain misheard words (Core froze how it was entered): ask about an odd word, never refuse on it.
     let spokenSection = '';
     let personaSection = '';
+    let phoneSection = '';
     try {
       const frozenPolicy = getAttemptContext(db, attemptId).approvalPolicy as Record<string, unknown> | undefined;
       spokenSection = spokenInputPromptSection(inputModalityOf(frozenPolicy));
+      if (frozenPolicy?.clientOrigin === 'mobile') phoneSection = FROM_THE_PHONE;
       // Build 260: the Jarvis butler persona the owner switched on (tone only; facts and outcomes stay exact).
       personaSection = replyPersonaPromptSection(replyPersonaOf(frozenPolicy));
     } catch {
       // No frozen context for this attempt: treated as typed text in the standard voice.
     }
     addTurnFact(spokenSection);
+    addTurnFact(phoneSection);
+    if (internetOff) addTurnFact(INTERNET_OFF_FACT);
     addTurnFact(personaSection);
 
     let cloudWithheldHistory = 0;
@@ -9433,7 +9447,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       for (const r of reads.filter((x) => !x.ok)) evidenceLimits.push(`${path.basename(r.file)} could not be read (${r.text.replace(/^Error:\s*/i, '').slice(0, 160)})`);
       if (reads.some((r) => r.ok)) evidence.push({ what: `the documents of the folder you had not opened: ${reads.filter((r) => r.ok).map((r) => path.basename(r.file)).join(', ')}`, text: reads.filter((r) => r.ok).map((r) => r.text).join('\n\n'), use: 'take every document into account, those you read earlier too, show the comparison briefly, and correct a file you wrote if it is now wrong' });
       for (const p of folderLedger.partlyRead()) evidenceLimits.push(`${path.basename(p.file)} was read only in part (${p.seen} of ${p.total} lines)`);
-      for (const folder of folderLedger.oversizedFolders()) evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents, more than Pandesh examines automatically, so the answer may not cover all of them`);
+      for (const folder of folderLedger.oversizedFolders()) evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents and ${folder.unopened === folder.documents ? 'none of them was' : `${folder.unopened} of them were not`} opened one by one, so the answer may not cover all of them`);
     }
 
     finalReply = finalReply.replace(/\[earlier message(?:s)? truncated\]/gi, '').trim();
@@ -9560,6 +9574,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       return { watched: watchedFiles, workspace: selectedWorkspace, turnStartMs: startTime, conversationId, confirmed: [...written, ...movedThisTurn], touched };
     };
     const filesLost = () => { const p = fileProof(); return p ? lostLines(requestText, p) : null; };
+    const workbooksMade = (): string[] => toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f));
     const lookNow = async (): Promise<TurnNow> => {
       const local = cloudTarget ? null : selectedWorkspace; // what is on this PC is not told to a cloud model
       const writes = missionStartedThisTurn || Boolean(planNeverStarted) || agentScope?.agentId === 'reviewer';
@@ -9572,6 +9587,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const lastCall = modelCalls[modelCalls.length - 1];
       const block = permissionBlockOf(db, attemptId);
       const lacks = didRealWork() ? null : environmentBlockOf(db, attemptId);
+      const sheetGap = local ? await sheetGapOf(finalReply, workbooksMade()) : null;
       return {
         requestText, reply: finalReply, incomplete: isIncompleteReply(finalReply, isPublicResearch), calls: toolCallsRecorded,
         offers: (name) => tools.some((t) => t.name === name),
@@ -9591,7 +9607,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           ...(problems.length ? [`your reply suggests commands that cannot work as written (${problems.join('; ')}); give commands that do work, checked against the files`] : []),
         ] : [],
         plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText) : [], copied: local ? copiedValues(local, requestText, diffsOf(toolCallsRecorded)) : [], lost: local && didRealWork() ? filesLost() : null, tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
-        claimedFiles: local ? claimedButMissing(finalReply, toolCallsRecorded, local) : [], pages,
+        claimedFiles: local ? claimedButMissing(finalReply, toolCallsRecorded, local) : [], pages, sheetGap,
       };
     };
     // One trial per change of the code; a card that was declined is not shown a second time.
@@ -10208,7 +10224,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const fitted = await fitReply(finalReply, {
         requestText, asked: [requestText, ctx.currentMessage ?? '', askedPrompt], calls: toolCallsRecorded, textOnly: chatTextOnlyRequest, files: proof,
         outward: { proved: leftThisPc, asked: aboutSending([requestText, ctx.currentMessage ?? '']), attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
-        workbooks: toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f)),
+        workbooks: workbooksMade(),
         tools: succeeded,
         actions: { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope },
         abilities: signal?.aborted ? null : selfAssessment ?? null,

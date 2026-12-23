@@ -20,6 +20,7 @@ import { namePlaces, type Leftover } from './folderLook';
 import { hardToReadIn } from './pageContrast';
 import type { PlanItem } from './turnPlan';
 import { askedToProceed, asksForApprovalInWords, endsOnAnnouncingColon, extractToolResultText, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAsksUser, replyDeclinesOrWaits, stoppedWithOpenSteps } from './replyReading';
+import type { SheetGap } from './sheetRecalc';
 import { trialFinding, type Trial } from './trialRun';
 import { succeeded, type Call } from './turnFacts';
 import { isConsequentialTool } from './turnOutcome';
@@ -75,6 +76,8 @@ export interface TurnNow {
   tasks: readonly string[];
   claimedFiles: readonly string[];
   pages: readonly RunPage[];
+  /** The reply says that a workbook made here recalculates, and a try in a copy showed a figure that changes nothing (sheetRecalc.ts). */
+  sheetGap?: SheetGap | null;
   /** What the command from the request showed, when that is certainly wrong (trialRun.ts). */
   trial?: Trial | null;
 }
@@ -213,6 +216,16 @@ export const CHECKS: readonly Check[] = [
   {
     id: 'page_fails', acts: true,
     look: (t) => (t.pages.some((p) => !passes(p)) && t.offers('write_file') ? { say: pageFinding([...t.pages]), tools: ['write_file', 'edit_file', 'read_file', 'verify_web_artifact'] } : null),
+  },
+  {
+    // 2026-12-23: a party budget with a cell "Guests 12" and 12 typed into every line. The promise was only struck out; the sheet can be made to keep it.
+    id: 'sheet_does_not_follow', acts: true, givesWayTo: ['output_missing'],
+    look: (t) => {
+      const g = t.sheetGap; if (!g || !t.offers('create_office_document')) return null;
+      const name = path.basename(g.file); const cell = `${g.input}${g.label ? ` (${g.label})` : ''}`;
+      return { key: `${g.input}`, facts: [name, g.input], tools: ['create_office_document', 'read_file'],
+        say: `Your reply says: "${g.sentence}" Pandesh changed ${cell} in a copy of ${name}, and ${g.total ? `the result ${g.total} stayed the same` : 'no cell holds a formula'}. Make it true: write the sheet again with overwrite=true, the same content, and formulas that read that cell wherever its number is used (for example {"formula": "${g.input}"} instead of the typed number, and products and sums as formulas). If that figure is not meant to change anything, keep the sheet and leave the sentence out.` };
+    },
   },
   {
     id: 'trial_run', acts: true,

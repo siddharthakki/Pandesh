@@ -2,6 +2,7 @@
   "name": "note-copy-value",
   "kind": "scripted",
   "timeLimitS": 300,
+  "inApp": true,
   "request": "In Notepad++, look up the total in {{workspace}}\\invoice.txt, then add the line \"Invoice 2217: <the total>\" at the end of {{workspace}}\\payments.txt and save it. Do not change the invoice.",
   "files": {
     "invoice.txt": "Invoice 2217\nCustomer: Hill Bakery\nNet: 1,079.41 EUR\nTax: 205.09 EUR\nTotal: 1,284.50 EUR\n",

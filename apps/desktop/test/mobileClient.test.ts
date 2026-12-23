@@ -260,3 +260,42 @@ describe('voice', () => {
     expect(app.calls.some((c) => c.path === '/api/voice/transcribe')).toBe(false);
   });
 });
+
+describe('the internet switch', () => {
+  it('shows the switch of the PC, turns it, and says what that means', async () => {
+    const sent: unknown[] = [];
+    const app = boot(paired([], { 'GET /api/state': () => ({ body: state({ internetOn: true }) }), 'POST /api/internet': (req?: any) => { sent.push(req); return { body: { on: false } }; } } as Record<string, Route>));
+    await goLive(app, state({ internetOn: true }));
+    const b = app.el('net-btn');
+    await until(() => !b.hidden);
+    expect(b.getAttribute('aria-pressed')).toBe('true');
+    b.click();
+    await until(() => b.getAttribute('aria-pressed') === 'false');
+    expect(sent).toHaveLength(1);
+    expect(app.el('composer-note').textContent).toMatch(/Internet is off: your next messages stay on your PC/);
+  });
+  it('stays hidden with an older PC that does not know it', async () => {
+    const app = boot(paired());
+    await goLive(app);
+    expect(app.el('net-btn').hidden).toBe(true);
+  });
+});
+
+describe('a new build on the PC', () => {
+  const reloads = () => { let n = 0; const dom = opened[opened.length - 1]; dom.virtualConsole.on('jsdomError', (e: Error) => { if (/navigation/i.test(e.message)) n += 1; }); return () => n; };
+  it('an app that stayed open loads the new page once nothing would be lost', async () => {
+    const app = boot(paired([], { 'GET /api/state': () => ({ body: state({ shell: 'a' }) }) }));
+    const count = reloads();
+    const source = await goLive(app, state({ shell: 'a' }));
+    (app.el('input') as HTMLTextAreaElement).value = 'half a sentence';
+    source.emit('state', state({ shell: 'b' }));
+    expect(count()).toBe(0);
+    (app.el('input') as HTMLTextAreaElement).value = '';
+    source.emit('state', state({ shell: 'b', running: true, attemptId: 'x' }));
+    expect(count()).toBe(0);
+    source.emit('state', state({ shell: 'b' }));
+    expect(count()).toBe(1);
+    source.emit('state', state({ shell: 'b' }));
+    expect(count()).toBe(1);
+  });
+});

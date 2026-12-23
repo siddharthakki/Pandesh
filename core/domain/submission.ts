@@ -91,6 +91,8 @@ export interface SubmitRequestInput {
   replyPersona?: ReplyPersona;
   /** The Pandesh window (interface) the message was sent from, if any; only then may the assistant open places in it. */
   uiSurface?: UiSurface;
+  /** 'mobile' for a message from the paired phone. Core freezes it; absent means the PC. */
+  clientOrigin?: 'mobile';
 }
 
 export interface SubmitRequestResult {
@@ -216,7 +218,7 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
     const frozen = freezeRequestPermission(db, { conversationId: input.conversationId, clientPolicy: input.toolPermissionPolicy, actor: input.clientId, personOrigin: input.personOrigin === true });
     // How the message was entered and which window sent it come only from explicit fields; client copies inside the
     // policy are dropped.
-    const { inputModality: _clientModality, uiSurface: _clientSurface, replyPersona: _clientPersona, ...policy } = frozen.policy;
+    const { inputModality: _clientModality, uiSurface: _clientSurface, replyPersona: _clientPersona, clientOrigin: _clientOrigin, ...policy } = frozen.policy;
     const toolPermissionPolicy = {
       ...policy,
       // Typed or spoken by a person in the Pandesh app (the API's verified host transport): only such a message can answer a
@@ -225,6 +227,7 @@ export function submitRequest(db: CoreDatabase, input: SubmitRequestInput): Subm
       ...(input.inputModality === 'voice' ? { inputModality: 'voice' } : {}),
       ...(input.replyPersona === 'butler' ? { replyPersona: 'butler' } : {}),
       ...(input.uiSurface ? { uiSurface: input.uiSurface } : {}),
+      ...(input.clientOrigin === 'mobile' ? { clientOrigin: 'mobile' } : {}),
     } as ToolPermissionPolicy;
 
     const request = createRequest(db, {

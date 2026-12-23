@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 import { writeXlsx, type CellInput } from '../runtime/officeDocuments';
-import { fixedFiguresNote, recalcGap, saysItRecalculates, withholdRecalcClaims } from '../runtime/sheetRecalc';
+import { fixedFiguresNote, recalcGap, saysItRecalculates, sheetGapOf, withholdRecalcClaims } from '../runtime/sheetRecalc';
 import { getTurnReceipt } from '../runtime/turnReceipt';
 import { createPiHarness, sequence, type PiHarness } from './support/piHarness';
 
@@ -51,4 +51,19 @@ describe('with a real file', () => {
     const t = await h.run('Make an Excel file costs.xlsx with four chairs at 30 and two lamps at 25, and the total.');
     expect(JSON.stringify(t.modelCalls[1].messages)).toContain('wrote as a number or inside a text does not follow'); expect(t.reply).toMatch(/does not recalculate this by itself/); expect(t.reply).not.toMatch(/updates automatically/); expect(getTurnReceipt(h.db, t.attemptId)!.state).toBe('PARTIAL');
   }, 90_000);
+});
+
+describe('a promise the sheet does not keep, while the turn can still keep it', () => {
+  it('names the cell that changes nothing, and is silent when the promise is true', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sheet-gap-')); const file = path.join(dir, 'party.xlsx');
+    const rows = (qty: CellInput): CellInput[][] => [['Item', 'Unit price', 'Qty', 'Cost'], ['Pizza', 9.5, qty, f('B2*C2')], ['Drinks', 4.2, qty, f('B3*C3')], ['TOTAL', null, null, f('SUM(D2:D3)')], ['Guests', null, null, 12]];
+    const says = 'Saved party.xlsx. Change the guest count and the totals update automatically.';
+    try {
+      await writeXlsx(file, [{ name: 'Budget', rows: rows(12) }]);
+      expect(await sheetGapOf(says, [file])).toMatchObject({ input: 'D5', total: 'D4', file });
+      expect(await sheetGapOf('Saved party.xlsx.', [file])).toBeNull();
+      await writeXlsx(file, [{ name: 'Budget', rows: rows(f('D5')) }]);
+      expect(await sheetGapOf(says, [file])).toBeNull();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
 });

@@ -23,6 +23,7 @@ describe('desktop host preferences', () => {
     expect(readHostPreferences(dir)).toEqual({
       firstCloseExplained: false,
       openAtLogin: false,
+      internetOff: false,
       wakeEnabled: false,
       wakeMuted: false,
       ttsEngine: 'piper',

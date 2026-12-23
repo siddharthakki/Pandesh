@@ -19,7 +19,7 @@ import {
 import { MobileAssets, defaultMobileAssetsDir } from './mobileAssets';
 import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
-import { phoneEvent, phoneState } from './mobileState';
+import { phoneEvent, phoneState, type PhoneState } from './mobileState';
 
 export interface MobileServerOptions {
   port?: number;
@@ -162,6 +162,11 @@ export class MobileServer {
    */
   public static logLine(info: Pick<MobilePairingInfo, 'ip' | 'port'>): string {
     return `Pandesh Mobile server running at http://${info.ip}:${info.port}/ (pairing code shown in the app, not logged)`;
+  }
+
+  /** What the phone shows, with the version of the page this build serves: an app that stayed open loads the new one. */
+  private phoneState(): PhoneState & { shell: string } {
+    return { ...phoneState(this.session.snapshot()), shell: this.assets.shellVersion() };
   }
 
   public getPairingInfo(): MobilePairingInfo {
@@ -330,7 +335,7 @@ export class MobileServer {
 
   private currentPhoneState(): unknown {
     try {
-      return phoneState(this.session.snapshot());
+      return this.phoneState();
     } catch {
       return null;
     }
@@ -714,7 +719,7 @@ export class MobileServer {
 
     // What the phone shows: connection to Core, model, running work, the decision waiting, the workspace name.
     if (pathname === '/api/state' && req.method === 'GET') {
-      this.json(res, 200, phoneState(this.session.snapshot()));
+      this.json(res, 200, this.phoneState());
       return;
     }
 
@@ -723,6 +728,14 @@ export class MobileServer {
       const port = this.session.phoneModelPort();
       const result = req.method === 'GET' ? await phoneModelGet(port) : await phoneModelPost(await this.readJson(req), port);
       this.json(res, result.status, result.body);
+      return;
+    }
+
+    // The globe next to the message box, the same switch as on the PC.
+    if (pathname === '/api/internet' && req.method === 'POST') {
+      const on = (await this.readJson(req))?.on;
+      if (typeof on !== 'boolean') { this.json(res, 400, { error: 'on or off is required' }); return; }
+      this.json(res, 200, { on: this.session.setInternet(on).internetOn !== false });
       return;
     }
 
@@ -870,7 +883,7 @@ export class MobileServer {
         return;
       }
       this.log(`[MOBILE] approval ${resolution} (${kind})`);
-      const state = phoneState(this.session.snapshot());
+      const state = this.phoneState();
       this.broadcast('state', state);
       this.json(res, 200, { ok: true, state });
       return;

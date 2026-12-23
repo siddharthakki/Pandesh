@@ -236,7 +236,10 @@ export class ToolPipeline {
     if (call) call.runs += 1;
     const run = this.raw.get(settled.tool);
     if (!run) return failed(`NOT DONE: ${settled.tool} is not available.`);
-    if (!this.own.get(id)) this.host.started(settled.tool);
+    // A list of files is one step, as the model sent it: 80 papers read ten at a time are 8 steps, not 88 (23 December 2026: a turn
+    // ran into its limit while it was still reading).
+    if (call ? call.runs === 1 : !this.own.get(id)) this.host.started(settled.tool);
+    if (this.own.has(id)) this.own.set(id, true);
     return run(id, settled.args, ...rest);
   }
 }

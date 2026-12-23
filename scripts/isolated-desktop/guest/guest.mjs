@@ -148,6 +148,8 @@ async function turnTask(task) {
     const turn = await h.run(fillWorkspace(task.request, h.workspace)).catch((e) => ({ status: 'not finished', reply: '', error: e.message, toolRows: [], approvals: [], outcome: {}, modelCalls: [] }));
     screenshot('screen.png');
     const checks = await checkResults(task.check, h.workspace, turn.reply);
+    // A right file is half of it when the person named the app (2026-12-23: two notes were changed behind Notepad++ and passed).
+    if (task.inApp) checks.push({ file: '(in the app)', ok: turn.toolRows.some((t) => /^operate_(?:act|send)$/.test(t.toolName) && t.status === 'succeeded'), found: [...new Set(turn.toolRows.map((t) => t.toolName))].join(', ') });
     const personsWindowUntouched = await untouched();
     fs.cpSync(h.workspace, out('workspace'), { recursive: true });
     const { modelCalls, events, ...rest } = turn;

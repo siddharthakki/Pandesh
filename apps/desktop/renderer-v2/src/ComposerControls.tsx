@@ -2,6 +2,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { useDialogFocus } from './dialogFocus';
 import { api, errorText, type Snapshot } from './bridge';
 import { useFullAccess } from './FullAccess';
+import { Icon } from './ui';
 import {
   AUTO_MODEL, EXPIRY_CHOICES, PERMISSION_LABELS, STILL_ASKS_NOTE,
   cloudConfirmation, grantProblem, TEST_WINDOW_CATEGORY, grantRows, isCloudValue, modelMenu, permissionChip, permissionStatus, localEngineGroups, type PermissionMode } from './composerModel';
@@ -187,6 +188,16 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
     </>
   );
 
+  /** The globe: whether the next messages may use the internet. Off is enforced by Core, not asked of the model. */
+  const online = snapshot?.internetOn !== false;
+  const internetControl = api.setInternet ? (
+    <button type="button" id="v2-internet" className={`ctl-toggle${online ? ' on' : ' off'}`} aria-pressed={online} disabled={disabled || saving}
+      title={online ? 'Internet is on: Pandesh may look things up online. Click to keep your next messages on this PC.' : 'Internet is off: nothing online for your next messages, no websites, mail or calendar. Click to switch it on.'}
+      onClick={() => void run(() => api.setInternet!(!online))}>
+      <Icon name={online ? 'globe' : 'globeOff'} size={16} /><span>{online ? 'Internet' : 'Internet off'}</span>
+    </button>
+  ) : null;
+
   /** Why the model cannot be changed right now, or null. Said on the button that leads to the picker, so it is never a dead click. */
   const modelLocked = !snapshot || disabled ? 'Pandesh is still connecting' : snapshot.running ? 'Pandesh is working: pick another model when it is done' : saving ? 'Saving your last choice…' : null;
 
@@ -223,5 +234,5 @@ export function useComposerControls(opts: { snapshot: Snapshot | null; refresh: 
 
   const controls = <>{modeControl}{modelControl}</>;
 
-  return { panel, controls, modeControl, modelControl, openModelMenu, modelLocked, cloudConfirm, chooseModel, pendingCloud, granting, fullAccess, autoSelected: menu.selected === AUTO_MODEL };
+  return { panel, controls, modeControl, internetControl, modelControl, openModelMenu, modelLocked, cloudConfirm, chooseModel, pendingCloud, granting, fullAccess, autoSelected: menu.selected === AUTO_MODEL };
 }

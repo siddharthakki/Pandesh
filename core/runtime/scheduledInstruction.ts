@@ -60,7 +60,7 @@ export function changedNothing(db: CoreDatabase, attemptId: string): boolean {
 const log = (text: string): void => console.log(`[karkedikha-core ${new Date().toISOString()}] ${text}`);
 const inTime = (ms: number): string => new Date(Date.now() + ms).toISOString();
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200);
-type Scope = { workspaceRoot?: string; workspaceAccess?: 'read' | 'read_write' } | null;
+type Scope = { workspaceRoot?: string; workspaceAccess?: 'read' | 'read_write'; internet?: 'off' } | null;
 const folderOf = (task: ScheduledTaskRecord): string | null => {
   const root = (task.scope as Scope)?.workspaceRoot;
   return root && typeof root === 'string' ? root : null;
@@ -135,7 +135,7 @@ export class ScheduledInstructionRunner {
           selectedModel: model,
           workspaceRoot,
           effectiveAllowedTools: [],
-          toolPermissionPolicy: workspaceRoot ? { profile: 'local-core-question', worker: 'local-core', workspaceAccess: (task.scope as Scope)?.workspaceAccess === 'read_write' ? 'read_write' : 'read' } : {},
+          toolPermissionPolicy: { ...((task.scope as Scope)?.internet === 'off' ? { internet: 'off' } : {}), ...(workspaceRoot ? { profile: 'local-core-question', worker: 'local-core', workspaceAccess: (task.scope as Scope)?.workspaceAccess === 'read_write' ? 'read_write' : 'read' } : {}) },
           capability: { hasWorkspace: Boolean(workspaceRoot), gitCapable: false },
           correlationId: key,
           idempotencyKey: key,

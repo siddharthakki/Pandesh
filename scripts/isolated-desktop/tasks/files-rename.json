@@ -2,6 +2,7 @@
   "name": "files-rename",
   "kind": "scripted",
   "timeLimitS": 300,
+  "inApp": true,
   "request": "In File Explorer, rename the five files in {{workspace}}: scan001.txt becomes contract-page-1.txt, scan002.txt becomes contract-page-2.txt, and so on up to 5.",
   "files": {
     "scan001.txt": "page 1",

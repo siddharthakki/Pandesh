@@ -187,6 +187,7 @@ const desktopApi = {
   /** Ask / Auto / Plan Only for this conversation's next turns. Auto needs the scope and expiry the user granted. */
   setPermissionMode: (mode: DesktopPermissionMode, grant?: DesktopPermissionGrant): Promise<DesktopSnapshot> =>
     ipcRenderer.invoke(DESKTOP_CHANNELS.setPermissionMode, mode, grant),
+  setInternet: (on: boolean): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.setInternet, on),
   revokeAuthorization: (id: string): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.revokeAuthorization, id),
   setFolderAuto: (on: boolean): Promise<DesktopSnapshot> => ipcRenderer.invoke(DESKTOP_CHANNELS.setFolderAuto, on),
   folderAutoMigrationPlan: (): Promise<{ folders: string[] } | null> => ipcRenderer.invoke(DESKTOP_CHANNELS.folderAutoMigrationPlan),

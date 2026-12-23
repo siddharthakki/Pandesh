@@ -1599,6 +1599,13 @@ function registerIpc(): void {
     sendSnapshot();
     return snapshot;
   });
+  ipcMain.handle(DESKTOP_CHANNELS.setInternet, async (_event, on: unknown) => {
+    if (!session) throw new Error('desktop session is not started');
+    if (typeof on !== 'boolean') throw new Error('on or off is required');
+    const snapshot = session.setInternet(on);
+    sendSnapshot();
+    return snapshot;
+  });
   ipcMain.handle(DESKTOP_CHANNELS.confirmNavigation, async (_event, navigationId: unknown, ok: unknown, detail: unknown, surface: unknown) => {
     if (!session) throw new Error('desktop session is not started');
     return session.confirmNavigation(String(navigationId ?? ''), ok === true, typeof detail === 'string' ? detail.slice(0, 300) : undefined, surface === 'classic' || surface === 'v2' ? surface : undefined);

@@ -29,6 +29,9 @@ describe('a plain sorting request', () => {
     ["Sort the files in the 'mail' folder into 'letters' (pdf) and 'tables' (xlsx, csv).", { source: 'mail', count: null, letters: 'pdf', tables: 'csv xlsx' }],
     ['Sortiere die 3 Dateien im Ordner eingang in Unterordner: "Tabellen" (xlsx, csv), "Texte" (txt).', { source: 'eingang', count: 3, tabellen: 'csv xlsx', texte: 'txt' }],
     ['Sort the 12 files in the folder "inbox" into four subfolders of "inbox": images (png, jpg), documents (txt), data (csv), audio (wav, mp3). Move them, change nothing in them.', { source: 'inbox', count: 12, images: 'jpg png', documents: 'txt', data: 'csv', audio: 'mp3 wav' }],
+    // "By type" and plain names: the endings are the usual ones (2026-12-23).
+    ['Sort the files in Messy into folders by type: Pictures, Music, Videos and Texts.', { source: 'messy', count: null, pictures: 'bmp gif heic jpeg jpg png svg tif tiff webp', music: 'aac flac m4a mp3 ogg wav wma', videos: 'avi mkv mov mp4 webm wmv', texts: 'md txt' }],
+    ['Sortiere die Dateien in Chaos nach Typ: Bilder und Musik', { source: 'chaos', count: null, bilder: 'bmp gif heic jpeg jpg png svg tif tiff webp', musik: 'aac flac m4a mp3 ogg wav wma' }],
     ['Move the mp3 and wav files into music, mp4 into films', { source: null, count: null, music: 'mp3 wav', films: 'mp4' }],
     // The text an item really has, with what Core puts around it (run 6 of the acceptance).
     [wrapped("Sort 12 files in the 'inbox' folder into four subfolders: 'images' (png, jpg), 'documents' (txt), 'data' (csv), and 'audio' (wav, mp3). Move the files without changing them.", "All 12 files from the 'inbox' directory are moved into their respective subfolders: images, documents, data, or audio."), { source: 'inbox', count: 12, images: 'jpg png', documents: 'txt', data: 'csv', audio: 'mp3 wav' }],
@@ -37,6 +40,7 @@ describe('a plain sorting request', () => {
   // Each of these once ended, or could end, as "checked" although the work was wrong (review of 2026-12-22).
   it.each([
     'Move all png to the folder images, but leave logo.png where it is. They are in the folder pics.', 'Verschiebe alle png in den Ordner bilder, aber nicht rechnung.pdf. Sie sind im Ordner pics.',
+    'Sort the files in Messy into folders by type: Pictures, Music and Stuff.', 'Sort the files in Messy into folders by type: Pictures and Music, but keep a.png', 'Sort the files in Messy into folders by type: Pictures, Images', 'Sort the files in Messy by date: Pictures, Music',
     'Copy the png files in the folder pics into images (png). Keep the originals.', 'Kopiere die png Dateien im Ordner pics in den Ordner bilder', 'Sort the files in inbox and in archive into images (png), texts (txt)',
     'Sort the files in the folder inbox and in the folder archive into images (png), texts (txt)', 'Move the old files into archive', 'Move only the png files in the folder pics into images (png)', 'Move the png files in the folder pics into images except the logo',
     'Sort the files in the folder pics into images (png), rest (all others)', 'Sort the files in the folder pics into images (png) and photos (png)', 'Move a.png in the folder pics into images (png)', 'Do not sort the files in the folder pics into images (png)',
@@ -48,7 +52,7 @@ describe('a plain sorting request', () => {
 });
 
 /** Moves files the way the tool does, and judges and closes the item as a real run would. */
-function run(request: string, folder: string, files: string[], moves: Array<[name: string, sub: string]>, between: (root: string) => void = () => undefined, before: (root: string) => void = () => undefined) {
+function run(request: string, folder: string, files: string[], moves: Array<[name: string, sub: string]>, between: (root: string) => void = () => undefined, before: (root: string) => void = () => undefined, asList = false) {
   const root = path.join(dir, folder); fs.mkdirSync(root, { recursive: true });
   for (const f of files) { fs.mkdirSync(path.dirname(path.join(root, f)), { recursive: true }); fs.writeFileSync(path.join(root, f), f); }
   const watch = new SortWatch(plainSortOf(request), dir); if (moves.length > 2) before(root);
@@ -62,6 +66,7 @@ function run(request: string, folder: string, files: string[], moves: Array<[nam
       [`inv${i}`, att, 'move_file', JSON.stringify(args), 'succeeded', 'modified', JSON.stringify([{ kind: 'file', id: to, role: 'modified' }, { kind: 'file', id: args.to, role: 'modified' }]), new Date(1000 + i).toISOString(), new Date(1000 + i).toISOString()]);
     return { tool: 'move_file', status: 'completed' as const, args, result: { content: [{ type: 'text', text: `Moved ${args.from} to ${args.to}` }], details: { success: true, verification: watch.done(verifyFileMove({ from, to }, { bytes: name.length }, request), { from, to }) } } };
   });
+  if (asList) calls.unshift({ tool: 'move_file', status: 'completed' as const, args: { items: moves.map(([name, sub]) => ({ from: name, to: sub })) } as never, result: { content: [{ type: 'text', text: 'DONE' }], details: { success: true, partsRecorded: true, steps: moves.map(([label]) => ({ label, state: 'done' })) } } as never });
   const judged = judgeTurn({ calls, legacy: evaluateTurnOutcome(calls), unanswered: false, requestKind: 'action', asksOrDeclines: false, withheldCount: 0, missingDeliverables: 0 });
   const receipt = buildTurnReceipt({ db, attemptId: att, requestId: req.request.id, conversationId: null, requestText: request, judged, cancelled: false, withheldClaims: 0, leadLine: false, selectedFolder: dir });
   return { judged, receipt, item: closeItem(receipt, 'Sorted.\nStill open: nothing'), att };
@@ -76,6 +81,12 @@ describe('a sorting job', () => {
     expect(r.judged.reason).toMatch(/4 files sorted: letters 2, pictures 2/);
     expect(r.receipt).toMatchObject({ state: 'VERIFIED', dimensions: { scope: { result: 'within', extras: [], pending: [] } } });
     expect(r.item).toEqual({ status: 'succeeded', open: [] });
+  });
+
+  it('by type with plain names, sent as one list: the list around the moves is not judged a second time', () => {
+    const r = run('Sort the files in Messy into folders by type: Pictures and Texts.', 'Messy', ['a.png', 'b.jpg', 'c.txt'], [['a.png', 'Pictures'], ['b.jpg', 'Pictures'], ['c.txt', 'Texts']], undefined, undefined, true);
+    expect(r.judged.reason).toMatch(/3 files sorted: Pictures 2, Texts 1/);
+    expect(r.judged.state).toBe('verified');
   });
 
   it('is not when one file is left', () => {

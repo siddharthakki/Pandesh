@@ -2,6 +2,7 @@
   "name": "files-sort",
   "kind": "scripted",
   "timeLimitS": 300,
+  "inApp": true,
   "request": "In File Explorer, sort the files in {{workspace}}: make the folders pictures, documents and tables, and move the .jpg files into pictures, the .docx files into documents and the .xlsx file into tables. Leave readme.txt where it is.",
   "files": {
     "beach.jpg": "picture of the beach",

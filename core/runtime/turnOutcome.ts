@@ -525,6 +525,13 @@ function passedCheckAfterChange(
   return typeof command === 'string' && command.trim() ? command.trim().slice(0, 120) : 'the test run';
 }
 
+function partsAreRecorded(call: TurnToolCall, calls: readonly TurnToolCall[]): boolean {
+  const d = (call.result as { details?: { partsRecorded?: unknown; success?: unknown; steps?: unknown } } | undefined)?.details;
+  if (call.status !== 'completed' || d?.partsRecorded !== true || d.success !== true || !Array.isArray(d.steps)) return false;
+  // Only when they really are there: a list whose parts left no record stays a call that nothing confirms.
+  return calls.filter((c) => c !== call && c.tool === call.tool && c.status === 'completed' && !Array.isArray((c.args as { items?: unknown } | undefined)?.items)).length >= d.steps.length;
+}
+
 export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   const { calls, legacy } = input;
   // Each INVOCATION is judged on its own: a finished call of a tool never hides another call of the same tool that failed
@@ -536,6 +543,9 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   const openNoId = new Map<string, Invocation[]>();
   calls.forEach((call, index) => {
     if (!isConsequentialTool(call.tool) || BOOKKEEPING_TOOL.test(call.tool)) return;
+    // A list of files that ran to its end: each file is a call of its own here, with its own check. The list adds nothing to judge
+    // (2026-12-23: nine moves checked on disk, and the list around them, which had no check, made it "Done, not checked").
+    if (partsAreRecorded(call, calls)) { const open = call.callId ? byId.get(call.callId) : undefined; if (open && !open.call) invocations.splice(invocations.indexOf(open), 1); return; }
     if (call.status === 'running') {
       const inv: Invocation = { tool: call.tool, index };
       invocations.push(inv);
