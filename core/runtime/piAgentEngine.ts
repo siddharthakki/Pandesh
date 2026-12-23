@@ -98,6 +98,7 @@ import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planP
 import { launchApp } from './appLaunch';
 import { findAppToOpen } from './appNames';
 import { allowOneSave, attachmentCard, attachmentSeen, dropSave, noteMailAttachments, planAttachmentSave, verifySavedAttachment } from './mailAttachmentSave';
+import { isMadeOfFiles, thingToMake } from './makingThing';
 import { hasDateOperator, mailPeriod, withMailAges, withPeriod } from './mailDates';
 import { documentWords, PDF_IN_ONE_CALL, PLACEHOLDER_ONLY, placeholderCardLine, placeholderReturn, placeholdersIn, wantsOnlyAPdf } from './placeholderContent';
 import { carriesADocument, LOOK_IN_THE_MAIL, noSuchDocument, speaksOfAnAttachment } from './missingAttachment';
@@ -7057,7 +7058,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
         } catch { /* selection then rests on this request alone */ }
       }
       const allNames = tools.map((t) => t.name).concat('request_tools');
-      const selection = selectChatTools(allNames, { alsoNeeded: attachmentIsInTheMail ? ['email'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
+      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       else selectedToolGroups = selection.groups.map((g) => g.group);
@@ -7073,7 +7074,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       // An answer-in-chat request with no folder chosen is not offered write_file: the model otherwise "helps" by saving an
       // outline or savings plan to the Desktop, the write is refused, and the good answer is replaced by NOT DONE (live
       // 2026-11-29, "Outline a savings plan ..."). A request that names a file, save or export, or a chat that already wrote, keeps it.
-      if (!selectedWorkspace && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
+      if (!selectedWorkspace && !isMadeOfFiles(selection.making) && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
       // A message that lists its own items ("Which of these tasks look stale? A: ...; B: ...") is answered from them: the record readers are withheld so the stored tasks are not read instead (retest 2026-11-29).
       for (const name of toolsWithheldForOwnData(requestText, activeToolNames)) activeToolNames.delete(name);
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
@@ -7129,13 +7130,13 @@ ${memoryWriteRulesText}` : '';
         const allChars = JSON.stringify(tools.map((t) => ({ n: t.name, d: t.description, p: t.parameters }))).length;
         // The offered names make an exposure failure (the right tool was never shown) distinguishable from a model
         // failure (shown, not chosen) when a turn goes wrong (Build 161 audit, stage attribution).
-        toolSelectionEvent = { offered: activeToolNames.size, total: tools.length, offeredChars, allChars, groups: selection.groups, addable, offeredTools: [...activeToolNames].sort() };
+        toolSelectionEvent = { offered: activeToolNames.size, total: tools.length, offeredChars, allChars, groups: selection.groups, ...(selection.making.kinds.size ? { making: [...selection.making.kinds], change: selection.making.change } : {}), addable, offeredTools: [...activeToolNames].sort() };
       } catch { /* telemetry only */ }
     }
     const availableToolNames = new Set<string>(activeToolNames);
     // The workspace and coding rules (~4K characters) are about specific work; the request says when it is that work.
     // A mail search or a chat does not carry them (production 2026-11-28: 20K-character prompt).
-    const needsWorkspaceRules = /\b(?:projects?|workspace|folders?|director(?:y|ies)|repos?|repositor(?:y|ies)|files?|code|coding|readme|source|scripts?|implement|refactor|tests?|build|fix|bug|app|website|html|python|node|npm)\b/i.test(requestText) || ['run_checks', 'delegate_to_opencode', 'find_project_roots', 'request_search_permission'].some((t) => availableToolNames.has(t));
+    const needsWorkspaceRules = /\b(?:projects?|workspace|folders?|director(?:y|ies)|repos?|repositor(?:y|ies)|files?|code|coding|readme|source|scripts?|implement|refactor|tests?|build|fix|bug|app|website|html|python|node|npm)\b/i.test(requestText) || isMadeOfFiles(thingToMake(requestText, { folderOpen: Boolean(selectedWorkspace) })) || ['run_checks', 'delegate_to_opencode', 'find_project_roots', 'request_search_permission'].some((t) => availableToolNames.has(t));
 
 
     let mobileCompanionState = 'Mobile Companion State: no phone has been paired.';

@@ -162,9 +162,9 @@ export interface PiHarness {
   /** Set before or during a turn: how the simulated user answers approval cards. */
   answer: ApprovalAnswer;
   /** Submits a request the way the desktop host does and starts it; `running` settles when the attempt is terminal. */
-  start(text: string, opts?: { conversationId?: string }): { attemptId: string; conversationId: string; running: Promise<unknown> };
+  start(text: string, opts?: { conversationId?: string; noFolder?: true }): { attemptId: string; conversationId: string; running: Promise<unknown> };
   /** start + wait + collect. */
-  run(text: string, opts?: { conversationId?: string }): Promise<TurnRecord>;
+  run(text: string, opts?: { conversationId?: string; noFolder?: true }): Promise<TurnRecord>;
   /** Stop: POST /v1/attempts/:id/cancel (the route the chat Stop button reaches). */
   stop(attemptId: string): Promise<number>;
   /** POST to a Core route the way the desktop does; the answer's body. */
@@ -235,9 +235,9 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
       const conv = opts.conversationId ? { id: opts.conversationId } : createConversation(db, { mode: options.mode ?? 'baat_kar', actor: 'user' });
       appendMessage(db, conv.id, { role: 'user', content: text, actor: 'user' });
       const { attempt } = submitRequest(db, {
-        clientId: 'desktop', currentMessage: text, requestedMode: options.mode ?? 'baat_kar', conversationId: conv.id, workspaceRoot: workspace,
+        clientId: 'desktop', currentMessage: text, requestedMode: options.mode ?? 'baat_kar', conversationId: conv.id, ...(opts.noFolder ? {} : { workspaceRoot: workspace }),
         requestedProvider: 'ollama', selectedProvider: 'ollama', selectedModel: modelName, toolPermissionPolicy: { profile: 'confirm-mutations' },
-        capability: { hasWorkspace: true, gitCapable: false }, correlationId: `c-${Math.random()}`,
+        capability: { hasWorkspace: !opts.noFolder, gitCapable: false }, correlationId: `c-${Math.random()}`,
       } as Parameters<typeof submitRequest>[1]);
       return { attemptId: attempt.id, conversationId: conv.id, running: executor.execute(attempt.id) };
     },

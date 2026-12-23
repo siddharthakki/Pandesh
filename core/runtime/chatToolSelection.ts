@@ -25,6 +25,7 @@ export interface ToolGroup {
   pattern: RegExp;
 }
 
+import { asksAboutThings, changesSomething, thingToMake, toolsForMaking, type Making } from './makingThing';
 import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './makeIntent';
 import { asksWhatIsInFront } from './screenClaims';
 import { appNamedForWork } from './appNames';
@@ -450,6 +451,8 @@ export interface ToolSelectionInput {
   recentToolNames?: Iterable<string>;
   /** Governed capability tools: which capability owns each, and whether the bridge deferred it. */
   capabilities?: ReadonlyMap<string, CapabilityMark>;
+  /** A folder is open for this chat. */
+  folderOpen?: boolean;
   /** Groups Core knows the request needs although its words do not name them (an attachment that is not in the chat: the mail). */
   alsoNeeded?: readonly string[];
   /** The user switched automatic learning on: a message about themselves also gets the memory tools, so a stated fact can be saved. */
@@ -461,6 +464,8 @@ export interface ToolSelection {
   offered: Set<string>;
   /** Groups pointed at, with what pointed at them. */
   groups: Array<{ group: string; source: 'request' | 'previous_message' | 'recent_tool' }>;
+  /** What is to be made or changed, when the message asks for that. */
+  making: Making;
 }
 
 /**
@@ -511,6 +516,11 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // "my inbox"); a meeting that is only the subject of the message does not bring the calendar. request_tools adds either.
   // (messageGroups applies it to this message and to the previous one.)
   const writeLookup = matched.has('email_write') && !matched.has('email');
+  // Something is to be made, changed or repaired: the tools for that thing, one by one (makingThing.ts). "Make it bigger" means the thing of the message before.
+  const own = thingToMake(input.requestText, input);
+  const inGeneral = own.kinds.size || (input.alsoNeeded ?? []).length ? null : asksAboutThings(input.requestText);
+  if (inGeneral !== null) for (const [g, source] of [...matched]) if (source === 'request' && TOOL_GROUPS[g] && !TOOL_GROUPS[g].pattern.test(inGeneral)) matched.delete(g);
+  const making = own.kinds.size || !(matched.size === 0 || refersBack) || !changesSomething(input.requestText) ? own : { ...thingToMake(input.previousUserText ?? '', input), change: true };
   const offered = new Set<string>();
   // Nothing in this message or the recent turns points at a tool group, and it names no file, PC or personal thing: it is
   // conversation or a general question, whatever its wording (typos, greetings, no question word). request_tools still adds a group.
@@ -518,9 +528,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // Build 310: the trim no longer needs a short message or a question mark ("Add 10% extra.", "Put them in order of importance, most urgent first."):
   // what decides is that nothing points at a tool group, nothing names a file, the PC or the user's records, and the message is not one that
   // asksToMakeSomething (the existing make/act classifier) or starts with a PC or file action.
-  const plainChat = matched.size === 0 && words <= PLAIN_CHAT_MAX_WORDS
+  const plainChat = matched.size === 0 && !making.kinds.size && words <= PLAIN_CHAT_MAX_WORDS
     && !NOT_PLAIN_THING.test(input.requestText) && !ACT_ON_PC_START.test(input.requestText) && !FILE_TOKEN.test(input.requestText) && !GERMAN_THING.test(input.requestText) && !GERMAN_ACT_START.test(input.requestText) && !asksToMakeSomething(input.requestText);
-  const knowledgeOnly = plainChat || ([...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText)));
+  const knowledgeOnly = plainChat || (inGeneral !== null && matched.size === 0) || (!making.kinds.size && [...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText)));
   for (const name of allNames) {
     if (BASE_TOOLS.has(name)) { if (!knowledgeOnly || KNOWLEDGE_TOOLS.has(name)) offered.add(name); continue; }
     const cap = caps.get(name);
@@ -536,8 +546,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // "Build a gear assembly": a local model offered navigate_to opened Wish to Reality instead of building (Workshop
   // acceptance, 2026-11-11). For a request that plainly asks for a 3D model, the window navigation tool is not offered.
   if (matched.get('workshop') === 'request' && BUILD_3D_REQUEST.test(input.requestText)) offered.delete('navigate_to');
+  if (making.kinds.size) for (const name of toolsForMaking(making)) if (allNames.includes(name)) offered.add(name);
   if (writeLookup) for (const name of EMAIL_WRITE_LOOKUP) if (allNames.includes(name)) offered.add(name);
-  return { offered, groups: [...matched].map(([group, source]) => ({ group, source })) };
+  return { offered, groups: [...matched].map(([group, source]) => ({ group, source })), making };
 }
 
 /** Groups that still have tools to add, for the request_tools description. */

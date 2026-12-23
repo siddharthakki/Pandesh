@@ -37,13 +37,16 @@ async function askJson(system: string, user: string, schema: unknown, options: W
 
 const PAGE_RULES = 'You write one self-contained HTML5 page: all CSS inline in a <style> element, no external URLs (no CDN, no web fonts, no remote images; use system fonts and CSS shapes or inline SVG), responsive (a mobile-first layout with a max-width container), accessible (semantic headings, labelled buttons, good contrast). No script unless the request needs behaviour. Answer only with JSON matching the schema.';
 
+/** A guest list or a price list is part of the page; cut at 1,000 characters it was half missing. About 2,000 tokens. */
+export const MAX_PAGE_WORDS = 8_000;
+
 export async function writeDesign(description: string, options: WriterOptions): Promise<{ ok: true; html: string; title: string; warnings: string[] } | { ok: false; error: string }> {
   const schema = { type: 'object', properties: { title: { type: 'string' }, html: { type: 'string' } }, required: ['title', 'html'] };
   options.onStage?.(`Writing the page with ${options.model} on this PC`);
   let history: Array<{ role: string; content: string }> = [];
   let last = 'no answer';
   for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const r = await askJson(PAGE_RULES, `Page: ${description.slice(0, 1_000)}`, schema, options, history);
+    const r = await askJson(PAGE_RULES, `Page: ${description.slice(0, MAX_PAGE_WORDS)}`, schema, options, history);
     if (!r.ok) return r;
     const html = String(r.value.html ?? '');
     const check = checkDesignHtml(html);
