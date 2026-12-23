@@ -1,8 +1,8 @@
 /**
  * The skill outcome ledger (skill_uses, migration 60). A row says: this skill was APPLIED in this attempt (followed, not merely selected: runtime/skillLearning.ts skillLifecycle), and the
  * attempt ended in this receipt state. Recording is idempotent (primary key skillId + attemptId) and happens in one
- * transaction. Ranking reads the success rate; a skill Pandesh learned (never one the owner wrote) is demoted back to a draft
- * after at least two failures when failures outnumber successes.
+ * transaction. The index orders by the success rate; a procedure Pandesh learned (never one the owner wrote) is set aside after two
+ * failures since it last worked.
  */
 import type { CoreDatabase } from '../../db/connection';
 
@@ -59,7 +59,12 @@ export function successRate(rec: SkillRecord | undefined): number {
   return (rec.successes + 1) / (rec.successes + rec.failures + 2);
 }
 
-export const DEMOTE_MIN_FAILURES = 2;
-export function shouldDemote(rec: SkillRecord): boolean {
-  return rec.failures >= DEMOTE_MIN_FAILURES && rec.failures > rec.successes;
+export const SET_ASIDE_FAILURES = 2;
+/** Failed uses after the last good one (and after `since`, when its steps were last confirmed): two set a learned procedure aside. */
+export function failuresSinceItWorked(db: CoreDatabase, skillId: string, since = ''): number {
+  let rows: Array<{ outcome: string; at: string }> = [];
+  try { rows = db.all('SELECT outcome, at FROM skill_uses WHERE skillId = ? ORDER BY at DESC, rowid DESC LIMIT 50', [skillId]); } catch { rows = []; }
+  let failures = 0;
+  for (const r of rows) { const kind = outcomeKind(r.outcome); if (kind === 'success' || r.at < since) break; if (kind === 'failure') failures++; }
+  return failures;
 }

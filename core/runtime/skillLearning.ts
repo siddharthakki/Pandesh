@@ -6,44 +6,35 @@
  * NAMES and kinds, never values. A skill it writes is a draft (skill-proposals/), asks for no capability, and changes no
  * permission: a step that changes something still asks the way it always did.
  */
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { getMetadata, setMetadata } from '../db/metadata';
 import { classifyEffect } from '../domain/toolJournal';
 import { getSkillLearningMode, type SkillLearningMode } from '../domain/skillLearningMode';
-import { generalizeRequest, listLearned, MAX_OFFERS, noteOffer, promoteLearned, rollbackLearned, saveLearned, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
-import { allSkillRecords, recordSkillUses, shouldDemote } from '../platform/skills/skillLedger';
+import { compactSteps, listLearned, MAX_OFFERS, noteOffer, promoteLearned, rollbackLearned, saveLearned, setAside, type SaveResult, type WorkflowStep } from '../platform/skills/skillWorkflow';
+import { failuresSinceItWorked, recordSkillUses, SET_ASIDE_FAILURES } from '../platform/skills/skillLedger';
 import { practiceTurn } from '../platform/skills/practiceTurns';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
-import { HELPER_TOOLS, missionProcedure } from './missionRunner';
-import { draftsDir, proposeSkill } from '../platform/skills/skillCatalog';
-import { skillsDir } from '../platform/skills/skillService';
+import { HELPER_TOOLS } from './missionRunner';
 import { saveRecoveryLesson } from '../platform/skills/practiceSkill';
 import { jobEvents, recoveryOf, type Job, type Recovery } from './recoveryLessons';
-import type { Mission } from '../domain/missions';
 import { isConsequentialTool } from './turnOutcome';
 import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
 
 /** Tools that only help Pandesh work: never a step of a procedure. */
 export const NOT_A_STEP: ReadonlySet<string> = new Set([...HELPER_TOOLS, ...PLAN_RECORD_TOOL_NAMES]); // Build 326: shared lists (bookkeepingTools.ts)
 /**
- * Qualifying a procedure (review 2026-12-14, Q3: "remove three distinct tools as a mandatory condition"). A candidate must be
- * meaningfully complex (QUALIFY_SCORE: a look-up counts 1, a change 2, a rich tool such as an Office, ComfyUI, Blender or n8n
- * step 4 on its own) and parameterizable (at least one step takes inputs). Verified output, no unintended effects and a stable
- * procedure are required separately (VERIFIED receipt, scope not exceeded, no failed changing step).
+ * A procedure is a working sequence: two steps or more, at least one of them with inputs. A single call says no more than the tool's own
+ * description does. Verified output, no unintended effects and no failed changing step are required separately.
  */
-export const QUALIFY_SCORE = 4;
-const RICH_TOOL = /^(?:create_office_document|office_|excel_|word_|powerpoint_|comfyui_|blender_|n8n_|image_generate|video_generate|media_create)/;
-export function procedureScore(steps: readonly WorkflowStep[]): number {
-  return steps.reduce((n, s) => n + (RICH_TOOL.test(s.tool) ? 4 : s.consequential || s.effect !== 'read' ? 2 : 1), 0);
-}
 export function qualifies(steps: readonly WorkflowStep[]): { ok: boolean; reason: string } {
-  const score = procedureScore(steps);
-  if (score < QUALIFY_SCORE) return { ok: false, reason: `not complex enough to keep (score ${score} of ${QUALIFY_SCORE})` };
+  if (steps.length && steps.every((s) => ONLY_OPENS.test(s.tool))) return { ok: false, reason: 'opening something is not a procedure' };
+  if (steps.length < 2) return { ok: false, reason: 'one step is not a procedure' };
   if (!steps.some((s) => s.params.length > 0)) return { ok: false, reason: 'no step takes inputs, so nothing could be reused with new ones' };
-  return { ok: true, reason: `score ${score}` };
+  return { ok: true, reason: `${steps.length} steps` };
 }
+/** The person is asked to turn a procedure into a skill once it has worked this often, not after its first run. */
+export const CARD_AFTER_RUNS = 2;
 
 export type PolicyAnswer = 'yes' | 'review' | 'no';
 /**
@@ -124,7 +115,7 @@ function paramsOf(argsJson: string): WorkflowStep['params'] {
  * The ordered steps of the turn: successful, not a helper. Only an exact repeat (same tool, same arguments: a retry) is
  * collapsed; two consecutive calls of one tool with different arguments are two steps (Build 324, independent review).
  */
-export function stepsOf(rows: readonly JournalRow[], receipt: Pick<TurnReceipt, 'dimensions'>): WorkflowStep[] {
+export function stepsOf(rows: readonly JournalRow[], receipt: Pick<TurnReceipt, 'dimensions'>, max = MAX_STEPS): WorkflowStep[] {
   // Review R.66: a check belongs to ONE call. Checks that say which call of the tool they came from attach to that call's
   // step only; checks from older receipts (no call number) fall back to the tool name.
   const passed = new Map<string, Set<string>>();
@@ -142,7 +133,7 @@ export function stepsOf(rows: readonly JournalRow[], receipt: Pick<TurnReceipt, 
     lastArgs = r.argsJson;
     const effect = r.effect || classifyEffect(r.toolName);
     steps.push({ tool: r.toolName, params: paramsOf(r.argsJson), effect, consequential: isConsequentialTool(r.toolName), checks: [...(passed.get(numbered ? `${r.toolName}#${n}` : r.toolName) ?? [])].slice(0, 6) });
-    if (steps.length >= MAX_STEPS) break;
+    if (steps.length >= max) break;
   }
   return steps;
 }
@@ -237,13 +228,13 @@ function learnProcedure(input: LearnInput): LearnOutcome {
   let rows: JournalRow[] = [];
   try { rows = input.db.all<JournalRow>('SELECT toolName, status, effect, argsJson, agentId FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [input.attemptId]); } catch { return no('no journal'); }
   if (rows.some((r) => r.agentId && r.agentId !== 'chief')) return no('delegated work is not learned as one procedure');
-  if (rows.some((r) => r.status !== 'succeeded' && (r.effect !== 'read' || isConsequentialTool(r.toolName)) && !NOT_A_STEP.has(r.toolName))) return no('a changing step failed or was declined');
-  const steps = stepsOf(rows, receipt);
+  // A changing call that failed is no obstacle when a later one did the work: only what worked is kept. A refusal, an unknown end or a failure at the end is.
+  const changing = rows.filter((r) => (r.effect !== 'read' || isConsequentialTool(r.toolName)) && !NOT_A_STEP.has(r.toolName));
+  if (changing.some((r, i) => r.status !== 'succeeded' && (r.status !== 'failed' || !changing.slice(i + 1).some((x) => x.status === 'succeeded')))) return no('a changing step failed or was declined');
+  const steps = compactSteps(stepsOf(rows, receipt, rows.length + 1));
   // Review 2: a procedure cut at MAX_STEPS would be learned incomplete; it is not learned at all.
   if (steps.length >= MAX_STEPS) return no(`the procedure has more than ${MAX_STEPS - 1} steps; an incomplete copy is not kept`);
   if (input.explicit && steps.length === 0) return no('that turn used no tool, so there is no procedure to keep');
-  // Opening an app or a file and reading its window scores 4, yet there is nothing to reuse. The person may still ask to keep it.
-  if (!input.explicit && steps.length > 0 && steps.every((s) => ONLY_OPENS.test(s.tool))) return no('opening something is not a procedure');
   const qualified = qualifies(steps);
   if (!input.explicit && !qualified.ok) return no(qualified.reason);
   const policy = learningPolicy(steps, receipt);
@@ -255,17 +246,16 @@ function learnProcedure(input: LearnInput): LearnOutcome {
   if (count >= DAILY_CAP) return no(`daily limit of ${DAILY_CAP} reached`);
 
   const appliedLearned = (input.appliedSkillIds ?? []).filter((id) => listLearned(input.dataDir).some((l) => l.id === id && l.location === 'skill'));
-  const save = saveLearned(input.dataDir, { steps, generalizedRequest: generalizeRequest(input.requestText), attemptId: input.attemptId, model: input.model, nowIso: now.toISOString(), ...(appliedLearned.length === 1 ? { familyHint: appliedLearned[0] } : {}) });
-  if (!save.ok || save.action === 'counted') return { learned: false, reason: save.detail, mode, save, promotion: 'none' };
-  setMetadata(input.db, DAILY_KEY, { day: today(now), count: count + 1 });
+  const save = saveLearned(input.dataDir, { steps, request: input.requestText, folder: Boolean(input.workspaceRoot), attemptId: input.attemptId, model: input.model, nowIso: now.toISOString(), ...(appliedLearned.length === 1 ? { familyHint: appliedLearned[0] } : {}) });
+  if (!save.ok || (save.action === 'counted' && save.location === 'skill')) return { learned: false, reason: save.detail, mode, save, promotion: 'none' };
+  if (save.action !== 'counted') setMetadata(input.db, DAILY_KEY, { day: today(now), count: count + 1 });
 
   let promotion: LearnOutcome['promotion'] = 'none';
   if (!input.explicit && save.location === 'draft' && (mode === 'suggest' || mode === 'auto_low_risk')) {
     const draft = listLearned(input.dataDir).find((l) => l.id === save.id && l.location === 'draft');
-    // A single step holds little beyond a tool's name: it needs the person's yes (the card below) or an Academy exam.
     if (mode === 'auto_low_risk' && steps.length > 1 && policy.auto === 'yes' && isLowRisk(steps, receipt, input.workspaceRoot)) promotion = 'auto';
     // "review" activities are kept as a draft for the Skills page; only "yes" activities get a card.
-    else if (policy.suggest === 'yes' && draft && draft.workflow.promotion.offers < MAX_OFFERS) promotion = 'card';
+    else if (policy.suggest === 'yes' && draft && !draft.workflow.promotion.declined && draft.workflow.counters.learned >= CARD_AFTER_RUNS && draft.workflow.promotion.offers < MAX_OFFERS) promotion = 'card';
   }
   return { learned: true, reason: save.detail, mode, save, promotion, steps };
 }
@@ -274,7 +264,7 @@ function learnProcedure(input: LearnInput): LearnOutcome {
 export function promotionCardText(outcome: LearnOutcome): string {
   const steps = (outcome.steps ?? []).map((s, i) => `${i + 1}. ${s.tool}${s.consequential ? ' (asks first)' : ''}`).join('\n');
   const tools = [...new Set((outcome.steps ?? []).map((s) => s.tool))].join(', ');
-  return `Pandesh learned a procedure from the task it just finished and checked ("${outcome.save?.id}", version ${outcome.save?.version}).\nSteps:\n${steps}\nTools: ${tools}.\nIf you accept, Pandesh may suggest these steps for similar requests. It never skips approvals: every step that changes something still asks you, and a skill can grant no permission. You can turn it off again at any time.`;
+  return `This way of working has now succeeded more than once, and Pandesh checked the result each time ("${outcome.save?.id}", version ${outcome.save?.version}).\nSteps:\n${steps}\nTools: ${tools}.\nIf you accept, it becomes a skill that Pandesh can also use for related requests; if you say no, Pandesh stops suggesting it. It never skips approvals: every step that changes something still asks you, and a skill can grant no permission. You can turn it off again at any time.`;
 }
 
 /** Approve → the draft becomes an active skill. */
@@ -282,10 +272,10 @@ export async function acceptPromotion(input: { db: CoreDatabase; dataDir: string
   return promoteLearned(input.dataDir, input.id);
 }
 
-export function recordOffer(dataDir: string, id: string): void { noteOffer(dataDir, id); }
+export function recordOffer(dataDir: string, id: string, declined = false): void { noteOffer(dataDir, id, declined); }
 
 export interface SkillLifecycle {
-  /** Offered to the model as guidance for this request. */
+  /** Opened by Core: its text was in the turn. */
   selected: string[];
   /** Read in full by the model (read_skill). */
   read: string[];
@@ -293,10 +283,7 @@ export interface SkillLifecycle {
   applied: string[];
   /** Per learned skill: how many of its steps the turn did, in order. */
   followed: Record<string, { matched: number; of: number }>;
-  /**
-   * Build 326 (audit B2): a learned skill that was both offered AND read in full but whose steps the turn did not follow
-   * (under APPLIED_SHARE). It is not "applied", yet it steered the model: if the turn ended FAILED it is a failure for it.
-   */
+  /** A procedure Core opened (its whole text was in the turn) whose steps the turn did not follow: a failure for it when the turn ended FAILED. */
   misled: string[];
 }
 
@@ -319,7 +306,7 @@ export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | unde
   let rows: Array<{ toolName: string; status: string; agentId: string | null }> = [];
   try { rows = input.db.all('SELECT toolName, status, agentId FROM tool_execution_journal WHERE attemptId = ? ORDER BY seq ASC', [input.attemptId]); } catch { rows = []; }
   const done = rows.filter((r) => r.status === 'succeeded' && (!r.agentId || r.agentId === 'chief') && !NOT_A_STEP.has(r.toolName)).map((r) => r.toolName);
-  const learned = new Map(listLearned(input.dataDir).filter((l) => l.location === 'skill').map((l) => [l.id, l.workflow] as const));
+  const learned = new Map(listLearned(input.dataDir).map((l) => [l.id, l.workflow] as const));
   const applied: string[] = [];
   const followed: SkillLifecycle['followed'] = {};
   const misled: string[] = [];
@@ -333,7 +320,7 @@ export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | unde
       const matched = orderedMatch(wanted, done);
       followed[id] = { matched, of: wanted.length };
       if (wanted.length && matched >= Math.max(1, Math.ceil(wanted.length * APPLIED_SHARE))) applied.push(id);
-      else if (selected.includes(id) && read.includes(id)) misled.push(id);
+      else if (selected.includes(id)) misled.push(id);
     } else if (read.includes(id)) {
       applied.push(id);
     }
@@ -342,8 +329,8 @@ export function skillLifecycle(input: { db: CoreDatabase; dataDir: string | unde
 }
 
 /**
- * End of turn: write one ledger row per skill APPLIED (see skillLifecycle) with the turn's final state, then demote a learned
- * skill whose record is bad. Idempotent: a second call for the same attempt writes nothing.
+ * End of turn: write one ledger row per skill APPLIED (see skillLifecycle) with the turn's final state, then set a learned
+ * procedure aside that failed twice since it last worked (an active one goes back to the version before it, or to the drafts). Idempotent: a second call for the same attempt writes nothing.
  */
 export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | undefined; skillIds: Iterable<string>; attemptId: string; state: string; now?: Date; /** Build 326 (audit B2): see SkillLifecycle.misled; recorded only when the turn ended FAILED. */ misled?: Iterable<string> }): { written: number; demoted: string[] } {
   if (practiceTurn(input.attemptId)) return { written: 0, demoted: [] };
@@ -354,11 +341,9 @@ export function settleSkillUses(input: { db: CoreDatabase; dataDir: string | und
   const written = recordSkillUses(input.db, ids, input.attemptId, input.state, (input.now ?? new Date()).toISOString());
   const demoted: string[] = [];
   if (written > 0 && input.dataDir) {
-    const records = allSkillRecords(input.db);
     for (const l of listLearned(input.dataDir)) {
-      if (l.location !== 'skill' || !ids.includes(l.id)) continue;
-      const rec = records.get(l.id);
-      if (rec && shouldDemote(rec) && rollbackLearned(input.dataDir, l.id, 'ledger').ok) demoted.push(l.id);
+      if (!ids.includes(l.id) || failuresSinceItWorked(input.db, l.id, l.workflow.provenance.lastLearnedAt) < SET_ASIDE_FAILURES) continue;
+      if (l.location === 'skill' ? rollbackLearned(input.dataDir, l.id, 'ledger').ok : setAside(input.dataDir, l.id)) demoted.push(l.id);
     }
   }
   return { written, demoted };
@@ -392,38 +377,4 @@ export function learnLastVerified(input: { db: CoreDatabase; dataDir: string | u
     return already ? { ok: true, id: already.id, version: already.version, message: `That task is already saved as "${already.id}".` } : { ok: false, message: `I did not save it: ${out.reason}.` };
   }
   return { ok: true, id: out.save.id, version: out.save.version, steps: out.steps?.length ?? 0, message: `Saved as a draft "${out.save.id}" with ${out.steps?.length ?? 0} step${out.steps?.length === 1 ? '' : 's'}.` };
-}
-
-export interface MissionLearnOutcome { proposed: boolean; reason: string; id?: string }
-
-/** The skill id of a mission's one proposal: derived from the mission id alone, so it is the same on every call and after every restart. */
-export function missionSkillId(missionId: string): string { return `mission-${String(missionId).toLowerCase().replace(/^msn_/, '').replace(/[^a-z0-9]+/g, '-')}`.slice(0, 49).replace(/-+$/, ''); }
-
-/**
- * A mission that finished 'completed' is proposed ONCE as a draft skill (the same proposal store as every learned skill, the same
- * learning-mode setting and the same daily limit). No model call. Idempotent: the id comes from the mission id and an existing draft
- * or skill with that id means nothing is written and nothing is counted. Never throws: it runs at the end of a mission.
- * The draft is never promoted here: it waits in the Skills list for the owner (a promotion card needs a live chat turn to ask in).
- */
-export function learnFromMission(input: { db: CoreDatabase; dataDir: string | undefined; mission: Mission; agentName: (id: string) => string; now?: Date }): MissionLearnOutcome {
-  try {
-    const no = (reason: string): MissionLearnOutcome => ({ proposed: false, reason });
-    if (input.mission.status !== 'completed') return no(`the mission ended as ${input.mission.status}, not completed`);
-    if (getSkillLearningMode(input.db) === 'off') return no('learning is off');
-    if (!input.dataDir) return no('no data folder');
-    const id = missionSkillId(input.mission.id);
-    if (fs.existsSync(path.join(draftsDir(input.dataDir), id)) || fs.existsSync(path.join(skillsDir(input.dataDir), id))) return no('this mission was already proposed');
-    const draft = missionProcedure(input.mission, input.agentName);
-    if (!draft) return no('not every step is backed by recorded tool calls, or the objective is too short to name a skill');
-    const now = input.now ?? new Date();
-    const day = getMetadata<{ day: string; count: number }>(input.db, DAILY_KEY);
-    const count = day?.day === today(now) ? day.count : 0;
-    if (count >= DAILY_CAP) return no(`daily limit of ${DAILY_CAP} reached`);
-    const saved = proposeSkill(input.dataDir, { ...draft, id, source: `mission:${input.mission.id}` });
-    if (!saved.ok) return no(saved.text.slice(0, 200));
-    setMetadata(input.db, DAILY_KEY, { day: today(now), count: count + 1 });
-    return { proposed: true, reason: 'saved as a draft', id };
-  } catch (err) {
-    return { proposed: false, reason: `not proposed: ${err instanceof Error ? err.message : String(err)}` };
-  }
 }
