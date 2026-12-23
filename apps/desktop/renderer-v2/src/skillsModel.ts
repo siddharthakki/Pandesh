@@ -18,8 +18,8 @@ export interface SkillDetail { id: string; name: string; status: SkillStatus; te
 
 export const GROUPS: ReadonlyArray<{ key: SkillStatus; title: string; hint: string }> = [
   { key: 'learned', title: 'Learned', hint: 'Procedures Pandesh learned from tasks it finished and checked, and you turned on.' },
-  { key: 'suggested', title: 'Suggested', hint: 'Drafts waiting for your yes. They do nothing until you turn them on.' },
-  { key: 'needs_repair', title: 'Needs repair', hint: 'Turned off by Pandesh because they failed more often than they worked.' },
+  { key: 'suggested', title: 'Suggested', hint: 'Drafts. The steps of a learned one are tried again for the same kind of request; turn it on to use it for related ones too.' },
+  { key: 'needs_repair', title: 'Needs repair', hint: 'Turned off by Pandesh because they failed twice since they last worked.' },
   { key: 'user', title: 'Made by you', hint: 'Skills you wrote or installed yourself.' },
   { key: 'imported', title: 'Imported', hint: 'Skills that came from another place.' },
   { key: 'disabled', title: 'Switched off', hint: 'Not used until you turn them on again.' },
@@ -33,9 +33,9 @@ export const ACTION_LABEL: Record<SkillAction, string> = {
 /** One sentence per learning mode, in the words the owner would use. */
 export const MODE_TEXT: Record<LearningMode, { label: string; sentence: string }> = {
   off: { label: 'Off', sentence: 'Pandesh never writes a skill by itself.' },
-  suggest: { label: 'Suggest', sentence: 'After a task it checked, Pandesh saves a draft and asks you once whether to turn it on.' },
+  suggest: { label: 'Suggest', sentence: 'Pandesh uses the steps of a task it checked again for the same kind of request, and once they worked twice it asks whether to turn them into a skill.' },
   auto_low_risk: { label: 'Automatic for safe work', sentence: 'Pandesh turns on skills that only read, or only change files in your selected folder, and asks for anything else.' },
-  review: { label: 'Review only', sentence: 'Pandesh saves drafts quietly and never asks; you look at them here when you like.' },
+  review: { label: 'Review only', sentence: 'Pandesh saves drafts quietly, never asks and never uses one before you turn it on.' },
 };
 
 export const NO_PERMISSION_NOTE = "Learned skills need no permission beyond each step's own approvals.";

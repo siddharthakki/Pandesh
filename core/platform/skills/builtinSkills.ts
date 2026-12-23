@@ -30,7 +30,7 @@ export const BUILTIN_SKILLS: readonly SkillManifest[] = [
   skill({
     id: 'debug-web-application', name: 'Debug web application',
     description: 'Reproduce a web application bug in a browser, inspect the page, fix the code, and verify again.',
-    tags: ['web', 'browser', 'frontend', 'bug', 'localhost'], intents: ['debug the web app', 'fix the page', 'reproduce in the browser'], taskClasses: ['debug', 'browser'],
+    tags: ['web', 'browser', 'frontend', 'bug', 'localhost'], intents: ['debug the web app', 'fix the web page', 'web page broken', 'website broken', 'game broken'], taskClasses: ['debug', 'browser'],
     requires: { capabilities: ['workspace.read', 'workspace.write', 'terminal.execute', 'browser.navigate', 'browser.inspect'], browser: true, workspace: true },
     validation: ['tests_passed'],
     body: '1. Start the app through the governed run target and open its local URL.\n2. Reproduce the problem; capture a screenshot and the relevant DOM text as before-evidence.\n3. Locate the responsible source with repository search, read it, and make the smallest fix.\n4. Re-run the app, repeat the steps, and capture after-evidence.\n5. Run the project tests; report only what the recorded results show.',
@@ -46,14 +46,14 @@ export const BUILTIN_SKILLS: readonly SkillManifest[] = [
   skill({
     id: 'explain-architecture', name: 'Explain architecture',
     description: 'Explain how a codebase or subsystem is organised from manifests, entry points and imports.',
-    tags: ['architecture', 'overview', 'structure', 'modules'], intents: ['how is this organised', 'explain the architecture'], taskClasses: ['explain'],
+    tags: ['architecture', 'overview', 'structure', 'modules'], intents: ['explain the architecture', 'how is the project organised', 'how is the code structured'], taskClasses: ['explain'],
     requires: { capabilities: ['workspace.read'], workspace: true },
     body: 'Start from manifests and entry points, follow imports to the modules the question is about, and cite files by path. Separate what the files show from what you infer. Say what you did not read.',
   }),
   skill({
     id: 'analyze-image', name: 'Analyze an image',
     description: 'Describe and analyse an attached screenshot, diagram or mockup using a vision-capable model.',
-    tags: ['image', 'screenshot', 'diagram', 'mockup', 'vision'], intents: ['what is in this image', 'look at this screenshot'], taskClasses: ['explain', 'debug', 'general'],
+    tags: ['image', 'screenshot', 'diagram', 'mockup', 'vision'], intents: ['describe this image', 'describe this picture', 'look at this screenshot', 'read this screenshot'], taskClasses: ['explain', 'debug', 'general'],
     requires: { capabilities: [], vision: true },
     body: 'Describe only what is visible. Quote visible text exactly. For error screenshots, identify the message and the likely failing component, and say what is not visible.',
   }),

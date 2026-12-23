@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { liveLine } from '../renderer-v2/src/liveStatus';
+import { doingWords, liveLine } from '../renderer-v2/src/liveStatus';
 
 const now = 1_000_000;
 const run = (phase: string, quietMs = 0) => ({ phase: phase as never, lastSignalAt: now - quietMs });
@@ -27,5 +27,21 @@ describe('Build 263: one live line for a running task', () => {
     const quiet = liveLine({ run: run('waiting', 5 * 60_000), now });
     expect(quiet.quietTooLong).toBe(true);
     expect(quiet.text).toBe('Thinking · no news for 5 min');
+  });
+
+  it('says a step in plain words, never a tool name, a command or a full path', () => {
+    expect(doingWords({ capability: 'read_file', title: 'Reading D:\\Data\\budget.csv' })).toBe('Reading budget.csv');
+    expect(doingWords({ capability: 'write_file', title: 'Editing a file' })).toBe('Working on a file');
+    expect(doingWords({ capability: 'operate_act', title: 'Working in Excel' })).toBe('Working in Excel');
+    expect(doingWords({ capability: 'run_command', title: 'Running npm run x -- --y' })).toBe('Running a command');
+    expect(doingWords({ capability: 'some_new_tool', title: 'some new tool' })).toBe('Working');
+    expect(doingWords({ capability: 'operate_act', title: 'Working in an app' }, 'de')).toBe('Arbeitet in einem Programm');
+  });
+
+  it('speaks German, and never says step 0 or more steps than there are', () => {
+    const plan = (...st: string[]) => st.map((status, i) => ({ content: `Schritt ${i}`, status: status as 'pending' }));
+    expect(liveLine({ run: run('waiting', 5 * 60_000), now, lang: 'de' }).text).toBe('Denkt nach · seit 5 Min. nichts Neues');
+    expect(liveLine({ run: run('waiting'), plan: plan('pending', 'pending'), now }).progress).toBe('step 1 of 2');
+    expect(liveLine({ run: run('writing'), plan: plan('completed', 'completed'), now, lang: 'de' }).progress).toBe('Schritt 2 von 2');
   });
 });

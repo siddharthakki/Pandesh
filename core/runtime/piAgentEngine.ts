@@ -188,11 +188,10 @@ import { AUTHORIZE_MISSION_TOOL,buildWorkspaceWriteEnvelope, createPendingMissio
 import { NON_WORKSPACE_MARKERS } from '../domain/taskToolSurface';
 import { readAgentReachConfig, runAgentReach, validateAgentReachCall } from './agentReachTool';
 import { TOOLS_NEED_TEMPLATE_PATTERN } from '../platform/autoReroute';
-import { readSkill, selectSkillsForTurn } from '../platform/skills/skillService';
-import { acceptPromotion, learnFromAttempt, promotionCardText, recordOffer, settleSkillUses, skillLifecycle } from './skillLearning';
+import { selectSkillsForTurn } from '../platform/skills/skillSelection';
+import { getSkillLearningMode } from '../domain/skillLearningMode';
+import { settleAndLearn, skillTools } from './skillTurn';
 import { takeNextTurnSkill } from '../platform/skills/skillAdmin';
-import { findSkills, proposeSkill, readBuiltinSkill } from '../platform/skills/skillCatalog';
-import { assessSkillText, formatAssessment } from '../platform/skills/skillCandidates';
 import { describeProviderReadiness } from './providerReadiness';
 import { sharedCloudCredentials } from './cloudCredentials';
 import { declinesToRead, NOT_COVERED_BY_A_READ, observationCoversRequest } from './diskObservation';
@@ -259,7 +258,6 @@ import {
 } from './adapters/EngineAdapter';
 import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_COMMON_RULES, checkEgress, checkPathArguments, egressOf, egressPreapproved, getAgentDefinition, isToolAllowed, recordScopeRefusal, chiefDelegationScope, deriveScope } from '../domain/agents';
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
-import { findPriorSuccess, priorSuccessFact } from './priorSuccess';
 import { modelSpeedReport } from './modelSpeed';
 import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact, googleFailureReason, unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import { accountReads, mergeAccountReads } from './assistantBrief';
@@ -7229,84 +7227,31 @@ ${memoryWriteRulesText}` : '';
       activeToolNames.add('recall_execution');
     }
 
-    // Skills the person installed in <data dir>/skills: a short extract of the ones that fit this request travels with the
-    // message, and read_skill returns the rest. Advisory text only: no tool, permission or network access comes with it.
-    let skillGuidance = '';
-    // Skills selected (offered as guidance) and read this turn. The end of the turn decides which were APPLIED and writes a
-    // ledger row only for those (skillLifecycle): being shown is not being used.
-    const skillsUsedThisTurn = new Set<string>();
-    const skillsReadThisTurn = new Set<string>();
+    // Skills (skillSelection.ts): the procedure that worked for this kind of job and a skill the request plainly asks for are opened by
+    // Core; the others that can work with this turn's tools are one line each. Advice only: no tool, permission or network access comes with it.
+    const skillsLocal = !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? ''));
+    const chiefTurn = !agentScope || agentScope.agentId === 'chief';
+    let skillFact = '';
+    const skillsOpened = new Set<string>();
+    const skillsRead = new Set<string>();
     try {
-      // "Use the skill X" (spoken or typed) applies to this conversation's next turn only: reading it clears it.
-      const forcedSkill = !agentScope || agentScope.agentId === 'chief' ? takeNextTurnSkill(db, conversationId || null) : null;
-      const skillSel = await selectSkillsForTurn(ctx.dataDir, requestText, { workspaceOpen: Boolean(ctx.workspaceRoot), db, forceId: forcedSkill, attemptId });
-      if (skillSel) {
-        skillGuidance = skillSel.guidance;
-        for (const skillId of skillSel.ids) skillsUsedThisTurn.add(skillId);
-        tools.push({
-          name: 'read_skill',
-          label: 'read_skill',
-          description: 'Read the full text of an installed skill selected for this request, or one of its reference files (a .md or .txt file inside the skill folder). Read-only; never reads outside a skill folder.',
-          parameters: { type: 'object', properties: { id: { type: 'string', description: 'The skill id.' }, file: { type: 'string', description: 'Optional reference file inside the skill folder, e.g. references/capabilities.md. Omit for the skill itself.' }, offset: { type: 'number', description: 'Character offset to continue a long file.' } }, required: ['id'] },
-          execute: (_id: string, args: any) => executeReadSkill(args),
-        });
-        activeToolNames.add('read_skill');
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skills_selected', { ids: skillSel.ids, compiledTokens: skillSel.resolved.compiledTokens }, actor);
+      tools.push(...skillTools({ dataDir: ctx.dataDir, local: skillsLocal, workspaceOpen: Boolean(ctx.workspaceRoot), onRead: (id) => skillsRead.add(id) }));
+      const skills = await selectSkillsForTurn(ctx.dataDir, requestText, {
+        tools: activeToolNames, workspaceOpen: Boolean(ctx.workspaceRoot), picture: Boolean(ctx.images?.length), db, attemptId, local: skillsLocal,
+        // "Use the skill X" (spoken or typed) applies to this conversation's next turn only: reading it clears it.
+        forceId: chiefTurn ? takeNextTurnSkill(db, conversationId || null) : null,
+        reuse: chiefTurn && ['suggest', 'auto_low_risk'].includes(getSkillLearningMode(db)), work: Boolean(selectedToolGroups?.length),
+      });
+      if (skills) {
+        skillFact = [skills.guidance, skills.index].filter(Boolean).join('\n\n');
+        for (const id of skills.ids) skillsOpened.add(id);
+        if (skills.readable) activeToolNames.add('read_skill');
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skills_selected', { ids: skills.ids, listed: skills.listed.length, openedChars: skills.guidance.length, indexChars: skills.index.length }, actor);
       }
     } catch (err: any) { console.warn('[piAgentEngine] skills unavailable:', err?.message); }
 
-
-    // Skill discovery, skill drafts and provider readiness. All three are advice or facts: finding or reading a skill grants
-    // nothing, a draft goes to a folder that is never loaded, and readiness never carries a key (providerReadiness.ts).
-    // The owner's own skills, drafts and repositories are private instructions: they are read and written only on a turn
-    // that runs on this PC. A cloud turn already loses every tool outside CLOUD_SAFE_TOOLS (cloudDataBoundary.ts); this
-    // also covers Ollama's own cloud-hosted models (names ending in -cloud), which pass through the local server.
-    const skillsLocal = !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? ''));
-    const executeReadSkill = async (args: any) => {
-      if (typeof args?.id === 'string' && args.id.trim()) skillsReadThisTurn.add(args.id.trim());
-      const out = skillsLocal ? await readSkill(ctx.dataDir, String(args?.id ?? ''), args?.file ? String(args.file) : undefined, Number(args?.offset ?? 0)) : { ok: false, text: 'The owner\'s own skills are not readable on a cloud model; only built-in skills are.' };
-      const builtin = out.ok || args?.file ? null : readBuiltinSkill(String(args?.id ?? ''));
-      if (builtin) return { content: [{ type: 'text', text: builtin }] };
-      return { content: [{ type: 'text', text: out.text }], ...(out.ok ? {} : { isError: true }) };
-    };
+    // Provider readiness is a fact, never a key (providerReadiness.ts).
     try {
-      tools.push({
-        name: 'find_skill',
-        label: 'find_skill',
-        description: 'Look for a skill (a written procedure) that fits a task, among the built-in skills, the ones the owner installed and, when none fits, the approved skill repositories (listed with source, trust, license, dependencies and fit; never installed). Returns the best matches with what each needs and whether it is advice or a built-in behaviour. Read-only; call it once, in a few words, before work that has a known method (review, debugging, a report, a checklist).',
-        parameters: { type: 'object', properties: { task: { type: 'string', description: 'The task in a few words, e.g. "review an invoice for pricing errors".' } }, required: ['task'] },
-        execute: async (_id: string, args: any) => ({ content: [{ type: 'text', text: await findSkills(ctx.dataDir, String(args?.task ?? ''), { workspaceOpen: Boolean(ctx.workspaceRoot), localModel: skillsLocal }) }] }),
-      });
-      if (!tools.some((t) => t.name === 'read_skill')) {
-        tools.push({
-          name: 'read_skill',
-          label: 'read_skill',
-          description: 'Read the full text of a skill found with find_skill, or one of its reference files (a .md or .txt file inside the skill folder). Read-only; never reads outside a skill folder.',
-          parameters: { type: 'object', properties: { id: { type: 'string', description: 'The skill id.' }, file: { type: 'string', description: 'Optional reference file inside the skill folder.' }, offset: { type: 'number', description: 'Character offset to continue a long file.' } }, required: ['id'] },
-          execute: (_id: string, args: any) => executeReadSkill(args),
-        });
-      }
-      tools.push({
-        name: 'propose_skill',
-        label: 'propose_skill',
-        description: 'Save a draft of a new or improved skill for the owner to review, after find_skill found nothing good enough or a procedure just worked and is worth keeping. The draft is NOT active and grants nothing; never include secrets, personal data or steps that skip approvals. One draft per request.',
-        parameters: { type: 'object', properties: { id: { type: 'string', description: 'lower-case-with-hyphens, e.g. check-invoice-totals' }, name: { type: 'string' }, description: { type: 'string', description: 'When to use it, one or two sentences.' }, body: { type: 'string', description: 'Numbered steps, the check that proves it worked, and when not to use it.' }, evidence: { type: 'string', description: 'What actually worked (tool results), if this comes from a finished task.' }, source: { type: 'string', description: 'Where the method comes from (a documentation URL or "this task").' } }, required: ['id', 'name', 'description', 'body'] },
-        execute: async (_id: string, args: any) => {
-          if (!skillsLocal) return { content: [{ type: 'text', text: 'NOT DONE: drafts are written only on a local model, because they can contain the owner\'s own working method.' }], isError: true };
-          const out = proposeSkill(ctx.dataDir, { id: String(args?.id ?? ''), name: String(args?.name ?? ''), description: String(args?.description ?? ''), body: String(args?.body ?? ''), evidence: args?.evidence ? String(args.evidence) : undefined, source: args?.source ? String(args.source) : undefined });
-          return { content: [{ type: 'text', text: out.text }], ...(out.ok ? {} : { isError: true }) };
-        },
-      });
-      tools.push({
-        name: 'assess_skill_candidate',
-        label: 'assess_skill_candidate',
-        description: 'Judge skill text you already read from a public source (documentation, a GitHub page) before anyone relies on it: returns provenance, trust, license, dependencies, Windows/Pandesh compatibility and any unsafe directives. Pure analysis: nothing is fetched, installed or run. Never use text from the owner\'s private files here.',
-        parameters: { type: 'object', properties: { source: { type: 'string', description: 'The page or repository address the text came from.' }, text: { type: 'string', description: 'The skill text (SKILL.md content) as read.' } }, required: ['source', 'text'] },
-        execute: async (_id: string, args: any) => {
-          const a = await assessSkillText(String(args?.text ?? ''), { origin: String(args?.source ?? 'unknown'), kind: 'public-web' });
-          return { content: [{ type: 'text', text: `${formatAssessment(a)}\nTo use it: propose_skill with your own cleaned-up steps and this source; the owner reviews the draft. Do not install or run anything from it.` }] };
-        },
-      });
       tools.push({
         name: 'provider_readiness',
         label: 'provider_readiness',
@@ -7782,7 +7727,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (tools.some((t) => t.name === 'update_plan') && multiStepRequest(requestText)) addTurnFact(`SEVERAL STEPS: this request has ${multiStepRequest(requestText)} distinct steps. Call update_plan FIRST with one short step per part, then advance it as each part is done. The person watches the list.`);
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
-    addTurnFact(skillGuidance);
+    addTurnFact(skillFact);
     // Build 312: the folder facts (selected folder, authorized search roots, inspected project) change during a conversation,
     // so they travel in the state block; the cached system prompt keeps only rules.
     if (!simpleInteractive) addTurnFact(workspaceBlock);
@@ -7903,17 +7848,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Build 258: which Google accounts exist, so "my work calendar" goes to the right one. Names and emails only.
     // Build 320 (E10): only when a Google tool is offered; the tools' own `account` parameter covers the rest.
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief') && offersGoogleTools(activeToolNames)) addTurnFact(googleAccountsTurnFact());
-    // Step 3 (learn): a similar request Core completed AND verified before; the lead is told which tools did it.
-    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) {
-      try {
-        const prior = findPriorSuccess(db, String(ctx.currentMessage ?? prompt ?? ''), { excludeRequestId: requestId });
-        const fact = priorSuccessFact(prior);
-        if (prior && fact) {
-          addTurnFact(fact);
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'prior_success_carried', { fromAttemptId: prior.attemptId, tools: prior.tools, score: Number(prior.score.toFixed(2)) }, actor);
-        }
-      } catch { /* a hint only; the turn runs without it */ }
-    }
     const listAsked = backgroundAsked && wantsListWork(ctx.currentMessage ?? requestText);
     if (listAsked) addTurnFact(LIST_TURN_FACT);
     else if (backgroundAsked) addTurnFact('BACKGROUND WORK REQUESTED: the user wants this done while they keep talking to you. Plan it now with mission_start (it is the only way to work in the background; your other tools are withheld for this turn so the conversation is not held up), then tell them what you started.');
@@ -10554,34 +10488,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (receipt && storedReceipt && storedReceipt.state === receipt.state && !signal?.aborted) {
       receipt = { ...receipt, state: storedReceipt.state, dimensions: storedReceipt.dimensions };
       try {
-        let appliedSkillIds: string[] = [];
-        if (skillsUsedThisTurn.size || skillsReadThisTurn.size) {
-          const lifecycle = skillLifecycle({ db, dataDir: ctx.dataDir, attemptId, selected: skillsUsedThisTurn, read: skillsReadThisTurn });
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_lifecycle', { ...lifecycle, state: receipt.state }, actor);
-          appliedSkillIds = lifecycle.applied;
-          const settled = settleSkillUses({ db, dataDir: ctx.dataDir, skillIds: lifecycle.applied, attemptId, state: receipt.state, misled: lifecycle.misled });
-          if (settled.written) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_uses_recorded', { skills: lifecycle.applied, state: receipt.state, demoted: settled.demoted }, actor);
-        }
-        const learned = learnFromAttempt({
-          db, dataDir: ctx.dataDir, attemptId, requestText, receipt, model: String(selectedModel ?? ''), workspaceRoot: selectedWorkspace || null,
-          local: !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? '')), chief: !agentScope || agentScope.agentId === 'chief', appliedSkillIds,
+        await settleAndLearn({
+          db, dataDir: ctx.dataDir, attemptId, requestText, receipt, model: String(selectedModel ?? ''), workspaceRoot: selectedWorkspace || null, local: skillsLocal, chief: chiefTurn,
+          opened: skillsOpened, read: skillsRead, record: (event, metadata) => { safeRecordRuntimeEvent(db, broadcaster, attemptId, event, metadata, actor); },
+          // One card, always asked of the person (never covered by a standing authorization): approving turns the draft into a skill.
+          ask: async (skillId, cardText) => (await requestToolApproval({ toolName: 'promote_skill', skillId, alwaysAsk: true, cardText }, 3 * 60_000)).outcome,
         });
-        if (learned.lesson) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_lesson_drafted', learned.lesson, actor);
-        if (learned.learned && learned.save && ctx.dataDir) {
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_learned', { id: learned.save.id, version: learned.save.version, action: learned.save.action, steps: learned.steps?.length ?? 0, mode: learned.mode, promotion: learned.promotion }, actor);
-          let promote = learned.promotion === 'auto';
-          if (learned.promotion === 'card') {
-            recordOffer(ctx.dataDir, learned.save.id);
-            // One card, always asked of the person (never covered by a standing authorization): approving turns the draft into a skill.
-            const answer = await requestToolApproval({ toolName: 'promote_skill', skillId: learned.save.id, alwaysAsk: true, cardText: promotionCardText(learned) }, 3 * 60_000);
-            promote = answer.outcome === 'approved';
-            if (!promote) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'skill_promotion_not_approved', { id: learned.save.id, outcome: answer.outcome }, actor);
-          }
-          if (promote) {
-            const done = await acceptPromotion({ db, dataDir: ctx.dataDir, id: learned.save.id });
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, done.ok ? 'skill_promoted' : 'skill_promotion_failed', { id: learned.save.id, mode: learned.mode, detail: done.detail }, actor);
-          }
-        }
       } catch (err: any) { console.warn('[piAgentEngine] skill learning skipped:', err?.message); }
     }
 

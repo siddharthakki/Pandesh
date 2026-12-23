@@ -93,8 +93,6 @@ export interface MissionRunnerDeps {
   setHandoffFacts: (attemptId: string, facts: { text: string; privateTexts: string[] } | null) => void;
   /** Every tool name the engine knows, for spotting tools a report cites that never ran. */
   knownToolNames?: () => string[];
-  /** Called once for a mission that finished with every step backed by evidence (see missionProcedure). */
-  recordExperience?: (mission: Mission) => void;
   pollMs?: number;
   log?: (line: string) => void;
   /** Failure ladder: whether a tool changes something (read from the child's tool records by turnFailureFacts). */
@@ -942,8 +940,6 @@ ${change.lesson}` : '';
       this.event(held, 'mission_report_failed', { wanted: status });
       return;
     }
-    // A mission that finished clean is a procedure that worked: leave it as an inactive draft the owner can adopt.
-    if (status === 'completed' && !fresh.list) { try { this.deps.recordExperience?.(done); } catch (err) { this.deps.log?.(`mission ${mission.id}: experience not recorded: ${err instanceof Error ? err.message : String(err)}`); } }
     this.event(done, 'mission_finished', { status, reportMessageId, summary: summary.slice(0, 300) });
     // Build 326: how the mission ended, countable from core.log (counts and words only).
     this.deps.log?.(formatMissionOutcome({ missionId: done.id, status, steps: done.steps }));
@@ -1047,33 +1043,6 @@ export function stepBatches<T extends { parallel: boolean }>(steps: readonly T[]
     else batches.push([step]);
   }
   return batches;
-}
-
-/**
- * The reusable part of a mission that worked, as a skill draft: when to use it, which specialist did what with which
- * tools, and what proved the result. It is saved through the ordinary proposal path (inactive, cleaned, reviewed by the
- * owner before it can ever be loaded), so learning never grants a tool or a permission.
- */
-export function missionProcedure(mission: Mission, agentName: (id: string) => string): { id: string; name: string; description: string; body: string; evidence: string } | null {
-  const done = mission.steps.filter((s) => s.status === 'succeeded');
-  if (openCaveats(mission.steps).length) return null;
-  if (done.length !== mission.steps.length || !done.some((s) => (s.evidence?.verified.length ?? 0) > 0)) return null;
-  const words = mission.objective.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length >= 4 && !/^(?:this|that|with|from|have|into|about|them|they|their|then|what|which|should|would|could|please|before|after|while|make|sure|yes)$/.test(w)).slice(0, 5);
-  if (words.length < 2) return null;
-  const id = `mission-${words.join('-')}`.slice(0, 48).replace(/-+$/, '');
-  const steps = mission.steps.map((s) => {
-    const tools = s.evidence?.verified.map((v) => v.tool).join(', ');
-    return `${s.idx + 1}. ${agentName(s.agentId)} specialist: ${s.title}${s.parallel ? ' (ran alongside the step before it)' : ''}.\n   Brief that worked: ${s.brief.replace(/\s+/g, ' ').slice(0, 420)}\n   Tools that ran: ${tools || 'none recorded'}.`;
-  });
-  const review = mission.steps.find((s) => s.kind === 'review');
-  const body = [
-    `## When to use`, `A request like: "${mission.objective.slice(0, 300)}".`, '',
-    '## Plan that worked', 'Start one mission (mission_start) with these steps, adapting the briefs to the new request:', ...steps, '',
-    '## The check that proved it', review ? `An independent ${agentName(review.agentId)} step inspected the real output with its own tools (${review.evidence?.verified.map((v) => v.tool).join(', ') || 'none recorded'}).` : 'Every step\'s report was backed by recorded tool calls in Core\'s evidence ledger. Add review=true when the user will rely on the result.', '',
-    '## When not to use', 'When the request needs different tools or a different specialist than the ones above; find the capabilities again instead of forcing this plan. Every consequential action still asks the owner, as always.',
-  ].join('\n');
-  const evidence = `Mission ${mission.id}, finished ${mission.completedAt ?? ''} as completed: ${mission.steps.length} step(s), each backed by recorded tool calls${mission.steps.reduce((n, s) => n + s.artifacts.filter((a) => a.exists).length, 0) ? `; files were found on disk afterwards` : ''}.`;
-  return { id, name: `Mission plan: ${mission.objective.slice(0, 70)}`, description: `A plan that worked for "${mission.objective.slice(0, 160)}": which specialists did what, with which tools, and how the result was checked.`, body, evidence };
 }
 
 const STATUS_WORD: Record<string, string> = {
