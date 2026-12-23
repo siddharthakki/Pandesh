@@ -110,6 +110,8 @@ import {
   PLACEHOLDER_CONVERSATION_PREFIX,
   isPlaceholderConversationId,
 } from './desktopInteractionRouting';
+import { editReadyText, germanPicture, isPictureEdit, MEDIA_TOOLS, newPictureArguments, planPictureEdit, type MediaTool } from './pictureRequests';
+import { pictureEdit } from '../../../../core/shared/pictureWishes';
 import {
   everydayIntentActs,
   formatLocalInstant,
@@ -295,7 +297,7 @@ interface ActiveTurn {
 type StagedForSend = StagedAttachmentView & { filePath: string };
 
 interface MediaPlan {
-  toolName: 'image_generate' | 'video_generate';
+  toolName: MediaTool;
   label: string;
   prompt: string;
   checkpoint?: string;
@@ -479,7 +481,7 @@ export class DesktopSession {
    * the chat/task `this.pending` slot — Gmail's Search/Thread/Draft surface
    * is driven directly by the renderer, never by a Saath Kar attempt. */
   private pendingGmailApproval: { toolName: string; arguments: Record<string, unknown>; approval: ApprovalRecord } | null = null;
-  private pendingImageApproval: { arguments: Record<string, unknown>; approval: ApprovalRecord; correlationId: string; toolName?: 'image_generate' | 'video_generate' } | null = null;
+  private pendingImageApproval: { arguments: Record<string, unknown>; approval: ApprovalRecord; correlationId: string; toolName?: MediaTool } | null = null;
   /** Workshop commands already passed to the window (Core replays events on reconnect). */
   private readonly handledWorkshopCommands = new Set<string>();
   private activeImageAttemptId: string | null = null;
@@ -5464,7 +5466,7 @@ export class DesktopSession {
     }
   }
 
-  async generateImage(input: Record<string, unknown>, toolName: 'image_generate' | 'video_generate' = 'image_generate'): Promise<DesktopImageGenerationResult> {
+  async generateImage(input: Record<string, unknown>, toolName: MediaTool = 'image_generate'): Promise<DesktopImageGenerationResult> {
     const prompt = typeof input.prompt === 'string' ? input.prompt.replace(/\s+/g, ' ').trim() : '';
     if (!prompt) return { outcome: 'failed', reason: 'Enter an image prompt first' };
     const correlationId = await this.ensureCapabilityConversation(`Image: ${prompt}`);
@@ -5473,7 +5475,7 @@ export class DesktopSession {
       correlationId,
       toolName,
       arguments: arguments_,
-      cwd: this.folder ?? this.dataDir,
+      cwd: this.pictureFolder(),
     });
     this.activeImageAttemptId = result.attemptId;
     if (result.outcome === 'approval_required') {
@@ -5482,6 +5484,9 @@ export class DesktopSession {
     }
     return toImageGenerationResult(result);
   }
+
+  /** Where a finished picture may be saved: the open folder, unless Pandesh may only read it. */
+  private pictureFolder(): string { return this.folder && this.workspaceAccess === 'read_write' ? this.folder : this.dataDir; }
 
   async resolveImageApproval(approvalId: string, resolution: DesktopApprovalResolution): Promise<DesktopImageGenerationResult> {
     const held = this.pendingImageApproval;
@@ -5528,7 +5533,9 @@ export class DesktopSession {
       ?? ((onStatus?: (text: string) => void) => ensureImageStudioServices({}, onStatus));
     const activityId = `host-${held.approval.id}`;
     try {
-      await ensure((summary) => this.emit({ kind: 'status', at: nowIso(), summary, eventType: 'image_generation_startup' }));
+      const edit = isPictureEdit(held.toolName);
+      // A change of a picture needs ComfyUI only, and Core starts that itself.
+      if (!edit) await ensure((summary) => this.emit({ kind: 'status', at: nowIso(), summary, eventType: 'image_generation_startup' }));
       // Shown as running only now: after the person approved and the local
       // Studio is up, when the generation is really starting.
       this.workspaceActivity.begin({
@@ -5538,12 +5545,12 @@ export class DesktopSession {
         capability: held.toolName ?? 'image_generate',
         title: activityTitle(held.toolName ?? 'image_generate', held.arguments),
       });
-      this.emit({ kind: 'status', at: nowIso(), summary: held.toolName === 'video_generate' ? 'Generating video locally (a few minutes)…' : 'Generating image locally…', eventType: 'image_generation_running' });
+      this.emit({ kind: 'status', at: nowIso(), summary: held.toolName === 'video_generate' ? 'Generating video locally (a few minutes)…' : edit ? 'Changing the picture on this PC…' : 'Generating image locally…', eventType: 'image_generation_running' });
       const result = await client.dispatchCapability({
         correlationId: held.correlationId,
         toolName: held.toolName ?? 'image_generate',
         arguments: held.arguments,
-        cwd: this.folder ?? this.dataDir,
+        cwd: this.pictureFolder(),
       });
       const view = toImageGenerationResult(result);
       this.workspaceActivity.settle(activityId, view.outcome === 'executed' ? 'completed' : 'failed', view.outcome === 'executed'
@@ -5554,8 +5561,8 @@ export class DesktopSession {
         : { detail: 'reason' in view ? view.reason : `Generation ${view.outcome}` });
       const promptText = String(held.arguments.prompt ?? 'image');
       await this.recordConversationMessage(held.correlationId, 'assistant', view.outcome === 'executed'
-        ? [held.toolName === 'video_generate' ? 'Here is your video (LTX-Video, generated locally):' : `Here ${view.artifactIds.length > 1 ? `are your ${view.artifactIds.length} images` : 'is your image'} (${String(held.arguments.checkpoint ?? 'local model')}):`, '', ...view.artifactIds.map((id) => `![${promptText.replace(/[[\]]/g, '')}](artifact:${id})`), '', view.message].join('\n')
-        : `Image generation did not complete: ${'reason' in view ? view.reason : view.outcome}`);
+        ? edit ? [...view.artifactIds.map((id) => `![${promptText.replace(/[[\]]/g, '')}](artifact:${id})`), '', view.message].join('\n') : [held.toolName === 'video_generate' ? 'Here is your video (LTX-Video, generated locally):' : `Here ${view.artifactIds.length > 1 ? `are your ${view.artifactIds.length} images` : 'is your image'} (${String(held.arguments.checkpoint ?? 'local model')}):`, '', ...view.artifactIds.map((id) => `![${promptText.replace(/[[\]]/g, '')}](artifact:${id})`), '', view.message].join('\n')
+        : edit && 'reason' in view ? view.reason : `Image generation did not complete: ${'reason' in view ? view.reason : view.outcome}`);
       if (this.isImageTurnFor(held.approval.attemptId)) {
         this.active!.terminal = true;
         this.lastTurnOutcome = view.outcome === 'executed' ? 'completed' : 'failed';
@@ -5658,14 +5665,14 @@ export class DesktopSession {
       const entry = snapshot.actions
         .filter((a) => a.actionable && a.status === 'pending'
           && a.expectedAttemptStatus === 'waiting_for_approval'
-          && (a.toolName === 'image_generate' || a.toolName === 'video_generate'))
+          && MEDIA_TOOLS.includes(a.toolName))
         .sort((a, b) => a.requestedAt.localeCompare(b.requestedAt))
         .pop();
       if (!entry) return;
       this.pendingImageApproval = {
         arguments: entry.arguments,
         correlationId: conversationId,
-        toolName: entry.toolName as 'image_generate' | 'video_generate',
+        toolName: entry.toolName as MediaTool,
         approval: {
           id: entry.approvalId,
           attemptId: entry.attemptId,
@@ -6132,6 +6139,12 @@ export class DesktopSession {
     const followUp = detectImageFollowUp(text);
     const videoAsk = detectVideoGenerationIntent(text);
     const attachedImage = staged.find((item) => item.kind === 'image');
+    // A change of a picture that is there comes first: "make the mug in this photo blue" is no new picture.
+    const canWrite = this.workspaceAccess === 'read_write';
+    const last = !attachedImage && pictureEdit(text, true) ? await this.lastPicture() : null;
+    const edit = planPictureEdit(text, { attachedName: attachedImage?.name, folder: this.folder, canWrite, lastImageId: last?.id, lastImageName: last?.title, lastImagePrompt: String(last?.metadata?.prompt ?? last?.title ?? '') });
+    if (edit === 'ask_in_chat') return null;
+    if (edit) return { toolName: edit.toolName, label: edit.label, prompt: edit.prompt, arguments: edit.arguments, ...(attachedImage ? { attachedImage } : {}) };
     if (attachedImage && followUp) {
       // "Make the sky purple" with a picture attached: that picture is the one to edit.
       const original = attachedImage.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ');
@@ -6144,14 +6157,7 @@ export class DesktopSession {
       const sceneChange = /\b(background|scene|season|weather|sky)\b/i.test(text);
       return { toolName: 'image_generate', label: 'an edited version of your image', prompt: composeEditPrompt(original, text), arguments: { denoise: sceneChange ? 0.78 : 0.6, outputCount: 1 }, attachedImage };
     }
-    let lastImage: import('../../../../core/shared/wireTypes').ArtifactRecord | null = null;
-    if (followUp && this.selectedConversationId && this.client && this.coreState === 'connected') {
-      try {
-        const { artifacts } = await this.client.listArtifacts(this.selectedConversationId);
-        lastImage = artifacts.filter((a) => a.kind === 'image' && a.availability === 'ready')
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
-      } catch { /* no reference: treat as a fresh request */ }
-    }
+    const lastImage = followUp ? await this.lastPicture() : null;
     if (lastImage && followUp) {
       const original = String(lastImage.metadata?.prompt ?? lastImage.title);
       const checkpoint = typeof lastImage.metadata?.checkpoint === 'string' ? lastImage.metadata.checkpoint : '';
@@ -6166,8 +6172,21 @@ export class DesktopSession {
       return { toolName: 'image_generate', label: 'an edited version of your image', prompt: composeEditPrompt(original, text), checkpoint, arguments: { referenceArtifactId: lastImage.id, denoise: sceneChange ? 0.78 : 0.6, outputCount: 1 } };
     }
     if (videoAsk) return { toolName: 'video_generate', label: 'a short video', prompt: extractVideoPrompt(text), arguments: { seconds: 4 } };
-    if (detectImageGenerationIntent(text)) return { toolName: 'image_generate', label: 'an image', prompt: extractImageGenerationPrompt(text), arguments: { outputCount: 1 } };
+    const german = staged.length === 0 ? germanPicture(text) : null;
+    if (german || detectImageGenerationIntent(text)) {
+      const prompt = german?.prompt ?? extractImageGenerationPrompt(text);
+      return { toolName: 'image_generate', label: 'an image', prompt, arguments: newPictureArguments(text, prompt, { folder: this.folder, canWrite, count: german?.count }) };
+    }
     return null;
+  }
+
+  /** The newest picture of the open conversation, or null. */
+  private async lastPicture(): Promise<import('../../../../core/shared/wireTypes').ArtifactRecord | null> {
+    if (!this.selectedConversationId || !this.client || this.coreState !== 'connected') return null;
+    try {
+      const { artifacts } = await this.client.listArtifacts(this.selectedConversationId);
+      return artifacts.filter((a) => a.kind === 'image' && a.availability === 'ready').sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] ?? null;
+    } catch { return null; /* no reference: treat as a fresh request */ }
   }
 
   private async handleImageGenerationIntent(text: string, clientOrigin: 'desktop' | 'mobile' = 'desktop', plan?: MediaPlan): Promise<{ requestId: string; attemptId: string; model: string }> {
@@ -6208,7 +6227,18 @@ export class DesktopSession {
         const reference = await this.requireClient().registerArtifact({
           conversationId, kind: 'image', title: media.attachedImage.name, mimeType: media.attachedImage.mimeType, absolutePath: keepPath, source: 'user_attachment',
         });
-        media.arguments = { ...media.arguments, ...(media.toolName === 'video_generate' ? { startArtifactId: reference.id } : { referenceArtifactId: reference.id }) };
+        media.arguments = { ...media.arguments, ...(media.toolName === 'video_generate' ? { startArtifactId: reference.id } : isPictureEdit(media.toolName) ? { picture: reference.id } : { referenceArtifactId: reference.id }) };
+      }
+      if (isPictureEdit(media.toolName)) {
+        // Core refuses what it must not do before any card, and starts ComfyUI itself when the card is approved.
+        const planned = await this.generateImage({ prompt: media.prompt, ...media.arguments }, media.toolName);
+        reply = planned.outcome === 'approval_required' ? editReadyText(media.label, media.prompt, text) : planned.outcome === 'executed' ? planned.message : planned.reason.replace(/ Nothing was done and no approval was asked\.$/, '');
+        await this.recordConversationMessage(conversationId, 'assistant', reply);
+        const waiting = planned.outcome === 'approval_required';
+        if (!waiting) { this.active.terminal = true; this.lastTurnOutcome = 'completed'; this.turnOutcomeKind = 'answered'; }
+        this.emit({ kind: waiting ? 'approval' : 'result', at: nowIso(), requestId, attemptId, summary: reply, text: reply, clientOrigin });
+        if (!waiting) this.drainSubmissionQueue();
+        return { requestId, attemptId: planned.attemptId ?? attemptId, model: 'image-studio' };
       }
       let status = await this.probeImageStudio();
       if (!status.studio || !status.comfyui) {

@@ -69,6 +69,7 @@ const CAPABILITY_LABELS: Record<string, string> = {
   household: 'household records and the phone companion',
   'media-production': 'making a promo video',
   'image-studio': 'image and video generation',
+  'picture-edit': 'changing a photo that exists: background away, one thing recoloured, removed or replaced',
   workshop: 'building interactive 3D models, customer-queue simulations, simple web pages and video slideshows in the Workshop, and changing, rotating, pulling apart, previewing, re-shaping or exporting them',
   filesystem: 'reading files outside the workspace',
   'document-tools': 'reading documents (OCR) and downloading media',

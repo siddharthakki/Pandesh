@@ -68,6 +68,7 @@ import { createResearchCapabilityAdapter } from './runtime/researchCapability';
 import { createMemoryCapabilityAdapter } from './runtime/memoryCapability';
 import { createBrowserCapabilityAdapter } from './runtime/browserCapability';
 import { createImageStudioCapabilityAdapter } from './runtime/imageStudioCapability';
+import { createPictureEditAdapter } from './runtime/pictureEditCapability';
 import { createDocumentToolsAdapter } from './runtime/documentToolsCapability';
 import { createRevenueCapabilityAdapter } from './runtime/revenueCapability';
 import { createOllamaManagementAdapter } from './runtime/ollamaManagementCapability';
@@ -416,6 +417,8 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
       // A local vision model checks each generated picture against the request (and drives one retry of a change it misses).
       inspectImage: createLocalVisionInspector(),
     }))
+    // Editing a picture that is there: background away, one thing recoloured, removed or replaced.
+    .register(createPictureEditAdapter({ db, dataDir, inspectImage: createLocalVisionInspector(), services: { find: (match: RegExp) => findRegisteredService(sharedProjectPortsController(dataDir), match), start: (id: string) => sharedProjectPortsController(dataDir).start(id) } }))
     .register(createBrowserCapabilityAdapter({ browserBin: resolveHostBrowserBin(), db, previewDir: path.join(dataDir, 'activity-previews', 'browser'), dataDir }))
     .register(createComputerUseCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
     .register(createOperatorCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))

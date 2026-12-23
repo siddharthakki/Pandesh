@@ -25,6 +25,8 @@ export const APPROVAL_TOOL_PHRASE: Record<string, string> = {
   memory_forget: 'forget something',
   memory_correct: 'correct a remembered fact',
   image_generate: 'generate an image',
+  picture_remove_background: 'remove the background in a copy of a picture',
+  picture_change: 'change one thing in a copy of a picture',
   video_generate: 'generate a video',
 };
 
