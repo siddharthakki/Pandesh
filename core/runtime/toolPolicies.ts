@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { foreignIdsInMessage, type JournalScope } from '../domain/toolJournal';
-import { isBatch, isBatchTool } from './fileBatch';
+import { isBatch, isBatchTool, itemsOf } from './fileBatch';
 import { asksAReader, NOT_ASKED_REFUSAL } from './continuePush';
 import { believedNow, checkCommit, diskState } from './fileCommit';
 import { keptFilesRule, ruleCovers } from './keptFiles';
@@ -20,6 +20,7 @@ import { blocksToMarkdown, contentToCsv, docxToMarkdown } from './officeMarkdown
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorShellBypassRefusal } from './operatorCapability';
 import { PDF_IN_ONE_CALL, PLACEHOLDER_ONLY, wantsOnlyAPdf } from './placeholderContent';
 import { earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal, unreadEarlierWrite } from './replayGuard';
+import { filesChanged, limitAgainst, namedInCommand, type FileTarget } from './statedLimits';
 import type { Args, PipelineCall, Policy, Verdict } from './toolPipeline';
 import { isConsequentialTool } from './turnOutcome';
 
@@ -31,6 +32,10 @@ export interface TurnFacts {
   attemptId: string;
   conversationId: string | null;
   requestText: string;
+  /** What the person wrote in this conversation before, oldest first. */
+  earlierRequests: () => readonly string[];
+  /** Asks the person whether these files may be changed against what they said; null when they say yes, else why not. */
+  askAboutLimit: (tool: string, files: readonly string[], sentence: string) => Promise<string | null>;
   workspace: string | null;
   /** The calls of this turn, a finished one with its result. */
   calls: readonly RecordedCall[];
@@ -176,6 +181,26 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
     const instead = rule.instead.map(base).filter((n) => path.extname(n).toLowerCase() === path.extname(file).toLowerCase());
     const other = instead.length === 1 ? path.join(path.dirname(file), instead[0]) : null;
     return other && !ruleCovers(rule, other) && !fs.existsSync(full(other, turn)) ? { kind: 'args', args: { ...args, filePath: other }, note: `the user said that ${base(file)} stays as it is, so this was saved as ${base(other)}` } : null;
+  } },
+  // "Do not touch prices.xlsx", "only change a.txt": no card and no change against it. Where the sentence leaves a doubt, the person says.
+  { id: 'limit-the-person-stated', event: 'stated_limit', decide: async ({ tool, args }, turn) => {
+    const command = tool === 'run_checks' || tool === 'run_command';
+    const named = command ? namedInCommand(text(args.command)).map((file) => ({ file, op: 'write' as const })) : filesChanged(tool, args, isBatchTool(tool) && isBatch(args) ? itemsOf(tool, args) : null);
+    if (!named.length) return null;
+    const said = [...turn.earlierRequests(), turn.requestText]; const doubts = new Map<string, string[]>();
+    for (const t of named) {
+      const target: FileTarget = { file: full(t.file, turn), op: t.op, exists: fs.existsSync(full(t.file, turn)) };
+      // A command is read by its words only: whether it changes the file or reads it is the person's to say, and "only" is not asked for it.
+      if (command && !target.exists) continue;
+      const hit = limitAgainst(said, target, turn.workspace, fs.existsSync, { onlyToo: !command });
+      if (hit?.sure && !command) return { kind: 'refuse', meta: { sure: true }, reason: `NOT DONE: the person said: "${hit.sentence}" So ${base(t.file)} is not ${t.op === 'delete' ? 'deleted' : t.op === 'move' ? 'moved or renamed' : 'written'}. Nothing was done and no approval was asked. Go on with the rest without it, and not by another tool. If the work needs this change, tell the person and quote their sentence.` };
+      if (hit) doubts.set(hit.sentence, [...(doubts.get(hit.sentence) ?? []), target.file]);
+    }
+    for (const [sentence, files] of doubts) {
+      const no = await turn.askAboutLimit(tool, files, sentence);
+      if (no) return { kind: 'refuse', meta: { asked: true }, reason: `NOT DONE: the person said: "${sentence}" and ${no} for ${files.map(base).join(', ')}. Nothing was done. Go on with the rest without it, and tell the person.` };
+    }
+    return null;
   } },
   { id: 'attachment-from-the-mail', event: 'mail_address_refused', tools: ['download_file'], decide: ({ args }) => refuse(/^https?:\/\/(?:[\w-]+\.)*(?:gmail\.com|mail\.google\.com|mail-attachment\.googleusercontent\.com)(?:[/:?#]|$)|^gmail:/i.test(text(args.url))
     ? 'NOT DONE, and no approval was asked: an attachment of a mail has no web address that can be downloaded. Call gmail_save_attachment with the message id and the attachment handle from gmail_search (includeAttachments: true).' : null) },

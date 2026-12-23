@@ -2233,7 +2233,27 @@ export class PiAgentEngine implements EngineAdapter {
       steps: () => new DbStepStore(db, [attemptId, ...predecessorChain(db, attemptId)]), stopped: () => cancelRequestedNow(),
       single: (toolName, item) => coreRunTool(toolName, item as Record<string, unknown>, 'list_of_files'),
     });
+    let earlierWords: string[] | null = null;
+    const limitAnswers = new Map<string, string | null>();
     const turnFacts = (): TurnFacts => ({
+      earlierRequests: () => {
+        if (earlierWords) return earlierWords;
+        try {
+          earlierWords = conversationId ? listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content)) : [];
+          if (earlierWords[earlierWords.length - 1] === sentMessage) earlierWords.pop();
+          earlierWords = earlierWords.map((m) => personsRequest(m, true));
+        } catch { earlierWords = []; }
+        return earlierWords;
+      },
+      // One answer counts for the same files for the rest of the turn.
+      askAboutLimit: async (tool, files, sentence) => {
+        const open = files.filter((p) => !limitAnswers.has(p.toLowerCase()));
+        if (open.length) {
+          const o = await requestToolApproval({ toolName: tool, filePath: open[0], arguments: { files: open.length, sha256: crypto.createHash('sha256').update(open.join('\n')).digest('hex') }, workspaceRoot: selectedWorkspace || null, cardText: `You said: "${sentence}"\nPandesh is not sure whether that is meant for this. May it change ${open.slice(0, 20).map((p) => workspaceRelative(p) ?? p).join(', ')}${open.length > 20 ? ` and ${open.length - 20} more` : ''}?` }, undefined, { mustAsk: true });
+          for (const p of open) limitAnswers.set(p.toLowerCase(), o.outcome === 'approved' ? null : o.outcome === 'rejected' ? 'said no' : 'gave no answer');
+        }
+        return files.map((p) => limitAnswers.get(p.toLowerCase()) ?? null).find((a) => a !== null) ?? null;
+      },
       db, attemptId, conversationId: conversationId || null, requestText, workspace: selectedWorkspace ?? null, calls: toolCallsRecorded, has: (name) => tools.some((t) => t.name === name),
       onlyLookups: lookupsOnly ? (name) => LOOKUP_ONLY_TOOL.test(name) : null, missionStarted: missionStartedThisTurn, scheduledRun: scheduledRunOrigin, journalScope, memory: callMemory, textOf: extractToolResultText,
       guard: (name, args) => {

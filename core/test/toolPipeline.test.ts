@@ -68,7 +68,7 @@ describe('the rules', () => {
   beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-policies-')); });
   afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
   const ask = (requestText: string, name: string, args: Record<string, unknown>, more: Partial<TurnFacts> = {}) => decide(TOOL_POLICIES, { tool: name, args }, {
-    db, attemptId: 'none', conversationId: null, requestText, workspace: dir, calls: [], has: () => true, onlyLookups: null, missionStarted: false, scheduledRun: () => false, journalScope: null, memory: new CallMemory(), guard: () => null, textOf: () => '', ...more });
+    db, attemptId: 'none', conversationId: null, earlierRequests: () => [], askAboutLimit: async () => null, requestText, workspace: dir, calls: [], has: () => true, onlyLookups: null, missionStarted: false, scheduledRun: () => false, journalScope: null, memory: new CallMemory(), guard: () => null, textOf: () => '', ...more });
   const blocks = [{ type: 'heading', text: 'Trip' }, { type: 'bullets', items: ['Tent', 'Pad'] }];
 
   it('a PDF that was asked for is made, not refused: also when the call was for a Word file', async () => {
