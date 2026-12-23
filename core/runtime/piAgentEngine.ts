@@ -2934,6 +2934,9 @@ export class PiAgentEngine implements EngineAdapter {
             }
           }
         }
+        // A file that is already there needs its own card in any case, with what it will hold. Asking for the folder first made two cards
+        // of one small change (2026-12-23); the folder is asked for when a new file is to be made.
+        if (mission?.status !== 'authorized' && !scheduledRunOrigin() && diskState(full).kind !== 'absent' && !folderLedger.createdThisTurn(full)) return await askForThisFile();
         if (!mission || mission.status !== 'authorized') {
           try {
             mission = mutateWithBroadcast(db, broadcaster, () => createPendingMissionAuthorization(db, attemptId, envelope));
@@ -3003,18 +3006,22 @@ export class PiAgentEngine implements EngineAdapter {
         const protectedReason = protectedWriteReason(full) ?? (isCredentialFilePath(full) ? 'credential files are not authorized' : null);
         if (protectedReason) return notDone(protectedReason, `Error: "${full}" cannot be written: ${protectedReason}. Nothing was written.`);
       }
-      const outcome = await requestToolApproval({
-        toolName: 'write_file',
-        filePath: full,
-        arguments: { path: full, bytes },
-        workspaceRoot: selectedWorkspace || null,
-        cardText: `Pandesh wants to write ${full} (${bytes} bytes):${redactCredentialShapes(note)}${reviewNote}\n${fs.existsSync(full) ? 'This replaces the existing contents of ' + path.basename(full) + '.\n' : ''}${redactCredentialShapes(content.slice(0, 600))}`,
-      });
-      if (outcome.outcome === 'approved') {
-        return { ok: true, source: 'human_approval', reason: `the user approved writing ${full}`, approvalId: outcome.approvalId };
+      return await askForThisFile();
+
+      async function askForThisFile(): Promise<WriteGrant> {
+        const outcome = await requestToolApproval({
+          toolName: 'write_file',
+          filePath: full,
+          arguments: { path: full, bytes },
+          workspaceRoot: selectedWorkspace || null,
+          cardText: `Pandesh wants to write ${full} (${bytes} bytes):${redactCredentialShapes(note)}${reviewNote}\n${fs.existsSync(full) ? 'This replaces the existing contents of ' + path.basename(full) + '.\n' : ''}${redactCredentialShapes(content.slice(0, 600))}`,
+        });
+        if (outcome.outcome === 'approved') {
+          return { ok: true, source: 'human_approval', reason: `the user approved writing ${full}`, approvalId: outcome.approvalId };
+        }
+        if (outcome.outcome === 'rejected') return notDone('the user declined this write', `Not written: the user did not approve writing ${full}. Nothing was changed. Ask the user how to proceed.`);
+        return notDone(`approval ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
       }
-      if (outcome.outcome === 'rejected') return notDone('the user declined this write', `Not written: the user did not approve writing ${full}. Nothing was changed. Ask the user how to proceed.`);
-      return notDone(`approval ${outcome.outcome}`, `Not written: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`);
     }
 
     function getSystemDrives(): Array<{ drive: string; accessible: boolean }> {
@@ -10040,7 +10047,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     {
       const done = finishedCalls();
       const lastWrite = lastIndexWhere(done, (t) => t.status === 'completed' && WRITE_TOOL.test(t.tool));
-      const lastCheck = lastIndexWhere(done, isRealCheck);
+      // A page that Pandesh opened, used and passed is tested as well (2026-12-23: four named checks passed, and "tested" was withheld).
+      const lastCheck = lastIndexWhere(done, (t) => isRealCheck(t) || (t.tool === 'verify_web_artifact' && /^PASSED\b/.test(extractToolResultText(t.result))));
       testsVerified = lastCheck >= 0 && lastCheck > lastWrite && done[lastCheck].status === 'completed';
     }
     // "Verified" about a written file stands when Core's own check of every file written this turn passed (it parses

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getTurnReceipt } from '../runtime/turnReceipt';
 import { createPiHarness, sequence, type PiHarness } from './support/piHarness';
-import { splitReply } from '../../apps/desktop/renderer-v2/src/resultModel';
+import { resultView, splitReply } from '../../apps/desktop/renderer-v2/src/resultModel';
 
 describe('a claim that the result was checked', () => {
   let h: PiHarness | undefined;
@@ -22,5 +22,21 @@ describe('a claim that the result was checked', () => {
     const turn = await h.run('Is everything fine with my files?'); expect(turn.reply).toMatch(/no verification of the result/);
     expect(splitReply('[Not done: no verification of the result was performed — no tool confirmed it.]\n\n- a', 'en').text).toMatch(/^\[Not checked again\.\]/);
     expect(splitReply('[Not done: no email was performed — no tool confirmed it.]\n\n- a', 'de').text).toMatch(/^\[Das wurde nicht gemacht\.\]/);
+  }, 60_000);
+});
+
+describe('one small change of a file that is there', () => {
+  let h: PiHarness | undefined;
+  afterEach(async () => { await h?.close(); h = undefined; });
+  it('asks once, with the file and what it will hold, and says that the change was looked at', async () => {
+    h = await createPiHarness({ files: { 'menu.txt': 'Curry with rice\nThe price is 14.50 EUR\n' }, script: sequence([{ tool: { name: 'write_file', args: { filePath: 'menu.txt', find: 'rice', replace: 'potato', replaceAll: true } } }, { text: 'Done: "rice" is "potato" now.' }]) });
+    const turn = await h.run('In menu.txt, change rice to potato everywhere.');
+    expect(fs.readFileSync(path.join(h.workspace, 'menu.txt'), 'utf8')).toBe('Curry with potato\nThe price is 14.50 EUR\n');
+    expect(turn.approvals.map((a) => a.toolName)).toEqual(['write_file']);
+    const line = resultView(getTurnReceipt(h.db, turn.attemptId) as never)!; expect([line.kind, line.headline]).toEqual(['unchecked', 'Done']); expect(line.lines.join()).toMatch(/really there/);
+  }, 60_000);
+  it('new files are still asked for once for the folder', async () => {
+    h = await createPiHarness({ script: sequence([{ tool: { name: 'write_file', args: { filePath: 'a.txt', content: 'one' } } }, { tool: { name: 'write_file', args: { filePath: 'b.txt', content: 'two' } } }, { text: 'Made a.txt and b.txt.' }]) });
+    const turn = await h.run('Write "one" to a.txt and "two" to b.txt.'); expect(turn.approvals).toHaveLength(1); expect(fs.readdirSync(h.workspace)).toEqual(expect.arrayContaining(['a.txt', 'b.txt']));
   }, 60_000);
 });

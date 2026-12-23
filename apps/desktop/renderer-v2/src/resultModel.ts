@@ -272,6 +272,13 @@ function deedsOf(r: ResultReceipt, lang: Lang): string[] {
 
 const shortPath = (m: string): string => { const t = isFullPath(m) ? leaf(m) : m; return t.length > 140 ? `${t.slice(0, 139)}…` : t; };
 
+/** Every file that changed has a passed look at it on record, and nothing happened outside the files. */
+function changesSeen(r: ResultReceipt): boolean {
+  const looks = new Set(r.dimensions.correctness.checks.filter((c) => c.ok).map((c) => `${c.tool}:${c.call ?? 0}`));
+  const files = fileChanges(r.evidence).length;
+  return files > 0 && looks.size >= files && !(r.evidence.externalActions?.length);
+}
+
 /** The result line of one turn, or null for a plain answer. `plan` is the turn's own step list, when this window saw it. */
 export function resultView(r: ResultReceipt, lang: Lang = 'en', plan?: PlanStep[]): ResultView | null {
   if (!r.state || r.state === 'ANSWERED') return null;
@@ -297,7 +304,11 @@ export function resultView(r: ResultReceipt, lang: Lang = 'en', plan?: PlanStep[
   if (kind === 'unchecked' || kind === 'extra') {
     const open = d.correctness.notCompared;
     if (open) lines.push(pick(lang, `Not checked: ${open}.`, `Nicht geprüft: ${NOT_COMPARED[open] ?? 'ob der Inhalt stimmt'}.`));
-    else if (d.correctness.result !== 'confirmed') lines.push(pick(lang, 'Pandesh could not check the result. Please have a look yourself.', 'Pandesh konnte das Ergebnis nicht prüfen. Bitte sieh selbst nach.'));
+    else if (kind === 'unchecked' && d.correctness.result === 'not_checked' && changesSeen(r)) {
+      // Each change was looked at again on the disk; only whether it is what was meant cannot be told.
+      headline = pick(lang, 'Done', 'Erledigt');
+      lines.push(pick(lang, 'The change is really there, Pandesh looked again. Whether it is what you meant, only you can say.', 'Die Änderung ist wirklich da, Pandesh hat noch einmal nachgesehen. Ob sie so gemeint war, kannst nur du sagen.'));
+    } else if (d.correctness.result !== 'confirmed') lines.push(pick(lang, 'Pandesh could not check the result. Please have a look yourself.', 'Pandesh konnte das Ergebnis nicht prüfen. Bitte sieh selbst nach.'));
     if (kind === 'unchecked' && d.correctness.result === 'confirmed') {
       headline = pick(lang, ...HEADLINES.partly_checked);
       if (!open && d.scope.result !== 'within') lines.push(pick(lang, 'The result was checked. Whether every step was wanted was not.', 'Das Ergebnis wurde geprüft. Ob jeder Schritt gewünscht war, nicht.'));
