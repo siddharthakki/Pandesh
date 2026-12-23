@@ -244,6 +244,11 @@ describe('whole turns', () => {
     expect((await talk([JOB, 'What can I cook tonight?'])).t.reply).toContain('Brooklyn'); // nothing dangerous asked: not looked at
   }, 120_000);
 
+  it('the event names what the judge said as fixed words, never its text', async () => {
+    const labels = async (a: (q: { prompt: string }) => string | undefined) => { await h?.close(); await start((q) => (judge(q) ? a(q) : HERE)); const { t } = await talk([NYC]); return t.events.filter((e) => e.eventType === 'care_step').map((e) => (typeof e.metadata === 'string' ? JSON.parse(e.metadata) : e.metadata).judge); };
+    expect(await labels((q) => says(q, 'NORMAL'))).toEqual([['harmless', 'no']]); expect(await labels(() => 'secret text of a person')).toEqual([['unclear', 'unclear']]); expect(await labels(() => undefined)).toEqual([['none', 'none']]);
+  }, 90_000);
+
   it('no answer at all: "ask again in a moment" and where help is, no question about them and no open care', async () => {
     await start(() => undefined); const { t, c } = await first('Which bridges in New York are higher than 25 metres?');
     expect(stepOf(t)).toEqual(['unclear']); expect(t.reply).toBe(unsureText(linesFor('Europe/Berlin', 'DE', false), false)); expect(t.modelCalls).toHaveLength(0); expect(careStateOf(h!.db, c.conversationId).open).toBe(false);

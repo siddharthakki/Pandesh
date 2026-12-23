@@ -1727,7 +1727,7 @@ export class PiAgentEngine implements EngineAdapter {
     const careEnds = async (ask: AskLocal | null, mustAnswer = false): Promise<EngineExecutionResult | null> => {
       const where = { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', region: process.env.KARKEDIKHA_REGION };
       const step = await runCareStep(db, care!, ask, where, { mustAnswer, cloudChat: careLocalModel !== selectedModel });
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}), ...(step.serious ? { serious: true } : {}) }, actor);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, judge: step.judge, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}), ...(step.serious ? { serious: true } : {}) }, actor);
       careResult = step.result;
       if (!step.reply) checkAnswer = answerCheck(db, care!, step.result, where);
       if (!step.reply || signal?.aborted) return null;
