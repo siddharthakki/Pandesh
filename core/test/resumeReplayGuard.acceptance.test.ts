@@ -138,8 +138,9 @@ ${PROMPT}`) as { reply: string };
     expect(calls[0].messages.map((m) => textOf(m.content)).join('\n')).toMatch(/INTERRUPTED[\s\S]*ALREADY DONE[\s\S]*write_file/);
     const prevented = events(successor.id, 'replay_prevented');
     // a.txt holds something else now: not "already done" (the disk decides), but somebody's change, to be read before it is written over.
-    expect(prevented.map((p) => p.kind).sort()).toEqual(['read_first', 'unknown']);
-    expect(prevented.find((p) => p.kind === 'unknown')?.inPlace).toBe(true); // reconciled against the real file   // a.txt: journal says done (and the file was edited since: never clobbered)
+    expect(prevented.map((p) => p.kind).sort()).toEqual(['done', 'read_first']);
+    // b.txt was begun and never confirmed; the disk holds exactly its content, so it is done, not unknown.
+    expect(prevented.find((p) => p.kind === 'done')?.inPlace).toBe(true); // reconciled against the real file   // a.txt: journal says done (and the file was edited since: never clobbered)
     expect(fs.readFileSync(path.join(ws, 'a.txt'), 'utf8')).toBe('a-before-resume-marker'); // not rewritten
     expect(fs.readFileSync(path.join(ws, 'b.txt'), 'utf8')).toBe('b');                        // already in place: not written again
     expect(db.all("SELECT 1 FROM tool_invocations WHERE attemptId = ? AND toolName = 'write_file' AND argsSummary LIKE '%b.txt%'", [successor.id])).toHaveLength(0);

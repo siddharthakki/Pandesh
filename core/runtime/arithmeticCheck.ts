@@ -61,14 +61,69 @@ export function calculationUnitNote(expression: string): string {
   return /\d:[0-5]\d/.test(expression) ? '' : CALCULATION_UNIT_NOTE;
 }
 
-/** Evaluates + - * / ( ) over decimal numbers exactly, and H:MM clock times and durations. Throws on anything else. */
+/**
+ * Numbers as people write them, put in the one form: "40.013,44", "40.013.44" and "1,250.00" have one reading. "1,250" alone has two
+ * (1250 or 1.25) and is asked about; "1.250" is read with a decimal point, as the tool says.
+ */
+function plainNumbers(expression: string): string {
+  return expression.replace(/\d[\d.,]*\d/g, (raw) => {
+    if (!raw.includes(',') && (raw.match(/\./g) ?? []).length < 2) return raw;
+    const m = /^(\d{1,3}(?:([.,])\d{3})(?:\2\d{3})*)(?:([.,])(\d{1,2}))?$/.exec(raw);
+    if (m && (m[3] || (raw.match(/[.,]/g) ?? []).length > 1)) return `${m[1].replace(/[.,]/g, '')}${m[4] ? `.${m[4]}` : ''}`;
+    if (/^\d+,\d{1,2}$/.test(raw)) return raw.replace(',', '.');
+    throw new Error(`"${raw}" can be read in two ways; write it without separators and with a dot for the decimals, for example "1250" or "1.25"`);
+  });
+}
+
+/** Splits at commas and semicolons that stand outside of parentheses. */
+function parts(list: string): string[] {
+  const out = ['']; let depth = 0;
+  for (const ch of list) { if (ch === '(') depth += 1; if (ch === ')') depth -= 1; if ((ch === ',' || ch === ';') && depth === 0) out.push(''); else out[out.length - 1] += ch; }
+  return out;
+}
+
+const NAMED: Record<string, (values: string[]) => string> = {
+  min: (v) => v.reduce((a, b) => (sign(a, b) <= 0 ? a : b)), max: (v) => v.reduce((a, b) => (sign(a, b) >= 0 ? a : b)),
+  sum: (v) => evaluateNumeric(v.map((x) => `(${x})`).join('+')), abs: (v) => v[0].replace(/^-/, ''),
+  round: (v) => { const n = Number(v[1] ?? 0); if (!Number.isInteger(n) || n < 0 || n > 10) throw new Error('round() takes 0 to 10 decimals'); return toDecimal(readDecimal(v[0]), n); },
+};
+const readDecimal = (text: string): Rational => { const r = fromDecimal(text.replace(/^-/, '')); return text.startsWith('-') ? norm(-r.n, r.d) : r; };
+const sign = (a: string, b: string): number => { const d = sub(readDecimal(a), readDecimal(b)); return d.n < 0n ? -1 : d.n > 0n ? 1 : 0; };
+
+/**
+ * Evaluates + - * / % ( ) over decimal numbers exactly, min max sum abs round, H:MM clock times and durations, and a comparison
+ * ("7990 < 8450", "28 % 4 = 0") to true or false. Throws on anything else.
+ */
 export function evaluateExpression(expression: string): string {
-  return evaluateClockExpression(expression) ?? evaluateNumeric(expression);
+  const text = expression.replace(/["'`“”]/g, '').replace(/≤/g, '<=').replace(/≥/g, '>=').replace(/≠/g, '!=').replace(/\s*=\s*\??\s*$/, '').trim();
+  const joined = text.split(/\s+and\s+|&&/i);
+  const compared = joined.map((part) => /^([^<>=!]+)(<=|>=|!=|==?|<|>)([^<>=!]+)$/.exec(part));
+  if (compared.every(Boolean)) {
+    return String(compared.every((c) => {
+      const minutes = (s: string) => plainExpression(s.replace(CLOCK, (_m, h: string, mm: string) => `(${Number(h) * 60 + Number(mm)})`));
+      const d = sign(minutes(c![1]), minutes(c![3]));
+      return { '<': d < 0, '>': d > 0, '<=': d <= 0, '>=': d >= 0, '!=': d !== 0 }[c![2]] ?? d === 0;
+    }));
+  }
+  return evaluateClockExpression(text) ?? plainExpression(text);
+}
+
+function plainExpression(expression: string): string {
+  let text = expression;
+  for (let i = 0; i < 40; i += 1) {
+    const call = /\b(min|max|sum|abs|round)\s*\(/i.exec(text);
+    if (!call) break;
+    let depth = 1; let end = call.index + call[0].length;
+    while (end < text.length && depth > 0) { if (text[end] === '(') depth += 1; if (text[end] === ')') depth -= 1; end += 1; }
+    if (depth) throw new Error('missing )');
+    text = `${text.slice(0, call.index)}(${NAMED[call[1].toLowerCase()](parts(text.slice(call.index + call[0].length, end - 1)).map((p) => plainExpression(p.trim())))})${text.slice(end)}`;
+  }
+  return evaluateNumeric(plainNumbers(text));
 }
 
 function evaluateNumeric(expression: string): string {
   const src = expression.replace(/[×x]/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/\s+/g, '');
-  if (!src || /[^0-9.+\-*/()]/.test(src)) throw new Error('only numbers, + - * / and parentheses are allowed');
+  if (!src || /[^0-9.+\-*/%()]/.test(src)) throw new Error('only numbers, + - * / %, parentheses, min, max, sum, abs, round and < > = are allowed, for example "(1250 + 340.50) * 2"');
   let i = 0;
   const peek = () => src[i];
   function number(): Rational {
@@ -85,7 +140,15 @@ function evaluateNumeric(expression: string): string {
   }
   function term(): Rational {
     let v = factor();
-    while (peek() === '*' || peek() === '/') { const op = src[i++]; const r = factor(); v = op === '*' ? mul(v, r) : div(v, r); }
+    while (peek() === '*' || peek() === '/' || peek() === '%') {
+      const op = src[i++];
+      // "2028 % 4" is the remainder; a % with nothing to divide by is a percentage, which has more than one reading here.
+      if (op === '%' && !/[\d.(]/.test(peek() ?? '')) throw new Error('write a percentage as a division, for example "250 * 19 / 100"');
+      const r = factor();
+      if (op !== '%') { v = op === '*' ? mul(v, r) : div(v, r); continue; }
+      const q = div(v, r); let whole = q.n / q.d; if (q.n < 0n && whole * q.d !== q.n) whole -= 1n;
+      v = sub(v, mul({ n: whole, d: 1n }, r));
+    }
     return v;
   }
   function expr(): Rational {

@@ -1,6 +1,5 @@
 import { withLaunchLedger, withWindowLedger } from './launchLedger';
-import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
-import { asksAboutOfficeFile, officeLook, officeQuestionRedirect, onlySaysProtected } from './officeLook';
+import { asksAboutOfficeFile, officeLook, onlySaysProtected } from './officeLook';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
 import { ABOUT_CHECKING, claimedOutputFiles, isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, WROTE_NOTHING_NEW, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, gmailScope, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
@@ -75,7 +74,7 @@ const OWN_OUTPUT_TOOLS = /^(?:write_file|propose_file_change|propose_text_edit|u
 /** Wall-clock budget for one OpenCode delegation (Core then verifies whatever it changed). */
 const OPENCODE_BUDGET_MS = 6 * 60_000;
 import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
-import { carriedWork, goesOnNote, isJobRound, repeatedCommandRefusal } from './keepGoing';
+import { carriedWork, goesOnNote, isJobRound } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
@@ -101,8 +100,8 @@ import { findAppToOpen } from './appNames';
 import { allowOneSave, attachmentCard, attachmentSeen, dropSave, noteMailAttachments, planAttachmentSave, verifySavedAttachment } from './mailAttachmentSave';
 import { isMadeOfFiles, thingToMake } from './makingThing';
 import { hasDateOperator, mailPeriod, withMailAges, withPeriod } from './mailDates';
-import { documentWords, PDF_IN_ONE_CALL, PLACEHOLDER_ONLY, placeholderCardLine, placeholderReturn, placeholdersIn, wantsOnlyAPdf } from './placeholderContent';
-import { carriesADocument, LOOK_IN_THE_MAIL, noSuchDocument, speaksOfAnAttachment } from './missingAttachment';
+import { documentWords, placeholderCardLine, placeholderReturn, placeholdersIn } from './placeholderContent';
+import { carriesADocument, LOOK_IN_THE_MAIL, speaksOfAnAttachment } from './missingAttachment';
 import { forgetNotSettled, forgetRequest, resolveForgetTarget, verifyMemoryForget } from './memoryForget';
 import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTool } from './instantCommand';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
@@ -123,7 +122,7 @@ import type { PiMemoryBridge } from './piMemoryBridge';
 import type { PiCapabilityBridge } from './piCapabilityBridge';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import { startToolInvocation, completeToolInvocation } from '../domain/toolInvocations';
-import { buildJournalContext, clarificationQuestion, foreignIdsInMessage, recallJournal, type JournalContext } from '../domain/toolJournal';
+import { buildJournalContext, clarificationQuestion, recallJournal, type JournalContext } from '../domain/toolJournal';
 import { startModelInvocation, completeModelInvocation } from '../domain/modelInvocations';
 import { recordRuntimeEvent, latestRuntimeSequence, listRuntimeEventsAfter } from '../domain/runtimeEvents';
 import { appendMessage, listMessages } from '../domain/conversations';
@@ -171,12 +170,13 @@ import { withholdRecalcClaims } from './sheetRecalc';
 import { findLeftovers, namePlaces, onlyOneThatFits, replacedValues, type Leftover } from './folderLook';
 import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut, withholdOutwardClaims } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
+import { decide, resultText, ToolPipeline } from './toolPipeline';
+import { CallMemory, resultFingerprint, TOOL_POLICIES, type TurnFacts } from './toolPolicies';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
-import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorChangedFiles, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
-import { canonicalPath, earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
+import { explorerWorkOrdered, operatorChangedFiles, operatorSavePaths } from './operatorCapability';
+import { canonicalPath, predecessorChain, readWhole, shasForRead } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
-import { keptFileRefusal } from './keptFiles';
 import { asksToChangeAFile, changesTheFile, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
@@ -254,7 +254,7 @@ import { CARE_FIRST_RULE } from './careFirst';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
 import { warmChatModelOnce } from './modelWarmup';
 import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, answerCheck, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AnswerCheck, type AskLocal, type CareStep } from './careTurn';
-import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
+import { announcesNextStep as announcesOwnNextStep, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
@@ -735,6 +735,7 @@ async function getPiModules() {
     createProvider: ai.createProvider,
     createModels: ai.createModels,
     openAICompletionsApi: openai.openAICompletionsApi,
+    validateToolArguments: ai.validateToolArguments,
   };
   return cachedPiModules;
 }
@@ -1855,7 +1856,7 @@ export class PiAgentEngine implements EngineAdapter {
       // Anything unexpected falls through to the model, which asks the same tool itself.
     }
 
-    const { Agent, createProvider, createModels, openAICompletionsApi } = await getPiModules();
+    const { Agent, createProvider, createModels, openAICompletionsApi, validateToolArguments: validateArguments } = await getPiModules();
     // Pi uses Ollama's /v1 endpoint; pin the model natively so a turn does not pay a cold load.
     // Capture and report the residency result so a cold start is visible as model loading rather
     // than being mistaken for an interrupted task.
@@ -2183,7 +2184,7 @@ export class PiAgentEngine implements EngineAdapter {
       let invId: string | undefined;
       try { mutateWithBroadcast(db, broadcaster, () => { invId = startToolInvocation(db, { attemptId, toolName, argsSummary: args, actor })?.id; }); } catch {}
       let result: any;
-      try { result = await tool.execute(`completeness_${toolName}_${Date.now()}`, args); } catch (err: any) { result = { content: [{ type: 'text', text: `Error: ${err?.message ?? String(err)}` }], isError: true }; }
+      try { result = await pipeline.core(toolName, args, initiatedBy); } catch (err: any) { result = { content: [{ type: 'text', text: `Error: ${err?.message ?? String(err)}` }], isError: true }; }
       const text = String(result?.content?.[0]?.text ?? '');
       const ok = !result?.isError;
       if (invId) {
@@ -2227,7 +2228,6 @@ export class PiAgentEngine implements EngineAdapter {
     /** Markdown links for files this turn really shared to the paired phone (see send_to_phone). */
     const phoneShares: string[] = [];
     const pendingInvocations: string[] = [];
-    /** Calls that failed this turn, by tool+arguments, with why: an identical retry learns nothing new. */
     let writeHeldAt = -1; // index in toolCallsRecorded when a write was last held back for source evidence (see the nudge before the deliverable ledger)
     let scheduledOriginCache: boolean | null = null;
 
@@ -2239,15 +2239,38 @@ export class PiAgentEngine implements EngineAdapter {
     function recordGuardJudgement(stop: GuardStop): void {
       toolCallsRecorded.push({ tool: 'progress_guard', args: { cause: stop.cause, reason: stop.reason }, status: 'failed', result: { isError: true, content: [{ type: 'text', text: stop.reason }] } });
     }
-    const failedCalls = new Map<string, string>();
-    let refusedRepeats = 0;
-    /** Calls that succeeded with the same result again and again (chat run 2026-12-13: inspect_page 44 times with the same
-     *  arguments and page; the turn ran out of steps). Keyed like failedCalls; the result is compared without timestamps/ids. */
-    const sameResults = new Map<string, { result: string; count: number }>();
-    const resultShape = (text: string) => text.replace(/\d{10,}/g, '#').replace(/[a-z]+_[0-9a-f]{8}-[0-9a-f-]{27}/gi, '#').slice(0, 4000);
-    // ProgressGuard: a repeated read whose result differs from the last time returned new information.
-    const resultFingerprint = (text: string) => `${text.length}:${resultShape(text)}`;
-    const callSignature = (name: string, args: unknown) => `${name}:${JSON.stringify(args ?? {}, (_k, v) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort()) : v))}`;
+    const callMemory = new CallMemory();
+    /** Every tool call of this turn, the model's and Core's own, goes through here (toolPipeline.ts). */
+    const pipeline = new ToolPipeline(() => tools, {
+      validate: (tool, args) => validateArguments(tool, { type: 'toolCall', id: '', name: tool.name, arguments: args }),
+      halted: (tool) => {
+        if (cancelRequestedNow()) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_cancel_requested', { tool, stage: 'execute' }, actor);
+          return { text: 'Not run: the task was stopped.', details: { cancelRefused: true } };
+        }
+        if (!stepCeiling && toolExecutions < turnCeilings.toolCalls) return null;
+        enforceStepCeiling();
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_step_ceiling', { tool }, actor);
+        return { text: 'Not run: this turn reached its step limit.' };
+      },
+      // Counted before the tool runs, so parallel calls and Core's own cannot pass the limit.
+      started: () => { toolExecutions += 1; },
+      note: (event, metadata) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, metadata, actor),
+    });
+    const turnFacts = (): TurnFacts => ({
+      db, attemptId, requestText, workspace: selectedWorkspace ?? null, calls: toolCallsRecorded, has: (name) => tools.some((t) => t.name === name),
+      onlyLookups: lookupsOnly ? (name) => LOOKUP_ONLY_TOOL.test(name) : null, missionStarted: missionStartedThisTurn, scheduledRun: scheduledRunOrigin, journalScope, memory: callMemory, textOf: extractToolResultText,
+      guard: (name, args) => {
+        const guarded = progressGuard.before(name, args);
+        if (guarded.stop && !stepCeiling) {
+          stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: guarded.stop };
+          recordGuardJudgement(guarded.stop);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'progress_guard_stopped', { ...guarded.stop, toolName: name }, actor);
+          stopTurnForCeiling?.();
+        }
+        return guarded.stop ? { reason: `Not run: ${guarded.stop.reason}; this turn is ending.`, terminate: true } : guarded.refuse ? { reason: guarded.refuse, terminate: false } : null;
+      },
+    });
 
     /** How many times this turn wrote each file; a model stuck in a loop stops here (micro-test DRV-010: 321 writes). */
     const writesPerFile = new Map<string, number>();
@@ -6592,7 +6615,6 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           if (decision.outcome !== 'approved') return connectorText(`NOT SEARCHED: ${describeUnansweredApproval(decision)} Nothing was sent off this computer.`, true);
         }
       }
-      if (toolName === 'create_office_document' && wantsOnlyAPdf(requestText) && tools.some((t) => t.name === 'export_document_pdf')) return connectorText(PDF_IN_ONE_CALL, true);
       // A scaffold instead of content goes back once, before any card; the second time the card says so.
       const gaps = placeholdersIn(documentWords(toolName, args) ?? '', requestText);
       if (gaps.length) {
@@ -6609,11 +6631,6 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       if (toolName === 'create_office_document') {
         const held = await evidenceGate(typeof args.output === 'string' ? args.output : null, 'create_office_document');
         if (held) return connectorText(held, true);
-      }
-      if (toolName === 'download_file' && /^https?:\/\/(?:[\w-]+\.)*(?:gmail\.com|mail\.google\.com|mail-attachment\.googleusercontent\.com)(?:[/:?#]|$)|^gmail:/i.test(String(args.url ?? '').trim())) return connectorText('NOT DONE, and no approval was asked: an attachment of a mail has no web address that can be downloaded. Call gmail_save_attachment with the message id and the attachment handle from gmail_search (includeAttachments: true).', true);
-      if (toolName === 'document_read' || toolName === 'document_ocr') {
-        const none = noSuchDocument(args, selectedWorkspace || null);
-        if (none) return connectorText(none, true);
       }
       const noteDocumentRead = (result: { isError?: boolean }) => {
         if (!result.isError && (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string') folderLedger.noteRead(args.path);
@@ -8361,24 +8378,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (signal?.aborted) return true;
       try { return Boolean(getAttempt(db, attemptId).cancelRequestedAt); } catch { return false; }
     };
-    for (const tool of tools) {
-      const run = tool?.execute;
-      if (typeof run !== 'function') continue;
-      tool.execute = async (...args: unknown[]) => {
-        if (cancelRequestedNow()) {
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_cancel_requested', { tool: tool.name, stage: 'execute' }, actor);
-          return { content: [{ type: 'text', text: 'Not run: the task was stopped.' }], isError: true, details: { cancelRefused: true } };
-        }
-        // The budget is reserved before the tool runs, so parallel calls and Core's own direct calls cannot pass 80.
-        if (stepCeiling || toolExecutions >= turnCeilings.toolCalls) {
-          enforceStepCeiling();
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_step_ceiling', { tool: tool.name }, actor);
-          return { content: [{ type: 'text', text: 'Not run: this turn reached its step limit.' }], isError: true };
-        }
-        toolExecutions += 1;
-        return run.apply(tool, args);
-      };
-    }
+    pipeline.adopt();
     const agent = new Agent({
       initialState: {
         systemPrompt,
@@ -8423,27 +8423,27 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const toolYielded = await interactiveLane.yieldToInteractiveAtTool(attemptId, signal, DEFAULT_MAX_TOOL_YIELD_MS);
         if (toolYielded.waitedMs > 50) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'lane_yield_tool', { waitedMs: toolYielded.waitedMs, timedOut: toolYielded.timedOut, reason: 'interactive request active' }, actor);
 
-        const toolName = hookCtx.toolCall.name;
         // A stopped task starts no further tool: no approval card, no journal row, no side effect.
         if (cancelRequestedNow()) {
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_cancel_requested', { tool: toolName, stage: 'before' }, actor);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_cancel_requested', { tool: hookCtx.toolCall.name, stage: 'before' }, actor);
           return { block: true, reason: 'Not run: the task was stopped.' };
         }
-        const callId = hookCtx.toolCall.id || `${toolName}_${Date.now()}`;
-        const args = hookCtx.args || {};
-        if (lookupsOnly && !LOOKUP_ONLY_TOOL.test(toolName) && !asksAReader(toolName, args)) {
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unasked_action_refused', { tool: toolName }, actor);
-          return { block: true, reason: NOT_ASKED_REFUSAL };
+        const callId = String(hookCtx.toolCall.id);
+        const decision = await decide(TOOL_POLICIES, { tool: hookCtx.toolCall.name, args: (hookCtx.args ?? {}) as Record<string, unknown> }, turnFacts(), (policy, verdict, call) => {
+          const event = verdict.event ?? policy.event;
+          if (event) safeRecordRuntimeEvent(db, broadcaster, attemptId, event, { toolName: call.tool, policy: policy.id, verdict: verdict.kind, ...(verdict.kind === 'use' ? { used: verdict.tool } : {}), ...(verdict.meta ?? {}) }, actor);
+        });
+        const { tool: toolName, args } = decision.call;
+        if (decision.stop) {
+          const { stop } = decision;
+          // A call that succeeded earlier counts as done for this task's outcome; one that was refused does not.
+          if (stop.kind === 'done' && stop.record) toolCallsRecorded.push({ tool: toolName, args, status: 'completed', result: { content: [{ type: 'text', text: stop.reason }], details: { success: true, ...stop.record } } });
+          return { block: true, reason: stop.reason, ...(stop.kind === 'refuse' && stop.terminate ? { terminate: true } : {}) };
         }
-        const guarded = progressGuard.before(toolName, args);
-        if (guarded.stop && !stepCeiling) {
-          stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: guarded.stop };
-          recordGuardJudgement(guarded.stop);
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'progress_guard_stopped', { ...guarded.stop, toolName }, actor);
-          stopTurnForCeiling?.();
-        }
-        if (guarded.stop || guarded.refuse) return { block: true, reason: guarded.stop ? `Not run: ${guarded.stop.reason}; this turn is ending.` : guarded.refuse, terminate: Boolean(guarded.stop) };
-        if (FILE_OP_TOOLS.has(toolName)) fileToolStarts.set(String(hookCtx.toolCall.id ?? callId), { at: Date.now(), waitBefore: turnTiming.permissionWaitMs });
+        const unusable = pipeline.check(decision.call);
+        if (unusable) return { block: true, reason: unusable };
+        pipeline.admit(callId, decision, toolName !== hookCtx.toolCall.name || args !== hookCtx.args);
+        if (FILE_OP_TOOLS.has(toolName)) fileToolStarts.set(callId, { at: Date.now(), waitBefore: turnTiming.permissionWaitMs });
 
         // A real tool the model was not offered (named in earlier history, or guessed right): its group joins the
         // offered set and the call goes through the same checks as any other.
@@ -8451,190 +8451,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           const joined = toolsInGroups(tools.map((t) => t.name), [groupOfTool(toolName, capabilityMarks.get(toolName)) ?? ''], capabilityMarks);
           for (const n of [toolName, ...joined]) activeToolNames.add(n);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'hidden_tool_called', { toolName, added: joined }, actor);
-        }
-
-        // Found live: after mission_start the lead also called a production tool itself, so the same work was asked for
-        // twice and its own turn sat on an approval card while the mission ran. The hand-over is the turn's last action.
-        if (missionStartedThisTurn && !/^(?:mission_manage|update_task_outcome|update_plan)$/.test(toolName)) {
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_after_mission_start_refused', { toolName }, actor);
-          return { block: true, reason: 'NOT DONE (refused by Pandesh Core): you started a mission in this turn and its specialists are doing this work in the background; doing it here too would do it twice. End your turn now: tell the user what you started, who does what, and that they can keep talking to you.' };
-        }
-
-        // The user asked for the work in an app and the turn already aimed a save step at this file: no write_file in its place.
-        if (toolName === 'open_local_file') {
-          const reopen = operatorReopenRefusal(String((args as Record<string, unknown>)?.path ?? (args as Record<string, unknown>)?.filePath ?? ''), selectedWorkspace ?? null, toolCallsRecorded);
-          if (reopen) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_reopen_redirected', { toolName }, actor);
-            return { block: true, reason: reopen };
-          }
-        }
-        if (toolName === 'run_checks' || toolName === 'run_command') {
-          const shell = operatorShellBypassRefusal(String((args as Record<string, unknown>)?.command ?? ''), toolCallsRecorded, requestText);
-          if (shell) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
-            return { block: true, reason: shell };
-          }
-        }
-        if (toolName === 'open_app' || toolName === 'copy_file' || toolName === 'move_file') {
-          const explorer = explorerRequestRefusal(toolName, (args ?? {}) as Record<string, unknown>, requestText, toolCallsRecorded, availableToolNames.has('operate_open_app'));
-          if (explorer) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName, app: 'explorer' }, actor);
-            return { block: true, reason: explorer };
-          }
-        }
-        if (toolName === 'open_app' || toolName === 'open_local_file') {
-          const reopen = officeReopenRefusal(toolName, (args ?? {}) as Record<string, unknown>, toolCallsRecorded, requestText);
-          if (reopen) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_reopen_redirected', { toolName }, actor);
-            return { block: true, reason: reopen };
-          }
-        }
-        if (toolName === 'office_app_edit') {
-          const question = officeQuestionRedirect((args ?? {}) as Record<string, unknown>, requestText);
-          if (question) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_question_redirected', { toolName }, actor);
-            return { block: true, reason: question };
-          }
-        }
-        if (toolName === 'create_office_document') {
-          const rebuild = officeRebuildRefusal(requestText, selectedWorkspace ?? null, typeof (args as Record<string, unknown> | undefined)?.output === 'string' ? String((args as Record<string, unknown>).output) : null);
-          if (rebuild) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'office_rebuild_refused', { toolName }, actor);
-            return { block: true, reason: rebuild };
-          }
-        }
-        if (toolName === 'write_file') {
-          const bypass = operatorBypassRefusal(toolName, String((args as Record<string, unknown>)?.filePath ?? (args as Record<string, unknown>)?.path ?? ''), selectedWorkspace ?? null, toolCallsRecorded, requestText);
-          if (bypass) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
-            return { block: true, reason: bypass };
-          }
-          const target = String((args as Record<string, unknown>)?.filePath ?? '').trim();
-          const written = toolCallsRecorded.filter((t) => t.tool === 'write_file' && t.status === 'completed').map((t) => path.resolve(selectedWorkspace ?? '.', String((t.args as { filePath?: string } | undefined)?.filePath ?? '')));
-          const kept = target ? keptFileRefusal(requestText, path.resolve(selectedWorkspace ?? '.', target), String((args as Record<string, unknown>)?.content ?? ''), written) : null;
-          if (kept) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'kept_file_not_replaced', { toolName }, actor);
-            return { block: true, reason: kept };
-          }
-        }
-
-        // M3: a scheduled run IS the routine; it must do the work, never create or change schedules (live run: the stored instruction
-        // still said "set that up as a scheduled routine" and the run created a duplicate schedule instead of writing the file).
-        if (toolName === 'schedule_task' && scheduledRunOrigin()) {
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'schedule_from_scheduled_run_refused', { toolName }, actor);
-          return { block: true, reason: 'NOT DONE (refused by Pandesh Core): this is a scheduled run. Do the task itself now with the file and other tools; creating or changing schedules is not part of a scheduled run, and the schedule already exists.' };
-        }
-
-        // A request to do X at a time or on a recurrence is a schedule, not X now (found live: schedule_task, then write_file at once).
-        // Once schedule_task succeeded in this turn, a write to a file its instruction names is refused unless the user also asked for it now.
-        if (/^(?:write_file|edit_file)$/.test(toolName) && toolCallsRecorded.some((t) => t.tool === 'schedule_task' && t.status === 'completed')) {
-          // Match on the file NAME: the model rewords the instruction ("a file named tick.txt in the notes folder"), so the exact
-          // path is rarely in it (scratch S59, 2026-12-08). The name must appear in the scheduled instruction or in the request.
-          const target = String((args as any).filePath ?? (args as any).path ?? '').split('\\').join('/').trim().toLowerCase();
-          const fileName = target.split('/').pop() ?? '';
-          const mentions = (text: unknown) => fileName.length > 0 && String(text ?? '').split('\\').join('/').toLowerCase().includes(fileName);
-          const named = toolCallsRecorded.some((t) => t.tool === 'schedule_task' && t.status === 'completed' && (mentions((t.args as any)?.instruction) || mentions(requestText)));
-          if (named && !/\b(?:and also now|also now|starting now|right away|straight away|immediately|as well as now|now and)\b/i.test(requestText)) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'scheduled_work_done_now_refused', { toolName }, actor);
-            return { block: true, reason: 'NOT DONE (refused by Pandesh Core): the user asked for this to happen on a schedule, and the schedule is now set up; the scheduled run will do it at its time. Do not do it now. Tell the user the schedule is set, with its next run time.' };
-          }
-        }
-
-        // run_checks runs any command, not only checks, and the replay guard below leaves it out. In a further round of a long job the
-        // context has forgotten what it ran, so a command with an effect is not run twice (keepGoing.ts).
-        if (toolName === 'run_checks') {
-          const repeated = repeatedCommandRefusal(db, attemptId, (args ?? {}) as Record<string, unknown>);
-          if (repeated?.kind === 'again') safeRecordRuntimeEvent(db, broadcaster, attemptId, 'interrupted_command_repeated', { toolName, reason: repeated.reason }, actor);
-          else if (repeated) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: repeated.kind, ...(repeated.kind === 'done' ? {} : { command: String((args as { command?: unknown })?.command ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) }) }, actor);
-            if (repeated.kind === 'done') toolCallsRecorded.push({ tool: toolName, args, status: 'completed', result: { content: [{ type: 'text', text: repeated.reason }], details: { success: true, replayedFrom: 'earlier_round' } } });
-            return { block: true, reason: repeated.reason };
-          }
-        }
-
-        // M2 replay guard: a resumed attempt never repeats a consequential call the interrupted attempt already made.
-        // run_checks is verification: after a fix it must run again, never echo an old result (review finding).
-        if (isConsequentialTool(toolName) && toolName !== 'run_checks') {
-          const resumed = predecessorChain(db, attemptId).length > 0;
-          // Build 326: for record-creating tools the same call that already succeeded in THIS turn is a twin too.
-          let twin = findPriorTwin(db, attemptId, toolName, args, selectedWorkspace ?? null, ONCE_PER_TURN_TOOLS.has(toolName));
-          let inPlace = false;
-          if (resumed && RECONCILABLE_TOOLS.has(toolName)) {
-            // The real file decides (a crash can fall between the write and the journal commit): identical content already on
-            // disk = done, whatever the journal says or however the path was spelled; missing or different = not done.
-            const state = reconcileFileWrite(args, selectedWorkspace ?? null);
-            if (state === 'in_place') { inPlace = true; twin = twin ?? { kind: 'done', invocationId: '', attemptId: '', at: '', resultExcerpt: '' }; }
-            // Not there, whatever the journal says: nothing can be repeated or lost, so it may be written (again).
-            else if (state === 'missing') twin = null;
-            // Started, never confirmed, and the anchored old text still is there: it did not happen.
-            // A file that exists with other content stays refused: it may be the person's own edit after the stop.
-            else if (fileWriteNotDone(state) && twin?.kind === 'unknown') twin = null;
-          }
-          // "Already done" about a file has to be true on the disk, not only in the record. A write over somebody's change still needs a read first (below).
-          if (resumed && twin && !inPlace) {
-            const onDisk = earlierFileResult(db, attemptId, toolName, args, twin, selectedWorkspace ?? null);
-            if (onDisk === null) twin = null;
-            else if (onDisk !== 'done') {
-              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: 'read_first' }, actor);
-              return { block: true, reason: onDisk.refusal };
-            }
-          }
-          // Core's own stores (reminders, notes, promises, routines) settle an unknown outcome by looking: the record is there (done) or it
-          // is not (the call never completed, so it may run). Email and calendar live outside Core and stay fail-closed.
-          if (resumed && twin?.kind === 'unknown') {
-            const own = reconcileOwnAction(db, toolName, args, twin.at);
-            if (own.state === 'happened') twin = { ...twin, kind: 'done', resultExcerpt: `a matching record already exists (id ${own.id})` };
-            else if (own.state === 'not_happened') twin = null;
-          }
-          const readFirst = resumed && !twin && toolName === 'write_file' ? unreadEarlierWrite(db, attemptId, args, selectedWorkspace ?? null) : null;
-          if (readFirst) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: 'read_first' }, actor);
-            return { block: true, reason: readFirst };
-          }
-          // Everything else that cannot be checked by Core fails closed: an 'unknown' call is never repeated automatically.
-          if (twin) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: twin.kind, inPlace, earlierAttemptId: twin.attemptId, earlierInvocationId: twin.invocationId }, actor);
-            const reason = inPlace
-              ? `Already in place: ${String(args.filePath ?? args.path ?? 'the file')} already holds exactly this content, so it was NOT written again. Continue with what is still missing.`
-              : replayRefusal(twin, toolName);
-            // A call that already succeeded earlier counts as performed for this task's outcome; an unknown one does not.
-            if (twin.kind === 'done') toolCallsRecorded.push({ tool: toolName, args, status: 'completed', result: { content: [{ type: 'text', text: reason }], details: { success: true, replayedFrom: twin.invocationId || 'in_place' } } });
-            return { block: true, reason };
-          }
-        }
-
-        const same = sameResults.get(callSignature(toolName, args));
-        if (same && same.count >= 3) {
-          refusedRepeats += 1;
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'repeated_same_result_refused', { toolName, repeats: refusedRepeats }, actor);
-          return {
-            block: true,
-            reason: `Not run: this exact ${toolName} call already returned the same result ${same.count} times in this turn; running it again changes nothing. Use that result and do the next step with another tool, or stop and tell the user plainly what is blocking you.`,
-            terminate: refusedRepeats >= 3,
-          };
-        }
-        const earlierFailure = failedCalls.get(callSignature(toolName, args));
-        if (earlierFailure !== undefined) {
-          refusedRepeats += 1;
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'repeated_failed_call_refused', { toolName, repeats: refusedRepeats }, actor);
-          return {
-            block: true,
-            reason: `Not run: this exact ${toolName} call already failed in this turn (${earlierFailure.slice(0, 300)}). Change the arguments using what that error told you, or stop and tell the user plainly what is blocking you.`,
-            terminate: refusedRepeats >= 3,
-          };
-        }
-
-        // P0 isolation: an id that Core recorded for another conversation or agent, and that nothing in this
-        // conversation or this turn produced, is refused here, whoever typed it (the user, a document, the model).
-        if (journalScope && toolName !== 'recall_execution') {
-          try {
-            const thisTurn = toolCallsRecorded.map((t) => extractToolResultText(t.result)).join(' ');
-            const foreign = foreignIdsInMessage(db, JSON.stringify(args ?? {}), journalScope).filter((id) => !thisTurn.includes(id));
-            if (foreign.length) {
-              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'journal_foreign_reference_refused', { toolName, ids: foreign }, actor);
-              return { block: true, reason: `NOT DONE (refused by Pandesh Core): ${foreign.join(', ')} belongs to another conversation or agent and is not accessible here. Nothing was changed. Tell the user exactly that.` };
-            }
-          } catch { /* the check is best effort; the tool's own authorization still applies */ }
         }
 
         let invRec: any;
@@ -8675,20 +8491,21 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         return undefined; // allow
       },
       afterToolCall: async (afterCtx: any) => {
-        const toolName = afterCtx.toolCall.name;
-        const callId = afterCtx.toolCall.id || `${toolName}_${Date.now()}`;
-        {
-          const started = fileToolStarts.get(String(afterCtx.toolCall.id ?? callId));
-          if (started) {
-            fileToolStarts.delete(String(afterCtx.toolCall.id ?? callId));
-            turnTiming.fileToolCalls += 1;
-            turnTiming.fileToolMs += Math.max(0, Date.now() - started.at - (turnTiming.permissionWaitMs - started.waitBefore));
-          }
+        const callId = String(afterCtx.toolCall.id);
+        // What really ran: a policy may have changed the arguments or the tool.
+        const settled = pipeline.settled(callId);
+        const toolName = settled?.call.tool ?? afterCtx.toolCall.name;
+        const toolArgs = settled?.call.args ?? afterCtx.args ?? afterCtx.toolCall.arguments;
+        const started = fileToolStarts.get(callId);
+        if (started) {
+          fileToolStarts.delete(callId);
+          turnTiming.fileToolCalls += 1;
+          turnTiming.fileToolMs += Math.max(0, Date.now() - started.at - (turnTiming.permissionWaitMs - started.waitBefore));
         }
         const output = afterCtx.result;
         const toolFailed = toolCallFailed(afterCtx);
 
-        const invId = (afterCtx.toolCall.id && invocationMap.get(afterCtx.toolCall.id)) || invocationMap.get(callId) || pendingInvocations.shift();
+        const invId = invocationMap.get(callId) || pendingInvocations.shift();
         if (invId) {
           try {
             mutateWithBroadcast(db, broadcaster, () => {
@@ -8722,29 +8539,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }, actor);
 
         const toolStatus = toolFailed || output?.isError || output?.status === 'failed' ? 'failed' : 'completed';
-        const toolArgs = afterCtx.toolCall?.arguments ?? afterCtx.toolCall?.args;
-        // A write held back for missing evidence (C1) may be repeated unchanged once that evidence has been read.
-        if (toolStatus === 'failed' && !signal?.aborted && !String(output?.content?.[0]?.text ?? '').startsWith('NOT WRITTEN YET:')) {
-          // Placeholder content sent again unchanged is not a loop: the person decides it on the card.
-          const why = String(output?.content?.[0]?.text ?? 'it failed');
-          if (!why.startsWith(PLACEHOLDER_ONLY)) failedCalls.set(callSignature(toolName, afterCtx.args ?? toolArgs), why);
-        }
-        if (toolStatus === 'completed') {
-          const sig = callSignature(toolName, afterCtx.args ?? toolArgs);
-          const shape = resultShape(String(output?.content?.[0]?.text ?? ''));
-          const prev = sameResults.get(sig);
-          sameResults.set(sig, prev && prev.result === shape ? { result: shape, count: prev.count + 1 } : { result: shape, count: 1 });
-        }
-        // Challenge T11: after the fix was written, the model's re-run of the same failing test command was refused three
-        // times as a "repeated failed call", and the turn ended in a synthesis that never saw the test output. A change
-        // on disk means an earlier failure says nothing about the same call now.
-        if (toolStatus === 'completed' && /^(?:write_file|edit_file|apply_patch|delegate_to_opencode|delegate_to_agent)$|^propose_|file_change/.test(toolName) && failedCalls.size > 0) {
-          failedCalls.clear(); sameResults.clear();
-          refusedRepeats = 0;
+        if (callMemory.after({ tool: toolName, args: toolArgs }, String(output?.content?.[0]?.text ?? ''), { failed: toolStatus === 'failed', stopped: Boolean(signal?.aborted) })) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
-        const afterGuard = progressGuard.after(toolName, afterCtx.args ?? toolArgs, { failed: toolStatus === 'failed', fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')) });
+        const afterGuard = progressGuard.after(toolName, toolArgs, { failed: toolStatus === 'failed', fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')) });
         if (afterGuard.stop && !stepCeiling) {
           stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: afterGuard.stop };
           recordGuardJudgement(afterGuard.stop);
@@ -8753,13 +8552,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
         // One tool result may not flood the model's window (a 50-message Gmail search added ~25K characters). The journal
         // above and the evidence list keep the complete result; the model gets a bounded view that says it is partial.
-        const modelText = extractToolResultText(output);
-        if (modelText.length > resultCapChars) {
-          const bounded = boundToolResultText(modelText, resultCapChars);
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
-          return { content: [{ type: 'text', text: bounded.text }] };
-        }
-        return afterGuard.note ? { content: [{ type: 'text', text: `${modelText}\n\n${afterGuard.note}` }] } : undefined;
+        const written = extractToolResultText(output);
+        const modelText = resultText(written, toolStatus === 'failed', settled?.notes);
+        const bounded = modelText.length > resultCapChars ? boundToolResultText(modelText, resultCapChars) : null;
+        if (bounded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
+        const shown = bounded?.text ?? (afterGuard.note ? `${modelText}\n\n${afterGuard.note}` : modelText);
+        // A picture in the result stays with it.
+        return shown === written ? undefined : { content: [{ type: 'text', text: shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text')] };
       },
     });
     stopTurnForCeiling = () => agent.abort();
@@ -9149,7 +8948,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             if (signal?.aborted) break;
             try {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'web_research_auto_invoked', { query: q }, actor);
-              const searchResult = await webTool.execute('web_research_auto', { query: q });
+              const searchResult = await pipeline.core('web_research', { query: q }, 'web_research_auto');
               const toolStatus = searchResult?.isError ? 'failed' : 'completed';
               toolCallsRecorded.push({ tool: 'web_research', args: { query: q }, result: searchResult, status: toolStatus });
             } catch (err: any) {
@@ -9242,7 +9041,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (bridge) {
           const hasDiagnosticsTool = bridge.definitions.some((d) => d.name === 'run_system_diagnostics');
           if (hasDiagnosticsTool) {
-            const outcome = await bridge.dispatch('run_system_diagnostics', {});
+            const outcome = await pipeline.dispatch('run_system_diagnostics', () => bridge.dispatch('run_system_diagnostics', {}));
             if (outcome.outcome === 'executed') {
               const evidence = outcome.toolInvocation.evidence as Record<string, unknown>;
               const output = typeof evidence.output === 'string' ? evidence.output : JSON.stringify(evidence);
@@ -9269,7 +9068,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (readiness) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'provider_readiness_fallback_invoked', { reason: 'model produced no tool call for a provider question' }, actor);
         try {
-          const res: any = await (readiness as any).execute('provider-readiness-fallback', { private: /\b(?:private|local[- ]folder|confidential|my (?:files?|documents?|folders?))\b/i.test(ctx.currentMessage ?? prompt) });
+          const res: any = await pipeline.core('provider_readiness', { private: /\b(?:private|local[- ]folder|confidential|my (?:files?|documents?|folders?))\b/i.test(ctx.currentMessage ?? prompt) }, 'provider_readiness_fallback');
           const out = extractToolResultText(res);
           if (out && !res?.isError) {
             toolCallsRecorded.push({ tool: 'provider_readiness', status: 'completed', result: out });
@@ -9293,7 +9092,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           const toolToUse = hasOllamaTool ? 'ollama_list_models' : hasSystemTool ? 'system_list_models' : null;
           if (toolToUse) {
             try {
-              const outcome = await bridge.dispatch(toolToUse, {});
+              const outcome = await pipeline.dispatch(toolToUse, () => bridge.dispatch(toolToUse, {}));
               if (outcome.outcome === 'executed') {
                 const evidence = outcome.toolInvocation.evidence as Record<string, unknown>;
                 inventoryOutput = typeof evidence.output === 'string' ? evidence.output : JSON.stringify(evidence);
@@ -9332,7 +9131,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           const hasSystemTool = bridge.definitions.some((d) => d.name === 'system_list_models');
           const toolToUse = hasOllamaTool ? 'ollama_list_models' : hasSystemTool ? 'system_list_models' : null;
           if (toolToUse) {
-            const outcome = await bridge.dispatch(toolToUse, {});
+            const outcome = await pipeline.dispatch(toolToUse, () => bridge.dispatch(toolToUse, {}));
             if (outcome.outcome === 'executed') {
               const evidence = outcome.toolInvocation.evidence as Record<string, unknown>;
               const output = typeof evidence.output === 'string' ? evidence.output : JSON.stringify(evidence);
@@ -9361,7 +9160,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (bridge) {
             const hasWeatherTool = bridge.definitions.some((d) => d.name === 'get_weather');
             if (hasWeatherTool) {
-              const outcome = await bridge.dispatch('get_weather', { location: loc });
+              const outcome = await pipeline.dispatch('get_weather', () => bridge.dispatch('get_weather', { location: loc }));
               if (outcome.outcome === 'executed') {
                 const evidence = outcome.toolInvocation.evidence as Record<string, unknown>;
                 const output = typeof evidence.output === 'string' ? evidence.output : JSON.stringify(evidence);
@@ -9474,7 +9273,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             coreRefusedSecret = true;
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_secret_refused', {}, actor);
           } else if (fact && noteTool) {
-            const noteResult = await noteTool.execute('create_note_auto', { body: fact });
+            const noteResult = await pipeline.core('create_note', { body: fact }, 'create_note_auto');
             const textOut = String(noteResult?.content?.[0]?.text ?? '');
             toolCallsRecorded.push({ tool: 'create_note', status: noteResult?.isError ? 'failed' : 'completed', result: noteResult });
             const said = noteResult?.isError ? (userFacingToolFailure(textOut) || 'I could not save that note.') : `Saved a note: "${fact.replace(/[.!]+$/, '')}".`;
@@ -9590,7 +9389,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           const searchQuery = derivedQuery;
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'web_research_fallback_invoked', { query: searchQuery }, actor);
           try {
-            const searchResult = await webTool.execute('web_research_auto', { query: searchQuery });
+            const searchResult = await pipeline.core('web_research', { query: searchQuery }, 'web_research_auto');
             const outText = String(searchResult?.content?.[0]?.text ?? '');
             toolCallsRecorded.push({ tool: 'web_research', status: searchResult?.isError ? 'failed' : 'completed', result: outText });
             if (!searchResult?.isError && outText) {
@@ -9621,7 +9420,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                 if (page && browserOpenTool && !signal?.aborted) {
                   safeRecordRuntimeEvent(db, broadcaster, attemptId, 'price_browser_lookup_invoked', { url: page.url, site: page.site }, actor);
                   try {
-                    const opened = await browserOpenTool.execute('browser_open_site_auto', { url: page.url });
+                    const opened = await pipeline.core('browser_open_site', { url: page.url }, 'browser_open_site_auto');
                     const pageText = String(opened?.content?.[0]?.text ?? '');
                     const blocked = !opened?.isError && isBlockedPage(pageText);
                     toolCallsRecorded.push({ tool: 'browser_open_site', status: opened?.isError || blocked ? 'failed' : 'completed', result: pageText });

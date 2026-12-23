@@ -20,7 +20,8 @@
  */
 
 export type ToolNameRepairKind = 'case_or_separator' | 'prefix_removed' | 'suffix_removed';
-export type ToolArgumentRepairKind = 'arguments_text_parsed' | 'json_text_parsed' | 'single_value_wrapped' | 'boolean_text' | 'parameter_renamed';
+export type ToolArgumentRepairKind = 'arguments_text_parsed' | 'json_text_parsed' | 'single_value_wrapped' | 'boolean_text' | 'parameter_renamed'
+  | 'choice_spelling' | 'lines_to_list' | 'text_unwrapped' | 'path_moved';
 
 const fold = (name: string): string => name.toLowerCase().replace(/[-_.\s]+/g, '');
 const stripPrefix = (name: string): string => name.replace(/^(?:functions|tools|default_api)\s*[.:]\s*/i, '');
@@ -182,7 +183,25 @@ export function readJsonContainerText(text: string, want: 'object' | 'array'): u
 
 const MAX_DEPTH = 8;
 
+/** One of the schema's fixed choices written in another case or with other separators ("Word", "bar chart"), when exactly one fits. */
+function choiceOf(schema: SchemaNode | undefined, value: unknown): string | null {
+  const choices = Array.isArray(schema?.enum) ? schema!.enum.filter((c): c is string => typeof c === 'string') : [];
+  if (typeof value !== 'string' || !choices.length || choices.includes(value)) return null;
+  const fits = choices.filter((c) => fold(c) === fold(value));
+  return fits.length === 1 ? fits[0] : null;
+}
+
+/** A list of texts written as one text with a line for each entry: the entries without their bullets or numbers. */
+function linesAsList(text: string): string[] | null {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2 || text.trim().startsWith('[')) return null;
+  const marked = lines.every((l) => /^(?:[-*•]|\d{1,3}[.)])\s+\S/.test(l));
+  return marked ? lines.map((l) => l.replace(/^(?:[-*•]|\d{1,3}[.)])\s+/, '')) : null;
+}
+
 function repairValue(schema: SchemaNode | undefined, value: unknown, kinds: ToolArgumentRepairKind[], depth: number): unknown {
+  const choice = choiceOf(schema, value);
+  if (choice) { kinds.push('choice_spelling'); return choice; }
   const type = plainType(schema);
   if (!type || depth > MAX_DEPTH || value === null || value === undefined) return value;
   let next: unknown = value;
@@ -190,8 +209,15 @@ function repairValue(schema: SchemaNode | undefined, value: unknown, kinds: Tool
     const parsed = readJsonContainerText(next, type);
     if (parsed !== undefined) { next = parsed; kinds.push('json_text_parsed'); }
   }
+  // {"text": "Passport"} where a text is wanted: an object that holds one text and nothing else.
+  if (type === 'string' && isType('object', next)) {
+    const held = Object.values(next as object);
+    if (held.length === 1 && typeof held[0] === 'string') { kinds.push('text_unwrapped'); return held[0]; }
+  }
   if (type === 'array' && !Array.isArray(next)) {
     const itemType = plainType(schema!.items as SchemaNode | undefined);
+    const lines = itemType === 'string' && typeof next === 'string' ? linesAsList(next) : null;
+    if (lines) { kinds.push('lines_to_list'); return lines; }
     // One value of the kind the list holds. Text counts as one value only when it is one token: text with a space, a
     // comma or a semicolon may be several values run together ("npm test -- --run", "a@x.com, b@y.com"), and text that
     // begins like a list is a broken list. Those are left alone, and validation says what is wrong, as before.
@@ -291,6 +317,27 @@ function sameParameter(written: string, declared: string, context = ''): boolean
   return SAME_MEANING.some((group) => group.has(a) && group.has(b));
 }
 
+const FULL_PATH = /^(?:[A-Za-z]:[\\/]|\\\\)[^\r\n"<>|?*]+$/;
+const pathParameter = (name: string, node: SchemaNode | undefined): boolean => plainType(node) === 'string' && words(name).some((w) => ['path', 'file', 'filename', 'filepath', 'folder', 'dir', 'directory'].includes(w));
+/**
+ * A full path in the wrong field: the one path the tool needs is missing, and exactly one other field, which is not required and is
+ * not for a path, holds a full path. It is moved. Never between two fields that are for paths (which is the source, which the target?).
+ */
+export function repairMisplacedPath(parameters: unknown, args: unknown): { args: unknown; moved: boolean } {
+  const same = { args, moved: false };
+  const schema = parameters && typeof parameters === 'object' ? parameters as SchemaNode & { required?: unknown } : undefined;
+  if (!schema?.properties || schema.anyOf || schema.oneOf || schema.allOf || !isType('object', args)) return same;
+  const given = args as Record<string, unknown>; const properties = schema.properties as Record<string, SchemaNode>;
+  const required = Array.isArray(schema.required) ? schema.required.map(String) : [];
+  const missing = required.filter((k) => (given[k] === undefined || given[k] === null || given[k] === '') && !directional(k) && pathParameter(k, properties[k]));
+  const holders = Object.keys(given).filter((k) => typeof given[k] === 'string' && FULL_PATH.test(String(given[k]).trim()));
+  if (missing.length !== 1 || holders.length !== 1) return same;
+  const from = holders[0];
+  if (required.includes(from) || directional(from) || (properties[from] && pathParameter(from, properties[from]))) return same;
+  const { [from]: value, ...rest } = given;
+  return { args: { ...rest, [missing[0]]: String(value).trim() }, moved: true };
+}
+
 /**
  * A slipped parameter NAME put right, only where the schema leaves no doubt:
  *  - exactly one key the call carries is unknown to the schema;
@@ -381,6 +428,16 @@ export interface ToolCallRepairRecord {
   argumentRepairs: Partial<Record<ToolArgumentRepairKind, number>>;
 }
 
+/** Step 1 of the tool pipeline: a call's arguments in the form its schema wants, as far as they have one meaning. */
+export function normalizeArguments(tool: RepairableTool, args: unknown): { args: unknown; kinds: ToolArgumentRepairKind[] } {
+  const named = repairParameterName(tool.parameters, args, tool.name);
+  const placed = named.renamed ? { args: named.args, moved: false } : repairMisplacedPath(tool.parameters, named.args);
+  const fixed = repairToolArguments(tool.parameters, placed.args);
+  if (named.renamed) fixed.kinds.unshift('parameter_renamed');
+  if (placed.moved) fixed.kinds.unshift('path_moved');
+  return fixed;
+}
+
 const repairedMessages = new WeakSet<object>();
 
 /**
@@ -413,9 +470,7 @@ export function repairAssistantToolCalls(message: unknown, allTools: readonly Re
     // Arguments are repaired for a tool that is offered in this turn only; any other call is left exactly as written.
     const tool = typeof call.name === 'string' && offeredNames.includes(call.name) ? byName.get(call.name) : undefined;
     if (tool) {
-      const named = repairParameterName(tool.parameters, call.arguments, tool.name);
-      const fixed = repairToolArguments(tool.parameters, named.args);
-      if (named.renamed) fixed.kinds.unshift('parameter_renamed');
+      const fixed = normalizeArguments(tool, call.arguments);
       if (fixed.kinds.length > 0) {
         call.arguments = fixed.args;
         for (const kind of fixed.kinds) record.argumentRepairs[kind] = (record.argumentRepairs[kind] ?? 0) + 1;

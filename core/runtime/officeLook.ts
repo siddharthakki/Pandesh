@@ -21,13 +21,11 @@ export function asksAboutOfficeFile(request: string): boolean {
   return ASKS.test(request) && /\.(?:xlsx|xlsm|docx)\b/i.test(request) && !ASKS_CHANGE.test(words(request)) && !/\b(?:open|show|excel|word|powerpoint|zeig|öffne)|\b(?:in(?:to)?|as|to|als)\s+(?:an?\s+|eine?\s+)?(?:new\s+)?(?:[a-z]+\s+)?(?:document|presentation|slides?|deck|spreadsheet|workbook|report|pdf|dokument|präsentation|tabelle)\b/i.test(words(request));
 }
 
-const REDIRECT = 'this is a question about the file, so nothing is changed';
-/** Operations sent for a plain question about that file: the model is pointed to read_file instead of a card being shown. */
-export function officeQuestionRedirect(args: Record<string, unknown>, request: string): string | null {
+/** Operations sent for a plain question about that file: it is read instead (toolPolicies.ts, a-question-is-read). */
+export function asksOnlyAbout(args: Record<string, unknown>, request: string): boolean {
   const file = nameOf(args.source);
-  if (!file || !Array.isArray(args.operations) || !args.operations.length) return null;
-  if (!ASKS.test(request) || ASKS_CHANGE.test(words(request)) || !request.toLowerCase().includes(file)) return null;
-  return `NOT DONE (redirected by Pandesh Core): ${REDIRECT}. Call read_file with filePath "${String(args.source).trim()}" and answer from what it holds.`;
+  if (!file || !Array.isArray(args.operations) || !args.operations.length) return false;
+  return ASKS.test(request) && !ASKS_CHANGE.test(words(request)) && request.toLowerCase().includes(file);
 }
 
 /** office_app_edit calls that only looked, or were turned into a look; never one that a request for a change depended on. */
@@ -35,7 +33,7 @@ export function officeLook(call: TurnToolCall, calls: readonly TurnToolCall[], r
   if (call.tool !== 'office_app_edit') return false;
   const text = textOf(call.result);
   // How documentToolsCapability answers a look at a file, and the redirect above.
-  if (/^Read [^\n]+ from disk; nothing was changed, and no Office app was started\./.test(text) || text.includes(REDIRECT)) return true;
+  if (/^Read [^\n]+ from disk; nothing was changed, and no Office app was started\./.test(text)) return true;
   const args = (call.args ?? {}) as { source?: unknown; output?: unknown; replace_source?: unknown };
   if (ASKS_CHANGE.test(words(request)) || args.output || args.replace_source || !nameOf(args.source)) return false;
   return calls.slice(calls.indexOf(call) + 1).some((c) => c.tool === 'read_file' && c.status === 'completed' && !isError(c.result)

@@ -28,10 +28,10 @@ describe('a scaffold in a new document', () => {
     expect(fs.existsSync(path.join(h.workspace, 'trip.docx'))).toBe(false);
   }, 90_000);
 
-  it('asked for a PDF, a Word file on the way is not made and not asked about', async () => {
+  it('asked for a PDF, the content goes to the PDF tool at once: no Word file on the way, and no card where no PDF can be printed', async () => {
     const told: string[] = [];
     h = await createPiHarness({ capabilities: [createDocumentToolsAdapter({ browserBin: null })], script: (call) => { const r = afterToolResult(call); if (r) told.push(r); return r ? { text: 'I could not make the PDF.' } : word(['Tent', 'Stove']); } });
     await h.run('Make a packing list for a trip as a PDF');
-    expect(told[0]).toMatch(/Call export_document_pdf once/); expect(cards()).toEqual([]);
+    expect(told[0]).toMatch(/no Edge or Chrome browser was found/); expect(cards()).toEqual([]);
   }, 90_000);
 });

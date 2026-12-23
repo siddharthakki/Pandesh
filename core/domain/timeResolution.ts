@@ -202,6 +202,14 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
     return because(again(`${ymd}${!('error' in clock) && clock.time ? ` ${clock.time}` : ''}`), `${day}: the month runs from ${first} to ${last}`);
   }
 
+  // "February 2028", "Q4 2026", "end of Q4 2026": the first day (or the last one), with both ends named.
+  const period = /^(?:(?:the\s+)?(beginning|start|end)\s+of\s+)?(?:q([1-4])|([a-z]{3,9}))\s+(\d{4})$/.exec(day);
+  if (period && !('error' in clock) && (period[2] || MONTH_NAME.test(period[3]))) {
+    const y = Number(period[4]); const m = period[2] ? (Number(period[2]) - 1) * 3 : MONTHS.indexOf(period[3].slice(0, 3));
+    const first = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10); const last = new Date(Date.UTC(y, m + (period[2] ? 3 : 1), 0)).toISOString().slice(0, 10);
+    return because(again(`${period[1] === 'end' ? last : first}${clock.time ? ` ${clock.time}` : ''}`), `"${day}": ${first} to ${last}; its ${period[1] === 'end' ? 'last' : 'first'} day is given`);
+  }
+
   // A whole week or month: its first day, with the last one named.
   const span = /^(this|next|last)\s+(week|month)$/.exec(day);
   if (span && !('error' in clock) && !clock.time) {

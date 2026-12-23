@@ -567,7 +567,7 @@ describe('bounds and double work', () => {
     expect(rounds).toHaveLength(2);
     expect(asked).toBeGreaterThan(0);
     expect(fs.readFileSync(path.join(ws, 'sent.log'), 'utf8')).toBe('sent\n');
-    expect(eventsOf(rounds[1].id, 'replay_prevented')).toEqual([{ toolName: 'run_checks', kind: 'done' }]);
+    expect(eventsOf(rounds[1].id, 'replay_prevented')).toEqual([{ toolName: 'run_checks', policy: 'command-of-an-earlier-round', verdict: 'done', kind: 'done' }]);
     const again = (command: string, round = 1) => repeatedCommandRefusal(db, rounds[round].id, { command })?.kind ?? 'runs';
     expect(again('node send.js')).toBe('done');
     expect(again('node  send.js ')).toBe('done');

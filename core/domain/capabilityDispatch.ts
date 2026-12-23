@@ -916,7 +916,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   // An action that cannot happen (the file to read does not exist) gets no approval card: the model is told at once.
   const envelope = resolveDispatchEnvelope(db, input, attemptId);
   const impossible = registry.precheck(input.toolName, input.arguments, { cwd: envelope.workspaceRoot });
-  if (impossible) return { outcome: 'denied', attemptId, reason: `${impossible} Nothing was done and no approval was asked.` };
+  if (impossible) return { outcome: 'denied', attemptId, reason: /no approval was asked/i.test(impossible) ? impossible : `${impossible} Nothing was done and no approval was asked.` };
 
   // Reading one document inside the folder the user selected is like read_file there: no card (acceptance 507, 129).
   // Owner 2026-12-19 ("reads never ask"): on a local-model turn, reading an ordinary file anywhere on the PC is the same.

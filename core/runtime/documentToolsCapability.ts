@@ -22,6 +22,7 @@
 import { closeShownOfficeFile, checkOfficeResult, officeAppOf, officeExePath, officeFileBusy, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import { problemText } from './toolPipeline';
 import * as path from 'node:path';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
@@ -977,10 +978,10 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
         const out = typeof args?.output === 'string' ? args.output.trim() : '';
         if (out && !path.isAbsolute(out)) {
           const kind = officeKindOf(out); const content = kind ? officeContent(kind, args ?? {}) : {};
-          return 'problem' in content ? `NOT DONE: ${content.problem}. Nothing was written.` : null;
+          if ('problem' in content || !context?.cwd) return 'problem' in content ? officeRefusal(args ?? {}, String(content.problem)) : null;
         }
-        const c = validateOffice(args ?? {});
-        return 'error' in c ? `NOT DONE: ${c.error.output}.` : null;
+        const c = validateOffice(args ?? {}, context?.cwd);
+        return 'error' in c ? officeRefusal(args ?? {}, String(c.error.output)) : null;
       }
       if (toolName === 'office_app_edit') {
         const paths = [args?.output, args?.source].filter((v) => typeof v === 'string' && v.trim()) as string[];
@@ -991,7 +992,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
           if (bad) return `NOT DONE: ${bad}. ${path.basename(replaced)} was not changed.`;
         }
         const built = officeJobOf(replaced ? { ...args, output: nextVersionOf(replaced), overwrite: true, replace_source: undefined } : args ?? {}, context?.cwd);
-        return 'problem' in built ? `NOT DONE: ${built.problem}.` : null;
+        const forms: Record<string, unknown> = { excel: { op: 'set_cell', cell: 'B2', value: 12 }, word: { op: 'add_paragraph', text: '...' }, powerpoint: { op: 'add_slide', title: '...', text: '...' } };
+        const endings: Record<string, string> = { excel: 'xlsx', word: 'docx', powerpoint: 'pptx' }; const app = String(args?.app ?? '').toLowerCase() in forms ? String(args.app).toLowerCase() : 'excel';
+        return 'problem' in built ? problemText(toolName, { wrong: built.problem, ...(/protected|write-protected|open in/i.test(built.problem) ? {} : { example: { app, source: `<existing>.${endings[app]}`, output: `<new>.${endings[app]}`, operations: [forms[app]] } }) }) : null;
       }
       if (toolName === 'download_file') {
         const out = typeof args?.output === 'string' ? args.output.trim() : '';
@@ -1001,13 +1004,21 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       }
       if (toolName !== 'export_document_pdf') return null;
       const checked = validateExport(args ?? {});
-      return 'error' in checked ? `NOT DONE: ${checked.error.output}.` : null;
+      return 'error' in checked ? problemText(toolName, { wrong: String(checked.error.output), ...(/exist|holds credentials|larger than|no Edge/.test(String(checked.error.output)) ? {} : { example: { markdown: '# Packing list\n\n- Tent\n- Pad', output: 'D:\\Trip\\packing.pdf' } }) }) : null;
     },
     redactArguments: (_toolName, args) => ({ ...args, ...(typeof args.markdown === 'string' && args.markdown.length > 400 ? { markdown: `${args.markdown.slice(0, 400)}… (${args.markdown.length} characters)` } : {}) }),
     run,
   };
 }
 
+/** Why an Office file cannot be written as sent: the field, what is wrong with it, and a call that is right for this kind of file. */
+function officeRefusal(args: Record<string, unknown>, wrong: string): string {
+  const kind = officeKindOf(String(args.output ?? '')) ?? (Array.isArray(args.sheets) ? 'xlsx' : Array.isArray(args.slides) ? 'pptx' : 'docx');
+  const [field, form] = ({ docx: ['blocks', [{ type: 'heading', text: 'Trip' }, { type: 'bullets', items: ['Tent', 'Pad'] }]], xlsx: ['sheets', [{ name: 'Costs', rows: [['Item', 'EUR'], ['Tent', 80]] }]], pptx: ['slides', [{ title: 'Trip', bullets: ['Tent', 'Pad'] }]] } as const)[kind];
+  const inContent = /^NOT SAVED: |\bneeds "|\bblock \d|\bcell |\bsheet \d/.test(wrong);
+  const said = wrong.replace(/^NOT SAVED: /, '').replace(/\. Nothing was written\.?$/, '');
+  return problemText('create_office_document', { field: inContent ? field : 'output', wrong: said, ...(/for example/.test(said) || !inContent ? {} : { example: { output: `<name>.${kind}`, [field]: form } }) });
+}
 const SLIDES_FORM = 'a .pptx needs "slides", one entry for each slide, for example "slides": [{"title": "Our garden", "bullets": ["Since 2019", "40 beds"]}, {"title": "What it costs", "bullets": ["12 euros a month"]}]';
 /** What a call wants to have written, in the form the writers take, or what is wrong with it. Called before the card and again when it is written. */
 export function officeContent(kind: OfficeKind, args: Record<string, unknown>): { blocks: DocBlock[] } | { sheets: SheetInput[] } | { slides: SlideInput[] } | { problem: string } {
@@ -1034,6 +1045,20 @@ export function slidesFromBlocks(raw: unknown[]): { slides: SlideInput[] } | nul
   return { slides };
 }
 
+/** One point of a list: a text, a number, or an object that holds just one text. Null when it is anything else. */
+function itemText(v: unknown): string | null {
+  if (v === null || v === undefined) return '';
+  if (typeof v !== 'object') return String(v);
+  const texts = Object.values(v as object).filter((x) => typeof x === 'string' && x.trim());
+  return !Array.isArray(v) && texts.length === 1 ? String(texts[0]) : null;
+}
+/** The rows of a table written as Markdown, or null. */
+function markdownRows(text: string): string[][] | null {
+  const rows = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('|') && l.length > 2).map((l) => l.replace(/^\||\|$/g, '').split('|').map((c) => c.trim()));
+  const body = rows.filter((r) => !r.every((c) => /^:?-{2,}:?$/.test(c)));
+  return rows.length > body.length && body.length ? body : null;
+}
+
 /**
  * Build 305. Live acceptance on Build 304: the model sent {"type":"paragraph","content":"..."} instead of "text"; the tool
  * saved a document with only its title and reported it "saved and verified", so the person got a thinner document than
@@ -1043,6 +1068,7 @@ export function slidesFromBlocks(raw: unknown[]): { slides: SlideInput[] } | nul
 export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { problem: string } {
   if (!Array.isArray(raw)) return { problem: '"blocks" must be a list' };
   const blocks: DocBlock[] = [];
+  const ownBlock = new Set<DocBlock>();
   for (let i = 0; i < raw.length; i++) {
     const b0 = (raw[i] && typeof raw[i] === 'object' ? raw[i] : {}) as Record<string, unknown>;
     // The block's kind as its key (mission run 2026-12-13): {"paragraph": {"text": "..."}}, {"paragraph": "..."},
@@ -1055,7 +1081,10 @@ export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { pro
             : b0;
     const type = String(b.type ?? 'paragraph') as DocBlock['type'];
     const text = [b.text, b.content, b.value].find((v) => typeof v === 'string' && v.trim().length > 0) as string | undefined;
-    const items = Array.isArray(b.items) ? b.items : Array.isArray(b.content) ? b.content : undefined;
+    // The points of a list: under another of its names, as the lines of a text, or one point for each block (then joined to one list below).
+    const lines = (v: string) => v.split(/\r?\n|&#10;/).map((x) => x.replace(/^\s*(?:[-*•]|\d{1,3}[.)])\s+/, '').trim()).filter(Boolean);
+    const listed = [b.items, b.content, b.bullets, b.points].find((v) => Array.isArray(v)) as unknown[] | undefined;
+    const items = listed ? listed.map(itemText) : (type === 'bullets' || type === 'numbered') && text ? lines(text) : undefined;
     const where = `block ${i + 1} (${type})`;
     if (type === 'heading' || type === 'paragraph') {
       if (!text) {
@@ -1065,11 +1094,20 @@ export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { pro
       }
       blocks.push({ ...(b as unknown as DocBlock), type, text });
     } else if (type === 'bullets' || type === 'numbered') {
+      if (items?.includes(null)) return { problem: `${where}: every entry of "items" is one text, for example "items": ["Passport", "Charger"]` };
       if (!items || !items.some((x) => String(x ?? '').trim())) return { problem: `${where} has no "items"` };
-      blocks.push({ ...(b as unknown as DocBlock), type, items: items.map((x) => String(x ?? '')) });
+      // A line above the points ("Items to pack:") is a paragraph of its own: the list has no place for it, and it was lost.
+      if (listed && text) blocks.push({ type: 'paragraph', text });
+      const before = blocks[blocks.length - 1];
+      if (!listed && items.length === 1 && before?.type === type && ownBlock.has(before)) { before.items!.push(items[0]!); continue; }
+      const made: DocBlock = { type, items: items as string[] };
+      if (!listed) ownBlock.add(made);
+      blocks.push(made);
     } else if (type === 'table') {
-      if (!Array.isArray(b.rows) || b.rows.length === 0) return { problem: `${where} has no "rows"` };
-      blocks.push(b as unknown as DocBlock);
+      const rows = Array.isArray(b.rows) && b.rows.length ? b.rows : text ? markdownRows(text) : null;
+      if (!rows) return { problem: `${where} has no "rows"` };
+      if (text && rows === b.rows) blocks.push({ type: 'paragraph', text });
+      blocks.push({ type, rows: rows as DocBlock['rows'] });
     } else {
       return { problem: `${where}: the type must be heading, paragraph, bullets, numbered or table` };
     }
