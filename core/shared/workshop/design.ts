@@ -14,6 +14,21 @@ export const MAX_DESIGN_BYTES = 300 * 1024;
 
 export interface DesignCheck { ok: boolean; errors: string[]; warnings: string[] }
 
+const DEAD_FORM = 'what people enter goes nowhere: the page has fields to fill in but no script that does something with them';
+const sendsElsewhere = (html: string): boolean => /<form\b[^>]*\baction\s*=\s*["']?(?:https?:|mailto:|\/|[\w-]+(?:\/|\.\w))/i.test(html);
+/**
+ * Fields to fill in, and nothing that takes what was entered: no script and no handler but "return false". The party page of
+ * 2026-12-23 had "Send RSVP", a guest list of made-up names, and a button that did nothing.
+ */
+export function deadForm(html: string): boolean {
+  const page = html.replace(/<!--[\s\S]*?-->/g, '');
+  if (!/<(?:textarea|select)\b|<input\b(?![^>]*\btype\s*=\s*["']?(?:hidden|submit|button|reset|image)\b)/i.test(page) || sendsElsewhere(page)) return false;
+  // A data block (JSON-LD) is no program.
+  const programs = [...page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)].some((m) => /\bsrc\s*=/i.test(m[1]) || (m[2].trim().length > 0 && !/type\s*=\s*["']?application\/(?:ld\+)?json/i.test(m[1])));
+  const handlers = [...page.matchAll(/\son[a-z]+\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)].some((m) => (m[1] ?? m[2] ?? '').replace(/return\s+(?:false|true)|(?:event|e)\.preventDefault\(\)|[;\s]/g, '').length > 0);
+  return !programs && !handlers;
+}
+
 /** What a page needs to be shown, and what will not work in the offline preview (said up front, not discovered). */
 export function checkDesignHtml(html: unknown): DesignCheck {
   const errors: string[] = [];
@@ -28,7 +43,8 @@ export function checkDesignHtml(html: unknown): DesignCheck {
   if (/@import\s+url\(\s*["']?https?:/i.test(html) || /url\(\s*["']?https?:/i.test(html)) warnings.push('the CSS loads something from another address; the preview is offline, so it will not appear');
   const loads = external.filter((u) => /\.(?:css|js|png|jpe?g|gif|svg|webp|woff2?|ttf)(?:[?#]|$)/i.test(u) || /fonts\.googleapis|cdn/i.test(u));
   if (loads.length) warnings.push(`${loads.length} resource(s) come from other addresses (${loads.slice(0, 2).join(', ')}${loads.length > 2 ? ', …' : ''}); the preview is offline, so they will not load`);
-  if (/<form\b/i.test(html)) warnings.push('forms do not submit in the preview (it cannot send anything)');
+  if (sendsElsewhere(html)) warnings.push('the form sends to another address; the preview is offline, so nothing arrives there');
+  else if (deadForm(html)) warnings.push(DEAD_FORM);
   return { ok: errors.length === 0, errors, warnings };
 }
 

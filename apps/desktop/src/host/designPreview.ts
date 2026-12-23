@@ -5,7 +5,7 @@
  *   no path into the filesystem: a preview cannot read a file, and anything but the page itself is "not found".
  * - Every response carries a policy that allows no network at all (no fetch, images, fonts, frames, forms, base or
  *   workers from anywhere but the page itself and data:) and sandboxes the document even if it were opened on its own.
- * - The window frames it with sandbox="allow-scripts": an opaque origin with no access to the window, its bridge,
+ * - The window frames it with sandbox="allow-scripts allow-forms": an opaque origin with no access to the window, its bridge,
  *   storage or cookies, no popups and no top navigation. The window's own policy (frame-src pandesh-preview:) blocks
  *   a frame from going to any other address before a request is made; the main process cancels such a navigation as
  *   a second layer; and the media permission is given to the window itself only, never to a frame.
@@ -35,7 +35,8 @@ export const DESIGN_PREVIEW_CSP = [
   "manifest-src 'none'",
   "base-uri 'none'",
   "form-action 'none'",
-  'sandbox allow-scripts',
+  // Without allow-forms a browser does not even tell the page that its button was pressed; form-action above keeps everything here.
+  'sandbox allow-scripts allow-forms',
 ].join('; ');
 
 const PREVIEW_HEADERS: Record<string, string> = {
