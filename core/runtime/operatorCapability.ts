@@ -307,6 +307,7 @@ export function forbiddenStepReason(step: OperatorStep): string | null {
   const name = `${String(step.name ?? '')} ${String(step.look ?? '')}`.trim();
   const owned = ownershipRefusal(step) ?? clipboardRefusal(step);
   if (owned) return owned;
+  if (clicks(step, SAVE_AS_ITEM)) return 'a click on "Save As" opens a dialog that the next steps may miss: nothing was clicked. Use one step {action: "save_as", text: "<full path of the file>"}; Pandesh fills in the dialog, saves and checks the file';
   if (SECRET_FIELD.test(name)) return `"${name}" asks for a password, PIN, card number or CAPTCHA: Pandesh never fills those; ask the user to do it`;
   if (!['click', 'type', 'set_value', 'key', 'hotkey', 'scroll', 'save_as', 'open_file', 'select', 'rename', 'open_folder', 'copy_to', 'move_to', 'zip', 'unzip', 'right_click', 'new_folder', 'append_text', 'replace_text', 'insert_text'].includes(step.action)) return `unknown action "${step.action}" (use click, type, set_value, key, hotkey, scroll, save_as, open_file, append_text, replace_text, insert_text, for files new_folder, rename, copy_to, move_to, zip, unzip, and in File Explorer open_folder, select and right_click; to draw, use operate_draw)`;
   if (step.action === 'key' || step.action === 'hotkey') {
@@ -921,6 +922,37 @@ function isSaveIntent(s: OperatorStep | undefined): boolean {
   return s.action === 'click' && /^(?:save|save as|save as\.\.\.|speichern|speichern unter)$/i.test(String(s.name ?? '').trim());
 }
 
+/** The words on a control, out of what a model copies for its name: `[38] MenuItem "Save As...\tCtrl+Alt+S" [actions=[invoke]]`. */
+function labelOf(s: OperatorStep | undefined): string {
+  const name = String(s?.name ?? '').replace(/\\"/g, '"').trim();
+  return (/"([^"]+)"/.exec(name)?.[1] ?? name).split(/\t|\\t/)[0].trim();
+}
+const clicks = (s: OperatorStep | undefined, label: RegExp): boolean => s?.action === 'click' && label.test(labelOf(s));
+const SAVE_AS_ITEM = /^(?:save as|speichern unter)(?:\s*(?:\.{3}|…))?$/i;
+/**
+ * File, "Save As...", the full path, Save: by the menus this worked now and then only (2 of 5 on 2026-12-23), because the items are there
+ * only while the menu is open. With the path it is the one step save_as.
+ */
+function foldMenuSaves(input: OperatorStep[]): OperatorStep[] {
+  const out: OperatorStep[] = [];
+  for (let i = 0; i < input.length; i += 1) {
+    if (!clicks(input[i], SAVE_AS_ITEM)) { out.push(input[i]); continue; }
+    let at = i + 1; if (clicks(input[at], /^(?:file ?name|dateiname)\b/i)) at += 1;
+    const text = String(input[at]?.text ?? '').trim();
+    if (!(input[at]?.action === 'type' || input[at]?.action === 'set_value') || !SAVE_PATH_TEXT.test(text)) { out.push(input[i]); continue; }
+    while (clicks(out.at(-1), /^(?:file|datei|menu|application|anwendung)$/i)) out.pop();
+    out.push({ action: 'save_as', text });
+    const after = input[at + 1];
+    i = clicks(after, /^(?:save|speichern)$/i) || (after?.action === 'key' && /^\{?(?:enter|return)\}?$/i.test(String(after.key ?? '').trim())) ? at + 1 : at;
+  }
+  return out;
+}
+
+/** "First line\\nsecond line": the line break came as two characters. A path (C:\\new) is left as it is. */
+function realLineBreaks(text: string): string {
+  return /[\r\n]/.test(text) || /[A-Za-z]:\\|\\\\/.test(text) ? text : text.replace(/(?:\\r)?\\n/g, '\n');
+}
+
 /**
  * "Save shortcut, type the full path, Enter" is one save_as step (final Notepad run 2026-12-13: F12 never reached the app in the
  * background, and the path was typed into the document). The save is then done by Pandesh's own dialog handling. Exported for tests.
@@ -929,7 +961,7 @@ export function collapseSaveShortcuts(input: OperatorStep[]): OperatorStep[] {
   // save_as with the folder in "text" and the file name in "name" is that folder's file; the same save_as twice is one save
   // (final Notepad run 2026-12-13: both in one call, and the repeat failed the call after the file was saved).
   const steps: OperatorStep[] = [];
-  for (const st of input) {
+  for (const st of foldMenuSaves(input)) {
     let x = st;
     if (x.action === 'save_as' && x.name && /\.[A-Za-z0-9]{1,8}$/.test(x.name.trim()) && /^[A-Za-z]:[\\/]/.test(String(x.text ?? '').trim()) && !/\.[A-Za-z0-9]{1,8}$/.test(String(x.text ?? '').trim())) {
       x = { action: 'save_as', text: path.join(String(x.text).trim(), x.name.trim()) };
@@ -988,7 +1020,7 @@ export function stepsOf(raw: unknown): OperatorStep[] {
       action,
       ...(o.role !== undefined ? { role: String(o.role) } : {}),
       ...(o.name !== undefined ? { name: String(o.name) } : {}),
-      ...(o.text !== undefined ? { text: String(o.text) } : {}),
+      ...(o.text !== undefined ? { text: /^(?:type|append_text|insert_text|replace_text)$/.test(action) ? realLineBreaks(String(o.text)) : String(o.text) } : {}),
       ...(o.key !== undefined ? { key: String(o.key) } : {}),
       ...(Array.isArray(o.keys) ? { keys: o.keys.map(String) } : {}),
       // "keys": "^s" (a SendKeys string) or "key": "^s" is the shortcut ctrl+s; checked as such by the sending rules.

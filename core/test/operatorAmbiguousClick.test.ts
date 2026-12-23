@@ -290,10 +290,11 @@ describe('a save shortcut followed by a path is one save (final Notepad run 2026
   });
 });
 
-describe('a click on Save as keeps its own flow (live test 2026-12-13)', () => {
-  it('does not collapse File > Save as clicks', () => {
+// Until 2026-12-23 these clicks were sent as they came (live test 2026-12-13); in Notepad++ they then saved in two of five runs.
+describe('a click on Save as with the path behind it', () => {
+  it('is the one step that saves and checks', () => {
     const steps = stepsOf([{ action: 'click', name: 'File' }, { action: 'click', name: 'Save as' }, { action: 'type', text: 'D:\\x\\a.txt' }, { action: 'key', key: 'enter' }]);
-    expect(collapseSaveShortcuts(steps)).toHaveLength(4);
+    expect(collapseSaveShortcuts(steps)).toEqual([{ action: 'save_as', text: 'D:\\x\\a.txt' }]);
   });
 });
 
@@ -327,5 +328,24 @@ describe('Blender and ComfyUI workflow files back their claims (clean replay f12
     expect(unsupportedActionClaim(reply, ['list_directory', 'blender_run'])).toBeNull();
     expect(unsupportedActionClaim('I saved the workflow as comfy-s12/biryani-workflow.json.', ['comfyui_save_workflow'])).toBeNull();
     expect(unsupportedActionClaim(reply, ['list_directory'])).not.toBeNull();
+  });
+});
+
+describe('saving by the menus, and a line break that came as two characters (2026-12-23)', () => {
+  const P = 'C:\\Users\\x\\project\\dentist.txt';
+  const fold = (steps: unknown[]) => collapseSaveShortcuts(stepsOf(steps));
+  it.each([
+    ['as operate_read shows the names', [{ action: 'click', target: '[37] MenuItem \\"File\\" [actions=[invoke,expand]]' }, { action: 'click', target: '[38] MenuItem \\"Save As...\\" [actions=[invoke]]' }, { action: 'type', text: P }, { action: 'click', target: 'Button "Save"' }]],
+    ['with the shortcut beside the name', [{ action: 'click', target: 'MenuItem "File"' }, { action: 'click', target: 'MenuItem "Save As...\tCtrl+Alt+S"' }, { action: 'type', text: P }, { action: 'key', key: 'enter' }]],
+    ['in German', [{ action: 'click', name: 'Datei' }, { action: 'click', name: 'Speichern unter...' }, { action: 'click', name: 'Dateiname:' }, { action: 'type', text: P }, { action: 'click', name: 'Speichern' }]],
+  ])('File, Save As, the path, Save is one save_as: %s', (_n, steps) => { expect(fold([{ action: 'type', text: 'Hello' }, ...steps])).toEqual([{ action: 'type', text: 'Hello' }, { action: 'save_as', text: P }]); });
+  it('without a path nothing is clicked, and the step that saves is named', () => {
+    const [step] = fold([{ action: 'click', target: 'MenuItem "Save As..."' }]);
+    expect(forbiddenStepReason(step)).toMatch(/nothing was clicked[\s\S]*save_as/);
+    expect(forbiddenStepReason(fold([{ action: 'click', name: 'Save' }])[0])).toBeNull();
+  });
+  it('the line break is a line break; a path and a text with real ones stay', () => {
+    expect(stepsOf([{ action: 'type', text: 'Dentist at 10:30\\nBring the card' }])[0].text).toBe('Dentist at 10:30\nBring the card');
+    for (const text of ['C:\\new\\notes', 'a\\nb\nc', 'one line']) expect(stepsOf([{ action: 'type', text }])[0].text).toBe(text);
   });
 });

@@ -29,6 +29,17 @@ describe('an order is work until it is done', () => {
     let n = 0; const h2 = await createPiHarness({ files: { 'payments.txt': 'Rent: 900\n' }, script: () => { n += 1; return n === 3 ? { tool: { name: 'write_file', args: { filePath: 'payments.txt', find: 'Rent: 900', replace: 'Rent: 900\nBoat: 45' } } } : { text: n > 3 ? 'The line is in payments.txt.' : 'I am now adding the line to payments.txt.' }; } });
     try { const t = await h2.run('Add the line "Boat: 45" to payments.txt.'); expect(fs.readFileSync(path.join(h2.workspace, 'payments.txt'), 'utf8')).toBe('Rent: 900\nBoat: 45\n'); expect(t.events.filter((e) => e.eventType === 'completion_gate_round')).toHaveLength(2); } finally { await h2.close(); }
   }, 60_000);
+  it('the value the person gave was never written: it is named, whatever the model says it wrote', () => {
+    const typed = (replace: string): Call => ({ tool: 'operate_send', args: { steps: [{ action: 'replace_text', find: 'Jonas 0170 2222', text: replace }], summary: 'I will change the number to 0151 9876.' }, status: 'completed', result: { content: [{ type: 'text', text: 'ok' }] } });
+    const at = (requestText: string, calls: Call[]) => findings(now({ requestText, reply: 'Changed and saved.', calls, didWork: true })).filter((f) => f.id === 'value_not_used').flatMap((f) => f.facts);
+    const ASK = 'Open contacts.txt and change the number of Jonas to 0151 9876. Leave everything else as it is.';
+    expect(at(ASK, [typed('Jonas 0170 9876')])).toEqual(['0151 9876']);
+    for (const good of ['Jonas 0151 9876', 'Jonas 0151/9876', 'Jonas +49 151 9876']) expect(at(ASK, [typed(good)]), good).toEqual([]);
+    expect(at('Die Telefonnummer stimmt nicht mehr, die neue ist 0731 555 0188.', [typed('<a href="tel:+497315550188">')])).toEqual([]);
+    expect(at('Set the rent to 1,250.00 in the sheet.', [{ ...typed('x'), args: { value: 1250 } }])).toEqual([]);
+    expect(at('Move the letters to 2026 and the bill of 12.05.2026 to paid.', [typed('x')])).toEqual([]);
+    expect(at(ASK, [])).toEqual([]);
+  });
   it('looked at the files and then said nothing: an order goes on, a question is answered from what was read', () => {
     for (const tool of ['search_content', 'find_files', 'list_reminders']) expect(LOOKUP_ONLY_TOOL.test(tool), tool).toBe(true);
     for (const tool of ['write_file', 'run_checks', 'open_local_file', 'gmail_send_draft', 'set_voice_engine']) expect(LOOKUP_ONLY_TOOL.test(tool), tool).toBe(false);

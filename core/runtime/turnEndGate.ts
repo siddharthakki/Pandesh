@@ -114,6 +114,17 @@ function notDone(t: TurnNow): { reason: string; say: string } | null {
   return null;
 }
 
+/** The values a request says something is to become, which no call of this turn carried in any form. */
+export function valuesNotUsed(request: string, calls: readonly Call[]): string[] {
+  const forms = (v: string): string[] => { const cents = v.replace(/[.,]0{1,2}$/, ''); return [...new Set([v, cents, v.replace(/([.,]\d)0$/, '$1')].map((x) => x.replace(/\D/g, '')))]; };
+  const said = [...request.matchAll(/(?<!\p{L})(?:to|into|auf|zu|in|is|ist|lautet)\s+["“„']?((?:\+|\b)\d[\d .,/-]*\d)(?![\p{L}\d])/giu)].map((m) => m[1].trim()).filter((v) => v.replace(/\D/g, '').length >= 4 && !/^(?:19|20)\d\d$/.test(v) && !/^\d{1,4}[./-]\d{1,2}[./-]\d{1,4}$/.test(v));
+  if (!said.length) return [];
+  const acted = succeeded(calls).filter((c) => !RECORDS.test(c.tool) && !LOOKUP_ONLY_TOOL.test(c.tool));
+  // What the model says about its call ("summary") is no part of what it did.
+  const carried = acted.map((c) => JSON.stringify({ ...((c.args ?? {}) as Record<string, unknown>), summary: undefined })).join('\n').replace(/(?<=\d)[ .,/()-]+(?=\d)/g, '');
+  return acted.length ? [...new Set(said)].filter((v) => !forms(v).some((f) => carried.includes(f.replace(/^49(?=\d{6})/, '')) || carried.includes(f.replace(/^0/, '')))) : [];
+}
+
 /** In the order the model reads them: what the answer has to rest on, then what is not done, then what is not right. */
 export const CHECKS: readonly Check[] = [
   {
@@ -161,6 +172,14 @@ export const CHECKS: readonly Check[] = [
         tools: ['open_local_file', 'write_file', 'read_file', 'update_plan'],
         key: plan.join('|') || undefined,
       };
+    },
+  },
+  {
+    // "Change the number to 0151 9876", and 0170 9876 was typed and reported as 0151 9876 (2026-12-23).
+    id: 'value_not_used', acts: true,
+    look: (t) => {
+      const values = t.didWork ? valuesNotUsed(t.requestText, t.calls) : [];
+      return values.length ? { say: `The request says ${values.map((v) => `"${v}"`).join(' and ')}, but nothing you wrote, typed or set holds ${values.length === 1 ? 'it' : 'them'}. Look at what stands there now, and put exactly this value in its place, unless it is there already.`, facts: values } : null;
     },
   },
   {
