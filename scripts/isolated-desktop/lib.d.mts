@@ -3,6 +3,7 @@ export const GUEST: { kit: string; in: string; out: string };
 export function sandboxConfig(o: { kit: string; input: string; output: string; memoryMb?: number; command: string }): string;
 export type RelayRoutes = Record<string, { base: string; routes: string[] }>;
 export const RELAY_ROUTES: RelayRoutes;
+export function modelOnServer(model: string): string;
 export const RELAY_MAX_BODY: number;
 export const RELAY_ID: RegExp;
 export function relayDecision(request: unknown, o?: { models?: string[]; routes?: RelayRoutes }): { ok: true; url: string } | { ok: false; reason: string };

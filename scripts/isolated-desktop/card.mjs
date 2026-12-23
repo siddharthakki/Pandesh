@@ -4,7 +4,8 @@
  */
 import { spawnSync } from 'node:child_process';
 
-export const CARD = { startAt: 40, startWaitMs: 15 * 60_000, pauseAt: 70, resumeAt: 64 };
+/** A card that is cool enough starts at once; one that comes from heavy work rests a few minutes. pauseAt is the hard limit. */
+export const CARD = { startAt: 52, startWaitMs: 5 * 60_000, pauseAt: 70, resumeAt: 64 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Degrees Celsius, or null when the card does not answer. */
@@ -18,7 +19,7 @@ export function temperature() {
 export async function coolDown({ read = temperature, wait = sleep, now = Date.now, rules = CARD, log = () => {}, stopped = () => false } = {}) {
   const end = now() + rules.startWaitMs;
   let t = read();
-  log(`cooling to ${rules.startAt} C or ${rules.startWaitMs / 60_000} minutes; now ${t ?? 'unknown'} C`);
+  if (t === null || t > rules.startAt) log(`cooling to ${rules.startAt} C, ${rules.startWaitMs / 60_000} minutes at most; now ${t ?? 'unknown'} C`);
   while ((t === null || t > rules.startAt) && now() < end && !stopped()) { await wait(5000); t = read(); }
   log(`starting at ${t ?? 'unknown'} C`);
   return t;
@@ -46,8 +47,18 @@ export function createGate({ read = temperature, wait = sleep, now = Date.now, r
   };
 }
 
+/** A big model on one of this PC's two model servers that is not the one of this run; null when there is none. */
+export async function otherModelLoaded(model, get = (url) => fetch(url, { signal: AbortSignal.timeout(4000) }).then((r) => r.json()).catch(() => null)) {
+  const ollama = (await get('http://127.0.0.1:11434/api/ps'))?.models ?? []; const swap = (await get('http://127.0.0.1:18090/running'))?.running ?? [];
+  const mine = ollama.find((m) => m.name === model || m.model === model);
+  // One set of weights under two names (an alias with another context size) is swapped by Ollama itself.
+  return swap.map((m) => m.model).find((m) => `llama-swap#${m}` !== model && m !== model) ?? (/^llama-swap#/.test(model) ? ollama.find((m) => m !== mine && m.size > 6e9)?.name : null) ?? null;
+}
+
 /** Takes the model off the card and says whether it is gone. Only the model this run used. */
 export async function unload(model, base = 'http://127.0.0.1:11434') {
+  // llama-swap keeps its one model and changes it by itself; the person's default stays ready.
+  if (/^llama-swap#/.test(model)) return true;
   await fetch(`${base}/api/generate`, { method: 'POST', body: JSON.stringify({ model, keep_alive: 0 }) }).then((r) => r.text()).catch(() => '');
   for (let i = 0; i < 20; i++) {
     const held = await fetch(`${base}/api/ps`).then((r) => r.json()).catch(() => null);

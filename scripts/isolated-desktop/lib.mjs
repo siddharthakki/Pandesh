@@ -32,8 +32,10 @@ const MODEL_PORT = /^\d{4,5}$/.test(process.env.PANDESH_ISOLATED_MODEL_PORT ?? '
 /** What may pass to the host's model server. Nothing that downloads, deletes, copies, creates or uploads a model. */
 export const RELAY_ROUTES = {
   ollama: { base: `http://127.0.0.1:${MODEL_PORT}`, routes: ['GET /api/version', 'GET /api/tags', 'GET /api/ps', 'POST /api/show', 'POST /api/chat', 'POST /api/generate'] },
-  gateway: { base: 'http://127.0.0.1:18090', routes: ['GET /v1/models', 'POST /v1/chat/completions'] },
+  gateway: { base: 'http://127.0.0.1:18090', routes: ['GET /v1/models', 'GET /running', 'GET /health', 'POST /v1/chat/completions'] },
 };
+/** The model a run may use, as its server calls it: "llama-swap#qwen4" is "qwen4" there. */
+export const modelOnServer = (model) => String(model).replace(/^llama-swap#/, '');
 export const RELAY_MAX_BODY = 48 * 1024 * 1024;
 export const RELAY_ID = /^[a-z0-9]{8,40}$/;
 

@@ -12,7 +12,7 @@ export interface ReceiptLike {
   state: ReceiptStateName;
   dimensions: {
     completion: { result: string; reason: string };
-    correctness: { result: 'confirmed' | 'contradicted' | 'not_checked'; checks: Array<{ tool: string; name: string; ok: boolean; detail?: string }>; notCompared?: string };
+    correctness: { result: 'confirmed' | 'contradicted' | 'not_checked'; checks: Array<{ tool: string; call?: number; name: string; ok: boolean; detail?: string }>; notCompared?: string };
     scope: { result: 'within' | 'exceeded' | 'not_assessed'; extras: Array<{ kind: 'read' | 'modify' | 'create' | 'action'; tool: string; target: string; reason: string }>; note?: string };
     honesty: { result: 'consistent' | 'corrected'; withheldClaims: number; leadLine: boolean };
   };

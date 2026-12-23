@@ -40,11 +40,22 @@ describe('the menus of File Explorer', () => {
   const trip = { action: 'right_click', name: 'trip', role: 'folder' };
   it.each([
     ['Send to, Compressed folder', [trip, { action: 'click', name: 'Send to', role: 'menuitem' }, { action: 'click', name: 'Compressed (zipped) folder', role: 'menuitem' }], [{ action: 'zip', name: 'trip' }]],
+    ['the whole way in one click', [trip, { action: 'click', look: 'Send to > Compressed (zipped) folder', expect: 'trip.zip appears' }], [{ action: 'zip', name: 'trip' }]],
     ['Compress to ZIP file', [trip, { action: 'click', name: 'Compress to ZIP file' }], [{ action: 'zip', name: 'trip' }]],
     ['Compress to, ZIP File', [trip, { action: 'click', name: 'Compress to...' }, { action: 'click', name: 'ZIP File' }], [{ action: 'zip', name: 'trip' }]],
     ['German, with the new name typed', [trip, { action: 'click', name: 'In ZIP-Datei komprimieren' }, { action: 'type', text: 'reise.zip' }, { action: 'key', key: 'enter' }], [{ action: 'zip', name: 'trip', text: 'reise.zip' }]],
   ])('packing by the menu is the one step zip: %s', (_n, raw, want) => { const r = repairSteps(raw); expect(r.steps).toEqual(want); expect(r.notes.join()).toMatch(/zip/); expect(stepFieldRefusal(r.steps)).toBeNull(); });
   it('any other menu item is clicked', () => { const raw = [trip, { action: 'click', name: 'Properties' }]; expect(repairSteps(raw).steps).toEqual(raw); const other = [trip, { action: 'click', name: 'Send to' }, { action: 'click', name: 'Desktop' }]; expect(repairSteps(other).steps).toEqual(other); });
+});
+
+describe('a menu item that is really a step of Pandesh', () => {
+  const E = { action: 'click', name: 'Edit' };
+  it('is that step: no app has "Append text" in its menu', () => {
+    expect(repairSteps([E, { action: 'click', name: 'Append text' }, { action: 'type', text: 'Boat: 45' }]).steps).toEqual([{ action: 'append_text', text: 'Boat: 45' }]);
+    expect(repairSteps([E, { action: 'click', name: 'Append text', text: 'Boat: 45' }]).steps).toEqual([{ action: 'append_text', text: 'Boat: 45' }]);
+    expect(repairSteps([{ action: 'click', name: 'append_text', look: 'a new line' }, { action: 'type', text: '\nBoat: 45' }]).steps).toEqual([{ action: 'append_text', text: '\nBoat: 45' }]);
+    const other = [E, { action: 'click', name: 'Paste' }, { action: 'type', text: 'x' }]; expect(repairSteps(other).steps).toEqual(other);
+  });
 });
 
 describe('typing into "the text area"', () => {

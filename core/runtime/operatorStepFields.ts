@@ -84,12 +84,24 @@ function zipByMenu(steps: unknown[], notes: string[]): unknown[] {
   for (let i = 0; i < steps.length; i++) {
     const o = steps[i] as Raw; const name = o && typeof o === 'object' && actionName(o.action) === 'right_click' ? NAME.map((k) => o[k]).find((v) => typeof v === 'string' && v.trim()) : undefined;
     let k = i + 1; if (name && clickOn(steps[k], /^(?:send to|senden an)$/i)) k++;
-    if (!name || !clickOn(steps[k], /^(?:compress(?:ed)?\b.*|(?:in |zu )?zip\b.*|(?:zip-)?komprimier.*)$/i)) { out.push(steps[i]); continue; }
+    if (!name || !clickOn(steps[k], /^(?:(?:send to|senden an)\s*(?:>|→|->)\s*)?(?:compress(?:ed)?\b.*|(?:in |zu )?zip\b.*|(?:zip-)?komprimier.*)$/i)) { out.push(steps[i]); continue; }
     if (clickOn(steps[k + 1], /^zip\b/i)) k++;
     const typed = steps[k + 1] as Raw | undefined; const called = typed && typeof typed === 'object' && actionName(typed.action) === 'type' && /^[^\\/:]+(?:\.zip)?$/i.test(String(typed.text ?? '').trim()) ? String(typed.text).trim() : '';
     if (called) { k++; if (keysOf(steps[k + 1]) === 'enter') k++; }
     out.push({ action: 'zip', name, ...(called ? { text: called } : {}) }); notes.push(`step ${i + 1} to ${k + 1}: packing by the menu was read as the one step {action: "zip"}`);
     i = k;
+  }
+  return out;
+}
+/** A step of Pandesh written as a click on a menu item of that name, with the text beside it or typed after it (2026-12-23). */
+function stepAsMenuItem(steps: unknown[], notes: string[]): unknown[] {
+  const out: unknown[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    const o = steps[i] as Raw; const next = steps[i + 1] as Raw | undefined;
+    const typed = clickOn(o, /^(?:append|add)[ _](?:text|lines?|to end)$/i) ? (typeof o.text === 'string' && o.text.trim() ? { text: o.text, used: 0 } : next && typeof next === 'object' && actionName(next.action) === 'type' && typeof next.text === 'string' && !NAME.some((k) => has(next, k)) ? { text: next.text, used: 1 } : null) : null;
+    if (!typed) { out.push(steps[i]); continue; }
+    while (clickOn(out.at(-1), /^(?:edit|bearbeiten)$/i)) out.pop();
+    out.push({ action: 'append_text', text: typed.text }); notes.push(`step ${i + 1} (click): "Append text" is a step of its own (append_text), not a menu item`); i += typed.used;
   }
   return out;
 }
@@ -176,7 +188,7 @@ export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
     if (typeof o.nth === 'string' && /^first$/i.test(o.nth)) o.nth = 0;
     steps.push(o);
   });
-  return { steps: lineAtTheEnd(zipByMenu(steps, notes), notes), notes };
+  return { steps: lineAtTheEnd(zipByMenu(stepAsMenuItem(steps, notes), notes), notes), notes };
 }
 
 /** Why the steps cannot be used as they are written, with the field to use instead; null when every field has its place. */

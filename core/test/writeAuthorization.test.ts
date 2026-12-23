@@ -413,16 +413,16 @@ describe('write_file guards (micro-tests DRV-010, DRV-012)', () => {
 });
 
 describe('an approval for a file that changed while its card was open (micro-test PER-019)', () => {
-  it('the folder card: approving after the file changed writes nothing and says why', async () => {
+  it('the one card for a file in the folder: approving after the file changed writes nothing and says why', async () => {
     const stale = path.join(ws, 'stale.txt');
     fs.writeFileSync(stale, 'version 1\n');
     human((tool) => {
-      if (tool === 'authorize_mission') fs.writeFileSync(stale, 'edited by the person while the card was open\n');
+      if (tool === 'write_file') fs.writeFileSync(stale, 'edited by the person while the card was open\n');
       return 'approved';
     });
     steps = [read('stale.txt'), write('stale.txt', 'version 2 from Pandesh\n')];
     const { attemptId } = await turn('Update stale.txt to version 2');
-    expect(asked).toEqual(['authorize_mission']);
+    expect(asked).toEqual(['write_file']);
     expect(fs.readFileSync(stale, 'utf8')).toBe('edited by the person while the card was open\n');
     expect(writeEvents(attemptId).at(-1)).toMatchObject({ type: 'file_write_refused', reason: 'the file changed while the approval card was open' });
   }, 60_000);

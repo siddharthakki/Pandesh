@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import * as http from 'node:http';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { HOME, RELAY_ROUTES, checkResults, fillWorkspace, makeWrong, oldRuns, parseTask, runName, sandboxConfig } from './lib.mjs';
+import { HOME, RELAY_ROUTES, checkResults, fillWorkspace, makeWrong, modelOnServer, oldRuns, parseTask, runName, sandboxConfig } from './lib.mjs';
 import { startRelay } from './relay-host.mjs';
 import { createGate } from './card.mjs';
 import { buildKit } from './kit.mjs';
@@ -151,7 +151,7 @@ export async function runTask(text, { model, stopped = () => false } = {}) {
     if (task.kind === 'model' && !pretend) gate = createGate({ log: (l) => fs.appendFileSync(path.join(run, 'relay.log'), `${new Date().toISOString()} card: ${l}\n`) });
     if (task.kind === 'model' || pretend) relay = startRelay({
       ...(gate ? { before: (stoppedCall) => gate.pass(() => stoppedCall() || stopped()) } : {}),
-      requests: path.join(output, 'relay'), answers: path.join(input, 'relay'), models: [task.kind === 'relay' ? 'pretend' : task.model], routes,
+      requests: path.join(output, 'relay'), answers: path.join(input, 'relay'), models: [task.kind === 'relay' ? 'pretend' : modelOnServer(task.model)], routes,
       // The newest call carries the whole conversation so far, tool answers included: the best evidence of what went wrong.
       onRequest: (q) => { if (/\/chat/.test(q.path) && q.body.includes('"tools"')) fs.writeFileSync(path.join(run, 'last-model-call.json'), q.body); },
       log: (l) => fs.appendFileSync(path.join(run, 'relay.log'), `${new Date().toISOString()} ${l}\n`),

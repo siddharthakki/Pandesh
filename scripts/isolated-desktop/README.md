@@ -40,7 +40,7 @@ No port is opened. Only the paths in `RELAY_ROUTES` and only the model named in 
 Measured on 2026-12-23: about 30 ms per call, streaming works, 4 MB (a screenshot) in 0.1 s.
 
 `run.mjs <task> --model <name>` and `batch.mjs --start` load a model on the graphics card. Check that the card is free first.
-`PANDESH_ISOLATED_MODEL_PORT` sends the calls to another port of this PC. The card rules are in `card.mjs`: cool to 40 C or 15 minutes first, pause at 70 C until 64 C, unload at the end. A pause
+`PANDESH_ISOLATED_MODEL_PORT` sends the calls to another port of this PC. The card rules are in `card.mjs`: after heavy work cool to 52 C first (5 minutes at most), pause at 70 C until 64 C, unload at the end. A pause
 holds back the next call; a call that is already running is not cut off. The batch stops at once when text of a file is lost, a
 file that had to stay is overwritten, or a change is made twice.
 

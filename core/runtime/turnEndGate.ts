@@ -19,7 +19,7 @@ import { asksToChangeAFile } from './fileChangeProof';
 import { namePlaces, type Leftover } from './folderLook';
 import { hardToReadIn } from './pageContrast';
 import type { PlanItem } from './turnPlan';
-import { askedToProceed, endsOnAnnouncingColon, extractToolResultText, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAsksUser, replyDeclinesOrWaits, stoppedWithOpenSteps } from './replyReading';
+import { askedToProceed, asksForApprovalInWords, endsOnAnnouncingColon, extractToolResultText, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAsksUser, replyDeclinesOrWaits, stoppedWithOpenSteps } from './replyReading';
 import { trialFinding, type Trial } from './trialRun';
 import { succeeded, type Call } from './turnFacts';
 import { isConsequentialTool } from './turnOutcome';
@@ -100,6 +100,7 @@ function notDone(t: TurnNow): { reason: string; say: string } | null {
   if (t.theOne) return { reason: 'asked_which_file', say: `Do not ask which file: the open folder has exactly one ${t.theOne.what}, ${t.theOne.file}, so that is the one meant. Read it and carry out the request on it.` };
   if (t.openFolder) return { reason: 'asked_which_folder', say: `Do not ask which folder: the folder "${t.openFolder}" is open, so that is the one meant, for reading and for what you make. Carry out the request there.` };
   if (!actedAtAll(t) && !t.settledOtherwise && askedToProceed(t.reply) && asksToChangeAFile(t.requestText)) return { reason: 'asked_to_proceed', say: 'The user already asked for this, so do not ask whether to proceed. Do it now; Pandesh shows a card for any step that needs approval.' };
+  if (!actedAtAll(t) && !t.settledOtherwise && t.actionWanted && asksForApprovalInWords(t.reply)) return { reason: 'asked_for_approval_in_words', say: 'You asked for approval in words, and nobody can approve words. Send the step with its tool now: Pandesh shows the user a card by itself when the step needs their OK.' };
   // It looked at the files and then said nothing: for a question the answer is made from what was read, but an order is still to be carried out.
   if (t.incomplete && t.kind === 'action' && !actedAtAll(t) && !t.settledOtherwise && succeeded(t.calls).length) return { reason: 'no_reply', say: 'You looked at what is there and then stopped: nothing was changed and there is no answer. Carry out the request now with your tools.' };
   if (t.incomplete) return succeeded(t.calls).some((c) => !RECORDS.test(c.tool) && !/^(?:resolve_time|get_system_info)$/.test(c.tool)) ? null
