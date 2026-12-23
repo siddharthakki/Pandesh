@@ -97,6 +97,7 @@ import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp } from './appLaunch';
 import { findAppToOpen } from './appNames';
+import { carriesADocument, LOOK_IN_THE_MAIL, noSuchDocument, speaksOfAnAttachment } from './missingAttachment';
 import { forgetNotSettled, forgetRequest, resolveForgetTarget, verifyMemoryForget } from './memoryForget';
 import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTool } from './instantCommand';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
@@ -6518,6 +6519,10 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         const held = await evidenceGate(typeof args.output === 'string' ? args.output : null, 'create_office_document');
         if (held) return connectorText(held, true);
       }
+      if (toolName === 'document_read' || toolName === 'document_ocr') {
+        const none = noSuchDocument(args, selectedWorkspace || null);
+        if (none) return connectorText(none, true);
+      }
       const noteDocumentRead = (result: { isError?: boolean }) => {
         if (!result.isError && (toolName === 'document_read' || toolName === 'document_ocr') && typeof args.path === 'string') folderLedger.noteRead(args.path);
         return result;
@@ -6942,6 +6947,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     );
     const turnStartedIso = new Date(Date.now() - 1_000).toISOString();
     const activeToolNames = new Set<string>();
+    // "The attached PDF" with no document in the chat: it came by mail (missingAttachment.ts).
+    const attachmentIsInTheMail = speaksOfAnAttachment(requestText) && !carriesADocument(prompt) && !ctx.images?.length && tools.some((t) => t.name === 'gmail_search');
     // While Core itself asks the model to go on, and the person asked for no action: only lookups run (continuePush.ts).
     let lookupsOnly = false;
     // The tool_selection event is recorded once the system prompt is final (below), so it can carry the real prompt budget.
@@ -6969,7 +6976,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
         } catch { /* selection then rests on this request alone */ }
       }
       const allNames = tools.map((t) => t.name).concat('request_tools');
-      const selection = selectChatTools(allNames, { requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
+      const selection = selectChatTools(allNames, { alsoNeeded: attachmentIsInTheMail ? ['email'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       else selectedToolGroups = selection.groups.map((g) => g.group);
@@ -7742,6 +7749,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (simpleInteractive) systemPrompt += `\n\n${part}`;
       else turnStateParts.push(part);
     };
+    if (attachmentIsInTheMail) addTurnFact(LOOK_IN_THE_MAIL);
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);

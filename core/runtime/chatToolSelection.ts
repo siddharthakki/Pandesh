@@ -112,7 +112,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   email: {
     short: 'Gmail: search and read mail and attachments',
     purpose: 'Gmail: search and read email, attachments, invoices and documents in it',
-    pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|mails|senders?|(?:wrote|write|written) to me|unread (?:messages?|mails?)|messages? (?:from|about|had|with)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
+    pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|mails|senders?|(?:wrote|write|written) to me|unread (?:messages?|mails?)|messages? (?:from|about|had|with)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|\b(?:last|latest|newest|(?:most )?recent|letzten?|neuesten?|jüngsten?)\s+(?:[\w-]+\s+){0,3}?(?:invoices?|receipts?|bills?|[\w-]*rechnung(?:en)?)\b|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
   },
   // Offered only through request_tools or a direct call (no wording selects them), so a plain question carries none of their definitions.
   revenue: {
@@ -450,6 +450,8 @@ export interface ToolSelectionInput {
   recentToolNames?: Iterable<string>;
   /** Governed capability tools: which capability owns each, and whether the bridge deferred it. */
   capabilities?: ReadonlyMap<string, CapabilityMark>;
+  /** Groups Core knows the request needs although its words do not name them (an attachment that is not in the chat: the mail). */
+  alsoNeeded?: readonly string[];
   /** The user switched automatic learning on: a message about themselves also gets the memory tools, so a stated fact can be saved. */
   learningOn?: boolean;
 }
@@ -479,6 +481,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   const caps = input.capabilities ?? new Map<string, CapabilityMark>();
   const matched = new Map<string, 'request' | 'previous_message' | 'recent_tool'>();
   for (const g of messageGroups(input.requestText)) matched.set(g, 'request');
+  for (const g of input.alsoNeeded ?? []) matched.set(g, 'request');
   // A request that names its own subject gets that subject's tools only. Earlier turns' groups carry over for a
   // follow-up: one that points at nothing itself ("and the second one?"), or a short one that refers back ("it's blocked: the
   // insurer has to send the policy number" mentions sending but continues the task). An extra group costs ~2K tokens on

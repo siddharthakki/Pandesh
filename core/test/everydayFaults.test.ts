@@ -4,7 +4,9 @@ import { asksForMemoryToo, formatDiskSpace, isDiskSpaceRequest } from '../runtim
 import { namedDiskTargets, observationCoversRequest } from '../runtime/diskObservation';
 import { reminderSubject } from '../runtime/callVerifiers';
 import { withholdUnsupportedActionClaims } from '../runtime/actionClaims';
-import { messageGroups } from '../runtime/chatToolSelection';
+import { messageGroups, selectChatTools } from '../runtime/chatToolSelection';
+import { carriesADocument, noSuchDocument, speaksOfAnAttachment } from '../runtime/missingAttachment';
+import * as os from 'node:os';
 
 // What an everyday round of 48 plain requests found on 2026-12-23. The wordings here are others than the ones asked there.
 
@@ -66,5 +68,27 @@ describe('the day\'s briefing has many names', () => {
     for (const ask of ['Schreib einen Brief an die Bank', 'Write my brief for the designer', 'Keep it brief']) expect(messageGroups(ask).has('briefing'), ask).toBe(false);
     expect(messageGroups('Give me my daily brief every morning').has('bots')).toBe(true);
     expect(messageGroups('Ask the Inbox Assistant for my daily brief').has('bots')).toBe(true);
+  });
+});
+
+describe('"the attached PDF" with nothing attached is looked for in the mail', () => {
+  it('hears an attachment in English and German', () => {
+    for (const ask of ['What does the attached invoice say about the due date?', 'How much is the phone bill? The PDF is attached.', 'Was steht in der angehängten Rechnung?', 'Wann läuft der Vertrag aus? Er ist im Anhang.']) expect(speaksOfAnAttachment(ask), ask).toBe(true);
+    for (const ask of ['Read D:\\Work\\bill.pdf, it is attached to my notes', 'Send the attached file to Tom', 'Which monitor is attached to the PC?', 'What does the bill say?']) expect(speaksOfAnAttachment(ask), ask).toBe(false);
+  });
+  it('a document in the chat wins', () => {
+    expect(carriesADocument('Was steht in der angehängten Rechnung?\n\n[Attached document: r.pdf — extracted locally via x]\n')).toBe(true);
+    expect(carriesADocument('And the total?\n\n[Earlier document in this conversation: r.pdf]\n')).toBe(true);
+    expect(carriesADocument('What is an [Attached document line?')).toBe(false);
+  });
+  it('the mail tools are offered, also for the latest bill', () => {
+    const names = ['gmail_search', 'gmail_read_attachment', 'document_read', 'get_system_info'];
+    expect(selectChatTools(names, { requestText: 'What does the attached form ask for?', previousUserText: '', recentToolNames: [], alsoNeeded: ['email'] }).offered.has('gmail_read_attachment')).toBe(true);
+    for (const ask of ['How much was my last electricity bill?', 'Show me the latest invoice', 'Wie hoch war die letzte Stromrechnung?']) expect(messageGroups(ask).has('email'), ask).toBe(true);
+  });
+  it('a phrase is no file: no card asks to read it', () => {
+    expect(noSuchDocument({ path: 'the attached document' }, null)).toMatch(/no approval was asked/);
+    expect(noSuchDocument({ path: 'my bill' }, os.tmpdir())).toMatch(/no file on this PC/);
+    for (const p of ['bill.pdf', 'C:\\x\\bill', os.tmpdir()]) expect(noSuchDocument({ path: p }, null), p).toBeNull();
   });
 });
