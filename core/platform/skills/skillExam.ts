@@ -5,8 +5,9 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { parseSkillMarkdown, resolveSkills, SkillRegistry, type SkillManifest } from './skillRuntime';
-import { SKILL_MIN_SCORE, skillsDir } from './skillService';
+import { plainlyAsksFor } from './skillMatch';
+import { parseSkillMarkdown, type SkillManifest } from './skillRuntime';
+import { skillsDir } from './skillService';
 import { assessSkillText } from './skillCandidates';
 import { readWorkflowFile, WORKFLOW_FILE, type PracticePairs, type PracticeStatus, type PracticeValidation } from './skillWorkflow';
 
@@ -61,17 +62,14 @@ export async function collisions(dataDir: string, candidateDir: string, own: rea
   const candidate = await load(candidateDir);
   if (!candidate) return ['the draft cannot be read'];
   const w = readWorkflowFile(candidateDir);
-  const registry = new SkillRegistry();
   const learnedTriggers: string[] = [];
   let dirs: string[] = []; try { dirs = fs.readdirSync(skillsDir(dataDir)); } catch { /* none yet */ }
   for (const name of dirs) {
     if (name === w?.supersedes) continue;
     const dir = path.join(skillsDir(dataDir), name);
-    const s = await load(dir); if (s) registry.add(s);
     const tags = readWorkflowFile(dir)?.tags; if (tags?.length) learnedTriggers.push(tags.join(' '));
   }
-  registry.add(candidate);
-  const picks = (q: string) => resolveSkills(registry, { intent: q, grantedCapabilities: new Set<string>(), workspaceOpen: true, minScore: SKILL_MIN_SCORE, maxSkills: 2, budgetTokens: 900 }).selected.some((s) => s.id === candidate.id);
+  const picks = (q: string) => plainlyAsksFor(candidate, q);
   const problems: string[] = [];
   const missed = own.filter((q) => !picks(q)).length; const taken = [...others, ...learnedTriggers].filter(picks).length;
   if (missed) problems.push(`it is not offered for ${missed} of its own ${own.length} tasks`);

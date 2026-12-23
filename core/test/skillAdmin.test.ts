@@ -13,7 +13,8 @@ import { saveTurnReceipt, type TurnReceipt } from '../runtime/turnReceipt';
 import { demoteLearned, listLearned, promoteLearned, readWorkflowFile } from '../platform/skills/skillWorkflow';
 import { NEXT_TURN_TTL_MS, exportSkill, inspectSkill, lastUsedSkill, listCatalog, listRecycled, recycleSkill, restoreSkill, setEnabled, setNextTurnSkill, takeNextTurnSkill } from '../platform/skills/skillAdmin';
 import { recordSkillUses } from '../platform/skills/skillLedger';
-import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillService';
+import { resetSkillCache } from '../platform/skills/skillService';
+import { selectSkillsForTurn } from '../platform/skills/skillSelection';
 
 let dir: string;
 let ws: string;
@@ -83,7 +84,7 @@ describe('the catalog groups every kind of skill', () => {
     expect(by('disabled')).toEqual(['switched-off']);
     expect(by('built-in').length).toBeGreaterThanOrEqual(5);
     const repair = rows.find((r) => r.id === bad)!;
-    expect(repair.needsRepairReason).toMatch(/failed more often/);
+    expect(repair.needsRepairReason).toMatch(/failed twice since it last worked/);
     expect(repair.actions).toEqual(['inspect', 'promote', 'export', 'delete']);
     // Learned skills ask for nothing beyond each step's own approvals; the user's skill shows what it declares.
     expect(rows.find((r) => r.id === learned)!.permissions).toBe("None beyond each step's own approvals");
@@ -168,10 +169,10 @@ describe('every action has a working handler', () => {
   it('inspect shows the steps with their checks, older versions and the text', async () => {
     const t = turn(REQ, THREE);
     const out = learnFromAttempt({ db, dataDir: dir, attemptId: t.attemptId, requestText: REQ, receipt: receipt(t.attemptId, t.conversationId, 'VERIFIED', [{ tool: 'write_file', name: 'content_as_written', ok: true }]), local: true, chief: true, model: 'm' });
-    const t2 = turn(`${REQ} now`, THREE);
+    const t2 = turn(`${REQ} now`, [...THREE, ['move_file', 'succeeded', 'modified', { from: 'a', to: 'b' }]]);
     learnFromAttempt({ db, dataDir: dir, attemptId: t2.attemptId, requestText: `${REQ} now`, receipt: receipt(t2.attemptId, t2.conversationId), local: true, chief: true, model: 'm' });
     const d = (await inspectSkill(dir, out.save!.id, db))!;
-    expect(d.steps.map((s) => s.tool)).toEqual(['read_file', 'write_file', 'copy_file']);
+    expect(d.steps.map((s) => s.tool)).toEqual(['read_file', 'write_file', 'copy_file', 'move_file']);
     expect(d.steps[1].params).toEqual(['filePath', 'content']);
     expect(d.steps[2].asksFirst).toBe(true);
     expect(d.versions).toEqual(['SKILL.v1.md']);

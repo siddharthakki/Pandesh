@@ -42,7 +42,7 @@ function script(call: ScriptedModelCall): ScriptedReply {
   const text = userText(call);
   // Causality probe (Build 324): this request follows the learned steps ONLY when Core put them in the prompt.
   if (text.includes('quarterly')) {
-    const guided = everything(call).includes('Learned steps for');
+    const guided = everything(call).includes('WHAT WORKED BEFORE');
     const n = toolResults(call);
     if (guided) {
       if (n === 0) return { tool: { name: 'read_file', args: { filePath: 'layout.txt' } } };
@@ -122,52 +122,50 @@ async function ask(text: string): Promise<string> {
 const events = (attemptId: string, type: string) => db.all<{ metadata: string }>('SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = ?', [attemptId, type]);
 
 describe('skill learning on the Pi chat path', () => {
-  it('verified 3-step file task -> draft -> promote by card -> paraphrase selects the skill and is verified', async () => {
+  it('verified 3-step file task -> draft -> given first at the next job of that kind -> verified again -> card -> skill', async () => {
     const first = await ask('Please read template.txt, then write the weekly notes to notes.txt and make a backup copy of it in the backup folder.');
     const receipt = getTurnReceipt(db, first);
     expect({ state: receipt?.state, reason: receipt?.reason }).toEqual({ state: 'VERIFIED', reason: expect.any(String) });
     expect(fs.readFileSync(path.join(ws, 'backup', 'notes.txt'), 'utf8')).toContain('Weekly notes');
 
-    // Learned: one draft with the steps, no values, nothing asked for; one promotion card; approved, so it is active.
+    // Learned: one draft with the steps, no values, nothing asked for. After one run nobody is asked anything.
     const learned = events(first, 'skill_learned');
     expect(learned).toHaveLength(1);
     const id = String(JSON.parse(learned[0].metadata).id);
-    expect(cards).toContain('promote_skill');
-    expect(events(first, 'skill_promoted')).toHaveLength(1);
-    const folder = path.join(dir, 'skills', id);
-    const text = fs.readFileSync(path.join(folder, 'SKILL.md'), 'utf8') + fs.readFileSync(path.join(folder, 'workflow.json'), 'utf8');
-    expect(text).not.toMatch(/notes\.txt|Weekly notes|backup\/notes/);
-    expect(JSON.parse(fs.readFileSync(path.join(folder, 'workflow.json'), 'utf8')).steps.map((s: { tool: string }) => s.tool)).toEqual(['read_file', 'write_file', 'copy_file']);
-    expect(JSON.parse(fs.readFileSync(path.join(folder, 'workflow.json'), 'utf8')).requires).toEqual([]);
+    expect(cards).not.toContain('promote_skill');
+    const files = (folder: string) => ['SKILL.md', 'workflow.json'].map((f) => fs.readFileSync(path.join(dir, folder, id, f), 'utf8'));
+    expect(files('skill-proposals').join('')).not.toMatch(/notes\.txt|Weekly notes|backup\/notes/);
+    const workflow = JSON.parse(files('skill-proposals')[1]!);
+    expect(workflow.steps.map((s: { tool: string }) => s.tool)).toEqual(['read_file', 'write_file', 'copy_file']);
+    expect(workflow).toMatchObject({ requires: [], needs: { folder: true, tools: ['read_file', 'write_file', 'copy_file'] } });
 
-    // Reuse: another wording, other file names.
-    const callsBefore = model.calls.length;
-    const second = await ask('Could you look at layout.txt, store the budget figures in summary.txt and keep a backup copy of that file in the backup folder?');
-    const selected = events(second, 'skills_selected');
-    expect(selected).toHaveLength(1);
-    expect(JSON.parse(selected[0].metadata).ids).toContain(id);
-    expect(model.calls.slice(callsBefore).some((c) => everything(c).includes('Learned steps for'))).toBe(true);
+    // Reuse: another wording, other file names. Its writes still ask, each with its own card.
+    const callsBefore = model.calls.length; const cardsBefore = cards.length;
+    const second = await ask('Please read layout.txt, write the budget summary to summary.txt and make a backup copy in the backup folder.');
+    expect(JSON.parse(events(second, 'skills_selected')[0]!.metadata).ids).toEqual([id]);
+    expect(model.calls.slice(callsBefore).some((c) => everything(c).includes('WHAT WORKED BEFORE'))).toBe(true);
     expect(getTurnReceipt(db, second)?.state).toBe('VERIFIED');
     // The ledger has the use, once, with the turn's final state.
     expect(db.all<{ skillId: string; outcome: string }>('SELECT skillId, outcome FROM skill_uses WHERE attemptId = ?', [second])).toEqual([{ skillId: id, outcome: 'VERIFIED' }]);
-    // The second verified run counted on the active skill instead of creating another one.
+    // It worked twice: now one card, approved here, and it is a skill. Counted, not written a second time.
+    expect(cards.slice(cardsBefore)).toContain('promote_skill');
+    expect(cards.slice(cardsBefore)).toContain('copy_file');
     expect(fs.readdirSync(path.join(dir, 'skills'))).toEqual([id]);
-    expect(JSON.parse(fs.readFileSync(path.join(folder, 'workflow.json'), 'utf8')).counters.learned).toBe(2);
+    expect(JSON.parse(files('skills')[1]!)).toMatchObject({ version: 1, counters: { learned: 2 } });
   }, 120_000);
 
   it('REVIEW 2026-12-14 causality: the same request does the backup step only when the learned skill guides it, and only then is it a use', async () => {
     // Without a skill: no guidance, the model skips the backup copy, nothing is recorded as a skill use.
-    const before = await ask('Could you look at layout.txt, store the quarterly figures in quarter.txt and keep a backup copy of that file in the backup folder?');
+    const before = await ask('Please read layout.txt, write the quarterly figures to quarter.txt and make a backup copy of it in the backup folder.');
     expect(events(before, 'skills_selected')).toHaveLength(0);
     expect(fs.existsSync(path.join(ws, 'backup', 'quarter.txt'))).toBe(false);
     expect(db.all('SELECT skillId FROM skill_uses WHERE attemptId = ?', [before])).toEqual([]);
     fs.rmSync(path.join(ws, 'quarter.txt'), { force: true });
-    // Learn the procedure from a verified turn (card approved).
+    // Learn the procedure from a verified turn.
     const teach = await ask('Please read template.txt, then write the weekly notes to notes.txt and make a backup copy of it in the backup folder.');
     const id = String(JSON.parse(events(teach, 'skill_learned')[0].metadata).id);
-    expect(events(teach, 'skill_promoted')).toHaveLength(1);
     // The same request again: guided, so it now makes the backup copy; the lifecycle says applied, and the ledger has it once.
-    const after = await ask('Could you look at layout.txt, store the quarterly figures in quarter.txt and keep a backup copy of that file in the backup folder?');
+    const after = await ask('Please read layout.txt, write the quarterly figures to quarter.txt and make a backup copy of it in the backup folder.');
     expect(JSON.parse(events(after, 'skills_selected')[0].metadata).ids).toContain(id);
     expect(fs.readFileSync(path.join(ws, 'backup', 'quarter.txt'), 'utf8')).toContain('Quarterly');
     const life = JSON.parse(events(after, 'skill_lifecycle')[0].metadata);

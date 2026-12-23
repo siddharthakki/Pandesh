@@ -2,10 +2,11 @@
  * How Pandesh treats a procedure it learned from a verified turn (skill learning directive 2026-12-14).
  *
  *   off            learns nothing; no draft is written.
- *   suggest        (default) writes a draft and asks the owner once, with one approval card, whether to turn it into a skill.
+ *   suggest        (default) writes a draft, offers its steps at the next request of the same kind, and once it has worked twice asks the owner
+ *                  with one approval card whether to turn it into a skill.
  *   auto_low_risk  turns the draft into a skill without a card only when every step is read-only or touches files inside the
  *                  selected folder and nothing is consequential or external; any other draft still gets the card.
- *   review         writes the draft and stops: the owner reviews it in the skills list whenever they like. No card.
+ *   review         writes the draft and stops: the owner reviews it in the skills list whenever they like. No card, and no use before that.
  *
  * Same pattern as memoryLearning.ts: one stored setting, read by the UI, changed only by the host. A mode never grants a
  * permission: a skill is advice text and every action it suggests still asks the way it always did.
