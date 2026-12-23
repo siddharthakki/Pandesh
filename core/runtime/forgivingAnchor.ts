@@ -2,14 +2,14 @@
  * Second tries for an anchored edit whose find text is not in the file character for character.
  *
  * A local model often quotes the right place slightly wrong: stray spaces at line ends, another indentation, or \n written
- * as two characters, a space inside a tag. Each try here forgives only HOW the text was quoted, never which words it has,
+ * as two characters, a space inside a tag, "..." for „…“. Each try here forgives only HOW the text was quoted, never which words it has,
  * and is accepted only when exactly one place matches. Only the matched region changes; every other byte of the file stays.
  */
 
 import { findIgnoringTagSpaces } from '../shared/tagSpaces';
 
 /** How the find text matched: character for character, or with one kind of difference in the quoting. */
-export type AnchorMatchKind = 'exact' | 'line_ends' | 'indentation' | 'escapes' | 'tag_spaces';
+export type AnchorMatchKind = 'exact' | 'line_ends' | 'indentation' | 'escapes' | 'tag_spaces' | 'typography';
 
 /** A few words for the model when the file did not say what it quoted; empty for an exact match. */
 export function quotedTextNote(matched: AnchorMatchKind): string {
@@ -17,6 +17,7 @@ export function quotedTextNote(matched: AnchorMatchKind): string {
   if (matched === 'indentation') return ' (The quoted text was indented differently from the file; the new text was indented like the file.)';
   if (matched === 'escapes') return ' (The quoted text had \\n, \\t or \\" written out; they were read as the characters.)';
   if (matched === 'tag_spaces') return ' (The quoted text differed from the file in spaces inside a tag.)';
+  if (matched === 'typography') return ' (The file has other quotes, dashes or spaces there than the quoted text, for example „…“ or a no-break space.)';
   return '';
 }
 
@@ -215,6 +216,37 @@ function ignoringEscapes(text: string, lines: Line[], find: string, replace: str
   return ignoringLineEnds(text, lines, unescapeText(find), unescapeText(replace));
 }
 
+/** Curly quotes, dashes and special spaces as the plain character they stand for: one for one, so every place in the text stays where it is. */
+const plainTypography = (s: string): string => s
+  .replace(/[\u2018-\u201b]/g, "'")
+  .replace(/[\u201c-\u201f]/g, '"')
+  .replace(/[\u2010-\u2015\u2212]/g, '-')
+  .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' ');
+
+/** The new text for a place, with the file's own characters at both ends as far as the new text says the same as the quote. */
+function keepingEnds(real: string, quoted: string, fresh: string): string {
+  const most = Math.min(quoted.length, fresh.length);
+  let front = 0;
+  while (front < most && quoted[front] === fresh[front]) front += 1;
+  let back = 0;
+  while (back < most - front && quoted[quoted.length - 1 - back] === fresh[fresh.length - 1 - back]) back += 1;
+  return real.slice(0, front) + fresh.slice(front, fresh.length - back) + real.slice(real.length - back);
+}
+
+/** Try 5, the last: the text differs only in such characters. What the new text leaves as it was quoted keeps the file's own characters. */
+function ignoringTypography(text: string, find: string, replace: string): Tried {
+  const plain = plainTypography(text);
+  const needle = plainTypography(find);
+  if (plain === text && needle === find) return [];
+  return ignoringLineEnds(plain, linesOf(plain), needle, replace).map((r) => {
+    const real = text.slice(r.start, r.end);
+    const quoted = find.replace(/\r?\n/g, /\r?\n/.exec(real)?.[0] ?? '\n');
+    if (quoted.length !== real.length) return r; // spaces at a line end differ as well: no character stands beside its own
+    const [reals, quotes, fresh] = [real, quoted, r.text].map((s) => s.split('\n'));
+    return { ...r, text: quotes.length === fresh.length ? fresh.map((line, i) => keepingEnds(reals[i], quotes[i], line)).join('\n') : keepingEnds(real, quoted, r.text) };
+  });
+}
+
 /** The tries in order. The first one that finds any place decides: one place is an edit, more than one is ambiguous. */
 export function forgivingAnchoredEdit(text: string, find: string, replace: string): ForgivingResult {
   const lines = linesOf(text);
@@ -223,6 +255,7 @@ export function forgivingAnchoredEdit(text: string, find: string, replace: strin
     ['indentation', () => ignoringIndentation(lines, find, replace)],
     ['escapes', () => ignoringEscapes(text, lines, find, replace)],
     ['tag_spaces', () => findIgnoringTagSpaces(text, find, replace)],
+    ['typography', () => ignoringTypography(text, find, replace)],
   ];
   for (const [matched, attempt] of tries) {
     const found = attempt();
