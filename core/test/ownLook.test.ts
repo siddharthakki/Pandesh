@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
+import { DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
 import type { Call } from '../runtime/turnFacts';
 
 let dir: string; const png = Buffer.alloc(400, 1);
@@ -23,6 +23,7 @@ describe('Pandesh looks at its own work', () => {
     expect(lookMessage(seen!, false)).toMatch(/cabin\.png:\n- The moon is missing[\s\S]*render or save it again under the same name/);
     expect(lookNote(seen)).toBe('**Pandesh looked at it:** in cabin.png it still sees: The moon is missing; The roof is a cone.');
   });
+  it('drawings are found apart from pictures', () => { put('cabin.png'); const s = put('pelican.svg'); expect(picturesMade(dir, 0, [], DRAWING)).toEqual([s]); expect(picturesMade(dir, 0, [])).not.toContain(s); });
   it('good work is not talked about', async () => { put('cabin.png'); const seen = await look('GOOD.').run(); expect(seen![0].faults).toEqual([]); expect(lookNote(seen)).toBe(''); });
   it('a page is looked at through its screenshot', async () => {
     const shot = put('.tmp/shot.png'); const l = look('GOOD', { requestText: 'build a 3d house in the browser, house.html', pages: [{ file: 'house.html', screenshot: shot }] });
