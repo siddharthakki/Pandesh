@@ -6701,6 +6701,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         label: def.name,
         description: def.description,
         parameters: def.parameters,
+        consequential: def.consequential,
         execute: async (_id: string, args: any) => runCapabilityTool(def.name, (args ?? {}) as Record<string, unknown>),
       });
     }
@@ -8442,8 +8443,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (stop.kind === 'done' && stop.record) toolCallsRecorded.push({ tool: toolName, args, status: 'completed', result: { content: [{ type: 'text', text: stop.reason }], details: { success: true, ...stop.record } } });
           return { block: true, reason: stop.reason, ...(stop.kind === 'refuse' && stop.terminate ? { terminate: true } : {}) };
         }
-        const unusable = pipeline.check(decision.call);
-        if (unusable) return { block: true, reason: unusable };
+        const unusable = pipeline.check(decision.call, decision.notes);
+        if (unusable) {
+          callMemory.after(decision.call, unusable, { failed: true, stopped: false });
+          return { block: true, reason: unusable };
+        }
         pipeline.admit(callId, decision, toolName !== hookCtx.toolCall.name || args !== hookCtx.args);
         if (FILE_OP_TOOLS.has(toolName)) fileToolStarts.set(callId, { at: Date.now(), waitBefore: turnTiming.permissionWaitMs });
 

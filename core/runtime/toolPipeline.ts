@@ -12,6 +12,8 @@
  * `adopt` replaces the `execute` of every tool, so that nothing can run a tool around the pipeline: a call that was neither admitted
  * by `admit` nor started by `core` does not run.
  */
+import { onlyRemarks, unknownFields, unknownFieldText } from './toolShapes';
+import { isConsequentialTool } from './turnOutcome';
 import { takeUnreadable } from './unreadableCall';
 import { normalizeArguments, type RepairableTool, type ToolArgumentRepairKind } from './toolCallRepair';
 
@@ -77,7 +79,7 @@ const SAYS_STATE = /^(?:NOT |DONE\b|PARTLY |STOPPED\b|FAILED\b|Error|Refused|Cou
 export function resultText(text: string, failed: boolean, notes: readonly string[] = []): string {
   let out = text.replace(/^(NOT DONE[^:\n]{0,60}: )(?:NOT DONE: )+/, '$1');
   if (failed && !SAYS_STATE.test(out.trimStart())) out = `NOT DONE: ${out}`;
-  return notes.length ? `${out}\n\n[Pandesh changed this call: ${notes.join('; ')}]` : out;
+  return notes.length ? `${out}\n\n[Pandesh about this call: ${notes.join('; ')}]` : out;
 }
 
 /** A tool as the engine holds it. */
@@ -88,6 +90,8 @@ export interface PipelineTool extends RepairableTool {
   check?: (args: Args) => ToolProblem | null;
   /** Arguments that are right, for the example in a refusal. */
   example?: Args;
+  /** It has an effect (the registry's own word for a capability). */
+  consequential?: boolean;
 }
 
 const TYPE_WORD: Record<string, unknown> = { string: 'text', number: 1, integer: 1, boolean: true, array: [], object: {} };
@@ -147,9 +151,22 @@ export class ToolPipeline {
     return args;
   }
 
-  /** The tool's own check of a call that the policies let through; null when it may go on. */
-  check(call: PipelineCall): string | null {
-    const problem = this.tools().find((t) => t.name === call.tool)?.check?.(call.args) ?? null;
+  /**
+   * The check of a call that the policies let through; null when it may go on. A field the tool does not know stops a call that has an
+   * effect; a lookup runs, and so does a call that only carries a remark: `notes` gets the line for the result.
+   */
+  check(call: PipelineCall, notes: string[] = []): string | null {
+    const tool = this.tools().find((t) => t.name === call.tool);
+    const unknown = tool ? unknownFields(tool.name, tool.parameters, call.args) : [];
+    if (unknown.length && (onlyRemarks(unknown) || !(tool?.consequential || isConsequentialTool(call.tool)))) {
+      const said = unknownFieldText(unknown);
+      notes.push(`"${said.field}" was not used: ${onlyRemarks(unknown) ? 'it is no field of this tool' : `it is no field here; ${said.right}`}`);
+      this.host.note('tool_field_not_used', { tool: call.tool, fields: unknown.slice(0, 10).map((f) => f.path) });
+    } else if (unknown.length) {
+      this.host.note('tool_check_refused', { tool: call.tool, unknownFields: unknown.slice(0, 10).map((f) => f.path) });
+      return problemText(call.tool, unknownFieldText(unknown));
+    }
+    const problem = tool?.check?.(call.args) ?? null;
     if (problem) this.host.note('tool_check_refused', { tool: call.tool, field: problem.field ?? null });
     return problem ? problemText(call.tool, problem) : null;
   }

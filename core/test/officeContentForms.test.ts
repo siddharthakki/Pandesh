@@ -35,7 +35,7 @@ describe('slides', () => {
     expect(slidesFromBlocks([head('Our garden'), p('Since 2019\n40 beds'), head('Costs', 2), { type: 'bullets', items: ['12 euros', ' '] }, p('')])).toEqual({ slides: [{ title: 'Our garden', bullets: ['Since 2019', '40 beds'] }, { title: 'Costs', bullets: ['12 euros'] }] });
   });
   it.each<[string, unknown[]]>([['one heading for everything', [head('Garden'), p('a'), p('b')]], ['text before the first heading', [p('Welcome'), head('A'), head('B')]], ['a table', [head('A'), { type: 'table', rows: [['x']] }, head('B')]], ['no heading', [p('a'), p('b')]]])('not guessed: %s', (_n, blocks) => { expect(slidesFromBlocks(blocks)).toBeNull(); expect(officeContent('pptx', { blocks })).toMatchObject({ problem: expect.stringMatching(/one entry for each slide/) }); });
-  it('slides that are given stay as they are', () => expect(officeContent('pptx', { slides: [{ title: 'X' }], blocks: [head('A'), head('B')] })).toEqual({ slides: [{ title: 'X' }] }));
+  it('blocks beside the slides are the title slide, and nothing of them is lost', () => expect(officeContent('pptx', { slides: [{ title: 'X' }], blocks: [head('A'), head('B')] })).toEqual({ slides: [{ title: 'A', bullets: ['B'] }, { title: 'X' }] }));
   it('the deck is made from the blocks', async () => {
     const r = await make({ output: 'garden.pptx', blocks: [head('Our garden'), p('Since 2019'), head('What it costs'), p('12 euros')] }, 'Make a presentation garden.pptx about our garden, two slides'); expect(r.there).toBe(true); expect(await part(r.file, 'ppt/slides/slide2.xml')).toContain('12 euros'); expect(await part(r.file, 'ppt/slides/slide3.xml')).toBeUndefined();
   }, 90_000);

@@ -497,6 +497,28 @@ export function xmlText(xml: string): string {
     .replace(/&(#\d+|#x[0-9a-f]+|[a-z]+);/gi, (m, e: string) => HTML_ENTITIES[e.toLowerCase()] ?? (/^#x/i.test(e) ? String.fromCodePoint(parseInt(e.slice(2), 16)) : /^#\d/.test(e) ? String.fromCodePoint(Number(e.slice(1))) : m));
 }
 
+/** Not content: how something is written, where, or a formula (its result is recomputed). */
+const NOT_CONTENT = new Set(['output', 'type', 'level', 'formula', 'overwrite', 'card', 'placeholders', 'columnWidths']);
+/**
+ * Every text a call sent as content, wherever it stands in the arguments and whatever its field is called, one line each and
+ * without the marks of a list or a table. The saved file is compared with these and not with what was left after reading them.
+ */
+export function textsSent(args: unknown, without: readonly string[] = []): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown): void => {
+    if (typeof v === 'string') {
+      if (/^=\s*\S/.test(v)) return;
+      for (const line of v.split(/\r?\n|&#10;/)) {
+        const parts = /^\s*\|.*\|\s*$/.test(line) ? line.split('|').filter((c) => !/^\s*:?-{2,}:?\s*$/.test(c)) : [line.replace(/^\s*(?:[-*•]|\d{1,3}[.)])\s+/, '')];
+        for (const p of parts) if (/[\p{L}\p{N}]/u.test(p)) out.push(p.trim());
+      }
+    } else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (!NOT_CONTENT.has(k) && !without.includes(k)) walk(x);
+  };
+  walk(args);
+  return [...new Set(out)].slice(0, 5_000);
+}
+
 /**
  * After an Office file was saved: open it again as a zip, require the package manifest and the main part, and (when the
  * caller names texts it wrote) require each of them in the saved text. Does not judge whether the file is what the user
@@ -519,14 +541,14 @@ export async function verifyOfficeFile(file: string, expectedTexts: readonly str
   checks.push({ name: 'has_main_part', ok: hasManifest && Boolean(mainXml), detail: main.part });
   if (!hasManifest || !mainXml) return { ok: false, checks, detail: `${file} has no ${main.label} (${main.part}) when read back` };
   if (expectedTexts.length) {
-    const parts = kind === 'docx' ? ['word/document.xml'] : kind === 'pptx' ? Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)) : ['docProps/core.xml', 'xl/sharedStrings.xml', ...Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))];
+    const parts = kind === 'docx' ? ['word/document.xml'] : kind === 'pptx' ? Object.keys(zip.files).filter((n) => /^ppt\/(?:slides\/slide|notesSlides\/notesSlide)\d+\.xml$/.test(n)) : ['docProps/core.xml', 'xl/sharedStrings.xml', ...Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))];
     let saved = '';
     for (const p of parts) { const x = await zip.file(p)?.async('string'); if (x) saved += `\n${xmlText(p === 'docProps/core.xml' ? /<dc:title>[\s\S]*?<\/dc:title>/.exec(x)?.[0] ?? '' : x)}`; }
     const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
     const haystack = key(saved);
     const missing = expectedTexts.filter((t) => t.trim() && !haystack.includes(key(t)));
     checks.push({ name: 'texts_saved', ok: missing.length === 0, ...(missing.length ? { detail: `${missing.length} missing` } : {}) });
-    if (missing.length) return { ok: false, checks, detail: `${file} was saved, but ${missing.length} of the texts it should hold are not in it when read back` };
+    if (missing.length) return { ok: false, checks, detail: `${file} was saved, but ${missing.length} of the texts it should hold are not in it when read back: ${missing.slice(0, 5).map((t) => `"${t.replace(/\s+/g, ' ').trim().slice(0, 80)}"`).join(', ')}${missing.length > 5 ? ' …' : ''}` };
   }
   return { ok: true, checks };
 }

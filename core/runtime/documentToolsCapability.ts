@@ -39,7 +39,7 @@ import { isNonPublicAddress } from './browserHostPolicy';
 import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProxy';
 import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderReportHtml } from './documentExport';
 import { resolveHostBrowserBin } from './hostBrowserBin';
-import { verifyOfficeFile, verifyPdfExport } from './callVerifiers';
+import { textsSent, verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
 import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 import { fixedFiguresNote } from './sheetRecalc';
@@ -803,31 +803,23 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       : { status: 'failed', exitCode: 1, output: r.output, resultCategory: r.category, normalizedArguments };
   }
 
-  /** The texts a create_office_document call asked for (strings only: formulas and numbers are checked by the writer). */
-  function officeExpectedTexts(args: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  const push = (v: unknown) => { if (typeof v === 'string' && v.trim()) out.push(v); };
-  push(args.title);
-  for (const b of Array.isArray(args.blocks) ? args.blocks as Array<Record<string, unknown>> : []) {
-    push(b?.text);
-    for (const i of Array.isArray(b?.items) ? b.items as unknown[] : []) push(i);
-    for (const row of Array.isArray(b?.rows) ? b.rows as unknown[] : []) for (const c of Array.isArray(row) ? row : []) push(c);
-  }
-  for (const sh of Array.isArray(args.sheets) ? args.sheets as Array<Record<string, unknown>> : []) for (const row of Array.isArray(sh?.rows) ? sh.rows as unknown[] : []) for (const c of Array.isArray(row) ? row : []) push(c);
-  for (const sl of Array.isArray(args.slides) ? args.slides as Array<Record<string, unknown>> : []) { push(sl?.title); for (const b of Array.isArray(sl?.bullets) ? sl.bullets as unknown[] : []) push(b); }
-  return out.slice(0, 200);
-}
-
   async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string }): Promise<ToolExecutionResult> {
     const signal = ctx?.signal;
     if (call.name === 'create_office_document') {
+      // What was sent, before anything is made of it: the file is compared with this.
+      const sent = textsSent(call.arguments ?? {}, /\.xlsx$/i.test(String(call.arguments?.output ?? '')) ? ['name'] : []);
       const r = await runOffice(call, ctx?.cwd, signal);
       const raw = String(((call.arguments ?? {}) as Record<string, unknown>).output ?? '').trim();
       if (r.status === 'succeeded' && raw) { const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : ''; if (full && fs.existsSync(full)) ownIn(ctx?.correlationId ?? 'default').set(fileKey(full), { shown: false }); }
       // Verified completion: the saved file is opened again from disk, independently of the writer's own report.
       if (r.status === 'succeeded' && raw) {
         const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : '';
-        if (full) return { ...r, verification: await verifyOfficeFile(full, officeExpectedTexts((call.arguments ?? {}) as Record<string, unknown>)) };
+        const verification = full ? await verifyOfficeFile(full, sent) : null;
+        if (verification && !verification.ok) {
+          failedHere.add(fileKey(full));
+          return { ...r, status: 'failed', exitCode: 1, resultCategory: 'office_document_check_failed', verification, output: `PARTLY DONE: ${verification.detail}. The rest is saved in ${full}. Send the whole document again with these texts in it, under the same name.` };
+        }
+        if (verification) return { ...r, verification };
       }
       return r;
     }
@@ -1025,8 +1017,51 @@ export function officeContent(kind: OfficeKind, args: Record<string, unknown>): 
   const some = (v: unknown): v is unknown[] => Array.isArray(v) && v.length > 0;
   if (kind === 'docx') return some(args.blocks) ? normalizeDocBlocks(args.blocks) : { problem: 'a .docx needs "blocks", for example "blocks": [{"type": "heading", "text": "Our garden"}, {"type": "paragraph", "text": "..."}]' };
   if (kind === 'xlsx') return some(args.sheets) ? normalizeSheets(args.sheets) : { problem: 'a .xlsx needs "sheets", for example "sheets": [{"name": "Costs", "rows": [["Item", "Price"], ["Seeds", 12], ["Total", {"formula": "SUM(B2:B2)"}]]}]' };
-  if (some(args.slides)) return { slides: args.slides as SlideInput[] };
+  if (some(args.slides)) return normalizeSlides(args.slides, args.blocks);
   return (some(args.blocks) ? slidesFromBlocks(args.blocks) : null) ?? { problem: SLIDES_FORM };
+}
+
+/** What document blocks say, as the points of a slide: every text of them, a table row as one line. */
+function pointsOf(raw: unknown, without = ''): string[] | { problem: string } {
+  const normal = normalizeDocBlocks(raw);
+  if ('problem' in normal) return normal;
+  return normal.blocks.flatMap((b) => (b.type === 'table' ? (b.rows ?? []).map((r) => r.join(' | ')) : b.items ?? [String(b.text ?? '')])).filter((t) => t.trim() && t.trim().toLowerCase() !== without.trim().toLowerCase());
+}
+
+/**
+ * Slides as models really send them: the points under another name, as one text, or as the blocks of a document inside the slide
+ * (23 December 2026: five slides came that way and were saved with nothing but their titles). Blocks beside the slides are the
+ * title slide. Everything that was sent stands on a slide, or the call comes back.
+ */
+export function normalizeSlides(raw: unknown[], blocks?: unknown): { slides: SlideInput[] } | { problem: string } {
+  const slides: SlideInput[] = [];
+  for (const [i, entry] of raw.entries()) {
+    if (typeof entry === 'string') { slides.push({ title: entry }); continue; }
+    const s = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+    const where = `slide ${i + 1}`;
+    const title = [s.title, s.heading, s.name].find((v) => typeof v === 'string' && v.trim()) as string | undefined;
+    const bullets: string[] = [];
+    for (const v of [s.bullets, s.points, s.items, s.content, s.text, s.body, s.blocks]) {
+      if (v === undefined || v === null || v === '') continue;
+      const parts = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/\r?\n/).map((l) => l.replace(/^\s*(?:[-*•]|\d{1,3}[.)])\s+/, '')) : null;
+      if (!parts) return { problem: `${where}: its points must be a list of texts` };
+      const texts = parts.map((p) => (v === s.blocks ? null : itemText(p)));
+      if (!texts.includes(null)) { bullets.push(...texts.map(String).filter((t) => t.trim())); continue; }
+      const points = pointsOf(parts, title);
+      if ('problem' in points) return { problem: `${where}: ${points.problem}` };
+      bullets.push(...points);
+    }
+    if (!title && !bullets.length) return { problem: `${where} has no "title" and no "bullets"` };
+    slides.push({ title: title ?? '', ...(bullets.length ? { bullets } : {}), ...(typeof s.notes === 'string' && s.notes.trim() ? { notes: s.notes } : {}) });
+  }
+  if (!Array.isArray(blocks) || !blocks.length) return { slides };
+  const normal = normalizeDocBlocks(blocks);
+  if ('problem' in normal) return { problem: `"blocks" beside "slides": ${normal.problem}` };
+  const heading = normal.blocks.find((b) => b.type === 'heading')?.text ?? '';
+  const points = pointsOf(blocks, heading) as string[];
+  const same = slides.find((s) => s.title.trim().toLowerCase() === heading.trim().toLowerCase());
+  if (same) { const more = points.filter((p) => !(same.bullets ?? []).includes(p)); if (more.length) same.bullets = [...more, ...(same.bullets ?? [])]; } else slides.unshift({ title: heading, ...(points.length ? { bullets: points } : {}) });
+  return { slides };
 }
 
 /**

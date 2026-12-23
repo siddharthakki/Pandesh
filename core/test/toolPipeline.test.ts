@@ -57,7 +57,7 @@ describe('one way for every call', () => {
     expect(resultText('NOT DONE: NOT DONE: no text. ', true)).toBe('NOT DONE: no text. ');
     expect(resultText('the file is locked', true)).toBe('NOT DONE: the file is locked');
     expect(resultText('PARTLY DONE: 2 of 3 steps', true)).toBe('PARTLY DONE: 2 of 3 steps');
-    expect(resultText('Saved.', false, ['a was used'])).toBe('Saved.\n\n[Pandesh changed this call: a was used]');
+    expect(resultText('Saved.', false, ['a was used'])).toBe('Saved.\n\n[Pandesh about this call: a was used]');
     expect(problemText('a', { field: 'output', wrong: 'must end in .docx', right: 'a full path', example: { output: 'x.docx' } })).toBe('NOT DONE: "output": must end in .docx. Right: a full path. Example: a {"output":"x.docx"}. Nothing was done and no approval was asked.');
   });
 });
@@ -152,7 +152,7 @@ describe('on the real turn', () => {
     expect(turn.approvals).toHaveLength(0);
     expect(cap.calls).toHaveLength(0);
     expect(turn.toolRows.map((r) => `${r.toolName}:${r.status}`)).toEqual(['read_file:succeeded']);
-    expect(results(turn)[0]).toMatch(/North[\s\S]*812[\s\S]*\[Pandesh changed this call: the user asked a question/);
+    expect(results(turn)[0]).toMatch(/North[\s\S]*812[\s\S]*\[Pandesh about this call: the user asked a question/);
     // One model call for the step and one for the answer: no round is spent on a refusal.
     expect(turn.modelCalls).toHaveLength(2);
   }, 60_000);
