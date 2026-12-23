@@ -42,7 +42,7 @@ export function colorWord(color: string, german: boolean): string {
 }
 
 const PICTURE_NOUN = String.raw`(?:photos?|fotos?|pictures?|pics?|images?|snapshots?|selfies?|bild(?:e?s|er|ern)?|aufnahmen?|fotografien?)(?!\.\w)`;
-const PICTURE_FILE = /(?:"[^"<>|?*\n]+\.(?:png|jpe?g|webp|bmp|gif|tiff?|heic|avif)"|[^\s"'<>|?*,;]+\.(?:png|jpe?g|webp|bmp|gif|tiff?|heic|avif))(?![\w.])/i;
+const PICTURE_FILE = /(?:"[^"<>|?*\n]+\.(?:png|jpe?g|webp|bmp|gif|tiff?|heic|avif)"|[^\s"'<>|?*,;]+\.(?:png|jpe?g|webp|bmp|gif|tiff?|heic|avif))(?!\w|\.\w)/i;
 /** A file name that says where a result should go ("save it as lighthouse.png"), not which picture is meant. */
 const OUTPUT_NAME = /\b(?:as|named|called|to|als|namens|nach|unter)\s+(?:the\s+file\s+)?$/i;
 /** "a picture of", "ein Bild von": something new is wanted. */
@@ -65,7 +65,7 @@ export function namesAPicture(text: string): boolean {
 
 /** Everything around the wish itself: "can you please", "kannst du mir bitte", thanks, and where the thing is ("in this photo"). */
 function core(text: string): string {
-  const where = new RegExp(String.raw`\s*\b(?:in|on|from|of|out of|inside|im|in|auf|aus|vom|von|bei|am)\s+(?:(?:this|that|the|my|our|his|her|their|attached|dies\w*|das|dem|den|der|mein\w*|unser\w*|angehängt\w*)\s+)?(?:(?!(?:and|und|in|on|from|of|to|im|auf|aus|von|vom|bei|am)\b)[\p{L}-]+\s+){0,2}?(?:(?:"[^"]+"|[^\s"']+)\.(?:png|jpe?g|webp|bmp|gif|tiff?|heic|avif)|${PICTURE_NOUN}(?![\p{L}]))`, 'giu');
+  const where = new RegExp(String.raw`\s*\b(?:in|on|from|of|out of|inside|im|in|auf|aus|vom|von|bei|am)\s+(?:(?:this|that|the|my|our|his|her|their|attached|dies\w*|das|dem|den|der|mein\w*|unser\w*|angehängt\w*)\s+)?(?:(?!(?:and|und|in|on|from|of|to|im|auf|aus|von|vom|bei|am)\b)[\p{L}-]+\s+){0,2}?(?:(?:${PICTURE_NOUN}\s+)?(?:"[^"]+"|[^\s"']+)\.(?:png|jpe?g|webp|bmp|gif|tiff?|heic|avif)|${PICTURE_NOUN}(?![\p{L}]))`, 'giu');
   return text.replace(/\s+/g, ' ').trim()
     .replace(/^(?:(?:hey|hi|hello|hallo|ok|okay|so)\b[,!]?\s*)?(?:pandesh[,!]?\s*)?/i, '')
     .replace(/^(?:please|bitte)[,]?\s+/i, '')
@@ -99,7 +99,13 @@ export function pictureEdit(text: string, hasPicture = false): PictureEdit | nul
   }
   if (NEW_PICTURE.test(full) && !pictureFileIn(full) && !/\b(?:this|attached|my|dies\w*|angehängt\w*|mein\w*)\s+(?:[\p{L}-]+\s+){0,2}(?:photo|foto|picture|image|bild)/iu.test(full)) return null;
   if (/\b(?:slide ?shows?|videos?|animat\w*|diashow)\b/i.test(full)) return null;
-  const t = first(core(full)); const color = String.raw`(?:(?:to|into|in|zu|auf)\s+)?(?:a\s+|ein\w*\s+)?(${COLOR_WORD})`;
+  // The wish may stand in any sentence ("I want to sell this. Can you put it on white?"); one about another kind of file is none.
+  const read = full.split(/(?<=[.!?])\s+/).filter((s) => !/[\w-]\.(?!(?:png|jpe?g|webp|bmp|gif|tiff?|heic|avif)\b)[a-z][a-z0-9]{1,4}(?![\w.])/i.test(s)).map((s) => readEdit(first(core(s)), about || hasPicture));
+  return read.find((e) => e && e.op !== 'other') ?? read.find(Boolean) ?? null;
+}
+
+function readEdit(t: string, aPicture: boolean): PictureEdit | null {
+  const color = String.raw`(?:(?:to|into|in|zu|auf)\s+)?(?:a\s+|ein\w*\s+)?(${COLOR_WORD})`;
   let m: RegExpExecArray | null;
   // --- the background as a whole
   if (BACKGROUND.test(t)) {
@@ -127,7 +133,7 @@ export function pictureEdit(text: string, hasPicture = false): PictureEdit | nul
   // --- one thing gone
   m = /^(?:remove|delete|erase|get rid of|edit out|photoshop out|take out|take away|crop out)\s+(.+?)(?:\s+(?:away|out))?$/i.exec(t) ?? /^(?:take|edit)\s+(.+?)\s+(?:out|away)$/i.exec(t) ?? /^(?:entfern\w*|lösch\w*|retuschier\w*)\s+(.+?)(?:\s+(?:raus|heraus|weg))?$/i.exec(t) ?? /^(?:mach\w*|nimm|nehm\w*|schaff\w*)\s+(.+?)\s+(?:weg|raus|heraus|fort)$/i.exec(t) ?? /^(.+?)\s+(?:entfernen|löschen|wegmachen|rausnehmen|herausnehmen|wegretuschieren|retuschieren)$/i.exec(t) ?? /^(.+?)\s+(?:soll|muss)\s+(?:weg|raus|verschwinden)$/i.exec(t);
   if (m) { const what = thing(m[1]); return what ? { op: 'remove', thing: what } : { op: 'other' }; }
-  return /\b(?:make|change|edit|adjust|add|put|turn|paint|colou?r|dye|färb\w*|retouch|fix|improve|brighten|darken|crop|rotate|mach\w*|änder\w*|bearbeit\w*|füg\w*|setz\w*|verbesser\w*|aufhell\w*|hell\w* .* auf|dreh\w*)\b/i.test(t) && (about || hasPicture) ? { op: 'other' } : null;
+  return /\b(?:make|change|edit|adjust|add|put|turn|paint|colou?r|dye|färb\w*|retouch|fix|improve|brighten|darken|crop|rotate|mach\w*|änder\w*|bearbeit\w*|füg\w*|setz\w*|verbesser\w*|aufhell\w*|hell\w* .* auf|dreh\w*)\b/i.test(t) && aPicture ? { op: 'other' } : null;
 }
 
 /** A new picture asked for in German. English is recognised by the window's own rule. */

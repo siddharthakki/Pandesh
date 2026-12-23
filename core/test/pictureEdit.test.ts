@@ -110,7 +110,7 @@ describe('removing a background', () => {
   it('answers in German, puts a plain colour behind when asked, and never overwrites', async () => {
     says('Mach den Hintergrund von box.png bitte weiß'); fs.writeFileSync(path.join(folder, 'box-einfarbiger-hintergrund.png'), 'mine'); const r = await call('picture_remove_background', { picture: 'box.png', color: 'white' });
     expect(r.output).toContain('Hintergrund ist jetzt einfarbig'); expect(files()).toContain('box-einfarbiger-hintergrund-2.png'); expect(fs.readFileSync(path.join(folder, 'box-einfarbiger-hintergrund.png'), 'utf8')).toBe('mine');
-    const q = decodePng(fs.readFileSync(path.join(folder, 'box-einfarbiger-hintergrund-2.png')))!; expect([...q.data.subarray(0, 4)]).toEqual([244, 244, 242, 255]);
+    const q = decodePng(fs.readFileSync(path.join(folder, 'box-einfarbiger-hintergrund-2.png')))!; expect([...q.data.subarray(0, 4)]).toEqual([255, 255, 255, 255]);
   });
   it('says so and keeps nothing when nothing stands out', async () => { comfy.mask = (p) => maskPixels(new Uint8Array(p.width * p.height).fill(255), p.width, p.height); const r = await call('picture_remove_background', { picture: 'box.png' }); expect(r.status).toBe('failed'); expect(r.output).toMatch(/^Not done/); expect(files()).toEqual(['box.png']); });
   it('names what is missing, in plain words', async () => {

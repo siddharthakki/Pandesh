@@ -39,6 +39,13 @@ describe('what is refused', () => {
 });
 
 describe('words around it', () => {
+  it('the wish may stand in any sentence, and a file name may end one', () => {
+    expect(pictureEdit('This is for my shop. Could you put the shoe in shoe.jpg on a plain white background?')).toMatchObject({ op: 'cutout', color: '#f4f4f2' });
+    expect(pictureEdit('Remove the cable from desk.png.')).toEqual({ op: 'remove', thing: 'cable' }); expect(pictureFileIn('Entferne den Eimer aus hof.jpg.')).toBe('hof.jpg');
+    expect(pictureEdit('Das Foto hof.jpg ist fast gut. Nur der Eimer soll weg.')).toEqual({ op: 'remove', thing: 'Eimer' });
+    expect(pictureEdit('Get rid of the hose in the picture yard.jpg')).toEqual({ op: 'remove', thing: 'hose' }); expect(pictureEdit('Mach auf dem Bild hof.jpg die Bank grün')).toMatchObject({ op: 'recolor', thing: 'Bank' });
+    expect(pictureEdit('I like the photo hof.jpg. Now make the header in style.css blue.')?.op ?? 'none').not.toBe('recolor');
+  });
   it('names a colour in words, never as a number', () => { expect([colorWord('#2a8f3c', false), colorWord('#2a8f3c', true), colorWord('#1b2f6b', false), colorWord('#1b2f6b', true), colorWord('#123456', true)]).toEqual(['green', 'grün', 'navy', 'dunkelblau', '#123456']); });
   it.each(['Mach dir ein Bild von der Lage', 'Ich will mir erst ein Bild vom Projekt machen', 'Wie macht man ein Bild von Sternen?', 'Er macht sich ein gutes Bild davon'])('"%s" asks for no picture', (t) => expect(germanNewPicture(t)).toBeNull());
   it('"Mach mir ein Bild von ..." does', () => expect(germanNewPicture('Mach mir ein Bild von einem Leuchtturm')).toMatchObject({ prompt: 'Leuchtturm', count: 1 }));

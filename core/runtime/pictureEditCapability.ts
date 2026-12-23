@@ -112,7 +112,9 @@ export function createPictureEditAdapter(options: PictureEditOptions): GovernedC
         if (!m.ok) return fail(say(`Not done: ${m.reason}. The picture is unchanged.`, `Nicht erledigt: ${m.reason}. Das Bild ist unverändert.`), 'picture_edit_failed');
         const s = share(m.mask);
         if (s < 0.002 || s > 0.97) return fail(say('Not done: nothing stands out clearly from the background in this picture, so I would have cut the wrong thing.', 'Nicht erledigt: Auf diesem Bild hebt sich nichts klar vom Hintergrund ab, ich hätte das Falsche ausgeschnitten.'), 'picture_no_subject');
-        mask = m.mask; const plain = text(a.color) ? colorOf(text(a.color)) : null; result = cutOut(p, mask, plain ?? undefined);
+        mask = m.mask; const wanted = text(a.color) ? colorOf(text(a.color)) : null;
+        // A white thing is a shade off white; a white background is pure white, as shops ask for.
+        const plain = wanted === colorOf('white') ? '#ffffff' : wanted === colorOf('black') ? '#000000' : wanted; result = cutOut(p, mask, plain ?? undefined);
       } else {
         const found = await outline(deps, ready.info, p, thing, look!, ctx.signal);
         if (!found.ok) return fail(say(`Not done: I see ${thing ? `"${thing}"` : 'it'}, but ${found.reason}. The picture is unchanged.`, `Nicht erledigt: Ich sehe ${thing ? `„${thing}“` : 'es'}, aber der Umriss ließ sich nicht sauber finden (${found.reason}). Das Bild ist unverändert.`), found.missing ? 'comfyui_missing_model' : 'picture_outline_failed');
