@@ -48,13 +48,35 @@ const INTO = new RegExp(`(?<![\\p{L}\\p{N}])(${LIST})\\s+(?:into|to|nach|in(?=\\
 const SOURCE_AFTER = new RegExp(`\\b(?:folder|directory|ordner|verzeichnis)\\s+${N}`, 'giu');
 const SOURCE_BEFORE = new RegExp(`${N}\\s+(?:folder|directory)\\b`, 'giu');
 
+/** Folder names that say by themselves which files belong there, when the request sorts "by type" and lists no endings (2026-12-23: "into folders by type: Pictures, Music, Videos and Texts"). */
+const KINDS: ReadonlyArray<[RegExp, string]> = [
+  [/^(?:pictures?|images?|photos?|bilder|fotos?)$/, 'png, jpg, jpeg, gif, bmp, webp, tif, tiff, svg, heic'],
+  [/^(?:music|audio|songs?|sounds?|musik)$/, 'mp3, wav, flac, ogg, m4a, aac, wma'],
+  [/^(?:videos?|movies?|films?|filme)$/, 'mp4, mkv, mov, avi, wmv, webm'],
+  [/^(?:texts?|text files|texte|textdateien)$/, 'txt, md'],
+  [/^(?:spreadsheets?|tables?|tabellen)$/, 'xls, xlsx, xlsm, ods, csv'],
+  [/^(?:presentations?|slides|präsentationen)$/, 'ppt, pptx, odp'],
+  [/^(?:archives?|archive|zips?)$/, 'zip, rar, 7z, tar, gz'],
+];
+const BY_TYPE = /(?<!\p{L})(?:(?:into|in|nach)\s+(?:sub)?(?:folders|ordnern?|unterordnern?)\s+)?(?:by|nach)\s+(?:file\s*|datei)?typ(?:e|en)?\s*[:,(]?\s*(?:into\s+|in\s+)?((?:["'`]?[\p{L}-]+(?:\s+files)?["'`]?)(?:\s*(?:,\s*(?:and|und)?|\s(?:and|und|&))\s+["'`]?[\p{L}-]+(?:\s+files)?["'`]?)+)\)?(?=\s*(?:[.!;\n]|$))/iu;
+/** The same request with the endings written out, so that the one rule below reads it. A name that is not plain leaves the request as it is. */
+function withEndings(text: string): string {
+  const m = BY_TYPE.exec(text); if (!m) return text;
+  const names = m[1].split(/\s*,\s*(?:and\s+|und\s+)?|\s+(?:and|und|&)\s+/iu).map((n) => n.replace(/["'`]/g, '').trim()).filter(Boolean);
+  const kinds = names.map((n) => KINDS.find(([re]) => re.test(n.toLowerCase()))?.[1]);
+  if (names.length < 2 || kinds.some((k) => !k)) return text;
+  const listed = `${text.slice(0, m.index)}into ${names.map((n, i) => `"${n}" (${kinds[i]})`).join(', ')}${text.slice(m.index + m[0].length)}`;
+  // "the files in Messy": the one place named before is the source.
+  return listed.replace(/(\b(?:files|dateien)\s+(?:in|from|aus|im|von)\s+)(?!(?:the|this|my|dem|der|den|diesem)\b|(?:folder|directory|ordner|verzeichnis)\b)(["'`]?[\p{L}\p{N}_-]+["'`]?)(?=\s+into\s+")/iu, '$1folder $2');
+}
+
 /** What Core itself wraps around an item's text is not the request. */
 const asked = (text: string) => text.replace(/^(?:List item|Mission step) \d+ of \d+ \(run \w+\)\.\s*/, '').split('\nDo only this item.')[0];
 const typesOf = (list: string) => list.replace(/\b(?:files?|dateien)\b/gi, ' ').split(/[,/&\s]+|\b(?:and|und|or|oder)\b/i).map((w) => w.trim().replace(/^\*?\./, '').toLowerCase()).filter(Boolean);
 
 /** The sorting rule of a plain request, or null for everything that is not understood completely. */
 export function plainSortOf(request: string | null | undefined): PlainSort | null {
-  let text = asked(String(request ?? '')).replace(UNCHANGED, ' ').replace(/\bdone when:/gi, '. ');
+  let text = withEndings(asked(String(request ?? ''))).replace(UNCHANGED, ' ').replace(/\bdone when:/gi, '. ');
   const folders = new Map<string, Set<string>>(); let bad = false;
   const take = (re: RegExp, name: (m: RegExpMatchArray) => string | undefined, list: (m: RegExpMatchArray) => string) => {
     text = text.replace(re, (...a) => {

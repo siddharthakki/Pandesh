@@ -101,11 +101,24 @@ const LIVE = new RegExp([
 const NOT_SO = /\b(?:not|never|won['’]t|doesn['’]t|don['’]t|cannot|can['’]t|nicht|kein\p{L}*)\b/iu;
 export const saysItRecalculates = (sentence: string): boolean => LIVE.test(sentence) && !NOT_SO.test(sentence) && !/\?\s*$/.test(sentence);
 
+/** The workbook the sentences are about: the one the reply names, otherwise the last one made. */
+const meant = (reply: string, files: readonly string[]): string => { const named = files.filter((f) => reply.toLowerCase().includes((f.split(/[\\/]/).pop() ?? '').toLowerCase())); return (named.length ? named : files).at(-1)!; };
+const liveSentences = (reply: string): string[] => reply.split('\n').flatMap((l) => l.split(/(?<=[.!?])\s+/)).filter(saysItRecalculates);
+
+export interface SheetGap extends RecalcFinding { file: string; sentence: string }
+/** While the turn can still put it right: the first sentence that promises more than the workbook does. Null when all are true. */
+export async function sheetGapOf(reply: string, files: readonly string[]): Promise<SheetGap | null> {
+  const sentences = files.length ? liveSentences(reply) : []; if (!sentences.length) return null;
+  const file = meant(reply, files); let sheets: SheetRows[]; try { sheets = await readSheets(file); } catch { return null; }
+  for (const sentence of sentences) { const gap = recalcGap(sheets, sentence); if (gap) return { ...gap, file, sentence: sentence.trim().slice(0, 200) }; }
+  return null;
+}
+
 /** Each such sentence about a workbook of this turn, checked; a false one is replaced by what is so. */
 export async function withholdRecalcClaims(reply: string, files: readonly string[]): Promise<{ text: string; withheld: string[] }> {
-  const sentences = reply.split('\n').flatMap((l) => l.split(/(?<=[.!?])\s+/)).filter(saysItRecalculates);
+  const sentences = liveSentences(reply);
   if (!files.length || !sentences.length) return { text: reply, withheld: [] };
-  const named = files.filter((f) => reply.toLowerCase().includes((f.split(/[\\/]/).pop() ?? '').toLowerCase())); const file = (named.length ? named : files).at(-1)!;
+  const file = meant(reply, files);
   let sheets: SheetRows[]; try { sheets = await readSheets(file); } catch { return { text: reply, withheld: [] }; }
   let text = reply; const withheld: string[] = [];
   for (const sentence of sentences) {

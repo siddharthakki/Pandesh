@@ -247,6 +247,7 @@ import { environmentBlockOf, stepFailedTwice, CLOUD_OFFER_DECLINED_REPLY, classi
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
+import { sheetGapOf } from './sheetRecalc';
 import { orderedSort, sortFor, sortProof, SortWatch } from './sortRule';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { needsPriceSearch } from './priceSearchNeed';
@@ -9573,6 +9574,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       return { watched: watchedFiles, workspace: selectedWorkspace, turnStartMs: startTime, conversationId, confirmed: [...written, ...movedThisTurn], touched };
     };
     const filesLost = () => { const p = fileProof(); return p ? lostLines(requestText, p) : null; };
+    const workbooksMade = (): string[] => toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f));
     const lookNow = async (): Promise<TurnNow> => {
       const local = cloudTarget ? null : selectedWorkspace; // what is on this PC is not told to a cloud model
       const writes = missionStartedThisTurn || Boolean(planNeverStarted) || agentScope?.agentId === 'reviewer';
@@ -9585,6 +9587,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const lastCall = modelCalls[modelCalls.length - 1];
       const block = permissionBlockOf(db, attemptId);
       const lacks = didRealWork() ? null : environmentBlockOf(db, attemptId);
+      const sheetGap = local ? await sheetGapOf(finalReply, workbooksMade()) : null;
       return {
         requestText, reply: finalReply, incomplete: isIncompleteReply(finalReply, isPublicResearch), calls: toolCallsRecorded,
         offers: (name) => tools.some((t) => t.name === name),
@@ -9604,7 +9607,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           ...(problems.length ? [`your reply suggests commands that cannot work as written (${problems.join('; ')}); give commands that do work, checked against the files`] : []),
         ] : [],
         plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText) : [], copied: local ? copiedValues(local, requestText, diffsOf(toolCallsRecorded)) : [], lost: local && didRealWork() ? filesLost() : null, tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
-        claimedFiles: local ? claimedButMissing(finalReply, toolCallsRecorded, local) : [], pages,
+        claimedFiles: local ? claimedButMissing(finalReply, toolCallsRecorded, local) : [], pages, sheetGap,
       };
     };
     // One trial per change of the code; a card that was declined is not shown a second time.
@@ -10221,7 +10224,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const fitted = await fitReply(finalReply, {
         requestText, asked: [requestText, ctx.currentMessage ?? '', askedPrompt], calls: toolCallsRecorded, textOnly: chatTextOnlyRequest, files: proof,
         outward: { proved: leftThisPc, asked: aboutSending([requestText, ctx.currentMessage ?? '']), attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
-        workbooks: toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f)),
+        workbooks: workbooksMade(),
         tools: succeeded,
         actions: { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope },
         abilities: signal?.aborted ? null : selfAssessment ?? null,

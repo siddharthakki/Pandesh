@@ -165,6 +165,6 @@ export class FileActions {
       },
     }).finally(() => { this.grant = null; });
     const ok = report.state === 'done';
-    return { content: [{ type: 'text', text }], details: { success: ok, progressed: report.steps.some((s) => s.state === 'done' && !s.earlier), steps: report.steps.map((s) => ({ label: s.label, state: s.state })) }, ...(ok ? {} : { isError: true as const }) };
+    return { content: [{ type: 'text', text }], details: { success: ok, partsRecorded: true, progressed: report.steps.some((s) => s.state === 'done' && !s.earlier), steps: report.steps.map((s) => ({ label: s.label, state: s.state })) }, ...(ok ? {} : { isError: true as const }) };
   }
 }
