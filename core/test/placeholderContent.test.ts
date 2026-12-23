@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { documentWords, placeholdersIn, wantsOnlyAPdf } from '../runtime/placeholderContent';
+import { fillToday, documentWords, placeholdersIn, wantsOnlyAPdf } from '../runtime/placeholderContent';
 
 describe('a scaffold is not content', () => {
   it('finds it in a list, a letter and an Office call, in English and German', () => {
@@ -18,5 +18,22 @@ describe('a scaffold is not content', () => {
   it('a PDF needs no Office file on the way', () => {
     for (const ask of ['Make a shopping list as a PDF', 'Speichere mir die Liste als PDF', 'I need a printable checklist, save it as D:\\x\\list.pdf']) expect(wantsOnlyAPdf(ask), ask).toBe(true);
     for (const ask of ['Make a Word file and a PDF of it', 'Export this spreadsheet as PDF', 'Create a report.docx and report.pdf', 'Write a report']) expect(wantsOnlyAPdf(ask), ask).toBe(false);
+  });
+});
+
+describe('the place for today\'s date', () => {
+  const now = new Date(2026, 11, 23, 9);
+  const at = (text: string, request = 'Write the letter to the landlord.') => { const r = fillToday({ output: '[Date].docx', blocks: [{ type: 'paragraph', text }] }, request, now); return r && (r.args.blocks as Array<{ text: string }>)[0].text; };
+  it('is filled in the language it is written in', () => {
+    expect(at('[Aktuelles Datum]')).toBe('23. Dezember 2026');
+    expect(at('Birkenstraße 8\n[Aktuelles Datum einfügen]')).toBe('Birkenstraße 8\n23. Dezember 2026');
+    expect(at("Berlin, [Today's Date]")).toBe('Berlin, 23 December 2026');
+    expect(at('[Date]')).toBe('23 December 2026');
+  });
+  it('is not taken for another date, a template, or a file name', () => {
+    expect(at('Please repair it by [Date].')).toBeNull();
+    expect(at('[Current date]', 'Make me a template for a letter.')).toBeNull();
+    expect(fillToday({ output: '[Date].docx', blocks: [{ text: '[Date]' }] }, 'a letter', now)?.args.output).toBe('[Date].docx');
+    expect(at('Dear Ms Seidel')).toBeNull();
   });
 });

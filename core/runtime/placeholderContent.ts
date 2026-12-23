@@ -27,6 +27,21 @@ export function placeholdersIn(text: string, request: string): string[] {
   return [...new Set(found)].filter((f) => !asked.toLowerCase().includes(f.toLowerCase())).slice(0, 4);
 }
 
+const TODAY_HOLE = /\[\s*(?:insert\s+|enter\s+)?(?:(?:today'?s|current)\s+date|(?:aktuelles|heutiges)\s+datum)(?:\s+(?:here|hier|einfügen|eintragen|einsetzen))?\s*\]/gi;
+/** "[Date]" says today only where it stands alone on its line, as at the top of a letter. */
+const DATE_LINE = /^([ \t]*)\[\s*(?:date|datum)(?:\s+(?:here|hier|einfügen|eintragen|einsetzen))?\s*\]([ \t]*)$/gim;
+
+/** The arguments with the holes for today's date filled, and the date; null when there is none or the person asked for a scaffold. */
+export function fillToday(args: Record<string, unknown>, request: string, now = new Date()): { args: Record<string, unknown>; date: string } | null {
+  if (WANTED.test(String(request ?? ''))) return null;
+  let date = '';
+  const put = (hole: string): string => (date = new Intl.DateTimeFormat(/datum/i.test(hole) ? 'de-DE' : 'en-GB', { day: 'numeric', month: 'long', year: 'numeric' }).format(now));
+  const walk = (v: unknown): unknown => typeof v === 'string' ? v.replace(TODAY_HOLE, put).replace(DATE_LINE, (hole, before: string, after: string) => `${before}${put(hole)}${after}`)
+    : Array.isArray(v) ? v.map(walk) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v;
+  const filled = Object.fromEntries(Object.entries(args).map(([k, v]) => [k, /^(?:find|output|filePath|path)$/.test(k) ? v : walk(v)]));
+  return date ? { args: filled, date } : null;
+}
+
 /** The words of a new document a tool call would write, one per line; null for a call that writes none. */
 export function documentWords(tool: string, args: Record<string, unknown>): string | null {
   if (tool === 'export_document_pdf') return typeof args.markdown === 'string' ? args.markdown : null;

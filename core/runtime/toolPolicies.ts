@@ -18,7 +18,7 @@ import { officeKindOf } from './officeDocuments';
 import { asksOnlyAbout } from './officeLook';
 import { blocksToMarkdown, contentToCsv, docxToMarkdown } from './officeMarkdown';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorShellBypassRefusal } from './operatorCapability';
-import { PDF_IN_ONE_CALL, PLACEHOLDER_ONLY, wantsOnlyAPdf } from './placeholderContent';
+import { fillToday, PDF_IN_ONE_CALL, PLACEHOLDER_ONLY, wantsOnlyAPdf } from './placeholderContent';
 import { earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal, unreadEarlierWrite } from './replayGuard';
 import { filesChanged, limitAgainst, namedInCommand, type FileTarget } from './statedLimits';
 import type { Args, PipelineCall, Policy, Verdict } from './toolPipeline';
@@ -213,6 +213,11 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
   // A scheduled run IS the routine (live run: it created a duplicate schedule instead of writing the file).
   { id: 'scheduled-run-does-the-work', event: 'schedule_from_scheduled_run_refused', tools: ['schedule_task'], decide: (_call, turn) => refuse(turn.scheduledRun()
     ? 'NOT DONE (refused by Pandesh Core): this is a scheduled run. Do the task itself now with the file and other tools; creating or changing schedules is not part of a scheduled run, and the schedule already exists.' : null) },
+  // Pandesh knows what day it is: a letter is not saved with "[current date]" in it.
+  { id: 'todays-date', event: 'date_filled_in', tools: ['create_office_document', 'export_document_pdf', 'create_note'], decide: ({ args }, turn) => {
+    const filled = fillToday(args, turn.requestText);
+    return filled && { kind: 'args', args: filled.args, note: `the place for today's date was filled with ${filled.date}` };
+  } },
   // Matched on the file name: the model rewords the instruction, so the exact path is rarely in it.
   { id: 'scheduled-work-not-now', event: 'scheduled_work_done_now_refused', tools: ['write_file', 'edit_file'], decide: ({ args }, turn) => {
     const name = base(fileOf(args)).toLowerCase();
