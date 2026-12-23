@@ -128,6 +128,8 @@ export interface PiHarnessOptions {
   files?: Record<string, string>;
   /** Conversation mode and tool policy; production's desktop default is baat_kar + confirm-mutations. */
   mode?: 'baat_kar' | 'saath_kar';
+  /** A real model server instead of the scripted one (scripts/isolated-desktop, inside the sandbox). No test in the suite sets it. */
+  realModel?: { url: string; model: string };
   /** Wait this long (ms) for a turn before the test fails (default 60 s). */
   turnTimeoutMs?: number;
 }
@@ -201,6 +203,8 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
   shared.script = options.script ?? (() => ({ text: 'ok' }));
   shared.generate = options.generate;
   active += 1;
+  if (options.realModel) process.env.KARKEDIKHA_OLLAMA_URL = options.realModel.url;
+  const modelName = options.realModel?.model ?? 'fake-model';
   // Imported only now: the engine reads the model server's address when its module loads.
   const { RuntimeExecutor: Executor } = await import('../../runtime/executor');
   const { startApiServer } = await import('../../api/server');
@@ -218,7 +222,7 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
   let governed: GovernedCapabilityRegistry | undefined;
   if (options.capabilities?.length) { governed = new GovernedCapabilityRegistry(); for (const c of options.capabilities) governed.register(c); }
   // No `backend`: the production fork (executor.ts selectEngine -> runPiAgentLoop) is taken, not the legacy loops.
-  const executor = new Executor(db, broadcaster, { defaultModel: 'fake-model', dataDir: dir, defaultWorkingDirectory: workspace, ...(governed ? { governedCapabilities: governed } : {}) });
+  const executor = new Executor(db, broadcaster, { defaultModel: modelName, dataDir: dir, defaultWorkingDirectory: workspace, ...(governed ? { governedCapabilities: governed } : {}) });
   const api: RunningApiServer = await startApiServer({
     db, token: TOKEN, broadcaster, dataDir: dir, executor, onShutdown: () => {},
     coreInfo: () => ({ coreVersion: '0.1.0', apiVersion: 1, instanceId: 'pi-harness', startedAt: new Date().toISOString(), nodeVersion: process.version, electronVersion: null, dataDir: dir }),
@@ -232,7 +236,7 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
       appendMessage(db, conv.id, { role: 'user', content: text, actor: 'user' });
       const { attempt } = submitRequest(db, {
         clientId: 'desktop', currentMessage: text, requestedMode: options.mode ?? 'baat_kar', conversationId: conv.id, workspaceRoot: workspace,
-        requestedProvider: 'ollama', selectedProvider: 'ollama', selectedModel: 'fake-model', toolPermissionPolicy: { profile: 'confirm-mutations' },
+        requestedProvider: 'ollama', selectedProvider: 'ollama', selectedModel: modelName, toolPermissionPolicy: { profile: 'confirm-mutations' },
         capability: { hasWorkspace: true, gitCapable: false }, correlationId: `c-${Math.random()}`,
       } as Parameters<typeof submitRequest>[1]);
       return { attemptId: attempt.id, conversationId: conv.id, running: executor.execute(attempt.id) };
