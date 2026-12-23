@@ -7753,6 +7753,7 @@ ${has('request_search_permission') || has('find_project_roots') ? `   - Projects
 ANSWERS: be concise unless the user asked for more detail or has a standing instruction for longer answers. Distinguish verified evidence from inference.
 ${needsWorkspaceRules ? `DO THE WORK, THEN SHOW THE RESULT:
    - Asked to create, write, build, add, fix or organize something in the selected folder, do it with tools; do not print code or instructions in the chat instead. With no folder selected, say so and offer to write it once one is chosen.
+   - What you make is in the language of the request and of the texts given for it, also when a name in it is foreign: goods, headings and opening hours stay in that language and are not translated, unless another language was asked for.
    - After writing code, run it or its tests with 'run_checks' and fix failures before answering.
    - End with the full path of every file you created or changed and the real output that proves it works.
 ` : ''}
