@@ -144,6 +144,28 @@ describe('changing one thing', () => {
   it('does not use an outline that does not fit the thing, and names the model that would find it', async () => { comfy.mask = (p) => { const m = new Uint8Array(p.width * p.height); for (let i = 0; i < 40; i++) m[i] = 255; return maskPixels(m, p.width, p.height); }; const r = await call('picture_change', { picture: 'box.png', change: 'recolor', thing: 'box', to: 'blue' }); expect(r.output).toMatch(/sam3\.1_multiplex_fp16\.safetensors, 1\.75 GB/); expect(files()).toEqual(['box.png']); });
   it('uses SAM 3 by the word as soon as it is there', async () => { comfy.models.ckpt.push('sam3.1_multiplex_fp16.safetensors'); await call('picture_change', { picture: 'box.png', change: 'recolor', thing: 'Kiste', to: 'grün' }); expect(comfy.prompts[0]['3'].inputs.text).toBe('red box'); expect(comfy.prompts[0]['4'].class_type).toBe('SAM3_Detect'); expect(files()).toHaveLength(2); });
   it('says when the thing is not in the picture', async () => { seen = { ...BOX, found: false }; expect((await call('picture_change', { picture: 'box.png', change: 'remove', thing: 'giraffe' })).output).toMatch(/I don't see "giraffe"/); expect(comfy.prompts).toHaveLength(0); });
+  describe('when the model of the chat does not see the thing (a lemon, everyday run 2026-12-23)', () => {
+    const NONE = { found: false, of_person: null, person: false };
+    /** Two models on the PC: the first one is asked unless it is ruled out. */
+    const two = (answers: Record<string, unknown>, asked: string[] = []) => ({ asked, inspectImage: async (a: { question: string; not?: readonly string[] }) => {
+      const model = Object.keys(answers).find((m) => !a.not?.includes(m));
+      if (!model) return { ok: false as const, reason: 'no other installed local model can read images' };
+      const things = /Which things/.test(a.question); asked.push(`${model}${things ? ' lists' : ''}`);
+      return { ok: true as const, model, text: JSON.stringify(things ? { things: [/German/.test(a.question) ? 'rote Kiste' : 'red box', 'floor', 'floor'] } : answers[model]) };
+    } });
+    const ask = { picture: 'box.png', change: 'recolor', thing: 'lemon', to: 'blue' };
+    it('one other model is asked, once, and its place is used', async () => {
+      const t = two({ big: NONE, small: BOX, third: BOX }); const r = await call('picture_change', ask, adapter({ inspectImage: t.inspectImage }));
+      expect(r.status).toBe('succeeded'); expect(t.asked).toEqual(['big', 'small']);
+    });
+    it('neither sees it: the person is told what is visible, and no third model is asked', async () => {
+      const t = two({ big: NONE, small: NONE, third: BOX }); const r = await call('picture_change', ask, adapter({ inspectImage: t.inspectImage }));
+      expect(r.output).toMatch(/I don't see "lemon"[^]*What I do see: red box, floor\. Is it one of these\?[^]*unchanged/); expect(t.asked).toEqual(['big', 'small', 'small lists']); expect(files()).toEqual(['box.png']);
+      says('Mach die Zitrone in box.png blau'); expect((await call('picture_change', ask, adapter({ inspectImage: t.inspectImage }))).output).toMatch(/Zu sehen ist: rote Kiste, floor/);
+    });
+    it('with one model only it answers as before, with the list', async () => { const t = two({ big: NONE }); expect((await call('picture_change', ask, adapter({ inspectImage: t.inspectImage }))).output).toMatch(/What I do see: red box/); expect(t.asked).toEqual(['big', 'big lists']); });
+    it('a person that the first one saw still counts', async () => { const t = two({ big: { ...NONE, of_person: true, person: true }, small: BOX }); const r = await call('picture_change', ask, adapter({ inspectImage: t.inspectImage })); expect(r.output).toMatch(/don't change the clothes/); expect(files()).toEqual(['box.png']); });
+  });
   it('refuses a picture that changed after the card', async () => {
     const a = adapter(); const args = await a.prepare!('picture_remove_background', { picture: 'box.png' }, { correlationId: conv, cwd: folder }); fs.writeFileSync(path.join(folder, 'box.png'), encodePng({ ...photo(), data: Buffer.alloc(W * H * 4, 200) }));
     expect((await a.run({ id: 'x', name: 'picture_remove_background', arguments: args } as never, { cwd: folder, correlationId: conv })).output).toMatch(/changed after you agreed/);

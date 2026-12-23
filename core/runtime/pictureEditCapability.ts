@@ -24,7 +24,7 @@ import type { ImageInspector } from './localVisionInspector';
 import type { ModelToolCall } from './modelBackend';
 import { pandeshModelRefs } from './modelAwareness';
 import { freeComfyMemory } from './comfyWorkflows';
-import { askAbout, lookFor, outline } from './pictures/findThing';
+import { askAbout, lookTwice, outline, thingsIn, type Look } from './pictures/findThing';
 import { backgroundModel, comfyReady, drawIntoGap, frontMask, gapModel, type ComfyDeps } from './pictures/comfyMask';
 import { boxOf, checkEdit, crop, cropMask, cutOut, fillHole, grow, putBack, recolor, share, soften, widen, type Mask } from './pictures/maskOps';
 import { loadPicture, PICTURE_FILES } from './pictures/loadPicture';
@@ -93,14 +93,19 @@ export function createPictureEditAdapter(options: PictureEditOptions): GovernedC
     const p = loaded.pixels; const deps: ComfyDeps = { ...options, room: (n) => room(n, ctx) };
 
     // 1. Who or what is it? Before anything is started: a change of a person is refused, and so is one nobody could look at.
-    let look = null as Awaited<ReturnType<typeof lookFor>>;
+    let look: Look | null = null;
     if (!cut) {
-      look = await lookFor(options.inspectImage, p, thing, change === 'replace' ? to : '', ctx.signal);
+      const looked = await lookTwice(options.inspectImage, p, thing, change === 'replace' ? to : '', ctx.signal);
       if (ctx.signal?.aborted) return fail(say('Stopped. Nothing was changed.', 'Gestoppt. Es wurde nichts geändert.'), 'cancelled');
-      if (!look) return no('cannot_tell');
+      if (!looked) return no('cannot_tell');
+      look = looked.look;
       if (look.ofPerson === true) return no('person_changed');
+      if (!look.found) {
+        // Nothing is changed here, so whether it belongs to a person need not be known.
+        const seen = await thingsIn(options.inspectImage, p, de, looked.asked, ctx.signal); const list = seen.join(', ');
+        return fail(say(`Not done: I don't see ${thing ? `"${thing}"` : 'one main object'} in ${path.basename(file)}.${list ? ` What I do see: ${list}. Is it one of these?` : ''} The picture is unchanged.`, `Nicht erledigt: Ich sehe ${thing ? `„${thing}“` : 'keinen Hauptgegenstand'} auf ${path.basename(file)} nicht.${list ? ` Zu sehen ist: ${list}. Ist es davon etwas?` : ''} Das Bild ist unverändert.`), 'picture_thing_not_found');
+      }
       if (look.ofPerson === null || (namesClothesOrBody(thing) && look.person !== false)) return no(look.person === false ? 'cannot_tell' : 'person_changed');
-      if (!look.found) return fail(say(`Not done: I don't see ${thing ? `"${thing}"` : 'one main object'} in ${path.basename(file)}. The picture is unchanged.`, `Nicht erledigt: Ich sehe ${thing ? `„${thing}“` : 'keinen Hauptgegenstand'} auf ${path.basename(file)} nicht. Das Bild ist unverändert.`), 'picture_thing_not_found');
     }
     // 2. Its outline.
     const ready = await comfyReady(deps, ctx.signal);

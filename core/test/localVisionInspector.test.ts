@@ -56,6 +56,18 @@ describe('the vision check reads with the model running the turn (owner review o
     expect(r).toMatchObject({ ok: true, model: 'gemma3:12b' });
     expect(f.calls.every((c) => c.url.includes('11434'))).toBe(true);
   });
+  it('asked for another opinion, it leaves out the models that have looked, the one of the chat too', async () => {
+    const f = fakeFetch(() => ({ status: 200, body: '{}' }));
+    const fact = (name: string, selected: boolean) => ({ name, canSee: true, canUseTools: true, isEmbedding: false, autoEligible: true, loaded: selected, selected, fitsGpu: true, estimatedBytes: 8e9 });
+    const snapshot = async () => ({ ...(await ollamaSnap()), models: [fact('gemma4:26b', true), fact('gemma4:12b', false)] as never });
+    const engine = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: QWEN, kind: 'local' }), engineUrl: () => 'http://127.0.0.1:18090', snapshot, baseUrl: 'http://127.0.0.1:11434' });
+    expect(await engine({ path: png, question: 'q', kind: 'image', not: [QWEN] })).toMatchObject({ ok: true, model: 'gemma4:26b' });
+    const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: 'gemma4:26b', kind: 'local' }), snapshot, baseUrl: 'http://127.0.0.1:11434' });
+    expect(await inspect({ path: png, question: 'q', kind: 'image' })).toMatchObject({ model: 'gemma4:26b' });
+    expect(await inspect({ path: png, question: 'q', kind: 'image', not: ['gemma4:26b'] })).toMatchObject({ ok: true, model: 'gemma4:12b' });
+    const none = await inspect({ path: png, question: 'q', kind: 'image', not: ['gemma4:26b', 'gemma4:12b'] });
+    expect(!none.ok && none.reason).toMatch(/no other installed local model can read images/);
+  });
   it('an engine that is not on this PC is never used', async () => {
     const f = fakeFetch(() => ({ status: 200, body: '{}' }));
     const inspect = createLocalVisionInspector({ fetchFn: f.fn, active: () => ({ name: QWEN, kind: 'local' }), engineUrl: () => 'http://192.168.1.5:18090', snapshot: ollamaSnap });
