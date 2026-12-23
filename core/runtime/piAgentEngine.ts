@@ -276,6 +276,7 @@ import { listGoogleAccounts, resolveGoogleAccount } from './connectors/gmailAcce
 import { buildOpenInMyBrowserUrl } from './openInMyBrowser';
 import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter';
 import { taughtRoutinesFact, extractTaughtRoutine } from '../domain/taughtRoutines';
+import { MAX_PLAN_REASKS, planNotStartedReply, planReask, refusedPlan } from './planRepair';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, LIST_START_REASK, LIST_TURN_FACT, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork, wantsListWork } from './missionTools';
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
 import { asksForMemoryToo, drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
@@ -6690,6 +6691,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     let coreRoutedSpecialist: string | null = null;
     /** A mission was started in this turn: its specialists do the work, so the lead's own turn must not do it again. */
     let missionStartedThisTurn = false;
+    let planNeverStarted: string | null = null; // Core's own last word when every plan of this turn was refused: nothing was begun
     if (ctx.delegation && (!agentScope || agentScope.agentId === 'chief')) {
       const delegation = ctx.delegation;
       const NAMES: Record<string, string> = { coding: 'Coding', research: 'Research', operations: 'Operations', personal: 'Personal', reviewer: 'Reviewer', skills: 'Skill Engineering', studio: 'Studio' };
@@ -9687,6 +9689,29 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'background_mission_reask_result', { outcome: after }, actor);
       if (after !== 'started' && after !== 'managed') finalReply = missionNotStartedReply(String(selectedModel ?? ''), after === 'refused' ? lastMissionRefusal(toolCallsRecorded) : null);
     }
+    // A plan Core refused is asked for again, with the reason, also when the model said nothing more (planRepair, live 2026-12-23).
+    const lastToolResult = () => { const m = [...agent.state.messages].reverse().find((x: any) => x.role === 'toolResult') as any; return m?.toolName === 'mission_start' ? String(m.content?.[0]?.text ?? '') : ''; };
+    for (let ask = 1; ask <= MAX_PLAN_REASKS && !signal?.aborted; ask += 1) {
+      const problem = refusedPlan(toolCallsRecorded, lastToolResult());
+      if (!problem) break;
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'mission_plan_reask', { ask, reason: problem.reason.slice(0, 300) }, actor);
+      try {
+        const floor = agent.state.messages.length;
+        await promptWithinBudget(planReask(problem));
+        await agent.waitForIdle();
+        const retried = lastAssistantTextFrom(floor);
+        if (retried) finalReply = retried;
+      } catch (err: any) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'mission_plan_reask_failed', { error: err?.message ?? String(err) }, actor);
+        break;
+      }
+    }
+    const planProblem = signal?.aborted ? null : refusedPlan(toolCallsRecorded, lastToolResult());
+    if (planProblem && (backgroundAsked || toolCallsRecorded.every((t) => t.tool === 'mission_start' || t.tool === 'progress_guard'))) {
+      finalReply = planNeverStarted = planNotStartedReply(planProblem, listAsked);
+      // The person has the reason in this reply; the ladder adds no second message about it.
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'permission_block_reported', { block: planProblem.reason.slice(0, 300), coreRule: true }, actor);
+    }
 
     // Audit C1: an answer about a folder's documents must rest on every relevant one. The check does not ask the model
     // whether it looked: Core itself runs read_file (same authorization, credential refusal and redaction, recorded as
@@ -9694,7 +9719,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // and states plainly any document that still could not be read.
     // A model that answered without even looking at the folder: Core lists the selected folder itself first, so the
     // relevant documents are discovered by a real tool call rather than assumed.
-    if (wholeFolderRequest && selectedWorkspace && !signal?.aborted && !folderLedger.hasListed(selectedWorkspace)) {
+    if (wholeFolderRequest && selectedWorkspace && !signal?.aborted && !planNeverStarted && !folderLedger.hasListed(selectedWorkspace)) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'folder_not_examined_by_model', { folder: selectedWorkspace }, actor);
       await coreRunTool('list_directory', { dirPath: selectedWorkspace });
     }
@@ -9729,7 +9754,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     // A file the request names as its output ("a note called rice_order.txt") must really exist at the end of the turn.
     // (A mission started in this turn makes its files later; saying "not written" here would contradict the list that was just started.)
-    if (wholeFolderRequest && selectedWorkspace && !signal?.aborted && !missionStartedThisTurn) {
+    if (wholeFolderRequest && selectedWorkspace && !signal?.aborted && !missionStartedThisTurn && !planNeverStarted) {
       const outputsMissing = () => requestedOutputFiles(requestText).filter((name) => (
         !folderLedger.writtenFiles().some((f) => path.basename(f).toLowerCase() === name.toLowerCase())
         && !fs.existsSync(path.join(selectedWorkspace, name))
@@ -10175,7 +10200,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // find zebra-ticket-check.txt in the selected folder" was put in front of "Found and opened it").
       const readOk = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|read_document|document_ocr|read_file_outside_workspace|open_local_file)$/.test(t.tool));
       // A turn that started a mission handed the files over with it: they are the mission's to read and to make (live 2026-12-22).
-      const absent = missionStartedThisTurn ? [] : unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
+      const absent = missionStartedThisTurn || planNeverStarted ? [] : unreportedMissingInputs(requestText, finalReply, inWorkspace, readOk);
       if (absent.length) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'named_input_missing_reported', { files: absent }, actor);
         finalReply = `I could not find ${absent.join(', ')} in the selected folder, so I did not read or summarize ${absent.length > 1 ? 'them' : 'it'}. Tell me where the file is, or attach it, and I will do it.\n\n${finalReply}`;
@@ -10311,7 +10336,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const ledger = deliverableLedger({ requestText, workspace: selectedWorkspace, writtenFiles: [...priorWrites, ...writtenFilesNow(), ...unchangedFilesNow(), ...movedFilesNow()], unchangedFiles: [...unchangedFilesNow(), ...movedFilesNow()], turnStartMs: chainStartMs });
         // Likewise a mission's: a good start ended "Partly done: still missing comparison.md" and a second model took the turn over.
         // And a reviewer makes nothing: "check the newly created comparison.md" was read as an order to create it, four times over.
-        if (missionStartedThisTurn || agentScope?.agentId === 'reviewer') return { ...ledger, missing: [] };
+        if (missionStartedThisTurn || planNeverStarted || agentScope?.agentId === 'reviewer') return { ...ledger, missing: [] };
         return scheduledHere().length > 0 ? { ...ledger, missing: ledger.missing.filter((m) => !scheduleWillMake(m)) } : ledger;
       };
       try {
@@ -10955,7 +10980,8 @@ ${screenCorrection}`;
     // P0: the first line may not claim success the ledger does not support (T12: "successfully built… all tests passed"
     // on a failed turn).
     let leadAdded = false;
-    if (finalReply && !signal?.aborted) {
+    if (planNeverStarted) finalReply = planNeverStarted;
+    else if (finalReply && !signal?.aborted) {
       const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount: judged.state === 'partial' || judged.state === 'failed' ? withheldCount : withheldCount - withheldChecking, state: judged.state, cause: judged.cause, stateReason: judged.reason });
       if (lead) {
         leadAdded = true;

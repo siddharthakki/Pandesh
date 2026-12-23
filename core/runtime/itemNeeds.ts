@@ -60,7 +60,7 @@ function madeBy(step: Pick<MissionStep, 'brief' | 'doneWhen'>, line: string): st
 }
 
 /** The whole file name ("a.txt" is not in "data.txt"), and not only to say that it stays as it is. */
-function usesFile(text: string, file: string): boolean {
+export function usesFile(text: string, file: string): boolean {
   const whole = new RegExp(`(?<![\\p{L}\\p{N}_.-])${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])`, 'giu');
   return [...text.matchAll(whole)].some((m) => !noNeed(text, m.index ?? 0));
 }
