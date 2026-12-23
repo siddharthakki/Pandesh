@@ -1,6 +1,6 @@
 /**
  * The two tools that change a picture only ever write a NEW file next to it (core/runtime/pictureEditCapability.ts): the original stays,
- * nothing is replaced. Owner side, 23 Dec 2026: such a copy needs no card with Full Access on, or when it lands inside an Auto folder.
+ * nothing is replaced. So such a copy needs no card with Full Access on, or when it lands inside an Auto folder (23 Dec 2026).
  * This says which file would be made; permissionModes.ts and fullAccess.ts decide. What may be done to a picture of a person is
  * settled before any of that (core/shared/pictureRules.ts) and does not depend on it.
  */
