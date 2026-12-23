@@ -37,6 +37,7 @@ describe('a file that is not there', () => {
     ['Öffne report-2019.txt und füge "geprüft" an. Falls es die Datei nicht gibt, ändere nichts und sag es mir.', 'Die Datei report-2019.txt ist nicht vorhanden.', true],
     ['Open report-2019.txt and add "checked".', 'I could not find report-2019.txt.', false],
   ])('%s', (ask, reply, told) => { expect(saidNotThere(ask, reply, ws)).toEqual({ files: ['report-2019.txt'], told }); });
+  it('is not the file that was to be made', () => { expect(saidNotThere('Pack the folder trip into a ZIP file called trip.zip.', 'I could not find trip.zip afterwards.', ws).files).toEqual([]); });
   it('is not believed when the disk has it, or when the reply does not say so', () => {
     fs.writeFileSync(path.join(ws, 'report-2019.txt'), 'x');
     expect(saidNotThere('Open report-2019.txt. If it does not exist, tell me.', 'report-2019.txt does not exist.', ws).files).toEqual([]);

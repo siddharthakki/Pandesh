@@ -173,7 +173,7 @@ import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, ope
 import { canonicalPath, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { keptFileRefusal } from './keptFiles';
-import { asksToChangeAFile, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
+import { asksToChangeAFile, changesTheFile, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
@@ -10803,7 +10803,7 @@ ${screenCorrection}`;
       const proof = fileProof();
       if (proof && !chatTextOnlyRequest) {
         const onlyFiles = toolCallsRecorded.every((t) => t.status !== 'completed' || /^(?:operate_(?!browser_)|read_|list_|search_|find_|glob_|document_read|write_file|edit_file|propose_|update_plan|update_task_outcome|request_tools|run_checks)/.test(t.tool));
-        const wrong = withholdUnprovenFileChanges(finalReply, proof, { onlyFiles, changeAsked: asksToChangeAFile(requestText) });
+        const wrong = withholdUnprovenFileChanges(finalReply, proof, { onlyFiles, changeAsked: changesTheFile(requestText, proof.watched) });
         if (wrong.withheld.length) {
           finalReply = wrong.text;
           for (const f of wrong.files) filesNotChanged.add(path.basename(f));
@@ -10975,7 +10975,9 @@ ${screenCorrection}`;
     const otherCalls = toolCallsRecorded.filter((t) => t.status !== 'running' && !LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool) && !officeLook(t, toolCallsRecorded, requestText));
     const proof = fileProof();
     const target = proof && finalReply ? targetStillUnchanged(requestText, finalReply, proof) : null;
-    if (target && toolCallsRecorded.some((t) => isConsequentialTool(t.tool))) filesNotChanged.add(path.basename(target));
+    // Work in an app only: another tool may have done what the request wanted from the file.
+    const acted = toolCallsRecorded.filter((t) => isConsequentialTool(t.tool) && t.status !== 'running');
+    if (target && acted.length && acted.every((t) => /^operate_(?:act|send)$/.test(t.tool) || t.status !== 'completed' || (t.result as { isError?: boolean } | undefined)?.isError)) filesNotChanged.add(path.basename(target));
     const provenWork = Boolean(deliverables?.present.some((p) => ![...filesNotChanged].some((f) => p.includes(f))) || proof?.confirmed.length || operatorChangedFiles(toolCallsRecorded, filesNotChanged));
     const onlyLooked = (t: { tool: string; args?: unknown }) => LOOKUP_ONLY_TOOL.test(t.tool) || /^(?:operate_(?:open_app|read|look)|open_app|open_local_file|update_plan|update_task_outcome|request_tools)$/.test(t.tool)
       || (t.tool === 'operate_act' && ((t.args as { steps?: Array<{ action?: string }> } | undefined)?.steps ?? []).every((s) => /^(?:open_file|open_folder|select|scroll)$/.test(String(s?.action ?? ''))));

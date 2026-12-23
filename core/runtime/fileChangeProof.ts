@@ -71,16 +71,16 @@ const SAYS_HOLDS = /\bnow\s+(?:contains?|holds?|reads?|has|says|shows|looks)\b|\
 const DENIED = /\b(?:not|never|unable|failed|cannot|couldn|nothing|no longer|without|unchanged|untouched|left|kept|as it was)\b|n['’]t\b|(?<!\p{L})(?:nicht|nichts|nie|kein\p{L}*|konnte|ohne|unverändert|gelassen|unangetastet)(?!\p{L})/iu;
 const NOT_NOW = /\b(?:if|once|until|unless|yesterday|previously|earlier|last\s+(?:week|month|year|time|night)|ago|before\s+(?:this|today))\b|\b(?:19|20)\d\d-\d\d-\d\d\b|(?<!\p{L})(?:falls|sobald|bevor|gestern|früher|vorhin|zuletzt|damals)(?!\p{L})/iu;
 /** A name behind these words is where something came from. */
-const SOURCE = /(?:\b(?:from|using|based on|according to|found in|read|opened|open)|(?<!\p{L})(?:aus|laut|anhand|geöffnet))\s+(?:the\s+|der\s+|die\s+)?(?:file\s+|Datei\s+)?[`"'“„*]*$/iu;
+const SOURCE = /(?:\b(?:from|using|based on|according to|found in|read|opened|open|instead of|beside|besides|next to|than|unlike)|(?<!\p{L})(?:aus|laut|anhand|geöffnet|statt|anstatt|neben|anstelle von))\s+(?:the\s+|der\s+|die\s+)?(?:file\s+|Datei\s+)?[`"'“„*]*$/iu;
 const ABOUT_A_FILE = /\b(?:files?|documents?|notes?|it|changes?|content|text)\b|(?<!\p{L})(?:Datei|Dokument|Notiz|Änderung(?:en)?|Inhalt|Text|sie|es)(?!\p{L})/iu;
 const FROM_TO = /\bfrom\b.+\bto\b|\bwith\b|→|->|(?<!\p{L})von(?!\p{L}).+(?<!\p{L})(?:auf|zu|in)(?!\p{L})|(?<!\p{L})durch(?!\p{L})/iu;
 
 export interface FileClaimResult { text: string; withheld: Array<{ kind: 'file_unchanged'; claim: string }>; /** Files a sentence was wrong about. */ files: string[] }
 
-export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, opts: { /** Only file and app tools ran, so "it" can only be the file. */ onlyFiles: boolean; /** The request asks to change a file, so "saved" means with the change. */ changeAsked: boolean }): FileClaimResult {
+export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, opts: { /** Only file and app tools ran, so "it" can only be the file. */ onlyFiles: boolean; /** The request orders its one named file to be changed: "the file" is that one, and "saved" means with the change. */ changeAsked: boolean }): FileClaimResult {
   const withheld: FileClaimResult['withheld'] = []; const files = new Set<string>();
   const existing = ctx.watched.filter((w) => w.hash !== null);
-  const single = ctx.watched.length === 1 && existing.length === 1 && opts.onlyFiles
+  const single = ctx.watched.length === 1 && existing.length === 1 && opts.onlyFiles && opts.changeAsked
     && !ctx.confirmed.some((f) => !same(f, existing[0].path)) ? existing[0].path : null;
   const known = [...ctx.watched.map((w) => w.path), ...ctx.confirmed, ...(ctx.touched ?? [])];
   const resolve = (name: string): string | null => {
@@ -97,7 +97,7 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
     let kind: 'changed' | 'saved' | null = null;
     let wrong: { file: string; proof: FileProof } | null = null; let named = false;
     // Clause by clause, so "I read a.txt and updated b.txt" is judged by b.txt. A comma or "and" inside a file name does not cut.
-    for (const clause of sentence.split(/\s*[,;](?=\s)\s*|\s+(?=(?:and|but|und|aber|sondern)\s)/i)) {
+    for (const clause of sentence.split(/\s*[,;](?=\s)\s*|\s+(?=(?:and|but|because|since|while|although|whereas|und|aber|sondern|weil|da|während|obwohl|denn)\s)/i)) {
       if (DENIED.test(clause)) { kind = null; if (fileNamesIn(clause).length) named = true; continue; }
       const says = SAYS_CHANGED.some((r) => r.test(clause)) || SAYS_HOLDS.test(clause) ? 'changed' as const : SAYS_SAVED.some((r) => r.test(clause)) ? 'saved' as const : null;
       if (says) kind = says; else if (/\b(?:read|opened|looked|checked|found)\b|(?<!\p{L})(?:gelesen|geöffnet|gefunden|geprüft)(?!\p{L})/iu.test(clause)) kind = null;
@@ -107,6 +107,7 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
         if (!kind || wrong) continue;
         const at = clause.replace(/\\/g, '/').indexOf(name);
         if (at > 0 && SOURCE.test(clause.slice(0, at))) continue;
+        if (/^[`"'”“*]*\s+(?:(?:is|was|had|has|already|still|ist|war|gab|existiert\p{L}*|bereits|schon|noch)\s+)*(?:already|still|exist\p{L}*|there|taken|as before|bereits|schon|vorhanden|da|vergeben)(?!\p{L})/iu.test(clause.replace(/\\/g, '/').slice(at + name.length))) continue;
         const file = resolve(name); if (!file) continue;
         const proof = proofFor(file, ctx);
         if (proof === 'unchanged' || (proof === 'saved' && (kind === 'changed' || (opts.changeAsked && file === single)))) wrong = { file, proof };
@@ -157,6 +158,25 @@ const DEPENDS = /\b(?:if|unless|in case|where needed|when needed)\b|(?<!\p{L})(?
 const ASKS_ABOUT = /^\s*(?:and\s+|und\s+)?(?:did|have|has|had|was|were|is|are|does|do|when|what|which|who|why|how|where|hast|habe|hat|wurden?|ist|sind|wann|was|welche\p{L}*|wer|warum|wieso|wie|wo)(?!\p{L})/iu;
 export const asksToChangeAFile = (requestText: string): boolean => requestText.split(/(?<=[.!?])\s+|\n+/).some((c) => ASKS_CHANGE.test(c) && !ASKS_ABOUT.test(c));
 
+const OPENS = /\bopen\b|(?<!\p{L})öffne\p{L}*(?!\p{L})/iu;
+/** The last word before the name that says how the file is meant is one of these, not "in" or "to". */
+const FROM_IT = /(?<!\p{L})(?:from|using|with|up|read|based on|see|check|aus|von|laut|lies|lese|nimm|anhand)(?!\p{L})(?!.*(?<!\p{L})(?:in|into|to|im)(?!\p{L}))/iu;
+const SOMEWHERE_ELSE = /\b(?:to|into|in|on)\s+(?:my|the|our|a|an)\s+(?:\w+\s+)?(?:calendar|form|page|site|website|chat|e-?mail|mail|message|notes?|tasks?|list|reminders?|spreadsheet|app)\b|(?<!\p{L})(?:in|zu|zum|zur|auf)\s+(?:meine\p{L}*|den|die|das|dem|der)\s+(?:Kalender|Formular|Seite|Chat|E-?Mail|Notiz\p{L}*|Aufgabe\p{L}*|Liste|Tabelle)(?!\p{L})/iu;
+/** The file is what is to be changed, not where something is looked up: "change X in a.txt", "open a.txt and replace ...". */
+export function changesTheFile(requestText: string, watched: readonly WatchedFile[]): boolean {
+  return watched.length === 1 && isChanged(requestText, path.basename(watched[0].path));
+}
+function isChanged(requestText: string, name: string): boolean {
+  let opened = false;
+  for (const clause of requestText.replace(/"[^"\n]*"|“[^”\n]*”|„[^“”\n]*[“”]/g, (q) => (q.includes(name) ? q : '""')).split(/(?<=[.!?;])\s+|\n+|,\s+|\s+(?:and|then|und|dann)\s+/i)) {
+    const at = clause.toLowerCase().indexOf(name.toLowerCase());
+    const change = ASKS_CHANGE.test(clause) && !DENIED.test(clause);
+    if (at >= 0 && change) return !FROM_IT.test(clause.slice(0, at));
+    if (at >= 0) opened = OPENS.test(clause) || /^\s*(?:in|im)(?!\p{L})/iu.test(clause); else if (opened && change) return !SOMEWHERE_ELSE.test(clause);
+  }
+  return false;
+}
+
 /**
  * The one existing file the request orders to be changed, when it still holds exactly what it held before: nothing was achieved,
  * whatever ran. Null when the request leaves it open ("if needed") or the reply says that it was right already.
@@ -165,6 +185,7 @@ export function targetStillUnchanged(requestText: string, reply: string, ctx: Pr
   if (ctx.watched.length !== 1 || ctx.watched[0].hash === null || !asksToChangeAFile(requestText) || DEPENDS.test(requestText)) return null;
   if (/\balready\b|\bno changes? (?:was|were|is|are)?\s*(?:needed|necessary)\b|(?<!\p{L})(?:bereits|schon|keine Änderung)(?!\p{L})/iu.test(reply)) return null;
   const file = ctx.watched[0].path;
+  if (!isChanged(requestText, path.basename(file))) return null;
   if (ctx.confirmed.length || !['unchanged', 'saved'].includes(proofFor(file, ctx))) return null;
   return file;
 }

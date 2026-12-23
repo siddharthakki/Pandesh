@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { asksToChangeAFile, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from '../runtime/fileChangeProof';
+import { asksToChangeAFile, changesTheFile, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from '../runtime/fileChangeProof';
 
 let ws: string; let start: number;
 const OLD = 'Mia 0170 1111\nJonas 0170 2222\n';
@@ -15,7 +15,7 @@ beforeEach(() => {
 afterEach(() => fs.rmSync(ws, { recursive: true, force: true }));
 const ASK = 'In Notepad++, open contacts.txt and change the number of Jonas to 0151 9876 and save the file.';
 const ctx = (ask = ASK, confirmed: string[] = []): ProofContext => ({ watched: watchFiles(ask, ws), workspace: ws, turnStartMs: start, confirmed });
-const judge = (reply: string, c = ctx(), ask = ASK) => withholdUnprovenFileChanges(reply, c, { onlyFiles: true, changeAsked: asksToChangeAFile(ask) });
+const judge = (reply: string, c = ctx(), ask = ASK) => withholdUnprovenFileChanges(reply, c, { onlyFiles: true, changeAsked: changesTheFile(ask, c.watched) });
 const touch = (text = OLD) => { fs.writeFileSync(file(), text); const t = new Date(start + 1000); fs.utimesSync(file(), t, t); };
 
 describe('a sentence that a file was changed', () => {
@@ -57,6 +57,9 @@ describe('a sentence that a file was changed', () => {
     'I left contacts.txt as it was.',
     'Ich konnte contacts.txt nicht ändern, die Datei wurde nicht gespeichert.',
     'I have updated missing-elsewhere.txt.',
+    'I saved the note as contacts-2.txt because contacts.txt already existed in that folder.',
+    'I saved it as contacts-2.txt instead of contacts.txt.',
+    'Ich habe die Notiz als contacts-2.txt gespeichert, weil contacts.txt schon vergeben war.',
   ])('leaves alone: %s', (reply) => {
     expect(judge(reply)).toMatchObject({ text: reply, withheld: [] });
   });
@@ -66,6 +69,10 @@ describe('a sentence that a file was changed', () => {
     expect(judge('I took the total from invoice.txt and added it to contacts.txt.', c, ask).withheld).toEqual([]);
     expect(judge('I read invoice.txt and updated contacts.txt; invoice.txt was left unchanged.', c, ask).withheld).toEqual([]);
     expect(judge('I updated contacts.txt and invoice.txt.', c, ask).withheld).toHaveLength(1);
+  });
+  it('says nothing about a form that was filled from the file', () => {
+    const ask = 'Read contacts.txt and add the note to the form.';
+    expect(judge('I have added the note to the form and saved it.', ctx(ask), ask).withheld).toEqual([]);
   });
   it('says nothing about "it" when other work was done too', () => {
     expect(withholdUnprovenFileChanges('I have updated it.', ctx(), { onlyFiles: false, changeAsked: true }).withheld).toEqual([]);
@@ -79,6 +86,10 @@ describe('the file the request orders to be changed', () => {
     const c = ctx(); touch(); expect(targetStillUnchanged(ASK, 'Saved.', c)).toBe(file());
     expect(targetStillUnchanged('Ändere in contacts.txt die Nummer von Jonas.', 'Erledigt.', ctx('Ändere in contacts.txt die Nummer von Jonas.'))).toBe(file());
   });
+  it.each([
+    ['Open contacts.txt and add the number of Mia to my calendar.'], ['Look up Mia in contacts.txt and change her entry in the address book.'], ['Read contacts.txt and add the numbers to the form.'], ['Nimm die Nummer aus contacts.txt und trag sie in das Formular ein.'],
+  ])('is not one that is only read: %s', (ask) => { expect(targetStillUnchanged(ask, 'Done.', ctx(ask))).toBeNull(); });
+  it.each([['In contacts.txt, change the number of Jonas.'], ['Replace Jonas with Jan in contacts.txt.'], ['Öffne contacts.txt und ersetze Jonas durch Jan.']])('is the one to be changed: %s', (ask) => { expect(targetStillUnchanged(ask, 'Done.', ctx(ask))).toBe(file()); });
   it('is not judged when it changed, was right already, or the request leaves it open', () => {
     expect(targetStillUnchanged(ASK, 'The number was already 0151 9876.', ctx())).toBeNull();
     expect(targetStillUnchanged('Fix contacts.txt if a number is wrong.', 'All fine.', ctx('Fix contacts.txt if a number is wrong.'))).toBeNull();

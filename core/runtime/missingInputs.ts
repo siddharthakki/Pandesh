@@ -37,6 +37,8 @@ export function saidNotThere(requestText: string, reply: string, workspace: stri
   const lines = reply.toLowerCase().split('\n').filter((l) => SAYS_NOT_THERE.test(l));
   const files = fileNamesIn(requestText).filter((f) => {
     const name = baseOf(f);
+    // "a ZIP file called trip.zip", "scan1.txt becomes page1.txt": a name for something new.
+    if (requestText.match(new RegExp(`(?:called|named|becomes?|namens|genannt|als)\\s+["'\`]?(?:[^\\s"'\`]*[\\\\/])?${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'i'))) return false;
     if (!name || outputs.has(name) || !lines.some((l) => l.includes(name) || /\bthe file\b|\bdie datei\b/.test(l))) return false;
     if (path.isAbsolute(f)) return !fs.existsSync(f);
     return Boolean(workspace) && nowhereIn(workspace!, name);
