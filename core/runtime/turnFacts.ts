@@ -71,13 +71,16 @@ export function deliverablesNow(q: { db: CoreDatabase; attemptId: string; reques
   }) };
 }
 
+/** What the file tools of this turn changed, as they recorded it. */
+export const diffsOf = (calls: readonly Call[]): Array<{ file: string; diff: string }> => calls.filter((t) => t.status === 'completed').flatMap((t) => {
+  const d = (t.result as { details?: { absolutePath?: string; activity?: { diff?: string } } } | undefined)?.details;
+  return d?.absolutePath && d.activity?.diff ? [{ file: d.absolutePath, diff: d.activity.diff }] : [];
+});
+
 /** A value that was replaced in one file and still stands in another. */
 export function leftoversNow(calls: readonly Call[], workspace: string | null, requestText: string): Leftover[] {
   if (!workspace) return [];
-  return findLeftovers(workspace, replacedValues(calls.filter((t) => t.status === 'completed').flatMap((t) => {
-    const d = (t.result as { details?: { absolutePath?: string; activity?: { diff?: string } } } | undefined)?.details;
-    return d?.absolutePath && d.activity?.diff ? [{ file: d.absolutePath, diff: d.activity.diff }] : [];
-  })), requestText);
+  return findLeftovers(workspace, replacedValues(diffsOf(calls)), requestText);
 }
 
 /** Dates, order and priorities the person gave that the stored tasks do not have. */

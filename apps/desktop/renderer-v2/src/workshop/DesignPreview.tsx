@@ -4,7 +4,7 @@
  * size, its source, what changed from the version it is compared with, and what the page really renders: headings and
  * buttons with their computed sizes, runtime errors and anything the offline preview blocked.
  *
- * The frame has an opaque origin (sandbox="allow-scripts"): it cannot reach this window, its bridge or its storage.
+ * The frame has an opaque origin (sandbox="allow-scripts allow-forms"): it cannot reach this window, its bridge or its storage.
  * Messages are accepted only from that frame with its nonce, and what they say is the page's own content: shown as
  * data, never acted on.
  */
@@ -292,7 +292,7 @@ export const DesignPreview = forwardRef<ViewerHandle, Props>(function DesignPrev
                   ref={frame}
                   title={`Preview: ${title}`}
                   src={preview.url}
-                  sandbox="allow-scripts"
+                  sandbox="allow-scripts allow-forms"
                   referrerPolicy="no-referrer"
                   onLoad={onFrameLoad}
                   style={{ width: frameW, height: frameH, transform: `scale(${scale})`, transformOrigin: '0 0' }}

@@ -42,6 +42,7 @@ import { textsSent, verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
 import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 import { fixedFiguresNote } from './sheetRecalc';
+import { liveFiguresNote, withLiveFigures } from './liveFigures';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -599,6 +600,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
           : await writePptx(draft, title, args.slides as SlideInput[]);
       const report = { ...written, file };
       const note = kind === 'xlsx' ? fixedFiguresNote(args.sheets as SheetInput[]) : null; if (note) report.facts.push(note);
+      const live = kind === 'xlsx' ? liveFiguresNote(args.sheets as SheetInput[]) : null; if (live) report.facts.push(live);
       const output = formatOfficeReport(report);
       const failedCheck: ToolExecutionResult = { status: 'failed', exitCode: 1, output: `NOT VERIFIED: ${output}`, resultCategory: 'office_document_check_failed', normalizedArguments: { output: file, kind } };
       if (!fs.existsSync(draft)) return failedCheck; // refused before anything was written
@@ -1183,7 +1185,7 @@ export function normalizeSheets(raw: unknown): { sheets: SheetInput[] } | { prob
       }
       rows.push(out);
     }
-    sheets.push({ ...(sheet as unknown as SheetInput), rows });
+    sheets.push({ ...(sheet as unknown as SheetInput), rows: withLiveFigures(rows) });
   }
   return { sheets };
 }

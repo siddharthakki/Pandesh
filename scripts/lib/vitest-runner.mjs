@@ -33,7 +33,32 @@ export function heapNodeOptions(inherited = process.env.NODE_OPTIONS ?? '') {
  * `options.maxWorkers` — Vitest worker count (1 keeps files strictly serial).
  * `options.onFile` — not used; kept for future per-file reporting.
  */
-export function runVitest(repoRoot, files, options = {}) {
+export async function runVitest(repoRoot, files, options = {}) {
+  const parts = options.useConfigIncludes ? [files] : splitForCommandLine(repoRoot, files);
+  if (parts.length < 2) return runVitestOnce(repoRoot, parts[0] ?? [], options);
+  const all = { code: 0, durationMs: 0 };
+  for (const [i, part] of parts.entries()) {
+    const one = await runVitestOnce(repoRoot, part, { ...options, label: `${options.label ?? ''} part ${i + 1} of ${parts.length}` });
+    all.code = all.code || one.code;
+    all.durationMs += one.durationMs;
+  }
+  return all;
+}
+
+/** Windows takes at most 32,767 characters in one command line. */
+const COMMAND_LINE_CHARS = 24_000;
+/** The files, relative to the repository, in as many parts as one command line needs (614 files did not start at all, 2026-12-23). */
+export function splitForCommandLine(repoRoot, files, limit = COMMAND_LINE_CHARS) {
+  const parts = []; let room = 0;
+  for (const file of files) {
+    const name = path.isAbsolute(file) ? path.relative(repoRoot, file).replace(/\\/g, '/') : file;
+    if (!parts.length || name.length + 3 > room) { parts.push([]); room = limit; }
+    parts.at(-1).push(name); room -= name.length + 3;
+  }
+  return parts;
+}
+
+function runVitestOnce(repoRoot, files, options = {}) {
   const {
     maxWorkers = 1,
     fileParallelism = false,
