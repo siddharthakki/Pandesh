@@ -381,6 +381,7 @@ describe('what stops a list at once', () => {
       ['b writes it twice', (id) => { writes(id, 'by b'); writes(id, 'by b again'); }, false],
       ['the person changes it right after b wrote it', (id) => { writes(id, 'by b'); put('my own words'); }, true],
       ['b changes it with a tool that leaves no digest', (id) => { put('by b', 30); call(id, 'create_document', { args: { path: a() }, from: 40, until: 30 }); }, false],
+      ['the person changes what b made, which b named by its place in the folder', (id) => { fs.writeFileSync(path.join(path.dirname(a()), 'costs.xlsx'), 'mine'); call(id, 'create_office_document', { args: { output: 'costs.xlsx' }, from: 40, until: 30 }); }, true],
       ['the person changes it after such a tool', (id) => { put('my own words', 10); call(id, 'create_document', { args: { path: a() }, from: 40, until: 30 }); }, true],
       ['a command of b changes it', (id) => { put('formatted', 75); call(id, 'run_checks', build); }, false],
       ['a command that failed had changed it', (id) => { put('formatted', 75); call(id, 'run_checks', { ...build, status: 'failed' }); }, false],
@@ -396,7 +397,7 @@ describe('what stops a list at once', () => {
       expect(ran).toEqual(pauses ? ['a', 'b'] : ['a', 'b', 'c']);
       expect(end.status).toMatch(pauses ? /^paused$/ : /^completed/); // an item without a successful call ends with a note
       if (!pauses) return;
-      expect(end.resultSummary).toMatch(/somebody else.*a\.txt/);
+      expect(end.resultSummary).toMatch(/somebody else.*(?:a\.txt|costs\.xlsx)/);
       // The person has looked and continues: what is there now counts.
       reopenMission(db, m.id); const again = runner(done); again.r.start(m.id);
       expect((await settle(again.r, m.id)).status).toMatch(/^completed/);
