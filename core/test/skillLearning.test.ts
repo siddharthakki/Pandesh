@@ -13,13 +13,11 @@ import { getSkillLearningMode, setSkillLearningMode } from '../domain/skillLearn
 import { DAILY_CAP, acceptPromotion, learnFromAttempt, learningPolicy, orderedMatch, promotionCardText, recordOffer, settleSkillUses, skillLifecycle, stepsOf } from '../runtime/skillLearning';
 
 import type { TurnReceipt } from '../runtime/turnReceipt';
-import { saveTurnReceipt } from '../runtime/turnReceipt';
-import { listLearned, readWorkflowFile } from '../platform/skills/skillWorkflow';
-import { procedureSteps } from '../platform/skills/skillGuidance';
-import { allSkillRecords, outcomeKind, recordSkillUses, shouldDemote, skillRecord, successRate } from '../platform/skills/skillLedger';
-import { resetSkillCache, selectSkillsForTurn } from '../platform/skills/skillService';
+import { compactSteps, demoteLearned, listLearned, readWorkflowFile } from '../platform/skills/skillWorkflow';
+import { allSkillRecords, failuresSinceItWorked, outcomeKind, recordSkillUses, skillRecord, successRate } from '../platform/skills/skillLedger';
+import { resetSkillCache } from '../platform/skills/skillService';
+import { selectSkillsForTurn } from '../platform/skills/skillSelection';
 import { parseSkillMarkdown } from '../platform/skills/skillRuntime';
-import { findPriorSuccess, priorSuccessFact } from '../runtime/priorSuccess';
 
 let dir: string;
 let ws: string;
@@ -101,30 +99,31 @@ describe('learning gates', () => {
     expect(learn(opened(['open_app', 'operate_read', 'operate_act']).attemptId).learned).toBe(true);
     expect(learn(opened(['operate_open_app', 'operate_read']).attemptId, { explicit: true }).learned).toBe(true);
   });
-  it('REVIEW Q3: qualifies by complexity and inputs, not three distinct tools; never from a cloud, delegated or receipt-less turn', () => {
-    const two = turn(REQ, THREE.slice(0, 2));
-    expect(learn(two.attemptId).reason).toMatch(/not complex enough/); // a look-up and one write: score 3
+  it('a procedure is two steps or more with inputs, whatever the tool; never from a cloud, delegated or receipt-less turn', () => {
     const same = turn(REQ, [['write_file'], ['write_file'], ['write_file'], ['write_file']]);
-    expect(learn(same.attemptId).reason).toMatch(/not complex enough/); // exact retries collapse to one step
+    expect(learn(same.attemptId).reason).toMatch(/one step is not a procedure/); // exact retries collapse to one step
     const helpers = turn(REQ, [['find_skill', 'succeeded', 'read'], ['read_skill', 'succeeded', 'read'], ['memory_recall', 'succeeded', 'read'], ['write_file'], ['copy_file']]);
     expect(learn(helpers.attemptId).reason).toMatch(/no step takes inputs/);
-    // One rich step with inputs is a procedure worth keeping (one tool, one distinct tool).
+    // One call says no more than the tool's own description: six versions of "create_office_document" were kept in the records.
     const rich = turn('Build the quarterly workbook from the template', [['create_office_document', 'succeeded', 'created', { template: 'x', outputPath: 'y', sheets: [] }]]);
-    expect(learn(rich.attemptId, { requestText: 'Build the quarterly workbook from the template' }).learned).toBe(true);
-    const richId = listLearned(dir).map((l) => l.id);
+    expect(learn(rich.attemptId, { requestText: 'Build the quarterly workbook from the template' }).reason).toMatch(/one step is not a procedure/);
     const t = turn(REQ, THREE);
     expect(learn(t.attemptId, { local: false }).reason).toBe('cloud turn');
     expect(learn(t.attemptId, { chief: false }).reason).toBe('not the main assistant');
     expect(learn(t.attemptId, { receipt: null }).reason).toMatch(/missing/);
     const delegated = turn(REQ, [...THREE, ['write_file', 'succeeded', 'created', {}, 'coding']]);
     expect(learn(delegated.attemptId).reason).toMatch(/delegated/);
-    expect(listLearned(dir).map((l) => l.id)).toEqual(richId); // only the rich one-step procedure
+    expect(listLearned(dir)).toHaveLength(0);
+    expect(learn(turn(REQ, THREE.slice(0, 2)).attemptId).learned).toBe(true); // a look-up and one write
   });
   it('does not learn when a changing step failed, or an approval was declined', () => {
     const failed = turn(REQ, [...THREE, ['move_file', 'failed', 'modified']]);
     expect(learn(failed.attemptId).reason).toMatch(/changing step failed/);
     const declined = turn(REQ, THREE);
     expect(learn(declined.attemptId, { receipt: receipt(declined.attemptId, 'VERIFIED', { approvals: [{ kind: 'mutation', status: 'rejected' }] }) }).reason).toMatch(/approval was declined/);
+    // It failed, then another way worked: only what worked is kept.
+    const another = turn(REQ, [THREE[0]!, ['create_office_document', 'failed', 'created'], ...THREE.slice(1)]);
+    expect(learn(another.attemptId).steps?.map((x) => x.tool)).toEqual(['list_directory', 'write_file', 'copy_file']);
     // A failed read that was retried is not a failed mutation.
     const retried = turn(REQ, [['read_file', 'failed', 'read'], ...THREE]);
     expect(learn(retried.attemptId).learned).toBe(true);
@@ -175,23 +174,37 @@ describe('what is stored', () => {
 });
 
 describe('dedupe and versions', () => {
-  it('a repeat bumps the draft version, keeps the old files and writes one folder', () => {
+  it('a repeat with the same steps is counted, not written again as a new version', () => {
     const a = turn(REQ, THREE); const first = learn(a.attemptId);
-    const oldText = fs.readFileSync(path.join(dir, 'skill-proposals', first.save!.id, 'SKILL.md'), 'utf8');
     const b = turn(`${REQ} please`, THREE); const second = learn(b.attemptId, { requestText: `${REQ} please` });
-    expect(second.save).toMatchObject({ action: 'bumped', id: first.save!.id, version: 2 });
+    expect(second.save).toMatchObject({ action: 'counted', id: first.save!.id, version: 1 });
     const folder = path.join(dir, 'skill-proposals', first.save!.id);
-    expect(fs.readdirSync(folder).sort()).toEqual(['SKILL.md', 'SKILL.v1.md', 'workflow.json', 'workflow.v1.json']);
-    expect(fs.readFileSync(path.join(folder, 'SKILL.v1.md'), 'utf8')).toBe(oldText);
+    expect(fs.readdirSync(folder).sort()).toEqual(['SKILL.md', 'workflow.json']);
     const w = readWorkflowFile(folder)!;
     expect(w.counters.learned).toBe(2);
     expect(w.provenance.attemptIds).toEqual([a.attemptId, b.attemptId]);
     expect(fs.readdirSync(path.join(dir, 'skill-proposals'))).toHaveLength(1);
   });
-  it('the same words and mostly the same tools count as a repeat', () => {
+  it('the same job with other steps is a new version of the draft, and the old one is kept', () => {
     const a = turn(REQ, THREE); const first = learn(a.attemptId);
-    const b = turn(REQ, [...THREE, ['read_file', 'succeeded', 'read']]);
-    expect(learn(b.attemptId).save).toMatchObject({ action: 'bumped', id: first.save!.id });
+    const b = turn(REQ, [...THREE, ['move_file', 'succeeded', 'modified', { from: 'a', to: 'b' }]]);
+    expect(learn(b.attemptId).save).toMatchObject({ action: 'bumped', id: first.save!.id, version: 2 });
+    expect(fs.readdirSync(path.join(dir, 'skill-proposals', first.save!.id)).sort()).toEqual(['SKILL.md', 'SKILL.v1.md', 'workflow.json', 'workflow.v1.json']);
+  });
+  it('the same tools for another job are another procedure', () => {
+    const a = turn(REQ, THREE); const first = learn(a.attemptId);
+    const other = 'Draw up the guest list for the garden party and keep a spare in the archive';
+    const b = turn(other, THREE);
+    expect(learn(b.attemptId, { requestText: other }).save?.id).not.toBe(first.save!.id);
+  });
+  it('200 ticks over the same finished turn, across a reopened database, write nothing', () => {
+    const a = turn(REQ, THREE); learn(a.attemptId);
+    const folder = path.join(dir, 'skill-proposals'); const id = fs.readdirSync(folder)[0]!;
+    const state = () => fs.readdirSync(path.join(folder, id)).map((x) => fs.readFileSync(path.join(folder, id, x), 'utf8')).join('\n');
+    const before = state();
+    for (let k = 0; k < 200; k++) { if (k === 100) { db.close(); db = openCoreDatabase(path.join(dir, 'core.db')).db; } expect(learn(a.attemptId).learned).toBe(false); }
+    expect(state()).toBe(before);
+    expect(fs.readdirSync(folder)).toEqual([id]);
   });
   it('a different task is a different draft', () => {
     const a = turn(REQ, THREE); const first = learn(a.attemptId);
@@ -221,17 +234,22 @@ describe('dedupe and versions', () => {
 describe('learning modes', () => {
   it('defaults to suggest and offers one card with the steps, the tools and the promise about approvals', () => {
     expect(getSkillLearningMode(db)).toBe('suggest');
-    const t = turn(REQ, THREE); const out = learn(t.attemptId);
+    learn(turn(REQ, THREE).attemptId); const t = turn(REQ, THREE); const out = learn(t.attemptId);
     expect(out.promotion).toBe('card');
     const text = promotionCardText(out);
     expect(text).toContain('list_directory'); expect(text).toContain('copy_file'); expect(text).toContain('never skips approvals'); expect(text).toContain(out.save!.id);
   });
-  it('asks at most twice about the same draft', () => {
-    const a = turn(REQ, THREE); const first = learn(a.attemptId); expect(first.promotion).toBe('card');
+  it('asks once it has worked twice, at most twice, and never after a no', () => {
+    const a = turn(REQ, THREE); const first = learn(a.attemptId); expect(first.promotion).toBe('none');
+    expect(learn(turn(REQ, THREE).attemptId).promotion).toBe('card');
     recordOffer(dir, first.save!.id);
     const b = turn(REQ, THREE); expect(learn(b.attemptId).promotion).toBe('card');
     recordOffer(dir, first.save!.id);
     const c = turn(REQ, THREE); expect(learn(c.attemptId).promotion).toBe('none');
+    const other = 'Collect the three quotes and write a comparison table for the roof'; const again = () => learn(turn(other, THREE).attemptId, { requestText: other });
+    again(); const id = again().save!.id;
+    recordOffer(dir, id, true);
+    expect(again().promotion).toBe('none');
   });
   it('review writes the draft and asks nothing', () => {
     setSkillLearningMode(db, 'review', 'test');
@@ -247,35 +265,28 @@ describe('learning modes', () => {
     expect((await acceptPromotion({ db, dataDir: dir, id: out.save!.id })).ok).toBe(true);
     expect(fs.existsSync(path.join(dir, 'skills', out.save!.id, 'SKILL.md'))).toBe(true);
   });
-  it('auto_low_risk never turns a one-step skill on by itself: the person is asked', () => {
-    setSkillLearningMode(db, 'auto_low_risk', 'test');
-    const made = (n: string) => ({ filesCreated: [path.join(ws, n)] }); const book: Row = ['create_office_document', 'succeeded', 'created', { template: 'x', outputPath: 'y' }];
-    const one = turn('Build the quarterly workbook', [book]);
-    expect(learn(one.attemptId, { requestText: 'Build the quarterly workbook', receipt: receipt(one.attemptId, 'VERIFIED', made('a.xlsx')) })).toMatchObject({ learned: true, promotion: 'card' });
-    const two = turn('List the folder and summarise it in a presentation', [THREE[0]!, book]);
-    expect(learn(two.attemptId, { requestText: 'List the folder and summarise it in a presentation', receipt: receipt(two.attemptId, 'VERIFIED', made('b.pptx')) }).promotion).toBe('auto');
-  });
   it('auto_low_risk still asks when a step is external, consequential, or leaves the folder', () => {
     setSkillLearningMode(db, 'auto_low_risk', 'test');
     const mail = turn('Send the weekly summary mail', [['list_directory', 'succeeded', 'read', { path: 'ws' }], ['write_file'], ['gmail_send_draft', 'succeeded', 'created']]);
     // Policy table: sending is "review": kept as a draft for the Skills page, never a card, never automatic.
     const sent = learn(mail.attemptId, { requestText: 'Send the weekly summary mail' });
     expect({ learned: sent.learned, promotion: sent.promotion }).toEqual({ learned: true, promotion: 'none' });
+    // The same turn twice: the card comes once a way of working has succeeded a second time.
+    const twice = (text: string, over: Parameters<typeof learn>[1]) => { learn(turn(text, THREE).attemptId, { requestText: text, ...over }); return learn(turn(text, THREE).attemptId, { requestText: text, ...over }).promotion; };
     const outside = turn(REQ, THREE);
-    expect(learn(outside.attemptId, { receipt: receipt(outside.attemptId, 'VERIFIED', { filesCreated: [path.join(os.tmpdir(), 'elsewhere.txt')] }) }).promotion).toBe('card');
+    expect(twice(REQ, { receipt: receipt(outside.attemptId, 'VERIFIED', { filesCreated: [path.join(os.tmpdir(), 'elsewhere.txt')] }) })).toBe('card');
     const external = turn('Archive the notes folder somewhere', THREE);
     expect(learn(external.attemptId, { requestText: 'Archive the notes folder somewhere', receipt: receipt(external.attemptId, 'VERIFIED', { externalActions: [{ tool: 'x', status: 'succeeded' }] }) }).promotion).toBe('none'); // acts outside files: draft for review only
-    const noFolder = turn('Another unrelated request about spreadsheets and charts', THREE);
-    expect(learn(noFolder.attemptId, { requestText: 'Another unrelated request about spreadsheets and charts', workspaceRoot: null }).promotion).toBe('card');
+    expect(twice('Another unrelated request about spreadsheets and charts', { workspaceRoot: null })).toBe('card');
   });
   it('REVIEW 2026-12-14: auto_low_risk needs positive evidence (files recorded, scope judged within)', () => {
     setSkillLearningMode(db, 'auto_low_risk', 'test');
-    const empty = turn(REQ, THREE);
-    expect(learn(empty.attemptId).promotion).toBe('card'); // file steps but no recorded file
+    expect(learn(turn(REQ, THREE).attemptId).promotion).toBe('none'); // file steps but no recorded file: never by itself
+    expect(learn(turn(REQ, THREE).attemptId).promotion).toBe('card'); // the person is asked once it worked twice
     const unjudged = turn('Write the notes and copy them somewhere tidy', THREE);
     const r = receipt(unjudged.attemptId, 'VERIFIED', { filesCreated: [path.join(ws, 'notes.txt')] });
     r.dimensions.scope = { result: 'not_assessed', extras: [], pending: [{ id: 'a1', kind: 'action', tool: 'x', target: '' }] };
-    expect(learn(unjudged.attemptId, { requestText: 'Write the notes and copy them somewhere tidy', receipt: r }).promotion).toBe('card');
+    expect(learn(unjudged.attemptId, { requestText: 'Write the notes and copy them somewhere tidy', receipt: r }).promotion).toBe('none');
   });
   it('REVIEW Q3: the learning policy table, row by row', () => {
     const step = (tool: string, effect = 'created', consequential = true) => ({ tool, params: [{ name: 'p', kind: 'string' }], effect, consequential, checks: [] });
@@ -289,15 +300,21 @@ describe('learning modes', () => {
     expect(learningPolicy([step('run_command', 'other')], r({ filesCreated: [] }))).toMatchObject({ suggest: 'review', auto: 'no' }); // scripts
     expect(learningPolicy([step('write_file')], r({ filesCreated: [] }))).toMatchObject({ suggest: 'no', auto: 'no' }); // missing evidence
   });
-  it('ACCEPTANCE b324: guidance keeps the procedure, not the read-backs that only confirmed it at the end', () => {
-    const st = (tool: string, effect: string, consequential: boolean) => ({ tool, effect, consequential });
-    expect(procedureSteps([st('read_file', 'read', false), st('write_file', 'created', true), st('copy_file', 'created', true), st('read_file', 'read', false), st('list_directory', 'read', false)]).map((x) => x.tool)).toEqual(['read_file', 'write_file', 'copy_file']);
-    expect(procedureSteps([st('read_file', 'read', false), st('search_files', 'read', false)]).map((x) => x.tool)).toEqual(['read_file', 'search_files']);
+  it('keeps the procedure, not its volume and not the read-backs at the end', () => {
+    const st = (tool: string, effect: string, consequential: boolean) => ({ tool, params: [], checks: [], effect, consequential });
+    const read = st('read_file', 'read', false); const write = st('write_file', 'created', true); const list = st('list_directory', 'read', false);
+    const shape = (steps: ReturnType<typeof st>[]) => compactSteps(steps).map((x) => x.tool + (x.repeated ? '*' : ''));
+    expect(shape([read, write, st('copy_file', 'created', true), read, list])).toEqual(['read_file', 'write_file', 'copy_file']);
+    expect(shape([list, read, read, list, read, write])).toEqual(['list_directory*', 'read_file*', 'write_file']);
+    expect(shape([read, st('search_files', 'read', false)])).toEqual(['read_file', 'search_files']);
+    // One file after another is the same two steps for each.
+    expect(shape([list, read, write, read, write, read, write])).toEqual(['list_directory', 'read_file*', 'write_file*']);
   });
-  it('REVIEW 2: a procedure longer than the step limit is not learned as an incomplete copy', () => {
-    const rows: Row[] = Array.from({ length: 34 }, (_, i) => [i % 2 ? 'write_file' : 'read_file', 'succeeded', i % 2 ? 'created' : 'read', { filePath: `f${i}.txt` }]);
-    const t = turn('Process every chapter file into its own summary', rows);
-    expect(learn(t.attemptId, { requestText: 'Process every chapter file into its own summary' }).reason).toMatch(/incomplete copy is not kept/);
+  it('REVIEW 2: a procedure longer than the step limit is not learned as an incomplete copy; one that repeats is short', () => {
+    const long: Row[] = Array.from({ length: 34 }, (_, i) => [`tool_${i}`, 'succeeded', 'created', { filePath: `f${i}.txt` }]);
+    expect(learn(turn(REQ, long).attemptId).reason).toMatch(/incomplete copy is not kept/);
+    const each: Row[] = Array.from({ length: 34 }, (_, i) => [i % 2 ? 'write_file' : 'read_file', 'succeeded', i % 2 ? 'created' : 'read', { filePath: `f${i}.txt` }]);
+    expect(learn(turn(REQ, each).attemptId).steps?.map((x) => x.tool)).toEqual(['read_file', 'write_file']);
   });
   it('REVIEW R.66: each check belongs to the call that produced it, not to every call of that tool', () => {
     const rows = [
@@ -338,7 +355,7 @@ describe('outcome ledger', () => {
     expect(db.get<{ n: number }>('SELECT count(*) AS n FROM skill_uses')?.n).toBe(2);
     expect(skillRecord(db, 's1')).toMatchObject({ successes: 1, failures: 0, uses: 1 });
   });
-  it('demotes a learned skill after two failures that outnumber the successes, and never an owner skill', async () => {
+  it('sets a learned skill aside after two failures since it last worked, and never an owner skill', async () => {
     const t0 = turn(REQ, THREE); const out = learn(t0.attemptId);
     await acceptPromotion({ db, dataDir: dir, id: out.save!.id });
     fs.mkdirSync(path.join(dir, 'skills', 'my-own-skill'), { recursive: true });
@@ -347,9 +364,9 @@ describe('outcome ledger', () => {
     const use = (state: string) => settleSkillUses({ db, dataDir: dir, skillIds: [id, 'my-own-skill'], attemptId: turn('x y z', []).attemptId, state });
     use('VERIFIED');
     expect(use('FAILED').demoted).toEqual([]);
-    expect(shouldDemote(skillRecord(db, id))).toBe(false);
+    expect(failuresSinceItWorked(db, id)).toBe(1);
     expect(use('FAILED').demoted).toEqual([id]);
-    expect(shouldDemote(skillRecord(db, 'my-own-skill'))).toBe(true);
+    expect(failuresSinceItWorked(db, 'my-own-skill')).toBe(2);
     expect(fs.existsSync(path.join(dir, 'skills', id))).toBe(false);
     expect(fs.existsSync(path.join(dir, 'skill-proposals', id, 'workflow.json'))).toBe(true);
     expect(fs.existsSync(path.join(dir, 'skills', 'my-own-skill', 'SKILL.md'))).toBe(true);
@@ -377,7 +394,7 @@ describe('outcome ledger', () => {
     const changesOnly = turn('x y z', [['search_files', 'succeeded', 'read'], ['write_file'], ['read_file', 'succeeded', 'read'], ['copy_file']]);
     expect(skillLifecycle({ db, dataDir: dir, attemptId: changesOnly.attemptId, selected: [id], read: [] })).toMatchObject({ applied: [id], followed: { [id]: { matched: 2, of: 2 } } });
   });
-  it('Build 326 (audit B2): a learned skill that was offered AND read but not followed, in a FAILED turn, is a recorded failure (once per attempt) and can be demoted', async () => {
+  it('Build 326 (audit B2): a learned skill that was opened but not followed, in a FAILED turn, is a recorded failure (once per attempt) and can be demoted', async () => {
     const t0 = turn(REQ, THREE); const out = learn(t0.attemptId);
     await acceptPromotion({ db, dataDir: dir, id: out.save!.id });
     const id = out.save!.id;
@@ -391,10 +408,8 @@ describe('outcome ledger', () => {
     // Idempotent: settling the same attempt again writes nothing.
     expect(settle(a.attemptId, 'FAILED', la).written).toBe(0);
     expect(skillRecord(db, id).uses).toBe(1);
-    // Only offered (never read): no row. A turn that did not end FAILED: no row. Followed in order: applied, not misled.
+    // A turn that did not end FAILED: no row. Followed in order: applied, not misled.
     const b = turn('x y z', [['search_files', 'succeeded', 'read']]);
-    const lb = skillLifecycle({ db, dataDir: dir, attemptId: b.attemptId, selected: [id], read: [] });
-    expect(lb.misled).toEqual([]);
     const lbRead = skillLifecycle({ db, dataDir: dir, attemptId: b.attemptId, selected: [id], read: [id] });
     expect(settle(b.attemptId, 'UNVERIFIED', lbRead).written).toBe(0);
     expect(settle(b.attemptId, 'VERIFIED', lbRead).written).toBe(0);
@@ -427,14 +442,15 @@ describe('outcome ledger', () => {
     const same = turn(other, THREE);
     expect(learn(same.attemptId, { requestText: other, appliedSkillIds: [id] }).save).toMatchObject({ action: 'counted', id });
     // Different steps: an improved version of the same skill for review (supersedes it), not a new family.
-    const more = turn(other, [...THREE, ['read_file', 'succeeded', 'read', { filePath: 'x' }]]);
+    const more = turn(other, [...THREE, ['move_file', 'succeeded', 'modified', { from: 'x', to: 'y' }]]);
     const improved = learn(more.attemptId, { requestText: other, appliedSkillIds: [id] }).save!;
     expect(improved.id.startsWith(id.replace(/-v\d+$/, ''))).toBe(true);
     expect(improved.location).toBe('draft');
   });
-  it('a skill with two failures but more successes stays', () => {
-    expect(shouldDemote({ successes: 3, failures: 2, neutral: 0, uses: 5 })).toBe(false);
-    expect(shouldDemote({ successes: 0, failures: 1, neutral: 0, uses: 1 })).toBe(false);
+  it('failures count from the last time it worked', () => {
+    ['FAILED', 'FAILED', 'VERIFIED', 'ANSWERED', 'PARTIAL'].forEach((state, i) => recordSkillUses(db, ['s'], turn('x', []).attemptId, state, `2026-12-0${i + 1}T00:00:00.000Z`));
+    expect(failuresSinceItWorked(db, 's')).toBe(1);
+    expect(failuresSinceItWorked(db, 's', '2026-12-06T00:00:00.000Z')).toBe(0);
   });
 });
 
@@ -443,13 +459,15 @@ describe('discovery and ranking', () => {
     const t = turn(REQ, THREE);
     const out = learn(t.attemptId, { receipt: receipt(t.attemptId, 'VERIFIED', {}, [{ tool: 'write_file', name: 'content_as_written', ok: true }]) });
     await acceptPromotion({ db, dataDir: dir, id: out.save!.id });
-    const sel = await selectSkillsForTurn(dir, 'Please save a backup copy of the quarterly budget.csv, then store the figures in summary.txt', { db });
+    const sel = await selectSkillsForTurn(dir, 'Please write the monthly notes to june.txt and make a backup copy in the archive folder', { db });
     expect(sel?.ids).toContain(out.save!.id);
-    expect(sel?.guidance).toContain('Learned steps');
+    expect(sel?.guidance).toContain('WHAT WORKED BEFORE');
+    // Related, but not plainly the same job: one line in the index, and the model decides.
+    const related = await selectSkillsForTurn(dir, 'Please save a backup copy of the quarterly budget.csv, then store the figures in summary.txt', { db });
+    expect(related).toMatchObject({ ids: [], guidance: '', listed: expect.arrayContaining([out.save!.id]) });
     // Build 324: Core's checks are named once and the model is told not to repeat them (no per-step re-check lines).
     expect(sel?.guidance).toMatch(/Pandesh checks each change itself \([^)]*content_as_written/);
-    expect(sel?.guidance).toMatch(/do not repeat a check that Pandesh already passed/);
-    expect(sel?.guidance).toMatch(/Check more yourself when evidence is missing, a check failed/);
+    expect(sel?.guidance).toMatch(/do not repeat a check it already passed/);
     expect(sel?.guidance).not.toContain('re-check:');
     const none = await selectSkillsForTurn(dir, 'What is the weather like in Lisbon tomorrow?', { db });
     expect(none?.ids ?? []).not.toContain(out.save!.id);
@@ -458,17 +476,22 @@ describe('discovery and ranking', () => {
     const t = turn(REQ, THREE); const out = learn(t.attemptId);
     await acceptPromotion({ db, dataDir: dir, id: out.save!.id });
     const sel = await selectSkillsForTurn(dir, REQ, { db });
-    expect(sel?.resolved.needsCapabilities).toEqual([]);
-    expect(sel?.resolved.selected.every((s) => s.requires.capabilities.length === 0)).toBe(true);
+    expect(sel?.ids).toEqual([out.save!.id]);
+    expect(sel?.guidance).toContain('asks first as always');
+    // Without the tools that do its work it is not offered at all.
+    expect((await selectSkillsForTurn(dir, REQ, { db, tools: new Set(['read_file', 'write_file']) }))?.ids ?? []).toEqual([]);
   });
-  it('a skill that declares a capability is still never selected (the granted set stays empty)', async () => {
+  it('a skill that asks for a capability this turn does not have is neither opened nor listed', async () => {
     fs.mkdirSync(path.join(dir, 'skills', 'needs-cap'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'skills', 'needs-cap', 'SKILL.md'), '---\nname: Quarterly budget backup copy\ndescription: Back up the quarterly budget copy and store figures\nrequires: shell.run\ntags: backup, copy, budget, figures\n---\nDo the thing.');
     const sel = await selectSkillsForTurn(dir, 'backup copy of the quarterly budget figures', { db });
-    expect(sel?.ids ?? []).not.toContain('needs-cap');
+    expect([...(sel?.ids ?? []), ...(sel?.listed ?? [])]).not.toContain('needs-cap');
   });
-  it('built-in procedures are considered but, with no capability granted, one that needs a capability is never offered', async () => {
-    expect(await selectSkillsForTurn(undefined, 'debug the failing web application: the login page crashes with an error in the browser', { db, workspaceOpen: true, browserAvailable: true })).toBeNull();
+  it('a built-in procedure is used when the tools it needs are there, and only then', async () => {
+    const ask = 'The tests in this folder are failing, please repair the script'; const tools = new Set(['read_file', 'write_file', 'run_checks']);
+    expect(await selectSkillsForTurn(undefined, ask, { db, workspaceOpen: true, tools })).toMatchObject({ ids: ['fix-failing-test'], guidance: expect.stringContaining('Run only the failing test') });
+    expect(await selectSkillsForTurn(undefined, ask, { db, workspaceOpen: true, tools: new Set(['read_file']) })).toBeNull();
+    expect(await selectSkillsForTurn(undefined, ask, { db, workspaceOpen: false, tools })).toBeNull();
   });
   it('orders skills that match equally by how their earlier uses ended', async () => {
     for (const id of ['alpha-report', 'beta-report']) {
@@ -476,26 +499,48 @@ describe('discovery and ranking', () => {
       fs.writeFileSync(path.join(dir, 'skills', id, 'SKILL.md'), `---\nname: ${id}\ndescription: Prepare the quarterly invoice summary report\ntags: invoice, quarterly, summary, report\n---\nSteps.`);
     }
     resetSkillCache();
-    expect((await selectSkillsForTurn(dir, 'prepare the quarterly invoice summary', { db }))?.ids[0]).toBe('alpha-report');
+    expect((await selectSkillsForTurn(dir, 'prepare the quarterly invoice summary', { db }))?.listed[0]).toBe('alpha-report');
     for (let i = 0; i < 3; i++) recordSkillUses(db, ['beta-report'], turn('x', []).attemptId, 'VERIFIED');
     recordSkillUses(db, ['alpha-report'], turn('x', []).attemptId, 'FAILED');
-    expect((await selectSkillsForTurn(dir, 'prepare the quarterly invoice summary', { db }))?.ids[0]).toBe('beta-report');
+    expect((await selectSkillsForTurn(dir, 'prepare the quarterly invoice summary', { db }))?.listed[0]).toBe('beta-report');
     expect(successRate(allSkillRecords(db).get('beta-report'))).toBeGreaterThan(successRate(allSkillRecords(db).get('alpha-report')));
   });
 });
 
-describe('prior success from receipts', () => {
-  it('a VERIFIED receipt makes the earlier request a hint', () => {
-    const t = turn('Merge the PDFs in my invoices folder into one merged file on the desktop', [['list_files', 'succeeded', 'read'], ['create_document']]);
-    saveTurnReceipt(db, { ...receipt(t.attemptId), requestId: t.requestId }, null);
-    const found = findPriorSuccess(db, 'Please merge the invoices PDFs into one merged file');
-    expect(found?.tools).toEqual(['list_files', 'create_document']);
-    expect(priorSuccessFact(found)).toContain('WHAT WORKED BEFORE');
+describe('a procedure that worked is offered at the next request of that kind', () => {
+  const opts = { reuse: true, tools: new Set(['list_directory', 'write_file', 'copy_file']), workspaceOpen: true };
+  const NEXT = 'Write the monthly notes to june.txt and make a backup copy in the archive folder';
+  it('before anybody turned it on, with its steps, never for a folder that merely has the same name', async () => {
+    const id = learn(turn(REQ, THREE).attemptId).save!.id;
+    expect((await selectSkillsForTurn(dir, NEXT, opts))?.ids).toEqual([id]);
+    // In the records a question about a folder was given the tools of a job that had written into it.
+    learn(turn('Create the lists', THREE).attemptId, { requestText: 'Write the menu into D:\\garden\\summer-party\\menu.txt with four courses: soup, fish, cake, cheese' });
+    for (const q of ['How many pictures are in D:\\garden\\summer-party?', 'Show me what lies in D:\\garden\\summer-party.', 'Delete notes.txt in this folder', 'make me a plan for learning Danish']) expect((await selectSkillsForTurn(dir, q, opts))?.ids ?? [], q).toEqual([]);
   });
-  it('an UNVERIFIED receipt is no hint', () => {
-    const t = turn('Merge the PDFs in my invoices folder into one merged file on the desktop', [['create_document']]);
-    saveTurnReceipt(db, { ...receipt(t.attemptId, 'UNVERIFIED'), requestId: t.requestId }, null);
-    expect(findPriorSuccess(db, 'Please merge the invoices PDFs into one merged file')).toBeNull();
+  it('not on a cloud model, not when the person reviews drafts first, not without a folder it needs, not after a no', async () => {
+    const id = learn(turn(REQ, THREE).attemptId).save!.id;
+    for (const over of [{ local: false }, { reuse: false }, { workspaceOpen: false }]) expect((await selectSkillsForTurn(dir, NEXT, { ...opts, ...over }))?.ids ?? [], JSON.stringify(over)).toEqual([]);
+    recordOffer(dir, id, true);
+    expect((await selectSkillsForTurn(dir, NEXT, opts))?.ids ?? []).toEqual([]);
+    // Turned on by the person after all, then put back by them: used, then not.
+    await acceptPromotion({ db, dataDir: dir, id });
+    expect((await selectSkillsForTurn(dir, NEXT, opts))?.ids).toEqual([id]);
+    demoteLearned(dir, id);
+    expect((await selectSkillsForTurn(dir, NEXT, opts))?.ids ?? []).toEqual([]);
+  });
+  it('two failures since it last worked set it aside; better steps bring it back', async () => {
+    const id = learn(turn(REQ, THREE).attemptId).save!.id;
+    const settle = (attemptId: string, state: string) => { const lc = skillLifecycle({ db, dataDir: dir, attemptId, selected: [id], read: [] }); return settleSkillUses({ db, dataDir: dir, skillIds: lc.applied, misled: lc.misled, attemptId, state, now: new Date(Date.now() + 1000) }); };
+    expect(settle(turn(NEXT, THREE).attemptId, 'FAILED').demoted).toEqual([]);
+    expect((await selectSkillsForTurn(dir, NEXT, opts))?.ids).toEqual([id]);
+    const second = turn(NEXT, [['search_files', 'succeeded', 'read']]).attemptId; // opened, not followed, and the turn failed
+    expect(settle(second, 'FAILED').demoted).toEqual([id]);
+    const file = path.join(dir, 'skill-proposals', id, 'workflow.json'); const marked = fs.readFileSync(file, 'utf8');
+    for (let i = 0; i < 200; i++) expect(settle(second, 'FAILED')).toEqual({ written: 0, demoted: [] });
+    expect(fs.readFileSync(file, 'utf8')).toBe(marked);
+    expect((await selectSkillsForTurn(dir, NEXT, opts))?.ids ?? []).toEqual([]);
+    learn(turn(REQ, [...THREE, ['move_file', 'succeeded', 'modified', { from: 'a', to: 'b' }]]).attemptId);
+    expect((await selectSkillsForTurn(dir, NEXT, { ...opts, tools: new Set([...opts.tools, 'move_file']) }))?.ids).toEqual([id]);
   });
 });
 
