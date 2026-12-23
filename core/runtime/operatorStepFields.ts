@@ -84,7 +84,7 @@ function zipByMenu(steps: unknown[], notes: string[]): unknown[] {
   for (let i = 0; i < steps.length; i++) {
     const o = steps[i] as Raw; const name = o && typeof o === 'object' && actionName(o.action) === 'right_click' ? NAME.map((k) => o[k]).find((v) => typeof v === 'string' && v.trim()) : undefined;
     let k = i + 1; if (name && clickOn(steps[k], /^(?:send to|senden an)$/i)) k++;
-    if (!name || !clickOn(steps[k], /^(?:compress(?:ed)?\b.*|(?:in |zu )?zip\b.*|(?:zip-)?komprimier.*)$/i)) { out.push(steps[i]); continue; }
+    if (!name || !clickOn(steps[k], /^(?:(?:send to|senden an)\s*(?:>|→|->)\s*)?(?:compress(?:ed)?\b.*|(?:in |zu )?zip\b.*|(?:zip-)?komprimier.*)$/i)) { out.push(steps[i]); continue; }
     if (clickOn(steps[k + 1], /^zip\b/i)) k++;
     const typed = steps[k + 1] as Raw | undefined; const called = typed && typeof typed === 'object' && actionName(typed.action) === 'type' && /^[^\\/:]+(?:\.zip)?$/i.test(String(typed.text ?? '').trim()) ? String(typed.text).trim() : '';
     if (called) { k++; if (keysOf(steps[k + 1]) === 'enter') k++; }

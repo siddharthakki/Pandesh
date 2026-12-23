@@ -40,6 +40,7 @@ describe('the menus of File Explorer', () => {
   const trip = { action: 'right_click', name: 'trip', role: 'folder' };
   it.each([
     ['Send to, Compressed folder', [trip, { action: 'click', name: 'Send to', role: 'menuitem' }, { action: 'click', name: 'Compressed (zipped) folder', role: 'menuitem' }], [{ action: 'zip', name: 'trip' }]],
+    ['the whole way in one click', [trip, { action: 'click', look: 'Send to > Compressed (zipped) folder', expect: 'trip.zip appears' }], [{ action: 'zip', name: 'trip' }]],
     ['Compress to ZIP file', [trip, { action: 'click', name: 'Compress to ZIP file' }], [{ action: 'zip', name: 'trip' }]],
     ['Compress to, ZIP File', [trip, { action: 'click', name: 'Compress to...' }, { action: 'click', name: 'ZIP File' }], [{ action: 'zip', name: 'trip' }]],
     ['German, with the new name typed', [trip, { action: 'click', name: 'In ZIP-Datei komprimieren' }, { action: 'type', text: 'reise.zip' }, { action: 'key', key: 'enter' }], [{ action: 'zip', name: 'trip', text: 'reise.zip' }]],
