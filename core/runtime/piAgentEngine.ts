@@ -26,7 +26,7 @@ import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, selectChatTools, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
 import { requestedInputsNotFound, withBlockedNextStep } from './blockedNextStep';
-import { missingInputs } from './missingInputs';
+import { missingInputs, saidNotThere } from './missingInputs';
 import { isListItem, wordsForScope } from './personsLines';
 import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
 import { appendCitedSourceLinks, buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
@@ -170,9 +170,11 @@ import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSo
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
-import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
+import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorChangedFiles, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { canonicalPath, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
+import { keptFileRefusal } from './keptFiles';
+import { asksToChangeAFile, changesTheFile, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
@@ -234,7 +236,7 @@ import { CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
-import { sortFor, SortWatch } from './sortRule';
+import { orderedSort, sortFor, sortProof, SortWatch } from './sortRule';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { needsPriceSearch } from './priceSearchNeed';
 import { asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
@@ -2249,6 +2251,9 @@ export class PiAgentEngine implements EngineAdapter {
     const MAX_WRITES_PER_FILE = 20;
     /** Where move_file put files in this turn (absolute paths, each checked on disk by the tool). */
     const movedThisTurn: string[] = [];
+    /** What the files the request names hold now: "I updated it" is measured against this at the end. */
+    const watchedFiles = watchFiles(requestText, selectedWorkspace);
+    const sortOrdered = orderedSort(requestText, selectedWorkspace);
     const sortWatch = new SortWatch(sortFor(db, attemptId, requestText), selectedWorkspace);
     /**
      * What write_file must not do, whoever authorized it: empty a file that has text (write_file replaces the whole
@@ -5684,7 +5689,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'run_checks',
         label: 'run_checks',
-        description: `The way to run a command on this PC in an authorized folder: PowerShell, CMD, Python, scripts, tests, builds and other development commands (not only checks). Read the output and act on it. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}. Default time limit 120 s; pass timeoutSeconds for a longer build or test run (up to ${Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 60000)} minutes). A command that exceeds its limit is stopped with its child processes and reported as timed out. Read-only commands run at once; others may need the person's approval unless the folder is set to Auto. Each call is a fresh shell. When the folder has its own Python environment (.venv or venv), python and pip already resolve to it here; to install into it without a question, name it (for example .venv\\Scripts\\python -m pip install <package>).`,
+        description: `The way to run a command on this PC in an authorized folder: PowerShell, CMD, Python, scripts, tests, builds and other development commands (not only checks), and packing or unpacking a ZIP file (PowerShell Compress-Archive, Expand-Archive). Read the output and act on it. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}. Default time limit 120 s; pass timeoutSeconds for a longer build or test run (up to ${Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 60000)} minutes). A command that exceeds its limit is stopped with its child processes and reported as timed out. Read-only commands run at once; others may need the person's approval unless the folder is set to Auto. Each call is a fresh shell. When the folder has its own Python environment (.venv or venv), python and pip already resolve to it here; to install into it without a question, name it (for example .venv\\Scripts\\python -m pip install <package>).`,
         parameters: {
           type: 'object',
           properties: {
@@ -8488,6 +8493,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
             return { block: true, reason: bypass };
           }
+          const target = String((args as Record<string, unknown>)?.filePath ?? '').trim();
+          const written = toolCallsRecorded.filter((t) => t.tool === 'write_file' && t.status === 'completed').map((t) => path.resolve(selectedWorkspace ?? '.', String((t.args as { filePath?: string } | undefined)?.filePath ?? '')));
+          const kept = target ? keptFileRefusal(requestText, path.resolve(selectedWorkspace ?? '.', target), String((args as Record<string, unknown>)?.content ?? ''), written) : null;
+          if (kept) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'kept_file_not_replaced', { toolName }, actor);
+            return { block: true, reason: kept };
+          }
         }
 
         // M3: a scheduled run IS the routine; it must do the work, never create or change schedules (live run: the stored instruction
@@ -10042,7 +10054,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         && requestKind === 'action' && !pageOpenedAsAsked() && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
         && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !nothingToForget && !hasActiveWorker(db, conversationId, attemptId)
         && !permissionBlockOf(db, attemptId) // "Don't allow" is an answer: the model is never told to call the tool again
-        && !inputsGone().length;
+        && !inputsGone().length && !saidNotThere(requestText, finalReply, selectedWorkspace).files.length;
       if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), ...(actionWanted ? {} : { lookupsOnly: true }), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
         try {
@@ -10298,7 +10310,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         .filter(Boolean).map((p) => path.resolve(selectedWorkspace, p))
         // A file an app saved through its own Save dialog (operate_act / operate_send) is this turn's output too, when it is on disk
         // (run 2026-12-13: Notepad saved how-are-you.txt, verified on disk, and the ledger still said "Missing").
-        .concat(operatorSavePaths(toolCallsRecorded.filter((t) => t.status === 'completed'))
+        .concat(operatorSavePaths(toolCallsRecorded)
           .map((p) => path.resolve(p)).filter((p) => fs.existsSync(p)))
         // An Office file saved through the app (office_app_edit) or written by create_office_document is this turn's output too.
         .concat(toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:office_app_edit|create_office_document)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError)
@@ -10567,7 +10579,12 @@ ${screenCorrection}`;
     const coreNotes: string[] = [...buildCheckNotes];
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
     // A plan the model never ticked off is not unfinished work when Core verified the work itself (f12-s6).
-    const planNote = signal?.aborted || answeredFromLookups() || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) ? null : unfinishedPlanNote(turnPlan);
+    // Nor is it when the disk shows the whole result, or when the file to work on is not there and the person said what to do then.
+    const resultProven = sortProof(sortOrdered, selectedWorkspace);
+    // An item of a list stays open instead: its own rule tells it to say so, and the list has to know that the work is not done.
+    const gone = finalReply ? saidNotThere(requestText, finalReply, selectedWorkspace) : { files: [], told: false };
+    const notThere = { ...gone, told: gone.told && !listItem };
+    const planNote = signal?.aborted || answeredFromLookups() || resultProven || notThere.told || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) ? null : unfinishedPlanNote(turnPlan);
     if (planNote) {
       coreNotes.push(`**${planNote}**`);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'plan_unfinished', { open: turnPlan.filter((item) => item.status !== 'completed').length, total: turnPlan.length }, actor);
@@ -10610,6 +10627,15 @@ ${screenCorrection}`;
         }
       }
     }
+    /** The disk's own word about files, for a request to do something. Not for a continued attempt: its predecessor may have made the change. */
+    const fileProof = (): ProofContext | null => {
+      if ((requestKind !== 'action' && !asksToChangeAFile(requestText)) || signal?.aborted || predecessorChain(db, attemptId).length) return null;
+      const at = (p: unknown) => (typeof p === 'string' && p.trim() && p.length < 500 && (selectedWorkspace || path.isAbsolute(p)) ? [path.resolve(selectedWorkspace ?? '.', p.trim())] : []);
+      const written = toolCallsRecorded.filter((t) => t.tool === 'write_file' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError).flatMap((t) => at((t.args as { filePath?: string } | undefined)?.filePath));
+      const touched = toolCallsRecorded.flatMap((t) => Object.entries((t.args ?? {}) as Record<string, unknown>).filter(([k]) => /path|file|output|^to$|dest/i.test(k)).flatMap(([, v]) => at(v)));
+      return { watched: watchedFiles, workspace: selectedWorkspace, turnStartMs: startTime, confirmed: [...written, ...movedThisTurn], touched };
+    };
+    const filesNotChanged = new Set<string>();
     let testsVerified = false;
     const withheldKinds = new Set<string>();
     let withheldCount = 0;
@@ -10659,8 +10685,8 @@ ${screenCorrection}`;
       // An app that really reopened a file (operate_act open_file: "reopened in the app") supports "I opened the file" (run
       // 2026-12-13: the reopen happened in Notepad and the reply was marked "no file opening was performed").
       if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /reopened in the app/.test(extractToolResultText(t.result)))) succeeded.push('operate_open_file');
-      // An app that saved the file through its own Save dialog, checked on disk, supports "I saved the file".
-      if (toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /saved through the app's Save as dialog/.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
+      // An app that saved the file (its Save dialog, its Save command or Ctrl+S), seen on disk, supports "I saved the file".
+      if (operatorSavePaths(toolCallsRecorded).length || toolCallsRecorded.some((t) => t.status === 'completed' && /^operate_(?:act|send)$/.test(t.tool) && /saved through the app's Save as dialog/.test(extractToolResultText(t.result)))) succeeded.push('operate_save_file');
       // An Office file left open on the screen for the person (office_app_edit show) supports "I opened it / it is open in Word".
       if (toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'office_app_edit' && /is open on the screen showing/.test(extractToolResultText(t.result)))) succeeded.push('open_local_file');
       // A file Pandesh saved from its Chrome tab (download, measured on disk) or renamed in File Explorer (checked in the list)
@@ -10805,6 +10831,18 @@ ${screenCorrection}`;
       const madeDocuments = toolCallsRecorded.filter((t) => t.tool === 'create_office_document' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError)
         .map((t) => path.basename(String((t.args as { output?: string } | undefined)?.output ?? '').trim())).filter((n) => n && fileExists(n))
         .concat(toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null).map((f) => path.basename(f)));
+      const proof = fileProof();
+      if (proof && !chatTextOnlyRequest) {
+        const onlyFiles = toolCallsRecorded.every((t) => t.status !== 'completed' || /^(?:operate_(?!browser_)|read_|list_|search_|find_|glob_|document_read|write_file|edit_file|propose_|update_plan|update_task_outcome|request_tools|run_checks)/.test(t.tool));
+        const wrong = withholdUnprovenFileChanges(finalReply, proof, { onlyFiles, changeAsked: changesTheFile(requestText, proof.watched) });
+        if (wrong.withheld.length) {
+          finalReply = wrong.text;
+          for (const f of wrong.files) filesNotChanged.add(path.basename(f));
+          withheldKinds.add('file_unchanged');
+          withheldCount += wrong.withheld.length;
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_change_claims_withheld', { files: wrong.files, withheld: wrong.withheld }, actor);
+        }
+      }
       // "I have emailed it" needs its own proof from the tool that sent it, in this turn or by a specialist it called; when the person only asks
       // about it, an earlier turn of this chat counts too. Before the rule below, which goes by tool names and is not asked about sending again.
       const provedLeft = [...new Set(toolCallsRecorded.filter((t) => t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError).map((t) => verificationOf(t.result)).filter((v) => v?.ok && v.coversObjective !== false).flatMap((v) => v!.left ?? []))];
@@ -10819,7 +10857,7 @@ ${screenCorrection}`;
         finalReply = outward.text; withheldKinds.add('outward'); withheldCount += outward.withheld.length;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: outward.withheld }, actor);
       }
-      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope });
+      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope });
       const missed = guarded.withheld.filter((w) => !w.putRight);
       for (const w of missed) withheldKinds.add(w.kind);
       withheldCount += missed.length;
@@ -10980,8 +11018,19 @@ ${screenCorrection}`;
     // Verified completion: Core decides the outcome from evidence (the ledger, each write's read-back, what the request
     // asked for), a separate dimension from the attempt's lifecycle. The legacy verdict above is unchanged.
     const otherCalls = toolCallsRecorded.filter((t) => t.status !== 'running' && !LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool) && !officeLook(t, toolCallsRecorded, requestText));
+    const proof = fileProof();
+    const target = proof && finalReply ? targetStillUnchanged(requestText, finalReply, proof) : null;
+    // Work in an app only: another tool may have done what the request wanted from the file.
+    const acted = toolCallsRecorded.filter((t) => isConsequentialTool(t.tool) && t.status !== 'running');
+    if (target && acted.length && acted.every((t) => /^operate_(?:act|send)$/.test(t.tool) || t.status !== 'completed' || (t.result as { isError?: boolean } | undefined)?.isError)) filesNotChanged.add(path.basename(target));
+    const provenWork = Boolean(deliverables?.present.some((p) => ![...filesNotChanged].some((f) => p.includes(f))) || proof?.confirmed.length || operatorChangedFiles(toolCallsRecorded, filesNotChanged));
+    const onlyLooked = (t: { tool: string; args?: unknown }) => LOOKUP_ONLY_TOOL.test(t.tool) || /^(?:operate_(?:open_app|read|look)|open_app|open_local_file|update_plan|update_task_outcome|request_tools)$/.test(t.tool)
+      || (t.tool === 'operate_act' && ((t.args as { steps?: Array<{ action?: string }> } | undefined)?.steps ?? []).every((s) => /^(?:open_file|open_folder|select|scroll)$/.test(String(s?.action ?? ''))));
+    const nothingDone = requestKind === 'action' && !provenWork && toolCallsRecorded.every((t) => t.status !== 'completed' || (t.result as { isError?: boolean } | undefined)?.isError || onlyLooked(t));
     const judged = judgeTurn({
       calls: toolCallsRecorded,
+      toldNotThere: notThere.told ? notThere.files : [], resultProven,
+      unchangedFiles: [...filesNotChanged], provenWork, nothingDone,
       legacy: turnOutcome,
       unanswered: isUnanswered,
       requestKind: pageOpenedAsAsked() ? 'answer' : requestKind,
@@ -10993,7 +11042,7 @@ ${screenCorrection}`;
       otherWork: otherCalls.some((t) => t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError),
       otherFailed: [...new Set(otherCalls.filter((t) => t.status !== 'completed' || (t.result as { isError?: boolean } | undefined)?.isError).map((t) => t.tool))],
       workInProgress: hasActiveWorker(db, conversationId, attemptId),
-      inputsNotFound: [...new Set([...requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText), ...inputsGone()])],
+      inputsNotFound: [...new Set([...requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText), ...inputsGone(), ...(requestKind === 'action' ? notThere.files : [])])],
       checksAsked: asksToRunChecks(requestText),
     });
     // Build 262: a looping sentence is kept once in the stored reply.
@@ -11003,7 +11052,7 @@ ${screenCorrection}`;
     let leadAdded = false;
     if (planNeverStarted) finalReply = planNeverStarted;
     else if (finalReply && !signal?.aborted) {
-      const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount: judged.state === 'partial' || judged.state === 'failed' ? withheldCount : withheldCount - withheldChecking, state: judged.state, cause: judged.cause, stateReason: judged.reason });
+      const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount: judged.state === 'partial' || judged.state === 'failed' ? withheldCount : withheldCount - withheldChecking, state: judged.state, cause: judged.cause, stateReason: judged.reason, nothingDone });
       if (lead) {
         leadAdded = true;
         finalReply = `${lead}\n\n${finalReply}`;

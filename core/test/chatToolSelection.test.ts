@@ -569,3 +569,20 @@ describe('Build 310: a possessive question about the user\'s own things still re
     expect(off('I worked 9:45 to 13:00 and 14:00 to 18:15. How long?').has('search_second_brain')).toBe(false);
   });
 });
+
+describe('packing and changing files goes the direct way (23 Dec 2026)', () => {
+  const NAMES = [...ALL, 'operate_open_app', 'operate_act'];
+  const caps = new Map([...CAPS, ['operate_open_app', { capabilityId: 'operator', deferred: true }], ['operate_act', { capabilityId: 'operator', deferred: true }]]);
+  const tools = (requestText: string) => selectChatTools(NAMES, { requestText, capabilities: caps }).offered;
+  it.each(['Zip the folder trip.', 'Pack the folder trip into trip.zip.', 'Can you unzip trip.zip?', 'Packe den Ordner trip in eine ZIP-Datei.', 'Entpacke trip.zip'])('the terminal is there, clicking is not: %s', (ask) => {
+    expect(tools(ask).has('run_checks')).toBe(true); expect(tools(ask).has('operate_act')).toBe(false);
+  });
+  it('In File Explorer, when the person says so', () => {
+    const o = tools('In File Explorer, pack the folder trip into trip.zip.');
+    expect(o.has('operate_act')).toBe(true); expect(o.has('run_checks')).toBe(false);
+  });
+  it.each(['Change the number of Jonas in contacts.txt to 0151 9876.', 'Ändere in contacts.txt die Nummer von Jonas auf 0151 9876.'])('a line in a text file: file tools, no app: %s', (ask) => {
+    const o = tools(ask); expect(o.has('write_file') && o.has('read_file')).toBe(true); expect(o.has('operate_act')).toBe(false);
+  });
+  it.each(['What should I pack for my trip?', 'The zip of my jacket is broken, any idea?'])('is not read into: %s', (ask) => { expect(tools(ask).has('run_checks')).toBe(false); });
+});

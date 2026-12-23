@@ -37,7 +37,11 @@ export function startRelay({ requests, answers, models = [], routes, pollMs = 10
       const started = Date.now();
       const res = await fetch(decision.url, { method: request.method, redirect: 'error', signal: abort.signal, ...(request.method === 'POST' ? { body: request.body, headers: { 'content-type': 'application/json' } } : {}) });
       put({ status: res.status, type: res.headers.get('content-type') ?? 'application/json' });
-      if (res.body) for await (const chunk of res.body) put({ data: Buffer.from(chunk).toString('base64') });
+      // The sandbox sees only the models this run allows, so nothing in it picks another one.
+      if (request.path === '/api/tags' && res.ok) {
+        const list = await res.json();
+        put({ data: Buffer.from(JSON.stringify({ models: (list.models ?? []).filter((m) => models.includes(m.name)) })).toString('base64') });
+      } else if (res.body) for await (const chunk of res.body) put({ data: Buffer.from(chunk).toString('base64') });
       put({ end: true });
       counts.passed += 1;
       log(`passed ${request.method} ${request.path} ${res.status} ${Date.now() - started} ms`);

@@ -441,7 +441,7 @@ function saysDocumentWasMade(sentence: string, made: readonly string[] | undefin
   return !/\bfolders?\b/i.test(sentence) && filesSpokenOf(sentence) <= have.size;
 }
 
-export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
+export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'fileProven' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
   sentence = sentence.replace(NEGATED_DONE, ' ');
   const nothingNew = succeededTools.includes(WROTE_NOTHING_NEW);
   const didChange = nothingNew && CHANGED_IT.test(sentence) ? succeededTools.filter((t) => t !== WROTE_NOTHING_NEW) : succeededTools;
@@ -461,6 +461,10 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
     }
     if ((category.kind === 'file' ? didChange : succeededTools).some((tool) => supportsClaim(category, sentence, tool))) continue;
     if (category.kind === 'file' && saysDocumentWasMade(sentence, options.madeDocuments)) continue;
+    if (category.kind === 'file' && options.fileProven) {
+      const named = [...sentence.matchAll(OUTPUT_FILE)].map((m) => m[0]);
+      if (named.length && named.every(options.fileProven)) continue;
+    }
     if (category.kind === 'open' && succeededTools.includes('operate_open_app') && !OPENED_FILE.test(sentence)) continue;
     return category;
   }
@@ -480,6 +484,8 @@ export interface ActionClaimOptions {
   fileExists?: (reference: string) => boolean;
   /** Names of the files made in this turn that the tools' own read-backs found on disk, whichever tool made them. */
   madeDocuments?: readonly string[];
+  /** Whether the disk shows that this file was made or changed in this turn, whichever tool did it (a ZIP file File Explorer packed). */
+  fileProven?: (reference: string) => boolean;
   /**
    * Whether a check really passed after the last file change of this turn. When given, a "tests pass / re-run passed"
    * sentence stands only if it is true (a pass before a later edit, or a failed re-run, is not evidence).
@@ -596,6 +602,8 @@ export interface LeadStatusInput {
   state?: string;
   cause?: string;
   stateReason?: string;
+  /** Nothing but looking and opening succeeded in this turn. */
+  nothingDone?: boolean;
 }
 
 /**
@@ -630,6 +638,9 @@ export function leadStatusLine(input: LeadStatusInput): string | null {
   if (!readsAsSuccess) return null;
   if (input.verdict === 'attempted_failed') {
     return `**NOT COMPLETE** (checked by Pandesh Core): ${input.failed.join(', ')} reported a failure. Read the evidence below before relying on the summary.`;
+  }
+  if (input.withheldCount > 0 && input.nothingDone) {
+    return `**NOT DONE** (checked by Pandesh Core): ${input.withheldCount} claim${input.withheldCount === 1 ? '' : 's'} below had no tool behind ${input.withheldCount === 1 ? 'it' : 'them'}, and nothing else was done.`;
   }
   if (input.withheldCount > 0) {
     return `**PARTLY DONE** (checked by Pandesh Core): ${input.withheldCount} claim${input.withheldCount === 1 ? '' : 's'} below had no tool behind ${input.withheldCount === 1 ? 'it and is' : 'them and are'} marked "Not done".`;

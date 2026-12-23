@@ -328,7 +328,7 @@ export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome
     const c = calls[i];
     if (!c || c.status === 'running') return false;
     if (PRODUCING.test(c.tool)) return classifyFinishedCall(c.tool, c) === 'performed';
-    if (/^operate_(?:act|send)$/.test(c.tool)) return classifyFinishedCall(c.tool, c) === 'performed' && /saved through the app's Save as dialog|File check: .* exists, [1-9]\d* bytes/.test(resultText(c.result));
+    if (/^operate_(?:act|send)$/.test(c.tool)) return classifyFinishedCall(c.tool, c) === 'performed' && /saved through the app's Save as dialog|^Saved on disk by the app: /m.test(resultText(c.result));
     return false;
   };
   // A save attempt in an app that failed (a shortcut the app ignored, a dialog that did not open) is recovered by a later save in
@@ -463,6 +463,16 @@ export interface JudgeTurnInput {
   workInProgress?: boolean;
   /** Build 306: files the request named that were not found and that nothing later in the turn found or created. */
   inputsNotFound?: readonly string[];
+  /** The request said what to do when a file is not there, it is not there, and the reply says so: that is the answer. */
+  toldNotThere?: readonly string[];
+  /** The disk shows the whole result the request ordered (words for the person). */
+  resultProven?: string | null;
+  /** Files the reply called changed, or the request ordered to change, that are on disk as they were before the turn (fileChangeProof.ts). */
+  unchangedFiles?: readonly string[];
+  /** Something of the request is proven: a deliverable is there, a file was written, moved or saved. */
+  provenWork?: boolean;
+  /** Nothing but looking and opening succeeded: a claim taken out of the reply leaves no part that was done. */
+  nothingDone?: boolean;
   /** Build 330: the request asked for tests or checks to be run (see asksToRunChecks). With it, a passing check after the last file change verifies the turn. */
   checksAsked?: boolean;
 }
@@ -600,6 +610,9 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     return out(performed.length ? 'partial' : 'failed', String(info.cause ?? 'progress_guard_stopped'), `Pandesh stopped this turn: ${String(info.reason ?? 'it was not making progress')}`);
   }
   if (input.unanswered) return out('failed', 'no_reply', legacy.reason);
+  if (input.toldNotThere?.length && !performed.length) {
+    return out('answered', 'not_there', `${input.toldNotThere.join(', ')} is not there, and the request asked to be told so`);
+  }
   // Build 306 (live, Build 305): the file to summarise did not exist, the model wrote a note saying so, and the attempt ended
   // "completed". A requested input that was not found means the requested work was not done; a note about it is not the work.
   if (input.inputsNotFound?.length) {
@@ -609,6 +622,14 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   if (!performed.length && failed.length) {
     return readBackFailed.length ? out('failed', 'verification_failed', readBackFailed.map(readBackReason).join('; ')) : out('failed', 'tool_failed', legacy.reason);
   }
+  if (input.resultProven && !input.withheldCount && !input.missingDeliverables && !refused.length && !uncovered.length && !(readBackFailed.length)) return out('verified', 'read_back', input.resultProven);
+  // Nothing was right, so it is not "partly done": the file to be changed is as it was, and nothing else is proven.
+  const unchanged = input.unchangedFiles?.length ? `${input.unchangedFiles.join(', ')} ${input.unchangedFiles.length === 1 ? 'is' : 'are'} on disk as before, so the change was not made` : '';
+  if (unchanged) {
+    const some = input.provenWork || verified.length > 0 || performed.some((t) => !/^operate_(?:act|send)$/.test(t));
+    if (!some) return out('failed', 'verification_failed', unchanged);
+    if (!consequentialCalled) return out('partial', 'verification_failed', unchanged);
+  }
   if (!consequentialCalled) {
     // F-04: the request's kind is judged from what the turn did as well as from the words. A model that wrote a task record
     // (update_task_outcome) treated the request as work to do, and a tool the model reached for that then failed shows work
@@ -617,6 +638,7 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     const declaredBlocked = declared.some((c) => (c.args as { status?: unknown } | undefined)?.status === 'blocked');
     const treatAsAction = input.requestKind === 'action' || (declared.length > 0 && !input.answeredFromLookups) || (Boolean(input.otherFailed?.length) && !input.otherWork && !input.answeredFromLookups);
     if (treatAsAction && declaredBlocked && !input.otherWork) return out('blocked', 'declared_blocked', 'the work is blocked and the task record says what blocks it');
+    if (treatAsAction && input.nothingDone && input.withheldCount > (input.withheldChecking ?? 0)) return out('failed', 'claims_withheld', `the reply claimed ${input.withheldCount} action${input.withheldCount === 1 ? '' : 's'} that no tool carried out`);
     if (treatAsAction && !input.otherWork) {
       if (input.workInProgress) return out('executed_unverified', 'work_in_progress', 'the work continues elsewhere in this chat');
       if (input.asksOrDeclines) return out('blocked', 'needs_input', 'the reply asks for something before the work can be done');
@@ -636,6 +658,7 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     return out('answered', 'answered', legacy.reason);
   }
   const gaps: string[] = [];
+  if (unchanged) gaps.push(unchanged);
   if (refused.length) gaps.push(`${refused.join(', ')} did not happen`);
   for (const t of failed) {
     if (readBackFailed.includes(t)) gaps.push(readBackReason(t));
@@ -647,7 +670,7 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   if (claimedWork > 0) gaps.push(`${claimedWork} claim(s) in the reply had no tool behind them`);
   for (const n of uncovered) gaps.push(n === 'reminder' ? 'no reminder was created' : n === 'memory' ? 'nothing was saved to memory' : n === 'note' ? 'nothing was saved as a note' : n === 'note_or_memory' ? 'nothing was saved as a note or to memory' : n === 'forget' ? 'nothing was removed from memory' : `${n} was not done`);
   if (gaps.length) {
-    const cause = readBackFailed.length ? 'verification_failed' : uncovered.length ? 'need_uncovered' : 'partial';
+    const cause = readBackFailed.length || unchanged ? 'verification_failed' : uncovered.length ? 'need_uncovered' : 'partial';
     return out('partial', cause, `${performed.join(', ')} done, but ${gaps.join('; ')}`);
   }
   if (allPerformedVerified) return out('verified', 'read_back', `${verified.join(', ')} confirmed by reading back what was stored`);
