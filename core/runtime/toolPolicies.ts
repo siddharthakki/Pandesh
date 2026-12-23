@@ -17,6 +17,7 @@ import { changesFile, officeRebuildRefusal, officeReopenRefusal } from './office
 import { officeKindOf } from './officeDocuments';
 import { asksOnlyAbout } from './officeLook';
 import { blocksToMarkdown, contentToCsv, docxToMarkdown } from './officeMarkdown';
+import { namedInstead } from './otherFile';
 import { explorerRequestRefusal, operatorBypassRefusal, operatorReopenRefusal, operatorShellBypassRefusal } from './operatorCapability';
 import { fillToday, PDF_IN_ONE_CALL, PLACEHOLDER_ONLY, wantsOnlyAPdf } from './placeholderContent';
 import { earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, replayRefusal, unreadEarlierWrite } from './replayGuard';
@@ -248,6 +249,20 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
       if (no) return { kind: 'refuse', meta: { asked: true }, reason: `NOT DONE: the person said: "${sentence}" and ${no} for ${files.map(base).join(', ')}. Nothing was done. Go on with the rest without it, and tell the person.` };
     }
     return null;
+  } },
+  // "Move budget-2023.txt": it is not there, and budget-2024.txt is not what was asked for.
+  { id: 'another-file-than-named', event: 'another_file_refused', tools: ['move_file', 'copy_file', 'delete_file', 'write_file', 'edit_file'], decide: ({ tool, args }, turn) => {
+    const items = isBatchTool(tool) ? (isBatch(args) ? itemsOf(tool, args) : [args]) : [args];
+    const at = (i: Args): string => text(i.from) || fileOf(i);
+    const asked = new Set(items.map((i) => base(at(i)).toLowerCase()));
+    const worked = JSON.stringify(turn.calls.filter((c) => c.status === 'succeeded' && isConsequentialTool(c.tool)).map((c) => c.args ?? null)).toLowerCase();
+    const wrong = items.flatMap((i) => {
+      const file = at(i); if (!file || !fs.existsSync(full(file, turn))) return [];
+      const known = (name: string): boolean => asked.has(name.toLowerCase()) || worked.includes(name.toLowerCase()) || fs.existsSync(full(name, turn)) || fs.existsSync(path.join(path.dirname(full(file, turn)), name));
+      const said = namedInstead(turn.requestText, file, text(i.to) || null, known);
+      return said ? [{ file: base(file), said }] : [];
+    });
+    return refuse(wrong.length ? `NOT DONE: ${wrong.map((w) => `the person named ${w.said}, which is not there. ${w.file} is another file and was not named, so it stays as it is`).join('; ')}. Nothing of this call was done and no approval was asked. ${items.length > wrong.length ? 'Send the call again without it' : 'Do the rest of the request'}, and tell the person that ${wrong[0].said} was not found and that ${wrong[0].file} exists, so that they can decide.` : null);
   } },
   { id: 'attachment-from-the-mail', event: 'mail_address_refused', tools: ['download_file'], decide: ({ args }) => refuse(/^https?:\/\/(?:[\w-]+\.)*(?:gmail\.com|mail\.google\.com|mail-attachment\.googleusercontent\.com)(?:[/:?#]|$)|^gmail:/i.test(text(args.url))
     ? 'NOT DONE, and no approval was asked: an attachment of a mail has no web address that can be downloaded. Call gmail_save_attachment with the message id and the attachment handle from gmail_search (includeAttachments: true).' : null) },
