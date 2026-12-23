@@ -118,9 +118,3 @@ export function resolveSaveFolder(input: string, folders: Partial<Record<UserFol
   const real = rel.startsWith('..') || path.isAbsolute(rel) ? undefined : folders[MEANT[(first ?? '').toLowerCase()]];
   return real ? path.join(real, ...rest) : path.resolve(named);
 }
-
-/** One line for prompts/tool descriptions: where the user's folders really are. */
-export function userFoldersLine(folders: Partial<Record<UserFolderName, string>> = userFolders()): string {
-  const parts = USER_FOLDER_LIST.filter((n) => folders[n]).map((n) => `${n}: ${folders[n]}`);
-  return parts.length ? `The user's own folders are ${parts.join('; ')}.` : '';
-}

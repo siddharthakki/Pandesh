@@ -167,11 +167,11 @@ describe('ChatGPT review #442 hardening', () => {
     forgeSpell(data, { ...BY_PROJECT, id: 'proj' }, 't');
     await rehearseSpell(data, 'proj', 1, { positive: ex }); activateSpell(data, 'proj', 1);
     const fsMod = require('node:fs');
-    const realRename = fsMod.linkSync;
+    const realRename = fsMod.renameSync;
     let recordedBeforeMove = false;
-    fsMod.linkSync = (a: string, b: string) => { if (String(a).startsWith(folder)) recordedBeforeMove ||= getSpell(data, 'proj')!.runs.some((r) => r.state === 'applying'); return realRename(a, b); };
+    fsMod.renameSync = (a: string, b: string) => { if (String(a).startsWith(folder)) recordedBeforeMove ||= getSpell(data, 'proj')!.runs.some((r) => r.state === 'applying'); return realRename(a, b); };
     require('node:module').syncBuiltinESMExports();
-    try { expect((await castSpell(data, 'proj', folder, folder)).ok).toBe(true); } finally { fsMod.linkSync = realRename; require('node:module').syncBuiltinESMExports(); }
+    try { expect((await castSpell(data, 'proj', folder, folder)).ok).toBe(true); } finally { fsMod.renameSync = realRename; require('node:module').syncBuiltinESMExports(); }
     expect(recordedBeforeMove).toBe(true);
     expect(getSpell(data, 'proj')!.runs.at(-1)!.state).toBe('done');
   });
@@ -195,9 +195,9 @@ describe('ChatGPT review #446: the commit executes the journaled plan with per-m
   it('stops at a move whose source changed mid-commit, keeps per-move states, and recovery with a changed file is partial', async () => {
     const u = await previewAlternatives(data, { folder, alternatives: [{ name: 'By file type', spec: BY_TYPE }, { name: 'By project', spec: BY_PROJECT }] });
     const fsMod = require('node:fs');
-    const realRename = fsMod.linkSync;
+    const realRename = fsMod.renameSync;
     let first = true;
-    fsMod.linkSync = (a: string, b: string) => {
+    fsMod.renameSync = (a: string, b: string) => {
       const r = realRename(a, b);
       // While the first file moves, another window edits a file that is still waiting to move.
       if (first && String(a).startsWith(folder) && !String(a).endsWith('.tmp')) { first = false; fs.appendFileSync(path.join(folder, 'beta-plan.txt'), ' edited mid-commit'); }
@@ -205,7 +205,7 @@ describe('ChatGPT review #446: the commit executes the journaled plan with per-m
     };
     require('node:module').syncBuiltinESMExports();
     let res: { ok: boolean; message: string };
-    try { res = await commitAlternative(data, u.id, 'By project'); } finally { fsMod.linkSync = realRename; require('node:module').syncBuiltinESMExports(); }
+    try { res = await commitAlternative(data, u.id, 'By project'); } finally { fsMod.renameSync = realRename; require('node:module').syncBuiltinESMExports(); }
     expect(res.ok).toBe(false);
     expect(res.message).toMatch(/stopped at a move whose precondition failed \(beta-plan.txt: changed or gone\); \d move\(s\) were applied/);
     const statuses = getUniverse(data, u.id)!.committed!.journal.map((op) => op.status);
@@ -227,17 +227,18 @@ describe('ChatGPT review #450: no-overwrite moves and one owner per preview', ()
   it('a file that appears at a destination is never replaced, and a second commit while one applies is refused', async () => {
     const u = await previewAlternatives(data, { folder, alternatives: [{ name: 'By file type', spec: BY_TYPE }, { name: 'By project', spec: BY_PROJECT }] });
     const fsMod = require('node:fs');
-    const realLink = fsMod.linkSync;
+    const realOpen = fsMod.openSync; // a move first claims the new name, exclusively: the last moment somebody else can take it
     let planted = false;
     let second: Promise<{ ok: boolean; message: string }> | null = null;
-    fsMod.linkSync = (a: string, b: string) => {
+    fsMod.openSync = (b: string, flags: string, ...rest: unknown[]) => {
+      if (flags !== 'wx' || !String(b).startsWith(folder)) return realOpen(b, flags, ...rest);
       if (!planted && String(b).includes(path.join('projects', 'beta'))) { planted = true; fs.mkdirSync(path.dirname(b), { recursive: true }); fs.writeFileSync(b, 'someone else'); }
       if (!second) second = commitAlternative(data, u.id, 'By file type');
-      return realLink(a, b);
+      return realOpen(b, flags, ...rest);
     };
     require('node:module').syncBuiltinESMExports();
     let res: { ok: boolean; message: string };
-    try { res = await commitAlternative(data, u.id, 'By project'); } finally { fsMod.linkSync = realLink; require('node:module').syncBuiltinESMExports(); }
+    try { res = await commitAlternative(data, u.id, 'By project'); } finally { fsMod.openSync = realOpen; require('node:module').syncBuiltinESMExports(); }
     expect((await second!).message).toMatch(/being applied or rolled back right now/);
     expect(res.ok).toBe(false);
     expect(res.message).toMatch(/a file appeared at the destination \(left untouched\)/);

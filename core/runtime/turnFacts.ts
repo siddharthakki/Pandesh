@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { listMessages } from '../domain/conversations';
 import { claimedOutputFiles } from './actionClaims';
+import { changesSince } from './fileCommit';
 import { snapshotFiles } from './delegationVerification';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, type LedgerResult } from './deliverableLedger';
 import { findLeftovers, replacedValues, type Leftover } from './folderLook';
@@ -22,6 +23,9 @@ export const succeeded = (calls: readonly Call[]): Call[] => calls.filter((t) =>
 const arg = (t: Call, ...names: string[]): string => { const g = (t.args ?? {}) as Record<string, unknown>; return String(names.map((n) => g[n]).find((v) => typeof v === 'string' && v.trim()) ?? '').trim(); };
 
 const MAKES_PICTURES = /^(?:comfyui_generate_image|comfyui_run_workflow|comfyui_save_workflow|image_generate|picture_remove_background|picture_change|blender_run|blender_resume_jobs)$/;
+
+/** What the one way to change a file recorded for this turn, with the hash before and after (fileCommit.ts). */
+export const committedFiles = (attemptId: string, since: number): string[] => [...new Set(changesSince(since).filter((c) => c.attemptId === attemptId && c.after !== null && c.after !== c.before).map((c) => c.path))].filter((f) => fs.existsSync(f));
 
 /** Every file this turn put on the disk, whichever tool did it. */
 export function filesWritten(calls: readonly Call[], workspace: string): string[] {
@@ -57,7 +61,7 @@ export function deliverablesNow(q: { db: CoreDatabase; attemptId: string; reques
       .filter((p) => /\.[a-z0-9]{1,5}$/i.test(p)).map((p) => path.resolve(q.workspace, p));
   }
   const same = [...filesUnchanged(q.calls, q.workspace), ...q.moved];
-  const ledger = deliverableLedger({ requestText: q.requestText, workspace: q.workspace, writtenFiles: [...before, ...filesWritten(q.calls, q.workspace), ...same], unchangedFiles: same, turnStartMs: since });
+  const ledger = deliverableLedger({ requestText: q.requestText, workspace: q.workspace, writtenFiles: [...before, ...filesWritten(q.calls, q.workspace), ...committedFiles(q.attemptId, q.startTime), ...same], unchangedFiles: same, turnStartMs: since });
   const scheduled = q.calls.filter((t) => t.tool === 'schedule_task' && t.status === 'completed').map((t) => arg(t, 'instruction'));
   if (!scheduled.length) return ledger;
   const holds = (text: string, name: string): boolean => text.split('\\').join('/').toLowerCase().includes(name);

@@ -52,7 +52,9 @@ describe('a job that the model does not get done', () => {
 
   it('with Auto goes to the next model, which writes in the allowed folder without a card, and the report says so', async () => {
     const r = await run(false);
-    expect(r).toMatchObject({ handedOver: 1, cards: 0, wrote: true });
+    // The list runner saw that the file is missing and gave the job to the next model itself; the turn's own escalation is not in it.
+    expect([...r.used]).toEqual([SMALL, BIG]);
+    expect(r).toMatchObject({ handedOver: 0, cards: 0, wrote: true });
     expect(r.report).toContain(`Models: job 1: ${SMALL}, then ${BIG} (handed over).`);
   }, 120_000);
 });

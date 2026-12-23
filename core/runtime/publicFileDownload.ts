@@ -17,18 +17,21 @@ import * as https from 'node:https';
 import * as net from 'node:net';
 import * as path from 'node:path';
 import { vetHost, type VettedAddress } from './browserEgressProxy';
+import { commitFile, type CommitInput } from './fileCommit';
 
 export const MAX_PUBLIC_DOWNLOAD_BYTES = 512 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 
 export type PublicDownloadResult =
-  | { ok: true; file: string; bytes: number; sha256: string; finalUrl: string; contentType: string | null }
+  | { ok: true; file: string; undoId: string | null; bytes: number; sha256: string; finalUrl: string; contentType: string | null }
   | { ok: false; reason: string; category: 'refused' | 'http_error' | 'too_large' | 'network' | 'cancelled' | 'write_failed' };
 
 export interface PublicDownloadOptions {
   maxBytes?: number;
   signal?: AbortSignal;
   timeoutMs?: number;
+  /** How the finished file takes its place. Default: a new file, never over one that is there. */
+  save?: Pick<CommitInput, 'believed' | 'intent' | 'order' | 'undo'>;
   /** Injected in tests; defaults to the real DNS vetting. */
   vet?: (host: string) => Promise<VettedAddress>;
 }
@@ -53,13 +56,13 @@ function requestOnce(url: URL, address: string, opts: { signal?: AbortSignal; ti
   });
 }
 
-/** Downloads `rawUrl` to `file` (written as `<file>.part` first, then renamed). The folder must already exist. */
+/** Downloads `rawUrl` beside `file` first; the finished download then takes its place (fileCommit). The folder must already exist. */
 export async function downloadPublicFile(rawUrl: string, file: string, options: PublicDownloadOptions = {}): Promise<PublicDownloadResult> {
   const maxBytes = options.maxBytes ?? MAX_PUBLIC_DOWNLOAD_BYTES;
   const vet = options.vet ?? ((host: string) => vetHost(host));
   let url: URL;
   try { url = new URL(rawUrl); } catch { return { ok: false, reason: 'that is not a valid address', category: 'refused' }; }
-  const part = `${file}.part`;
+  const part = `${file}.${crypto.randomBytes(4).toString('hex')}.part`;
   try {
     let response: http.IncomingMessage | null = null;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -84,7 +87,7 @@ export async function downloadPublicFile(rawUrl: string, file: string, options: 
     if (Number.isFinite(declared) && declared > maxBytes) { response.destroy(); return { ok: false, reason: `the file is ${declared} bytes, over the limit of ${maxBytes}`, category: 'too_large' }; }
     const hash = crypto.createHash('sha256');
     let bytes = 0;
-    const out = fs.createWriteStream(part, { flags: 'w' });
+    const out = fs.createWriteStream(part, { flags: 'wx' });
     try {
       await new Promise<void>((resolve, reject) => {
         response!.on('data', (chunk: Buffer) => {
@@ -105,8 +108,11 @@ export async function downloadPublicFile(rawUrl: string, file: string, options: 
       if (options.signal?.aborted) return { ok: false, reason: 'stopped before the download finished; nothing was kept', category: 'cancelled' };
       return { ok: false, reason: `the download broke off: ${message}; nothing was kept`, category: 'network' };
     }
-    try { fs.renameSync(part, file); } catch (err) { fs.rmSync(part, { force: true }); return { ok: false, reason: `could not save ${path.basename(file)}: ${err instanceof Error ? err.message : String(err)}`, category: 'write_failed' }; }
-    return { ok: true, file, bytes, sha256: hash.digest('hex'), finalUrl: url.toString(), contentType: typeof response.headers['content-type'] === 'string' ? response.headers['content-type'] : null };
+    const saved = commitFile({ believed: 'absent', intent: 'create', ...options.save, path: file, content: { file: part, take: true } });
+    fs.rmSync(part, { force: true });
+    if (!saved.ok) return { ok: false, reason: `could not save ${path.basename(file)}: ${saved.message}`, category: 'write_failed' };
+    if (saved.after !== hash.digest('hex')) return { ok: false, reason: `${path.basename(file)} is not on the disk as it was received`, category: 'write_failed' };
+    return { ok: true, file, undoId: saved.undoId, bytes, sha256: saved.after, finalUrl: url.toString(), contentType: typeof response.headers['content-type'] === 'string' ? response.headers['content-type'] : null };
   } catch (err) {
     fs.rmSync(part, { force: true });
     if (options.signal?.aborted) return { ok: false, reason: 'stopped before the download finished; nothing was kept', category: 'cancelled' };

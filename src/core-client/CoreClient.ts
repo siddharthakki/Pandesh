@@ -1164,6 +1164,8 @@ export class CoreClient {
   async getAttemptReceipt(attemptId: string): Promise<Record<string, any>> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt`); }
   async listConversationReceipts(conversationId: string): Promise<{ receipts: Array<Record<string, any>> }> { return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/receipts`); }
   async recheckAttemptReceipt(attemptId: string): Promise<Record<string, any>> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/recheck`, { method: 'POST', body: {} }); }
+  /** Undo of one file of a turn (evidence.undo of its receipt). */
+  async undoAttemptFile(attemptId: string, undoId: string): Promise<{ ok: boolean; message: string }> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/undo`, { method: 'POST', body: { undoId } }); }
   async getAttemptReceiptReport(attemptId: string): Promise<{ state: string; markdown: string; retry: { eligible: boolean; summary?: string } }> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/report`); }
   /** The model selection service (core/runtime/modelSelection.ts): one authority for voice, header, tray, chat, Settings. */
   async getModelSelection(ctx: { conversationId?: string; taskId?: string } = {}): Promise<ModelSelectionStatusWire> {

@@ -59,6 +59,8 @@ export interface TurnEvidence {
   filesModified: string[];
   /** Files that were only moved or renamed (also in filesModified): where each one came from. */
   filesMoved?: Array<{ from: string; to: string }>;
+  /** What can still be undone, one per file. Never stored: it is looked up each time the receipt is shown (routes.ts). */
+  undo?: Array<{ id: string; path: string }>;
   appsTouched: string[];
   externalActions: Array<{ tool: string; status: string; target?: string }>;
   /** Review R.45: tool calls the attempt made that have no journal row (evidence incomplete). */

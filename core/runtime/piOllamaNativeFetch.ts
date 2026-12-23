@@ -14,7 +14,8 @@
 import { resolveKeepAlive } from './ollamaResidency';
 import { streamOllamaChatNdjson } from './ollamaStreamTransport';
 import { exactToolCallShape, parseInlineToolCalls } from './inlineToolCalls';
-import { contextExhausted, estimatePromptTokens, recordPromptCalibration } from './contextBudget';
+import { contextExhausted, recordPromptCalibration } from './contextBudget';
+import { doesNotFit, measureRequest } from './contextKeeper';
 import { createEmptyChannelFilter } from './reasoningMarkers';
 import type { ModelToolDefinition } from './modelBackend';
 
@@ -199,12 +200,6 @@ export function toOllamaMessages(messages: OpenAiMessage[]): Array<Record<string
   });
 }
 
-function contentChars(m: OpenAiMessage): number {
-  if (typeof m.content === 'string') return m.content.length;
-  if (Array.isArray(m.content)) return m.content.reduce((n, p) => n + (p.text?.length ?? 0), 0);
-  return 0;
-}
-
 const sse = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
 
 /**
@@ -272,14 +267,11 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
       .map((t: { function?: { name?: string; description?: string; parameters?: Record<string, unknown> } }) => ({ name: String(t.function?.name ?? ''), description: String(t.function?.description ?? ''), parameters: t.function?.parameters ?? { type: 'object' } }))
       .filter((t: ModelToolDefinition) => t.name);
     const offeredNames = new Set(offeredToolDefs.map((t) => t.name));
-    const chars = {
-      system: messages.filter((m) => m.role === 'system' || m.role === 'developer').reduce((n, m) => n + contentChars(m), 0),
-      history: messages.filter((m) => m.role !== 'system' && m.role !== 'developer').reduce((n, m) => n + contentChars(m), 0),
-      tools: tools.length ? JSON.stringify(tools).length : 0,
-    };
-    // Calibrated per model from Ollama's real prompt_eval_count (chars / 4 under-counted JSON-heavy prompts by ~22%).
-    const sentChars = chars.system + chars.history + chars.tools;
-    const numCtx = options.numCtx(estimatePromptTokens(sentChars, String(params.model)));
+    // Calibrated per model from Ollama's real prompt_eval_count (chars / 4 under-counted JSON-heavy prompts by ~22%). The texts
+    // inside the model's own calls count too: 24,000 characters of them went unseen in one recorded turn.
+    const sent = measureRequest({ model: params.model, messages, tools });
+    const chars = { system: sent.system.chars, history: sent.history.chars, tools: sent.tools.chars };
+    const numCtx = options.numCtx(sent.tokens);
     const effort = params.reasoning_effort;
     const think: boolean | string | undefined = effort === 'none' ? false : typeof effort === 'string' ? true
       : typeof options.think === 'function' ? options.think() : options.think;
@@ -289,7 +281,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
     // single token for the answer, and the turn ended without a reply (the 07:00 briefing, 2026-12-17 and 12-21). An answer needs room:
     // it gets what the window really has left. A limit that is small for any other reason in a window with no room stays as it is.
     if (typeof maxTokens === 'number') {
-      const room = numCtx - Math.ceil(estimatePromptTokens(sentChars, String(params.model)) * 1.05) - 256;
+      const room = numCtx - Math.ceil(sent.tokens * 1.05) - 256;
       ollamaOptions.num_predict = maxTokens < MIN_ANSWER_TOKENS && room > maxTokens && options.answerTokens ? Math.min(options.answerTokens, room) : maxTokens;
     }
     for (const key of ['temperature', 'top_p', 'seed', 'stop'] as const) {
@@ -317,6 +309,14 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
       metrics.totalMs = Date.now() - started;
       try { options.onMetrics?.(metrics); } catch { /* metrics never break a turn */ }
     };
+
+    const tooLong = doesNotFit(sent.tokens, numCtx);
+    if (tooLong) {
+      metrics.status = 'error';
+      metrics.error = tooLong;
+      report();
+      return new Response(JSON.stringify({ error: { message: tooLong, type: 'context_length_exceeded' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+    }
 
     const firstOutputMs = options.firstOutputTimeoutMs ?? positiveEnv('PANDESH_MODEL_FIRST_OUTPUT_TIMEOUT_MS', 300_000);
     const plainIdleMs = options.idleTimeoutMs ?? positiveEnv('PANDESH_MODEL_IDLE_TIMEOUT_MS', 120_000);
@@ -467,7 +467,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
               }
               sawDone = true;
               metrics.promptTokens = frame.prompt_eval_count ?? 0;
-              recordPromptCalibration(String(params.model), sentChars, metrics.promptTokens);
+              if (!sent.total.images) recordPromptCalibration(String(params.model), sent.total.chars, metrics.promptTokens, sent.total.dense);
               metrics.promptMs = Math.round((frame.prompt_eval_duration ?? 0) / 1e6);
               metrics.outputTokens = frame.eval_count ?? 0;
               metrics.generationMs = Math.round((frame.eval_duration ?? 0) / 1e6);

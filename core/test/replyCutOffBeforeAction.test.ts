@@ -109,6 +109,6 @@ describe('the engine uses them', () => {
     const read = (f: string) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
     expect(read('domain/resultStatus.ts')).toContain("meta.reason === 'reply_cut_off' ? 'the model stopped before finishing its reply");
     expect(read('domain/taskOutcomes.ts')).toContain("=== 'reply_cut_off' ? 'the model stopped before finishing its reply");
-    expect(read('runtime/escalation.ts')).toContain("meta.reason === 'reply_cut_off'");
+    expect(read('runtime/escalation.ts')).toContain("reply_cut_off: { reason: 'no_reply'");
   });
 });

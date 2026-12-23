@@ -104,6 +104,8 @@ import { residentModels } from '../runtime/ollamaResidency';
 import { engineRoutingInputFor } from '../runtime/routing/engineRoutingInput';
 import { getTaskOutcome, judgedOutcomeOf, objectiveFromRequest, updateTaskOutcome } from '../domain/taskOutcomes';
 import { getTurnReceipt } from '../runtime/turnReceipt';
+import { undoInWords, undoTurnFile, withUndoOffers } from '../runtime/fileCommit';
+import { isGerman } from '../shared/pictureWishes';
 import { recheckReceipt } from '../runtime/receiptRecheck';
 import { receiptReport, retryEligible, retrySummary, showsReceipt } from '../shared/receiptView';
 import * as osModule from 'node:os';
@@ -1463,19 +1465,29 @@ export function buildRouter(
     const outcome = judgedOutcomeOf(ctx.db, match.params.id);
     // Directive P2: the job receipt (four dimensions + evidence), present once the turn recorded one.
     const receipt = getTurnReceipt(ctx.db, match.params.id);
-    return { status: 200, body: { ...attempt, resultStatus: result.status, resultReason: result.reason, ...(outcome ? { outcome } : {}), ...(receipt ? { receipt } : {}) } };
+    return { status: 200, body: { ...attempt, resultStatus: result.status, resultReason: result.reason, ...(outcome ? { outcome } : {}), ...(receipt ? { receipt: withUndoOffers(receipt) } : {}) } };
   });
   router.get('/v1/attempts/:id/receipt', (ctx, match) => {
     attempts.getAttempt(ctx.db, match.params.id); // 404 for an unknown attempt
     const receipt = getTurnReceipt(ctx.db, match.params.id);
-    return receipt ? { status: 200, body: receipt } : { status: 404, body: { error: 'no_receipt', message: 'this attempt has no receipt yet' } };
+    return receipt ? { status: 200, body: withUndoOffers(receipt) } : { status: 404, body: { error: 'no_receipt', message: 'this attempt has no receipt yet' } };
   });
   // P7: re-read the files the turn recorded (host only; idempotent) and fold the answers into correctness.
   router.post('/v1/attempts/:id/receipt/recheck', (ctx, match) => {
     if (!isTrustedHostCaller(ctx)) throw new CoreError('forbidden', 'only the Pandesh app can re-run a receipt check');
     attempts.getAttempt(ctx.db, match.params.id);
     const r = recheckReceipt(ctx.db, match.params.id);
-    return r ? { status: 200, body: { ...r.receipt, changed: r.changed, checked: r.checked } } : { status: 404, body: { error: 'no_receipt', message: 'this attempt has no receipt yet' } };
+    return r ? { status: 200, body: { ...withUndoOffers(r.receipt), changed: r.changed, checked: r.checked } } : { status: 404, body: { error: 'no_receipt', message: 'this attempt has no receipt yet' } };
+  });
+  // Undo beside a file of the result: the person's own click (host only). Exactly that file of that turn, and only while it is as the turn left it.
+  router.post('/v1/attempts/:id/receipt/undo', (ctx, match) => {
+    if (!isTrustedHostCaller(ctx)) throw new CoreError('forbidden', 'only the Pandesh app can undo a change from a receipt');
+    const attempt = attempts.getAttempt(ctx.db, match.params.id);
+    const undoId = (ctx.body as { undoId?: unknown } | undefined)?.undoId;
+    if (typeof undoId !== 'string' || !undoId) throw new CoreError('invalid_request', 'undoId is required');
+    const r = undoTurnFile(match.params.id, undoId);
+    recordRuntimeEvent(ctx.db, { domain: 'attempt', entityId: match.params.id, eventType: 'file_change_undo', actor: 'person', metadata: { ok: r.ok, already: r.already === true, path: r.path, how: r.how ?? null, from: 'receipt' } });
+    return { status: 200, body: { ok: r.ok, message: undoInWords(r, isGerman(ctx.db.get<{ m: string | null }>('SELECT currentMessage AS m FROM requests WHERE id = ?', [attempt.requestId])?.m ?? '') ? 'de' : 'en') } };
   });
   // P7: the one sanitized report (Copy and Export), and the Core-written follow-up for unfinished work.
   router.get('/v1/attempts/:id/receipt/report', (ctx, match) => {
@@ -1489,7 +1501,7 @@ export function buildRouter(
   // P7: the receipts a chat shows under its replies (every turn that is not a plain answer).
   router.get('/v1/conversations/:id/receipts', (ctx, match) => {
     const rows = ctx.db.all<{ attemptId: string }>('SELECT attemptId FROM attempt_receipts WHERE conversationId = ? AND state <> ? ORDER BY judgedAt DESC LIMIT 200', [match.params.id, 'ANSWERED']);
-    const receipts = rows.map((r) => getTurnReceipt(ctx.db, r.attemptId)).filter((r): r is NonNullable<typeof r> => r !== null && showsReceipt(r.state));
+    const receipts = rows.map((r) => getTurnReceipt(ctx.db, r.attemptId)).filter((r): r is NonNullable<typeof r> => r !== null && showsReceipt(r.state)).map(withUndoOffers);
     return { status: 200, body: { receipts } };
   });
   router.get('/v1/attempts/:id/context', (ctx, match) => ({ status: 200, body: getAttemptContext(ctx.db, match.params.id) }));
