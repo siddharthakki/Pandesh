@@ -84,6 +84,33 @@ export function keptFilesRule(requestText: string): KeptFilesRule | null {
   return { names: [...kept], instead: [...new Set(instead)] };
 }
 
+const REPLACES = [
+  re(String.raw`${W}(?:replac(?:e|ing)|overwrit(?:e|ing)|(?:sav|writ)(?:e|ing)\s+(?:it\s+)?over)${E}`),
+  re(String.raw`${W}(?:überschreib\p{L}*|ersetz\p{L}*)${E}`),
+];
+/** The old, existing file itself, or a plain "overwrite it". */
+const WHOLE = re(String.raw`${W}(?:(?:the|that|my|any|a|an)\s+)?(?:${OLD}\s+)?${THING}${E}|${W}it${E}|${W}(?:sie|ihn|es|${DING})${E}|${W}${ALT}${E}`);
+/**
+ * The person ordered this file as a whole to be replaced ("overwrite payments.txt", "ersetze die alte Datei"). Changing words IN a
+ * file ("replace rice with potato in menu.txt") is not that, and neither is a file name said without such an order.
+ */
+export function asksToReplaceFile(requestText: string, file: string): boolean {
+  const text = String(requestText ?? '');
+  if (keptFilesRule(text)) return false;
+  const base = baseOf(file); const all = namesIn(text).map(baseOf);
+  if (all.length && !all.includes(base)) return false;
+  return text.split(/(?<=[.!?;])\s+|\n+|,\s+/).some((clause) => {
+    const words = clause.replace(/"[^"\n]*"|“[^”\n]*”|„[^“”\n]*[“”]/g, (q) => (/\s/.test(q.trim()) ? '""' : q));
+    if (!REPLACES.some((r) => r.test(words)) || INSIDE.test(words)) return false;
+    const at = words.toLowerCase().indexOf(base);
+    const verb = Math.min(...REPLACES.map((r) => { const m = r.exec(words); return m ? m.index : Infinity; }));
+    // "replace rice in menu.txt": something in the file. "replace menu.txt", "overwrite the old menu.txt": the file.
+    const german = /überschreib|ersetz/i.test(words);
+    if (at >= 0) { const between = words.slice(verb, at); return at > verb ? !/(?<!\p{L})(?:in|with|by|from|durch|mit|im)(?!\p{L})/iu.test(between) && between.trim().split(/\s+/).length <= 6 : german && !/(?<!\p{L})(?:durch|mit)(?!\p{L})/iu.test(words.slice(at)) && !/(?<!\p{L})(?:in|im)\s*["'\x60]?$/iu.test(words.slice(0, at)); }
+    return WHOLE.test(words.slice(verb)) && !/(?<!\p{L})(?:with|by|durch)(?!\p{L})/iu.test(words.slice(verb));
+  });
+}
+
 /** True when the rule covers this file. */
 export function ruleCovers(rule: KeptFilesRule, file: string): boolean {
   const base = baseOf(file);

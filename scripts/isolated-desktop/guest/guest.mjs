@@ -12,6 +12,7 @@ import { createLocalVisionInspector } from '../../../core/runtime/localVisionIns
 import { createPiHarness, sequence } from '../../../core/test/support/piHarness';
 import { GUEST, checkResults, fillWorkspace, parseTask } from '../lib.mjs';
 import { startGuestRelay } from '../relay-guest.mjs';
+import { lastAsked } from '../../../core/runtime/pictures/newPicture';
 
 const out = (name) => path.win32.join(GUEST.out, name);
 const log = (line) => fs.appendFileSync(out('guest.log'), `${new Date().toISOString()} ${line}\n`);
@@ -125,9 +126,10 @@ async function turnTask(task) {
   const driver = new CuaDriverClient(DRIVER);
   const relay = task.kind === 'model' ? await startGuestRelay({ requests: out('relay'), answers: path.win32.join(GUEST.in, 'relay'), target: task.server ?? 'ollama' }) : null;
   // As in the app: the model of the turn also looks at pictures of windows ("look" steps), through the same relay.
-  const operator = createOperatorCapabilityAdapter({ driver, dataDir: path.join(os.tmpdir(), 'pandesh-operator'), ...(relay ? { inspectImage: createLocalVisionInspector({ baseUrl: relay.url }) } : {}) });
+  const operator = createOperatorCapabilityAdapter({ driver, dataDir: path.join(os.tmpdir(), 'pandesh-operator'), ...(relay ? { inspectImage: createLocalVisionInspector({ baseUrl: relay.url }) } : {}), lastAsked: (conversation) => (h ? lastAsked(h.db, conversation) : '') });
+  let h;
   let answer; // set below: the script names the task's folder, which exists only once the harness runs
-  const h = await createPiHarness({
+  h = await createPiHarness({
     capabilities: [operator], files: task.files, turnTimeoutMs: (task.timeLimitS - 20) * 1000,
     script: (c) => answer(c),
     ...(relay ? { realModel: { url: relay.url, model: task.model } } : {}),

@@ -16,6 +16,7 @@ const PLACE = new Set(['id', 'index', 'ref', 'element_id', 'elementid', 'automat
 const POINT = new Set(['x', 'y', 'coordinate', 'coordinates', 'position', 'point', 'pos']);
 
 const FIELDS: Record<string, string[]> = {
+  new_folder: [...NAME, 'text', 'expect'],
   click: [...NAME, ...LOOK, 'role', 'nth', 'expect'], right_click: [...NAME, 'role', 'expect'],
   type: [...NAME, 'role', 'nth', 'text', 'expect'], set_value: [...NAME, 'role', 'nth', 'text', 'expect'],
   key: ['key', 'keys', 'expect'], scroll: [...NAME, 'role', 'direction', 'expect'],
@@ -28,10 +29,72 @@ const SAME: Record<string, string> = { set_text: 'set_value', settext: 'set_valu
 /** An action as the operator calls it: "right-click", "context_menu" and "rightclick" are one step. */
 export const actionName = (raw: unknown): string => {
   const a = String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
-  return /^(?:right_?click|context_?menu|open_context_menu|rechtsklick)$/.test(a) ? 'right_click' : String(raw ?? '').trim().toLowerCase();
+  if (/^(?:right_?click|context_?menu|open_context_menu|rechtsklick)$/.test(a)) return 'right_click';
+  if (/^(?:(?:new|create|make|add)_?(?:folder|directory|dir)|mkdir|neuer_ordner|ordner_anlegen)$/.test(a)) return 'new_folder';
+  return String(raw ?? '').trim().toLowerCase();
 };
 
 const show = (v: unknown) => JSON.stringify(typeof v === 'string' ? v.slice(0, 60) : v);
+
+const FULL_PATH = /^"?[A-Za-z]:[\\/]/;
+const KEY_WORD = /^\{?(?:enter|return|tab|esc(?:ape)?|backspace|delete|del|home|end|up|down|left|right|pageup|pagedown|space|f\d{1,2})\}?$|^\^|\+/i;
+/**
+ * A field in the wrong place whose meaning is beyond doubt is put in the right one, and said so; anything that could mean two
+ * things stays for stepFieldRefusal. (2026-12-23: open_file with its full path under "name" was refused, the model left the step
+ * out, and what it typed then went over the file it had meant to open.)
+ */
+export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
+  if (!Array.isArray(raw)) return { steps: raw, notes: [] };
+  const notes: string[] = []; const steps: unknown[] = [];
+  raw.forEach((s, i) => {
+    if (!s || typeof s !== 'object' || Array.isArray(s)) { steps.push(s); return; }
+    const o: Raw = { ...(s as Raw) }; const act = actionName(o.action); const kind = SAME[act] ?? act;
+    const say = (what: string) => notes.push(`step ${i + 1} (${act}): ${what}`);
+    const filled = (keys: Iterable<string>) => [...keys].filter((k) => has(o, k));
+    const move = (from: string, to: string) => { o[to] = o[from]; delete o[from]; say(`"${from}" was read as "${to}"`); };
+    const spelled = (test: (f: string) => boolean) => Object.keys(o).filter((k) => has(o, k) && test(k.toLowerCase()));
+    if (['open_file', 'open_folder', 'save_as', 'copy_to', 'move_to'].includes(kind) && !has(o, 'text')) {
+      // The one full path in the step is the path, whatever it is called. For copy_to and move_to "name" is the file that goes.
+      const paths = spelled((f) => (PATH_ALIAS.has(f) || TEXT_ALIAS.has(f) || (!/_to$/.test(kind) && NAME.includes(f)))).filter((k) => typeof o[k] === 'string' && FULL_PATH.test(String(o[k]).trim()));
+      if (paths.length === 1) move(paths[0], 'text');
+    }
+    if ((kind === 'open_file' || kind === 'open_folder') && has(o, 'text')) {
+      const same = filled(NAME).filter((k) => String(o[k]).trim().toLowerCase() === String(o.text).trim().toLowerCase() || String(o.text).toLowerCase().replace(/\\/g, '/').endsWith(`/${String(o[k]).trim().toLowerCase()}`));
+      for (const k of same) delete o[k]; // the same file named twice
+      if (has(o, 'role')) delete o.role;
+    }
+    if (kind === 'type' || kind === 'set_value') {
+      const values = spelled((f) => TEXT_ALIAS.has(f) && f !== 'key' && f !== 'keys');
+      if (o.text === undefined && values.length === 1 && !has(o, 'key') && !has(o, 'keys')) move(values[0], 'text');
+      else if (o.text === undefined && !values.length && !has(o, 'keys') && typeof o.key === 'string' && has(o, 'key')) {
+        if (!KEY_WORD.test(o.key.trim()) && [...o.key.trim()].length > 1) move('key', 'text');
+        else if (kind === 'type' && !filled(NAME).length) { o.action = 'key'; say(`"key" was read as pressing ${show(o.key)}`); }
+      }
+      // "type into what looks like ...": a click there, then the typing.
+      const look = filled(LOOK);
+      if (kind === 'type' && look.length === 1 && typeof o.text === 'string' && !filled(NAME).length) {
+        steps.push({ action: 'click', look: o[look[0]] }); delete o[look[0]];
+        say('read as a click on what "look" describes, then typing');
+      }
+    }
+    if (kind === 'rename' && !has(o, 'text')) {
+      const to = spelled((f) => /^(?:new_?name|new|to|rename_to|new_?text|value)$/.test(f));
+      if (to.length === 1) move(to[0], 'text');
+    }
+    if (kind === 'new_folder') {
+      const named = filled(['text', ...NAME, 'folder', 'path', 'folder_name', 'foldername']);
+      if (named.length === 1 && named[0] !== 'text') move(named[0], 'text');
+    }
+    if (kind === 'click' && typeof o.text === 'string' && has(o, 'text')) {
+      const named = filled(NAME);
+      if (!named.length && !filled(LOOK).length) move('text', 'name');
+      else if (named.length === 1 && plainLabel(String(o[named[0]])).toLowerCase() === plainLabel(o.text).toLowerCase()) delete o.text;
+    }
+    if (typeof o.nth === 'string' && /^first$/i.test(o.nth)) o.nth = 0;
+    steps.push(o);
+  });
+  return { steps, notes };
+}
 
 /** Why the steps cannot be used as they are written, with the field to use instead; null when every field has its place. */
 export function stepFieldRefusal(raw: unknown): string | null {

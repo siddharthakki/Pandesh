@@ -68,8 +68,8 @@ describe('several controls with one name', () => {
     expect(no.output).toMatch(/that one is "Send".*operate_send/); expect(mail.ran.every((x) => x.nth === undefined)).toBe(true);
   });
   it('types nothing at all when one step of the call is written wrong', async () => {
-    const n = app(CLOSE); const r = await n.act([{ action: 'click', name: 'x' }, { action: 'type', key: 'Dentist' }]);
-    expect(r.output).toMatch(/"text", not in "key".*Nothing in this call ran/); expect(n.ran).toEqual([]);
+    const n = app(CLOSE); const r = await n.act([{ action: 'click', name: 'x' }, { action: 'type', text: 'Dentist', id: 7 }]);
+    expect(r.output).toMatch(/"id" is not used.*Nothing in this call ran/); expect(n.ran).toEqual([]);
   });
   it('knows a right-click by its other names', () => { expect(stepsOf([{ action: 'right-click', name: 'trip' }, { action: 'context_menu', name: 'trip' }]).map((s) => s.action)).toEqual(['right_click', 'right_click']); });
 });

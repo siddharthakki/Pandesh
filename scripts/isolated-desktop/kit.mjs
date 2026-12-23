@@ -16,7 +16,7 @@ import { HOME } from './lib.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
 const kit = path.join(HOME, 'kit');
-const LIVE_TESTS = ['operatorExplorerFolders', 'operatorCapability', 'operatorBrowserExplorer', 'operatorExplorerMenu'];
+const LIVE_TESTS = ['operatorExplorerFolders', 'operatorCapability', 'operatorBrowserExplorer', 'operatorExplorerMenu', 'operatorTypedLines'];
 
 function signed(file) {
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${file.replace(/'/g, "''")}').Status`], { encoding: 'utf8', windowsHide: true });
@@ -26,6 +26,8 @@ function copyProgram(from, to) {
   if (!fs.existsSync(from)) throw new Error(`${from} is not on this PC`);
   if (!signed(from)) throw new Error(`${from} has no valid signature; the sandbox would block it`);
   fs.mkdirSync(path.dirname(to), { recursive: true });
+  // Windows can hold a program of the last sandbox for minutes after it closed; the same file need not be written again.
+  if (fs.existsSync(to) && fs.statSync(to).size === fs.statSync(from).size && fs.readFileSync(to).equals(fs.readFileSync(from))) return;
   fs.copyFileSync(from, to);
 }
 

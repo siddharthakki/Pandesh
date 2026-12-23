@@ -85,7 +85,7 @@ export interface GovernedCapabilityAdapter {
    * Optional: a reason this call cannot do anything at all (the file it would read does not exist), checked BEFORE any
    * approval card. A card for an action that cannot happen is friction, not safety. Never used to allow anything.
    */
-  precheck?(toolName: string, args: Record<string, unknown>, context?: { cwd?: string }): string | null;
+  precheck?(toolName: string, args: Record<string, unknown>, context?: { cwd?: string; correlationId?: string }): string | null;
   /**
    * Optional: the one file a consequential READ would open. When it lies inside the folder the user selected for this
    * conversation (real paths, no link out of it, not a credential file), the read is treated like read_file there: no card.
@@ -167,7 +167,7 @@ export class GovernedCapabilityRegistry implements ToolRunner {
   }
 
   /** The owning adapter's reason that this call cannot happen at all, before any approval; null when it can. */
-  precheck(toolName: string, args: Record<string, unknown>, context?: { cwd?: string }): string | null {
+  precheck(toolName: string, args: Record<string, unknown>, context?: { cwd?: string; correlationId?: string }): string | null {
     const adapter = this.adaptersByTool.get(toolName);
     try { return adapter?.precheck ? adapter.precheck(toolName, args, context) : null; } catch { return null; }
   }
