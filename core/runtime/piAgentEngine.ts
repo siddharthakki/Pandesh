@@ -80,7 +80,8 @@ import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
-import { checkWebArtifact, formatWebArtifactReport, parseWebChecks } from './webArtifactCheck';
+import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
+import { buildNote, nextRoundPrompt, pageIsAtFault, type RunPage } from './webCheckRounds';
 import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from './taskCompletion';
 import { discoverCodingAgents, housekeepingRoot, spawnPlan } from './codingAgents';
 import { createProject, listProjects } from '../domain/projects';
@@ -10131,6 +10132,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // or unverified is said under the answer and marks the build unfinished (a stronger model gets one try).
     const buildCheckNotes: string[] = [];
     let webBuildUnverified = false;
+    // The page works in Pandesh's own look and only the model's checks for it stayed open: not verified, and no other model's job.
+    let webChecksOpen = false;
     if (!cloudTarget && !signal?.aborted && finalReply && selectedWorkspace) {
       const root = selectedWorkspace;
       const WRITES = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
@@ -10152,34 +10155,34 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (!verifiedAfter) pending.push({ file, checks });
         }
         if (!pending.length) break;
-        const reports: string[] = [];
-        let allPassed = true;
+        const ran: RunPage[] = [];
         for (const p of pending) {
           const rel = path.relative(root, p.file).replace(/\\/g, '/');
           let text: string;
-          let passed = false;
+          let report: RunPage['report'] = null;
           try {
-            const r = await checkWebArtifact({ workspaceRoot: root, relativePath: rel, checks: parseWebChecks(p.checks), signal });
-            passed = r.passed;
-            text = formatWebArtifactReport(r);
+            report = await checkWebArtifact({ workspaceRoot: root, relativePath: rel, checks: parseWebChecks(p.checks), unreadChecks: unreadWebChecks(p.checks), signal });
+            text = formatWebArtifactReport(report);
           } catch (err: any) {
             text = `NOT VERIFIED: ${rel} could not be run (${String(err?.message ?? err).slice(0, 200)})`;
           }
+          const passed = report?.passed === true;
           toolCallsRecorded.push({ tool: 'verify_web_artifact', args: { path: rel, checks: p.checks, initiatedBy: 'core_build_check' }, result: { content: [{ type: 'text', text }], isError: !passed }, status: passed ? 'completed' : 'failed' });
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check', { file: rel, passed, round }, actor);
-          reports.push(text);
-          if (!passed) allPassed = false;
+          ran.push({ text, report, checks: p.checks });
         }
-        if (allPassed) { buildCheckNotes.push(...reports.map((t) => `**Checked by Pandesh (ran it):** ${t}`)); break; }
-        if (round === 2 || !tools.some((t) => t.name === 'write_file')) {
-          webBuildUnverified = true;
-          buildCheckNotes.push(...reports.map((t) => `**Checked by Pandesh (ran it) — not working yet:** ${t}`));
-          break;
-        }
+        const endRounds = async () => {
+          for (const page of ran) {
+            const atFault = !page.report?.passed && await pageIsAtFault({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, page);
+            if (atFault) webBuildUnverified = true; else if (!page.report?.passed) webChecksOpen = true;
+            buildCheckNotes.push(buildNote(page, atFault));
+          }
+        };
+        if (ran.every((p) => p.report?.passed) || round === 2 || !tools.some((t) => t.name === 'write_file')) { await endRounds(); break; }
         try {
           const floor = agent.state.messages.length;
           for (const name of ['write_file', 'read_file', 'verify_web_artifact']) activeToolNames.add(name);
-          await promptWithinBudget(`Build check by Pandesh — Pandesh opened and ran what you built:\n${reports.join('\n\n')}\n\nThe user asked for a working product. Fix what fails now (rewrite the file with write_file), then call verify_web_artifact on it with behaviour checks for EVERY feature the user asked for, using known answers. Only then give the final answer, saying exactly what the checks proved and what still does not work.`);
+          await promptWithinBudget(nextRoundPrompt(ran));
           await agent.waitForIdle();
           const fixed = lastAssistantTextFrom(floor);
           // Live 2026-12-03: after the repair rounds the 26B model's last text was a write_file call as raw JSON; the
@@ -10187,8 +10190,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (fixed && !isTruncationArtifact(fixed) && !/^\s*\{\s*"(?:content|filePath|path|name|arguments)"\s*:/.test(fixed)) finalReply = fixed;
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check_failed', { error: err?.message ?? String(err) }, actor);
-          webBuildUnverified = true;
-          buildCheckNotes.push(...reports.map((t) => `**Checked by Pandesh (ran it) — not working yet:** ${t}`));
+          await endRounds();
           break;
         }
       }
@@ -10667,7 +10669,7 @@ ${screenCorrection}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_values_checked_again', { path: file, ungrounded }, actor);
       }
       const coreChecksPass = outputChecks.size > 0 && [...outputChecks.entries()].every(([file, c]) => c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length) && fs.existsSync(file));
-      outputsVerified = !webBuildUnverified && (lastWrite < 0 ? lastLook >= 0 : (coreChecksPass || lastLook > lastWrite));
+      outputsVerified = !webBuildUnverified && !webChecksOpen && (lastWrite < 0 ? lastLook >= 0 : (coreChecksPass || lastLook > lastWrite));
       for (const [file, c] of outputChecks) {
         if (!fs.existsSync(file) || (c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length))) continue;
         const name = workspaceRelative(file) ?? path.basename(file);

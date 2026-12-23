@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { formatWebArtifactReport, parseWebChecks, stubSigns, type WebArtifactReport } from '../runtime/webArtifactCheck';
+import { formatWebArtifactReport, parseWebChecks, passesBuildCheck, reactionOf, stubSigns, unreadWebChecks, worksInOwnLook, type WebArtifactReport } from '../runtime/webArtifactCheck';
+import { buildNote, nextRoundPrompt, pageIsAtFault, type RunPage } from '../runtime/webCheckRounds';
 import { BUILD_WEB_REQUEST } from '../runtime/makeIntent';
 import { groupsForText } from '../runtime/chatToolSelection';
 
@@ -43,9 +44,85 @@ describe('build checks for web pages and games (Build 255)', () => {
   });
 
   it('a page with no behaviour check is NOT VERIFIED, and warnings do not decide the verdict', () => {
-    const base: WebArtifactReport = { file: 'snake.html', passed: false, loadErrors: [], externalBlocked: [], deadControls: ['Export'], quietControls: [], controlsTried: 3, keyboard: 'reacts', stubSigns: [], checks: [], pageTextSample: '' };
+    const base: WebArtifactReport = { file: 'snake.html', passed: false, loadErrors: [], externalBlocked: [], deadControls: ['Export'], quietControls: [], controlsTried: 3, keyboard: 'reacts', stubSigns: [], reaction: 'reacts', unreadChecks: 0, elements: [], checks: [], pageTextSample: '' };
     expect(formatWebArtifactReport(base)).toMatch(/^NOT VERIFIED: snake\.html[\s\S]*Warning — controls that changed nothing[\s\S]*requested features themselves are NOT verified/);
     const failed = { ...base, loadErrors: ['uncaught error: ReferenceError: food is not defined (line 12)'] };
     expect(formatWebArtifactReport(failed)).toMatch(/^FAILED: snake\.html[\s\S]*food is not defined/);
+  });
+});
+
+const REPORT: WebArtifactReport = { file: 'board.html', passed: false, loadErrors: [], externalBlocked: [], deadControls: [], quietControls: [], controlsTried: 1, keyboard: 'none', stubSigns: [], reaction: 'reacts', unreadChecks: 0, elements: ['#status: "Your turn"', '.cell[data-index="0"] (empty)', 'button: "New game"'], checks: [], pageTextSample: '' };
+const OK_CHECK = { name: 'the title is there', passed: true, detail: 'passed' };
+const OPEN_CHECK = { name: 'X is set', passed: false, detail: 'step click failed: locator not found: text "0"' };
+
+describe('a page that answers no input is not a working game (everyday run 2026-12-23)', () => {
+  it('fails although every check of the model passed', () => {
+    const reaction = reactionOf({ kinds: 1, outOfSight: false, controls: 0, still: true, reacted: false });
+    expect(reaction).toBe('none');
+    expect(passesBuildCheck({ loadErrors: [], reaction, checks: [OK_CHECK] })).toBe(false);
+    expect(formatWebArtifactReport({ ...REPORT, reaction, checks: [OK_CHECK] })).toMatch(/^FAILED: board\.html[\s\S]*does not react/);
+    expect(passesBuildCheck({ loadErrors: [], reaction: 'reacts', checks: [OK_CHECK] })).toBe(true);
+  });
+
+  it('is not said of a page where it could not be seen', () => {
+    // Nothing to answer; moves by itself; a phone menu on a wide screen; a framework that listens for everything.
+    expect(reactionOf({ kinds: 0, outOfSight: false, controls: 0, still: true, reacted: false })).toBe('static');
+    expect(reactionOf({ kinds: 2, outOfSight: false, controls: 0, still: false, reacted: false })).toBe('not_judged');
+    expect(reactionOf({ kinds: 1, outOfSight: true, controls: 0, still: true, reacted: false })).toBe('not_judged');
+    expect(reactionOf({ kinds: 16, outOfSight: false, controls: 0, still: true, reacted: false })).toBe('not_judged');
+    expect(reactionOf({ kinds: 16, outOfSight: false, controls: 3, still: true, reacted: false })).toBe('none');
+    expect(passesBuildCheck({ loadErrors: [], reaction: 'static', checks: [OK_CHECK] })).toBe(true);
+  });
+});
+
+describe('a wrong check is repaired or judged; the work is not handed over for it (everyday run 2026-12-23)', () => {
+  it('reads a check with one step and one expectation written without lists, and counts what it cannot read', () => {
+    const raw = [{ action: 'click', locator: { role: 'button', name: 'New game' }, expect: { visible: true } }, { action: 'click', selector: '#a', expect: { textIncludes: 'X' } }, { steps: { action: 'key', key: 'Enter' }, expect: [{ changes: true }] }, { name: 'nothing expected' }];
+    const checks = parseWebChecks(raw);
+    expect(checks).toHaveLength(3);
+    expect(checks[0]).toMatchObject({ steps: [{ action: 'click', locator: { role: 'button', name: 'New game' } }], expect: [{ visible: true }] });
+    expect(checks[2].steps).toMatchObject([{ action: 'key', key: 'Enter' }]);
+    expect(unreadWebChecks(raw)).toBe(1);
+    const text = formatWebArtifactReport({ ...REPORT, unreadChecks: 1 });
+    expect(text).toMatch(/1 check\(s\) could not be read/);
+    expect(text).not.toMatch(/No behaviour checks were given/);
+    expect(text).toMatch(/can point to[\s\S]*\.cell\[data-index="0"\]/);
+  });
+
+  const run = (over: Partial<WebArtifactReport>): RunPage => { const report = { ...REPORT, ...over }; return { report, text: formatWebArtifactReport(report), checks: [{ name: 'X is set' }] }; };
+
+  it('asks for better checks when the page works, for a better page when it does not', () => {
+    expect(nextRoundPrompt([run({ checks: [OPEN_CHECK] })])).toMatch(/The page works[\s\S]*Do not rewrite the page for them/);
+    for (const broken of [{ loadErrors: ['uncaught error'] }, { reaction: 'none' as const }, { deadControls: ['Play'] }, { stubSigns: ['TODO'] }]) {
+      expect(worksInOwnLook({ ...REPORT, ...broken })).toBe(false);
+      expect(nextRoundPrompt([run({ checks: [OPEN_CHECK] }), run({ ...broken, checks: [OPEN_CHECK] })])).toMatch(/Fix what fails now \(rewrite the file/);
+    }
+  });
+
+  it('decides with one closed question whose fault an open check is; only a clear answer counts against the page', async () => {
+    const asked: string[] = [];
+    const deps = (answer: string) => ({ baseUrl: 'http://127.0.0.1:9', model: 'm', fetchImpl: (async (url: string, init?: { body?: string }) => {
+      if (url.endsWith('/api/ps')) return new Response(JSON.stringify({ models: [{ name: 'm', context_length: 8192 }] }));
+      asked.push(String(init?.body)); return new Response(JSON.stringify({ message: { content: answer } }));
+    }) as unknown as typeof fetch });
+    const open = run({ checks: [OK_CHECK, OPEN_CHECK] });
+    expect(await pageIsAtFault(deps('CHECK'), 'a tic-tac-toe', open)).toBe(false);
+    expect(await pageIsAtFault(deps('PAGE'), 'a tic-tac-toe', open)).toBe(true);
+    expect(await pageIsAtFault(deps(''), 'a tic-tac-toe', open)).toBe(false);
+    expect(asked[0]).toMatch(/a tic-tac-toe[\s\S]*data-index[\s\S]*locator not found/);
+    // Nothing is asked when the page itself fails, or when there is no check that could speak against it.
+    asked.length = 0;
+    expect(await pageIsAtFault(deps('CHECK'), 'x', run({ reaction: 'none', checks: [OK_CHECK] }))).toBe(true);
+    expect(await pageIsAtFault(deps('CHECK'), 'x', { report: null, text: 'could not be run', checks: [] })).toBe(true);
+    expect(await pageIsAtFault(deps('PAGE'), 'x', run({ unreadChecks: 2 }))).toBe(false);
+    expect(asked).toEqual([]);
+  });
+
+  it('says under the answer what was seen and what was not, and calls only a broken page broken', () => {
+    const open = run({ checks: [OK_CHECK, OPEN_CHECK] });
+    expect(buildNote(open, false)).toMatch(/opens without errors and reacts to input\. Checked and right: "the title is there"\. Not checked: "X is set"/);
+    expect(buildNote(open, false)).not.toMatch(/not working/);
+    expect(buildNote(open, true)).toMatch(/not working yet/);
+    expect(buildNote(run({ passed: true, checks: [OK_CHECK] }), false)).toMatch(/^\*\*Checked by Pandesh \(ran it\):\*\* PASSED/);
   });
 });

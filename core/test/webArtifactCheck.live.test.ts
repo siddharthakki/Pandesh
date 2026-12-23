@@ -7,7 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { resolveHostBrowserBin } from '../runtime/hostBrowserBin';
-import { checkWebArtifact, parseWebChecks } from '../runtime/webArtifactCheck';
+import { checkWebArtifact, parseWebChecks, worksInOwnLook } from '../runtime/webArtifactCheck';
 
 const live = process.env.PANDESH_LIVE_BROWSER === '1' && resolveHostBrowserBin() !== null;
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-build-check-'));
@@ -84,4 +84,42 @@ describe.skipIf(!live)('build checks in a real browser', () => {
     ]) });
     expect(r.externalBlocked.join(' ')).toMatch(/cdn\.example\.com/);
   }, 60_000);
+
+  const GAME = (reset: string) => `<!doctype html><html><body><p>Score: <span id="score">0</span></p><canvas id="c" width="200" height="200"></canvas><script>
+    const x = document.getElementById('c').getContext('2d'); let px = 5, dx = 0;
+    function tick() { ${reset} px += dx; x.clearRect(0, 0, 200, 200); x.fillRect(px * 10, 50, 9, 9); setTimeout(tick, 80); }
+    document.addEventListener('keydown', (e) => { if (e.key === 'ArrowRight') dx = 1; if (e.key === 'ArrowLeft') dx = -1; });
+    tick();</script></body></html>`;
+  const TRIVIAL = parseWebChecks([{ name: 'score shown', steps: [], expect: [{ textIncludes: 'Score: 0' }] }]);
+  const look = (name: string, html: string, checks = TRIVIAL) => checkWebArtifact({ workspaceRoot: ws, relativePath: page(name, html), checks });
+
+  it('a game that never moves fails although its own trivial check passes; the same game that moves passes', async () => {
+    const stuck = await look('stuck.html', GAME('dx = 0;'));
+    expect(stuck).toMatchObject({ reaction: 'none', passed: false, keyboard: 'no_reaction', checks: [{ passed: true }] });
+    expect(await look('moves.html', GAME(''))).toMatchObject({ reaction: 'reacts', passed: true, keyboard: 'reacts' });
+  }, 60_000);
+
+  it('a board of plain cells is seen to work, its new-game button gets a second try, and the cells are named for the checks', async () => {
+    const r = await look('board.html', `<!doctype html><html><head><style>.cell { width: 60px; height: 60px; cursor: pointer; }</style></head><body><p id="status">Your turn</p>
+      <div id="b">${[0, 1, 2, 3].map((i) => `<div class="cell" data-index="${i}"></div>`).join('')}</div><button id="new">Encore</button><script>
+      const cells = [...document.querySelectorAll('.cell')];
+      cells.forEach((c) => c.addEventListener('click', () => { if (!c.textContent) c.textContent = 'X'; }));
+      document.getElementById('new').addEventListener('click', () => cells.forEach((c) => { c.textContent = ''; }));</script></body></html>`,
+    parseWebChecks([{ action: 'click', locator: { text: '0' }, expect: { textIncludes: 'X' } }]));
+    expect(r).toMatchObject({ reaction: 'reacts', deadControls: [], passed: false, loadErrors: [] });
+    expect(r.checks[0].detail).toMatch(/not found/);
+    expect(r.elements).toContain('.cell[data-index="0"] (empty)');
+    expect(r.elements).toContain('#new: "Encore"');
+    expect(worksInOwnLook(r)).toBe(true);
+  }, 60_000);
+
+  it('does not fail pages whose answer is elsewhere, needs filled fields, is out of sight or is not wanted', async () => {
+    const wrap = (body: string, script: string) => `<!doctype html><html><body><p>Score: 0</p>${body}<script>${script}</script></body></html>`;
+    expect(await look('says.html', wrap('<button id="a">Hello</button>', "a.onclick = () => alert('hi');"))).toMatchObject({ reaction: 'reacts', deadControls: [], passed: true });
+    expect(await look('sum.html', wrap('<input id="n" type="number"><button id="a">Go</button><p id="o"></p>', 'a.onclick = () => { if (n.value) o.textContent = n.value * 2; };'))).toMatchObject({ reaction: 'reacts', deadControls: [], passed: true });
+    expect(await look('menu.html', wrap('<button id="a" style="display:none">Menu</button>', "a.addEventListener('click', () => { document.title = 'x'; }); document.addEventListener('click', () => {});"))).toMatchObject({ reaction: 'not_judged', passed: true });
+    expect(await look('plain.html', wrap('<a href="other.html">Other</a>', 'document.title = 1;'))).toMatchObject({ reaction: 'static', passed: true });
+    expect(await look('links.html', wrap('<a id="a" href="#end">Down</a><div style="height:3000px"></div><p id="end">End</p>', "a.addEventListener('click', (e) => { e.preventDefault(); document.getElementById('end').scrollIntoView(); });"))).toMatchObject({ reaction: 'reacts', passed: true });
+    expect(await look('dead.html', wrap('<button id="a">Go</button>', 'a.onclick = () => {};'))).toMatchObject({ reaction: 'none', passed: false });
+  }, 120_000);
 });

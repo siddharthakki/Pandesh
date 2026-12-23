@@ -7,6 +7,8 @@
  * - Floor (always, Core's own): the page loads with no uncaught error, no console error and no missing local file; every
  *   visible control does something observable when used (the DOM, a form value, the title or a canvas changes); keyboard
  *   handlers react to arrows/space when the page is otherwise still. Static stub signs in the source are reported.
+ * - A page that listens for input and reacts to none fails, whatever its checks say (2026-12-23: a snake that never moved
+ *   passed, because the model had only checked that "Score: 0" is on the page).
  * - The model's acceptance checks (optional): steps (click/fill/key/wait) and expectations on elements or the page text,
  *   each run on a freshly loaded page, so one check cannot lean on another's state.
  *
@@ -66,6 +68,12 @@ export interface WebArtifactReport {
   controlsTried: number;
   keyboard: 'none' | 'reacts' | 'animates' | 'no_reaction';
   stubSigns: string[];
+  /** Whether the page answers input: 'none' when it listens for it and nothing tried changed anything. */
+  reaction: 'reacts' | 'none' | 'static' | 'not_judged';
+  /** Checks that were sent but could not be read as checks. */
+  unreadChecks: number;
+  /** What a check can point to on this page, as "locator: what it shows". */
+  elements: string[];
   checks: WebCheckOutcome[];
   screenshotPath?: string;
   pageTextSample: string;
@@ -75,13 +83,38 @@ const MAX_CONTROLS = 15;
 const MAX_CHECKS = 12;
 const QUIET_OK = /\b(?:reset|clear|stop|pause|cancel|close|back|undo|restart|new game|zur[uü]ck|abbrechen|l[oö]schen)\b/i;
 
-/** Hash of what the user can see change: DOM, text, input values, title, canvases. Runs in the page. */
+/**
+ * Counts what a page does outside its own picture: a message box, copying, a download, printing, a sound, saving. Without it a
+ * working "Copy" button looks dead. The boxes are answered here, because one that waits for a click would stop the whole check.
+ */
+const COUNT_EFFECTS = `(() => {
+  window.__kdkEffects = 0;
+  const count = (owner, name, answer) => {
+    try {
+      const real = owner[name];
+      if (typeof real !== 'function') return;
+      owner[name] = function () { window.__kdkEffects += 1; return answer ? answer(arguments) : real.apply(this, arguments); };
+    } catch (e) { /* not there or not writable */ }
+  };
+  count(window, 'alert', () => undefined);
+  count(window, 'confirm', () => true);
+  count(window, 'prompt', (a) => (a.length > 1 ? String(a[1]) : ''));
+  count(window, 'print', () => undefined);
+  count(window, 'open', () => null);
+  count(URL, 'createObjectURL');
+  if (navigator.clipboard) { count(navigator.clipboard, 'writeText'); count(navigator.clipboard, 'write'); }
+  count(Storage.prototype, 'setItem');
+  count(HTMLMediaElement.prototype, 'play');
+  if (window.AudioContext) count(AudioContext.prototype, 'createOscillator');
+})()`;
+
+/** Hash of what the user can see change: DOM, text, input values, title, canvases, and the effects above. Runs in the page. */
 const FINGERPRINT = `(() => {
   const h = (s) => { let x = 0; for (let i = 0; i < s.length; i++) x = (x * 31 + s.charCodeAt(i)) | 0; return x; };
   const b = document.body;
   const canvases = [...document.querySelectorAll('canvas')].slice(0, 3).map((c) => { try { return h(c.toDataURL()); } catch (e) { return 0; } });
   const values = [...document.querySelectorAll('input, select, textarea')].slice(0, 50).map((e) => e.type === 'checkbox' || e.type === 'radio' ? String(e.checked) : String(e.value));
-  return JSON.stringify({ dom: h(b ? b.innerHTML : ''), values: h(values.join('\\u0001')), title: document.title, canvases });
+  return JSON.stringify({ dom: h(b ? b.innerHTML : ''), values: h(values.join('\\u0001')), title: document.title, canvases, effects: window.__kdkEffects || 0 });
 })()`;
 
 /** Visible clickable controls, in page order; names that may legitimately do nothing on a fresh page go last. */
@@ -102,6 +135,112 @@ const LIST_CONTROLS = `(() => {
   }
   return out;
 })()`;
+
+/**
+ * The places that react to the mouse without being buttons (the cells of a board, a canvas), marked for clicking. The hand cursor is
+ * how a page itself says "click here"; an element that only inherits it from its parent is not another place.
+ */
+const LIST_TARGETS = `(() => {
+  const out = [];
+  for (const el of document.querySelectorAll('body *')) {
+    if (out.length >= 12) break;
+    if (el.closest('button, a[href]:not([href^="#"]), label, input, select, textarea, [data-kdk-control]')) continue;
+    const hand = getComputedStyle(el).cursor === 'pointer' && getComputedStyle(el.parentElement).cursor !== 'pointer';
+    if (!hand && el.tagName !== 'CANVAS' && el.tagName !== 'A') continue;
+    const r = el.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) continue;
+    el.setAttribute('data-kdk-target', String(out.length));
+    out.push(out.length);
+  }
+  return out;
+})()`;
+
+/** Something in every empty field, so that a "work it out" button has something to work with. */
+const FILL_FIELDS = `(() => {
+  for (const el of [...document.querySelectorAll('input, select, textarea')].slice(0, 30)) {
+    if (el.disabled || el.readOnly || /^(?:button|submit|reset|hidden|file|image)$/.test(el.type)) continue;
+    if (el.type === 'checkbox' || el.type === 'radio') { el.click(); continue; }
+    if (el.tagName === 'SELECT') el.selectedIndex = Math.min(1, el.options.length - 1);
+    else el.value = ({ number: '3', range: '3', date: '2026-01-15', time: '10:30', month: '2026-01', color: '#336699', email: 'a@example.com', url: 'https://example.com', tel: '12345' })[el.type] || 'Test';
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+})()`;
+
+/** Elements a check can point to, with a selector that finds exactly them and what they show. */
+const LIST_ELEMENTS = `(() => {
+  const out = [];
+  const quoted = (value) => value.replace(/["\\\\]/g, '\\\\$&');
+  for (const el of document.querySelectorAll('body *')) {
+    if (out.length >= 25) break;
+    if (/^(?:SCRIPT|STYLE)$/.test(el.tagName)) continue;
+    const data = [...el.attributes].find((a) => a.name.startsWith('data-') && !a.name.startsWith('data-kdk') && a.value);
+    const cls = [...el.classList][0];
+    const css = el.id ? '#' + CSS.escape(el.id)
+      : data ? (cls ? '.' + CSS.escape(cls) : el.tagName.toLowerCase()) + '[' + data.name + '="' + quoted(data.value) + '"]'
+      : /^(?:BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName) ? el.tagName.toLowerCase() + (el.name ? '[name="' + quoted(el.name) + '"]' : cls ? '.' + CSS.escape(cls) : '') : '';
+    if (!css || document.querySelectorAll(css).length !== 1) continue;
+    const shows = (el.tagName === 'CANVAS' ? 'canvas' : ('value' in el && el.value) || el.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+    out.push(css + (shows ? ': "' + shows + '"' : ' (empty)'));
+  }
+  return out;
+})()`;
+
+/** Moving the mouse is left out: alone it is decoration, and dragging begins with a button going down. */
+const INPUT_EVENT = /^(?:key(?:down|up|press)|click|dblclick|mouse(?:down|up)|pointer(?:down|up)|touch(?:start|end)|dragstart|drop|input|change|submit)$/;
+
+/** Where a listener sits: something to use now, out of sight (a phone menu on a wide screen), or a link that leaves the page. */
+const PLACE_OF = `function () {
+  if (!(this instanceof Element) || this === document.documentElement || this === document.body) return 'page';
+  if (this.matches('a[href]:not([href^="#"])')) return 'leaves';
+  const r = this.getBoundingClientRect(); const st = getComputedStyle(this);
+  return r.width > 1 && r.height > 1 && st.visibility !== 'hidden' ? 'seen' : 'hidden';
+}`;
+
+/** The kinds of input the page listens for, and whether some of it is on elements that cannot be seen now. */
+async function inputListeners(cdp: CdpSession, sessionId: string): Promise<{ kinds: Set<string>; outOfSight: boolean }> {
+  const kinds = new Set<string>();
+  const nodes = new Map<number, Set<string>>();
+  for (const [expression, depth] of [['window', 1], ['document', -1]] as const) {
+    const obj = await cdp.send('Runtime.evaluate', { expression }, sessionId).catch(() => null);
+    const objectId = (obj?.result as { objectId?: string } | undefined)?.objectId;
+    if (!objectId) continue;
+    const l = await cdp.send('DOMDebugger.getEventListeners', { objectId, depth }, sessionId).catch(() => null);
+    for (const x of (l?.listeners ?? []) as Array<{ type?: string; backendNodeId?: number }>) {
+      const kind = String(x.type);
+      if (!INPUT_EVENT.test(kind)) continue;
+      if (expression === 'window' || !x.backendNodeId) kinds.add(kind);
+      else nodes.set(x.backendNodeId, (nodes.get(x.backendNodeId) ?? new Set()).add(kind));
+    }
+  }
+  let outOfSight = false;
+  for (const [backendNodeId, own] of [...nodes].slice(0, 60)) {
+    const node = await cdp.send('DOM.resolveNode', { backendNodeId }, sessionId).catch(() => null);
+    const objectId = (node?.object as { objectId?: string } | undefined)?.objectId;
+    const where = objectId ? await cdp.send('Runtime.callFunctionOn', { objectId, functionDeclaration: PLACE_OF, returnByValue: true }, sessionId).catch(() => null) : null;
+    const place = (where?.result as { value?: string } | undefined)?.value ?? 'page';
+    if (place === 'hidden') outOfSight = true;
+    else if (place !== 'leaves') for (const kind of own) kinds.add(kind);
+  }
+  return { kinds, outOfSight };
+}
+
+/**
+ * A real mouse click in the middle of an element (some places listen for the button going down and not for "click"), and whether
+ * anything came of it. For a link inside the page that is going there.
+ */
+async function clickAnswers(cdp: CdpSession, sessionId: string, selector: string): Promise<boolean> {
+  const at = await evaluate(cdp, sessionId, `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) return null; el.scrollIntoView({ block: 'center' }); const r = el.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`).catch(() => null) as { x: number; y: number } | null;
+  if (!at) return false;
+  const look = async () => `${await fingerprint(cdp, sessionId)} ${String(await evaluate(cdp, sessionId, 'scrollX + " " + scrollY + location.hash').catch(() => ''))}`;
+  const before = await look();
+  for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }, sessionId);
+  await settle(cdp, sessionId, 300);
+  return await look() !== before;
+}
+
+/** The fingerprint without the values of the fields: what the page showed in answer, not what was typed into it. */
+const answerOf = (print: string): string => { try { return JSON.stringify({ ...(JSON.parse(print) as object), values: 0 }); } catch { return print; } };
 
 async function fingerprint(cdp: CdpSession, sessionId: string): Promise<string> {
   return String(await evaluate(cdp, sessionId, FINGERPRINT).catch(() => ''));
@@ -160,12 +299,20 @@ export function parseWebChecks(raw: unknown): WebCheck[] {
   for (const c of raw.slice(0, MAX_CHECKS)) {
     if (!c || typeof c !== 'object') continue;
     const r = c as Record<string, unknown>;
-    const steps = (Array.isArray(r.steps) ? r.steps : []).slice(0, 40).filter((s): s is BrowserInspectStep => !!s && typeof s === 'object' && ['click', 'fill', 'wait', 'focus', 'key'].includes(String((s as { action?: unknown }).action)));
-    const expect = (Array.isArray(r.expect) ? r.expect : []).map(asExpectation).filter((e): e is WebExpectation => !!e).slice(0, 8);
+    // Live 2026-12-23 (gemma 26B): {"action": "click", "locator": …, "expect": {…}}, one step and one expectation without the lists.
+    // Dropping it told the model "no checks were given", five times.
+    const given = Array.isArray(r.steps) ? r.steps : r.steps && typeof r.steps === 'object' ? [r.steps] : typeof r.action === 'string' ? [{ action: r.action, locator: r.locator, selector: r.selector, value: r.value, key: r.key, ms: r.ms }] : [];
+    const steps = given.slice(0, 40).filter((s): s is BrowserInspectStep => !!s && typeof s === 'object' && ['click', 'fill', 'wait', 'focus', 'key'].includes(String((s as { action?: unknown }).action)));
+    const expect = (Array.isArray(r.expect) ? r.expect : [r.expect]).map(asExpectation).filter((e): e is WebExpectation => !!e).slice(0, 8);
     if (!expect.length) continue;
     out.push({ name: String(r.name ?? r.description ?? r.title ?? `check ${out.length + 1}`).slice(0, 120), steps, expect });
   }
   return out;
+}
+
+/** How many of the checks that were sent could not be read. */
+export function unreadWebChecks(raw: unknown): number {
+  return Array.isArray(raw) ? Math.min(raw.length, MAX_CHECKS) - parseWebChecks(raw).length : 0;
 }
 
 async function readTarget(cdp: CdpSession, sessionId: string, locator?: PageLocator): Promise<{ found: boolean; text: string; value: string; visible: boolean }> {
@@ -187,7 +334,7 @@ async function runCheck(cdp: CdpSession, sessionId: string, check: WebCheck): Pr
   const pageBefore = await fingerprint(cdp, sessionId);
   for (const step of check.steps) {
     try { await applyStep(cdp, sessionId, step); } catch (err) {
-      return { name: check.name, passed: false, detail: `step ${step.action} failed: ${err instanceof Error ? err.message : String(err)}` };
+      return { name: check.name, passed: false, detail: `step ${step.action} failed: ${(err instanceof Error ? err.message : String(err)).split('\n')[0]}` };
     }
   }
   const pageAfter = await settle(cdp, sessionId, 300);
@@ -234,6 +381,8 @@ export async function checkWebArtifact(input: {
   workspaceRoot: string;
   relativePath: string;
   checks?: WebCheck[];
+  /** Checks that were sent but could not be read (unreadWebChecks); only reported. */
+  unreadChecks?: number;
   browserBin?: string | null;
   signal?: AbortSignal;
   viewportWidth?: number;
@@ -270,44 +419,72 @@ export async function checkWebArtifact(input: {
     await settle(cdp, sessionId, 400);
     const pageTextSample = String(await evaluate(cdp, sessionId, '(document.body ? document.body.innerText : "").slice(0, 1500)').catch(() => ''));
 
+    const elements = (await evaluate(cdp, sessionId, LIST_ELEMENTS).catch(() => [])) as string[];
+    const listens = await inputListeners(cdp, sessionId);
+    // A page that moves by itself changes anyway, so a change says nothing about its answer to input.
+    const still = await fingerprint(cdp, sessionId) === await settle(cdp, sessionId, 500);
+    let reacted = false;
+
     // Floor: every visible control does something observable.
     const controls = (await evaluate(cdp, sessionId, LIST_CONTROLS).catch(() => [])) as string[];
     const order = controls.slice(0, MAX_CONTROLS).map((name, i) => ({ name, i })).sort((a, b) => Number(QUIET_OK.test(a.name)) - Number(QUIET_OK.test(b.name)));
-    const deadControls: string[] = [];
-    const quietControls: string[] = [];
-    for (const c of order) {
+    /** Whether clicking the control changed anything; null when it is gone or switched off. */
+    const clickControl = async (c: { name: string; i: number }): Promise<boolean | null> => {
       phase = `after clicking "${c.name}"`;
       const before = await fingerprint(cdp, sessionId);
       const clicked = await evaluate(cdp, sessionId, `(() => { const el = document.querySelector('[data-kdk-control="${c.i}"]'); if (!el || el.disabled) return false; el.click(); return true; })()`).catch(() => false);
-      if (!clicked) continue;
+      if (!clicked) return null;
       let after = await settle(cdp, sessionId, 250);
       if (after === before) after = await settle(cdp, sessionId, 700);
-      if (after === before) (QUIET_OK.test(c.name) ? quietControls : deadControls).push(c.name);
+      if (after !== before) reacted = true;
+      return after !== before;
+    };
+    let idle: typeof order = [];
+    for (const c of order) if (await clickControl(c) === false) idle.push(c);
+
+    // The rest of what can be clicked, until something answers.
+    phase = 'after clicking on the page';
+    const targets = (await evaluate(cdp, sessionId, LIST_TARGETS).catch(() => [])) as number[];
+    let answered = false;
+    for (const i of targets) {
+      if (!await clickAnswers(cdp, sessionId, `[data-kdk-target="${i}"]`).catch(() => false)) continue;
+      answered = true;
+      reacted = true;
+      break;
     }
+    // Nothing answered yet: perhaps the fields have to be filled in first.
+    if (!reacted && await evaluate(cdp, sessionId, "document.querySelectorAll('input, select, textarea').length > 0").catch(() => false)) {
+      phase = 'after filling in the fields';
+      const before = answerOf(await fingerprint(cdp, sessionId));
+      await evaluate(cdp, sessionId, FILL_FIELDS).catch(() => undefined);
+      answered = true;
+      if (answerOf(await settle(cdp, sessionId, 400)) !== before) reacted = true;
+    }
+    // A "new game" button has nothing to do on a fresh page. Now that something was played or filled in, it gets a second try.
+    if (answered || idle.length < order.length) {
+      const again = idle;
+      idle = [];
+      for (const c of again) if (await clickControl(c) === false) idle.push(c);
+    }
+    const deadControls = idle.filter((c) => !QUIET_OK.test(c.name)).map((c) => c.name);
+    const quietControls = idle.filter((c) => QUIET_OK.test(c.name)).map((c) => c.name);
 
     // Keyboard: only judged when the page has key handlers and is otherwise still.
     phase = 'while reloading';
     await reload(cdp, sessionId);
     phase = 'after pressing arrows/space/Enter';
     let keyboard: WebArtifactReport['keyboard'] = 'none';
-    const hasKeys = await (async () => {
-      for (const expr of ['window', 'document', 'document.body']) {
-        const obj = await cdp.send('Runtime.evaluate', { expression: expr }, sessionId).catch(() => null);
-        const objectId = (obj?.result as { objectId?: string } | undefined)?.objectId;
-        if (!objectId) continue;
-        const l = await cdp.send('DOMDebugger.getEventListeners', { objectId }, sessionId).catch(() => null);
-        if (((l?.listeners ?? []) as Array<{ type?: string }>).some((x) => /^key(?:down|up|press)$/.test(String(x.type)))) return true;
-      }
-      return /\.onkey(?:down|up|press)\s*=|on(?:keydown|keyup|keypress)\s*=/.test(html);
-    })();
+    const hasKeys = [...listens.kinds].some((kind) => kind.startsWith('key')) || /\.onkey(?:down|up|press)\s*=|on(?:keydown|keyup|keypress)\s*=/.test(html);
     if (hasKeys) {
       const a = await settle(cdp, sessionId, 300);
       const b = await settle(cdp, sessionId, 500);
       if (a !== b) keyboard = 'animates';
       else {
-        for (const key of ['ArrowRight', 'ArrowUp', ' ', 'Enter']) await applyStep(cdp, sessionId, { action: 'key', key }).catch(() => undefined);
-        const c = await settle(cdp, sessionId, 500);
-        keyboard = c !== b ? 'reacts' : 'no_reaction';
+        keyboard = 'no_reaction';
+        for (const keys of [['ArrowRight', 'ArrowUp', ' ', 'Enter'], ['ArrowLeft', 'ArrowDown', 'w', 'd', 's', 'a', '1', 'Escape']]) {
+          for (const key of keys) await applyStep(cdp, sessionId, { action: 'key', key }).catch(() => undefined);
+          if (await settle(cdp, sessionId, 500) !== b) { keyboard = 'reacts'; reacted = true; break; }
+        }
       }
     }
 
@@ -329,10 +506,8 @@ export async function checkWebArtifact(input: {
       fs.writeFileSync(screenshotPath, Buffer.from(String(shot.data ?? ''), 'base64'));
     } catch { screenshotPath = undefined; }
 
-    // Reviewer 2026-12-03: behaviour decides. A control or key that does nothing visible, and stand-in signs, are
-    // warnings (export/clipboard/reset may have other effects); no errors plus every requested-behaviour check passing
-    // is a pass, and with no behaviour check at all the requested features are not verified.
-    const passed = loadErrors.length === 0 && checks.length > 0 && checks.every((c) => c.passed);
+    const reaction = reactionOf({ kinds: listens.kinds.size || (hasKeys ? 1 : 0), outOfSight: listens.outOfSight, controls: order.length, still: still && keyboard !== 'animates', reacted });
+    const passed = passesBuildCheck({ loadErrors, reaction, checks });
     return {
       file: relativePath,
       passed,
@@ -343,6 +518,9 @@ export async function checkWebArtifact(input: {
       controlsTried: order.length,
       keyboard,
       stubSigns: signs,
+      reaction,
+      unreadChecks: input.unreadChecks ?? 0,
+      elements,
       checks,
       ...(screenshotPath ? { screenshotPath } : {}),
       pageTextSample,
@@ -372,14 +550,40 @@ export async function checkWebArtifact(input: {
       if (local) void cdp.send('Fetch.continueRequest', { requestId: p.requestId }, sessionId).catch(() => undefined);
       else { note(externalBlocked, url.slice(0, 200)); void cdp.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' }, sessionId).catch(() => undefined); }
     });
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: COUNT_EFFECTS }, sessionId);
     await cdp.send('Network.enable', {}, sessionId);
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
   });
 }
 
+/** What the look at the running page says about its answer to input. */
+export function reactionOf(seen: { /** How many kinds of input it listens for. */ kinds: number; outOfSight: boolean; controls: number; still: boolean; reacted: boolean }): WebArtifactReport['reaction'] {
+  if (!seen.kinds) return 'static';
+  if (!seen.still) return 'not_judged';
+  if (seen.reacted) return 'reacts';
+  // React and the like listen for everything on every page; without a control to try, that says nothing about this one. And what is
+  // out of sight (a phone menu on a wide screen) could not be tried.
+  return seen.outOfSight || (seen.kinds > 12 && !seen.controls) ? 'not_judged' : 'none';
+}
+
+/**
+ * Reviewer 2026-12-03: behaviour decides. A control or key that does nothing visible, and stand-in signs, are warnings
+ * (export/clipboard/reset may have other effects); no errors plus every requested-behaviour check passing is a pass, and with no
+ * behaviour check at all the requested features are not verified. Since 2026-12-23 one thing in Pandesh's own look decides too:
+ * a page that listens for input and answers to none.
+ */
+export function passesBuildCheck(r: Pick<WebArtifactReport, 'loadErrors' | 'reaction' | 'checks'>): boolean {
+  return r.loadErrors.length === 0 && r.reaction !== 'none' && r.checks.length > 0 && r.checks.every((c) => c.passed);
+}
+
+/** Pandesh's own look found nothing wrong: no error, it answers input, no dead control, no stand-in. Says nothing about features. */
+export function worksInOwnLook(r: WebArtifactReport): boolean {
+  return !r.loadErrors.length && r.reaction === 'reacts' && !r.deadControls.length && !r.stubSigns.length;
+}
+
 /** The report as the model and the user read it. */
 export function formatWebArtifactReport(r: WebArtifactReport): string {
-  const verdict = r.passed ? 'PASSED' : !r.checks.length && !r.loadErrors.length ? 'NOT VERIFIED' : 'FAILED';
+  const verdict = r.passed ? 'PASSED' : !r.loadErrors.length && r.reaction !== 'none' && (!r.checks.length || worksInOwnLook(r)) ? 'NOT VERIFIED' : 'FAILED';
   const lines: string[] = [`${verdict}: ${r.file} (opened and run in an isolated browser by Pandesh)`];
   lines.push(r.loadErrors.length ? `- Errors (each one fails the build): ${r.loadErrors.join(' | ')}` : '- No errors while loading or using it.');
   if (r.controlsTried) {
@@ -387,14 +591,18 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
       ? `- Warning — controls that changed nothing visible when clicked: ${r.deadControls.map((n) => `"${n}"`).join(', ')} (${r.controlsTried - r.deadControls.length - r.quietControls.length}/${r.controlsTried} did). Fine only if they act elsewhere (download, clipboard).`
       : `- All ${r.controlsTried - r.quietControls.length} controls tried changed the page.`);
     if (r.quietControls.length) lines.push(`- Did nothing on a fresh page (may be fine): ${r.quietControls.map((n) => `"${n}"`).join(', ')}`);
-  } else lines.push('- No clickable controls found.');
-  if (r.keyboard === 'no_reaction') lines.push('- Warning — the page listens for keys, but arrows/space/Enter changed nothing.');
+  } else lines.push('- No buttons found.');
+  if (r.reaction === 'none') lines.push('- The page listens for input, but nothing Pandesh tried (clicks, typing, arrow keys, WASD, space, Enter) changed anything. This fails the build: it does not react.');
+  else if (r.reaction === 'reacts') lines.push('- The page reacts to input.');
+  if (r.keyboard === 'no_reaction' && r.reaction !== 'none') lines.push('- Warning — the page listens for keys, but arrows/space/Enter changed nothing.');
   if (r.keyboard === 'reacts') lines.push('- Keyboard input changes the page.');
   if (r.keyboard === 'animates') lines.push('- The page animates on its own (keyboard not judged).');
   if (r.externalBlocked.length) lines.push(`- Blocked requests to other sites (the page must work without them): ${r.externalBlocked.slice(0, 5).join(', ')}`);
   if (r.stubSigns.length) lines.push(`- Warning — stand-in signs in the code (prove the feature works with a check): ${r.stubSigns.join('; ')}`);
   for (const c of r.checks) lines.push(`- Check "${c.name}": ${c.passed ? 'passed' : `FAILED — ${c.detail}`}`);
-  if (!r.checks.length) lines.push('- No behaviour checks were given: only the floor above was checked, so the requested features themselves are NOT verified.');
+  if (r.unreadChecks) lines.push(`- ${r.unreadChecks} check(s) could not be read. A check is {name, steps: [{action, locator}], expect: [{locator, textIncludes}]}.`);
+  if (!r.passed && r.elements.length && (r.unreadChecks || r.checks.some((c) => !c.passed))) lines.push(`- What a check can point to on this page (css): ${r.elements.join(' | ')}`);
+  if (!r.checks.length && !r.unreadChecks) lines.push('- No behaviour checks were given: only the floor above was checked, so the requested features themselves are NOT verified.');
   if (r.screenshotPath) lines.push(`- Screenshot: ${r.screenshotPath}`);
   return lines.join('\n');
 }
