@@ -15,15 +15,17 @@
  *    (The closest-names list in the "not found" message does use likeness, but it only informs the model.)
  *  - An argument is changed only where the schema leaves no doubt and no information is lost: JSON text where an
  *    object or array is wanted, one value where a list of that kind is wanted, "True"/"FALSE" where a boolean is
- *    wanted. A value the schema wants as a string is never touched. Nothing is dropped, invented or renamed.
+ *    wanted. Null and {} for an optional field that takes neither are left out; a field that is missing and stands under a
+ *    name the tool does not know is taken as that field (toolShapes.ts). Nothing with content is dropped or invented.
  *    ("5" -> 5 and "true" -> true are already done by the agent library's own validation and are not repeated here.)
  */
 
+import { takeMisnamedFields } from './toolShapes';
 import { keepUnreadableCalls } from './unreadableCall';
 
 export type ToolNameRepairKind = 'case_or_separator' | 'prefix_removed' | 'suffix_removed';
 export type ToolArgumentRepairKind = 'arguments_text_parsed' | 'json_text_parsed' | 'single_value_wrapped' | 'boolean_text' | 'parameter_renamed'
-  | 'choice_spelling' | 'lines_to_list' | 'text_unwrapped' | 'path_moved';
+  | 'choice_spelling' | 'lines_to_list' | 'text_unwrapped' | 'path_moved' | 'number_text' | 'left_out' | 'field_renamed';
 
 const fold = (name: string): string => name.toLowerCase().replace(/[-_.\s]+/g, '');
 const stripPrefix = (name: string): string => name.replace(/^(?:functions|tools|default_api)\s*[.:]\s*/i, '');
@@ -115,6 +117,11 @@ export function unknownToolHint(resultText: string, offered: Iterable<string>, c
 // ---------------------------------------------------------------------------------------------------------------------
 
 interface SchemaNode {
+  $ref?: unknown;
+  $defs?: unknown;
+  definitions?: unknown;
+  required?: unknown;
+  additionalProperties?: unknown;
   type?: unknown;
   properties?: Record<string, SchemaNode>;
   items?: unknown;
@@ -201,7 +208,42 @@ function linesAsList(text: string): string[] | null {
   return marked ? lines.map((l) => l.replace(/^(?:[-*•]|\d{1,3}[.)])\s+/, '')) : null;
 }
 
-function repairValue(schema: SchemaNode | undefined, value: unknown, kinds: ToolArgumentRepairKind[], depth: number): unknown {
+/** `root` holds the definitions a "$ref" names; `ref`: below one, where the library's own reading of "20" as 20 does not reach. */
+interface SchemaPlace { root: SchemaNode | undefined; ref: boolean }
+const isNull = (s: unknown): boolean => (s as SchemaNode | undefined)?.type === 'null';
+/**
+ * The one form a node asks for: a local "$ref" followed, "this or null" read as this. A node that leaves a choice stays as it is.
+ * The cases are those of OpenCode's tool-input-repair (MIT); nothing is dropped here that has content.
+ */
+function oneForm(schema: SchemaNode | undefined, at: SchemaPlace): { schema: SchemaNode | undefined; at: SchemaPlace } {
+  let node = schema; let ref = at.ref;
+  for (let i = 0; node && i < MAX_DEPTH; i++) {
+    const named = typeof node.$ref === 'string' ? /^#\/(\$defs|definitions)\/([^/]+)$/.exec(node.$ref) : null;
+    if (named) {
+      const defs = at.root?.[named[1] as '$defs' | 'definitions'] as Record<string, SchemaNode> | undefined;
+      const name = named[2].replace(/~1/g, '/').replace(/~0/g, '~');
+      node = defs && Object.prototype.hasOwnProperty.call(defs, name) ? defs[name] : undefined; ref = true; continue;
+    }
+    if (Array.isArray(node.type)) {
+      const types = node.type.filter((t) => t !== 'null');
+      if (types.length !== 1 || types.length === node.type.length) break;
+      node = { ...node, type: types[0] }; continue;
+    }
+    const choice = node.type === undefined && !(node.anyOf && node.oneOf) ? node.anyOf ?? node.oneOf : null;
+    const real = Array.isArray(choice) ? choice.filter((s) => !isNull(s)) : [];
+    if (real.length !== 1 || real.length === (choice as unknown[]).length) break;
+    node = real[0] as SchemaNode;
+  }
+  return { schema: node, at: ref === at.ref ? at : { ...at, ref } };
+}
+/** Null or {} for an optional field that takes neither: the model's way of leaving it out. */
+const leftOut = (field: SchemaNode, value: unknown): boolean => {
+  const type = plainType(field);
+  return type !== null && type !== 'null' && !('nullable' in field) && (value === null || (type !== 'object' && isType('object', value) && Object.keys(value as object).length === 0));
+};
+
+function repairValue(given: SchemaNode | undefined, value: unknown, kinds: ToolArgumentRepairKind[], depth: number, from: SchemaPlace): unknown {
+  const { schema, at } = oneForm(given, from);
   const choice = choiceOf(schema, value);
   if (choice) { kinds.push('choice_spelling'); return choice; }
   const type = plainType(schema);
@@ -233,12 +275,19 @@ function repairValue(schema: SchemaNode | undefined, value: unknown, kinds: Tool
     const word = next.trim().toLowerCase();
     if (word === 'true' || word === 'false') { next = word === 'true'; kinds.push('boolean_text'); }
   }
-  if (type === 'object' && isType('object', next) && schema!.properties && typeof schema!.properties === 'object') {
+  if (at.ref && (type === 'number' || type === 'integer') && typeof next === 'string' && next.trim() && isType(type, Number(next))) { next = Number(next); kinds.push('number_text'); }
+  if (at.ref && type === 'boolean' && (next === 'true' || next === 'false')) { next = next === 'true'; kinds.push('boolean_text'); }
+  const own = schema!.properties && typeof schema!.properties === 'object' ? schema!.properties : {};
+  const others = schema!.additionalProperties && typeof schema!.additionalProperties === 'object' ? schema!.additionalProperties as SchemaNode : undefined;
+  if (type === 'object' && isType('object', next)) {
     const obj = next as Record<string, unknown>;
+    const required = Array.isArray(schema!.required) ? schema!.required : [];
     let copy: Record<string, unknown> | null = null;
-    for (const [key, child] of Object.entries(schema!.properties)) {
-      if (!Object.prototype.hasOwnProperty.call(obj, key)) continue;
-      const repaired = repairValue(child, obj[key], kinds, depth + 1);
+    for (const key of Object.keys(obj)) {
+      const child = Object.prototype.hasOwnProperty.call(own, key) ? own[key] : others;
+      if (!child) continue;
+      if (child !== others && !required.includes(key) && leftOut(child, obj[key])) { copy ??= { ...obj }; delete copy[key]; kinds.push('left_out'); continue; }
+      const repaired = repairValue(child, obj[key], kinds, depth + 1, at);
       if (repaired !== obj[key]) { copy ??= { ...obj }; copy[key] = repaired; }
     }
     if (copy) next = copy;
@@ -246,7 +295,7 @@ function repairValue(schema: SchemaNode | undefined, value: unknown, kinds: Tool
   if (type === 'array' && Array.isArray(next) && schema!.items && typeof schema!.items === 'object' && !Array.isArray(schema!.items)) {
     let copy: unknown[] | null = null;
     for (let i = 0; i < next.length; i++) {
-      const repaired = repairValue(schema!.items as SchemaNode, next[i], kinds, depth + 1);
+      const repaired = repairValue(schema!.items as SchemaNode, next[i], kinds, depth + 1, at);
       if (repaired !== next[i]) { copy ??= [...next]; copy[i] = repaired; }
     }
     if (copy) next = copy;
@@ -270,9 +319,9 @@ export function repairToolArguments(parameters: unknown, args: unknown): { args:
   }
   const schema = parameters && typeof parameters === 'object' ? parameters as SchemaNode : undefined;
   const rooted: SchemaNode | undefined = schema && (schema.type === 'object' || (schema.type === undefined && schema.properties)) && !schema.anyOf && !schema.oneOf && !schema.allOf
-    ? { type: 'object', properties: schema.properties }
+    ? { type: 'object', properties: schema.properties, required: schema.required, additionalProperties: schema.additionalProperties }
     : undefined;
-  return { args: repairValue(rooted, value, kinds, 0), kinds };
+  return { args: repairValue(rooted, value, kinds, 0, { root: schema, ref: false }), kinds };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -430,11 +479,19 @@ export interface ToolCallRepairRecord {
   argumentRepairs: Partial<Record<ToolArgumentRepairKind, number>>;
 }
 
+const remarks = new WeakMap<object, string[]>();
+/** What was put right about these arguments that the model is told with the result. */
+export const remarksOf = (args: unknown): readonly string[] => (args && typeof args === 'object' ? remarks.get(args) : undefined) ?? [];
+
 /** Step 1 of the tool pipeline: a call's arguments in the form its schema wants, as far as they have one meaning. */
 export function normalizeArguments(tool: RepairableTool, args: unknown): { args: unknown; kinds: ToolArgumentRepairKind[] } {
   const named = repairParameterName(tool.parameters, args, tool.name);
   const placed = named.renamed ? { args: named.args, moved: false } : repairMisplacedPath(tool.parameters, named.args);
-  const fixed = repairToolArguments(tool.parameters, placed.args);
+  const formed = repairToolArguments(tool.parameters, placed.args);
+  // A known field under a wrong name is put right before anything is said about fields the tool does not know.
+  const taken = takeMisnamedFields(tool.name, tool.parameters, formed.args);
+  const fixed = taken.said.length ? repairToolArguments(tool.parameters, taken.args) : formed;
+  if (taken.said.length) { fixed.kinds.unshift(...formed.kinds, 'field_renamed'); if (fixed.args && typeof fixed.args === 'object') remarks.set(fixed.args, taken.said); }
   if (named.renamed) fixed.kinds.unshift('parameter_renamed');
   if (placed.moved) fixed.kinds.unshift('path_moved');
   return fixed;

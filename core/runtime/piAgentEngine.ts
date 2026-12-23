@@ -263,7 +263,7 @@ import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, f
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
-import { argumentsWereTheProblem, expectedParametersHint, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
+import { argumentsWereTheProblem, expectedParametersHint, remarksOf, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
@@ -8283,6 +8283,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (stop.kind === 'done' && stop.record) toolCallsRecorded.push({ tool: toolName, args, status: 'completed', result: { content: [{ type: 'text', text: stop.reason }], details: { success: true, ...stop.record } } });
           return { block: true, reason: stop.reason, ...(stop.kind === 'refuse' && stop.terminate ? { terminate: true } : {}) };
         }
+        decision.notes.unshift(...remarksOf(hookCtx.toolCall.arguments));
         const unusable = pipeline.check(decision.call, decision.notes);
         if (unusable) {
           callMemory.after(decision.call, unusable, { failed: true, stopped: false });
@@ -8401,7 +8402,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // One tool result may not flood the model's window (a 50-message Gmail search added ~25K characters). The journal
         // above and the evidence list keep the complete result; the model gets a bounded view that says it is partial.
         const written = extractToolResultText(output);
-        const modelText = resultText(written, toolStatus === 'failed', settled?.notes);
+        const told = resultText(written, toolStatus === 'failed', settled?.notes);
+        const modelText = toolStatus === 'failed' && /Nothing was done and no approval was asked\.$/.test(told) ? pipeline.again(toolName, told, toolArgs) : told;
         const recordId = modelText.length > resultRoom() && tools.some((t) => t.name === 'recall_execution') ? invocationMap.get(callId)?.slice(0, 13) : undefined;
         if (recordId) offerRecall();
         const bounded = modelText.length > resultRoom() ? boundToolResultText(modelText, resultRoom(), recordId) : null;

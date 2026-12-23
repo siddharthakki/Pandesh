@@ -77,7 +77,7 @@ const SAYS_STATE = /^(?:NOT |DONE\b|PARTLY |STOPPED\b|FAILED\b|Error|Refused|Cou
  * the result, so that the result itself stays as the tool wrote it.
  */
 export function resultText(text: string, failed: boolean, notes: readonly string[] = []): string {
-  let out = text.replace(/^(NOT DONE[^:\n]{0,60}: )(?:NOT DONE: )+/, '$1');
+  let out = text.replace(/^(NOT DONE[^:\n]{0,60}: )(?:NOT DONE: )+/, '$1').replace(/^NOT DONE: (?=NOT [A-Z]+(?: [A-Z]+)*(?: \([^)]*\))?: )/, '');
   if (failed && !SAYS_STATE.test(out.trimStart())) out = `NOT DONE: ${out}`;
   return notes.length ? `${out}\n\n[Pandesh about this call: ${notes.join('; ')}]` : out;
 }
@@ -102,6 +102,18 @@ function exampleOf(tool: PipelineTool): string {
   return JSON.stringify(Object.fromEntries((schema?.required ?? []).map((k) => { const p = schema?.properties?.[k]; return [k, p?.enum?.[0] ?? (p?.type === 'string' ? `<${k}>` : TYPE_WORD[p?.type ?? ''] ?? null)]; })));
 }
 
+/** What a call carried, without its contents: "output (text), sheets (list of 1: type (text), data (list of 2))". */
+function outlineOf(value: unknown, depth = 0): string {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return 'no fields';
+  const kind = (v: unknown): string => {
+    if (Array.isArray(v)) { const first = v[0]; return `list of ${v.length}${depth < 2 && first && typeof first === 'object' && !Array.isArray(first) ? `: ${outlineOf(first, depth + 1)}` : Array.isArray(first) ? ', each a list' : ''}`; }
+    if (v === null) return 'null';
+    return typeof v === 'object' ? (depth < 2 ? outlineOf(v, depth + 1) : 'object') : typeof v === 'string' ? 'text' : typeof v;
+  };
+  const keys = Object.keys(value);
+  return keys.slice(0, 10).map((k) => `${k.slice(0, 40)} (${kind((value as Args)[k])})`).join(', ') || 'no fields';
+}
+
 export interface PipelineHost {
   /** The library's schema validation: returns the arguments, or throws with its reasons. */
   validate?: (tool: PipelineTool, args: unknown) => unknown;
@@ -118,6 +130,7 @@ export class ToolPipeline {
   private readonly raw = new Map<string, PipelineTool['execute']>();
   private readonly admitted = new Map<string, Admitted>();
   private readonly own = new Map<string, boolean>();
+  private readonly refusals = new Map<string, number>();
   private serial = 0;
   constructor(private readonly tools: () => readonly PipelineTool[], private readonly host: PipelineHost) {}
 
@@ -146,7 +159,7 @@ export class ToolPipeline {
       // The library repeats everything that was sent, a whole document too; the fields and the right form are what helps.
       const why = String(e instanceof Error ? e.message : e).split('\n\nReceived arguments:')[0];
       this.host.note('tool_form_refused', { tool: tool.name });
-      throw new Error(`${why}\nNothing was done. Example: ${tool.name} ${exampleOf(tool)}`);
+      throw new Error(this.again(tool.name, `${why}\nNothing was done. Example: ${tool.name} ${exampleOf(tool)}`, args));
     }
     return args;
   }
@@ -164,11 +177,22 @@ export class ToolPipeline {
       this.host.note('tool_field_not_used', { tool: call.tool, fields: unknown.slice(0, 10).map((f) => f.path) });
     } else if (unknown.length) {
       this.host.note('tool_check_refused', { tool: call.tool, unknownFields: unknown.slice(0, 10).map((f) => f.path) });
-      return problemText(call.tool, unknownFieldText(unknown));
+      return this.again(call.tool, problemText(call.tool, { ...(tool?.example ? { example: tool.example } : {}), ...unknownFieldText(unknown, call.tool) }), call.args);
     }
     const problem = tool?.check?.(call.args) ?? null;
     if (problem) this.host.note('tool_check_refused', { tool: call.tool, field: problem.field ?? null });
-    return problem ? problemText(call.tool, problem) : null;
+    return problem ? this.again(call.tool, problemText(call.tool, problem), call.args) : null;
+  }
+
+  /**
+   * The same refusal a second time says something new: what the call really carried (names only), and from the third time on that this
+   * way does not work. A model that reads the same sentence again sends the same call again (six times on 23 December 2026).
+   */
+  again(toolName: string, refusal: string, args: unknown): string {
+    const key = `${toolName}\n${refusal}`; const times = (this.refusals.get(key) ?? 0) + 1;
+    this.refusals.set(key, times);
+    if (times === 1) return refusal;
+    return `${refusal}\n${times === 2 ? 'This is the second time for the same reason.' : `This is time ${times} for the same reason: sent this way it cannot work. Use another tool or a smaller call that follows the example exactly, or tell the user what is missing.`} What you sent: ${outlineOf(args)}. Change exactly the field that is named above.`;
   }
 
   /** The policies and the check let this call through: `execute` will run it, in this form. */

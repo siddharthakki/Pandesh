@@ -44,13 +44,84 @@ export const TOOL_SHAPES: Readonly<Record<string, Readonly<Record<string, Fields
   wish_order: { brief: ['businessName', 'tagline', 'area', 'highlights', 'about', 'services', 'hours', 'address', 'phone', 'email', 'accent', 'language', 'impressum', 'privacyPolicy'], 'brief.impressum': ['name', 'address', 'phone', 'email', 'extra'] },
 };
 
-interface Schema { additionalProperties?: unknown; type?: unknown; properties?: Record<string, Schema>; items?: Schema; anyOf?: Schema[]; oneOf?: Schema[]; allOf?: Schema[]; enum?: unknown[] }
+interface Schema { additionalProperties?: unknown; required?: unknown; type?: unknown; properties?: Record<string, Schema>; items?: Schema; anyOf?: Schema[]; oneOf?: Schema[]; allOf?: Schema[]; enum?: unknown[] }
 export interface UnknownField { path: string; field: string; known: string[] }
 
 const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
 const says = (v: unknown): boolean => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length) && !(isObject(v) && !Object.keys(v).length);
 const variants = (s: Schema | undefined): Schema[] => (s ? [s, ...(s.anyOf ?? []), ...(s.oneOf ?? []), ...(s.allOf ?? [])] : []);
 const fold = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+
+type Form = 'text' | 'texts' | 'rows' | 'list' | 'object';
+/**
+ * What an entry is for: when it has none of the fields in `any`, its content is missing, and it goes by its form into the field of
+ * `by`. An open part has no "required" that could say this.
+ */
+const CONTENT: Readonly<Record<string, Readonly<Record<string, { any: readonly string[]; by: Partial<Record<Form, string>>; example: unknown }>>>> = {
+  create_office_document: {
+    'sheets[]': { any: ['rows'], by: { rows: 'rows' }, example: { name: 'Costs', rows: [['Item', 'EUR'], ['Tent', 80]] } },
+    'slides[]': { any: ['bullets', 'points', 'items', 'content', 'text', 'body', 'blocks'], by: { texts: 'bullets', text: 'text' }, example: { title: 'Trip', bullets: ['Tent', 'Pad'] } },
+    'blocks[]': { any: BLOCK.filter((f) => f !== 'type' && f !== 'level'), by: { text: 'text', texts: 'items', rows: 'rows' }, example: { type: 'bullets', items: ['Tent', 'Pad'] } },
+  },
+};
+const formOf = (v: unknown): Form | null => (typeof v === 'string' ? 'text' : isObject(v) ? 'object' : !Array.isArray(v) || !v.length ? null
+  : v.every((x) => typeof x === 'string') ? 'texts' : v.every(Array.isArray) ? 'rows' : 'list');
+/** {"type": "sheet"} in "sheets": it says again what the place says already. */
+const saysItsPlace = (at: string, key: string, v: unknown): boolean => /^(?:type|kind)$/i.test(key) && typeof v === 'string' && Boolean(fold(v)) && fold(at.replace(/\[\]$/, '').split('.').pop() ?? '') === `${fold(v)}s`;
+
+/** The one field that is missing at a place and would take a value of this form; null when that is open. */
+function missingFor(tool: string, schema: Schema | undefined, at: string, entry: Record<string, unknown>, value: unknown): string | null {
+  const form = formOf(value); const content = CONTENT[tool]?.[at];
+  if (!form) return null;
+  if (content) return content.any.some((k) => says(entry[k])) ? null : content.by[form] ?? null;
+  const required = Array.isArray(schema?.required) ? schema!.required.map(String) : [];
+  const missing = required.filter((k) => entry[k] === undefined || entry[k] === null);
+  const wanted = schema?.properties?.[missing[0]];
+  if (missing.length !== 1 || !wanted || wanted.enum) return null;
+  // A text could be anything, so only one that is content is taken; a name, a path or a receiver never is.
+  if (wanted.type === 'string') return form === 'text' && /^(?:text|content|body|markdown)$/i.test(missing[0]) ? missing[0] : null;
+  if (wanted.type === 'object') return form === 'object' && (!wanted.properties || Object.keys(value as object).some((k) => k in wanted.properties!)) ? missing[0] : null;
+  if (wanted.type !== 'array' || form === 'text' || form === 'object') return null;
+  const item = wanted.items;
+  const fits = (v: unknown) => !item?.type || (item.type === 'string' ? typeof v === 'string' : item.type === 'array' ? Array.isArray(v) : item.type === 'object' ? isObject(v) && (!item.properties || Object.keys(v).some((k) => k in item.properties!)) : typeof v === (item.type === 'integer' ? 'number' : item.type));
+  return (value as unknown[]).every(fits) ? missing[0] : null;
+}
+
+/**
+ * An entry that misses exactly one field it needs and has exactly one unknown field with a value of that form: that is the field, under
+ * another name (23 December 2026: {"type": "sheet", "data": [[...]]} came six times for "rows", and nothing was made). `said` tells it.
+ */
+export function takeMisnamedFields(tool: string, parameters: unknown, args: unknown): { args: unknown; said: string[] } {
+  const said: string[] = [];
+  const walk = (schema: Schema | undefined, value: unknown, at: string): unknown => {
+    if (Array.isArray(value)) {
+      const item = variants(schema).find((s) => s.items)?.items;
+      const next = value.map((v) => walk(item, v, `${at}[]`));
+      return next.some((v, i) => v !== value[i]) ? next : value;
+    }
+    if (!isObject(value)) return value;
+    const known = knownAt(tool, schema, at);
+    if (typeof known === 'string') return value;
+    let entry = value;
+    if (known) {
+      const fitting = Object.keys(value).filter((k) => !known.includes(k) && says(value[k]) && !saysItsPlace(at, k, value[k]))
+        .map((k) => [k, missingFor(tool, schema, at, value, value[k])] as const).filter((f) => f[1] !== null);
+      if (fitting.length === 1) {
+        const [wrong, right] = fitting[0];
+        entry = Object.fromEntries(Object.entries(value).filter(([k]) => k !== right).map(([k, v]) => [k === wrong ? right! : k, v]));
+        const line = `"${wrong}"${at ? ` in ${at.replace(/\[\]/g, '')}` : ''} was taken as "${right}", which is the name of that field`;
+        if (!said.includes(line)) said.push(line);
+      }
+    }
+    let copy: Record<string, unknown> | null = null;
+    for (const [k, v] of Object.entries(entry)) {
+      const next = walk(variants(schema).map((s) => s.properties?.[k]).find(Boolean), v, at ? `${at}.${k}` : k);
+      if (next !== v) { copy ??= { ...entry }; copy[k] = next; }
+    }
+    return copy ?? entry;
+  };
+  return { args: walk(parameters as Schema, args, ''), said };
+}
 
 /** The fields a tool knows at one place; null when nobody says (an open part no shape stands for). */
 function knownAt(tool: string, schema: Schema | undefined, at: string): Fields | null {
@@ -76,7 +147,9 @@ export function unknownFields(tool: string, parameters: unknown, args: unknown):
     if (typeof known === 'string') return;
     for (const [key, v] of Object.entries(value)) {
       const child = variants(schema).map((s) => s.properties?.[key]).find(Boolean);
-      if (known && !known.includes(key) && says(v)) { found.push({ path: shown ? `${shown}.${key}` : key, field: key, known: [...known] }); continue; }
+      if (known && !known.includes(key) && says(v)) {
+        if (saysItsPlace(at, key, v)) continue;
+        found.push({ path: shown ? `${shown}.${key}` : key, field: key, known: [...known] }); continue; }
       walk(child, v, at ? `${at}.${key}` : key, shown ? `${shown}.${key}` : key);
     }
   };
@@ -103,10 +176,12 @@ const REMARKS = new Set(['reason', 'reasoning', 'explanation', 'why', 'thought',
 export const onlyRemarks = (fields: readonly UnknownField[]): boolean => fields.every((f) => !/[.[]/.test(f.path) && REMARKS.has(fold(f.field)));
 
 /** "slides[1].blocks" is not a field ... : what is told to the model. */
-export function unknownFieldText(fields: readonly UnknownField[]): { field: string; wrong: string; right: string } {
+export function unknownFieldText(fields: readonly UnknownField[], tool = ''): { field: string; wrong: string; right: string; example?: string } {
   const shown = fields.slice(0, 5); const first = shown[0];
   const near = first.known.find((k) => fold(k) === fold(first.field) || fold(k).startsWith(fold(first.field)) || fold(first.field).startsWith(fold(k)));
+  const place = first.path.slice(0, -first.field.length).replace(/\.$/, '').replace(/\[\d+\]/g, '[]'); const content = CONTENT[tool]?.[place];
   return {
+    ...(content ? { example: JSON.stringify({ [place.replace(/\[\]$/, '')]: [content.example] }) } : {}),
     field: shown.map((f) => f.path).join('", "') + (fields.length > shown.length ? `" and ${fields.length - shown.length} more, "` : ''),
     wrong: `this tool has no such field here, so its content would be lost`,
     right: first.known.length ? `${near ? `use "${near}"; ` : ''}the fields here are ${first.known.join(', ')}` : 'this tool takes no fields here',
