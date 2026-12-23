@@ -140,6 +140,12 @@ describe('the rules', () => {
     expect(await refused('Save my mail attachment', 'download_file', { url: 'https://mail.google.com/x', output: 'a' })).toMatchObject({ kind: 'refuse' });
   });
   it('the same call that failed is not run again; the third refusal ends the turn', () => {
+    // 2026-12-23: a step sent before the app was open failed; the app was opened, and the same, now right step was refused twice.
+    const apps = new CallMemory(); const step = { tool: 'operate_send', args: { app: 'notepad++', steps: [{ action: 'open_file', text: 'C:\\c.txt' }] } };
+    apps.after(step, 'NOT DONE (operator_not_granted)', { failed: true, stopped: false }); expect(apps.before(step)?.event).toBe('repeated_failed_call_refused');
+    apps.after({ tool: 'operate_read', args: { app: 'notepad++' } }, 'window', { failed: false, stopped: false }); expect(apps.before(step)).not.toBeNull();
+    const other = { tool: 'read_file', args: { filePath: 'x' } }; apps.after(other, 'not there', { failed: true, stopped: false });
+    apps.after({ tool: 'operate_open_app', args: { app: 'notepad++' } }, 'Opened', { failed: false, stopped: false }); expect(apps.before(step)).toBeNull(); expect(apps.before(other)).not.toBeNull();
     const memory = new CallMemory(); const call = { tool: 'a', args: { b: 1 } };
     memory.after(call, 'broken', { failed: true, stopped: false });
     expect([memory.before(call), memory.before(call), memory.before(call)].map((r) => r?.terminate)).toEqual([false, false, true]);

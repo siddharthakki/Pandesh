@@ -88,6 +88,8 @@ export class CallMemory {
     }
     const shape = shapeOf(text); const before = this.results.get(key);
     this.results.set(key, before?.shape === shape ? { shape, count: before.count + 1 } : { shape, count: 1 });
+    // An app that was opened or worked in stands differently now: a step that failed in it before may be right.
+    if (/^operate_(?!read)/.test(call.tool)) { for (const k of [...this.failedCalls.keys()]) if (k.startsWith('operate_')) this.failedCalls.delete(k); }
     if (!this.failedCalls.size || !/^(?:write_file|edit_file|apply_patch|delegate_to_opencode|delegate_to_agent)$|^propose_|file_change/.test(call.tool)) return false;
     this.failedCalls.clear(); this.results.clear(); this.refused = 0;
     return true;
