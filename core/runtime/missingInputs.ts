@@ -25,6 +25,25 @@ const SAYS_NOT_THERE = /\b(?:not found|(?:does|do|did)(?: not|n['’]t) exist|(?
 const SEARCH = /^(?:search_files|find_files|glob_files)$/;
 const PATH_ARG = /path|file|source|dest|target|^from$|^to$/i;
 
+/** What to do when the file is not there is part of the request: "if the file is not there, change nothing and tell me". */
+const IF_NOT_THERE = /\b(?:if|when|in case|should)\b[^\n]{0,120}?\b(?:(?:is|are|was)(?:\s+not|n['’]t)\s+(?:there|found|present|available)|(?:does|do)(?:\s+not|n['’]t)\s+exist|not (?:be )?(?:there|found|exist)|(?:cannot|can['’]?t) (?:be found|find)|is missing|(?:is|are) no (?:such )?file)|(?<!\p{L})(?:falls|wenn|sollte)(?!\p{L})[^\n]{0,120}?(?<!\p{L})(?:nicht (?:da|vorhanden|existier\p{L}*|gibt|geben|finde\p{L}*|gefunden\p{L}*)|nicht (?:da )?(?:ist|sein)|fehlt|fehlen|existiert nicht|keine? (?:solche )?Datei)/iu;
+
+/**
+ * Files the request names that are not there, as the reply says and the disk confirms. `told`: the request itself said what to do in
+ * that case, so saying it IS the result (live 2026-12-23: "NOT DONE" stood above "report-2019.txt was not found, so I changed nothing").
+ */
+export function saidNotThere(requestText: string, reply: string, workspace: string | null | undefined): { files: string[]; told: boolean } {
+  const outputs = new Set(namedOutputFiles(requestText).map(baseOf));
+  const lines = reply.toLowerCase().split('\n').filter((l) => SAYS_NOT_THERE.test(l));
+  const files = fileNamesIn(requestText).filter((f) => {
+    const name = baseOf(f);
+    if (!name || outputs.has(name) || !lines.some((l) => l.includes(name) || /\bthe file\b|\bdie datei\b/.test(l))) return false;
+    if (path.isAbsolute(f)) return !fs.existsSync(f);
+    return Boolean(workspace) && nowhereIn(workspace!, name);
+  });
+  return { files, told: files.length > 0 && IF_NOT_THERE.test(requestText) };
+}
+
 /** True when a bounded look through the folder finds no file of that name. False when it is there, or the folder is too large to know. */
 export function nowhereIn(folder: string, name: string, most = 5_000): boolean {
   const queue = [folder]; let seen = 0;

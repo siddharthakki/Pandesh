@@ -16,6 +16,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { keptFilesRule, ruleCovers } from './keptFiles';
 
 const EXT = 'md|markdown|txt|csv|tsv|json|jsonl|xlsx?|docx?|pptx?|pdf|html?|xml|ya?ml|toml|ini|log|js|mjs|cjs|ts|tsx|jsx|py|ps1|bat|sh|sql|css|png|jpe?g|gif|webp|svg|zip';
 // A full Windows path ("D:\\data\\out.xlsx") is one token too (mission run 2026-12-13: two requested outputs written as full paths
@@ -68,6 +69,8 @@ export function fileNamesIn(text: string): string[] {
 }
 
 export function namedOutputFiles(requestText: string): string[] {
+  // A name given only for the case that the first one is taken ("or plan-2.txt if it exists") is not a second file to make.
+  const wayOut = new Set((keptFilesRule(requestText)?.instead ?? []).map((n) => path.posix.basename(n).toLowerCase()));
   const found: string[] = [];
   for (const sentence of requestText.split(/(?<=[.!?])\s+|\n+/)) {
     const verb = OUTPUT_VERB.exec(sentence);
@@ -87,7 +90,7 @@ export function namedOutputFiles(requestText: string): string[] {
         const token = m[1].replace(/\\/g, '/');
         if (/[<>*{}]/.test(token) || /^https?:/i.test(token)) continue;
         // A JavaScript library's name is not a file to create (scratch 2026-12-02: "Three.js from a CDN" was reported missing).
-        if (JS_LIBRARY_NAME.test(token)) continue;
+        if (JS_LIBRARY_NAME.test(token) || wayOut.has(path.posix.basename(token).toLowerCase())) continue;
         const before = part.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0);
         const lastOf = (re: RegExp) => { let at = -1; for (const x of before.matchAll(re)) at = x.index ?? -1; return at; };
         if (lastOf(INPUT_WORDS) > lastOf(/\b(?:into|to|as|named|called)\b/gi)) continue;
@@ -165,9 +168,26 @@ export function deliverableLedger(input: LedgerInput): LedgerResult {
   // 1. Output files the request names. A bare name may be satisfied anywhere in the workspace by a file written this
   //    turn (the model may choose the folder); a path must match exactly.
   const written = input.writtenFiles.map((f) => path.resolve(f));
+  const rule = keptFilesRule(input.requestText);
   for (const token of namedOutputFiles(input.requestText)) {
     const exact = path.resolve(workspace, token);
     const bare = !token.includes('/');
+    // The name was taken and the person said the old file stays: the result is the file under the other name.
+    if (rule && ruleCovers(rule, token) && fs.existsSync(exact) && !freshAndNonEmpty(exact, turnStartMs)) {
+      const old = path.basename(exact);
+      const other = rule.instead.length
+        ? rule.instead.map((n) => path.resolve(path.dirname(exact), path.isAbsolute(n) ? n : path.basename(n))).find((f) => freshAndNonEmpty(f, turnStartMs))
+        : written.find((w) => path.dirname(w).toLowerCase() === path.dirname(exact).toLowerCase() && path.extname(w).toLowerCase() === path.extname(exact).toLowerCase() && w.toLowerCase() !== exact.toLowerCase() && freshAndNonEmpty(w, turnStartMs));
+      mark(other ? `${path.basename(other)} (${old} was already there and stays as it was)`
+        : `${rule.instead[0] ?? `a new file beside ${old}, under another name`} (${old} is already there and must not be replaced)`, Boolean(other));
+      const said = requestedFileText(input.requestText);
+      if (other && said?.file === token) {
+        let held = ''; try { held = fs.readFileSync(other, 'utf8').replace(/^\uFEFF/, ''); } catch { /* unreadable: counts as different */ }
+        const right = held.trim() === said.text.trim();
+        mark(`${path.basename(other)} holds exactly "${said.text}"${right ? '' : ` (it holds "${held.slice(0, 80)}")`}`, right);
+      }
+      continue;
+    }
     const ok = freshAndNonEmpty(exact, turnStartMs)
       || (bare && written.some((w) => path.basename(w).toLowerCase() === token.toLowerCase() && isInside(w, workspace) && freshAndNonEmpty(w, turnStartMs)));
     mark(token, ok);

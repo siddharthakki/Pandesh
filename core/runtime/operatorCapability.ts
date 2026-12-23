@@ -122,8 +122,36 @@ export function stepTarget(s: OperatorStep): { name?: string; role?: string } {
 }
 
 const SAVE_PATH_TEXT = /^[A-Za-z]:[\\/].*\.[A-Za-z0-9]{1,8}$/;
-/** Full file paths that operate_act / operate_send steps of this turn typed or set (a save dialog's File name), lower-cased with forward slashes. */
-export function operatorSavePaths(calls: Array<{ tool: string; args?: unknown }>): string[] {
+const pathKey = (p: string) => p.trim().replace(/\\/g, '/').toLowerCase();
+const SAVED_LINE = 'Saved on disk by the app: ';
+/**
+ * Files an app really saved in this turn: only what the operator itself saw change on disk after the save, never a path that was
+ * merely typed (2026-12-23: a path typed into the document made Pandesh say "was just saved" twice, and nothing had been saved).
+ * Lower-cased with forward slashes.
+ */
+export function operatorSavePaths(calls: Array<{ tool: string; result?: unknown }>): string[] {
+  const out = new Set<string>();
+  for (const c of calls) {
+    if (c.tool !== 'operate_act' && c.tool !== 'operate_send') continue;
+    const r = c.result as { content?: Array<{ text?: string }>; output?: unknown } | string | undefined;
+    const text = typeof r === 'string' ? r : [...(Array.isArray(r?.content) ? r.content.map((p) => p?.text ?? '') : []), typeof r?.output === 'string' ? r.output : ''].join('\n');
+    for (const line of text.split('\nWhat the window shows now:')[0].split('\n')) if (line.startsWith(SAVED_LINE)) out.add(pathKey(line.slice(SAVED_LINE.length)));
+  }
+  return [...out];
+}
+/** True when an operator step of this turn did something to a file that Pandesh saw on disk: a save, a copy, a move, a rename, a download.
+ *  `asBefore`: names of files that hold what they held before; saving one of them again is not a change. */
+export function operatorChangedFiles(calls: Array<{ tool: string; result?: unknown }>, asBefore: ReadonlySet<string> = new Set()): boolean {
+  return calls.some((c) => {
+    if (!/^operate_(?:browser_)?(?:act|send)$/.test(c.tool)) return false;
+    const r = c.result as { content?: Array<{ text?: string }> } | string | undefined;
+    const text = typeof r === 'string' ? r : (Array.isArray(r?.content) ? r.content : []).map((p) => p?.text ?? '').join('\n');
+    return /^(?:NOT DONE: )?done: (?:(?:moved|copied) ".*\(checked on disk|rename ".*\(File Explorer now lists|download .* measured by Pandesh on disk)/m.test(text.split('\nWhat the window shows now:')[0])
+      || operatorSavePaths([c]).some((p) => ![...asBefore].some((name) => name.toLowerCase() === path.posix.basename(p)));
+  });
+}
+/** Full file paths that operate_act / operate_send steps of this turn typed or set: what was tried, saved or not. */
+export function operatorSaveAttempts(calls: Array<{ tool: string; args?: unknown }>): string[] {
   const out = new Set<string>();
   for (const c of calls) {
     if (c.tool !== 'operate_act' && c.tool !== 'operate_send') continue;
@@ -131,7 +159,7 @@ export function operatorSavePaths(calls: Array<{ tool: string; args?: unknown }>
     if (!Array.isArray(steps)) continue;
     for (const st of steps as Array<Record<string, unknown>>) {
       const text = String(st?.text ?? '').trim();
-      if ((st?.action === 'type' || st?.action === 'set_value' || st?.action === 'save_as') && SAVE_PATH_TEXT.test(text)) out.add(text.replace(/\\/g, '/').toLowerCase());
+      if ((st?.action === 'type' || st?.action === 'set_value' || st?.action === 'save_as') && SAVE_PATH_TEXT.test(text)) out.add(pathKey(text));
     }
   }
   return [...out];
@@ -159,19 +187,19 @@ export function operatorShellBypassRefusal(command: string, calls: Array<{ tool:
  * "Reopen it to check" after an app saved the file: open_local_file shows it in the default app but nothing reads what that app
  * shows (pass K, 2026-12-13). A file an operator step saved in this turn is reopened in the app with open_file, which checks it.
  */
-export function operatorReopenRefusal(filePath: string, workspace: string | null, calls: Array<{ tool: string; args?: unknown; status?: string }>): string | null {
+export function operatorReopenRefusal(filePath: string, workspace: string | null, calls: Array<{ tool: string; args?: unknown; status?: string; result?: unknown }>): string | null {
   if (!filePath) return null;
   const abs = path.isAbsolute(filePath) ? filePath : path.resolve(workspace ?? '.', filePath);
-  const saved = operatorSavePaths(calls.filter((c) => c.status === 'completed'));
-  if (!saved.includes(abs.replace(/\\/g, '/').toLowerCase())) return null;
+  if (!operatorSavePaths(calls).includes(pathKey(abs))) return null;
   return `NOT DONE (refused by Pandesh Core): ${abs} was saved in the app this turn; reopen it there so the app shows it and Pandesh checks the text: operate_act with one step {action: "open_file", text: "${abs.replace(/\\/g, '\\\\')}"}.`;
 }
 
-export function operatorBypassRefusal(toolName: string, filePath: string, workspace: string | null, calls: Array<{ tool: string; args?: unknown; status?: string }>, requestText = ''): string | null {
+export function operatorBypassRefusal(toolName: string, filePath: string, workspace: string | null, calls: Array<{ tool: string; args?: unknown; status?: string; result?: unknown }>, requestText = ''): string | null {
   if (toolName !== 'write_file' || !filePath) return null;
   const abs = path.isAbsolute(filePath) ? filePath : path.resolve(workspace ?? '.', filePath);
-  const key = abs.replace(/\\/g, '/').toLowerCase();
-  if (!operatorSavePaths(calls).includes(key)) {
+  const key = pathKey(abs);
+  const saved = operatorSavePaths(calls).includes(key);
+  if (!saved && !operatorSaveAttempts(calls).includes(key)) {
     // Before any save step: the user asked for this file to come out of the app Pandesh opened for them (run 2026-12-13: typing
     // failed once and the model wrote the file itself). The app's save is the work; write_file is not a substitute for it.
     const appOpened = calls.some((c) => c.tool === 'operate_open_app' && c.status !== 'failed');
@@ -181,6 +209,7 @@ export function operatorBypassRefusal(toolName: string, filePath: string, worksp
   }
   let size = -1;
   try { size = fs.statSync(abs).size; } catch { /* not there */ }
+  if (size >= 0 && !saved) return `NOT DONE (refused by Pandesh Core): the user asked for this in the app, and no save in the app has written ${abs} in this turn: it is on disk as it was before (${size} bytes). Do not write the file yourself instead. Read the window with operate_read, put the change in the document, then save it with one step {action: "hotkey", keys: ["ctrl", "s"]}, or tell the user plainly what blocked it.`;
   return size >= 0
     ? `NOT DONE (refused by Pandesh Core): ${abs} was just saved through the app's own Save dialog (${size} bytes) and is not rewritten. Check it with read_file and report what it holds; reopen it with open_local_file if the user asked to see it.`
     : `NOT DONE (refused by Pandesh Core): the user asked for this in the app, and the app's Save did not produce ${abs}. Do not write the file yourself instead. Read the dialog with operate_read, fix the step and try again, or tell the user plainly what blocked it.`;
@@ -1447,7 +1476,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   const isPlainSave = (keys: string[] | undefined) => { const k = (keys ?? []).map((x) => String(x).toLowerCase()); return k.length === 2 && k.includes('s') && k.some((x) => x === 'ctrl' || x === 'control'); };
   const stampOf = (file: string): string => { try { const s = fs.statSync(file); return `${s.mtimeMs}|${s.size}`; } catch { return 'missing'; } };
   /** After Ctrl+S on a document whose file is known: whether that file was written, and what it holds. */
-  async function savedByKey(g: Grant, windowId: number, was: { file: string; before: string; marked: boolean }, signal?: AbortSignal): Promise<{ ok: boolean; note: string }> {
+  async function savedByKey(g: Grant, windowId: number, was: { file: string; before: string; marked: boolean }, signal?: AbortSignal): Promise<{ ok: boolean; note: string; written?: boolean }> {
     let written = false; let marked = was.marked;
     for (let k = 0; k < 14 && !written; k++) {
       if (k) await new Promise((r) => setTimeout(r, 250));
@@ -1459,10 +1488,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const bytes = fs.existsSync(was.file) ? fs.readFileSync(was.file) : Buffer.alloc(0);
     const lost = lostText(g, bytes);
     if (lost) return { ok: false, note: `${was.file} was saved, but it ${lost}` };
-    return { ok: true, note: written ? `saved; on disk: ${bytes.length} bytes${bytes.subarray(0, 4096).includes(0) ? '' : `, content "${bytes.toString('utf8').slice(0, 200)}"`}` : `nothing was waiting to be saved; ${was.file} is unchanged` };
+    return { ok: true, written, note: written ? `saved; on disk: ${bytes.length} bytes${bytes.subarray(0, 4096).includes(0) ? '' : `, content "${bytes.toString('utf8').slice(0, 200)}"`}` : `nothing was waiting to be saved; ${was.file} is unchanged` };
   }
 
   async function saveAs(g: Grant, target: string, signal?: AbortSignal, allowReplace = false): Promise<{ ok: boolean; note: string }> {
+    const before = stampOf(target);
     const ours = async () => (await windowsOf(g.pid, signal)).filter((w) => !g.usersWindows.has(Number(w.window_id)));
     const isDialog = (w: WindowRow) => /^(?:save as|speichern unter)$/i.test(String(w.title ?? '').trim());
     const isConfirm = (w: WindowRow) => /^(?:confirm save as|speichern unter best(?:ä|ae)tigen)$/i.test(String(w.title ?? '').trim());
@@ -1531,7 +1561,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         if (!allowReplace) return { ok: false, note: `${target} already exists; it was NOT replaced (answered No)` };
         continue;
       }
-      if (fs.existsSync(target) && !wins.some(isDialog)) {
+      // The old file still lying there is not a save: its time or size has to change.
+      if (stampOf(target) !== before && fs.existsSync(target) && !wins.some(isDialog)) {
         const b = fs.readFileSync(target);
         g.filePath = target;
         const lost = lostText(g, b);
@@ -1540,7 +1571,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         return { ok: true, note: `saved through the app's Save as dialog; on disk: ${b.length} bytes, ${b.subarray(0, 4096).includes(0) ? `a binary file (${b.subarray(0, 8).toString('latin1').includes('PNG') ? 'PNG image' : 'not text'})` : `content "${b.toString('utf8').slice(0, 200)}"`}. To reopen it in the app and check what the app shows, use operate_act with one step {action: "open_file", text: "${target.replace(/\\/g, "\\\\")}"}` };
       }
     }
-    return { ok: false, note: fs.existsSync(target) ? `${target} exists but the Save as dialog is still open` : `${target} is not on disk after Save; the dialog may show an error (operate_read)` };
+    return { ok: false, note: fs.existsSync(target) ? (stampOf(target) === before ? `${target} was NOT written: it is on disk as it was before` : `${target} exists but the Save as dialog is still open`) : `${target} is not on disk after Save; the dialog may show an error (operate_read)` };
   }
 
   /**
@@ -1856,6 +1887,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     let observed = '';
     let ok = true;
     let justSaved = false;
+    const savedFiles = new Set<string>();
     /** Steps whose text was sent without proof that it arrived. */
     const unproven: string[] = [];
     // null until a Tab / Enter step reads where the focus went; a typed step with no control named uses it.
@@ -2087,6 +2119,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         }
         const res = await saveAs(g, box, ctx?.signal, sending);
         justSaved = res.ok;
+        if (res.ok) savedFiles.add(box);
         if (res.ok) await retitle(g, ctx?.signal);
         lines.push(`${res.ok ? 'done' : 'FAILED'}: ${describeStep(steps[i])} — ${res.note}`);
         observed = res.note;
@@ -2104,6 +2137,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         // (run 2026-12-13: the model typed the path and never pressed Save, every time).
         const res = await saveAs(g, pathText, ctx?.signal, sending);
         justSaved = res.ok;
+        if (res.ok) savedFiles.add(pathText);
         if (res.ok) await retitle(g, ctx?.signal);
         lines.push(`${res.ok ? 'done' : 'FAILED'}: ${describeStep(steps[i])} — ${res.note}`);
         observed = res.note;
@@ -2142,7 +2176,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (ds.tool === 'hotkey' && g.filePath && isPlainSave((ds.args as { keys?: string[] }).keys) && Number(win.window_id) !== g.mainWindowId) {
         win = (await windowsOf(g.pid, ctx?.signal)).find((w) => Number(w.window_id) === g.mainWindowId) ?? win;
       }
-      const saving = ds.tool === 'hotkey' && isPlainSave((ds.args as { keys?: string[] }).keys) && g.filePath ? { file: g.filePath, before: stampOf(g.filePath), marked: /^\*/.test(String(win.title ?? '')) } : null;
+      const saveClick = ds.tool === 'click' && !inSaveDialog && /^(?:save|speichern)(?:\s+(?:ctrl|strg)\s*\+\s*s)?$/i.test(clickName);
+      const saving = (saveClick || (ds.tool === 'hotkey' && isPlainSave((ds.args as { keys?: string[] }).keys))) && g.filePath ? { file: g.filePath, before: stampOf(g.filePath), marked: /^\*/.test(String(win.title ?? '')) } : null;
       const typedText = ds.tool === 'type_text' && !steps[i].name ? String(steps[i].text ?? '') : keyText;
       let proof: { sent: Sent; how?: string } | null = null;
       let r: DriverReply;
@@ -2267,6 +2302,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (stepOk && saving) {
         const saved = await savedByKey(g, Number(win.window_id), saving, ctx?.signal);
         if (saved.ok) justSaved = true; else { stepOk = false; }
+        if (saved.written) savedFiles.add(saving.file);
         message = saved.note;
         if (saved.ok) { lines.push(`done: ${describeStep(steps[i])} — ${saved.note}`); observed = saved.note; continue; }
       }
@@ -2303,13 +2339,13 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (open.some((w) => /^(?:save as|speichern unter)$/i.test(String(w.title ?? '').trim()))) observed = 'The Save as dialog is open now. Finish with operate_act and ONE step {action: "save_as", text: "<full path of the new file>"}: Pandesh fills the File name box, saves and checks the file on disk.';
       else if (open.some((w) => /^(?:open|öffnen)$/i.test(String(w.title ?? '').trim()))) observed = 'The Open dialog is open now. Finish with operate_act and ONE step {action: "open_file", text: "<full path>"}: Pandesh opens it and reports what the app shows.';
     }
-    const fileChecks = operatorSavePaths([{ tool: 'operate_act', args: { steps } }]).map((p) => {
+    const fileChecks = operatorSaveAttempts([{ tool: 'operate_act', args: { steps } }]).map((p) => {
       const real = steps.map((st) => String(st.text ?? '').trim()).find((t) => t.replace(/\\/g, '/').toLowerCase() === p) ?? p;
-      try { const b = fs.readFileSync(real); return `File check: ${real} exists, ${b.length} bytes, content "${b.toString('utf8').slice(0, 200)}"`; } catch { return `File check: ${real} does NOT exist on disk (the save did not happen)`; }
+      try { const b = fs.readFileSync(real); return `File check: ${real} exists${[...savedFiles].some((f) => pathKey(f) === p) ? '' : ', but was NOT saved by these steps'}, ${b.length} bytes, content "${b.toString('utf8').slice(0, 200)}"`; } catch { return `File check: ${real} does NOT exist on disk (the save did not happen)`; }
     });
     const dialog = await frontDialogNote(g, startIds, ctx?.signal).catch(() => '');
     const open = unproven.length && g.unconfirmed?.length ? ['NOT CONFIRMED: the app does not let its text be read, so do not say the text is there until the saved file shows it (a save_as step checks the file for it).'] : [];
-    const output = `${[...lines, ...fileChecks, ...open].join('\n')}\nWhat the window shows now:\n${untrusted(observed)}${dialog}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
+    const output = `${[...lines, ...fileChecks, ...open, ...[...savedFiles].map((f) => `${SAVED_LINE}${f}`)].join('\n')}\nWhat the window shows now:\n${untrusted(observed)}${dialog}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
     const models = [...visionModels];
     const visual = visualChecks.length
       ? { verification: { ok: ok && visualChecks.every((c) => c.ok || /window changed/.test(c.name)), checks: visualChecks, ...(visualExpect !== undefined ? { coversObjective: visualExpect && !unproven.length } : {}), ...(visualExpect === false ? { detail: 'CLICKED, BUT NOT AS EXPECTED: the window after the click does not show what was expected' } : {}) } }

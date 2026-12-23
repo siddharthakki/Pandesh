@@ -1,0 +1,168 @@
+/**
+ * "I have successfully updated the file" stands only when the disk shows it.
+ * Live 2026-12-23: the app had saved contacts.txt again with its OLD text, so a save tool had succeeded, the sentence was
+ * accepted, and the reply even showed the new text the file did not hold. A tool that ran is not proof for a file: its content
+ * (or, for "saved", its time) must have changed in this turn, or a write confirmed it.
+ */
+import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileNamesIn } from './deliverableLedger';
+
+export interface WatchedFile { path: string; /** null: it was not there. */ hash: string | null }
+const MAX_BYTES = 8 * 1024 * 1024;
+const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
+const hashOf = (file: string): string | null | undefined => {
+  try { const st = fs.statSync(file); if (!st.isFile() || st.size > MAX_BYTES) return undefined; return createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+  catch (err) { return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? null : undefined; }
+};
+
+/** What the files the request names hold when the turn begins. */
+export function watchFiles(requestText: string, workspace: string | null | undefined): WatchedFile[] {
+  const out: WatchedFile[] = [];
+  for (const name of fileNamesIn(requestText).slice(0, 12)) {
+    if (!workspace && !path.isAbsolute(name)) continue;
+    const file = path.resolve(workspace ?? '.', name);
+    if (out.some((w) => same(w.path, file))) continue;
+    const hash = hashOf(file);
+    if (hash !== undefined) out.push({ path: file, hash });
+  }
+  return out;
+}
+
+/** 'saved' = written again with the content it had before. */
+export type FileProof = 'changed' | 'saved' | 'unchanged' | 'unknown';
+export interface ProofContext {
+  watched: readonly WatchedFile[];
+  workspace: string | null | undefined;
+  turnStartMs: number;
+  /** Files a tool of this turn wrote, moved, copied or found to hold the asked text already. */
+  confirmed: readonly string[];
+  /** Other paths the tools of this turn named: where a bare name in the reply may be. */
+  touched?: readonly string[];
+}
+
+export function proofFor(file: string, ctx: ProofContext): FileProof {
+  if (ctx.confirmed.some((f) => same(f, file))) return 'changed';
+  const was = ctx.watched.find((w) => same(w.path, file));
+  let st: fs.Stats;
+  try { st = fs.statSync(file); } catch { return was?.hash ? 'changed' : 'unknown'; }
+  if (!st.isFile()) return 'unknown';
+  // The time of the last change of any kind also moves when a file is copied, moved or renamed into place.
+  const touchedNow = Math.max(st.mtimeMs, st.ctimeMs, st.birthtimeMs) >= ctx.turnStartMs - 2000;
+  if (!was) return touchedNow ? 'changed' : 'unchanged';
+  const now = hashOf(file);
+  if (now === undefined) return touchedNow ? 'changed' : 'unknown';
+  if (now !== was.hash) return 'changed';
+  return st.mtimeMs >= ctx.turnStartMs - 2000 ? 'saved' : 'unchanged';
+}
+
+const CHANGED = 'updated|changed|modified|edited|corrected|replaced|added|appended|inserted|amended|rewritten|rewrote|fixed';
+const SAVED = 'saved|written|wrote|stored';
+const GEAENDERT = 'aktualisiert|geändert|verändert|bearbeitet|korrigiert|ersetzt|ergänzt|hinzugefügt|eingefügt|angehängt|angepasst|überschrieben';
+const GESPEICHERT = 'gespeichert|abgespeichert|geschrieben|gesichert';
+const ADV = String.raw`(?:(?:now|just|also|then|already|successfully|directly|manually|finally|correctly)\s+)*`;
+const claim = (verbs: string) => new RegExp(String.raw`\bi(?:['’]ve|\s+have)?\s+${ADV}(?:${verbs})\b|\b(?:has|have|was|were)\s+${ADV}(?:been\s+)?${ADV}(?:${verbs})\b|\b(?:is|are)\s+now\s+${ADV}(?:${verbs})\b|\bsuccessfully\s+(?:${verbs})\b|\band\s+${ADV}(?:${verbs})\b|^[\s\-*•\d.)]*(?:\*\*[^*]{1,40}\*\*:?\s*)?(?:${verbs})\b`, 'i');
+const behauptet = (verbs: string) => new RegExp(String.raw`(?<!\p{L})(?:habe|haben|wurden?|ist|sind)(?!\p{L}).*(?<!\p{L})(?:${verbs})(?!\p{L})|^[\s\-*•\d.)]*(?:\*\*[^*]{1,40}\*\*:?\s*)?[^:]{0,80}(?<!\p{L})(?:${verbs})[.!]?\s*$`, 'iu');
+const SAYS_CHANGED = [claim(CHANGED), behauptet(GEAENDERT)];
+const SAYS_SAVED = [claim(SAVED), behauptet(GESPEICHERT)];
+/** "The file now contains", "Here is the updated content of": what follows is presented as what the file holds. */
+const SAYS_HOLDS = /\bnow\s+(?:contains?|holds?|reads?|has|says|shows|looks)\b|\b(?:updated|new|changed|modified|current)\s+(?:content|contents|text|version)\b|(?<!\p{L})(?:enthält|hat|steht|lautet|zeigt)\s+(?:jetzt|nun)(?!\p{L})|(?<!\p{L})(?:neue|aktualisierte|geänderte)[nrs]?\s+(?:Inhalt|Text|Fassung)(?!\p{L})/iu;
+const DENIED = /\b(?:not|never|unable|failed|cannot|couldn|nothing|no longer|without|unchanged|untouched|left|kept|as it was)\b|n['’]t\b|(?<!\p{L})(?:nicht|nichts|nie|kein\p{L}*|konnte|ohne|unverändert|gelassen|unangetastet)(?!\p{L})/iu;
+const NOT_NOW = /\b(?:if|once|until|unless|yesterday|previously|earlier|last\s+(?:week|month|year|time|night)|ago|before\s+(?:this|today))\b|\b(?:19|20)\d\d-\d\d-\d\d\b|(?<!\p{L})(?:falls|sobald|bevor|gestern|früher|vorhin|zuletzt|damals)(?!\p{L})/iu;
+/** A name behind these words is where something came from. */
+const SOURCE = /(?:\b(?:from|using|based on|according to|found in|read|opened|open)|(?<!\p{L})(?:aus|laut|anhand|geöffnet))\s+(?:the\s+|der\s+|die\s+)?(?:file\s+|Datei\s+)?[`"'“„*]*$/iu;
+const ABOUT_A_FILE = /\b(?:files?|documents?|notes?|it|changes?|content|text)\b|(?<!\p{L})(?:Datei|Dokument|Notiz|Änderung(?:en)?|Inhalt|Text|sie|es)(?!\p{L})/iu;
+const FROM_TO = /\bfrom\b.+\bto\b|\bwith\b|→|->|(?<!\p{L})von(?!\p{L}).+(?<!\p{L})(?:auf|zu|in)(?!\p{L})|(?<!\p{L})durch(?!\p{L})/iu;
+
+export interface FileClaimResult { text: string; withheld: Array<{ kind: 'file_unchanged'; claim: string }>; /** Files a sentence was wrong about. */ files: string[] }
+
+export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, opts: { /** Only file and app tools ran, so "it" can only be the file. */ onlyFiles: boolean; /** The request asks to change a file, so "saved" means with the change. */ changeAsked: boolean }): FileClaimResult {
+  const withheld: FileClaimResult['withheld'] = []; const files = new Set<string>();
+  const existing = ctx.watched.filter((w) => w.hash !== null);
+  const single = ctx.watched.length === 1 && existing.length === 1 && opts.onlyFiles
+    && !ctx.confirmed.some((f) => !same(f, existing[0].path)) ? existing[0].path : null;
+  const known = [...ctx.watched.map((w) => w.path), ...ctx.confirmed, ...(ctx.touched ?? [])];
+  const resolve = (name: string): string | null => {
+    if (path.isAbsolute(name)) return path.resolve(name);
+    const base = path.basename(name).toLowerCase();
+    const hit = known.filter((f) => path.basename(f).toLowerCase() === base);
+    if (hit.length) return new Set(hit.map((f) => path.resolve(f).toLowerCase())).size === 1 ? hit[0] : null;
+    const here = ctx.workspace ? path.resolve(ctx.workspace, name) : null;
+    return here && fs.existsSync(here) ? here : null;
+  };
+  /** The file this sentence is wrong about, or null. */
+  const wrongAbout = (sentence: string): { file: string; proof: FileProof } | null => {
+    if (NOT_NOW.test(sentence) || /\?\s*$/.test(sentence)) return null;
+    let kind: 'changed' | 'saved' | null = null;
+    let wrong: { file: string; proof: FileProof } | null = null; let named = false;
+    // Clause by clause, so "I read a.txt and updated b.txt" is judged by b.txt. A comma or "and" inside a file name does not cut.
+    for (const clause of sentence.split(/\s*[,;](?=\s)\s*|\s+(?=(?:and|but|und|aber|sondern)\s)/i)) {
+      if (DENIED.test(clause)) { kind = null; if (fileNamesIn(clause).length) named = true; continue; }
+      const says = SAYS_CHANGED.some((r) => r.test(clause)) || SAYS_HOLDS.test(clause) ? 'changed' as const : SAYS_SAVED.some((r) => r.test(clause)) ? 'saved' as const : null;
+      if (says) kind = says; else if (/\b(?:read|opened|looked|checked|found)\b|(?<!\p{L})(?:gelesen|geöffnet|gefunden|geprüft)(?!\p{L})/iu.test(clause)) kind = null;
+      const names = fileNamesIn(clause);
+      for (const name of names) {
+        named = true;
+        if (!kind || wrong) continue;
+        const at = clause.replace(/\\/g, '/').indexOf(name);
+        if (at > 0 && SOURCE.test(clause.slice(0, at))) continue;
+        const file = resolve(name); if (!file) continue;
+        const proof = proofFor(file, ctx);
+        if (proof === 'unchanged' || (proof === 'saved' && (kind === 'changed' || (opts.changeAsked && file === single)))) wrong = { file, proof };
+      }
+      if (!names.length && !named && says && single && !wrong && (ABOUT_A_FILE.test(sentence) || FROM_TO.test(clause))) {
+        const proof = proofFor(single, ctx);
+        if (proof === 'unchanged' || (proof === 'saved' && (says === 'changed' || opts.changeAsked))) wrong = { file: single, proof };
+      }
+    }
+    return wrong;
+  };
+  const out: string[] = []; const lines = reply.split('\n'); let inFence = false; let shows: string | null = null;
+  const said = new Set<string>();
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (/^\s*```/.test(line)) {
+      if (!inFence && shows) {
+        // The text shown as "what the file holds now" is not what it holds: it goes with the sentence that announced it.
+        const end = lines.findIndex((l, k) => k > i && /^\s*```/.test(l));
+        const body = lines.slice(i + 1, end < 0 ? lines.length : end).join('\n').replace(/\s+/g, ' ').trim();
+        let held = ''; try { held = fs.readFileSync(shows, 'utf8').replace(/\s+/g, ' ').trim(); } catch { /* unreadable: counts as different */ }
+        shows = null;
+        if (body !== held) { i = end < 0 ? lines.length : end; continue; }
+      }
+      inFence = !inFence; out.push(line); continue;
+    }
+    if (inFence || !line.trim()) { out.push(line); continue; }
+    shows = null;
+    let changed = false;
+    const kept = line.split(/(?<=[.!?])\s+/).map((sentence) => {
+      const wrong = wrongAbout(sentence);
+      if (!wrong) return sentence;
+      changed = true; shows = wrong.file; files.add(wrong.file);
+      withheld.push({ kind: 'file_unchanged', claim: sentence.replace(/\s+/g, ' ').trim().slice(0, 160) });
+      const key = wrong.file.toLowerCase(); if (said.has(key)) return ''; said.add(key);
+      const name = path.basename(wrong.file);
+      return wrong.proof === 'saved' ? `[Not done: ${name} was saved, but with the same content as before.]` : `[Not done: ${name} is unchanged on disk.]`;
+    });
+    const text = changed ? kept.filter(Boolean).join(' ') : line;
+    if (text || !changed) out.push(text);
+  }
+  return withheld.length ? { text: out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd(), withheld, files: [...files] } : { text: reply, withheld, files: [] };
+}
+
+const ASKS_CHANGE = /\b(?:change|update|edit|modify|replace|correct|fix|add|append|insert|remove|delete|set|rewrite|save)\b|(?<!\p{L})(?:änder\p{L}*|aktualisier\p{L}*|bearbeit\p{L}*|ersetz\p{L}*|korrigier\p{L}*|füg\p{L}*|ergänz\p{L}*|häng\p{L}*|lösch\p{L}*|entfern\p{L}*|speicher\p{L}*|trag\p{L}*|schreib\p{L}*)(?!\p{L})/iu;
+const DEPENDS = /\b(?:if|unless|in case|where needed|when needed)\b|(?<!\p{L})(?:falls|wenn|sofern|ob)(?!\p{L})/iu;
+export const asksToChangeAFile = (requestText: string): boolean => ASKS_CHANGE.test(requestText);
+
+/**
+ * The one existing file the request orders to be changed, when it still holds exactly what it held before: nothing was achieved,
+ * whatever ran. Null when the request leaves it open ("if needed") or the reply says that it was right already.
+ */
+export function targetStillUnchanged(requestText: string, reply: string, ctx: ProofContext): string | null {
+  if (ctx.watched.length !== 1 || ctx.watched[0].hash === null || !asksToChangeAFile(requestText) || DEPENDS.test(requestText)) return null;
+  if (/\balready\b|\bno changes? (?:was|were|is|are)?\s*(?:needed|necessary)\b|(?<!\p{L})(?:bereits|schon|keine Änderung)(?!\p{L})/iu.test(reply)) return null;
+  const file = ctx.watched[0].path;
+  if (ctx.confirmed.length || !['unchanged', 'saved'].includes(proofFor(file, ctx))) return null;
+  return file;
+}

@@ -577,6 +577,8 @@ export interface LeadStatusInput {
   state?: string;
   cause?: string;
   stateReason?: string;
+  /** Nothing but looking and opening succeeded in this turn. */
+  nothingDone?: boolean;
 }
 
 /**
@@ -611,6 +613,9 @@ export function leadStatusLine(input: LeadStatusInput): string | null {
   if (!readsAsSuccess) return null;
   if (input.verdict === 'attempted_failed') {
     return `**NOT COMPLETE** (checked by Pandesh Core): ${input.failed.join(', ')} reported a failure. Read the evidence below before relying on the summary.`;
+  }
+  if (input.withheldCount > 0 && input.nothingDone) {
+    return `**NOT DONE** (checked by Pandesh Core): ${input.withheldCount} claim${input.withheldCount === 1 ? '' : 's'} below had no tool behind ${input.withheldCount === 1 ? 'it' : 'them'}, and nothing else was done.`;
   }
   if (input.withheldCount > 0) {
     return `**PARTLY DONE** (checked by Pandesh Core): ${input.withheldCount} claim${input.withheldCount === 1 ? '' : 's'} below had no tool behind ${input.withheldCount === 1 ? 'it and is' : 'them and are'} marked "Not done".`;

@@ -1,0 +1,87 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { asksToChangeAFile, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from '../runtime/fileChangeProof';
+
+let ws: string; let start: number;
+const OLD = 'Mia 0170 1111\nJonas 0170 2222\n';
+const file = () => path.join(ws, 'contacts.txt');
+beforeEach(() => {
+  ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-proof-'));
+  fs.writeFileSync(file(), OLD); fs.writeFileSync(path.join(ws, 'invoice.txt'), 'Total 40');
+  start = Date.now() + 10_000; // everything above is older than the turn, also by its change time
+});
+afterEach(() => fs.rmSync(ws, { recursive: true, force: true }));
+const ASK = 'In Notepad++, open contacts.txt and change the number of Jonas to 0151 9876 and save the file.';
+const ctx = (ask = ASK, confirmed: string[] = []): ProofContext => ({ watched: watchFiles(ask, ws), workspace: ws, turnStartMs: start, confirmed });
+const judge = (reply: string, c = ctx(), ask = ASK) => withholdUnprovenFileChanges(reply, c, { onlyFiles: true, changeAsked: asksToChangeAFile(ask) });
+const touch = (text = OLD) => { fs.writeFileSync(file(), text); const t = new Date(start + 1000); fs.utimesSync(file(), t, t); };
+
+describe('a sentence that a file was changed', () => {
+  it.each([
+    'I have successfully updated the file directly.',
+    'I updated contacts.txt.',
+    'The file `contacts.txt` has been updated with the new number.',
+    'I opened Notepad++ and changed the number of Jonas in contacts.txt.',
+    '*   **Update:** Changed Jonas\'s number from `0170 2222` to `0151 9876`.',
+    'The file contacts.txt now contains the new number.',
+    'I have saved the file.',
+    'Ich habe die Datei erfolgreich aktualisiert.',
+    'Die Nummer in contacts.txt wurde geändert und die Datei gespeichert.',
+    'Die Datei contacts.txt enthält jetzt die neue Nummer.',
+  ])('goes when the file is unchanged: %s', (reply) => {
+    const r = judge(reply);
+    expect(r.withheld).toHaveLength(1);
+    expect(r.text).toMatch(/Not done: contacts\.txt is unchanged on disk/);
+    expect(r.text).not.toMatch(/updated|changed the|aktualisiert|geändert/i);
+  });
+  it('goes with the text it presents as the new content, also after the app saved the old text again (live 2026-12-23)', () => {
+    const c = ctx(); touch();
+    const r = judge(`I could not click the line.\n\nHowever, I have successfully updated the file directly. Here is the updated content of \`${file()}\`:\n\n\`\`\`text\nMia 0170 1111\nJonas 0151 9876\n\`\`\`\n\nAnything else?`, c);
+    expect(r.text).toBe('I could not click the line.\n\n[Not done: contacts.txt was saved, but with the same content as before.]\n\nAnything else?');
+    expect(r.text).not.toContain('0151 9876');
+  });
+  it('stands when the content changed, or a write confirmed it', () => {
+    const c = ctx(); touch('Mia 0170 1111\nJonas 0151 9876\n');
+    expect(judge('I have updated the file contacts.txt and saved it.', c).withheld).toEqual([]);
+    fs.writeFileSync(file(), OLD);
+    expect(judge('I have updated contacts.txt.', ctx(ASK, [file()])).withheld).toEqual([]);
+  });
+  it.each([
+    'I could not update contacts.txt, it is unchanged.',
+    'I have not changed contacts.txt.',
+    'Do you want contacts.txt to be updated?',
+    'contacts.txt was last changed on 2026-11-02.',
+    'I opened contacts.txt and read it.',
+    'I left contacts.txt as it was.',
+    'Ich konnte contacts.txt nicht ändern, die Datei wurde nicht gespeichert.',
+    'I have updated missing-elsewhere.txt.',
+  ])('leaves alone: %s', (reply) => {
+    expect(judge(reply)).toMatchObject({ text: reply, withheld: [] });
+  });
+  it('is judged by the file that was changed, not by the one it was read from', () => {
+    const ask = 'Look up the total in invoice.txt and add it to contacts.txt. Do not change the invoice.';
+    const c = ctx(ask); touch(`${OLD}40\n`);
+    expect(judge('I took the total from invoice.txt and added it to contacts.txt.', c, ask).withheld).toEqual([]);
+    expect(judge('I read invoice.txt and updated contacts.txt; invoice.txt was left unchanged.', c, ask).withheld).toEqual([]);
+    expect(judge('I updated contacts.txt and invoice.txt.', c, ask).withheld).toHaveLength(1);
+  });
+  it('says nothing about "it" when other work was done too', () => {
+    expect(withholdUnprovenFileChanges('I have updated it.', ctx(), { onlyFiles: false, changeAsked: true }).withheld).toEqual([]);
+  });
+});
+
+describe('the file the request orders to be changed', () => {
+  it('is still as it was, whatever ran', () => {
+    expect(targetStillUnchanged(ASK, 'I could not do it.', ctx())).toBe(file());
+    const c = ctx(); touch(); expect(targetStillUnchanged(ASK, 'Saved.', c)).toBe(file());
+    expect(targetStillUnchanged('Ändere in contacts.txt die Nummer von Jonas.', 'Erledigt.', ctx('Ändere in contacts.txt die Nummer von Jonas.'))).toBe(file());
+  });
+  it('is not judged when it changed, was right already, or the request leaves it open', () => {
+    expect(targetStillUnchanged(ASK, 'The number was already 0151 9876.', ctx())).toBeNull();
+    expect(targetStillUnchanged('Fix contacts.txt if a number is wrong.', 'All fine.', ctx('Fix contacts.txt if a number is wrong.'))).toBeNull();
+    expect(targetStillUnchanged('What is in contacts.txt?', 'Two numbers.', ctx('What is in contacts.txt?'))).toBeNull();
+    const c = ctx(); touch('new'); expect(targetStillUnchanged(ASK, 'Done.', c)).toBeNull();
+  });
+});
