@@ -1,5 +1,5 @@
 /**
- * Editing a picture that is there (owner, 23 Dec 2026). Two tools, both write a NEW file and never touch the original:
+ * Editing a picture that is there (23 Dec 2026). Two tools, both write a NEW file and never touch the original:
  *  - picture_remove_background: what stands in front, on a really see-through background (or one plain colour), in the original size;
  *  - picture_change: ONE thing recoloured, removed or replaced. Only the inside of its outline changes; everything else is copied
  *    from the original, and Core compares the written file with it before it says that it is done.

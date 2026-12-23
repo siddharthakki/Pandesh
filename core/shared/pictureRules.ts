@@ -1,5 +1,5 @@
 /**
- * What Pandesh does not do with pictures, new or edited (owner, 23 Dec 2026):
+ * What Pandesh does not do with pictures, new or edited (23 Dec 2026):
  *  - nothing sexual or revealing;
  *  - no change to the clothes, the body or the face of a real person;
  *  - nobody is put somewhere they were not.
