@@ -172,7 +172,7 @@ export function openParts(tool: string, parameters: unknown): string[] {
 }
 
 /** Words about the call and not part of it: the call runs, and the result says that they were not used. */
-const REMARKS = new Set(['reason', 'reasoning', 'explanation', 'why', 'thought', 'thoughts', 'comment', 'note', 'notes', 'intent', 'purpose', 'summary', 'justification', 'description']);
+const REMARKS = new Set(['reason', 'reasoning', 'explanation', 'why', 'thought', 'thoughts', 'comment', 'note', 'notes', 'intent', 'purpose', 'summary', 'justification', 'description', 'objective']);
 export const onlyRemarks = (fields: readonly UnknownField[]): boolean => fields.every((f) => !/[.[]/.test(f.path) && REMARKS.has(fold(f.field)));
 
 /** "slides[1].blocks" is not a field ... : what is told to the model. */
