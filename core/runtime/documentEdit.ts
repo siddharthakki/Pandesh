@@ -57,7 +57,8 @@ export function planEdit(step: EditStep, held: string): EditPlan {
     let expected = held; for (const s of [...splices].reverse()) expected = expected.slice(0, s.start) + s.text.replace(/\n/g, eol) + expected.slice(s.end);
     return { splices, expected, said: said(LF(expected)) };
   };
-  if (step.action === 'append_text') {
+  // An empty document has no place to stand next to: the text is simply put there.
+  if (step.action === 'append_text' || (step.action === 'insert_text' && !doc.text.trim())) {
     if (!text.trim()) return { refusal: 'there is no text to add' };
     const body = text.replace(/^\n+/, '').replace(/\n+$/, '');
     const full = doc.text.length > 0; const closed = /\n$/.test(doc.text);

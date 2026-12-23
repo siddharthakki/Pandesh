@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as os from 'node:os';
 import { createOperatorCapabilityAdapter, stepTarget, stepsOf } from '../runtime/operatorCapability';
-import { chooseSameNamed, plainLabel, sameNamed, stepFieldRefusal } from '../runtime/operatorStepFields';
+import { chooseSameNamed, plainLabel, repairSteps, sameNamed, stepFieldRefusal } from '../runtime/operatorStepFields';
 
 describe('a field Pandesh does not use', () => {
   it.each([
@@ -22,6 +22,34 @@ describe('a field Pandesh does not use', () => {
     expect(stepFieldRefusal([{ action: 'click', element: 'File', role: 'MenuItem', reason: 'open the menu' }, { action: 'type', text: 'a' }, { action: 'set_value', name: 'Find', text: '' }, { action: 'key', text: 'a' },
       { action: 'hotkey', keys: ['ctrl', 's'] }, { action: 'save_as', name: 'a.txt', text: 'C:\\x' }, { action: 'click', look: 'the red square', expect: 'x' }, { action: 'select', text: 'a.txt' }, { action: 'click', name: 'Close', nth: 1 }])).toBeNull();
   });
+});
+
+// Steps as Gemma wrote them in the sandbox on 2026-12-23.
+describe('a step under another name', () => {
+  const steps = (...raw: unknown[]) => { const r = repairSteps(raw).steps; expect(stepFieldRefusal(r)).toBeNull(); return stepsOf(r); };
+  it('is the step it names', () => {
+    expect(steps({ action: 'type_text', text: 'Dentist' })).toEqual([{ action: 'type', text: 'Dentist' }]);
+    expect(steps({ action: 'press_key', key: 'enter' })).toEqual([{ action: 'key', key: 'enter' }]);
+    expect(steps({ action: 'menuitem', name: 'File' })).toEqual([{ action: 'click', name: 'File' }]);
+    expect(steps({ action: 'menu_click', menu_item: 'File > Save As...' })).toEqual([{ action: 'click', name: 'File' }, { action: 'click', name: 'Save As...' }]);
+  });
+  it('is not a click when it names nothing', () => { expect(stepFieldRefusal(repairSteps([{ action: 'menu_click', id: 4 }]).steps)).toMatch(/"id" is not used/); });
+});
+
+describe('the end of a file that was just opened', () => {
+  const C = 'C:\\p\\payments.txt'; const open = { action: 'open_file', text: C }; const save = { action: 'hotkey', keys: ['ctrl', 's'] };
+  const mended = (...raw: unknown[]) => repairSteps(raw).steps;
+  it('is the end of the document, and what is typed there is a line of its own', () => {
+    expect(mended(open, { action: 'hotkey', keys: ['end'] }, { action: 'type', text: 'Invoice 2217' }, { action: 'hotkey', keys: ['enter'] }, save)).toEqual([open, { action: 'append_text', text: 'Invoice 2217' }, save]);
+    expect(mended(open, { action: 'key', key: 'end' }, { action: 'type', text: '\nInvoice 2217' }, save)).toEqual([open, { action: 'append_text', text: '\nInvoice 2217' }, save]);
+    expect(mended(open, { action: 'hotkey', keys: ['ctrl', 'end'] }, { action: 'key', key: 'enter' }, { action: 'type', text: 'Invoice 2217' })).toEqual([open, { action: 'append_text', text: 'Invoice 2217' }]);
+    expect(repairSteps([open, { action: 'key', key: '^{END}' }, { action: 'type', text: 'x' }]).notes.join()).toMatch(/end of the document/);
+  });
+  it('is left as it is anywhere else', () => {
+    for (const raw of [[{ action: 'key', key: 'end' }, { action: 'type', text: 'x' }], [open, { action: 'click', name: 'Text editor' }, { action: 'key', key: 'end' }, { action: 'type', text: 'x' }],
+      [open, { action: 'key', key: 'end' }, { action: 'type', name: 'Find', text: 'x' }], [{ ...open, text: 'C:\\p\\costs.xlsx' }, { action: 'key', key: 'end' }, { action: 'type', text: 'x' }]]) expect(mended(...raw)).toEqual(raw);
+  });
+  it('says the same when it is read twice', () => { const once = mended(open, { action: 'key', key: 'end' }, { action: 'type', text: 'x' }); expect(repairSteps(once)).toEqual({ steps: once, notes: [] }); });
 });
 
 const SAVE = '5 elements match menuitem "Save" in window 1; add `nth` or a more exact name: nth 0: [4] MenuItem "Save\tCtrl+S"; nth 1: [5] MenuItem "Save As..."; nth 2: [6] MenuItem "Save a Copy As..."; nth 3: [7] MenuItem "Save All"; nth 4: [8] MenuItem "Load Session"';

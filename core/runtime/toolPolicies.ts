@@ -139,6 +139,14 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
     const folder = text(args.folder) || text(args.path) || turn.workspace;
     return refusal && tool === 'open_app' && folder ? { kind: 'use', tool: 'operate_open_app', args: { app: 'explorer', folder: full(folder, turn) }, note: 'File Explorer was opened with operate_open_app, so that you can work in the window with operate_act' } : refuse(refusal);
   } },
+  // Without a folder File Explorer is not opened; the one that is worked in is known (2026-12-23: the same call, refused, was sent until the turn ended).
+  { id: 'explorer-shows-the-folder', event: 'explorer_folder_filled_in', tools: ['operate_open_app'], decide: ({ args }, turn) => {
+    if (!/^(?:(?:file|windows|datei)[ -]?)?explorer(?:\.exe)?$/i.test(text(args.app)) || text(args.folder)) return null;
+    const named = text(args.path) || text(args.directory);
+    if (!named && (!turn.workspace || /(?<!\p{L})[a-z]:[\\/]/iu.test(turn.requestText))) return null;
+    const { path: _path, directory: _directory, ...rest } = args; const folder = named ? full(named, turn) : turn.workspace!;
+    return { kind: 'args', args: { ...rest, folder }, note: `File Explorer needs a folder to show, so it was opened on ${folder}` };
+  } },
   // Opened with open_app, the window counts as the person's own, and Pandesh then refuses to work in it (2026-12-23).
   { id: 'work-in-the-app', event: 'app_opened_to_work_in', tools: ['open_app'], decide: ({ args }, turn) => {
     const app = text(args.name);

@@ -39,12 +39,41 @@ export const actionName = (raw: unknown): string => {
   if (/^(?:append|append_(?:text|lines?)|add_lines?|add_to_end|anhängen)$/.test(a)) return 'append_text';
   if (/^(?:replace|replace_(?:text|all|lines?)|find_(?:and_)?replace|ersetzen)$/.test(a)) return 'replace_text';
   if (/^(?:insert|insert_(?:text|lines?)|einfügen)$/.test(a)) return 'insert_text';
+  if (/^(?:type_(?:text|input|string)|input_text|enter_text|write_text)$/.test(a)) return 'type';
+  if (/^(?:press_keys?|key_?press|type_keys?|send_keys?)$/.test(a)) return 'key';
+  if (/^(?:left_?click|click_(?:on|element|button|menu|menu_?item)|menu_?(?:item|click)|select_menu(?:_?item)?|press_button)$/.test(a)) return 'click';
   return String(raw ?? '').trim().toLowerCase();
 };
 
 const show = (v: unknown) => JSON.stringify(typeof v === 'string' ? v.slice(0, 60) : v);
 
 const FULL_PATH = /^"?[A-Za-z]:[\\/]/;
+const OFFICE_FILE = /\.(?:docx?|xls[xmb]?|pptx?|od[tsp]|rtf|pdf)"?$/i;
+/** The keys of a key step, as one word: "end", "ctrl+end", "enter". */
+const keysOf = (s: unknown): string => {
+  const o = (s && typeof s === 'object' ? s : {}) as Raw; const act = actionName(o.action);
+  if ((SAME[act] ?? act) !== 'key') return '';
+  const raw = o.keys ?? o.key ?? o.text; const list = Array.isArray(raw) ? raw.map(String) : String(raw ?? '').replace(/^\s*\[|\]\s*$|"/g, '').replace(/^\^/, 'ctrl+').split(/[+,]/);
+  return list.map((k) => k.trim().toLowerCase().replace(/^\{|\}$/g, '').replace(/^(?:control|strg)$/, 'ctrl').replace(/^return$/, 'enter').replace(/^ende$/, 'end')).filter(Boolean).join('+');
+};
+/**
+ * A text file is opened, "End" is pressed and a line typed: the line is meant for the end of the document, but the cursor stands at the end
+ * of its FIRST line, and the two were glued together (2026-12-23). Only right after open_file, where nothing else can be meant.
+ */
+function lineAtTheEnd(steps: unknown[], notes: string[]): unknown[] {
+  const out: unknown[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    out.push(steps[i]);
+    const opened = steps[i] as Raw;
+    if (!opened || typeof opened !== 'object' || actionName(opened.action) !== 'open_file' || OFFICE_FILE.test(String(opened.text ?? '').trim()) || !/^(?:ctrl\+)?end$/.test(keysOf(steps[i + 1]))) continue;
+    let k = i + 2; while (keysOf(steps[k]) === 'enter') k++;
+    const typed = steps[k] as Raw | undefined;
+    if (!typed || typeof typed !== 'object' || actionName(typed.action) !== 'type' || typeof typed.text !== 'string' || !typed.text.trim() || Object.keys(typed).some((f) => has(typed, f) && !['action', 'text', 'expect'].includes(f) && !REMARKS.has(f))) continue;
+    out.push({ ...typed, action: 'append_text' }); notes.push(`step ${k + 1} (type): right after opening the file this was read as a new line at the end of the document (append_text)`);
+    i = k; while (keysOf(steps[i + 1]) === 'enter') i++;
+  }
+  return out;
+}
 const KEY_WORD = /^\{?(?:enter|return|tab|esc(?:ape)?|backspace|delete|del|home|end|up|down|left|right|pageup|pagedown|space|f\d{1,2})\}?$|^\^|\+/i;
 /**
  * A field in the wrong place whose meaning is beyond doubt is put in the right one, and said so; anything that could mean two
@@ -98,6 +127,12 @@ export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
       const named = filled(['text', ...NAME, 'folder', 'path', 'folder_name', 'foldername']);
       if (named.length === 1 && named[0] !== 'text') move(named[0], 'text');
     }
+    if (kind === 'click' && !filled(NAME).length) { const item = spelled((f) => /^menu_?(?:item|path|name)?$/.test(f)); if (item.length === 1 && typeof o[item[0]] === 'string') move(item[0], 'name'); }
+    // "File > Save As...": one click for each part.
+    if (kind === 'click' && /menu/i.test(String(o.action)) && typeof o.name === 'string' && /\S\s*(?:>|→)\s*\S/.test(o.name)) {
+      const parts = o.name.split(/\s*(?:>|→)\s*/).filter(Boolean); o.name = parts.pop(); o.action = 'click';
+      for (const p of parts) steps.push({ action: 'click', name: p }); say(`read as one click for each part of the menu path`);
+    }
     if (kind === 'click' && typeof o.text === 'string' && has(o, 'text')) {
       const named = filled(NAME);
       if (!named.length && !filled(LOOK).length) move('text', 'name');
@@ -116,7 +151,7 @@ export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
     if (typeof o.nth === 'string' && /^first$/i.test(o.nth)) o.nth = 0;
     steps.push(o);
   });
-  return { steps, notes };
+  return { steps: lineAtTheEnd(steps, notes), notes };
 }
 
 /** Why the steps cannot be used as they are written, with the field to use instead; null when every field has its place. */
@@ -147,7 +182,7 @@ export function stepFieldRefusal(raw: unknown): string | null {
       return `${at}: "${field}" is not a field of this step (it takes ${allowed.filter((a) => !NAME.slice(1).includes(a) && !LOOK.slice(1).includes(a)).join(', ')})`;
     }
     if (kind === 'replace_text' && !has(o, 'find')) return `${at}: "find" is missing: the text that is there now, exactly`;
-    if (kind === 'insert_text' && has(o, 'after') === has(o, 'before')) return `${at}: give "after" or "before", one of them: the text next to which it goes, exactly as it stands there`;
+    if (kind === 'insert_text' && has(o, 'after') && has(o, 'before')) return `${at}: give "after" or "before", one of them: the text next to which it goes, exactly as it stands there`;
     if (/_text$/.test(kind) && typeof o.text !== 'string' && typeof o.text !== 'number') return `${at}: "text" is missing${kind === 'replace_text' ? ' (an empty "text" takes the found text out)' : ''}`;
     if ((kind === 'type' || kind === 'set_value') && typeof o.text !== 'string' && typeof o.text !== 'number') return `${at}: "text" is missing, so there is nothing to type`;
     if (kind === 'type' && String(o.text) === '') return `${at}: "text" is empty, so there is nothing to type (to clear a field use {"action": "set_value", "name": "…", "text": ""})`;

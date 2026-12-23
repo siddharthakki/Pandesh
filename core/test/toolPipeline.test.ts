@@ -120,6 +120,12 @@ describe('the rules', () => {
     expect((await ask('Write hello.txt in Notepad and reopen it', 'open_local_file', { path: 'hello.txt' }, { calls, has: () => false })).stop?.reason).toMatch(/reopen it there/);
   });
   it('File Explorer for work is opened so that it can be worked in', async () => {
+    // 2026-12-23: opened without a folder it was refused, and the model sent the same call again until the turn was stopped.
+    const zip = 'Open File Explorer and make a zip of the trip folder';
+    expect((await ask(zip, 'operate_open_app', { app: 'explorer' })).call).toEqual({ tool: 'operate_open_app', args: { app: 'explorer', folder: dir } });
+    expect((await ask(zip, 'operate_open_app', { app: 'File Explorer', path: 'trip' })).call).toEqual({ tool: 'operate_open_app', args: { app: 'File Explorer', folder: path.join(dir, 'trip') } });
+    expect((await ask('Show D:\\Photos in File Explorer', 'operate_open_app', { app: 'explorer' })).call.args).toEqual({ app: 'explorer' });
+    expect((await ask(zip, 'operate_open_app', { app: 'Notepad++' })).call.args).toEqual({ app: 'Notepad++' });
     expect((await ask('Use File Explorer: copy a.txt to the folder b', 'open_app', { name: 'explorer' })).call).toEqual({ tool: 'operate_open_app', args: { app: 'explorer', folder: dir } });
     expect((await ask('Use File Explorer: copy a.txt to the folder b', 'copy_file', { from: 'a.txt', to: 'b' })).stop?.kind).toBe('refuse');
   });

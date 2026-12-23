@@ -46,6 +46,12 @@ describe('replace_text', () => {
 });
 
 describe('insert_text', () => {
+  // Gemma run 2026-12-23: a new, empty note; "insert" with no anchor, then with words from the status bar as the anchor, was refused four times.
+  it('goes into an empty document, whatever it was to stand next to', () => {
+    expect(text({ action: 'insert_text', text: 'Dentist\nCard' }, '')).toBe('Dentist\r\nCard');
+    expect(text({ action: 'insert_text', before: 'Ln: 1    Col: 1', text: 'Dentist' }, '')).toBe('Dentist');
+    expect(text({ action: 'insert_text', text: 'x' }, 'one')).toMatch(/"after" or "before" is missing/);
+  });
   it('goes on a line of its own next to a whole line, and right there next to a part of one', () => {
     expect(text({ action: 'insert_text', after: 'one', text: 'new' }, 'one\ntwo\n')).toBe('one\nnew\ntwo\n');
     expect(text({ action: 'insert_text', before: 'two', text: 'new' }, 'one\r\ntwo')).toBe('one\r\nnew\r\ntwo');
