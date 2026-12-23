@@ -97,6 +97,7 @@ import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp } from './appLaunch';
 import { findAppToOpen } from './appNames';
+import { forgetNotSettled, forgetRequest, resolveForgetTarget, verifyMemoryForget } from './memoryForget';
 import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTool } from './instantCommand';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
@@ -6397,9 +6398,16 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           return connectorText(`NOT DONE: the value adds ${added.join(', ')}, which the user did not say. Store the user's own words (e.g. "Thursday at 3 PM", not a calendar date you worked out) and call ${toolName} again.`, true);
         }
       }
+      // The fact is settled before the card, and the card shows its text: nobody approves an id.
+      const forgetting = toolName === 'memory_forget' ? resolveForgetTarget(db, args) : null;
+      if (forgetting) {
+        if (!('memoryId' in forgetting)) return connectorText(`NOT DONE: ${forgetNotSettled(forgetting.candidates)}`, true);
+        args = { memoryId: forgetting.memoryId, about: forgetting.text };
+      }
       let outcome = await bridge.dispatch(toolName, args);
       if (outcome.outcome === 'approval_required') {
         const decision = await awaitConnectorApproval(outcome.approval.id);
+        if (decision !== 'approved' && forgetting) return connectorText(`NOT DONE: ${decision === 'rejected' ? 'the card was declined' : 'the card was not answered'}, so nothing was forgotten and the fact is still saved.`, true);
         if (decision !== 'approved') {
           return connectorText(decision === 'superseded' || decision === 'stopped'
             ? `The memory approval ended: ${unansweredEnding(decision, '')}. NOTHING was written. Do not claim it was remembered; offer to try again.`
@@ -6416,6 +6424,10 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             return connectorText(`NOT DONE: ${String(evidence.output ?? evidence.resultCategory ?? outcome.toolInvocation.status)}`, true);
           }
           const output = String(evidence.output ?? '{}');
+          if (forgetting && 'memoryId' in forgetting) {
+            const verification = verifyMemoryForget(db, forgetting.memoryId, forgetting.text);
+            return verification.ok ? { ...connectorText(`Forgotten: "${forgetting.text}"`), details: { verification } } : { ...connectorText(`NOT DONE: ${verification.detail}.`, true), details: { verification } };
+          }
           // Verified completion: a memory write counts only when Core reads the stored row back (it exists, is active and
           // holds the value). An ambiguous correction that changed nothing and names no row is passed through as it is.
           if ((toolName === 'memory_remember' || toolName === 'memory_correct') && !(toolName === 'memory_correct' && !memoryIdFromOutput(output) && /"changed"\s*:\s*false/.test(output))) {
@@ -7567,7 +7579,7 @@ ${hasBriefing ? `- Daily briefing (also "daily brief", "my brief", "Tagesüberbl
 - When one message asks you to remember SEVERAL facts ("remember these: my sister is Mira; I prefer tea; ..."), call 'memory_remember' once for EACH fact in the same turn (one short fact per call, scopeType 'user' for facts about the person), then say "noted" only if every call succeeded; name any fact that was not stored.
 - When the user TEACHES a repeatable routine ("when I say weekly report for X, read X.csv and write ..."), store it once with 'memory_remember': memoryType 'procedural', scopeType 'user', subject = the trigger phrase with the variable part written as X (e.g. "weekly report for X"), value = the steps in order. Then do it now if they asked. Later chats get the routine in the turn automatically; follow it when it is listed.
 - A memory write is consequential: the user must approve the exact fact. If the write is declined or times out, NOTHING was stored — say so plainly and never claim it was remembered.
-- To CHANGE a stored fact, or to forget only PART of it, call 'memory_correct' once with 'about' (a few words from the OLD fact; Core finds it, no memory_recall needed) and the COMPLETE new value (keep every part that stays, leave out what the user wants forgotten); Core retires the old fact itself. Do not use memory_remember plus memory_forget for a correction. 'memory_forget' is only for dropping a WHOLE fact. A user correction of something you said ("no, it's X, not Y") with no stored fact is recorded with 'memory_remember'. 'memory_impact' shows what a remembered decision affects.
+- To CHANGE a stored fact, or to forget only PART of it, call 'memory_correct' once with 'about' (a few words from the OLD fact; Core finds it, no memory_recall needed) and the COMPLETE new value (keep every part that stays, leave out what the user wants forgotten); Core retires the old fact itself. Do not use memory_remember plus memory_forget for a correction. To forget a WHOLE fact ("forget my ..."), call 'memory_forget' once with 'about' (a few words from the fact; Core finds it); say it is forgotten only after that call succeeded. A user correction of something you said ("no, it's X, not Y") with no stored fact is recorded with 'memory_remember'. 'memory_impact' shows what a remembered decision affects.
 - Never put a password, token, key or other secret into a memory: the write will be refused.
 `;
     const memoryWritePromptRules = memoryWriteToolsOffered ? memoryWriteRulesText : '';
@@ -9274,8 +9286,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       && !toolCallsRecorded.some((t) => t.tool === 'memory_remember' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError);
     // Core refused to store a secret: that reply is a decline, not advice instead of action (no continuation is asked for).
     let coreRefusedSecret = false;
+    let nothingToForget = false;
     const memoryFallbackAfterOtherTools = toolCallsRecorded.length > 0 && !cloudTarget && !signal?.aborted
-      && isMemorySaveIntent(ctx.currentMessage ?? prompt) && learningSwitchIntent(ctx.currentMessage ?? prompt) === null
+      && (isMemorySaveIntent(ctx.currentMessage ?? prompt) || forgetRequest(ctx.currentMessage ?? prompt) !== null) && learningSwitchIntent(ctx.currentMessage ?? prompt) === null
       && toolCallsRecorded.every((t) => (LOOKUP_ONLY_TOOL.test(t.tool) && !isConsequentialTool(t.tool)) || (t.tool === 'memory_remember' && noteRequestRefusedMemory));
     if (!cloudTarget && (toolCallsRecorded.length === 0 || memoryFallbackAfterOtherTools) && !signal?.aborted) {
       const userText = ctx.currentMessage ?? prompt;
@@ -9285,7 +9298,25 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const othersRan = memoryFallbackAfterOtherTools;
 
       const learningSwitch = learningSwitchIntent(userText);
-      if (learningSwitch !== null) {
+      const toForget = ctx.memory && !agentScope ? forgetRequest(userText) : null;
+      if (toForget) {
+        // Asked to forget one thing and no tool did it: Core makes the call, with the usual card, and says only what came back.
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_invoked', { type: 'forget' }, actor);
+        try {
+          const target = resolveForgetTarget(db, { about: toForget });
+          if ('memoryId' in target) {
+            const result = await runMemoryTool('memory_forget', { memoryId: target.memoryId });
+            const said = String(result.content?.[0]?.text ?? '');
+            toolCallsRecorded.push({ tool: 'memory_forget', status: result.isError ? 'failed' : 'completed', result });
+            finalReply = result.isError ? `I did not forget it: ${said.replace(/^NOT DONE:\s*/, '')}` : `I have forgotten this: "${target.text}"`;
+          } else {
+            finalReply = target.candidates.length ? `${forgetNotSettled(target.candidates)}\n\n${target.candidates.map((c) => `- ${c.text}`).join('\n')}\n\nWhich one should I forget?` : `I have nothing saved about that (${toForget}), so there was nothing to forget.`;
+            nothingToForget = !target.candidates.length;
+          }
+        } catch (err: any) {
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_failed', { error: err?.message ?? String(err) }, actor);
+        }
+      } else if (learningSwitch !== null) {
         // Switching automatic learning on or off is rare and must not depend on a small model finding the tool: Core makes the
         // call (the user still approves it on the usual card) and reports only what the call returned.
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_invoked', { type: 'learning_policy', enabled: learningSwitch }, actor);
@@ -9849,7 +9880,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const actionWanted = requestKind === 'action' || asksToBuildOutsideChat || didRealWork || Boolean(agentScope) || !clearlyTalk(requestText);
     const pushOn = async (text: string) => {
       lookupsOnly = !actionWanted;
-      try { await promptWithinBudget(text); await agent.waitForIdle(); } finally { lookupsOnly = false; }
+      // The push is a message of its own; without the request in it the model took it for the request ("you gave me instructions, not a task").
+      const asked = requestText.replace(/\s+/g, ' ').trim();
+      try { await promptWithinBudget(`${text}\n\nThe request, in the user's words: "${asked.length > 600 ? `${asked.slice(0, 600)}…` : asked}"`); await agent.waitForIdle(); } finally { lookupsOnly = false; }
     };
     // A file the request works from that is not there: from then on nothing pushes for its output (missingInputs.ts).
     const listItem = isListItem(db, attemptId);
@@ -9886,7 +9919,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // asks for a consequential operation to be repeated.
       const adviceInsteadOfAction = !announcesNextStep && !endsOnColon && !startsWithoutWork && !startsWithNoToolCall
         && requestKind === 'action' && !pageOpenedAsAsked() && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
-        && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !hasActiveWorker(db, conversationId, attemptId)
+        && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !nothingToForget && !hasActiveWorker(db, conversationId, attemptId)
         && !permissionBlockOf(db, attemptId) // "Don't allow" is an answer: the model is never told to call the tool again
         && !inputsGone().length;
       if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
@@ -10363,7 +10396,7 @@ ${screenCorrection}`;
       const isQuestion = /\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText);
       const asksUser = !replyCutOff && replyAsksUser(finalReply);
       const declinesOrWaits = replyDeclinesOrWaits(finalReply);
-      replyAsksOrDeclines = asksUser || declinesOrWaits || coreRefusedSecret;
+      replyAsksOrDeclines = asksUser || declinesOrWaits || coreRefusedSecret || nothingToForget;
       // Owner's chat 2026-12-18 (Room #488): a refused open (folder scope) was recorded as nothing_built and retried on another
       // model, which then tried to copy the file. A permission or scope refusal is a block for the user, never a model failure.
       const scopeBlocked = toolCallsRecorded.some((t) => (t.result as { details?: { blocked?: string } } | undefined)?.details?.blocked === 'scope');

@@ -129,7 +129,7 @@ const RECALL_QUESTION = /\bremind\s+(?:me|us)\s*[,:]?\s+(?:what|who|where|which|
  */
 const FORGET_TO_REMINDER = /\bmake\s+sure\s+(?:i|we)\s+(?:don'?t|do\s+not|never)\s+forget\s+to\b/i;
 const NOTE_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:jot\s+(?:(?:this|it|that)\s+)?down|jot\b|write\s+(?:this|it|that)\s+down|take\s+(?:a\s+)?note\b|add\s+(?:this\s+|it\s+|that\s+)?to\s+(?:my\s+)?notes?\b)/i;
-const FORGET_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?forget\s+(?:my|that\s+(?:i|my|we)|about\s+my|what\s+i\s+(?:said|told\s+you))\b/i;
+const FORGET_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+|bitte\s+)?(?:forget\s+(?:my|that\s+(?:i|my|we)|about\s+my|what\s+(?:i\s+(?:said|told\s+you)|you\s+(?:know|saved|stored|remember)))|vergiss\s*,?\s+(?:bitte\s+)?(?:mein\w*|dass\s+(?:ich|mein\w*|wir)|was\s+(?:ich|du)))\b|\b(?:delete|remove|erase)\b[^.!?\n]{1,80}\bfrom\s+(?:your\s+|the\s+)?memory\b|\b(?:lösch\w*|entfern\w*)\b[^.!?\n]{1,80}\baus\s+(?:deinem\s+|dem\s+)?gedächtnis/i;
 const REPLY_TO_MESSAGE = /\b(?:draft|prepare|write|compose)\s+(?:a\s+|an\s+)?(?:[\w-]+\s+){0,2}?(?:reply|response|answer)\s+to\s+(?:the|my|that|this|her|his|their|latest|last|most\s+recent)\b[^.?!\n]*?\b(?:e-?mails?|mails?|messages?|gmail)\b/i;
 const CONVERT_INTO_FILE = /\b(?:turn|convert|export|save)\s+(?:[^.?!\n]|\.(?=\S)){1,80}?\s+(?:in)?to\s+(?:an?\s+)?(?:pdf|csv|xlsx|docx|excel|word\s+document|spreadsheet|file)\b/i;
 
