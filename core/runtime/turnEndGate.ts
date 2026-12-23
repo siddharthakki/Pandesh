@@ -14,6 +14,7 @@
 import * as path from 'node:path';
 import { announcesNextStep } from './continuePush';
 import type { LedgerResult } from './deliverableLedger';
+import { nameCopied, type CopiedValue } from './copiedValues';
 import { asksToChangeAFile } from './fileChangeProof';
 import { namePlaces, type Leftover } from './folderLook';
 import { hardToReadIn } from './pageContrast';
@@ -66,6 +67,8 @@ export interface TurnNow {
   steps: readonly string[];
   plan: readonly PlanItem[];
   leftovers: readonly Leftover[];
+  /** New code that has a number written in which the request says is in a file. */
+  copied: readonly CopiedValue[];
   /** A file the request only adds to, and the lines it held before and holds no more. */
   lost: { file: string; lines: string[] } | null;
   tasks: readonly string[];
@@ -158,6 +161,10 @@ export const CHECKS: readonly Check[] = [
   {
     id: 'old_value_left', acts: true,
     look: (t) => (t.leftovers.length ? { say: `A value you replaced still stands in ${namePlaces([...t.leftovers])}. Replace it there too with write_file (find and replace), unless it means something else there.`, tools: ['write_file'] } : null),
+  },
+  {
+    id: 'value_copied', acts: true,
+    look: (t) => (t.copied.length ? { say: `The request says where the value is, but the new code has it written in as a number, so a change in that file would not count: ${nameCopied(t.copied)}. Read it from the file there, the way the program already reads it.`, facts: t.copied.map((c) => `${c.file}:${c.key}`), tools: ['write_file', 'edit_file', 'read_file', 'run_checks'] } : null),
   },
   {
     id: 'lines_lost', acts: true,
