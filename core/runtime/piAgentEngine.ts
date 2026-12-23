@@ -107,6 +107,7 @@ import { forgetNotSettled, forgetRequest, resolveForgetTarget, verifyMemoryForge
 import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTool } from './instantCommand';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { createReadRoom, fairShare, isWhole, readFileResult } from './filePage';
+import { SeenContent, unseenRewrite } from './seenContent';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
 import { confinedLauncherForUse, launcherFailed, prepareConfinedFolder, spawnConfined } from './confinedRunner';
@@ -2165,6 +2166,8 @@ export class PiAgentEngine implements EngineAdapter {
     const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown; callId?: string }> = [];
     // Audit C1: which files this turn listed, read and wrote, for questions about a folder's files as a set.
     const folderLedger = new FolderReadLedger(requestText);
+    /** The file contents the model has seen in full in this conversation: only those may be replaced as a whole. */
+    const seenContent = new SeenContent(db, conversationId);
     /** Audit D12: Core-verified reports of this turn's coding delegations, appended to the final reply. */
     const delegationReports: string[] = [];
     /** Core's own check of each file written this turn (syntax + values grounded in what was read), latest per path. */
@@ -2190,11 +2193,12 @@ export class PiAgentEngine implements EngineAdapter {
       let invId: string | undefined;
       try { mutateWithBroadcast(db, broadcaster, () => { invId = startToolInvocation(db, { attemptId, toolName, argsSummary: args, actor })?.id; }); } catch {}
       let result: any;
-      try { result = await tool.execute(`completeness_${toolName}_${Date.now()}`, args); } catch (err: any) { result = { content: [{ type: 'text', text: `Error: ${err?.message ?? String(err)}` }], isError: true }; }
+      const coreCallId = `completeness_${toolName}_${Date.now()}_${toolCallsRecorded.length}`;
+      try { result = await tool.execute(coreCallId, args); } catch (err: any) { result = { content: [{ type: 'text', text: `Error: ${err?.message ?? String(err)}` }], isError: true }; }
       const text = String(result?.content?.[0]?.text ?? '');
       const ok = !result?.isError;
       if (invId) {
-        try { mutateWithBroadcast(db, broadcaster, () => completeToolInvocation(db, invId!, { actor, status: ok ? 'succeeded' : 'failed', exitCode: ok ? 0 : 1, result: { text: extractToolResultText(result), details: result?.details }, evidence: { output: text.slice(0, 500), initiatedBy, ...(sanitizeToolActivity(result?.details?.activity) ? { activity: sanitizeToolActivity(result?.details?.activity) } : {}) } })); } catch {}
+        try { mutateWithBroadcast(db, broadcaster, () => completeToolInvocation(db, invId!, { actor, status: ok ? 'succeeded' : 'failed', exitCode: ok ? 0 : 1, result: { text: extractToolResultText(result), details: result?.details }, evidence: { output: text.slice(0, 500), initiatedBy, ...seenContent.evidenceOf(coreCallId), ...(sanitizeToolActivity(result?.details?.activity) ? { activity: sanitizeToolActivity(result?.details?.activity) } : {}) } })); } catch {}
       }
       toolCallsRecorded.push({ tool: toolName, args, result, status: ok ? 'completed' : 'failed' });
       return { ok, text };
@@ -2854,7 +2858,7 @@ export class PiAgentEngine implements EngineAdapter {
      * human to authorize a write envelope for this task (Core's mission authorization); later in-scope writes within
      * its limits need no further card. Anything else is one human approval for that exact file. Unknown fails closed.
      */
-    async function authorizeFileWrite(full: string, content: string, commit: Pick<CommitInput, 'believed' | 'intent'>): Promise<WriteGrant> {
+    async function authorizeFileWrite(full: string, content: string, commit: Pick<CommitInput, 'believed' | 'intent'>, note = ''): Promise<WriteGrant> {
       const notDone = (reason: string, text: string): WriteGrant => ({ ok: false, reason, text });
       if (frozenPermissionFor(db, [attemptId]).mode === 'plan') {
         return notDone('Plan Only', 'NOT DONE (Plan Only mode): write_file would change something, so nothing was written. Describe this step in the plan instead.');
@@ -2870,7 +2874,7 @@ export class PiAgentEngine implements EngineAdapter {
         const before = fs.existsSync(full) ? saveBeforeImage(ctx.dataDir, full) : null;
         const summary = { toolName: 'write_file', filePath: full, arguments: { path: full, bytes, contentSha256: crypto.createHash('sha256').update(content).digest('hex') }, workspaceRoot: selectedWorkspace || null, ...(before ? { beforeImageSha256: before.sha256 } : {}) };
         if (fullAccessCovers(summary)) {
-          const outcome = await requestToolApproval({ ...summary, cardText: `Pandesh wants to write ${full} (${bytes} bytes).` });
+          const outcome = await requestToolApproval({ ...summary, cardText: `Pandesh wants to write ${full} (${bytes} bytes).${redactCredentialShapes(note)}` });
           if (outcome.outcome === 'approved') return { ok: true, source: 'full_access', reason: `Full Access covers writing ${full}`, approvalId: outcome.approvalId, ...(before ? { before } : {}) };
         }
         dropBeforeImage(before);
@@ -2985,7 +2989,7 @@ export class PiAgentEngine implements EngineAdapter {
         filePath: full,
         arguments: { path: full, bytes },
         workspaceRoot: selectedWorkspace || null,
-        cardText: `Pandesh wants to write ${full} (${bytes} bytes):${reviewNote}\n${fs.existsSync(full) ? 'This replaces the existing contents of ' + path.basename(full) + '.\n' : ''}${redactCredentialShapes(content.slice(0, 600))}`,
+        cardText: `Pandesh wants to write ${full} (${bytes} bytes):${redactCredentialShapes(note)}${reviewNote}\n${fs.existsSync(full) ? 'This replaces the existing contents of ' + path.basename(full) + '.\n' : ''}${redactCredentialShapes(content.slice(0, 600))}`,
       });
       if (outcome.outcome === 'approved') {
         return { ok: true, source: 'human_approval', reason: `the user approved writing ${full}`, approvalId: outcome.approvalId };
@@ -4936,6 +4940,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (page.end < page.start) return { content: [{ type: 'text', text: shown }], details: { path: full, totalLines: lines.length } };
             const { start, end } = page;
             folderLedger.noteRead(full, { start, end, total: page.total, incomplete: hidden || Boolean(page.cutLine), ...(onDisk.kind === 'file' ? { sha256: onDisk.sha256 } : {}) });
+            seenContent.note(String(_id), folderLedger.wholeContentSeen(full));
             return {
               content: [{ type: 'text', text: shown }],
               details: {
@@ -5006,6 +5011,7 @@ export class PiAgentEngine implements EngineAdapter {
             content: { type: 'string', description: 'The complete text of the file (new file or whole rewrite). Leave out when you give find and replace.' },
             find: { type: 'string', description: 'For a partial change: exact text in the existing file, occurring exactly once (copy it from read_file).' },
             replace: { type: 'string', description: 'For a partial change: the text that takes the place of find (may be empty to remove it).' },
+            replaceAll: { type: 'boolean', description: 'true: change every exact occurrence of find, not just one.' },
           },
           required: ['filePath'],
         },
@@ -5029,11 +5035,13 @@ export class PiAgentEngine implements EngineAdapter {
           // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
           // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
           let quotedNote = '';
+          let placesNote = '';
           if (typeof args.find === 'string') {
-            const anchored = anchoredWriteContent(full, args.find, typeof args.replace === 'string' ? args.replace : undefined, workspaceRelative(full) ?? path.basename(full));
+            const anchored = anchoredWriteContent(full, args.find, typeof args.replace === 'string' ? args.replace : undefined, workspaceRelative(full) ?? path.basename(full), args.replaceAll === true);
             if (!anchored.ok) return refuse(anchored.text, anchored.reason);
             args.content = anchored.content;
-            quotedNote = quotedTextNote(anchored.matched);
+            if (anchored.places) placesNote = ` It changes ${anchored.places} place${anchored.places === 1 ? '' : 's'}: every "${args.find.slice(0, 80)}" becomes "${String(args.replace).slice(0, 80)}".`;
+            quotedNote = anchored.places ? ` (${anchored.places} place${anchored.places === 1 ? '' : 's'} changed.)` : quotedTextNote(anchored.matched);
           } else if (typeof args.content !== 'string') {
             return refuse('Error: write_file needs either content (the whole text) or find and replace (a change to part of an existing file). Nothing was written.', 'no text content');
           } else {
@@ -5075,10 +5083,18 @@ export class PiAgentEngine implements EngineAdapter {
             return { content: [{ type: 'text', text: `${guard.text} The file is already as requested: ${full}` }] };
           }
           if (guard) return refuse(guard.text, guard.reason);
+          // A whole rewrite replaces only what the model has seen: all of the present content, in this conversation.
+          if (commit.intent === 'replace' && shown.kind === 'file' && shown.size > 0 && !folderLedger.createdThisTurn(full) && !seenContent.has(shown.sha256)) {
+            const present = isReadAuthorized(full) && !isCredentialFilePath(full) ? await readFileTextForModel(full, shown.size).catch(() => null) : null;
+            const unseen = unseenRewrite({ path: full, text: present, roomChars: resultRoom(), hide: redactCredentialShapes });
+            if (unseen.shown) folderLedger.noteRead(full, { ...unseen.shown, incomplete: unseen.shown.hidden, sha256: shown.sha256 });
+            if (unseen.shown) seenContent.note(String(_id), folderLedger.wholeContentSeen(full));
+            return refuse(unseen.text, 'the present content was not read');
+          }
           const cannot = checkCommit({ ...commit, order: { by: 'approval' }, text: args.content });
           if (cannot) return refuse(cannot.message, cannot.code === 'bad_name' ? 'invalid file name' : cannot.code);
 
-          const grant = await authorizeFileWrite(full, args.content, commit);
+          const grant = await authorizeFileWrite(full, args.content, commit, placesNote);
           if (!grant.ok) return refuse(grant.text, grant.reason);
 
           try {
@@ -5100,6 +5116,8 @@ export class PiAgentEngine implements EngineAdapter {
             if (!done.changed) return { content: [{ type: 'text', text: `UNCHANGED: ${path.basename(full)} already holds exactly this text, so nothing was written. The file is already as requested: ${full}` }] };
             const writtenText = done.text!;
             callFileShas.set(String(_id), { [canonicalPath(full, null)]: done.after });
+            // After a rewrite the model knows the whole text; after a find and replace only when it knew the text before.
+            if (commit.intent !== 'edit' || (shown.kind === 'file' && seenContent.has(shown.sha256))) seenContent.note(String(_id), done.after);
             folderLedger.noteWritten(full);
             if (!existedBefore) folderLedger.noteCreated(full);
             const changeView = fileActivity(full, { diff: redactCredentialShapes(unifiedDiff(before, writtenText, workspaceRelative(full) ?? path.basename(full))) });
@@ -8615,6 +8633,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                     return urls.length ? { sourceUrls: urls } : {};
                   })(),
                   ...(callFileShas.has(callId) ? { fileSha256: callFileShas.get(callId), ...(toolName === 'read_file' ? { readWhole: readWhole(output?.details, extractToolResultText(output).length, resultRoom()) } : {}) } : {}),
+                  ...seenContent.evidenceOf(callId),
                   ...(sanitizeToolActivity(output?.details?.activity) ? { activity: sanitizeToolActivity(output?.details?.activity) } : {}),
                 },
               });

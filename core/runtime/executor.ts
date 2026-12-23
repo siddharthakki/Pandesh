@@ -106,6 +106,7 @@ import {
   type RecordedInvocation,
 } from './validationFreshness';
 import { isStaticHtmlPath, summarizeStaticHtmlCheck, validateStaticHtml } from './staticHtmlValidation';
+import { WHOLE_TEXT_ATTACHMENT_BYTES } from './seenContent';
 import { NARROW_READ_LINES, decideRead, isPinnedReadKey, normalizeReadPath, recordRead, refusedReadMessage, seedFromPack, splitLines, type ReadGuardResult } from './readEvidence';
 import type { GovernedCapabilityRegistry } from './governedCapability';
 import { executionEnvironmentPrompt } from './executionEnvironment';
@@ -262,7 +263,7 @@ type Attempt = ReturnType<typeof getAttempt>;
 
 /** Bounded text-attachment content included in prompt assembly — matches the
  * old Extension-Host-side limit that this replaces (docs/m36-gap-map.md). */
-const MAX_TEXT_ATTACHMENT_BYTES = 50 * 1024;
+const MAX_TEXT_ATTACHMENT_BYTES = WHOLE_TEXT_ATTACHMENT_BYTES;
 /** Hard cap on bytes ever read for one image attachment before base64 encode. */
 const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_EXTRACTED_TEXT_APPEND_CHARS = 50 * 1024;
