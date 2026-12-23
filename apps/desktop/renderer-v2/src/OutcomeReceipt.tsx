@@ -4,11 +4,9 @@ import {
   visibleOps, hasPartial, shareable, stateWords, dimensionLines, retryEligible, showsReceipt, durationWords, type Receipt, type ReceiptLike,
 } from './receiptModel';
 
-interface Props { receipt: Receipt; onReviewDiff?: () => void; onUndo?: () => void; onShare?: () => void; onNext?: () => void;
-  /** In the chat: the result only (state, what was not done, what next); the evidence opens in Activity. */
-  onDetails?: () => void; }
+interface Props { receipt: Receipt; onReviewDiff?: () => void; onUndo?: () => void; onShare?: () => void; onNext?: () => void; }
 
-export function OutcomeReceipt({ receipt, onReviewDiff, onUndo, onShare, onNext, onDetails }: Props) {
+export function OutcomeReceipt({ receipt, onReviewDiff, onUndo, onShare, onNext }: Props) {
   const kind = stampKind(receipt.status);
   const ops = visibleOps(receipt);
   const [confirmShare, setConfirmShare] = useState(false);
@@ -18,20 +16,6 @@ export function OutcomeReceipt({ receipt, onReviewDiff, onUndo, onShare, onNext,
     if (onShare) onShare(); else if (navigator.clipboard) void navigator.clipboard.writeText(shareable(receipt));
     setConfirmShare(false);
   };
-  if (onDetails) {
-    return (
-      <div className="receipt compact" role="article" aria-label={`Outcome receipt: ${receipt.objective}`}>
-        <div className="stamp-row"><span className={`stamp ${stampClass(kind)}`}>{stampLabel(kind)}</span></div>
-        <div className="objective serif">{receipt.objective}</div>
-        {hasPartial(receipt) && (
-          <div className="not-changed"><strong>Not completed</strong><ul>{receipt.partialOrFailed.map((p, i) => <li key={i}>step {p.step}: {p.status} — {p.reason}</li>)}</ul></div>
-        )}
-        {receipt.verifiedOutputs.length === 0 && <div className="muted">Not checked: Pandesh has no tool record backing this result.</div>}
-        {receipt.nextAction && <div className="muted">{receipt.nextAction}</div>}
-        <div className="actions"><button type="button" className="btn link small" onClick={onDetails}>Details</button></div>
-      </div>
-    );
-  }
   return (
     <div className="receipt" role="article" aria-label={`Outcome receipt: ${receipt.objective}`}>
       <div className="stamp-row">
@@ -136,9 +120,9 @@ export interface TurnReceiptHandlers {
 
 const leaf = (p: string) => p.split(/[\\/]/).pop() || p;
 
-export function TurnReceiptCard({ receipt, handlers, note, onDetails, defaultOpen }: { receipt: ReceiptLike; handlers: TurnReceiptHandlers; note?: string | null;
-  /** In the chat: the state and anything that went wrong or was not checked; the rest opens in Activity. */
-  onDetails?: () => void; defaultOpen?: boolean }) {
+export function TurnReceiptCard({ receipt, handlers, note, coreLines, defaultOpen }: { receipt: ReceiptLike; handlers: TurnReceiptHandlers; note?: string | null;
+  /** Core's own status lines, taken out of the answer because the result line says the same. */
+  coreLines?: string[]; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(Boolean(defaultOpen));
   if (!showsReceipt(receipt.state)) return null;
   const lines = dimensionLines(receipt);
@@ -152,30 +136,6 @@ export function TurnReceiptCard({ receipt, handlers, note, onDetails, defaultOpe
   const unfinished = receipt.dimensions.completion.result !== 'met' || receipt.dimensions.correctness.result === 'contradicted' || checks.some((c) => !c.ok) || missing.length > 0;
   const canRetry = retryEligible(receipt.state) && (receipt.state !== 'UNVERIFIED' || unfinished);
   const tone = receipt.state === 'VERIFIED' && !receipt.dimensions.correctness.notCompared ? 'verified' : receipt.state === 'FAILED' || receipt.state === 'CANCELLED' || receipt.state === 'BLOCKED' ? 'failed' : 'attention';
-  if (onDetails) {
-    const d = receipt.dimensions;
-    const problems = [
-      d.completion.result !== 'met' ? `${lines.completion}${d.completion.reason ? `: ${d.completion.reason}` : ''}` : '',
-      // The stamp of an unchecked turn already says so.
-      d.correctness.notCompared || (d.correctness.result !== 'confirmed' && !(receipt.state === 'UNVERIFIED' && d.correctness.result === 'not_checked')) ? lines.correctness : '',
-      d.scope.result !== 'within' ? lines.scope : '',
-      d.honesty.result === 'corrected' ? lines.honesty : '',
-      ...checks.filter((c) => !c.ok).map((c) => `FAILED: ${c.name}${c.detail ? ` (${c.detail})` : ''}`),
-      ...missing.map((m) => `Missing: ${m}`),
-    ].filter(Boolean);
-    return (
-      <div className="receipt turn-receipt compact" role="group" aria-label={`Receipt: ${stateWords(receipt)}`} data-state={receipt.state}>
-        <div className="stamp-row">
-          <span className={`stamp ${tone}`}>{stateWords(receipt)}</span>
-          <button type="button" className="btn link small" onClick={onDetails}>Details</button>
-          {handlers.onOpen && (created.length + modified.length > 0) && <button type="button" className="btn small" onClick={() => handlers.onOpen!((created[0] ?? modified[0]), true)}>Open folder</button>}
-          {handlers.onRetry && canRetry && <button type="button" className="btn small" onClick={handlers.onRetry}>Retry the unfinished work</button>}
-        </div>
-        {problems.length > 0 && <ul className="receipt-problems">{problems.slice(0, 8).map((p, i) => <li key={i}>{p}</li>)}{problems.length > 8 && <li>{problems.length - 8} more in Details</li>}</ul>}
-        {note && <div className="muted" role="status">{note}</div>}
-      </div>
-    );
-  }
   return (
     <div className="receipt turn-receipt" role="group" aria-label={`Receipt: ${stateWords(receipt)}`} data-state={receipt.state}>
       <div className="stamp-row">
@@ -206,6 +166,7 @@ export function TurnReceiptCard({ receipt, handlers, note, onDetails, defaultOpe
           )}
           {missing.length > 0 && <div className="not-changed"><strong>Missing</strong><ul>{missing.slice(0, 8).map((m, i) => <li key={i}>{m}</li>)}</ul></div>}
           {extras.length > 0 && <div className="not-changed"><strong>Outside your request</strong><ul>{extras.slice(0, 8).map((x, i) => <li key={i}>{x.kind === 'read' ? 'Read' : x.kind === 'modify' ? 'Changed' : x.kind === 'create' ? 'Made' : 'Did'} {x.target ? leaf(x.target) : x.tool}: {x.reason}</li>)}</ul></div>}
+          {coreLines && coreLines.length > 0 && <div><strong>Noted by Pandesh in the answer</strong><ul style={{ fontSize: '12px' }}>{coreLines.map((l) => <li key={l}>{l}</li>)}</ul></div>}
           <div className="meta-row">
             <span>Model: {[e.model, e.provider].filter(Boolean).join(' · ') || '—'}</span>
             <span>Time: {durationWords(e.durationMs) || '—'}</span>

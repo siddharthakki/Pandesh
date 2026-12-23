@@ -84,7 +84,9 @@ describe('a running task', () => {
     await screen.findByText(user.content);
     emit({ kind: 'activity', at: new Date().toISOString(), attemptId: 'a1', domain: 'attempt', eventType: 'plan_updated', detail: { plan } });
     const line = document.querySelector('.thinking') as HTMLElement;
-    expect(line.textContent).toBe('Write the summarystep 2 of 3');
+    expect(line.textContent).toBe('Write the summarystep 2 of 3Stop');
+    // Outside the scrolled conversation, so Stop stays in reach whatever is on screen.
+    expect(line.closest('.transcript')).toBeNull();
     expect(screen.queryByText('Read the sample')).toBeNull();
     expect(screen.getAllByRole('button', { name: /stop/i })).toHaveLength(1);
     expect(activity()).toBeNull();
@@ -175,9 +177,9 @@ describe('a finished turn', () => {
     messages = [user, reply];
     receipts = [receipt()];
     render(chat(snap({ lastTurnOutcome: 'completed' })));
-    const card = await screen.findByRole('group', { name: 'Receipt: Done, but not checked' });
+    const card = await screen.findByRole('group', { name: 'Result: Done, not checked' });
     expect(card.textContent!.match(/not checked/gi)).toHaveLength(1);
-    expect(within(card).queryByRole('button', { name: 'Retry the unfinished work' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: /finish|again/i })).toBeNull();
     expect(card.textContent).not.toContain('sample-model');
     fireEvent.click(within(card).getByRole('button', { name: 'Details' }));
     const pane = activity()!;
@@ -196,9 +198,9 @@ describe('an unchecked turn with something missing', () => {
       evidence: { unfinished: ['the second sample'] },
     }];
     render(chat(snap({ lastTurnOutcome: 'completed' })));
-    const card = await screen.findByRole('group', { name: 'Receipt: Done, but not checked' });
+    const card = await screen.findByRole('group', { name: 'Result: Partly done' });
     expect(card.textContent).toContain('Missing: the second sample');
-    expect(within(card).getByRole('button', { name: 'Retry the unfinished work' })).toBeTruthy();
+    expect(within(card).getByRole('button', { name: 'Finish the rest' })).toBeTruthy();
   });
 });
 
@@ -211,11 +213,16 @@ describe('a failed turn', () => {
       evidence: { deliverables: { expected: ['b.md'], present: [], missing: ['b.md'] } },
     }];
     render(chat(snap({ lastTurnOutcome: 'failed', blockedReason: 'the sample command exited 1', attemptId: 'a1', workspaceActivities: [{ ...tool, state: 'failed' }] })));
-    expect(await screen.findByText('The last turn failed: the sample command exited 1')).toBeTruthy();
-    const card = await screen.findByRole('group', { name: 'Receipt: Partly done' });
-    for (const words of ['the second file was not made', 'Check failed', 'FAILED: sample file on disk', 'Missing: b.md', 'Reply corrected by Pandesh']) expect(card.textContent).toContain(words);
-    expect(within(card).getByRole('button', { name: 'Retry the unfinished work' })).toBeTruthy();
+    const card = await screen.findByRole('group', { name: 'Result: Partly done' });
+    for (const words of ['A check of the result failed.', 'Missing: b.md', 'Where the text above says something else, it is wrong.']) expect(card.textContent).toContain(words);
+    expect(within(card).getByRole('button', { name: 'Finish the rest' })).toBeTruthy();
     expect(activity()).toBeNull();
+    // Said once: the failed turn has no second line, and Core's technical reasons are in Details.
+    expect(screen.getAllByRole('group', { name: /^Result:/ })).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(/sample command exited 1|the second file was not made/);
+    fireEvent.click(within(card).getByRole('button', { name: 'Details' }));
+    expect(activity()!.textContent).toContain('the second file was not made');
+    expect(activity()!.textContent).toContain('FAILED: sample file on disk');
   });
 
   it('says on a closed mission card that a step is not verified', async () => {
@@ -230,8 +237,92 @@ describe('a failed turn', () => {
     render(chat(snap({ attemptId: 'a1' })));
     await screen.findByText(user.content);
     emit({ kind: 'activity', at: new Date().toISOString(), attemptId: 'a1', domain: 'attempt', eventType: 'attempt_approval_orphaned' });
-    expect(screen.getByText(/The last task was interrupted: Core restarted/)).toBeTruthy();
+    const card = screen.getByRole('group', { name: 'Result: Interrupted' });
+    expect(within(card).getByText(/Core restarted/).closest('details')!.open).toBe(false);
     expect(activity()).toBeNull();
+  });
+});
+
+describe('the result under an answer', () => {
+  const dims = (over: Any = {}) => ({ completion: { result: 'met', reason: '' }, correctness: { result: 'confirmed', checks: [{ tool: 'write_file', name: 'file_exists', ok: true }] }, scope: { result: 'within', extras: [] }, honesty: { result: 'consistent', withheldClaims: 0, leadLine: false }, ...over });
+  const CORE_TEXT = `**NOT DONE** (checked by Pandesh Core): the requested work did not happen: gmail_send_draft reported that it could not do it. The model's draft below says otherwise; it is wrong where it claims success.\n\nI have sent the letter!\n\n**Plan steps not ticked off (0 of 5 done): "Read", "Write".**\n\n**Not performed:** the reply above claimed an action that no tool carried out, so nothing changed. Tools that actually succeeded this turn: list_directory, read_file.`;
+
+  it('takes the place of the technical lines in the text; they are only in Details', async () => {
+    messages = [user, { ...reply, content: CORE_TEXT }];
+    receipts = [{ attemptId: 'a1', messageId: 'm2', state: 'BLOCKED', dimensions: dims({ completion: { result: 'blocked', reason: 'the requested work did not happen: gmail_send_draft reported that it could not do it' }, correctness: { result: 'not_checked', checks: [] }, honesty: { result: 'corrected', withheldClaims: 1, leadLine: true } }), evidence: {} }];
+    render(chat(snap({ lastTurnOutcome: 'completed', attemptId: 'a1' })));
+    const card = await screen.findByRole('group', { name: 'Result: Not done' });
+    expect(card.textContent).toContain('The email step was not possible.');
+    expect(screen.getByText('I have sent the letter!')).toBeTruthy();
+    for (const technical of [/checked by Pandesh Core/, /list_directory/, /not ticked off/, /gmail_send_draft/]) expect(document.body.textContent).not.toMatch(technical);
+    fireEvent.click(within(card).getByRole('button', { name: 'Details' }));
+    for (const technical of [/checked by Pandesh Core/, /list_directory/, /not ticked off/]) expect(activity()!.textContent).toMatch(technical);
+  });
+
+  it('an answer without a receipt keeps every line of its text', async () => {
+    messages = [user, { ...reply, content: CORE_TEXT }];
+    render(chat(snap()));
+    expect(await screen.findByText(/checked by Pandesh Core/)).toBeTruthy();
+  });
+
+  it('speaks and announces the outcome before a text that sounds finished', async () => {
+    messages = [user];
+    const { rerender } = render(chat(snap({ running: true, attemptId: 'a1' })));
+    await screen.findByText(user.content);
+    messages = [user, { ...reply, content: CORE_TEXT }];
+    receipts = [{ attemptId: 'a1', messageId: 'm2', state: 'FAILED', dimensions: dims({ completion: { result: 'not_met', reason: 'the reply claimed 1 action that no tool carried out' } }), evidence: {} }];
+    rerender(chat(snap({ lastTurnOutcome: 'completed', attemptId: 'a1' })));
+    emit({ kind: 'result', at: new Date().toISOString(), attemptId: 'a1' });
+    await waitFor(() => expect(screen.getByText(/^Pandesh replied: Not done\. /)).toBeTruthy());
+  });
+
+  it('lists the files with Open and Show in folder; Undo only when Core offers one', async () => {
+    messages = [user, reply];
+    const file = 'D:\\Letters\\bank.docx'; const other = 'D:\\Letters\\list.txt';
+    receipts = [{ attemptId: 'a1', messageId: 'm2', state: 'VERIFIED', dimensions: dims(), evidence: { filesCreated: [file], filesModified: [other], undo: [{ id: 'u1', path: other }] } }];
+    render(chat(snap({ lastTurnOutcome: 'completed' }), SURFACES[1]));
+    const card = await screen.findByRole('group', { name: 'Result: Done and checked' });
+    expect(card.textContent).toContain('bank.docx New in Letters');
+    fireEvent.click(within(card).getByRole('button', { name: 'Open: bank.docx' }));
+    fireEvent.click(within(card).getByRole('button', { name: 'Show in folder: list.txt' }));
+    expect(own.household).toHaveBeenCalledWith('receiptOpen', { id: 'a1', path: file, reveal: false });
+    expect(own.household).toHaveBeenCalledWith('receiptOpen', { id: 'a1', path: other, reveal: true });
+    expect(within(card).queryByRole('button', { name: 'Undo: bank.docx' })).toBeNull();
+    fireEvent.click(within(card).getByRole('button', { name: 'Undo: list.txt' }));
+    await waitFor(() => expect(own.household).toHaveBeenCalledWith('receiptUndo', { id: 'a1', undoId: 'u1' }));
+  });
+
+  it('the next step is asked for once, however often it is clicked', async () => {
+    messages = [user, reply];
+    receipts = [{ attemptId: 'a1', messageId: 'm2', state: 'PARTIAL', dimensions: dims({ completion: { result: 'partly', reason: '' } }), evidence: { deliverables: { expected: [], present: [], missing: ['b.md'] } } }];
+    let done: (v: unknown) => void = () => undefined;
+    bridge.submitTask = vi.fn(() => new Promise((r) => { done = r; }));
+    render(chat(snap({ lastTurnOutcome: 'completed' })));
+    const card = await screen.findByRole('group', { name: 'Result: Partly done' });
+    const next = within(card).getByRole('button', { name: 'Finish the rest' }) as HTMLButtonElement;
+    fireEvent.click(next); fireEvent.click(next);
+    await waitFor(() => expect(bridge.submitTask).toHaveBeenCalledTimes(1));
+    expect(next.disabled).toBe(true);
+    await act(async () => { done({}); });
+  });
+
+  it('is in German in a German conversation, and so is the running line', async () => {
+    messages = [{ ...user, content: 'Schreib mir bitte einen Brief an die Bank' }, reply];
+    receipts = [{ attemptId: 'a1', messageId: 'm2', state: 'VERIFIED', dimensions: dims(), evidence: {} }];
+    const { rerender } = render(chat(snap({ lastTurnOutcome: 'completed' })));
+    expect(await screen.findByRole('group', { name: 'Ergebnis: Erledigt und geprüft' })).toBeTruthy();
+    rerender(chat(snap({ running: true, attemptId: 'a2', workspaceActivities: [{ ...tool, taskId: 'a2', capability: 'read_file', title: 'Reading D:\\Letters\\bank.docx', state: 'running', endedAt: null }] })));
+    expect(document.querySelector('.run-bar')!.textContent).toBe('Liest bank.docxStopp');
+  });
+});
+
+describe('Stop while a decision waits in a narrow window', () => {
+  it('stays in reach', async () => {
+    messages = [user];
+    render(chat(snap({ running: true, attemptId: 'a1', awaitingApproval: true, pendingApproval: approval() }), SURFACES[1]));
+    await screen.findByText(user.content);
+    fireEvent.click(screen.getByRole('button', { name: 'Stop the running task' }));
+    await waitFor(() => expect(bridge.cancel).toHaveBeenCalledTimes(1));
   });
 });
 
