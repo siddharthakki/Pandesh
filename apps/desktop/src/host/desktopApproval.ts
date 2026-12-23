@@ -160,9 +160,12 @@ Only files in your workspace or a site running on this computer can be opened th
       const name = firstString(s.name);
       const text = firstString(s.text);
       const keys = Array.isArray(s.keys) ? (s.keys as unknown[]).map(String).join('+') : firstString(s.key);
-      return `${i + 1}. ${String(s.action ?? '')}${name ? ` "${name}"` : ''}${text ? ` ${JSON.stringify(text.slice(0, 120))}` : ''}${keys ? ` ${keys}` : ''}`;
+      const place = [s.all === true && firstString(s.find) ? ' every' : '', ...(['find', 'after', 'before'] as const).map((k) => (firstString(s[k]) ? `${k === 'find' ? '' : ` ${k}`} ${JSON.stringify(firstString(s[k])!.slice(0, 120))}` : ''))].join('');
+      return `${i + 1}. ${String(s.action ?? '')}${name ? ` "${name}"` : ''}${place}${text ? `${firstString(s.find) ? ' by' : ''} ${JSON.stringify(text.slice(0, 120))}` : ''}${keys ? ` ${keys}` : ''}`;
     }) : [];
-    return bound(`${firstString(args.summary) ?? `Pandesh will act in ${app}.`}\n\nIn ${app}, step by step:\n${steps.join('\n')}`);
+    // First, so that a long list of steps cannot push it off the card.
+    const lost = Array.isArray(args.replaces) && args.replaces.length ? `THIS REPLACES A FILE THAT IS THERE. What it holds now is lost:\n${(args.replaces as unknown[]).map(String).join('\n')}\n\n` : '';
+    return bound(`${lost}${firstString(args.summary) ?? `Pandesh will act in ${app}.`}\n\nIn ${app}, step by step:\n${steps.join('\n')}`);
   }
   if (action.toolName === 'browser_decline_cookies') {
     const page = firstString(args.page) ?? '(this page)';

@@ -38,111 +38,31 @@
           "app": "explorer",
           "steps": [
             {
-              "action": "click",
-              "name": "New"
-            },
-            {
-              "action": "click",
-              "role": "menuitem",
-              "name": "Folder"
-            },
-            {
-              "action": "rename",
-              "name": "New folder",
+              "action": "new_folder",
               "text": "pictures"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "explorer",
-          "steps": [
-            {
-              "action": "click",
-              "name": "New"
             },
             {
-              "action": "click",
-              "role": "menuitem",
-              "name": "Folder"
-            },
-            {
-              "action": "rename",
-              "name": "New folder",
+              "action": "new_folder",
               "text": "documents"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "explorer",
-          "steps": [
-            {
-              "action": "click",
-              "name": "New"
             },
             {
-              "action": "click",
-              "role": "menuitem",
-              "name": "Folder"
-            },
-            {
-              "action": "rename",
-              "name": "New folder",
+              "action": "new_folder",
               "text": "tables"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "explorer",
-          "steps": [
+            },
             {
               "action": "move_to",
-              "name": "beach.jpg",
+              "name": "*.jpg",
               "text": "{{workspace}}\\pictures"
             },
             {
               "action": "move_to",
-              "name": "cat.jpg",
-              "text": "{{workspace}}\\pictures"
+              "name": "*.docx",
+              "text": "documents"
             },
             {
               "action": "move_to",
-              "name": "letter.docx",
-              "text": "{{workspace}}\\documents"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "explorer",
-          "steps": [
-            {
-              "action": "move_to",
-              "name": "plan.docx",
-              "text": "{{workspace}}\\documents"
-            },
-            {
-              "action": "move_to",
-              "name": "costs.xlsx",
-              "text": "{{workspace}}\\tables"
+              "name": "*.xlsx",
+              "text": "tables"
             }
           ]
         }

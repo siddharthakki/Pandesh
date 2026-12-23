@@ -161,10 +161,10 @@ import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSo
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
-import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorChangedFiles, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
+import { FILE_STEPS, explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorChangedFiles, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { canonicalPath, earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
-import { asksToChangeAFile, proofFor, targetStillUnchanged, watchFiles, type ProofContext } from './fileChangeProof';
+import { asksToChangeAFile, lostLines, proofFor, targetStillUnchanged, watchFiles, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
@@ -7664,7 +7664,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (asksAboutOfficeFile(requestText)) addTurnFact('OFFICE FILE: read_file opens .xlsx, .xlsm and .docx files itself (every sheet, values and formulas), also outside the selected folder. Call it with the path from the request, then answer from what it returns.');
     if (!cloudTarget && availableToolNames.has('operate_draw') && /\bpaint\b/i.test(requestText) && /\b(?:draw|sketch)\b/i.test(requestText)) addTurnFact('PAINT DRAWING: draw with operate_draw {app: "paint", strokes}: each stroke is a list of [x, y] points in PERCENT of the canvas, drawn as connected lines (a square = [[30,60],[70,60],[70,90],[30,90],[30,60]], a roof = [[25,60],[50,35],[75,60]]). Do not click shape tools (they need a drag on the canvas that a click does not make). Then save with one operate_act step {action: "save_as", text: "<full path>.png"}.');
     // Chat runs 2026-12-13: "Use File Explorer: ... copy ... rename" was answered "I cannot use File Explorer" or done with file tools.
-    if (!cloudTarget && availableToolNames.has('operate_open_app') && explorerWorkOrdered(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: {action: "select", name: "<file>"} selects one file (a click would open it), click "Copy", {action: "open_folder", text: "<full path>"} goes to another folder, click "Paste", {action: "rename", name: "<file>", text: "<new name>"}. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
+    if (!cloudTarget && availableToolNames.has('operate_open_app') && explorerWorkOrdered(requestText)) addTurnFact('FILE EXPLORER WORK: the user wants this done in File Explorer, where they can see it, and Pandesh can: operate_open_app {app: "explorer", folder: "<full path>"} opens a File Explorer window on that folder; operate_read {app: "explorer"} lists its files; operate_act {app: "explorer"} steps: ' + FILE_STEPS + '. Do not use copy_file or move_file for it, and do not say you cannot use File Explorer.');
     if (tools.some((t) => t.name === 'update_plan') && multiStepRequest(requestText)) addTurnFact(`SEVERAL STEPS: this request has ${multiStepRequest(requestText)} distinct steps. Call update_plan FIRST with one short step per part, then advance it as each part is done. The person watches the list.`);
     if (suppliesItsOwnData(requestText)) addTurnFact("DATA IN THE MESSAGE: the items, figures or text to work on are written in the user's message itself. Use exactly those. Do not look anything up with a tool and do not replace them with the user's stored tasks, files, mail or calendar.");
     if (needsStepwiseWorking(requestText)) addTurnFact('WORKING: this is a multi-step calculation or puzzle. Work through it step by step first and give the final number last, even if the user asks for just the number; a number given before the working is usually wrong.');
@@ -9590,6 +9590,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const made = [...new Set(filesWritten(toolCallsRecorded, selectedWorkspace))].filter((f) => fs.existsSync(f));
       return made.length === 1 ? made[0] : null;
     };
+    const fileProof = (): ProofContext | null => {
+      if ((requestKind !== 'action' && !asksToChangeAFile(requestText)) || signal?.aborted || predecessorChain(db, attemptId).length) return null;
+      const at = (p: unknown) => (typeof p === 'string' && p.trim() && p.length < 500 && (selectedWorkspace || path.isAbsolute(p)) ? [path.resolve(selectedWorkspace ?? '.', p.trim())] : []);
+      const written = toolCallsRecorded.filter((t) => t.tool === 'write_file' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError).flatMap((t) => at((t.args as { filePath?: string } | undefined)?.filePath));
+      const touched = toolCallsRecorded.flatMap((t) => Object.entries((t.args ?? {}) as Record<string, unknown>).filter(([k]) => /path|file|output|^to$|dest/i.test(k)).flatMap(([, v]) => at(v)));
+      return { watched: watchedFiles, workspace: selectedWorkspace, turnStartMs: startTime, conversationId, confirmed: [...written, ...movedThisTurn], touched };
+    };
+    const filesLost = () => { const p = fileProof(); return p ? lostLines(requestText, p) : null; };
     const lookNow = async (): Promise<TurnNow> => {
       const local = cloudTarget ? null : selectedWorkspace; // what is on this PC is not told to a cloud model
       const writes = missionStartedThisTurn || Boolean(planNeverStarted) || agentScope?.agentId === 'reviewer';
@@ -9613,7 +9621,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           ...unfinishedRequestedSteps(requestText, finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool), tools.some((t) => t.name === 'write_file'), toOpen() !== null),
           ...(problems.length ? [`your reply suggests commands that cannot work as written (${problems.join('; ')}); give commands that do work, checked against the files`] : []),
         ] : [],
-        plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText) : [], tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
+        plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText) : [], lost: local && didRealWork() ? filesLost() : null, tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
         claimedFiles: local ? claimedButMissing(finalReply, toolCallsRecorded, local) : [], pages,
       };
     };
@@ -10014,13 +10022,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
     /** The disk's own word about files, for a request to do something. Not for a continued attempt: its predecessor may have made the change. */
-    const fileProof = (): ProofContext | null => {
-      if ((requestKind !== 'action' && !asksToChangeAFile(requestText)) || signal?.aborted || predecessorChain(db, attemptId).length) return null;
-      const at = (p: unknown) => (typeof p === 'string' && p.trim() && p.length < 500 && (selectedWorkspace || path.isAbsolute(p)) ? [path.resolve(selectedWorkspace ?? '.', p.trim())] : []);
-      const written = toolCallsRecorded.filter((t) => t.tool === 'write_file' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError).flatMap((t) => at((t.args as { filePath?: string } | undefined)?.filePath));
-      const touched = toolCallsRecorded.flatMap((t) => Object.entries((t.args ?? {}) as Record<string, unknown>).filter(([k]) => /path|file|output|^to$|dest/i.test(k)).flatMap(([, v]) => at(v)));
-      return { watched: watchedFiles, workspace: selectedWorkspace, turnStartMs: startTime, conversationId, confirmed: [...written, ...movedThisTurn], touched };
-    };
     const filesNotChanged = new Set<string>();
     let testsVerified = false;
     const withheldKinds = new Set<string>();

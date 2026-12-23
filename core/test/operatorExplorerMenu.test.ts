@@ -33,7 +33,7 @@ function explorer(opts: { selected?: string[]; opens?: boolean } = {}) {
 describe('a right-click in Pandesh\'s own File Explorer window', () => {
   it('opens the menu of the file alone and says what is in it', async () => {
     const e = explorer({ selected: ['b.txt'] }); const r = await e.act({ action: 'right-click', name: 'trip' });
-    expect(r.output).toMatch(/done: right-click "trip"; its menu is open: "Compress to\.\.\.", "Delete"\. Click one/);
+    expect(r.output).toMatch(/1\. right-click "trip" \(its menu is open: "Compress to\.\.\.", "Delete"\. Click one/);
     expect(e.did).toEqual(['only trip', 'right_click trip']);
   }, 20_000);
   it('is refused for what is not there, and Delete in the menu is refused as anywhere', async () => {

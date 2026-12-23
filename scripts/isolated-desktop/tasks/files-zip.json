@@ -35,46 +35,11 @@
           "app": "explorer",
           "steps": [
             {
-              "action": "select",
-              "name": "trip"
+              "action": "zip",
+              "name": "trip",
+              "text": "trip.zip"
             }
           ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "explorer",
-          "steps": [
-            {
-              "action": "click",
-              "name": "More options"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "explorer",
-          "steps": [
-            {
-              "action": "click",
-              "name": "Compress to ZIP file"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_read",
-        "args": {
-          "app": "explorer"
         }
       }
     },

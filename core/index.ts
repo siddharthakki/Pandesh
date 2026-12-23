@@ -115,6 +115,9 @@ import { activeCompanionDeviceCount } from './domain/companionSync';
 import { listHouseholdRoutines } from './domain/householdRoutines';
 import { companionController } from './api/companionServer';
 import type { ToolExecutionResult } from './runtime/toolRunner';
+import { lastAsked } from './runtime/pictures/newPicture';
+import { predecessorChain } from './runtime/replayGuard';
+import { DbStepStore } from './runtime/toolSteps';
 
 /**
  * Acceptance-only escape hatch: when set, the GitHub capability shells out
@@ -422,7 +425,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     .register(createPictureEditAdapter({ db, dataDir, inspectImage: createLocalVisionInspector(), services: { find: (match: RegExp) => findRegisteredService(sharedProjectPortsController(dataDir), match), start: (id: string) => sharedProjectPortsController(dataDir).start(id) } }))
     .register(createBrowserCapabilityAdapter({ browserBin: resolveHostBrowserBin(), db, previewDir: path.join(dataDir, 'activity-previews', 'browser'), dataDir }))
     .register(createComputerUseCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
-    .register(createOperatorCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
+    .register(createOperatorCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector(), lastAsked: (conversation) => lastAsked(db, conversation), stepStore: (attemptId) => new DbStepStore(db, [attemptId, ...predecessorChain(db, attemptId)]) }))
     .register(createHermesSkillCapabilityAdapter())
     .register(createWeatherCapabilityAdapter())
     .register(n8n)

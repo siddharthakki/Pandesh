@@ -11,8 +11,10 @@
  * important first, with the person's own words. At most two such rounds, and the second only when the first changed something: another
  * reply alone is not progress. The words of the model settle nothing; a finding is gone when the records say so.
  */
+import * as path from 'node:path';
 import { announcesNextStep } from './continuePush';
 import type { LedgerResult } from './deliverableLedger';
+import { asksToChangeAFile } from './fileChangeProof';
 import { namePlaces, type Leftover } from './folderLook';
 import { hardToReadIn } from './pageContrast';
 import type { PlanItem } from './turnPlan';
@@ -56,6 +58,8 @@ export interface TurnNow {
   steps: readonly string[];
   plan: readonly PlanItem[];
   leftovers: readonly Leftover[];
+  /** A file the request only adds to, and the lines it held before and holds no more. */
+  lost: { file: string; lines: string[] } | null;
   tasks: readonly string[];
   claimedFiles: readonly string[];
   pages: readonly RunPage[];
@@ -81,6 +85,7 @@ const lastPart = (reply: string): string => reply.trim().split(/\n\s*\n/).pop() 
 function notDone(t: TurnNow): { reason: string; say: string } | null {
   if (t.theOne) return { reason: 'asked_which_file', say: `Do not ask which file: the open folder has exactly one ${t.theOne.what}, ${t.theOne.file}, so that is the one meant. Read it and carry out the request on it.` };
   if (t.openFolder) return { reason: 'asked_which_folder', say: `Do not ask which folder: the folder "${t.openFolder}" is open, so that is the one meant, for reading and for what you make. Carry out the request there.` };
+  if (!actedAtAll(t) && !t.settledOtherwise && askedToProceed(t.reply) && asksToChangeAFile(t.requestText)) return { reason: 'asked_to_proceed', say: 'The user already asked for this, so do not ask whether to proceed. Do it now; Pandesh shows a card for any step that needs approval.' };
   if (t.incomplete) return succeeded(t.calls).some((c) => !RECORDS.test(c.tool) && !/^(?:resolve_time|get_system_info)$/.test(c.tool)) ? null
     : { reason: 'no_reply', say: 'There is no answer yet, and nothing was done. Carry out the request with your tools, or answer it.' };
   if (t.claimsWithoutTool) return { reason: 'said_done_without_a_tool', say: 'Your reply says it was done, but you called no tool, so nothing has happened. Call the tool that does it.' };
@@ -135,6 +140,10 @@ export const CHECKS: readonly Check[] = [
   {
     id: 'old_value_left', acts: true,
     look: (t) => (t.leftovers.length ? { say: `A value you replaced still stands in ${namePlaces([...t.leftovers])}. Replace it there too with write_file (find and replace), unless it means something else there.`, tools: ['write_file'] } : null),
+  },
+  {
+    id: 'lines_lost', acts: true,
+    look: (t) => (t.lost ? { say: `${path.basename(t.lost.file)} no longer holds what was in it before: ${t.lost.lines.slice(0, 20).map((l) => `"${l.slice(0, 200)}"`).join(', ')}. The request only adds to it: put these lines back where they were and keep what you added.`, facts: [path.basename(t.lost.file)], tools: ['write_file', 'edit_file', 'read_file'] } : null),
   },
   {
     id: 'tasks_not_stored', acts: true,

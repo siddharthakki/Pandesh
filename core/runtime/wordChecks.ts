@@ -8,7 +8,7 @@ import { ABOUT_CHECKING, withholdUnsupportedActionClaims, type ActionClaimOption
 import { checkStatedTotals } from './arithmeticCheck';
 import { correctWeekdayDates } from './dateConsistency';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
-import { changesTheFile, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
+import { changesTheFile, lostLines, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { withholdOutwardClaims, type OutwardFacts } from './outwardClaims';
 import { extractToolResultText } from './replyReading';
 import type { TurnStatus } from '../shared/receiptView';
@@ -63,6 +63,13 @@ const ROWS: readonly Row[] = [
     if (!f.files || f.textOnly) return null;
     const x = withholdUnprovenFileChanges(r, f.files, { onlyFiles: completed(f).every((t) => FILE_TOOLS.test(t.tool)), changeAsked: changesTheFile(f.requestText, f.files.watched) });
     return x.withheld.length ? { text: x.text, event: 'file_change_claims_withheld', facts: { files: x.files, withheld: x.withheld }, kinds: x.withheld.map(() => 'file_unchanged'), files: x.files.map((p) => path.basename(p)) } : null;
+  },
+  // A file that was only to be added to lost what it held.
+  (r, f) => {
+    const gone = f.files ? lostLines(f.requestText, f.files) : null;
+    if (!gone) return null;
+    const more = gone.lines.length - 5;
+    return { text: r, event: 'file_content_lost', facts: { file: gone.file, lines: gone.lines.length }, kinds: ['file_unchanged'], note: `[Not right: ${path.basename(gone.file)} no longer holds what was in it before: ${gone.lines.slice(0, 5).map((l) => `"${l.slice(0, 100)}"`).join(', ')}${more > 0 ? ` and ${more} more lines` : ''}. This was not asked for.]` };
   },
   // "I have emailed it": only the proof of the tool that sent it counts.
   (r, f) => { const x = withholdOutwardClaims(r, f.outward); return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld }, kinds: x.withheld.map(() => 'outward') } : null; },

@@ -10,9 +10,24 @@ import { createPiHarness, type PiHarness } from './support/piHarness';
 
 const now = (over: Partial<TurnNow> = {}): TurnNow => ({
   requestText: 'Write the plan to plan.md', reply: 'All good.', incomplete: false, calls: [], offers: () => true, kind: 'action', actionWanted: true, makes: true, didWork: false,
-  settledOtherwise: false, claimsWithoutTool: false, theOne: null, openFolder: null, evidence: [], deliverables: null, heldWrite: false, steps: [], plan: [], leftovers: [], tasks: [], claimedFiles: [], pages: [], ...over,
+  settledOtherwise: false, claimsWithoutTool: false, theOne: null, openFolder: null, evidence: [], deliverables: null, heldWrite: false, steps: [], plan: [], leftovers: [], lost: null, tasks: [], claimedFiles: [], pages: [], ...over,
 });
 const missing = { expected: ['plan.md'], missing: ['plan.md'], present: [] };
+describe('an order is work until it is done', () => {
+  it.each(['Pack the folder trip into trip.zip.', 'Add the line "Tea" to list.txt.', 'Lösche die Datei alt.txt.'])('"Should I proceed?" with nothing begun is a finding: %s', (requestText) => {
+    expect(findings(now({ requestText, actionWanted: true, reply: 'Here is my plan. Should I proceed with this plan?' })).map((f) => f.reason)).toEqual(['asked_to_proceed']);
+  });
+  it('but not when a rule or the person stopped it, or the message is a question', () => {
+    const reply = 'Here is my plan. Should I proceed with this plan?';
+    expect(findings(now({ requestText: 'Pack the folder trip into trip.zip.', actionWanted: true, settledOtherwise: true, reply }))).toEqual([]);
+    expect(findings(now({ requestText: 'What is a ZIP file?', kind: 'answer', actionWanted: false, reply }))).toEqual([]);
+  });
+  it('lines a file lost are named, so that they can be put back', () => {
+    const [f] = findings(now({ kind: 'answer', requestText: 'Add a line to pay.txt.', actionWanted: true, lost: { file: 'C:/x/pay.txt', lines: ['Rent: 900'] } }));
+    expect(f.id).toBe('lines_lost'); expect(f.say).toContain('"Rent: 900"');
+  });
+});
+
 const ids = (t: TurnNow) => findings(t).map((f) => f.id);
 const wrote = (file: string): Call => ({ tool: 'write_file', args: { filePath: file }, status: 'completed', result: { content: [{ type: 'text', text: 'ok' }] } });
 

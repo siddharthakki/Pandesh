@@ -163,12 +163,12 @@ describe('steps described by their look', () => {
  * A fake cua-driver for one app window (pid 5150, window 88, 800x600 at screen 100,50). Its captures are real PNG files: a red
  * square at (400, 300) before the click; after a click the square turns blue (or, with opts.dialog, a dialog window opens).
  */
-function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: boolean; ignoresBackground?: boolean; uiaButton?: boolean; uiaLabel?: string } = {}) {
+function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: boolean; ignoresBackground?: boolean; uiaButton?: boolean; uiaLabel?: string; captureGone?: 'same' | 'changed' } = {}) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const win = { window_id: 88, pid: 5150, app_name: 'CustomApp.exe', title: 'Untitled - CustomApp', z_index: 3, bounds: { x: 100, y: 50, width: 800, height: 600 } };
   const dlg = { window_id: 99, pid: 5150, app_name: 'CustomApp.exe', title: 'CustomApp', z_index: 5, bounds: { x: 300, y: 200, width: 300, height: 150 } };
   const cover = { window_id: 7, pid: 1, app_name: 'Other.exe', title: 'Someone else', z_index: 9, bounds: { x: 450, y: 300, width: 200, height: 200 } };
-  let launched = false; let clicked = false;
+  let launched = false; let clicked = false; let gone = 0;
   return {
     calls,
     stop: () => undefined,
@@ -182,7 +182,7 @@ function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: 
       }
       if (name === 'get_window_state') {
         if (typeof args.screenshot_out_file === 'string') {
-          const pic = Number(args.window_id) === 99 ? picture(300, 150, []) : picture(800, 600, [[394, 294, 12, clicked ? BLUE : RED]]);
+          const pic = Number(args.window_id) === 99 ? picture(300, 150, []) : picture(800, 600, [[394, 294, 12, clicked || gone > 1 ? BLUE : RED]]);
           fs.writeFileSync(args.screenshot_out_file, encodePng(pic));
           return { text: '', structured: { screenshot_width: pic.width, screenshot_height: pic.height, window_bounds: Number(args.window_id) === 99 ? dlg.bounds : win.bounds, capture_id: `cap${calls.length}` }, isError: false };
         }
@@ -192,6 +192,7 @@ function visualDriver(opts: { covered?: boolean; dialog?: boolean; noSuchName?: 
       if (name === 'run_steps') {
         const step = (args.steps as Array<{ tool: string; args: Record<string, unknown> }>)[0];
         if (step.tool === 'click' && step.args.name && opts.noSuchName) return { text: '', structured: { ok: false, steps: [{ index: 0, ok: false, message: `no element "${String(step.args.name)}" in window 88` }] }, isError: false };
+        if (opts.captureGone && !gone) { gone = opts.captureGone === 'changed' ? 2 : 1; return { text: '', structured: { ok: false, steps: [{ index: 0, ok: false, message: 'capture id is unknown' }] }, isError: false }; }
         if (step.tool === 'click' && step.args.element_token) clicked = true;
         if (step.tool === 'click' && step.args.x !== undefined && (!opts.ignoresBackground || step.args.delivery_mode === 'foreground')) clicked = true;
         return { text: '', structured: { ok: true, steps: [{ index: 0, ok: true }] }, isError: false };
@@ -211,6 +212,15 @@ async function opened(opts: Parameters<typeof visualDriver>[0] = {}, inspect: Im
 const clicks = (d: ReturnType<typeof visualDriver>) => d.calls.filter((c) => c.name === 'run_steps' && (c.args.steps as Array<{ tool: string; args: Record<string, unknown> }>)[0].tool === 'click' && (c.args.steps as Array<{ args: Record<string, unknown> }>)[0].args.x !== undefined);
 
 describe('operate_act: capture, look, click inside the authorized window, look again', () => {
+  it('a capture the driver no longer knows is taken again, and clicked only when the window looks the same', async () => {
+    const step = { app: 'customapp', steps: [{ action: 'click', look: 'the red square on the canvas' }] };
+    const same = await opened({ captureGone: 'same' }); expect((await same.a.run(call('operate_act', step), ctx)).status).toBe('succeeded');
+    const ids = clicks(same.d).map((c) => (c.args.steps as Array<{ args: { capture_id?: string } }>)[0].args.capture_id);
+    expect(ids).toHaveLength(2); expect(ids[0]).not.toBe(ids[1]);
+    const other = await opened({ captureGone: 'changed' }); const r = await other.a.run(call('operate_act', step), ctx);
+    expect(r.status).toBe('failed'); expect(r.output).toMatch(/the window changed while it was being looked at; nothing was clicked/); expect(clicks(other.d)).toHaveLength(1);
+  });
+
   it('clicks the spot the vision model found, in that window, and verifies it on a fresh capture', async () => {
     const { a, d } = await opened();
     const r = await a.run(call('operate_act', { app: 'customapp', steps: [{ action: 'click', look: 'the red square on the canvas', expect: 'the square is selected' }] }), ctx);

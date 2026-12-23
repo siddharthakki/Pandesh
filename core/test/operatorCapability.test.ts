@@ -46,7 +46,7 @@ describe('drawing in Paint (owner run 2026-12-03)', () => {
     await a.run({ id: 'o', name: 'operate_open_app', arguments: { app: 'paint' } } as never, { correlationId: 'pt' } as never);
     for (const name of ['Rectangle', 'Untitled - Paint']) {
       const r = await a.run({ id: 'c', name: 'operate_act', arguments: { app: 'paint', steps: [{ action: 'click', name, role: 'ListItem' }] } } as never, { correlationId: 'pt' } as never);
-      expect(r.output).toMatch(new RegExp(`done: click "${name}"`));
+      expect(r.output).toMatch(new RegExp(`1\\. click "${name}"`));
       expect(r.output).toMatch(/draws nothing by itself\. To draw, use operate_draw/);
     }
     // Another app is not given Paint advice.
@@ -551,7 +551,7 @@ describe('Stop and Pause (operator control)', () => {
     const { a, c } = await openNotepad(d, control, 'stop-2');
     const r = await a.run(call('operate_act', { app: 'notepad', steps: [{ action: 'type', text: 'one' }, { action: 'type', text: 'two' }] }), c);
     expect(r.status).toBe('failed');
-    expect(r.output).toMatch(/STOPPED: stopped by the user/);
+    expect(r.output).toMatch(/stopped by the user/);
     expect(runSteps(d)).toHaveLength(1);
     expect(d.calls.filter((x) => x.name === 'press_key')).toHaveLength(0);
   });
@@ -781,57 +781,30 @@ describe('clipboard (CU-4) and File Explorer copy_to / move_to', () => {
     fs.rmSync(ws, { recursive: true, force: true });
   });
 
-  it('renames only the file it was asked to, although the one renamed before is still selected (isolated desktop, 2026-12-23)', async () => {
+  it('renames only the file it was asked to, whatever is selected, without touching the window (isolated desktop, 2026-12-23)', async () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'op-ren-')); const src = path.join(ws, 'organize'); fs.mkdirSync(src);
     for (const n of ['a.txt', 'b.txt', 'c.txt']) fs.writeFileSync(path.join(src, n), n);
-    const d = explorerFake('organize - File Explorer');
-    let selected = ['a.txt'];
-    // As Explorer does it: the new name goes to every selected file.
-    const base = d.call;
-    d.call = async (name: string, args: Record<string, unknown>) => {
-      if (name === 'get_window_state') {
-        const elements = fs.readdirSync(src).sort().flatMap((n, i) => [{ element_index: i * 2, element_token: `item:${n}`, role: 'ListItem', label: n, value: n, selected: selected.includes(n) }, { element_index: i * 2 + 1, parent_index: i * 2, element_token: `edit:${n}`, role: 'Edit', label: 'Name' }]);
-        return { text: '', structured: { tree_markdown: '', elements }, isError: false } as never;
-      }
-      if (name === 'set_value') {
-        const target = String(args.element_token).slice(5); const all = [...new Set([...selected, target])]; const to = String(args.value);
-        all.forEach((n, i) => fs.renameSync(path.join(src, n), path.join(src, all.length === 1 ? to : to.replace('.txt', ` (${i + 1}).txt`))));
-        selected = all.length === 1 ? [to] : [];
-      }
-      return base(name, args);
-    };
-    const make = (only: boolean) => createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch, findExplorer: d.find, selectOnlyInExplorer: async (_h, n) => { if (only) selected = [n]; return only; } });
-    const steps = (from: string, to: string) => ({ app: 'explorer', steps: [{ action: 'rename', name: from, text: to }] });
-    const c = { cwd: ws, correlationId: 'ren' } as never;
-    const a = make(true); await a.run(call('operate_open_app', { app: 'explorer', folder: src }), c);
-    const r = await a.run(call('operate_act', steps('b.txt', 'b2.txt')), c);
-    expect(r.status, r.output).toBe('succeeded');
-    expect(fs.readdirSync(src).sort()).toEqual(['a.txt', 'b2.txt', 'c.txt']);
-    // When the selection cannot be narrowed, nothing is renamed at all. (A second window of the same pretend Explorer.)
-    selected = ['a.txt'];
-    const stuck = make(false);
-    d.hide();
-    await stuck.run(call('operate_open_app', { app: 'explorer', folder: src }), { cwd: ws, correlationId: 'ren2' } as never);
-    const n = await stuck.run(call('operate_act', steps('c.txt', 'c2.txt')), { cwd: ws, correlationId: 'ren2' } as never);
-    expect(n.output).toMatch(/"a.txt" would be renamed as well.*nothing was renamed/);
-    expect(fs.readdirSync(src).sort()).toEqual(['a.txt', 'b2.txt', 'c.txt']);
+    const d = explorerFake('organize - File Explorer'); const c = { cwd: ws, correlationId: 'ren' } as never;
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch, findExplorer: d.find });
+    await a.run(call('operate_open_app', { app: 'explorer', folder: src }), c); const before = d.calls.length;
+    const r = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'rename', name: 'b.txt', text: 'b2.txt' }] }), c);
+    expect(r.status, r.output).toBe('succeeded'); expect(fs.readdirSync(src).sort()).toEqual(['a.txt', 'b2.txt', 'c.txt']);
+    expect(d.calls.slice(before).some((x) => /set_value|press_key|run_steps|click/.test(x.name))).toBe(false);
     fs.rmSync(ws, { recursive: true, force: true });
   });
 
-  it('move_to and copy_to go through the shell file operation, are checked on disk, and never replace a file', async () => {
+  it('move_to and copy_to are done directly, are checked on disk, and never replace a file', async () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'op-move-'));
     const src = path.join(ws, 'organize'); fs.mkdirSync(path.join(src, 'text'), { recursive: true });
     fs.writeFileSync(path.join(src, 'a.txt'), 'alpha'); fs.writeFileSync(path.join(src, 'b.txt'), 'beta');
     fs.writeFileSync(path.join(src, 'text', 'b.txt'), 'already there');
     const d = explorerFake('organize - File Explorer');
-    const ops: string[] = [];
-    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch, findExplorer: d.find,
-      shellFileOp: async (op, source, dest) => { ops.push(`${op} ${path.basename(source)}`); if (op === 'move') fs.renameSync(source, path.join(dest, path.basename(source))); else fs.copyFileSync(source, path.join(dest, path.basename(source))); return true; } });
+    const a = createOperatorCapabilityAdapter({ driver: d, dataDir: ws, launchExplorer: d.launch, findExplorer: d.find });
     const c = { cwd: ws, correlationId: 'mv-1' } as never;
     expect((await a.run(call('operate_open_app', { app: 'explorer', folder: src }), c)).status).toBe('succeeded');
     const moved = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'move_to', name: 'a.txt', text: path.join(src, 'text') }] }), c);
     expect(moved.status).toBe('succeeded');
-    expect(moved.output).toMatch(/moved "a.txt".*clipboard was not used/);
+    expect(moved.output).toMatch(/"a.txt" moved to .*checked on disk/);
     expect(fs.readFileSync(path.join(src, 'text', 'a.txt'), 'utf8')).toBe('alpha');
     expect(fs.existsSync(path.join(src, 'a.txt'))).toBe(false);
     // A file of the same name in the destination is never replaced: refused before anything runs.
@@ -842,7 +815,6 @@ describe('clipboard (CU-4) and File Explorer copy_to / move_to', () => {
     // Outside the allowed folders: refused.
     const out = await a.run(call('operate_act', { app: 'explorer', steps: [{ action: 'copy_to', name: 'b.txt', text: os.tmpdir() }] }), c);
     expect(out.output).toMatch(/only inside/);
-    expect(ops).toEqual(['move a.txt']);
     fs.rmSync(ws, { recursive: true, force: true });
   });
 });

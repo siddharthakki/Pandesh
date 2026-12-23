@@ -91,3 +91,38 @@ describe('answers that are the result', () => {
     expect(t.outcome.state).toBe('verified');
   }, 60_000);
 });
+
+describe('an order is work until it is done (round of 23 Dec 2026)', () => {
+  it('"Should I proceed with this plan?" with nothing begun is sent back to work', async () => {
+    await start({ 'trip/a.txt': 'a' }, [
+      { tool: { name: 'update_plan', args: { items: [{ content: 'Open the folder', status: 'in_progress' }, { content: 'Pack it', status: 'pending' }] } } },
+      { text: 'Here is my plan: I open the folder and pack it with File Explorer. Should I proceed with this plan?' },
+      { tool: { name: 'operate_act', args: { app: 'explorer', steps: [{ action: 'click', name: 'ZIP File', role: 'menuitem' }] } } },
+      { text: 'I have created trip.zip in the same folder.' },
+    ], (ws) => { fs.writeFileSync(path.join(ws, 'trip.zip'), 'PK'); return 'done: click "ZIP File" (menuitem)'; });
+    const t = await h!.run('In File Explorer, pack the folder trip into a ZIP file called trip.zip in the same place. Keep the folder.');
+    expect(t.toolRows.map((r) => r.toolName)).toContain('operate_act');
+    expect(fs.existsSync(path.join(h!.workspace, 'trip.zip'))).toBe(true);
+    expect(t.reply).not.toMatch(/Should I proceed/);
+  }, 60_000);
+
+  it('a file that lost its old lines is said to have lost them', async () => {
+    await start({ 'payments.txt': 'Rent: 900.00 EUR\nPower: 80.00 EUR\n' }, [
+      { tool: { name: 'operate_send', args: { app: 'notepad++', steps: [{ action: 'save_as', text: 'payments.txt' }] } } },
+      { text: 'I added the line to payments.txt.' },
+    ], (ws) => { fs.writeFileSync(path.join(ws, 'payments.txt'), 'Invoice 2217: 412.50 EUR'); return `done: save as payments.txt\nSaved on disk by the app: ${path.join(ws, 'payments.txt')}`; });
+    const t = await h!.run('In Notepad++, add the line "Invoice 2217: 412.50 EUR" at the end of payments.txt and save the file.');
+    expect(t.reply).toMatch(/Not right: payments\.txt no longer holds/);
+    expect(t.outcome.state).not.toBe('done');
+  }, 60_000);
+
+  it('the text shown is the text the file holds, also when the file did change', async () => {
+    await start({ 'menu.txt': 'Monday: rice\n' }, [
+      { tool: { name: 'operate_send', args: { app: 'notepad++', steps: [{ action: 'hotkey', keys: ['ctrl', 's'] }] } } },
+      { text: 'I have updated menu.txt. It now holds:\n\n```text\nMonday: rice\nTuesday: pasta\nWednesday: soup\n```' },
+    ], (ws) => { fs.writeFileSync(path.join(ws, 'menu.txt'), 'Monday: rice\nTuesday: pastaWednesday: soup\n'); return `done: press ctrl+s — saved\nSaved on disk by the app: ${path.join(ws, 'menu.txt')}`; });
+    const t = await h!.run('In Notepad++, open menu.txt, add the lines "Tuesday: pasta" and "Wednesday: soup" at the end and save the file.');
+    expect(t.reply).toMatch(/Not right: menu\.txt does not hold the text that was shown here/);
+    expect(t.reply).toContain('Tuesday: pastaWednesday: soup');
+  }, 60_000);
+});

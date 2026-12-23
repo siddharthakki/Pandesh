@@ -125,6 +125,19 @@ describe('desktop approval mapping', () => {
   });
 });
 
+describe('the card for steps in an app', () => {
+  const card = (args: Record<string, unknown>) => toDesktopApprovalCard(action({ toolName: 'operate_send', presentation: undefined, arguments: { app: 'notepad++', summary: 'Save the list.', ...args } } as never)).detail;
+  it('says first that a file is replaced and what is lost, also over very many steps', () => {
+    const text = card({ steps: Array.from({ length: 900 }, () => ({ action: 'type', text: 'x'.repeat(100) })), replaces: ['C:\\x\\payments.txt (17 bytes: "Rent: 900.00 EUR")'] });
+    expect(text).toMatch(/^THIS REPLACES A FILE THAT IS THERE\. What it holds now is lost:\nC:\\x\\payments\.txt \(17 bytes: "Rent: 900\.00 EUR"\)/);
+    expect(card({ steps: [{ action: 'type', text: 'x' }] })).not.toMatch(/REPLACES/);
+  });
+  it('says what is changed into what, and where', () => {
+    expect(card({ steps: [{ action: 'replace_text', find: 'rice', text: 'pasta', all: true }, { action: 'insert_text', after: 'Mia', text: 'Lena' }] }))
+      .toContain('1. replace_text every "rice" by "pasta"\n2. insert_text after "Mia" "Lena"');
+  });
+});
+
 describe('desktop approval IPC contract', () => {
   it('keeps approval resolve on a host channel and omits secrets from the snapshot', () => {
     expect(DESKTOP_CHANNELS.resolveApproval).toBe('desktop:resolveApproval');

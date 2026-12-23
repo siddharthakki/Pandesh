@@ -10,6 +10,7 @@
  * Every call names the window AND the process it must belong to; anything else is left alone. A password field is never read
  * and never offered as a place to type.
  */
+import { createHash } from 'node:crypto';
 import { runPowerShellScript } from './windowsShellExec';
 
 export interface TextControl {
@@ -31,6 +32,15 @@ export interface WindowText {
   read(control: TextControl, pid: number, from: string | null, waitMs: number): Promise<string | null>;
   /** Runs the one item of the window's classic menu bar with this name. False: no such menu, item, or more than one. */
   menuCommand(windowId: number, pid: number, item: string): Promise<boolean>;
+  /** Hands a file to a plain text editor's window, as dragging it there does. False: this window takes none. */
+  openFile?(windowId: number, pid: number, file: string): Promise<boolean>;
+  /** Types into this control, character by character and in order. False: not for this kind of control (the driver types there). */
+  type?(control: TextControl, pid: number, text: string): Promise<boolean>;
+  /**
+   * Replaces ranges of the control's text, last one first, as one step for Undo; `held` is the text the ranges were worked out from.
+   * 'moved': it holds something else now, nothing was done. 'no': this control cannot be changed this way (or is read-only).
+   */
+  splice?(control: TextControl, pid: number, held: string, ranges: ReadonlyArray<{ start: number; end: number }>, text: string): Promise<'ok' | 'moved' | 'no'>;
 }
 
 const TYPES = String.raw`
@@ -51,6 +61,10 @@ public static class PandeshText {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, StringBuilder l, uint f, uint ms, out IntPtr res);
   [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW")] static extern IntPtr SendLength(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr res);
   [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint f, UIntPtr n);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr m);
+  [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr m);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr m);
   [DllImport("user32.dll")] static extern IntPtr GetMenu(IntPtr h);
   [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
   [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr m, int i);
@@ -84,6 +98,57 @@ public static class PandeshText {
     var editors = new List<IntPtr>();
     EnumChildWindows(top, (h, p) => { var c = Class(h); if (IsText(c) && IsWindowVisible(h) && IsWindowEnabled(h) && !IsPassword(h, c) && IsEditor(h, c) && !IsReadOnly(h, c)) { Rect r; GetWindowRect(h, out r); if (r.r - r.l > 40 && r.b - r.t > 40) editors.Add(h); } return true; }, IntPtr.Zero);
     return editors.Count == 1 ? Row(editors[0], Class(editors[0])) : "none";
+  }
+  static long Sci(IntPtr h, uint m) { IntPtr r; return SendMessageTimeoutW(h, m, IntPtr.Zero, null, 2, 3000, out r) == IntPtr.Zero ? -1 : r.ToInt64(); }
+  static long Sci(IntPtr h, uint m, long w) { IntPtr r; return SendMessageTimeoutW(h, m, new IntPtr(w), null, 2, 3000, out r) == IntPtr.Zero ? -1 : r.ToInt64(); }
+  /// Scintilla (Notepad++ and others). Its word list takes Enter and Tab for itself and writes another word (2026-12-23: "p", Enter,
+  /// "q" became "pastaq"), so the list is closed first; the indent it adds to a new line is taken back, as the text has its own.
+  public static bool Type(long w, string text) {
+    var h = new IntPtr(w); if (!Is(Class(h), "Scintilla")) return false;
+    foreach (var c in text) {
+      if (c == (char)13) continue;
+      if (c != (char)10 && c != (char)9) { if (Sci(h, 0x102, c) < 0) return false; continue; }
+      if (Sci(h, 2101) < 0) return false;
+      if (Sci(h, c == (char)10 ? 2329u : 2327u) < 0) return false;
+      if (c == (char)10) { var at = Sci(h, 2008); if (at > Sci(h, 2167, Sci(h, 2166, at))) Sci(h, 2395); }
+    }
+    return Sci(h, 2101) >= 0;
+  }
+  static int CharsOnce(string t, int to) { int n = to; for (int i = 0; i + 1 < to; i++) if (t[i] == (char)13 && t[i + 1] == (char)10) n--; return n; }
+  public static string Splice(long w, string sum, string ranges, string text) {
+    var h = new IntPtr(w); var c = Class(h); if (!IsText(c) || IsPassword(h, c) || IsReadOnly(h, c)) return "no";
+    var t = Text(w); if (t == null) return "no";
+    using (var s = System.Security.Cryptography.SHA256.Create()) if (Convert.ToBase64String(s.ComputeHash(Encoding.Unicode.GetBytes(t))) != sum) return "moved";
+    var parts = ranges.Split(','); IntPtr r;
+    if (Is(c, "Scintilla")) {
+      // Its places are counted in bytes of its own encoding: only when that adds up is anything selected.
+      var utf8 = Sci(h, 2137) == 65001; Func<int, long> at = i => utf8 ? Encoding.UTF8.GetByteCount(t.Substring(0, i)) : i;
+      if (Sci(h, 2140) != 0 || Sci(h, 2006) != at(t.Length)) return "no";
+      Sci(h, 2078);
+      try {
+        for (int k = parts.Length - 1; k >= 0; k--) {
+          var p = parts[k].Split(':'); int a = int.Parse(p[0]), b = int.Parse(p[1]);
+          if (SendLength(h, 2160, new IntPtr(at(a)), new IntPtr(at(b)), 2, 3000, out r) == IntPtr.Zero) return "moved";
+          if (b > a) Sci(h, 2180);
+          if (text.Length > 0 && !Type(w, text)) return "moved";
+        }
+      } finally { Sci(h, 2079); }
+      return "ok";
+    }
+    var rich = c.IndexOf("Rich", StringComparison.OrdinalIgnoreCase) >= 0;
+    for (int k = parts.Length - 1; k >= 0; k--) {
+      var p = parts[k].Split(':'); int a = int.Parse(p[0]), b = int.Parse(p[1]); if (rich) { a = CharsOnce(t, a); b = CharsOnce(t, b); }
+      if (SendLength(h, 0xB1, new IntPtr(a), new IntPtr(b), 2, 3000, out r) == IntPtr.Zero) return "moved";
+      SendMessageTimeoutW(h, 0xC2, new IntPtr(1), new StringBuilder(text.Replace("\n", "\r\n")), 2, 5000, out r);
+    }
+    return "ok";
+  }
+  // WM_DROPFILES to a window that takes files: what a file dragged onto it does. Windows hands the memory over with the message.
+  public static bool OpenFile(long w, string path) {
+    var h = new IntPtr(w); if ((GetWindowLongW(h, -20) & 0x10) == 0) return false;
+    var name = Encoding.Unicode.GetBytes(path + "\0\0"); var m = GlobalAlloc(0x2042, new UIntPtr((uint)(20 + name.Length))); if (m == IntPtr.Zero) return false;
+    var p = GlobalLock(m); Marshal.WriteInt32(p, 0, 20); Marshal.WriteInt32(p, 16, 1); Marshal.Copy(name, 0, new IntPtr(p.ToInt64() + 20), name.Length); GlobalUnlock(m);
+    if (PostMessageW(h, 0x233, m, IntPtr.Zero)) return true; GlobalFree(m); return false;
   }
   static string Row(IntPtr h, string c) { return "control|" + h.ToInt64() + "|" + (IsEditor(h, c) ? 1 : 0) + "|" + c; }
   static string Label(IntPtr m, int i) { var b = new StringBuilder(256); GetMenuStringW(m, (uint)i, b, 256, 0x400); return b.ToString().Split((char)9)[0].Replace("&", "").TrimEnd('.', (char)0x2026, ' ').Trim(); }
@@ -141,6 +206,25 @@ do { $t=[PandeshText]::Text($h); if ($t -eq $null) { exit }; if ($t -cne $from) 
     const out = await powershell(`if ([PandeshText]::Owned(${id(windowId)}, ${id(pid)})) { [PandeshText]::Command(${id(windowId)}, ${psText(name)}) }`, 20_000);
     return /^True\b/m.test(out);
   },
+  async splice(control, pid, held, ranges, text) {
+    if (process.platform !== 'win32' || !ranges.length) return 'no';
+    const sum = createHash('sha256').update(Buffer.from(held, 'utf16le')).digest('base64');
+    const list = ranges.map((r) => `${Math.floor(r.start)}:${Math.floor(r.end)}`).join(',');
+    const out = await powershell(`if ([PandeshText]::Owned(${id(control.hwnd)}, ${id(pid)})) { 'splice|' + [PandeshText]::Splice(${id(control.hwnd)}, '${sum}', '${list}', ${psText(text.replace(/\r\n?/g, '\n'))}) }`, 60_000);
+    const said = /^splice\|(ok|moved|no)\b/m.exec(out)?.[1];
+    return (said as 'ok' | 'moved' | 'no' | undefined) ?? 'no';
+  },
+  async openFile(windowId, pid, file) {
+    if (process.platform !== 'win32') return false;
+    // Only a plain text editor: an app for formatted documents would put the file into the document.
+    const out = await powershell(`$w=${id(windowId)}; if ([PandeshText]::Owned($w, ${id(pid)}) -and [PandeshText]::Find($w) -match '^control\\|\\d+\\|1\\|(Scintilla|Edit)') { [PandeshText]::OpenFile($w, ${psText(file)}) }`, 20_000);
+    return /^True\b/m.test(out);
+  },
+  async type(control, pid, text) {
+    if (process.platform !== 'win32' || !/^Scintilla/i.test(control.className)) return false;
+    const out = await powershell(`if ([PandeshText]::Owned(${id(control.hwnd)}, ${id(pid)})) { [PandeshText]::Type(${id(control.hwnd)}, ${psText(text)}) }`, 60_000);
+    return /^True\b/m.test(out);
+  },
 };
 
 const plain = (s: string) => s.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').trimEnd();
@@ -156,6 +240,22 @@ export function textArrived(typed: string, before: string | null, now: string | 
   const want = plain(typed);
   if (now !== before) return !want || plain(now).includes(want) ? true : null;
   return want && plain(now).includes(want) ? null : false;
+}
+
+/** Lines without the blanks around them: an editor may indent. */
+const lined = (s: string) => plain(s).split('\n').map((l) => l.trim()).join('\n').trim();
+/**
+ * What became of typed text in a control that can be read. 'arrived': it is there, line breaks included. 'changed': something was
+ * put in, but not this ("beans", Enter, "Tuesday" as "beansTuesday"). Null: textArrived has to tell.
+ */
+export function typedResult(typed: string, before: string | null, now: string | null): { state: 'arrived' | 'changed'; where?: string } | null {
+  if (before === null || now === null || now === before || !typed) return null;
+  if (!lined(typed)) return { state: 'arrived' }; // only line breaks or blanks, and the text did change
+  let a = 0; while (a < before.length && a < now.length && before[a] === now[a]) a++;
+  let z = 0; while (z < before.length - a && z < now.length - a && before[before.length - 1 - z] === now[now.length - 1 - z]) z++;
+  if (times(lined(now), lined(typed)) <= times(lined(before), lined(typed)) && lined(now.slice(a, now.length - z)) !== lined(typed)) return { state: 'changed' };
+  const head = before.slice(0, a).trim(); const tail = before.slice(before.length - z).trim(); const gone = before.slice(a, before.length - z).trim();
+  return { state: 'arrived', ...(gone ? { where: 'in place of the text that was selected' } : head && tail ? { where: 'in the middle of the text that was there' } : tail ? { where: 'BEFORE the text that was there' } : head ? { where: 'after the text that was there' } : {}) };
 }
 
 /** Whether a window's tree shows the typed text (its first line) more often than before. The rest of a tree changes all the time. */
