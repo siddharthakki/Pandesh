@@ -66,14 +66,19 @@ export function usesFile(text: string, file: string): boolean {
 }
 
 export interface ItemNeeds { proven: Set<number>; claimed: Set<number> }
-/** Indexes (from 0): `proven` by the words, and `claimed` by the plan without a trace in the words. */
+/**
+ * Indexes (from 0): `proven` by the words, and `claimed` by the plan, or by a brief that adds to what the person said. When the person's own
+ * line says which jobs it uses, that is the answer: "the total from job 2 and the fault from job 4" was skipped because the model had added
+ * "and a line on prices.md", which job 3 could not make (live 2026-12-23).
+ */
 export function needsOf(m: Pick<Mission, 'steps'>, step: MissionStep, lines: readonly string[] = []): ItemNeeds {
   const line = lines[step.idx] ?? '';
-  const proven = new Set<number>([...itemsNamedIn(line, step.idx + 1), ...itemsNamedIn(step.brief, step.idx + 1, 'model')].map((n) => n - 1));
-  for (const earlier of m.steps.slice(0, step.idx)) {
-    if (proven.has(earlier.idx)) continue;
-    const made = madeBy(earlier, lines[earlier.idx] ?? '');
-    if ([line, step.brief].some((w) => made.some((f) => usesFile(w, f)))) proven.add(earlier.idx);
-  }
-  return { proven, claimed: new Set(step.dependsOn.filter((i) => i < step.idx && !proven.has(i))) };
+  const uses = (words: string, wrote: 'person' | 'model') => {
+    const found = new Set([...itemsNamedIn(words, step.idx + 1, wrote)].map((n) => n - 1));
+    for (const earlier of m.steps.slice(0, step.idx)) if (!found.has(earlier.idx) && madeBy(earlier, lines[earlier.idx] ?? '').some((f) => usesFile(words, f))) found.add(earlier.idx);
+    return found;
+  };
+  const person = uses(line, 'person'); const model = uses(step.brief, 'model');
+  const proven = itemsNamedIn(line, step.idx + 1).size ? person : new Set([...person, ...model]);
+  return { proven, claimed: new Set([...step.dependsOn, ...model].filter((i) => i < step.idx && !proven.has(i))) };
 }

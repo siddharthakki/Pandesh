@@ -12,6 +12,7 @@
  *    leaves no time to compare. A call that was cut off has no known end and explains nothing.
  */
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
 import { missionStepAttemptIds, type MissionStep, type SeenFile } from '../domain/missions';
@@ -34,6 +35,8 @@ const parse = <T>(s: string | null, none: T): T => { try { return (JSON.parse(s 
  */
 export function filesAfterItem(db: CoreDatabase, seen: Record<string, SeenFile>, step: MissionStep, made: readonly string[], root: string | null): Record<string, SeenFile> {
   const key = (p: string) => canonicalPath(p, root);
+  // An agent often names a file by its place in the folder ("costs.xlsx"). Looked for as written, it was nowhere, and the list stopped following it (live 2026-12-23).
+  const full = (p: string) => (path.isAbsolute(p) || !root ? p : path.resolve(root, p));
   // A second try of the item is a new attempt: the first one's work is the item's too.
   const attempts = step.childAttemptId ? [...new Set([...missionStepAttemptIds(db, step), ...predecessorChain(db, step.childAttemptId)])] : [];
   const marks = attempts.map(() => '?').join(',');
@@ -55,9 +58,9 @@ export function filesAfterItem(db: CoreDatabase, seen: Record<string, SeenFile>,
     const written = c.toolName === 'write_file' ? parse<{ fileSha256?: Record<string, string> }>(c.evidence, {}).fileSha256 : undefined;
     if (ok) {
       for (const r of parse<Array<{ id?: string; role?: string; kind?: string }>>(c.refsJson, [])) {
-        if (r.id && (r.kind === 'file' || r.kind === 'document') && (r.role === 'created' || r.role === 'modified')) named.set(key(r.id), { path: r.id, until, sha: null });
+        if (r.id && (r.kind === 'file' || r.kind === 'document') && (r.role === 'created' || r.role === 'modified')) named.set(key(r.id), { path: full(r.id), until, sha: null });
       }
-      for (const [p, sha] of Object.entries(written ?? {})) named.set(key(p), { path: named.get(key(p))?.path ?? p, until, sha });
+      for (const [p, sha] of Object.entries(written ?? {})) named.set(key(p), { path: named.get(key(p))?.path ?? full(p), until, sha });
       if (c.toolName === 'move_file' && typeof args.from === 'string') moved.add(key(args.from));
       if (MOVING_TOOLS.has(c.toolName)) movesAny = true;
     }

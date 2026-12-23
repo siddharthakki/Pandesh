@@ -351,6 +351,14 @@ describe('an order is no need', () => {
     expect([...itemsNamedIn('Write report.md with the result of item 2', 4, 'model')]).toEqual([2]);
   });
 
+  it('lets the person\'s own line decide when it says which jobs it uses: what the brief adds holds nothing back', () => {
+    const m = list([item('costs', { brief: 'Create costs.xlsx', doneWhen: 'costs.xlsx is there' }), item('plants', { brief: 'Make plants.md from nursery.pdf', doneWhen: 'plants.md is there' }), item('note', { brief: 'Write note.md with the total of costs.xlsx, and one line on plants.md', doneWhen: 'note.md is there', dependsOn: [0, 1] })]);
+    const lines = ['Create costs.xlsx.', 'Make plants.md from nursery.pdf.', 'Write note.md: the total from job 1.'];
+    expect({ proven: [...needsOf(m, m.steps[2], lines).proven], claimed: [...needsOf(m, m.steps[2], lines).claimed] }).toEqual({ proven: [0], claimed: [1] });
+    // A line that names no job leaves it to the brief.
+    expect([...needsOf(m, m.steps[2], [lines[0], lines[1], 'Write note.md with the most important points.']).proven]).toEqual([0, 1]);
+  });
+
   it('compares whole file names', () => {
     const m = list([item('a', { brief: 'Write a.txt with the names', doneWhen: 'a.txt has the names' }), item('b', { brief: 'Count the lines of data.txt', doneWhen: 'the number is known' }), item('c', { brief: 'Print a.txt', doneWhen: 'it is printed' }), item('d', { brief: 'Leave a.txt as it is and never open a.txt', doneWhen: 'nothing happened' })]);
     expect(m.steps.map((s) => [...needsOf(m, s).proven])).toEqual([[], [], [0], [0]]);
