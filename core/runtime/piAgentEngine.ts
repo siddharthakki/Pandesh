@@ -226,7 +226,8 @@ import { KandevClient } from './kandev/kandevClient';
 import { engineLoadLogLine, ensureModelResident, isKnownResident, noteResidentNow, residentModels } from './ollamaResidency';
 import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
-import { boundToolResultText, charsPerToken, endsMidSentence, fitMessagesToBudget, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS, toolResultCapChars } from './contextBudget';
+import { boundToolResultText, endsMidSentence, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS, toolResultCapChars, windowNeeded } from './contextBudget';
+import { createContextKeeper, NOT_SENT_TOO_LONG } from './contextKeeper';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -2071,6 +2072,7 @@ export class PiAgentEngine implements EngineAdapter {
       defaultReasoningEffort: localEngineReasoningEffort(reasoningLane.lane),
       // A reply that is nothing but a tool call written as text becomes that call, as on the Ollama transport.
       recoverTextToolCalls: true,
+      window: { model: selectedModel, tokens: () => windowTokens },
       onStall: (info) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_stalled', { waitedMs: info.waitedMs, retrying: false, engine: otherEngine.id, model: selectedModel, phase: info.phase, message: `The model did not answer for ${Math.round(info.waitedMs / 1000)} s ${info.midReply ? 'in the middle of its reply' : 'after the request was sent'}. Stop here and try again, or check ${otherEngine.id}.` }, actor),
       onCall: (call) => {
         // Build 326: the same per-call line the Ollama path prints; counts and timings only (no message text, no error text, no URL).
@@ -2092,7 +2094,7 @@ export class PiAgentEngine implements EngineAdapter {
         // D15 / re-run F1: the chars/4 estimate tracks Ollama's real count closely (25.6K est vs 26.1K actual), but the
         // old ×1.3 + 4K reserve moved a 26K-token prompt to 64K — which spills gemma4:12b out of VRAM and returns an
         // empty reply. A 5% margin plus a 3K answer reserve keeps prompts up to ~28K in the 32K window.
-        const needed = Math.ceil(estimated * 1.05) + 3_072;
+        const needed = windowNeeded(estimated);
         if (needed <= baseNumCtx) return baseNumCtx;
         return OLLAMA_IMPLICIT_NUM_CTX_BUCKETS.find((size) => size >= needed) ?? OLLAMA_IMPLICIT_NUM_CTX_BUCKETS[OLLAMA_IMPLICIT_NUM_CTX_BUCKETS.length - 1];
       },
@@ -2126,6 +2128,8 @@ export class PiAgentEngine implements EngineAdapter {
     const fitWindowTokens = otherEngine && !cloudTarget ? windowTokens : baseNumCtx;
     // One cap for the whole turn, so a command output already cut to it is not cut again. A cloud model's window is not known here.
     const resultCapChars = toolResultCapChars(cloudTarget ? undefined : fitWindowTokens, selectedModel);
+    /** The same, held to the room the turn has left once its fixed text is known. */
+    let resultRoom = (): number => resultCapChars;
     const modelConfig: any = {
       id: engineModel,
       name: cloudTarget ? `${cloudTarget.label} model` : otherEngine ? `${otherEngine.id} model` : 'ollama-model',
@@ -2135,7 +2139,9 @@ export class PiAgentEngine implements EngineAdapter {
       reasoning: false,
       input: ctx.images?.length ? ['text', 'image'] : ['text'],
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-      contextWindow: windowTokens,
+      // Pi keeps 4,096 tokens of the window it is told free on every call, on top of the answer. Core brings each prompt under the
+      // window itself (contextKeeper.ts), so for a local model that room goes to the answer: a whole file fits in one call.
+      contextWindow: cloudTarget ? windowTokens : windowTokens + 3_584,
       // Final run F13c: a write_file call carrying a full dashboard hit the old 4096-token cap twice, was cut off mid-
       // content, and no tool ran ("Now I'll build the dashboard…"). 12288 still leaves the prompt ~20k of the 32k window.
       // Build 246: a cloud model already seen thinking starts with the reasoning budget (Pi clamps it to the window).
@@ -7313,19 +7319,21 @@ ${memoryWriteRulesText}` : '';
       return { success: true, reply: question };
     }
     // Not on a cloud turn: the journal returns earlier local tool results (verification of #78, L2).
-    if (journalScope && journalCtx && journalCtx.entries > 0 && !cloudTarget) {
+    if (journalScope && !cloudTarget) {
       tools.push({
         name: 'recall_execution',
         label: 'recall_execution',
         description: 'Return the complete recorded result of an earlier tool call in THIS conversation (the text of a document, a full list, the details of a created item, the whole answer of a specialist agent). Give the record id (tinv_…) or the item id or file path listed in the EXECUTION JOURNAL. Read-only.',
-        parameters: { type: 'object', properties: { ref: { type: 'string', description: 'Record id (tinv_…), item id, or file path from the EXECUTION JOURNAL.' } }, required: ['ref'] },
+        parameters: { type: 'object', properties: { ref: { type: 'string', description: 'Record id (tinv_…), item id, or file path from the EXECUTION JOURNAL.' }, from: { type: 'number', description: 'For a long result: the character to go on from.' } }, required: ['ref'] },
         execute: async (_id: string, args: any) => {
-          const out = recallJournal(db, journalScope, String(args?.ref ?? ''), { localModel: journalLocalModel });
+          const out = recallJournal(db, journalScope, String(args?.ref ?? ''), { localModel: journalLocalModel, maxChars: Math.min(12_000, resultRoom()), from: args?.from });
           return { content: [{ type: 'text', text: out.text }], ...(out.ok ? {} : { isError: true }) };
         },
       });
-      activeToolNames.add('recall_execution');
+      // Offered from the start when there is a record to read; otherwise once this turn has one (a cut result, a compacted step).
+      if (journalCtx && journalCtx.entries > 0) activeToolNames.add('recall_execution');
     }
+    const offerRecall = () => { if (tools.some((t) => t.name === 'recall_execution')) activeToolNames.add('recall_execution'); };
 
     // Skills the person installed in <data dir>/skills: a short extract of the ones that fit this request travels with the
     // message, and read_skill returns the rest. Advisory text only: no tool, permission or network access comes with it.
@@ -8379,6 +8387,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         return run.apply(tool, args);
       };
     }
+    // Every call of a local model is brought under its window here: compacted in blocks, never sent too long (contextKeeper.ts).
+    const contextKeeper = createContextKeeper({
+      windowTokens: fitWindowTokens, model: otherEngine ? selectedModel : engineModel, countThinking: Boolean(otherEngine),
+      largerWindows: otherEngine ? [] : OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, requestText,
+      recordOf: (callId) => invocationMap.get(callId), openSteps: () => turnPlan.filter((p) => p.status !== 'completed').map((p) => p.content),
+    });
+    resultRoom = () => Math.min(resultCapChars, cloudTarget ? resultCapChars : contextKeeper.resultRoomChars());
     const agent = new Agent({
       initialState: {
         systemPrompt,
@@ -8404,18 +8419,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (yielded.waitedMs > 50) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'lane_yield', { waitedMs: yielded.waitedMs, timedOut: yielded.timedOut, reason: 'interactive request active' }, actor);
         const withState = attachTurnState(messages, (m) => earlierMessages.has(m), turnState);
         if (cloudTarget) return withState;
-        // Never start a call that cannot leave room for an answer (production 2026-11-28: a 32,414-token prompt in a
-        // 32,768 window got a one-word reply). Fixed parts first, then shrink the bulkiest old tool results to fit.
-        let offeredToolChars = 0;
-        try { offeredToolChars = simpleInteractive || modelWithoutTools ? 0 : JSON.stringify(tools.filter((t) => activeToolNames.has(t.name))).length; } catch { /* estimate only */ }
-        const answerReserveTokens = 4_096;
-        const windowChars = Math.floor((fitWindowTokens - answerReserveTokens) * charsPerToken(selectedModel));
-        const messageBudget = Math.max(6_000, windowChars - systemPrompt.length - offeredToolChars);
-        const fit = fitMessagesToBudget(withState, messageBudget, turnFirstUserIndex(messages, (m: any) => earlierMessages.has(m)));
-        if (fit.shrunk > 0 || !fit.fits) {
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_fitted', { shrunkMessages: fit.shrunk, charsBefore: fit.charsBefore, charsAfter: fit.charsAfter, budgetChars: messageBudget, fits: fit.fits }, actor);
-        }
-        return fit.messages;
+        const prepared = contextKeeper.prepare(withState, { requestIndex: turnFirstUserIndex(messages, (m: any) => earlierMessages.has(m)), tools: simpleInteractive || modelWithoutTools ? [] : tools.filter((t) => activeToolNames.has(t.name)) });
+        if (contextKeeper.hasRecord()) offerRecall();
+        if (prepared.compacted) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_compacted', { ...prepared.compacted, tokensAfter: prepared.tokens, limitTokens: prepared.limitTokens, fits: prepared.fits }, actor);
+        return prepared.messages;
       },
       toolExecution: 'sequential',
       beforeToolCall: async (hookCtx: any) => {
@@ -8707,7 +8714,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                     const urls = [...new Set([...String(output?.content?.[0]?.text ?? '').matchAll(/^URL: (\S+)/gm)].map((m) => m[1]))].slice(0, 20);
                     return urls.length ? { sourceUrls: urls } : {};
                   })(),
-                  ...(callFileShas.has(callId) ? { fileSha256: callFileShas.get(callId), ...(toolName === 'read_file' ? { readWhole: readWhole(output?.details, extractToolResultText(output).length, resultCapChars) } : {}) } : {}),
+                  ...(callFileShas.has(callId) ? { fileSha256: callFileShas.get(callId), ...(toolName === 'read_file' ? { readWhole: readWhole(output?.details, extractToolResultText(output).length, resultRoom()) } : {}) } : {}),
                   ...(sanitizeToolActivity(output?.details?.activity) ? { activity: sanitizeToolActivity(output?.details?.activity) } : {}),
                 },
               });
@@ -8754,8 +8761,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // One tool result may not flood the model's window (a 50-message Gmail search added ~25K characters). The journal
         // above and the evidence list keep the complete result; the model gets a bounded view that says it is partial.
         const modelText = extractToolResultText(output);
-        if (modelText.length > resultCapChars) {
-          const bounded = boundToolResultText(modelText, resultCapChars);
+        if (modelText.length > resultRoom()) {
+          const recordId = tools.some((t) => t.name === 'recall_execution') ? invocationMap.get(callId)?.slice(0, 13) : undefined;
+          if (recordId) offerRecall();
+          const bounded = boundToolResultText(modelText, resultRoom(), recordId);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
           return { content: [{ type: 'text', text: bounded.text }] };
         }
@@ -9855,6 +9864,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // reasoning budget; if that also ends thinking-only, the turn ends at once with the cause.
     const lastCallWindowFull = (): boolean => {
       const last = modelCalls[modelCalls.length - 1];
+      if (NOT_SENT_TOO_LONG.test(last?.error ?? '')) return true;
       return Boolean(otherEngine && !cloudTarget) && last?.finishReason === 'length' && !(last.textChars ?? 0) && !(last.toolCalls ?? 0)
         && typeof last.maxTokens === 'number' && last.maxTokens < WINDOW_FULL_MAX_TOKENS;
     };

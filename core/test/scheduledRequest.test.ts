@@ -67,12 +67,14 @@ describe('an answer always gets room when the window has it', () => {
     try {
       const f = createPiOllamaFetch({ baseUrl, numCtx: () => numCtx, answerTokens } as never);
       const r = await f(`${baseUrl}/v1/chat/completions`, { method: 'POST', body: JSON.stringify({ model: 'm', stream: true, max_tokens: maxTokens, messages: [{ role: 'user', content: 'x'.repeat(100_000) }] }) }); await r.text();
+      if (!body) return r.status; // never sent
       return body.options.num_predict;
     } finally { await new Promise<void>((r) => server.close(() => r())); }
   }
   it('one token becomes a real answer in a window that grew', async () => { expect(await sent(1, 65_536, 12_288)).toBe(12_288); });
   it('never more than the window really has, and a normal limit is left alone', async () => {
-    const tight = await sent(1, 32_768, 12_288); expect(tight).toBeGreaterThanOrEqual(1); expect(tight).toBeLessThan(8_000);
+    const tight = await sent(1, 36_864, 12_288); expect(tight).toBeGreaterThan(1_024); expect(tight).toBeLessThan(8_000);
+    expect(await sent(1, 32_768, 12_288)).toBe(400); // it does not fit: refused by Core, never sent to be cut by the engine
     expect(await sent(4_096, 65_536, 12_288)).toBe(4_096); expect(await sent(1, 65_536)).toBe(1);
   });
 });
