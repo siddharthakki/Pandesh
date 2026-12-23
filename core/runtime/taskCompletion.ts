@@ -216,7 +216,12 @@ export function thirdPartyImportProblems(file: string, content: string, run: Syn
   if (!modules.length) return [];
   const r = run('python', ['-I', '-S', '-c', IMPORT_PROBE, ...modules]);
   if (r.error) return [];
-  return String(r.stdout ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => `${l} — this program cannot run on this PC until that is fixed`);
+  return String(r.stdout ?? '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((l) => `${l} — this program cannot run on this PC until that is fixed, or until there is a ${l.split(':')[0]}.py beside it, if that is a part of the program still to be written`);
+}
+/** The problems of a file that still stand at the end: a module of the program that was written after it is there now. */
+export function stillMissingImports(file: string, problems: readonly string[]): string[] {
+  const dir = path.dirname(file);
+  return problems.filter((p) => { const name = p.split(':')[0].trim(); return !fs.existsSync(path.join(dir, `${name}.py`)) && !fs.existsSync(path.join(dir, name)); });
 }
 
 /** Technology names that look like file names ("Node.js") and are never an output. */

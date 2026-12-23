@@ -146,6 +146,9 @@ export class FolderReadLedger {
 
   hasListed(directory: string): boolean { return this.listed.has(key(directory)); }
 
+  /** Whether this turn read a part of the file or wrote it. */
+  touched(file: string): boolean { return this.read.has(key(file)) || this.written.has(key(file)); }
+
   /** Documents of which this turn has read at least a part (the model or Core). */
   readCount(): number { return this.read.size; }
 

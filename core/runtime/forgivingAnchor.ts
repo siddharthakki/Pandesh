@@ -15,7 +15,7 @@ export type AnchorMatchKind = 'exact' | 'line_ends' | 'indentation' | 'escapes' 
 export function quotedTextNote(matched: AnchorMatchKind): string {
   if (matched === 'line_ends') return ' (The quoted text differed from the file in spaces at line ends or in line ends.)';
   if (matched === 'indentation') return ' (The quoted text was indented differently from the file; the new text was indented like the file.)';
-  if (matched === 'escapes') return ' (The quoted text had \\n, \\t or \\" written out; they were read as the characters.)';
+  if (matched === 'escapes') return ' (The quoted text had \\n, \\t, \\" or \\> written out; they were read as the characters.)';
   if (matched === 'tag_spaces') return ' (The quoted text differed from the file in spaces inside a tag.)';
   if (matched === 'typography') return ' (The file has other quotes, dashes or spaces there than the quoted text, for example „…“ or a no-break space.)';
   return '';
@@ -152,9 +152,16 @@ function reindent(replace: string, shift: Shift, realRests: string[], lines: Lin
   return out;
 }
 
-/** Try 2: whole lines whose words are the same and whose indentation differs by one amount for all of them. */
-function ignoringIndentation(lines: Line[], find: string, replace: string): Tried {
+/**
+ * Try 2: whole lines whose words are the same and whose indentation differs by one amount for all of them.
+ * With `firstBegins` the quote begins at the first word of its first line ("let a = 1;\n      let b = 2;"), as a model quotes a place
+ * most often: that line says nothing about the indentation, the lines below it do.
+ */
+function ignoringIndentation(lines: Line[], find: string, replace: string, firstBegins = false): Tried {
   const quoted = find.split(/\r?\n/);
+  if (firstBegins && (indentOf(quoted[0]) || !quoted[0].trim() || !quoted.slice(1).some((l) => l.trim() && indentOf(l)))) return [];
+  const [first, ...below] = replace.split(/\r?\n/);
+  if (firstBegins && indentOf(first)) return [];
   const wantsEol = quoted.length > 1 && quoted[quoted.length - 1] === '';
   if (wantsEol) quoted.pop();
   if (!quoted.some((l) => l.trim())) return [];
@@ -165,19 +172,20 @@ function ignoringIndentation(lines: Line[], find: string, replace: string): Trie
     const same = quoted.every((line, j) => {
       const real = lines[i + j].body;
       if (!line.trim() || !real.trim()) return !line.trim() && !real.trim();
-      q.push(indentOf(line));
-      r.push(indentOf(real));
+      if (!firstBegins || j > 0) { q.push(indentOf(line)); r.push(indentOf(real)); }
       return trimLineEnd(line.slice(indentOf(line).length)) === trimLineEnd(real.slice(indentOf(real).length));
     });
     const last = lines[i + quoted.length - 1];
     if (!same || (wantsEol && !last.eol)) continue;
     const shift = indentShift(q, r);
     if (!shift) continue;
-    const moved = reindent(replace, shift, r.map((x) => x.slice(shift.B.length)), lines);
+    const rests = r.map((x) => x.slice(shift.B.length));
+    const under = firstBegins && below.length ? reindent(below.join('\n'), shift, rests, lines) : [];
+    const moved = firstBegins ? under && [first, ...under] : reindent(replace, shift, rests, lines);
     if (!moved) continue;
     const keptSpaces = /[ \t]$/.test(quoted[quoted.length - 1]) ? last.body.length : trimLineEnd(last.body).length;
     found.push({
-      start: lines[i].start,
+      start: lines[i].start + (firstBegins && replace ? indentOf(lines[i].body).length : 0),
       end: last.start + (wantsEol ? last.body.length + last.eol.length : keptSpaces),
       text: moved.join(lines[i].eol || fileEol(lines)),
     });
@@ -247,12 +255,17 @@ function ignoringTypography(text: string, find: string, replace: string): Tried 
   });
 }
 
+/** "</ul\\>": a stray sign before the end of a closing tag, which no page has. */
+const STRAY_TAG_END = /(<\/[A-Za-z][\w:-]*\s*)\\>/g;
+export const withoutStrayTagEnds = (s: string): string => s.replace(STRAY_TAG_END, '$1>');
+
 /** The tries in order. The first one that finds any place decides: one place is an edit, more than one is ambiguous. */
 export function forgivingAnchoredEdit(text: string, find: string, replace: string): ForgivingResult {
   const lines = linesOf(text);
   const tries: Array<[AnchorMatchKind, () => Tried]> = [
     ['line_ends', () => ignoringLineEnds(text, lines, find, replace)],
     ['indentation', () => ignoringIndentation(lines, find, replace)],
+    ['indentation', () => ignoringIndentation(lines, find, replace, true)],
     ['escapes', () => ignoringEscapes(text, lines, find, replace)],
     ['tag_spaces', () => findIgnoringTagSpaces(text, find, replace)],
     ['typography', () => ignoringTypography(text, find, replace)],
@@ -265,5 +278,8 @@ export function forgivingAnchoredEdit(text: string, find: string, replace: strin
       return { kind: 'found', matched, content: text.slice(0, r.start) + r.text + text.slice(r.end) };
     }
   }
-  return { kind: 'none' };
+  const plain = withoutStrayTagEnds(find);
+  if (plain === find) return { kind: 'none' };
+  const again = forgivingAnchoredEdit(text, plain, withoutStrayTagEnds(replace));
+  return again.kind === 'found' ? { ...again, matched: 'escapes' } : again;
 }

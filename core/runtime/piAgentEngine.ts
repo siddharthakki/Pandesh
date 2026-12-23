@@ -74,7 +74,7 @@ import { copiedValues, nameCopied } from './copiedValues';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
-import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs, WANTS_OPEN } from './taskCompletion';
+import { expectedOutputFiles, inventedDates, stillMissingImports, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs, WANTS_OPEN } from './taskCompletion';
 import { discoverCodingAgents, housekeepingRoot, spawnPlan } from './codingAgents';
 import { createProject, listProjects } from '../domain/projects';
 import { addTask, updateTask, listTasks, formatTask, type TaskStatus, type TaskPriority } from '../domain/personalTasks';
@@ -169,7 +169,7 @@ import { DbStepStore } from './toolSteps';
 import { PlainTextContent } from './plainTextContent';
 import { UNNAMED_CALL } from './unreadableCall';
 import { decide, resultText, ToolPipeline } from './toolPipeline';
-import { CallMemory, resultFingerprint, TOOL_POLICIES, type TurnFacts } from './toolPolicies';
+import { CallMemory, heldBack, resultFingerprint, TOOL_POLICIES, type TurnFacts } from './toolPolicies';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { FILE_STEPS, explorerWorkOrdered, operatorChangedFiles, operatorSavePaths } from './operatorCapability';
@@ -215,6 +215,8 @@ import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/co
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
 import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
+import { unreadInputsNote } from './unreadInputs';
+import { withoutStrayTagEnds } from './forgivingAnchor';
 import { quotedTextNote } from './forgivingAnchor';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
 import { googleActivity, mergeActivities } from '../shared/googleActivity';
@@ -2203,6 +2205,8 @@ export class PiAgentEngine implements EngineAdapter {
       toolCallsRecorded.push({ tool: 'progress_guard', args: { cause: stop.cause, reason: stop.reason }, status: 'failed', result: { isError: true, content: [{ type: 'text', text: stop.reason }] } });
     }
     const callMemory = new CallMemory();
+    /** Data files whose beginning the model was shown because its program reads them (unreadInputs.ts). */
+    const inputsShown = new Set<string>();
     /** Every tool call of this turn, the model's and Core's own, goes through here (toolPipeline.ts). */
     const pipeline = new ToolPipeline(() => tools, {
       validate: (tool, args) => validateArguments(tool, { type: 'toolCall', id: '', name: tool.name, arguments: args }),
@@ -5058,6 +5062,7 @@ export class PiAgentEngine implements EngineAdapter {
           // was saved as a SyntaxError. Undone before authorization, so the approval covers what is really written.
           let unescapeNote = '';
           {
+            if (/\.(?:x?html?|svg|xml)$/i.test(full)) args.content = withoutStrayTagEnds(args.content);
             const repaired = undoOverEscapedQuotes(full, args.content);
             if (repaired !== args.content) {
               args.content = repaired;
@@ -5189,6 +5194,7 @@ export class PiAgentEngine implements EngineAdapter {
                 : base;
               outputChecks.set(full, check);
               if (check.summary) checkNote = `\n${check.summary}`;
+              if (check.syntaxOk !== false) checkNote += unreadInputsNote(full, String(args.content), { requestText, workspace: selectedWorkspace || null, known: (p) => folderLedger.touched(p), mayRead: (p) => isReadAuthorized(p) && !isCredentialFilePath(p), hide: redactCredentialShapes }, inputsShown);
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_checked', { path: full, syntaxOk: check.syntaxOk, problem: check.syntaxProblem, ungrounded: check.ungrounded }, actor);
             } catch { /* the write itself stands */ }
             // Verified completion: every write is read back from disk; a file Core could not parse is not verified.
@@ -8442,7 +8448,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
-        const afterGuard = progressGuard.after(toolName, toolArgs, { failed: gotNowhere, fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')) });
+        const afterGuard = progressGuard.after(toolName, toolArgs, { failed: gotNowhere, fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')), heldBack: heldBack(String(output?.content?.[0]?.text ?? '')) });
         if (afterGuard.stop && !stepCeiling) {
           stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: afterGuard.stop };
           recordGuardJudgement(afterGuard.stop);
@@ -10017,6 +10023,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         outputChecks.set(file, { ...c, ungrounded });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_values_checked_again', { path: file, ungrounded }, actor);
       }
+      for (const [file, c] of outputChecks) if (c.importProblems?.length) outputChecks.set(file, { ...c, importProblems: stillMissingImports(file, c.importProblems) });
       const coreChecksPass = outputChecks.size > 0 && [...outputChecks.entries()].every(([file, c]) => c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length) && fs.existsSync(file));
       outputsVerified = !webBuildUnverified && !webChecksOpen && (lastWrite < 0 ? lastLook >= 0 : (coreChecksPass || lastLook > lastWrite));
       for (const [file, c] of outputChecks) {

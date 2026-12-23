@@ -37,6 +37,11 @@ const EDITS: Array<[string, string, string, string, string, AnchorMatchKind]> = 
   ['written \\n', 'a()\nb()\nc()\n', 'a()\\nb()', 'a()\\nd()', 'a()\nd()\nc()\n', 'escapes'],
   ['written \\n, CRLF', 'a()\r\nb()\r\n', 'a()\\nb()', 'x()\\ny()', 'x()\r\ny()\r\n', 'escapes'],
   ['written \\t', 'k:\n\tv = 1\n', 'k:\\n\\tv = 1', 'k:\\n\\tv = 2', 'k:\n\tv = 2\n', 'escapes'],
+  ['quoted from the first word of its first line, the lines below too shallow', '  <ul>\n        <li>Sa</li>\n        <li>So</li>\n      </ul>\n', '<li>Sa</li>\n    <li>So</li>\n  </ul>', '<li>Sa</li>\n    <li>24.</li>\n    <li>So</li>\n  </ul>', '  <ul>\n        <li>Sa</li>\n        <li>24.</li>\n        <li>So</li>\n      </ul>\n', 'indentation'],
+  ['quoted from the first word, the lines below one space too deep', 'if (hit) {\n      let points = 1;\n      show();\n      return;\n}\n', 'let points = 1;\n       show();\n       return;', 'show();\n       return;', 'if (hit) {\n      show();\n      return;\n}\n', 'indentation'],
+  ['quoted from the first word, replaced by one line', 'x:\n    a()\n    b()\n', 'a()\n  b()', 'c()', 'x:\n    c()\n', 'indentation'],
+  ['a stray sign in a closing tag, and it does not get into the file', '<footer>Tel. 12</footer>\n', '<footer>Tel. 12</footer\\>', '<footer>Tel. 34</footer\\>', '<footer>Tel. 34</footer>\n', 'escapes'],
+  ['a stray sign in a closing tag and another indentation', '      <li>So</li>\n    </ul>\n', '  <li>So</li>\n</ul\\>', '  <li>Mo</li>\n</ul\\>', '      <li>Mo</li>\n    </ul>\n', 'escapes'],
   ['a space in a closing tag, and it does not get into the file', '<main>\n  <footer>Tel. 12</footer>\n</main>\n', '<footer>Tel. 12</footer >', '<footer>Tel. 34</footer >', '<main>\n  <footer>Tel. 34</footer>\n</main>\n', 'tag_spaces'],
   ['spaces between and around attributes, CRLF', '<a  class="x"\r\n   href="a.html" >Go</a>\r\n', '<a class = "x" href="a.html">Go</a>', '<a class="x" href="b.html">Go</a>', '<a class="x" href="b.html">Go</a>\r\n', 'tag_spaces'],
   ['a line added after a quoted string', 'msg = "hi"\n', 'msg = \\"hi\\"', 'msg = \\"hi\\"\\nprint(msg)', 'msg = "hi"\nprint(msg)\n', 'escapes'],
@@ -71,6 +76,8 @@ const REFUSED: Array<[string, string, string, string, 'anchor_not_found' | 'anch
   ["a Windows path", "msg = \"hi\"\n", "msg = \\\"hi\\\"", "msg = \\\"hi\\\"\\ncd C:\\new\\table", 'anchor_not_found'],
   ['written escapes next to real line breaks', 'a\nb\n', 'a\\nb', 'print("\\n")\nb', 'anchor_not_found'],
   ['a new line that cannot be moved the same way', '    a()\n    b()\n', '\t\ta()\n\t\tb()', 'c()', 'anchor_not_found'],
+  ['quoted from the first word, a new line that is not under the quoted ones', '    a()\n    b()\n', 'a()\n  b()', 'a()\nc()', 'anchor_not_found'],
+  ['quoted from the first word, the lines below uneven', '    a()\n    b()\n    c()\n', 'a()\n  b()\n   c()', 'x', 'anchor_not_found'],
   ['only blanks', 'a\nb\n', '   \n  ', 'x', 'anchor_not_found'],
 ];
 

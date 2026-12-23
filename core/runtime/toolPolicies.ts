@@ -56,6 +56,9 @@ const shapeOf = (text: string): string => text.replace(/\d{10,}/g, '#').replace(
 /** Whether a repeated read brought something new. */
 export const resultFingerprint = (text: string): string => `${text.length}:${shapeOf(text)}`;
 
+/** A write that Core held back to read its sources first: the same call is expected again. */
+export const heldBack = (text: string): boolean => text.startsWith('NOT WRITTEN YET:');
+
 /** What this turn's calls came to, by tool and arguments: an identical call that failed, or that gave the same thing, teaches nothing. */
 export class CallMemory {
   private readonly failedCalls = new Map<string, string>();
@@ -80,7 +83,7 @@ export class CallMemory {
     const key = signature(call.tool, call.args);
     if (outcome.failed) {
       // A write held back for missing evidence may be repeated once that is read; placeholder content sent again is decided on the card.
-      if (!outcome.stopped && !text.startsWith('NOT WRITTEN YET:') && !text.startsWith(PLACEHOLDER_ONLY)) this.failedCalls.set(key, text || 'it failed');
+      if (!outcome.stopped && !heldBack(text) && !text.startsWith(PLACEHOLDER_ONLY)) this.failedCalls.set(key, text || 'it failed');
       return false;
     }
     const shape = shapeOf(text); const before = this.results.get(key);

@@ -50,6 +50,37 @@ for (const e of engines) {
       expect(re.matches.map((m) => path.basename(m.path))).toEqual(['app.ts']);
     });
 
+    it('shows a long line around what was found, wherever in the line that is', async () => {
+      const p = path.join(dir, 'long.txt');
+      fs.writeFileSync(p, `${'It rained again. '.repeat(40)}The mill bridge was built by Ada Holm for 311 crowns.${' It rained again.'.repeat(40)}\n`);
+      try {
+        const r = await searchContent({ pattern: 'mill bridge', roots: [p], forceNode: e.forceNode });
+        expect(r.matches).toHaveLength(1);
+        expect(r.matches[0].text).toContain('The mill bridge was built by Ada Holm for 311 crowns.');
+        expect(r.matches[0].text.length).toBeLessThanOrEqual(302);
+      } finally { fs.rmSync(p); }
+    });
+
+    it('says that a file has more hits than are shown, and shows all of them when only that file is searched', async () => {
+      const p = path.join(dir, 'many.txt');
+      fs.writeFileSync(p, 'one bridge\n'.repeat(30));
+      try {
+        const folder = await searchContent({ pattern: 'bridge', roots: [dir], forceNode: e.forceNode });
+        expect([folder.matches.length, folder.truncated]).toEqual([20, true]);
+        const file = await searchContent({ pattern: 'bridge', roots: [p], forceNode: e.forceNode });
+        expect([file.matches.length, file.truncated]).toEqual([30, false]);
+      } finally { fs.rmSync(p); }
+    });
+
+    it('says that a place it was to search is not there', async () => {
+      const gone = path.join(dir, 'gone');
+      const r = await searchContent({ pattern: 'acme', roots: [gone], forceNode: e.forceNode });
+      expect([r.matches.length, r.note]).toEqual([0, `there is no ${gone}, so nothing was searched there`]);
+      const both = await searchContent({ pattern: 'acme', roots: [gone, dir], forceNode: e.forceNode });
+      expect(both.matches).toHaveLength(3);
+      expect(both.note).toContain('there is no');
+    });
+
     it('caps results and says so', async () => {
       const r = await searchContent({ pattern: 'a', roots: [dir], maxResults: 1, forceNode: e.forceNode });
       expect(r.matches).toHaveLength(1);
