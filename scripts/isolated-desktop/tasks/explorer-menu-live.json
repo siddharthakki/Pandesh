@@ -1,0 +1,1 @@
+{ "name": "explorer-menu-live", "kind": "livetest", "test": "operatorExplorerMenu", "env": { "PANDESH_LIVE_EXPLORER": "1" }, "timeLimitS": 240 }

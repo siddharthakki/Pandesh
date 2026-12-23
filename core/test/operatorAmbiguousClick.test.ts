@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ambiguousActionableRole, editorValue, nearestExactRole, operatorReopenRefusal, operatorShellBypassRefusal, reapLauncherStub, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
+import { ambiguousActionableRole, editorValue, nearestExactRole, operatorReopenRefusal, operatorShellBypassRefusal, reapLauncherStub, stepTarget, operatorBypassRefusal, operatorSaveAttempts, operatorSavePaths } from '../runtime/operatorCapability';
 
 describe('a name that matches a control and its own label (Notepad File menu, 2026-12-13)', () => {
   it('picks the one actionable role from the driver message', () => {
@@ -20,13 +20,23 @@ describe('write_file in place of an app save (2026-12-13)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opbypass-'));
   const target = path.join(dir, 'how-are-you.txt');
   const calls = [{ tool: 'operate_act', args: { steps: [{ action: 'type', text: 'How are you?' }, { action: 'type', text: target }, { action: 'key', keys: ['enter'] }] } }];
-  it('finds the path a save step typed, not the document text', () => {
-    expect(operatorSavePaths(calls)).toEqual([target.replace(/\\/g, '/').toLowerCase()]);
+  const saved = [{ ...calls[0], result: { content: [{ type: 'text', text: `done: type "x"\nSaved on disk by the app: ${target}\nWhat the window shows now:\nSaved on disk by the app: D:\\other.txt` }] } }];
+  it('counts a save only when it happened: a path that was typed is an attempt', () => {
+    expect(operatorSaveAttempts(calls)).toEqual([target.replace(/\\/g, '/').toLowerCase()]);
+    expect(operatorSavePaths(calls)).toEqual([]);
+    expect(operatorSavePaths(saved)).toEqual([target.replace(/\\/g, '/').toLowerCase()]);
+  });
+  it('never says "was just saved" about a file no save wrote', () => {
+    fs.writeFileSync(target, 'as before');
+    const said = operatorBypassRefusal('write_file', target, null, calls);
+    expect(said).toMatch(/no save in the app has written/);
+    expect(said).not.toMatch(/just saved/);
+    fs.rmSync(target);
   });
   it('refuses write_file to that path, saying the file is checked when it exists and not substituted when it does not', () => {
     expect(operatorBypassRefusal('write_file', target, null, calls)).toMatch(/does not produce|did not produce/);
     fs.writeFileSync(target, 'How are you?');
-    expect(operatorBypassRefusal('write_file', target, null, calls)).toMatch(/just saved through the app's own Save dialog \(12 bytes\)/);
+    expect(operatorBypassRefusal('write_file', target, null, saved)).toMatch(/just saved through the app's own Save dialog \(12 bytes\)/);
   });
   it('leaves other paths, other tools and turns without an operator step alone', () => {
     expect(operatorBypassRefusal('write_file', path.join(dir, 'other.txt'), null, calls)).toBeNull();
@@ -141,7 +151,7 @@ describe('"opened Notepad and a new tab" after the operator did it (run 2026-12-
 
 describe('a save_as step names its file for the ledger (pass 1, 2026-12-13)', () => {
   it('is one of the turn\'s save paths', () => {
-    expect(operatorSavePaths([{ tool: 'operate_act', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-p1.txt' }] } }])).toEqual(['d:/t/how-are-you-p1.txt']);
+    expect(operatorSaveAttempts([{ tool: 'operate_act', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-p1.txt' }] } }])).toEqual(['d:/t/how-are-you-p1.txt']);
   });
 });
 
@@ -196,7 +206,7 @@ describe('the bridge selecting the operator for a desktop app does not bring the
 
 describe('reopening a file the app saved (pass K, 2026-12-13)', () => {
   it('sends open_local_file of that file to the app\'s open_file; other files are left alone', () => {
-    const calls = [{ tool: 'operate_act', status: 'completed', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-k.txt' }] } }];
+    const calls = [{ tool: 'operate_act', status: 'completed', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-k.txt' }] }, result: { content: [{ type: 'text', text: 'done: save as\nSaved on disk by the app: D:\\t\\how-are-you-k.txt' }] } }];
     expect(operatorReopenRefusal('D:\\t\\how-are-you-k.txt', null, calls)).toMatch(/open_file/);
     expect(operatorReopenRefusal('D:\\t\\other.txt', null, calls)).toBeNull();
     expect(operatorReopenRefusal('D:\\t\\how-are-you-k.txt', null, [])).toBeNull();

@@ -8,6 +8,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { CuaDriverClient, createOperatorCapabilityAdapter } from '../../../core/runtime/operatorCapability';
+import { createLocalVisionInspector } from '../../../core/runtime/localVisionInspector';
 import { createPiHarness, sequence } from '../../../core/test/support/piHarness';
 import { GUEST, checkResults, fillWorkspace, parseTask } from '../lib.mjs';
 import { startGuestRelay } from '../relay-guest.mjs';
@@ -122,8 +123,9 @@ async function website(pages, workspace) {
 /** One whole Pandesh turn with the real engine and the operator tools; the model is scripted, or the host's through the relay. */
 async function turnTask(task) {
   const driver = new CuaDriverClient(DRIVER);
-  const operator = createOperatorCapabilityAdapter({ driver, dataDir: path.join(os.tmpdir(), 'pandesh-operator') });
   const relay = task.kind === 'model' ? await startGuestRelay({ requests: out('relay'), answers: path.win32.join(GUEST.in, 'relay'), target: task.server ?? 'ollama' }) : null;
+  // As in the app: the model of the turn also looks at pictures of windows ("look" steps), through the same relay.
+  const operator = createOperatorCapabilityAdapter({ driver, dataDir: path.join(os.tmpdir(), 'pandesh-operator'), ...(relay ? { inspectImage: createLocalVisionInspector({ baseUrl: relay.url }) } : {}) });
   let answer; // set below: the script names the task's folder, which exists only once the harness runs
   const h = await createPiHarness({
     capabilities: [operator], files: task.files, turnTimeoutMs: (task.timeLimitS - 20) * 1000,

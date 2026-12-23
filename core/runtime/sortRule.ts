@@ -176,3 +176,45 @@ export class SortWatch {
     } catch { return null; }
   }
 }
+
+/** A sorting order that also names the app, the selected folder, the folders to make and files that stay where they are. */
+export interface OrderedSort { sort: PlainSort; stays: string[]; start: ReadonlyMap<string, string> }
+const FILE_NAME = String.raw`[\w()-][\w .()-]*\.[a-z0-9]{1,8}`;
+const STAYS = new RegExp(String.raw`(?:^|(?<=[.!?,;]\s))(?:please\s+|bitte\s+)?(?:and\s+|but\s+|und\s+|aber\s+)?(?:leave|keep|lass|lasse|behalte)\s+(?:the\s+(?:file\s+)?|die\s+(?:datei\s+)?)?["'\x60]?(${FILE_NAME})["'\x60]?\s+(?:where (?:it|they) (?:is|are)|as (?:it|they) (?:is|are)|alone|untouched|there|in place|liegen|stehen|unverändert|wo sie ist|dort|da)\s*(?=[.!?,;]|$)`, 'giu');
+const IN_THE_APP = /(?<!\p{L})(?:(?:in|with|using|use|im|mit dem|benutze den)\s+)(?:the\s+)?(?:(?:file|windows)\s+explorer|(?:windows-|datei-|dateien-)?explorer)\s*[,:]?\s*/giu;
+const MAKE_FOLDERS = /(?<!\p{L})(?:make|create|add|erstelle|lege|mache)\s+(?:the\s+|a\s+|die\s+|den\s+)?(?:new\s+|neuen?\s+)?(?:folders?|ordner)\s+((?:["'`]?[\p{L}\p{N}_-]+["'`]?\s*(?:,\s*|\s(?:and|und)\s+)?)+?)(?:\s+an)?\s*(?:,?\s*(?:and|und|then|dann)\s+(?=(?:then\s+|dann\s+)?(?:move|put|sort|verschiebe|lege|sortiere))|[.;:]\s*|,\s*(?=(?:move|put|sort|verschiebe|lege|sortiere)))/giu;
+
+const stamp = (file: string): string | null => { try { const s = fs.statSync(file); return s.isFile() ? `${s.size}|${s.mtimeMs}` : null; } catch { return null; } };
+
+/** Read before the turn does anything: the rule, and the files as they are. Null for everything that is not understood completely. */
+export function orderedSort(request: string, selected: string | null | undefined): OrderedSort | null {
+  if (!selected) return null;
+  let text = request; const stays: string[] = []; const made: string[] = [];
+  for (const form of [selected, selected.replace(/\\/g, '/')]) for (let at = text.toLowerCase().indexOf(form.toLowerCase()); at >= 0; at = text.toLowerCase().indexOf(form.toLowerCase())) {
+    if (/^[\\/][\w.-]/.test(text.slice(at + form.length))) return null; // a folder further down
+    text = `${text.slice(0, at).replace(/(?<!\p{L})(?:in|of|from|aus|von)\s+(?:the\s+folder\s+|dem\s+ordner\s+)?["'`]?$/iu, '')}${text.slice(at + form.length).replace(/^["'`]/, '')}`;
+  }
+  text = text.replace(STAYS, (_m, name: string) => { stays.push(name.toLowerCase()); return ''; }).replace(IN_THE_APP, '')
+    .replace(MAKE_FOLDERS, (_m, names: string) => { made.push(...names.split(/\s*,\s*|\s+(?:and|und)\s+/iu).map((n) => n.replace(/["'`]/g, '').trim().toLowerCase()).filter(Boolean)); return ''; });
+  const sort = plainSortOf(text.trim());
+  if (!sort || made.some((n) => !sort.folders.has(n))) return null;
+  try {
+    const folder = folderOf(sort, selected); const start = new Map<string, string>();
+    for (const e of fs.readdirSync(folder, { withFileTypes: true })) if (e.isFile()) start.set(e.name, stamp(path.join(folder, e.name)) ?? '');
+    return start.size ? { sort, stays, start } : null;
+  } catch { return null; }
+}
+
+/** What the disk shows when every file is where the order puts it, unchanged, and nothing else was moved; null otherwise. */
+export function sortProof(order: OrderedSort | null, selected: string | null | undefined): string | null {
+  if (!order || !selected) return null;
+  const folder = folderOf(order.sort, selected); const per = new Map<string, number>();
+  for (const [name, was] of order.start) {
+    const target = order.stays.includes(name.toLowerCase()) ? undefined : [...order.sort.folders].find(([, types]) => types.has(typeOf(name)))?.[0];
+    if (stamp(target ? path.join(folder, target, name) : path.join(folder, name)) !== was) return null;
+    if (target && stamp(path.join(folder, name)) !== null) return null;
+    if (target) per.set(target, (per.get(target) ?? 0) + 1);
+  }
+  if (!per.size || [...order.sort.folders.keys()].some((k) => !fs.existsSync(path.join(folder, k)))) return null;
+  return `each file is in the folder it was to go to: ${[...per].map(([k, n]) => `${k} ${n}`).join(', ')}`;
+}
