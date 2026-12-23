@@ -104,6 +104,8 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .msg-error { color: var(--danger-ink); }
 .thinking { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .thinking .what { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.run-bar { padding: 4px 6px 4px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.run-bar .what { flex: 1 1 auto; }
 .thinking .progress-words { flex: 0 0 auto; font-size: 13px; color: var(--muted); }
 .dot { width: 8px; height: 8px; border-radius: 4px; background: var(--pulse); flex: 0 0 auto; }
 .dot.attention { background: var(--attention); }
@@ -142,13 +144,32 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .narrow .topbar .title, .split-wrap.is-split .topbar .title { display: none; }
 .narrow .topbar .search-btn span, .narrow .topbar .search-btn kbd, .split-wrap.is-split .topbar .search-btn span, .split-wrap.is-split .topbar .search-btn kbd { display: none; }
 .split-wrap.is-split .topbar { padding: 0 16px; }
-.turn-receipt .stamp-row, .receipt.compact .stamp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.turn-receipt .stamp, .receipt.compact .stamp { font-size: 13.5px; font-weight: 600; }
-.turn-receipt .stamp.failed, .receipt.compact .stamp.failed { color: var(--danger-ink); }
-.turn-receipt .stamp.attention, .receipt.compact .stamp.attention { color: var(--attention-ink); }
+/* The result under an answer: one calm box; colour is only a hint, the mark and the words say the same. */
+.result { --tone: var(--muted); padding: 8px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: 14px; color: var(--muted); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.result[data-tone="good"] { --tone: var(--pulse-ink); }
+.result[data-tone="attention"] { --tone: var(--attention-ink); }
+.result[data-tone="bad"] { --tone: var(--danger-ink); }
+.result p { margin: 0; overflow-wrap: anywhere; }
+.result-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 32px; }
+.result-mark { width: 20px; height: 20px; flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; border: 1.5px solid var(--tone); border-radius: 50%; color: var(--tone); }
+.result-words { flex: 1 1 auto; font-size: 15px; font-weight: 600; color: var(--ink); }
+.result-missing { margin: 2px 0 0; padding-left: 18px; }
+.result-files { list-style: none; margin: 4px 0 0; padding: 0; border-top: 1px solid var(--line); }
+.result-files li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; padding: 4px 0; }
+.result-files li + li { border-top: 1px solid var(--line); }
+.result-file { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.result-file .name { color: var(--ink); font-weight: 500; }
+.result-acts { display: flex; flex-wrap: wrap; gap: 0 14px; }
+.result > .btn { align-self: flex-start; }
+.result > .btn:not(.link) { margin: 4px 0; color: var(--ink); }
+.result-fold summary { cursor: pointer; min-height: 28px; font-size: 14px; color: var(--muted); }
+.result-fold p { margin: 0 0 4px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+.turn-receipt .stamp-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.turn-receipt .stamp { font-size: 13.5px; font-weight: 600; }
+.turn-receipt .stamp.failed { color: var(--danger-ink); }
+.turn-receipt .stamp.attention { color: var(--attention-ink); }
 .turn-receipt .meta-row, .turn-receipt .actions { display: flex; flex-wrap: wrap; gap: 6px 12px; }
 .popover.route-pop { top: 100%; right: 12px; width: min(360px, calc(100% - 24px)); max-height: 70vh; overflow-y: auto; }
-.receipt-problems { margin: 4px 0 0; padding-left: 18px; font-size: 13px; }
 .tl-diag { margin: 6px 0 0; padding-left: 18px; }
 .tl-checks { display: flex; flex-direction: column; gap: 8px; }
 .composer-controls .grow { flex: 1 1 0; }

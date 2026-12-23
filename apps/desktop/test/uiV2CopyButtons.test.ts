@@ -23,7 +23,7 @@ describe('copy buttons', () => {
   it('every reply in the transcript, old ones too, gets a Copy button with its formatted text', () => {
     const chat = fs.readFileSync(path.join(__dirname, '..', 'renderer-v2', 'src', 'Chat.tsx'), 'utf8');
     expect(chat).toMatch(/className="msg-assistant" data-msg=\{m\.id\}/);
-    expect(chat).toMatch(/<CopyButton label="Copy" getText=\{\(\) => m\.content\} getHtml=/);
+    expect(chat).toMatch(/<CopyButton label="Copy" getText=\{\(\) => `\$\{shownReply\(m\)\.text\}/);
   });
 
   it('the right-click menu uses only Electron\'s built-in edit roles', () => {
