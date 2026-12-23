@@ -16,6 +16,7 @@ import { EventBroadcaster } from '../ws/broadcaster';
 import { appendMessage, createConversation, listMessages } from '../domain/conversations';
 import { submitRequest } from '../domain/submission';
 import { createAttempt, getAttempt, requestCancelAttempt } from '../domain/attempts';
+import * as attempts from '../domain/attempts';
 import { createRequest } from '../domain/requests';
 import * as attemptContexts from '../domain/attemptContext';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
@@ -577,6 +578,17 @@ describe('bounds and double work', () => {
     db.run("UPDATE tool_invocations SET startedAt = '2000-01-01T00:00:00.000Z', endedAt = '2000-01-01T00:00:00.000Z' WHERE toolName = 'run_checks'");
     expect(again('node send.js')).toBe('runs');
     db.run("UPDATE tool_invocations SET startedAt = ?, endedAt = ? WHERE toolName = 'run_checks'", [ran, ran]);
+    // Another folder is another command.
+    const inFolder = (workspacePath: string) => repeatedCommandRefusal(db, rounds[1].id, { command: 'node send.js', workspacePath })?.kind ?? 'runs';
+    expect(inFolder('other-app')).toBe('runs');
+    expect(inFolder('.')).toBe('done');
+    expect(inFolder(ws)).toBe('done');
+    // Coding: a program runs again after a file it uses was changed, named in the command or not. The 14 texts written since were no reason.
+    const wrote = db.get<{ id: string; refs: string }>("SELECT invocationId AS id, refsJson AS refs FROM tool_execution_journal WHERE toolName = 'write_file' AND refsJson LIKE '%part-14%'")!;
+    db.run('UPDATE tool_execution_journal SET refsJson = ? WHERE invocationId = ?', [wrote.refs.replaceAll('part-14.txt', 'helper.js'), wrote.id]);
+    expect(again('node send.js')).toBe('runs');
+    db.run('UPDATE tool_execution_journal SET refsJson = ? WHERE invocationId = ?', [wrote.refs, wrote.id]);
+    expect(again('node send.js')).toBe('done');
     // Started once without a recorded end: never by itself, changed script or not. A check with the same history may run.
     for (const [id, command] of [['ti_a', 'node send.js'], ['ti_b', 'npm test']]) db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt) VALUES (?, ?, 'run_checks', ?, 'outcome_unknown', '2000-01-01T00:00:00.000Z')", [id, rounds[0].id, JSON.stringify({ command })]);
     expect(again('node send.js')).toBe('unknown');
@@ -658,6 +670,34 @@ describe('checked again at every continuation, not only copied', () => {
       try { expect(goesOn(), JSON.stringify(change)).toMatchObject({ action: 'end', cause }); } finally { spy.mockRestore(); }
     }
     expect(goesOn()).toMatchObject({ action: 'continue' });
+  }, 120_000);
+
+  it('a next round that cannot be made closes the job with a word, and no other model takes it over', async () => {
+    const job = await endedBetweenRounds();
+    const made = vi.spyOn(attempts, 'rerouteAttempt').mockImplementation(() => { throw new Error('disk full'); });
+    try {
+      expect(nextRound(db, job.attemptId)).toBeUndefined();
+      expect(closeJob(db, job.attemptId)).not.toBeNull();
+    } finally { made.mockRestore(); }
+    expect(jobEnd(job.requestId)).toEqual([expect.objectContaining({ cause: 'not_made', rounds: 1 })]);
+    expect(chatOf(roundsConversation(job.requestId)).at(-1)).toMatch(/could not be started/);
+    const before = tableCounts();
+    expect(freshExecutor().keepGoingTick()).toEqual([]);
+    expect(tableCounts()).toBe(before);
+  }, 120_000);
+
+  it('a job the person takes up again after a Stop is not held back by the old Stop or the old hours', async () => {
+    const job = await endedBetweenRounds();
+    requestCancelAttempt(db, job.attemptId, { actor: 'user' } as Parameters<typeof requestCancelAttempt>[2]); // Stop between two rounds
+    expect(closeJob(db, job.attemptId)).not.toBeNull();
+    expect(jobEnd(job.requestId)).toEqual([expect.objectContaining({ cause: 'stopped' })]);
+    db.run("UPDATE attempts SET status = 'failed', failureReason = 'Partly done: part-14.txt is missing', createdAt = '2000-01-01T00:00:00.000Z' WHERE id = ?", [job.attemptId]);
+    const again = attempts.retryAttempt(db, { predecessorAttemptId: job.attemptId, actor: 'user' });
+    db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [again.id]);
+    expect(decideJob(db, again.id, { ending: 'step_limit' })).toMatchObject({ action: 'continue' });
+    requestCancelAttempt(db, again.id, { actor: 'user' } as Parameters<typeof requestCancelAttempt>[2]);
+    db.run('UPDATE attempts SET cancelRequestedAt = ? WHERE id = ?', [new Date().toISOString(), again.id]);
+    expect(decideJob(db, again.id, { ending: 'step_limit' })).toEqual({ action: 'none' }); // a new Stop still ends it, as it ends any first turn
   }, 120_000);
 
   it('a cloud run the person allowed is not continued by itself', async () => {

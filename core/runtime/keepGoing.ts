@@ -21,6 +21,7 @@
  *  - never another model (a job that ends is not handed to the reroute or the escalation), never a wider permission, never a cloud run, never a delegated or mission child (those
  *    are sequenced by the mission runner).
  */
+import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import type { AttemptRecord } from '../shared/wireTypes';
 import { failAttempt, getAttempt, rerouteAttempt } from '../domain/attempts';
@@ -129,6 +130,7 @@ export interface DecideOptions {
 }
 
 const STOPPED: StopReason = { cause: 'stopped', reason: 'you pressed Stop' };
+const NOT_MADE: StopReason = { cause: 'not_made', reason: 'the next round could not be started because of a fault in Pandesh. What is done stays done; say "continue" to take it up again' };
 
 const stoppedByPerson = (db: CoreDatabase, chain: string[]): boolean =>
   chain.some((id) => hasEvent(db, id, JOB_STOP_EVENT) || Boolean(db.get('SELECT 1 FROM attempts WHERE id = ? AND cancelRequestedAt IS NOT NULL', [id])));
@@ -171,7 +173,9 @@ function ownedWorkRuns(db: CoreDatabase, chain: string[]): boolean {
 
 /** What ends a job whatever its last round brought. Asked at every round boundary, and again before a round that a restart delayed. */
 function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs: number): StopReason | null {
-  if (stoppedByPerson(db, chain)) return STOPPED;
+  // Only this job counts: when the person took an ended job up again, its old Stop and its old hours are over.
+  const thisJob = chain.slice(chain.indexOf(jobStart(db, chain)));
+  if (stoppedByPerson(db, thisJob)) return STOPPED;
   if (LocalAutonomySecurityKernel.getInstance(db).isSafeModeActive()) return { cause: 'stopped', reason: 'everything is stopped (Stop-all is on)' };
   const attempt = getAttempt(db, attemptId);
   const request = getRequest(db, attempt.requestId);
@@ -192,7 +196,7 @@ function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs:
   if (card) return { cause: 'card', reason: card === 'rejected' ? 'you said no to a step on its card' : 'a step asked for your yes on its card and got no answer' };
   if (hasEvent(db, attemptId, 'permission_mode_blocked')) return { cause: 'permission', reason: 'the permission mode of this chat does not allow a step it needs' };
   if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs)) return { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' };
-  const startedMs = Date.parse(started);
+  const startedMs = Date.parse(getAttempt(db, thisJob[0]).createdAt);
   if (Number.isFinite(startedMs) && nowMs - startedMs >= JOB_MAX_MS) return { cause: 'time', reason: `it ran for ${Math.round(JOB_MAX_MS / 3_600_000)} hours, the limit for one job` };
   return null;
 }
@@ -223,7 +227,7 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
   const stop = (cause: string, reason: string): JobDecision => (already ? { action: 'end', cause, reason, progress } : { action: 'none' });
 
   if (end === 'finished') return stop('finished', `the work came to its own end in round ${chain.length}; its last reply stands above`);
-  if (end === 'cancelled' || stoppedByPerson(db, chain)) return stop(STOPPED.cause, STOPPED.reason);
+  if (end === 'cancelled' || stoppedByPerson(db, chain.slice(chain.indexOf(jobStart(db, chain))))) return stop(STOPPED.cause, STOPPED.reason);
   if (end === 'failed' && already) {
     // "The person said no" is the reason, not the failure that followed from it.
     const blocked = mayNotGoOn(db, attemptId, chain, nowMs);
@@ -308,11 +312,14 @@ export function nextRound(db: CoreDatabase, attemptId: string, options: DecideOp
  * After a round ended and nothing took the job further: the job's one closing report, written into the chat together
  * with its `job_ended` record. Only for a job Core continued at least once; a round that already has a decision, or a
  * successor, is left alone. Null when there was nothing to close.
+ * Asked after nextRound: a job that could go on and has no next round now is one whose round could not be made. It is closed
+ * and says so; left open it would fall to the reroute (another model), or stop without a word after "nothing is needed from you".
  */
 export function closeJob(db: CoreDatabase, attemptId: string, options: DecideOptions & { because?: StopReason } = {}): { reportMessageId: string | null } | null {
   try {
     if (decided(db, attemptId) || successorOf(db, attemptId)) return null;
-    const decision = options.because ? { action: 'end' as const, ...options.because } : decideJob(db, attemptId, options);
+    const asked = options.because ? { action: 'end' as const, ...options.because } : decideJob(db, attemptId, options);
+    const decision = asked.action === 'continue' ? { action: 'end' as const, ...NOT_MADE } : asked;
     if (decision.action !== 'end') return null;
     const attempt = getAttempt(db, attemptId);
     const request = getRequest(db, attempt.requestId);
@@ -375,21 +382,28 @@ export function isJobRound(db: CoreDatabase, attemptId: string): boolean {
   return hasEvent(db, attemptId, JOB_ROUND_EVENT);
 }
 
+/** Files a program reads to do its work. Texts and documents are left out: those are what a job makes, and writing one is no reason to send or install again. */
+const COMMAND_INPUT = /\.(?:[cm]?[jt]sx?|py|ps1|psm1|bat|cmd|sh|rb|php|go|rs|java|kt|cs|c|h|cc|cpp|hpp|vue|svelte|html?|css|scss|sql|json|jsonc|ya?ml|toml|ini|cfg|xml|csv|tsv|xlsx|gradle|csproj)$/i;
+
 /**
  * A command line (run_checks is chat's terminal, for every kind of command) that an earlier round of the job already ran and
  * this round, which does not remember it, wants to run again. Null = it may run: outside a job, never run before, only ever
- * failed, a check or a read, run in this round already, or a file it names was written since (its script, its input).
+ * failed, a check or a read, run in this round already, last run in another folder, or something it may depend on was written since:
+ * a file it names, or any code, settings or data file (`python main.py` after a change to the helper.py it imports).
  * Otherwise the reason it does not: it finished ('done'), or it started and its end is not on record ('unknown').
  */
 export function repeatedCommandRefusal(db: CoreDatabase, attemptId: string, args: Record<string, unknown>): { kind: 'done' | 'unknown'; reason: string } | null {
+  const root = getAttemptContext(db, attemptId).workspaceRoot ?? null;
   const line = (v: unknown) => String((v as { command?: unknown } | null)?.command ?? '').replace(/\s+/g, ' ').trim();
+  // `npm install` in a second folder is another command.
+  const where = (v: unknown) => { const at = (v as { workspacePath?: unknown } | null)?.workspacePath; return path.resolve(root ?? '.', at ? String(at) : '.').toLowerCase(); };
   const command = line(args);
   if (!command || isCheckOrReadCommand(command) || !isJobRound(db, attemptId)) return null;
   const chain = jobChain(db, attemptId);
   const runs = db.all<{ id: string; attemptId: string; argsSummary: string; status: string; startedAt: string; endedAt: string | null; result: string | null }>(
     `SELECT ti.id, ti.attemptId, ti.argsSummary, ti.status, ti.startedAt, ti.endedAt, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
       WHERE ti.attemptId IN (${chain.map(() => '?').join(',')}) AND ti.toolName IN ('run_checks','run_command') AND ti.status IN ('succeeded','pending','running','outcome_unknown') ORDER BY ti.startedAt DESC`, chain)
-    .filter((r) => { try { return line(JSON.parse(r.argsSummary)) === command; } catch { return false; } })
+    .filter((r) => { try { const ran = JSON.parse(r.argsSummary); return line(ran) === command && where(ran) === where(args); } catch { return false; } })
     .filter((r) => !(r.attemptId === attemptId && r.status !== 'succeeded') && !REFUSED_PATTERN.test(String(r.result ?? '').split('\n')[0]) && !/^(?:ALREADY DONE|NOT DONE|Not run)\b/.test(String(r.result ?? '')));
   if (runs.some((r) => r.status !== 'succeeded' && !repeatAllowed(db, r.id))) {
     return { kind: 'unknown', reason: 'NOT DONE: an earlier round of this job started exactly this command and its end is not on record, so it may or may not have happened. It is not run again by itself. Look at the real state first (files, logs), then go on another way or tell the person.' };
@@ -399,9 +413,9 @@ export function repeatedCommandRefusal(db: CoreDatabase, attemptId: string, args
   const since = last.endedAt ?? last.startedAt;
   const named = new Set(command.toLowerCase().split(/[\s"'=;|&<>()]+/).filter(Boolean).map((w) => w.split(/[\\/]/).pop()!));
   const changed = chain.flatMap((id) => listEntriesForAttempt(db, id)).some((e) => e.status === 'succeeded' && e.endedAt > since && isConsequentialTool(e.toolName)
-    && e.refs.some((r) => (r.role === 'created' || r.role === 'modified') && named.has(r.id.toLowerCase().split(/[\\/]/).pop()!)));
+    && e.refs.some((r) => (r.role === 'created' || r.role === 'modified') && (named.has(r.id.toLowerCase().split(/[\\/]/).pop()!) || COMMAND_INPUT.test(r.id))));
   if (changed) return null;
-  return { kind: 'done', reason: `ALREADY DONE: an earlier round of this job ran exactly this command (finished ${since}) and no file it names has changed since, so it was NOT run again. Go on with what is still missing.` };
+  return { kind: 'done', reason: `ALREADY DONE: an earlier round of this job ran exactly this command (finished ${since}) and nothing it depends on has changed since, so it was NOT run again. Go on with what is still missing.` };
 }
 
 const ASKS_TO_GO_ON = new RegExp(
