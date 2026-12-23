@@ -15,7 +15,8 @@ import { submitRequest } from '../domain/submission';
 import { FULL_ACCESS_TOOLS } from '../domain/fullAccess';
 import { retireUnprovenGrants } from '../domain/grantProvenance';
 import { activeFullAccessGrants, decidePermission, permissionModesPromptSection, permissionPromptState, sameAuthority, setConfinedRunnerProbe, setConversationPermissionMode, setFullAccess } from '../domain/permissionModes';
-import { planFileMove, performFileMove } from '../runtime/fileMove';
+import { moveFile } from '../runtime/fileCommit';
+import { planFileMove } from '../runtime/fileMove';
 import { recordReceipt, saveBeforeImage, undoReceipt } from '../runtime/undoReceipts';
 
 let dir: string;
@@ -205,7 +206,7 @@ describe('Full Access: files', () => {
     // Without Full Access the planner keeps its rule: inside the selected folder only.
     expect(planFileMove({ from, to: path.join(home, 'Documents', 'b.pdf'), workspaceRoot: ws }).ok).toBe(false);
     const plan = planFileMove({ from, to: path.join(home, 'Documents', 'b.pdf'), workspaceRoot: null, anywhere: true });
-    expect(plan.ok && performFileMove(plan).ok).toBe(true);
+    expect(plan.ok && moveFile(plan).ok).toBe(true);
   });
 });
 

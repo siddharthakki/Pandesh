@@ -3,14 +3,13 @@
  * bin, a bin that is switched off and a file larger than the bin takes are refused before anything happens, because Windows would
  * delete the file for good there without asking. Afterwards the bin itself is read: the file has to be in it.
  */
-import { spawn } from 'node:child_process';
+import { runLocalTool } from './documentOcr';
 
 export type RecycleResult = { ok: true } | { ok: false; why: string; happened?: 'unknown' };
 
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'Stop'
 function Say($o) { [Console]::Out.Write(($o | ConvertTo-Json -Compress)); exit 0 }
-$p = $env:PANDESH_RECYCLE_PATH
 $item = Get-Item -LiteralPath $p -Force
 if ($item.PSIsContainer) { Say @{ ok = $false; why = 'it is a folder' } }
 $root = [IO.Path]::GetPathRoot($p)
@@ -34,18 +33,12 @@ foreach ($i in Get-ChildItem -LiteralPath (Join-Path $root ('$Recycle.Bin\' + $s
 Say @{ ok = $false; why = 'the file is gone from its folder, but it was not found in the recycle bin'; happened = 'unknown' }
 `;
 
-export function recycleFile(file: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<RecycleResult> {
-  if (process.platform !== 'win32') return Promise.resolve({ ok: false, why: 'Pandesh uses the recycle bin of Windows, and this is not Windows' });
-  return new Promise((resolve) => {
-    let out = ''; let settled = false;
-    const done = (r: RecycleResult) => { if (!settled) { settled = true; clearTimeout(timer); resolve(r); } };
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(SCRIPT, 'utf16le').toString('base64')], {
-      windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'],
-      env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, USERPROFILE: process.env.USERPROFILE, TEMP: process.env.TEMP, PANDESH_RECYCLE_PATH: file } as NodeJS.ProcessEnv,
-    });
-    const timer = setTimeout(() => { child.kill(); done({ ok: false, why: 'Windows did not answer in time', happened: 'unknown' }); }, options.timeoutMs ?? 30_000);
-    child.stdout?.on('data', (c) => { out += String(c); });
-    child.on('error', (e) => done({ ok: false, why: e.message }));
-    child.on('close', () => { try { done(JSON.parse(out.slice(out.indexOf('{'))) as RecycleResult); } catch { done({ ok: false, why: 'Windows could not move the file to the recycle bin (it may be open in a program)', happened: 'unknown' }); } });
-  });
+export async function recycleFile(file: string, options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<RecycleResult> {
+  if (process.platform !== 'win32') return { ok: false, why: 'Pandesh uses the recycle bin of Windows, and this is not Windows' };
+  // The path travels as data inside the script, never as text that PowerShell reads.
+  const script = `$p = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${Buffer.from(file, 'utf8').toString('base64')}'))\n${SCRIPT}`;
+  try {
+    const r = await runLocalTool('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { timeoutMs: options.timeoutMs ?? 30_000, signal: options.signal });
+    return JSON.parse(r.stdout.slice(r.stdout.indexOf('{'))) as RecycleResult;
+  } catch { return { ok: false, why: 'Windows did not say that the file is in the recycle bin (it may be open in a program)', happened: 'unknown' }; }
 }

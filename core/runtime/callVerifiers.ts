@@ -15,6 +15,7 @@ import { getMemoryFact, normalizeMemoryText } from '../domain/memory';
 import { getReminder } from '../domain/everydayTools';
 import { formatZoned, parseClock, resolveTimeExpression, zonedParts } from '../domain/timeResolution';
 import { namedOutputFiles } from './deliverableLedger';
+import { decodeText } from './fileCommit';
 import { withoutPastedData } from './makeIntent';
 import type { CallVerification, VerificationCheck } from './turnOutcome';
 
@@ -243,7 +244,7 @@ export function fileRoleInRequest(requestText: string | undefined, file: string)
 export function verifyFileWrite(filePath: string, written: string, check?: { syntaxOk?: boolean | null; syntaxProblem?: string | null }, requestText?: string): CallVerification {
   const checks: VerificationCheck[] = [];
   let text: string | null = null;
-  try { text = fs.readFileSync(filePath, 'utf8'); } catch { text = null; }
+  try { text = decodeText(fs.readFileSync(filePath)).text; } catch { text = null; }
   checks.push({ name: 'file_exists', ok: text !== null, detail: filePath });
   if (text === null) return { ok: false, checks, detail: `${filePath} was reported written, but reading it back found no file` };
   checks.push({ name: 'content_as_written', ok: text === written });

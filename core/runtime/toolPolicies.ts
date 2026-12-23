@@ -9,7 +9,8 @@ import type { CoreDatabase } from '../db/connection';
 import { foreignIdsInMessage, type JournalScope } from '../domain/toolJournal';
 import { isBatch, isBatchTool } from './fileBatch';
 import { asksAReader, NOT_ASKED_REFUSAL } from './continuePush';
-import { keptFileRefusal, keptFilesRule, ruleCovers } from './keptFiles';
+import { believedNow, checkCommit, diskState } from './fileCommit';
+import { keptFilesRule, ruleCovers } from './keptFiles';
 import { repeatedCommandRefusal } from './keepGoing';
 import { noSuchDocument } from './missingAttachment';
 import { changesFile, officeRebuildRefusal, officeReopenRefusal } from './officeCom';
@@ -28,6 +29,7 @@ export interface RecordedCall { tool: string; args?: unknown; status: string; re
 export interface TurnFacts {
   db: CoreDatabase;
   attemptId: string;
+  conversationId: string | null;
   requestText: string;
   workspace: string | null;
   /** The calls of this turn, a finished one with its result. */
@@ -166,14 +168,14 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
   // "Leave notes.md as it is, save it as notes-2.md": the write goes to the name the person gave.
   { id: 'kept-file', event: 'kept_file_not_replaced', tools: ['write_file'], decide: ({ args }, turn) => {
     const file = text(args.filePath);
-    if (!file) return null;
-    const written = turn.calls.filter((t) => t.tool === 'write_file' && t.status === 'completed').map((t) => full(text((t.args as Args | undefined)?.filePath), turn));
-    const refusal = keptFileRefusal(turn.requestText, full(file, turn), String(args.content ?? ''), written);
-    if (!refusal) return null;
-    const instead = (keptFilesRule(turn.requestText)?.instead ?? []).map(base).filter((n) => path.extname(n).toLowerCase() === path.extname(file).toLowerCase());
-    const other = instead.length === 1 ? path.join(path.dirname(file), instead[0]) : null;
     const rule = keptFilesRule(turn.requestText);
-    return other && rule && !ruleCovers(rule, other) && !fs.existsSync(full(other, turn)) ? { kind: 'args', args: { ...args, filePath: other }, note: `the user said that ${base(file)} stays as it is, so this was saved as ${base(other)}` } : refuse(refusal);
+    if (!file || !rule || typeof args.find === 'string') return null;
+    // Whether it may be replaced is the commit path's to say; its own refusal stands when no other name was given.
+    const at = full(file, turn);
+    if (checkCommit({ path: at, believed: believedNow(diskState(at)), intent: 'replace', order: { by: 'approval' }, undo: { conversationId: turn.conversationId }, text: String(args.content ?? '') })?.code !== 'kept') return null;
+    const instead = rule.instead.map(base).filter((n) => path.extname(n).toLowerCase() === path.extname(file).toLowerCase());
+    const other = instead.length === 1 ? path.join(path.dirname(file), instead[0]) : null;
+    return other && !ruleCovers(rule, other) && !fs.existsSync(full(other, turn)) ? { kind: 'args', args: { ...args, filePath: other }, note: `the user said that ${base(file)} stays as it is, so this was saved as ${base(other)}` } : null;
   } },
   { id: 'attachment-from-the-mail', event: 'mail_address_refused', tools: ['download_file'], decide: ({ args }) => refuse(/^https?:\/\/(?:[\w-]+\.)*(?:gmail\.com|mail\.google\.com|mail-attachment\.googleusercontent\.com)(?:[/:?#]|$)|^gmail:/i.test(text(args.url))
     ? 'NOT DONE, and no approval was asked: an attachment of a mail has no web address that can be downloaded. Call gmail_save_attachment with the message id and the attachment handle from gmail_search (includeAttachments: true).' : null) },

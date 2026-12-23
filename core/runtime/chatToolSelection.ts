@@ -581,22 +581,60 @@ export function toolsInGroups(allNames: readonly string[], groups: readonly stri
   });
 }
 
+/** Characters of tool definitions a call may carry in full: a quarter to a third of the prompt (73 tools once took 52,000 of a 32k window). */
+export const toolDefinitionBudget = (windowTokens: number): number => Math.max(16_000, windowTokens);
+
+const firstSentence = (text: unknown, max: number): string => {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const end = t.search(/(?<!\b(?:e\.g|i\.e))[.!?;](?:\s|$)/);
+  const s = end > 8 ? t.slice(0, end + 1) : t;
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+};
+/** The same tool in few words: what it does, and every parameter with its type, choices and a few words. Nothing about how it runs changes. */
+export function shortDefinition<T extends { description?: unknown; parameters?: unknown }>(tool: T): T {
+  const short = (schema: any): any => {
+    if (!schema || typeof schema !== 'object') return schema;
+    if (Array.isArray(schema)) return schema.map(short);
+    const out: any = {};
+    for (const [k, v] of Object.entries(schema)) {
+      if (k === 'description' && typeof v === 'string') out[k] = firstSentence(v, 60);
+      else if (k === 'properties' && v && typeof v === 'object') out[k] = Object.fromEntries(Object.entries(v).map(([name, p]) => [name, short(p)]));
+      else out[k] = k === 'enum' || k === 'required' ? v : short(v);
+    }
+    return out;
+  };
+  return { ...tool, description: firstSentence(tool.description, 160), parameters: short(tool.parameters) };
+}
+
+/**
+ * The offered tools in the order they joined, within the budget: the base tools in full, the others in full while there is room and in
+ * few words after that. What one tool looks like depends only on the tools before it, so adding one never changes the prompt's front.
+ */
+export function offeredDefinitions<T extends { name?: string; description?: unknown; parameters?: unknown }>(list: readonly T[], offered: ReadonlySet<string>, budgetChars = Infinity): T[] {
+  const byName = new Map<string, T>();
+  for (const t of list) if (t && typeof t.name === 'string' && !byName.has(t.name)) byName.set(t.name, t);
+  const out: T[] = [];
+  let used = 0;
+  for (const name of offered) {
+    const tool = byName.get(name);
+    if (!tool) continue;
+    const chars = JSON.stringify([tool.name, tool.description, tool.parameters]).length;
+    const full = BASE_TOOLS.has(name) || used + chars <= budgetChars;
+    out.push(full ? tool : shortDefinition(tool));
+    if (full) used += chars;
+  }
+  return out;
+}
+
 /**
  * The model-facing copy of a Pi request context: tool declarations (on system messages, and `tools` when present)
  * limited to the offered names. The loop's own context, which decides what can execute, is left untouched.
  */
-export function offerActiveTools<C extends { messages?: any[]; tools?: any[] }>(context: C, offered: ReadonlySet<string>): C {
+export function offerActiveTools<C extends { messages?: any[]; tools?: any[] }>(context: C, offered: ReadonlySet<string>, budgetChars = Infinity): C {
   // Build 310: the order is the order the names joined the offered set, not the catalogue order. Ollama's prompt cache keeps the
   // prefix only while the tools array changes at its end (measured: appending keeps 83-89% cached, inserting anywhere else 0%), so a
   // group added during the turn or in a later turn of the conversation lands last instead of in the middle.
-  const keep = (list: any[] | undefined) => {
-    if (!Array.isArray(list)) return list;
-    const byName = new Map<string, any>();
-    for (const t of list) if (t && typeof t.name === 'string' && !byName.has(t.name)) byName.set(t.name, t);
-    const out: any[] = [];
-    for (const name of offered) { const t = byName.get(name); if (t) out.push(t); }
-    return out;
-  };
+  const keep = (list: any[] | undefined) => (Array.isArray(list) ? offeredDefinitions(list, offered, budgetChars) : list);
   return {
     ...context,
     ...(Array.isArray(context.tools) ? { tools: keep(context.tools) } : {}),

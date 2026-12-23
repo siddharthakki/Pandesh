@@ -23,6 +23,7 @@ import { resolveDataDir, resolvePaths } from './env/dataDir';
 import { configureConfinedRunner, confinedRunnerAvailable } from './runtime/confinedRunner';
 import { setConfinedRunnerProbe } from './domain/permissionModes';
 import { openCoreDatabase } from './db/openCore';
+import { configureFileCommits } from './runtime/fileCommit';
 import { recoverPendingWrites } from './runtime/undoReceipts';
 import { CoreDatabaseFailedError } from './db/preflight';
 import { pruneOfferPollKeys } from './domain/commandQueue';
@@ -114,6 +115,9 @@ import { activeCompanionDeviceCount } from './domain/companionSync';
 import { listHouseholdRoutines } from './domain/householdRoutines';
 import { companionController } from './api/companionServer';
 import type { ToolExecutionResult } from './runtime/toolRunner';
+import { lastAsked } from './runtime/pictures/newPicture';
+import { predecessorChain } from './runtime/replayGuard';
+import { DbStepStore } from './runtime/toolSteps';
 
 /**
  * Acceptance-only escape hatch: when set, the GitHub capability shells out
@@ -421,7 +425,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     .register(createPictureEditAdapter({ db, dataDir, inspectImage: createLocalVisionInspector(), services: { find: (match: RegExp) => findRegisteredService(sharedProjectPortsController(dataDir), match), start: (id: string) => sharedProjectPortsController(dataDir).start(id) } }))
     .register(createBrowserCapabilityAdapter({ browserBin: resolveHostBrowserBin(), db, previewDir: path.join(dataDir, 'activity-previews', 'browser'), dataDir }))
     .register(createComputerUseCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
-    .register(createOperatorCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
+    .register(createOperatorCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector(), lastAsked: (conversation) => lastAsked(db, conversation), stepStore: (attemptId) => new DbStepStore(db, [attemptId, ...predecessorChain(db, attemptId)]) }))
     .register(createHermesSkillCapabilityAdapter())
     .register(createWeatherCapabilityAdapter())
     .register(n8n)
@@ -542,7 +546,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  // A Full Access write that a crash interrupted: put its file back or settle its undo record (nothing pending: nothing written).
+  configureFileCommits({ dataDir });
+  // A write to a person's file that a crash interrupted: put its file back or settle its undo record (nothing pending: nothing written).
   try { recoverPendingWrites(dataDir); } catch (err) { console.warn('[karkedikha-core] interrupted writes were not recovered:', err instanceof Error ? err.message : err); }
 
   // Build 334: the confined command runner. The launcher is compiled once into <data dir>\bin in the background; a turn that

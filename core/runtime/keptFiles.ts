@@ -1,11 +1,9 @@
 /**
  * "Save it as plan.txt. If that name is taken, do not replace the old file; save it as plan-2.txt instead."
  * Live 2026-12-23: plan-2.txt was saved, correct, and Core then said "still missing: plan.txt, create it now with write_file".
- * What the person said about a file that is already there comes before the list of names the request mentions.
+ * What the person said about a file that is already there comes before the list of names the request mentions. fileCommit.ts holds every
+ * tool to it.
  */
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-
 const FILE = String.raw`(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[\w./\\()-]*[\w)-]\.[A-Za-z0-9]{1,8}(?![\w])`;
 const FILE_G = new RegExp(FILE, 'g');
 const OLD = String.raw`(?:old(?:er)?|existing|previous|original|current|first|other|earlier)`;
@@ -84,6 +82,33 @@ export function keptFilesRule(requestText: string): KeptFilesRule | null {
   return { names: [...kept], instead: [...new Set(instead)] };
 }
 
+const REPLACES = [
+  re(String.raw`${W}(?:replac(?:e|ing)|overwrit(?:e|ing)|(?:sav|writ)(?:e|ing)\s+(?:it\s+)?over)${E}`),
+  re(String.raw`${W}(?:überschreib\p{L}*|ersetz\p{L}*)${E}`),
+];
+/** The old, existing file itself, or a plain "overwrite it". */
+const WHOLE = re(String.raw`${W}(?:(?:the|that|my|any|a|an)\s+)?(?:${OLD}\s+)?${THING}${E}|${W}it${E}|${W}(?:sie|ihn|es|${DING})${E}|${W}${ALT}${E}`);
+/**
+ * The person ordered this file as a whole to be replaced ("overwrite payments.txt", "ersetze die alte Datei"). Changing words IN a
+ * file ("replace rice with potato in menu.txt") is not that, and neither is a file name said without such an order.
+ */
+export function asksToReplaceFile(requestText: string, file: string): boolean {
+  const text = String(requestText ?? '');
+  if (keptFilesRule(text)) return false;
+  const base = baseOf(file); const all = namesIn(text).map(baseOf);
+  if (all.length && !all.includes(base)) return false;
+  return text.split(/(?<=[.!?;])\s+|\n+|,\s+/).some((clause) => {
+    const words = clause.replace(/"[^"\n]*"|“[^”\n]*”|„[^“”\n]*[“”]/g, (q) => (/\s/.test(q.trim()) ? '""' : q));
+    if (!REPLACES.some((r) => r.test(words)) || INSIDE.test(words)) return false;
+    const at = words.toLowerCase().indexOf(base);
+    const verb = Math.min(...REPLACES.map((r) => { const m = r.exec(words); return m ? m.index : Infinity; }));
+    // "replace rice in menu.txt": something in the file. "replace menu.txt", "overwrite the old menu.txt": the file.
+    const german = /überschreib|ersetz/i.test(words);
+    if (at >= 0) { const between = words.slice(verb, at); return at > verb ? !/(?<!\p{L})(?:in|with|by|from|durch|mit|im)(?!\p{L})/iu.test(between) && between.trim().split(/\s+/).length <= 6 : german && !/(?<!\p{L})(?:durch|mit)(?!\p{L})/iu.test(words.slice(at)) && !/(?<!\p{L})(?:in|im)\s*["'\x60]?$/iu.test(words.slice(0, at)); }
+    return WHOLE.test(words.slice(verb)) && !/(?<!\p{L})(?:with|by|durch)(?!\p{L})/iu.test(words.slice(verb));
+  });
+}
+
 /** True when the rule covers this file. */
 export function ruleCovers(rule: KeptFilesRule, file: string): boolean {
   const base = baseOf(file);
@@ -91,18 +116,3 @@ export function ruleCovers(rule: KeptFilesRule, file: string): boolean {
   return !rule.names.length || rule.names.includes(base);
 }
 
-/**
- * write_file on a file that was there before the turn and that the person said stays. Content that still holds everything the old
- * file held only adds to it and is let through.
- */
-export function keptFileRefusal(requestText: string, file: string, content: string, writtenThisTurn: readonly string[]): string | null {
-  const rule = keptFilesRule(requestText);
-  if (!rule || !ruleCovers(rule, file)) return null;
-  const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
-  if (writtenThisTurn.some((w) => same(w, file))) return null;
-  let old: string;
-  try { old = fs.readFileSync(file, 'utf8'); } catch { return null; }
-  if (old.trim() && content.includes(old.trim())) return null;
-  const other = rule.instead[0] ? `save it as ${rule.instead[0]}, as the user said` : 'use another name beside it and tell the user which';
-  return `NOT DONE (refused by Pandesh Core): ${path.basename(file)} is already there and the user said it must not be replaced. It was not touched. If the content is not saved yet, ${other}; if it already is, say so and end the turn.`;
-}

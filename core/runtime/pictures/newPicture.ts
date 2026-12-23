@@ -5,6 +5,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { commitUnderFreeName, type UndoPlace } from '../fileCommit';
 import type { CoreDatabase } from '../../db/connection';
 import { frozenWorkspaceAccess } from '../../domain/permissionModes';
 import { isSexual, refusalText, refusePicture } from '../../shared/pictureRules';
@@ -52,10 +53,13 @@ export function settleNewPicture(db: CoreDatabase, toolName: string, args: Recor
 }
 
 /** Copies finished pictures into the folder under a free name; returns the new files. */
-export function saveCopies(files: string[], folder: string, name: string): string[] {
-  fs.mkdirSync(folder, { recursive: true });
+export function saveCopies(files: string[], folder: string, name: string, undo?: UndoPlace): string[] {
   const base = path.basename(name.replace(/\\/g, '/')).replace(/\.(?:png|jpe?g|webp)$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) || 'picture';
-  return files.map((f, i) => { const ext = path.extname(f).toLowerCase(); for (let n = 1; ; n++) { const to = path.join(folder, `${base}${files.length > 1 ? `-${i + 1}` : ''}${n > 1 ? `-v${n}` : ''}${ext}`); try { fs.copyFileSync(f, to, fs.constants.COPYFILE_EXCL); return to; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e; } } });
+  return files.map((f, i) => {
+    const r = commitUnderFreeName((n) => path.join(folder, `${base}${files.length > 1 ? `-${i + 1}` : ''}${n > 1 ? `-v${n}` : ''}${path.extname(f).toLowerCase()}`), { content: { file: f }, undo });
+    if (!r.ok) throw new Error(r.message);
+    return r.path;
+  });
 }
 
 /**

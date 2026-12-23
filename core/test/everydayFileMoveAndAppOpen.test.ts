@@ -2,7 +2,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { describeFileMove, performFileMove, planFileMove } from '../runtime/fileMove';
+import { moveFile } from '../runtime/fileCommit';
+import { describeFileMove, planFileMove } from '../runtime/fileMove';
 import { builtinApp, launchApp, neverOpened, resolveAppTarget } from '../runtime/appLaunch';
 import type { InstalledAppLookup } from '../runtime/installedAppLookup';
 import { readOnlyWorkspaceRefusal } from '../domain/permissionModes';
@@ -28,7 +29,7 @@ describe('move_file: rename or move one file inside the selected folder', () => 
     if (!plan.ok) return;
     expect(plan.kind).toBe('rename');
     expect(describeFileMove(plan)).toBe('rename draft.txt to final.txt');
-    expect(performFileMove(plan)).toEqual({ ok: true, bytes: 15 });
+    expect(moveFile(plan)).toMatchObject({ ok: true, bytes: 15, changed: true });
     expect(fs.existsSync(path.join(root, 'draft.txt'))).toBe(false);
     expect(fs.readFileSync(path.join(root, 'final.txt'), 'utf8')).toBe('the real draft\n');
   });
@@ -48,7 +49,7 @@ describe('move_file: rename or move one file inside the selected folder', () => 
   it('refuses when the destination appears after the plan was made', () => {
     const plan = planFileMove({ from: 'draft.txt', to: 'final.txt', workspaceRoot: root });
     fs.writeFileSync(path.join(root, 'final.txt'), 'someone else wrote this');
-    expect(plan.ok && performFileMove(plan).ok).toBe(false);
+    expect(plan.ok && moveFile(plan).ok).toBe(false);
     expect(fs.readFileSync(path.join(root, 'final.txt'), 'utf8')).toBe('someone else wrote this');
     expect(fs.existsSync(path.join(root, 'draft.txt'))).toBe(true);
   });
@@ -57,7 +58,7 @@ describe('move_file: rename or move one file inside the selected folder', () => 
     const plan = planFileMove({ from: 'draft.txt', to: 'archive/2026/draft-old.txt', workspaceRoot: root });
     expect(plan.ok && plan.kind).toBe('move');
     expect(plan.ok && plan.createsFolder).toBe(true);
-    expect(plan.ok && performFileMove(plan).ok).toBe(true);
+    expect(plan.ok && moveFile(plan).ok).toBe(true);
     expect(fs.existsSync(path.join(root, 'archive', '2026', 'draft-old.txt'))).toBe(true);
     const second = planFileMove({ from: 'other.txt', to: 'archive', workspaceRoot: root });
     expect(second.ok && second.relTo).toBe('archive/other.txt');
@@ -88,7 +89,7 @@ describe('move_file: rename or move one file inside the selected folder', () => 
     expect(namedOutputFiles('Draft a reply and save it to reply.txt.')).toEqual(['reply.txt']);
     expect(namedOutputFiles('Create summary.md from notes.txt.')).toEqual(['summary.md']);
     const plan = planFileMove({ from: 'draft.txt', to: 'final.txt', workspaceRoot: root });
-    expect(plan.ok && performFileMove(plan).ok).toBe(true);
+    expect(plan.ok && moveFile(plan).ok).toBe(true);
     const moved = path.join(root, 'final.txt');
     const asked = 'Make a copy of the notes, then save it as final.txt.';
     expect(deliverableLedger({ requestText: asked, workspace: root, writtenFiles: [], turnStartMs: Date.now() + 60_000 }).missing).toEqual(['final.txt']);

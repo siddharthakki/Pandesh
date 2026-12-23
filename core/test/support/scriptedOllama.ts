@@ -13,6 +13,10 @@ export interface ScriptedModelCall {
   system: string;
   messages: Array<{ role: string; content: unknown; tool_calls?: Array<{ function: { name: string; arguments: unknown } }> }>;
   tools: string[];
+  /** The definitions as they went over the wire. */
+  toolDefs?: unknown[];
+  /** The window the call asked Ollama for. */
+  numCtx?: number;
 }
 
 /**
@@ -83,7 +87,7 @@ export async function startScriptedOllama(script: (call: ScriptedModelCall) => S
         model: String(payload.model ?? ''),
         system: String(messages.find((m) => m.role === 'system' || m.role === 'developer')?.content ?? ''),
         messages: messages.filter((m) => m.role !== 'system' && m.role !== 'developer'),
-        tools: (payload.tools ?? []).map((t: any) => t.function.name),
+        tools: (payload.tools ?? []).map((t: any) => t.function.name), toolDefs: payload.tools ?? [], numCtx: payload.options?.num_ctx,
       };
       calls.push(call);
       const reply = script(call);

@@ -11,6 +11,8 @@ import { ModelBackendError } from './modelBackend';
 import { cloudProviderLabel, refuseCloudProviderBeforeFetch, refuseCloudSpendBeforeFetch } from './attemptModelBackend';
 import { sharedCloudCredentials, type CloudCredentialStore } from './cloudCredentials';
 import { createTextCallRecovery } from './openAiTextCallRecovery';
+import { recordPromptCalibration } from './contextBudget';
+import { doesNotFit, measureRequest } from './contextKeeper';
 
 export interface PiCloudTarget {
   provider: string;
@@ -64,6 +66,8 @@ export interface PiCloudCall {
   toolCalls?: number;
   /** The output budget this call asked for (max_tokens / max_completion_tokens). */
   maxTokens?: number;
+  /** Characters sent by section (local engines). */
+  chars?: { system: number; history: number; tools: number };
   /** Tool calls the model wrote as text that were turned into calls (local engines only; see openAiTextCallRecovery). */
   inlineToolCallsRecovered?: number;
 }
@@ -182,6 +186,8 @@ export function createPiCloudFetch(options: {
   onStall?: (info: PiCloudStallInfo) => void;
   /** Local engines only: a streamed reply that is nothing but a tool call written as text becomes that call. Off for cloud. */
   recoverTextToolCalls?: boolean;
+  /** Local engines only: the real window, and the name the model's measured characters per token are kept under. A request that does not fit is not sent. */
+  window?: { model: string; tokens: () => number };
 }): typeof fetch {
   const base = options.fetchFn ?? fetch;
   const envLimit = Number(process.env.PANDESH_MODEL_SILENCE_LIMIT_MS);
@@ -200,6 +206,17 @@ export function createPiCloudFetch(options: {
     const init = { ...(rawInit ?? {}), signal, ...(options.noRedirects ? { redirect: 'error' } : {}), ...(options.defaultReasoningEffort && rawInit?.body != null ? { body: withDefaultReasoningEffort(rawInit.body, options.defaultReasoningEffort) } : {}) };
     const started = Date.now();
     const maxTokens = requestedMaxTokens(init?.body);
+    let sent: ReturnType<typeof measureRequest> | null = null;
+    if (options.window && init?.body) { try { sent = measureRequest({ ...JSON.parse(String(init.body)), model: options.window.model }); } catch { /* not a chat request */ } }
+    const onCall = (call: PiCloudCall) => {
+      if (sent && !sent.total.images && call.promptTokens) recordPromptCalibration(options.window!.model, sent.total.chars, call.promptTokens, sent.total.dense);
+      options.onCall?.({ ...call, ...(sent ? { chars: { system: sent.system.chars, history: sent.history.chars, tools: sent.tools.chars } } : {}) });
+    };
+    const tooLong = sent ? doesNotFit(sent.tokens, options.window!.tokens()) : null;
+    if (tooLong) {
+      onCall({ provider: options.provider, status: 400, totalMs: 0, maxTokens, error: tooLong });
+      return new Response(JSON.stringify({ error: { message: tooLong, type: 'context_length_exceeded' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+    }
     try {
       const waiting = setTimeout(() => silence.abort(new ModelSilenceError(options.provider, silenceMs, 'response')), silenceMs);
       let response: Response;
@@ -215,7 +232,7 @@ export function createPiCloudFetch(options: {
         if (!streamed && response.ok) { try { tally.add(JSON.parse(text)); } catch { /* not JSON */ } }
         // Build 249: a refused call keeps the server's own reason ("request (5015 tokens) exceeds the available context size").
         const error = !response.ok ? providerErrorMessage(text) : undefined;
-        options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...(error ? { error } : {}) });
+        onCall({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...(error ? { error } : {}) });
         return new Response(text, { status: response.status, statusText: response.statusText, headers: response.headers });
       }
       const tally = new CompletionTally();
@@ -231,7 +248,7 @@ export function createPiCloudFetch(options: {
       const report = (extra: Partial<PiCloudCall> = {}) => {
         if (reported) return;
         reported = true;
-        options.onCall?.({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...(recovery?.recovered ? { inlineToolCallsRecovered: recovery.recovered } : {}), ...extra });
+        onCall({ provider: options.provider, status: response.status, totalMs: Date.now() - started, maxTokens, ...tally.counts(), ...(recovery?.recovered ? { inlineToolCallsRecovered: recovery.recovered } : {}), ...extra });
       };
       const reader = response.body.getReader();
       const encoder = new TextEncoder();
@@ -293,7 +310,7 @@ export function createPiCloudFetch(options: {
       // A silence stop surfaces as the abort reason: report the cause, not "This operation was aborted".
       const cause = silence.signal.aborted && silence.signal.reason instanceof ModelSilenceError ? silence.signal.reason : error;
       announceStall(cause, false);
-      options.onCall?.({ provider: options.provider, status: 'error', totalMs: Date.now() - started, maxTokens, error: cause instanceof Error ? cause.message : String(cause) });
+      onCall({ provider: options.provider, status: 'error', totalMs: Date.now() - started, maxTokens, error: cause instanceof Error ? cause.message : String(cause) });
       throw cause;
     }
   }) as typeof fetch;

@@ -2,7 +2,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ToolExecutionResult } from './toolRunner';
-import { isInvalidWindowsFileName } from './fileMove';
+import { commitFile, INTERNET_MARK, isInvalidWindowsFileName, type UndoPlace } from './fileCommit';
 import type { CallVerification } from './turnOutcome';
 
 /**
@@ -60,11 +60,11 @@ export function attachmentCard(a: MailAttachment, plan: Extract<SavePlan, { ok: 
 }
 
 /** One approved save. The connector finds it by a random key that lives in memory only; without one it writes nothing. */
-const approved = new Map<string, { file: string; until: number }>();
-export function allowOneSave(file: string): string {
+const approved = new Map<string, { file: string; undo: UndoPlace; until: number }>();
+export function allowOneSave(file: string, undo: UndoPlace = {}): string {
   const key = crypto.randomUUID(); const now = Date.now();
   for (const [k, v] of approved) if (v.until < now) approved.delete(k);
-  approved.set(key, { file, until: now + 5 * 60_000 });
+  approved.set(key, { file, undo, until: now + 5 * 60_000 });
   return key;
 }
 export const dropSave = (key: string): void => { approved.delete(key); };
@@ -73,7 +73,7 @@ const failed = (output: string): ToolExecutionResult => ({ status: 'failed', exi
 const sha256 = (b: Uint8Array): string => crypto.createHash('sha256').update(b).digest('hex');
 /** A program is a program, whatever its name says. */
 const startsLikeAProgram = (b: Buffer): boolean => (b.length > 64 && b[0] === 0x4d && b[1] === 0x5a && b.readUInt32LE(0x3c) + 4 <= b.length && b.toString('latin1', b.readUInt32LE(0x3c), b.readUInt32LE(0x3c) + 2) === 'PE') || (b.length > 4 && b.readUInt32BE(0) === 0x7f454c46);
-export const ZONE_MARK = '[ZoneTransfer]\r\nZoneId=3\r\n';
+export const ZONE_MARK = INTERNET_MARK;
 
 /** Called by the connector with the bytes Gmail delivered: written to a new file, read back, compared. `said` is the size Gmail names. */
 export function deliverAttachment(key: string, bytes: Buffer, said: number | null): ToolExecutionResult {
@@ -81,20 +81,9 @@ export function deliverAttachment(key: string, bytes: Buffer, said: number | nul
   if (!target || target.until < Date.now()) return failed('no approval for this save: nothing was written');
   if (said !== null && said !== bytes.length) return failed(`Gmail names ${said} bytes but delivered ${bytes.length}; nothing was saved`);
   if (startsLikeAProgram(bytes)) return failed('the attachment is a program although its name says otherwise; nothing was saved');
-  let mine = false;
-  try {
-    fs.mkdirSync(path.dirname(target.file), { recursive: true });
-    const fd = fs.openSync(target.file, 'wx'); mine = true; // never over a file that is there, also one made since the card
-    try { fs.writeFileSync(fd, bytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-    let marked = false;
-    try { fs.writeFileSync(`${target.file}:Zone.Identifier`, ZONE_MARK); marked = fs.readFileSync(`${target.file}:Zone.Identifier`, 'utf8') === ZONE_MARK; } catch { /* a drive without marks (exFAT, some network drives): said in the result */ }
-    const back = fs.readFileSync(target.file);
-    if (back.length !== bytes.length || sha256(back) !== sha256(bytes)) { fs.rmSync(target.file, { force: true }); return failed('the saved file did not match what Gmail delivered and was removed'); }
-    return { status: 'succeeded', exitCode: 0, resultCategory: 'gmail_save_attachment_succeeded', output: JSON.stringify({ file: target.file, bytes: back.length, sha256: sha256(back), internetMark: marked }) } as ToolExecutionResult;
-  } catch (e) {
-    if (mine) try { fs.rmSync(target.file, { force: true }); } catch { /* reported as not saved */ }
-    return failed((e as NodeJS.ErrnoException).code === 'EEXIST' ? 'a file with that name was made in the meantime and was left as it is' : `the file could not be written (${(e as NodeJS.ErrnoException).code ?? 'error'})`);
-  }
+  const saved = commitFile({ path: target.file, content: { bytes }, believed: 'absent', intent: 'create', undo: target.undo, fromInternet: true });
+  if (!saved.ok) return failed(saved.code === 'exists' ? 'a file with that name was made in the meantime and was left as it is' : saved.message);
+  return { status: 'succeeded', exitCode: 0, resultCategory: 'gmail_save_attachment_succeeded', output: JSON.stringify({ file: saved.path, bytes: saved.bytes, sha256: saved.after, internetMark: saved.internetMark === true, undoId: saved.undoId }) } as ToolExecutionResult;
 }
 
 /** The engine's own look at the result, for the turn's judgement. */

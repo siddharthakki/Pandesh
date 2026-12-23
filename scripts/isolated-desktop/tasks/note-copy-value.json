@@ -47,24 +47,10 @@
           "app": "notepad++",
           "steps": [
             {
-              "action": "open_file",
-              "text": "{{workspace}}\\payments.txt"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "notepad++",
-          "steps": [
-            {
               "action": "hotkey",
               "keys": [
                 "ctrl",
-                "end"
+                "n"
               ]
             },
             {
@@ -81,6 +67,28 @@
         "args": {
           "app": "notepad++",
           "steps": [
+            {
+              "action": "save_as",
+              "text": "{{workspace}}\\payments.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "open_file",
+              "name": "{{workspace}}\\payments.txt"
+            },
+            {
+              "action": "append_text",
+              "text": "Invoice 2217: 1,284.50 EUR"
+            },
             {
               "action": "hotkey",
               "keys": [

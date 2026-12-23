@@ -111,8 +111,7 @@ export function multiStepRequest(text: string): number {
 }
 
 export const UPDATE_PLAN_DESCRIPTION =
-  'Show the person your step list for this request and keep it current; it appears live in the chat. '
-  + 'Use it when the request needs 3 or more distinct steps (several tools, a build, a multi-part job); skip it for a quick answer. '
+  'Show the person your step list for this request; it appears live in the chat. For 3 or more distinct steps; not for a quick answer. '
   + 'First call: "items" with the whole plan in order, short imperative phrases (at most ~8 words), the first step "in_progress". '
   + 'Then "advance": true as each step finishes. If the plan changes, send "items" again. '
   + 'A step marked done is not proof; the tools that ran are. Steps still open at the end are reported to the person as not finished.';

@@ -12,6 +12,7 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { commitFile, moveFile } from './fileCommit'; // undo: false: a spell keeps its own receipt of every file and undoes all of them together
 import { extractDocument } from '../attachments/documentExtraction';
 import { MAX_SPELL_FILES, fillTemplate, formatValue, validateSpell, type SpellSpec } from '../shared/spellSpec';
 
@@ -32,19 +33,11 @@ const sha = (buf: Buffer): string => crypto.createHash('sha256').update(buf).dig
 
 /**
  * Moves a file WITHOUT ever replacing one at the destination (ChatGPT review, Room #450: rename replaces a file that
- * appears after the check). A hard link fails if the destination exists; then the source name is removed. Across volumes
- * (no hard link) the file is copied exclusively, read back by hash, and only then is the source removed. On a conflict the
- * file at the destination is left untouched and an error with code EEXIST is thrown.
+ * appears after the check): moveFile of the commit path. On a conflict the file at the destination is left untouched and an error with code EEXIST is thrown.
  */
 export function moveNoOverwrite(from: string, to: string, expectedSha?: string): void {
-  try { fs.linkSync(from, to); } catch (err) {
-    const code = (err as NodeJS.ErrnoException).code;
-    if (code === 'EEXIST') throw err;
-    fs.copyFileSync(from, to, fs.constants.COPYFILE_EXCL); // EEXIST here too if it appeared
-    const want = expectedSha ?? sha(fs.readFileSync(from));
-    if (sha(fs.readFileSync(to)) !== want) { fs.rmSync(to, { force: true }); throw new Error(`${path.basename(to)}: the copy did not read back intact`); }
-  }
-  fs.rmSync(from);
+  const r = moveFile({ from, to, ...(expectedSha ? { believed: { sha256: expectedSha } } : {}), undo: false });
+  if (!r.ok) throw Object.assign(new Error(r.message), { code: r.code === 'exists' ? 'EEXIST' : r.code });
 }
 export const specHash = (spec: SpellSpec): string => crypto.createHash('sha256').update(JSON.stringify(spec)).digest('hex').slice(0, 16);
 const inside = (root: string, p: string): boolean => { const rel = path.relative(path.resolve(root), path.resolve(p)); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
@@ -183,7 +176,7 @@ function execute(spec: SpellSpec, plan: SpellPlan, outputDir: string): string[] 
       if (sha(fs.readFileSync(op.source)) !== op.sha256) { errors.push(`${path.basename(op.source)}: changed since it was planned; stopped`); break; }
       if (fs.existsSync(op.destination)) { errors.push(`${path.basename(op.destination)}: the destination appeared since it was planned; stopped`); break; }
       fs.mkdirSync(path.dirname(op.destination), { recursive: true });
-      if (spec.action === 'copy') fs.copyFileSync(op.source, op.destination, fs.constants.COPYFILE_EXCL);
+      if (spec.action === 'copy') { const r = commitFile({ path: op.destination, content: { file: op.source, copyOf: true }, believed: 'absent', intent: 'create', undo: false }); if (!r.ok) throw new Error(r.message); }
       else {
         moveNoOverwrite(op.source, op.destination, op.sha256);
       }
@@ -192,7 +185,8 @@ function execute(spec: SpellSpec, plan: SpellPlan, outputDir: string): string[] 
   if (plan.summaryPath && spec.summary && errors.length === 0) {
     const cols = spec.summary.columns;
     const rows = plan.ops.map((o) => cols.map((c) => csvCell(c === 'destination' ? path.relative(outputDir, o.destination).replace(/\\/g, '/') : c === 'name' ? path.basename(o.source) : (o.fields[c] ?? ''))).join(','));
-    fs.writeFileSync(plan.summaryPath, [cols.join(','), ...rows].join('\n') + '\n', { flag: 'wx' });
+    const r = commitFile({ path: plan.summaryPath, content: { text: [cols.join(','), ...rows].join('\n') + '\n' }, believed: 'absent', intent: 'create', undo: false });
+    if (!r.ok) throw new Error(r.message);
   }
   return errors;
 }

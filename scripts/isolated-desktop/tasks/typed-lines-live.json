@@ -1,0 +1,1 @@
+{ "name": "typed-lines-live", "kind": "livetest", "test": "operatorTypedLines", "env": { "PANDESH_LIVE_EXPLORER": "1" }, "timeLimitS": 240 }

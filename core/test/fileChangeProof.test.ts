@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { asksToChangeAFile, changesTheFile, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from '../runtime/fileChangeProof';
+import { asksToChangeAFile, changesTheFile, lostLines, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from '../runtime/fileChangeProof';
 
 let ws: string; let start: number;
 const OLD = 'Mia 0170 1111\nJonas 0170 2222\n';
@@ -95,5 +95,29 @@ describe('the file the request orders to be changed', () => {
     expect(targetStillUnchanged('Fix contacts.txt if a number is wrong.', 'All fine.', ctx('Fix contacts.txt if a number is wrong.'))).toBeNull();
     expect(targetStillUnchanged('What is in contacts.txt?', 'Two numbers.', ctx('What is in contacts.txt?'))).toBeNull();
     const c = ctx(); touch('new'); expect(targetStillUnchanged(ASK, 'Done.', c)).toBeNull();
+  });
+});
+
+describe('what the reply shows as the content of the file (23 Dec 2026, "beansTuesday")', () => {
+  const shows = (head: string) => `I have updated contacts.txt.\n\n**${head}**\n\`\`\`text\nMia 0170 1111\nJonas 0151 9876\n\`\`\``;
+  it.each(['Final file content:', 'The file content is now:', 'Der Inhalt der Datei:'])('is compared with the file also when it did change: %s', (head) => {
+    const c = ctx(); touch('0151 9876Mia 0170 1111\nJonas 0170 2222\n');
+    const r = judge(shows(head), c);
+    expect(r.misshown).toEqual([file()]);
+    expect(r.text).toMatch(/contacts\.txt does not hold the text that was shown here\. It holds:\]\n```text\n0151 9876Mia 0170 1111\nJonas 0170 2222\n```/);
+    expect(r.text).not.toMatch(/^Jonas 0151 9876$/m);
+  });
+  it('stands when it is what the file holds, whole or in part', () => {
+    const c = ctx(); touch('Mia 0170 1111\r\nJonas 0151 9876\r\nLena 1\r\n');
+    expect(judge(shows('Final file content:'), c)).toMatchObject({ withheld: [], text: shows('Final file content:') });
+  });
+});
+
+describe('lines that are gone although the request only adds', () => {
+  const ADD = 'In Notepad++, look up the total in invoice.txt, then add the line "Invoice 2217: <the total>" at the end of contacts.txt and save it. Do not change the invoice.';
+  it('are named; an addition behind them is no loss, and neither is a change that was asked for', () => {
+    const c = ctx(ADD); touch('\r\nInvoice 2217: 40'); expect(lostLines(ADD, c)).toEqual({ file: file(), lines: ['Mia 0170 1111', 'Jonas 0170 2222'] });
+    touch(`${OLD}Invoice 2217: 40`); expect(lostLines(ADD, c)).toBeNull();
+    const d = ctx(); touch('Mia 0170 1111\nJonas 0151 9876\n'); expect(lostLines(ASK, d)).toBeNull();
   });
 });

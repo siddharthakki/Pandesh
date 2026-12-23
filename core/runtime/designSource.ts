@@ -21,8 +21,8 @@ function withOwnScripts(html: string, file: string, folder: string): string {
   return html.replace(/<script\b([^>]*?)\s+src\s*=\s*["']([^"']+)["']([^>]*)>\s*<\/script\s*>/gi, (all, before: string, src: string, after: string) => {
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(src)) return all;
     try {
-      const script = fs.realpathSync(path.resolve(path.dirname(file), src.split(/[?#]/)[0]));
-      if (!isInsideWorkspace(fs.realpathSync(folder), script) || fs.statSync(script).size > MAX_FILE_BYTES) return all;
+      const script = fs.realpathSync.native(path.resolve(path.dirname(file), src.split(/[?#]/)[0]));
+      if (!isInsideWorkspace(fs.realpathSync.native(folder), script) || fs.statSync(script).size > MAX_FILE_BYTES) return all;
       const code = fs.readFileSync(script, 'utf8');
       return /<\/script/i.test(code) ? all : `<script${before}${after}>\n${code}\n</script>`;
     } catch { return all; }
@@ -30,15 +30,16 @@ function withOwnScripts(html: string, file: string, folder: string): string {
 }
 
 export function readDesignSource(folder: string, page: string): DesignSource {
-  const name = path.isAbsolute(page) ? path.relative(folder, page) : page;
+  const real = (p: string) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+  const name = path.isAbsolute(page) ? path.relative(real(folder), real(page)) : page;
   const found = PAGE_FILE.test(name) ? resolveWorkspacePage(folder, name) : null;
   if (!found?.ok) return { ok: false, reason: `there is no page ${page} in the open folder` };
   try {
-    const file = fs.realpathSync(found.resolvedPath);
-    if (!isInsideWorkspace(fs.realpathSync(folder), file)) return { ok: false, reason: `${page} is not in the open folder` };
+    const file = fs.realpathSync.native(found.resolvedPath);
+    if (!isInsideWorkspace(real(folder), file)) return { ok: false, reason: `${page} is not in the open folder` };
     if (fs.statSync(file).size > MAX_FILE_BYTES) return { ok: false, reason: `${page} is larger than 1 MB` };
     const bytes = fs.readFileSync(file);
-    return { ok: true, name: path.relative(folder, found.resolvedPath).replace(/\\/g, '/'), html: withOwnScripts(bytes.toString('utf8'), file, folder), sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+    return { ok: true, name: path.relative(real(folder), file).replace(/\\/g, '/'), html: withOwnScripts(bytes.toString('utf8'), file, folder), sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
   } catch (err) { return { ok: false, reason: `${page} could not be read (${err instanceof Error ? err.message : String(err)})` }; }
 }
 

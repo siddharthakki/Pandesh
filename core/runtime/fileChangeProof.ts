@@ -8,14 +8,31 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileNamesIn } from './deliverableLedger';
+import { provenChange } from './fileCommit';
 
-export interface WatchedFile { path: string; /** null: it was not there. */ hash: string | null }
+export interface WatchedFile { path: string; /** null: it was not there. */ hash: string | null; /** What a small text file held. */ text?: string }
 const MAX_BYTES = 8 * 1024 * 1024;
 const same = (a: string, b: string) => path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase();
 const hashOf = (file: string): string | null | undefined => {
   try { const st = fs.statSync(file); if (!st.isFile() || st.size > MAX_BYTES) return undefined; return createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
   catch (err) { return (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? null : undefined; }
 };
+
+const textOf = (file: string): { text?: string } => { try { const b = fs.readFileSync(file); return b.length > 200_000 || b.subarray(0, 4096).includes(0) ? {} : { text: b.toString('utf8') }; } catch { return {}; } };
+const squeeze = (s: string) => s.replace(/^\uFEFF/, '').split(/\r\n?|\n/).map((l) => l.trim()).filter(Boolean);
+/** Lines the file held when the turn began and does not hold any more, for a request that only adds to it. */
+export function lostLines(requestText: string, ctx: ProofContext): { file: string; lines: string[] } | null {
+  if (!ADDS_ONLY.test(requestText.split(/(?<=[.!?])\s+|\n+/).filter((s) => !DENIED.test(s)).join(' '))) return null;
+  for (const w of ctx.watched) {
+    if (!w.text || !changesTheFile(requestText, [w])) continue;
+    let now: string[]; try { now = squeeze(fs.readFileSync(w.path, 'utf8')); } catch { now = []; }
+    // Text added directly behind a line leaves the line in place.
+    const lines = squeeze(w.text).filter((l) => !now.some((n) => n.includes(l)));
+    if (lines.length) return { file: w.path, lines };
+  }
+  return null;
+}
+const ADDS_ONLY = /^(?!.*\b(?:replace|change|correct|delete|remove|rewrite)\b)(?!.*(?:ersetz|änder|lösch|entfern|korrigier)).*(?:\b(?:append|add)\b|(?<!\p{L})(?:anhäng|häng|ergänz|füg)\p{L}*)/isu;
 
 /** What the files the request names hold when the turn begins. */
 export function watchFiles(requestText: string, workspace: string | null | undefined): WatchedFile[] {
@@ -25,7 +42,7 @@ export function watchFiles(requestText: string, workspace: string | null | undef
     const file = path.resolve(workspace ?? '.', name);
     if (out.some((w) => same(w.path, file))) continue;
     const hash = hashOf(file);
-    if (hash !== undefined) out.push({ path: file, hash });
+    if (hash !== undefined) out.push({ path: file, hash, ...(hash === null ? {} : textOf(file)) });
   }
   return out;
 }
@@ -36,6 +53,8 @@ export interface ProofContext {
   watched: readonly WatchedFile[];
   workspace: string | null | undefined;
   turnStartMs: number;
+  /** The chat of the turn: what another chat wrote at the same time proves nothing here. */
+  conversationId?: string | null;
   /** Files a tool of this turn wrote, moved, copied or found to hold the asked text already. */
   confirmed: readonly string[];
   /** Other paths the tools of this turn named: where a bare name in the reply may be. */
@@ -43,6 +62,9 @@ export interface ProofContext {
 }
 
 export function proofFor(file: string, ctx: ProofContext): FileProof {
+  // Pandesh's own record of the write comes first: before and after, both read from the disk.
+  const own = provenChange(file, ctx.turnStartMs, ctx.conversationId);
+  if (own) return own;
   if (ctx.confirmed.some((f) => same(f, file))) return 'changed';
   const was = ctx.watched.find((w) => same(w.path, file));
   let st: fs.Stats;
@@ -68,6 +90,8 @@ const SAYS_CHANGED = [claim(CHANGED), behauptet(GEAENDERT)];
 const SAYS_SAVED = [claim(SAVED), behauptet(GESPEICHERT)];
 /** "The file now contains", "Here is the updated content of": what follows is presented as what the file holds. */
 const SAYS_HOLDS = /\bnow\s+(?:contains?|holds?|reads?|has|says|shows|looks)\b|\b(?:updated|new|changed|modified|current)\s+(?:content|contents|text|version)\b|(?<!\p{L})(?:enthält|hat|steht|lautet|zeigt)\s+(?:jetzt|nun)(?!\p{L})|(?<!\p{L})(?:neue|aktualisierte|geänderte)[nrs]?\s+(?:Inhalt|Text|Fassung)(?!\p{L})/iu;
+/** "Final file content:", "Inhalt der Datei:" above a block: the block is shown as what the file holds. */
+const SHOWS_CONTENT = /\b(?:file(?:'s)?\s+contents?|contents?\s+(?:of|is|are|in)\b.*|contents?\s+now|now\s+(?:contains?|holds?|reads?))\b[^.!?]{0,120}:?\s*\**\s*$|(?<!\p{L})(?:Inhalt|Dateiinhalt|enthält)(?!\p{L})[^.!?]{0,120}:\s*\**\s*$/iu;
 const DENIED = /\b(?:not|never|unable|failed|cannot|couldn|nothing|no longer|without|unchanged|untouched|left|kept|as it was)\b|n['’]t\b|(?<!\p{L})(?:nicht|nichts|nie|kein\p{L}*|konnte|ohne|unverändert|gelassen|unangetastet)(?!\p{L})/iu;
 const NOT_NOW = /\b(?:if|once|until|unless|yesterday|previously|earlier|last\s+(?:week|month|year|time|night)|ago|before\s+(?:this|today))\b|\b(?:19|20)\d\d-\d\d-\d\d\b|(?<!\p{L})(?:falls|sobald|bevor|gestern|früher|vorhin|zuletzt|damals)(?!\p{L})/iu;
 /** A name behind these words is where something came from. */
@@ -75,10 +99,10 @@ const SOURCE = /(?:\b(?:from|using|based on|according to|found in|read|opened|op
 const ABOUT_A_FILE = /\b(?:files?|documents?|notes?|it|changes?|content|text)\b|(?<!\p{L})(?:Datei|Dokument|Notiz|Änderung(?:en)?|Inhalt|Text|sie|es)(?!\p{L})/iu;
 const FROM_TO = /\bfrom\b.+\bto\b|\bwith\b|→|->|(?<!\p{L})von(?!\p{L}).+(?<!\p{L})(?:auf|zu|in)(?!\p{L})|(?<!\p{L})durch(?!\p{L})/iu;
 
-export interface FileClaimResult { text: string; withheld: Array<{ kind: 'file_unchanged'; claim: string }>; /** Files a sentence was wrong about. */ files: string[] }
+export interface FileClaimResult { text: string; withheld: Array<{ kind: 'file_unchanged'; claim: string }>; /** Files a sentence was wrong about. */ files: string[]; /** Files that did change, but hold something else than the reply shows. */ misshown: string[] }
 
 export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, opts: { /** Only file and app tools ran, so "it" can only be the file. */ onlyFiles: boolean; /** The request orders its one named file to be changed: "the file" is that one, and "saved" means with the change. */ changeAsked: boolean }): FileClaimResult {
-  const withheld: FileClaimResult['withheld'] = []; const files = new Set<string>();
+  const withheld: FileClaimResult['withheld'] = []; const files = new Set<string>(); const misshown = new Set<string>();
   const existing = ctx.watched.filter((w) => w.hash !== null);
   const single = ctx.watched.length === 1 && existing.length === 1 && opts.onlyFiles && opts.changeAsked
     && !ctx.confirmed.some((f) => !same(f, existing[0].path)) ? existing[0].path : null;
@@ -121,9 +145,24 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
   };
   const out: string[] = []; const lines = reply.split('\n'); let inFence = false; let shows: string | null = null;
   const said = new Set<string>();
+  /** The file a block below this line is presented as the content of. */
+  let presents: string | null = null;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     if (/^\s*```/.test(line)) {
+      if (!inFence && !shows && presents) {
+        const end = lines.findIndex((l, k) => k > i && /^\s*```/.test(l)); const body = lines.slice(i + 1, end < 0 ? lines.length : end);
+        let held: string[] | null = null; try { held = squeeze(fs.readFileSync(presents, 'utf8')); } catch { /* unreadable: not judged */ }
+        const shown = squeeze(body.join('\n'));
+        // A part of the file, or one with "..." for the rest, is a fair picture of it.
+        const part = held !== null && (shown.some((l) => /^(?:\.{3}|…)/.test(l)) || (shown.length > 0 && held.join('\n').includes(shown.join('\n'))));
+        if (held !== null && !part) {
+          misshown.add(presents); withheld.push({ kind: 'file_unchanged', claim: `shown as the content of ${path.basename(presents)}: ${shown.join(' / ').slice(0, 120)}` });
+          out.push(`[Not right: ${path.basename(presents)} does not hold the text that was shown here. It holds:]`, '```text', ...held.slice(0, 30), ...(held.length > 30 ? ['…'] : []), '```');
+          presents = null; i = end < 0 ? lines.length : end; continue;
+        }
+      }
+      presents = null;
       if (!inFence && shows) {
         // The text shown as "what the file holds now" is not what it holds: it goes with the sentence that announced it.
         const end = lines.findIndex((l, k) => k > i && /^\s*```/.test(l));
@@ -136,6 +175,7 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
     }
     if (inFence || !line.trim()) { out.push(line); continue; }
     shows = null;
+    { const named = fileNamesIn(line).map(resolve).filter((f): f is string => f !== null); presents = SHOWS_CONTENT.test(line) && !DENIED.test(line) ? (new Set(named.map((f) => f.toLowerCase())).size === 1 ? named[0] : named.length ? null : single) : null; }
     let changed = false;
     const kept = line.split(/(?<=[.!?])\s+/).map((sentence) => {
       const wrong = wrongAbout(sentence);
@@ -149,7 +189,7 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
     const text = changed ? kept.filter(Boolean).join(' ') : line;
     if (text || !changed) out.push(text);
   }
-  return withheld.length ? { text: out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd(), withheld, files: [...files] } : { text: reply, withheld, files: [] };
+  return withheld.length ? { text: out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd(), withheld, files: [...files], misshown: [...misshown] } : { text: reply, withheld, files: [], misshown: [] };
 }
 
 const ASKS_CHANGE = /\b(?:change|update|edit|modify|replace|correct|fix|add|append|insert|remove|delete|set|rewrite|save|pack|zip)\b|(?<!\p{L})(?:änder\p{L}*|aktualisier\p{L}*|bearbeit\p{L}*|ersetz\p{L}*|korrigier\p{L}*|füg\p{L}*|ergänz\p{L}*|häng\p{L}*|lösch\p{L}*|entfern\p{L}*|speicher\p{L}*|trag\p{L}*|schreib\p{L}*|pack\p{L}*|zippe\p{L}*)(?!\p{L})/iu;

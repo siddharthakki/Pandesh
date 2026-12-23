@@ -769,6 +769,7 @@ async function executeAndRecord(
       // a caller can never fabricate or widen them.
       correlationId: input.correlationId,
       attemptId,
+      ...(input.scopeIdentity ? { turnAttemptId: input.scopeIdentity } : {}),
       approvalId,
       invocationId: started.id,
       // Read out of the FROZEN approval by the caller below, never from the
@@ -915,7 +916,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
 
   // An action that cannot happen (the file to read does not exist) gets no approval card: the model is told at once.
   const envelope = resolveDispatchEnvelope(db, input, attemptId);
-  const impossible = registry.precheck(input.toolName, input.arguments, { cwd: envelope.workspaceRoot });
+  const impossible = registry.precheck(input.toolName, input.arguments, { cwd: envelope.workspaceRoot, correlationId: input.correlationId });
   if (impossible) return { outcome: 'denied', attemptId, reason: /no approval was asked/i.test(impossible) ? impossible : `${impossible} Nothing was done and no approval was asked.` };
 
   // Reading one document inside the folder the user selected is like read_file there: no card (acceptance 507, 129).

@@ -7,7 +7,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { RENAME_ATTEMPTS, RENAME_WAIT_MS, renameWithRetry, renameWithRetrySync, type RenameRetryIo } from '../platform/renameRetry';
-import { applyExistingTextStyle, readExistingTextStyle, writeTextFileAtomic } from '../runtime/fileWriteStyle';
+import { writeTextFileAtomic } from '../runtime/fileWriteStyle';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-rename-retry-')); });
@@ -55,13 +55,10 @@ describe('renameWithRetrySync / renameWithRetry', () => {
     expect(fs.existsSync(path.join(dir, 'next.txt'))).toBe(false);
   });
 
-  it('a failed rename leaves the original in place (the Office in-place continue no longer deletes it first)', () => {
+  it('a failed rename leaves the original in place', () => {
     fs.writeFileSync(path.join(dir, 'target.txt'), 'original');
     expect(() => renameWithRetrySync(path.join(dir, 'missing-temp.txt'), path.join(dir, 'target.txt'))).toThrow();
     expect(fs.readFileSync(path.join(dir, 'target.txt'), 'utf8')).toBe('original');
-    const source = fs.readFileSync(path.join(__dirname, '../runtime/documentToolsCapability.ts'), 'utf8');
-    expect(source).toContain('renameWithRetrySync(inPlace.temp, inPlace.file)');
-    expect(source).not.toMatch(/fs\.rmSync\(inPlace\.file\)/);
   });
 });
 
@@ -80,23 +77,7 @@ describe('the state-file savers use the shared helper', () => {
   });
 });
 
-describe('write_file text style and atomic write', () => {
-  it('keeps the BOM and the dominant line ending of an existing file, and leaves matching or mixed text alone', () => {
-    const file = path.join(dir, 'a.txt');
-    fs.writeFileSync(file, '﻿one\r\ntwo\r\n', 'utf8');
-    const style = readExistingTextStyle(file);
-    expect(style).toEqual({ bom: true, lineEnding: 'crlf' });
-    expect(applyExistingTextStyle('one\ntwo\n', style)).toBe('﻿one\r\ntwo\r\n');
-    expect(applyExistingTextStyle('﻿one\r\ntwo\r\n', style)).toBe('﻿one\r\ntwo\r\n');
-    expect(applyExistingTextStyle('one\r\ntwo\nthree\n', style)).toBe('﻿one\r\ntwo\nthree\n');
-    fs.writeFileSync(file, 'x\ny\n', 'utf8');
-    const lf = readExistingTextStyle(file);
-    expect(lf).toEqual({ bom: false, lineEnding: 'lf' });
-    expect(applyExistingTextStyle('x\r\ny\r\n', lf)).toBe('x\ny\n');
-    expect(applyExistingTextStyle('anything\n', null)).toBe('anything\n');
-    expect(readExistingTextStyle(path.join(dir, 'absent.txt'))).toBeNull();
-  });
-
+describe('atomic write of Pandesh\'s own text files', () => {
   it('writes through a temp file: creates a new file, replaces an existing one, and leaves no temp file', () => {
     const file = path.join(dir, 'new.txt');
     writeTextFileAtomic(file, 'first');

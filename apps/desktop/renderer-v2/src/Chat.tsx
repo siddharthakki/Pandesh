@@ -4,7 +4,9 @@ import { JumpToLatest, useStickToBottom } from './stickToBottom';
 import { followsSelection, type ChatWorkspace } from './chatWorkspace';
 import { MissionDock } from './Missions';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
-import { retrySummary, showsReceipt, type ReceiptLike } from './receiptModel';
+import { retrySummary, showsReceipt } from './receiptModel';
+import { Folded, ResultLine } from './ResultLine';
+import { endedView, languageOf, missionResultView, resultSpoken, resultView, splitReply, type NextStep, type ResultReceipt } from './resultModel';
 import { RehearsalPane } from './RehearsalPane';
 import { type RehearsalPlan, type RehearsalMove } from './rehearsalModel';
 import { type Receipt } from './receiptModel';
@@ -14,7 +16,7 @@ import { ActivityAside } from './Activity';
 import { asideOpen as computeAsideOpen } from './chatPaneModel';
 import { windowConversation } from './chatWorkspace';
 import { newRun } from './runModel';
-import { liveLine } from './liveStatus';
+import { doingWords, liveLine } from './liveStatus';
 import { runFor, useRuns } from './runStore';
 import { useWorkshop } from './workshop/useWorkshop';
 import { WorkshopPanel } from './workshop/WorkshopPanel';
@@ -32,6 +34,10 @@ import { useDialogFocus } from './dialogFocus';
 import { replyToAnnounce } from './announce';
 import { approvalBelongsHere, cardGoneNotice, carryAcross, coreStateLine, endsVisibleTurn, notSentNotice, restoreAfterFailedSend, visibleIn, type Scoped } from './chatModel';
 import { approvalRefusalText } from './agentApprovalModel';
+
+type StoredReceipt = ResultReceipt & { messageId: string | null };
+/** How long the chat waits for the receipts, so an answer and its result appear together. Later ones are added when they come. */
+const RECEIPT_WAIT_MS = 600;
 
 interface Props {
   snapshot: Snapshot | null;
@@ -159,21 +165,21 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const [rehearsalPlan, setRehearsalPlan] = useState<RehearsalPlan | null>(null);
 
   // P7: the receipt of each turn that was not a plain answer, shown under its reply (state, four dimensions, evidence, controls).
-  const [turnReceipts, setTurnReceipts] = useState<Record<string, ReceiptLike & { attemptId: string; messageId: string | null }>>({});
+  const [turnReceipts, setTurnReceipts] = useState<Record<string, StoredReceipt>>({});
   const [receiptNote, setReceiptNote] = useState<Record<string, string>>({});
-  const loadTurnReceipts = async (conversationId: string) => {
+  const fetchTurnReceipts = async (conversationId: string): Promise<Record<string, StoredReceipt> | null> => {
     try {
-      const r = await api.household('receiptList', { id: conversationId }) as { receipts?: Array<ReceiptLike & { attemptId: string; messageId: string | null }> };
-      const map: Record<string, ReceiptLike & { attemptId: string; messageId: string | null }> = {};
+      const r = await api.household('receiptList', { id: conversationId }) as { receipts?: StoredReceipt[] };
+      const map: Record<string, StoredReceipt> = {};
       for (const x of r?.receipts ?? []) if (x.messageId) map[x.messageId] = x;
-      setTurnReceipts(map);
-    } catch { /* an older Core has no receipts: nothing is shown */ }
+      return map;
+    } catch { return null; /* an older Core has no receipts: nothing is shown */ }
   };
-  const receiptHandlers = (rc: ReceiptLike & { attemptId: string; messageId: string | null }) => ({
+  const receiptHandlers = (rc: StoredReceipt) => ({
     onOpen: (p: string, reveal: boolean) => { void api.household('receiptOpen', { id: rc.attemptId, path: p, reveal }).catch((err: unknown) => setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) }))); },
     onRecheck: () => { void (async () => {
       try {
-        const next = await api.household('receiptRecheck', { id: rc.attemptId }) as ReceiptLike & { attemptId: string; messageId: string | null; changed?: boolean; checked?: number };
+        const next = await api.household('receiptRecheck', { id: rc.attemptId }) as StoredReceipt & { changed?: boolean; checked?: number };
         setTurnReceipts((m) => ({ ...m, [rc.messageId ?? rc.attemptId]: { ...next, messageId: rc.messageId } }));
         setReceiptNote((n) => ({ ...n, [rc.attemptId]: next.changed ? 'Checked the files again; the result changed.' : `Checked ${next.checked ?? 0} file(s) again; nothing changed.` }));
       } catch (err) { setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) })); }
@@ -183,13 +189,21 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       catch (err) { setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) })); }
     })(); },
     onExport: () => { void api.household('receiptExport', { id: rc.attemptId }).then((r) => { if ((r as { saved?: boolean })?.saved) setReceiptNote((n) => ({ ...n, [rc.attemptId]: 'Saved the receipt.' })); }).catch((err: unknown) => setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) }))); },
+    onUndo: (undoId: string) => { void (async () => {
+      try {
+        const r = await api.household('receiptUndo', { id: rc.attemptId, undoId }) as { message?: string };
+        setReceiptNote((n) => ({ ...n, [rc.attemptId]: r?.message ?? say('Undone.', 'Rückgängig gemacht.') }));
+        void loadTranscript(convId);
+      } catch (err) { setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) })); }
+    })(); },
     onRetry: () => { void (async () => {
+      setBusy(true);
       try {
         const rep = await api.household('receiptReport', { id: rc.attemptId }) as { retry?: { eligible: boolean; summary?: string } };
         await api.submitTask(rep.retry?.summary ?? retrySummary(rc), undefined, undefined, undefined, convId);
-        setReceiptNote((n) => ({ ...n, [rc.attemptId]: 'Asked Pandesh to finish the missing work.' }));
+        setReceiptNote((n) => ({ ...n, [rc.attemptId]: say('Pandesh is on it again.', 'Pandesh ist wieder dran.') }));
         refresh();
-      } catch (err) { setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) })); }
+      } catch (err) { setReceiptNote((n) => ({ ...n, [rc.attemptId]: errorText(err) })); } finally { setBusy(false); }
     })(); },
   });
 
@@ -266,6 +280,17 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const convId = openConversationId ?? windowConversation(own, workspace, snapshot?.selectedConversationId ?? null, snapshot?.selectedBy);
   type Notice = { text: string; error?: boolean };
   const pendingUser = visibleIn(pendingUserS, convId);
+  // The words Pandesh adds to a conversation (result, running step) are in the language of the conversation.
+  const lang = languageOf(pendingUser, ...messages.filter((m) => m.role === 'user').map((m) => m.content).reverse().slice(0, 4), messages[messages.length - 1]?.content);
+  const say = (en: string, de: string) => (lang === 'de' ? de : en);
+  const resultOf = (m: TranscriptMessage) => { const rc = turnReceipts[m.id]; return rc ? resultView(rc, lang, runFor(rc.attemptId)?.plan) : null; };
+  /** An answer as it is shown: without the status lines the result line (or its Details) says instead. */
+  const shownReply = (m: TranscriptMessage) => (turnReceipts[m.id] ? splitReply(m.content, lang, { lead: showsReceipt(turnReceipts[m.id].state) }) : { text: m.content, notes: [] as string[] });
+  /** An answer as it is heard: when it did not work out, that comes first. */
+  const spokenReply = (m: TranscriptMessage) => {
+    const v = resultOf(m); const text = shownReply(m).text;
+    return !v ? text : v.kind === 'checked' || v.kind === 'unchecked' ? `${text}\n\n${v.headline}.` : `${resultSpoken(v, lang)}\n\n${text}`;
+  };
   const setPendingUser = (v: string | null) => setPendingUserS(v == null ? null : { value: v, convId });
   const notice = visibleIn(noticeS, convId);
   const setNotice = (v: Notice | null | ((cur: Notice | null) => Notice | null)) => setNoticeS((cur) => {
@@ -303,9 +328,13 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     if (!id) { setMessages([]); setLoadedFor(null); return; }
     try {
       const opened = await api.openConversation(id, false);
+      // The receipts are read after the messages (Core stores both in one step), and shown with them.
+      const receipts = fetchTurnReceipts(id);
+      const inTime = await Promise.race([receipts, new Promise<undefined>((r) => setTimeout(r, RECEIPT_WAIT_MS))]);
+      if (inTime) setTurnReceipts(inTime);
+      else void receipts.then((late) => { if (late) setTurnReceipts((cur) => ({ ...cur, ...late })); });
       setMessages(opened.messages.filter((m) => m.role !== 'system'));
       setLoadedFor(id);
-      void loadTurnReceipts(id);
       loadFailed.current = false;
       // The chat is on screen now: an earlier "Could not load this chat" no longer describes anything.
       setNotice((cur) => (cur && isLoadFailure(cur.text) ? null : cur));
@@ -323,7 +352,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   useEffect(() => { if (runningHere || pendingUser) awaitingReply.current = true; }, [runningHere, pendingUser]);
   useEffect(() => { awaitingReply.current = false; }, [openConversationId]);
   useEffect(() => {
-    const said = replyToAnnounce(lastReply.current, loadedFor, messages, awaitingReply.current);
+    const said = replyToAnnounce(lastReply.current, loadedFor, messages.map((m) => (m.role === 'assistant' ? { ...m, content: spokenReply(m) } : m)), awaitingReply.current);
     lastReply.current = said.seen;
     if (said.text) { awaitingReply.current = false; setAnnouncement(said.text); }
   }, [messages, loadedFor]);
@@ -468,7 +497,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const stop = async () => {
     // Set before the request: Core can confirm the cancel before cancel() resolves.
     stopRequested.current = true;
-    setNotice({ text: 'Stop requested — waiting for the worker to confirm.' });
+    setNotice({ text: say('Stopping…', 'Wird angehalten…') });
     try { await api.cancel(); refresh(); } catch (err) { stopRequested.current = false; setNotice({ text: errorText(err), error: true }); }
   };
   const stopRequested = useRef(false);
@@ -477,7 +506,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     if (!stopRequested.current || runningHere || !snapshot?.lastTurnOutcome) return;
     stopRequested.current = false;
     const o = snapshot?.lastTurnOutcome;
-    setNotice({ text: o === 'cancelled' ? 'Stopped. Core recorded the task as cancelled.' : o ? `It finished before it could stop (${o}).` : 'Stop requested; Core has not reported the outcome yet.' });
+    // How it ended stands under the answer; only a task that was faster than the stop needs a word here.
+    setNotice(o === 'cancelled' ? null : { text: say('It had already ended before it could be stopped.', 'Es war schon zu Ende, bevor es angehalten werden konnte.') });
   }, [runningHere, snapshot?.lastTurnOutcome]);
   // "Approved … Core runs it now" is true only while the turn runs; once it ends the answer speaks for itself.
   const approvedNotice = useRef(false);
@@ -611,7 +641,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     if (lastUser?.content.trim() === asked.trim() && lastAnswer && messages.indexOf(lastAnswer) > messages.indexOf(lastUser)) {
       awaitingSpokenAnswer.current = null;
       // Build 291: speechChunks cleans the text for speech (links, code, Markdown, numbers, money, dates).
-      void voice.speak(lastAnswer.content.slice(0, 1600));
+      void voice.speak(spokenReply(lastAnswer).slice(0, 1600));
     }
   }, [messages.length, runningHere, snapshot?.voiceMode]);
   const speechReady = snapshot?.localSpeech?.capability === 'available';
@@ -629,13 +659,33 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   }, [wakeTurn?.id]);
   const voiceBusy = busy || voice.state === 'listening' || voice.state === 'transcribing' || voice.state === 'speaking';
   const composerHidden = showDecisionBar || voice.state === 'listening' || voice.state === 'transcribing' || voice.state === 'speaking';
-  const ended = runningHere ? null : endedLine({ outcome: sameChat ? snapshot?.lastTurnOutcome ?? null : null, run: shownRun, blockedReason: snapshot?.blockedReason ?? null, declined, stopSaid: Boolean(notice) });
+  const running = runningHere ? liveLine({ run: liveRun, plan: liveRun?.plan, stepTitle: step ? doingWords(step, lang) : null, awaitingApproval: Boolean(snapshot?.awaitingApproval), hasText: Boolean(live.text), now, lang }) : null;
+  const ended = runningHere ? null : endedView({ outcome: sameChat ? snapshot?.lastTurnOutcome ?? null : null, run: shownRun, blockedReason: snapshot?.blockedReason ?? null, declined, lang });
+  // The result under the last answer already says that this turn did not work out: it is not said a second time.
+  const lastMessage = messages[messages.length - 1];
+  const lastResult = lastMessage?.role === 'assistant' ? resultOf(lastMessage) : null;
+  const endedAttempt = snapshot?.attemptId ?? shownRun?.attemptId;
+  const endedSaid = Boolean(lastResult && turnReceipts[lastMessage.id].attemptId === endedAttempt && /^(?:partly|not_done|stopped|unknown)$/.test(lastResult.kind));
   useEffect(() => { onVoiceBusy?.(voiceBusy); }, [voiceBusy]);
   useEffect(() => () => onVoiceBusy?.(false), []);
   const wakeStatus = wake?.status;
   /** The wake failure the person already dismissed (shown again only if the reason changes). */
   const [wakeFailureSeen, setWakeFailureSeen] = useState<string | null>(null);
   const wakeAction = (work: () => Promise<void>) => { void work().catch((err) => setControlNotice({ text: `Wake word: ${errorText(err)}`, error: true })); };
+
+  /** What is copied with an answer that did not work out: the answer alone could read as if it had. */
+  const copiedResult = (m: TranscriptMessage) => { const v = resultOf(m); return v && !/^(?:checked|unchecked)$/.test(v.kind) ? `\n\n${v.headline}.` : ''; };
+  const resultCard = (m: TranscriptMessage) => {
+    const rc = turnReceipts[m.id];
+    // Core may still be checking the turn it has just answered: its result comes when it ends.
+    if (!rc || (runningHere && rc.attemptId === snapshot?.attemptId)) return null;
+    const view = resultOf(m);
+    if (!view) return <Folded notes={shownReply(m).notes} lang={lang} />;
+    const h = receiptHandlers(rc);
+    // The next step belongs to the last answer only, and only while nothing runs.
+    const next = m.id === lastAssistantId && !snapshot?.running ? (step: Exclude<NextStep, null>) => (step === 'reply' ? textarea.current?.focus() : h.onRetry()) : undefined;
+    return <ResultLine view={view} lang={lang} note={receiptNote[rc.attemptId]} busy={busy} handlers={{ onOpen: h.onOpen, onUndo: h.onUndo, onNext: next, onDetails: () => openActivity(m.id) }} />;
+  };
 
   const composer = (
     <div className={`composer${canSend(text, attach.staged) ? ' has-text' : ''}`} onPaste={attach.onPaste}>
@@ -645,7 +695,6 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
         onChange={(e) => { setText(e.target.value); e.target.style.height = 'auto'; e.target.style.height = `${Math.min(e.target.scrollHeight, 200)}px`; }}
         onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
       <button type="button" className="icon-btn" aria-label={VOICE_LABELS.talkFull} title={speechReady ? `${VOICE_LABELS.talkFull} (local speech recognition)` : speechBlocker} disabled={!speechReady || Boolean(coreDown)} onClick={() => void voice.listen()}><Icon name="mic" /></button>
-      {runningHere && <button type="button" className="icon-btn" title="Stop the running task" aria-label="Stop the running task" onClick={() => void stop()}><Icon name="stop" /></button>}
       <button type="button" className={`icon-btn send-btn${canSend(text, attach.staged) && !folder.asking ? ' ready' : ''}`} title={folder.asking ? 'Answer the folder question first' : 'Send (Enter)'} aria-label="Send" disabled={!canSend(text, attach.staged) || busy || folder.asking} onClick={() => void send()}><Icon name="send" /></button>
     </div>
   );
@@ -777,10 +826,10 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                   <div key={m.id} className="msg-assistant" data-msg={m.id}>
                     <Mark />
                     <div className="content">
-                      <Markdown text={m.content} />
+                      <Markdown text={shownReply(m).text} />
                       <div className="meta">
                         {/* Build 249: Copy the whole reply (Markdown text + the formatting as shown), on every reply, old ones too. */}
-                        <CopyButton label="Copy" getText={() => m.content} getHtml={() => richHtmlOf(document.querySelector(`[data-msg="${m.id}"] .md-body`))} />
+                        <CopyButton label="Copy" getText={() => `${shownReply(m).text}${copiedResult(m)}`} getHtml={() => { const html = richHtmlOf(document.querySelector(`[data-msg="${m.id}"] .md-body`)); return html && copiedResult(m) ? `${html}<p>${copiedResult(m).trim()}</p>` : html; }} />
                         <span>{timeOf(m.createdAt)}</span>
                         {/* Build 307 (owner, option 1): a cloud model never reads files on this PC; one click asks again locally. */}
                         {localRetry && m.id === lastAssistantId && (
@@ -788,7 +837,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                             onClick={() => void askLocally()}>Ask a local model instead</button>
                         )}
                       </div>
-                      {turnReceipts[m.id] && <TurnReceiptCard receipt={turnReceipts[m.id]} handlers={receiptHandlers(turnReceipts[m.id])} note={receiptNote[turnReceipts[m.id].attemptId]} onDetails={() => openActivity(m.id)} />}
+                      {resultCard(m)}
                     </div>
                   </div>
                     )}
@@ -800,10 +849,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
               )}
               {receipt && (
                 <div style={{ margin: '16px 0' }}>
-                  <OutcomeReceipt receipt={receipt} onDetails={() => openActivity()} />
-                  <div style={{ textAlign: 'center', marginTop: '8px' }}>
-                    <button type="button" className="btn link" onClick={() => setReceipt(null)}>Dismiss receipt</button>
-                  </div>
+                  <ResultLine view={missionResultView(receipt, lang)} lang={lang} handlers={{ onDetails: () => openActivity() }} />
+                  <button type="button" className="btn link" onClick={() => setReceipt(null)}>{say('Hide this result', 'Dieses Ergebnis ausblenden')}</button>
                 </div>
               )}
               {rehearsalPlan && (
@@ -811,28 +858,13 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                   <RehearsalPane plan={rehearsalPlan} onAuthorize={() => { void (async () => { try { await api.household('apply', { id: rehearsalPlan.planId, digest: rehearsalPlan.digest }); setRehearsalPlan(null); } catch { /* ignore */ } })(); }} onCancel={() => setRehearsalPlan(null)} />
                 </div>
               )}
-              {(runningHere || settling) && (
+              {(runningHere || settling) && live.text && (
                 <div className="msg-assistant">
                   <Mark />
-                  <div className="content">
-                    {live.text ? <p className="text">{live.text}</p> : null}
-                    {/* One short line in plain words. The plan, timings and tool calls are in Activity. */}
-                    {runningHere && (() => {
-                      const line = liveLine({ run: liveRun, plan: liveRun?.plan, stepTitle: step?.title ?? null, awaitingApproval: Boolean(snapshot?.awaitingApproval), hasText: Boolean(live.text), now });
-                      return (
-                        <div className="thinking">
-                          <span className={`dot${line.quietTooLong ? ' attention' : ''}`} aria-hidden="true" />
-                          <span className="what" title={line.text}>{line.text}</span>
-                          {line.progress && <span className="progress-words">{line.progress}</span>}
-                          {/* The composer has Stop; the line offers it only while the composer is replaced. */}
-                          {composerHidden && <button type="button" className="btn small" onClick={() => void stop()}>Stop</button>}
-                        </div>
-                      );
-                    })()}
-                  </div>
+                  <div className="content"><p className="text">{live.text}</p></div>
                 </div>
               )}
-              {ended && <div className={`notice${ended.error ? ' error' : ''}`} role="status">{ended.text}</div>}
+              {ended && !endedSaid && <div role="status"><ResultLine view={ended.view} lang={lang} raw={ended.raw} /></div>}
               {decision && (
                 <section className="approval" aria-label={`Approval needed: ${decision.title}`}>
                   <div className="approval-head"><span className="dot attention" aria-hidden="true" /><span className="title">Needs your OK · {decision.title}</span></div>
@@ -863,6 +895,15 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 if (done) void fetchReceipt(done.id);
               } catch { /* ignore */ }
             })(); }} />
+            {/* One line while a task runs, always in the same place, with Stop in reach whatever is scrolled or waiting. The plan and the steps are in Activity. */}
+            {running && (
+              <div className="thinking run-bar" role="group" lang={lang} aria-label={say('Pandesh is working', 'Pandesh arbeitet')}>
+                <span className={`dot${running.quietTooLong || snapshot?.awaitingApproval ? ' attention' : ''}`} aria-hidden="true" />
+                <span className="what" title={running.text}>{running.text}</span>
+                {running.progress && <span className="progress-words" role="status">{running.progress}</span>}
+                <button type="button" className="btn small" aria-label={say('Stop the running task', 'Stopp: laufende Aufgabe anhalten')} onClick={() => void stop()}>{say('Stop', 'Stopp')}</button>
+              </div>
+            )}
             {!showDecisionBar && controls.panel}
             {!showDecisionBar && folder.card}
             {/* On the home screen there is no transcript to hold a send error, so it shows here. */}
@@ -932,7 +973,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       checks={(receipt || messages.some((m) => turnReceipts[m.id] && showsReceipt(turnReceipts[m.id].state))) ? <>
         {receipt && <OutcomeReceipt receipt={receipt} />}
         {[...messages].reverse().filter((m) => turnReceipts[m.id]).sort((a, b) => Number(b.id === focusReceipt) - Number(a.id === focusReceipt)).map((m) => (
-          <TurnReceiptCard key={`${m.id}:${m.id === focusReceipt}`} receipt={turnReceipts[m.id]} handlers={receiptHandlers(turnReceipts[m.id])} note={receiptNote[turnReceipts[m.id].attemptId]} defaultOpen={m.id === focusReceipt} />
+          <TurnReceiptCard key={`${m.id}:${m.id === focusReceipt}`} receipt={turnReceipts[m.id]} handlers={receiptHandlers(turnReceipts[m.id])} note={receiptNote[turnReceipts[m.id].attemptId]} coreLines={shownReply(m).notes} defaultOpen={m.id === focusReceipt} />
         ))}
       </> : null}
       diagnostics={[
@@ -942,15 +983,6 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       ]} />}
     </div>
   );
-}
-
-/** How the last task here ended, in plain words, when it did not simply finish. */
-function endedLine(i: { outcome: 'completed' | 'failed' | 'cancelled' | null; run: { outcome?: string; reason?: string } | null; blockedReason: string | null; declined: boolean; stopSaid: boolean }): { text: string; error?: boolean } | null {
-  const outcome = i.outcome ?? i.run?.outcome ?? null;
-  if (i.run?.outcome === 'interrupted' && i.outcome !== 'completed') return { text: `The last task was interrupted${i.run.reason ? `: ${i.run.reason}` : '.'}`, error: true };
-  if (outcome === 'failed' && !i.declined) { const why = i.blockedReason ?? i.run?.reason; return { text: `The last turn failed${why ? `: ${why}` : '.'}`, error: true }; }
-  if (outcome === 'cancelled' && !i.stopSaid) return { text: 'The last task was stopped before it finished.' };
-  return null;
 }
 
 function greeting(): string {

@@ -12,6 +12,8 @@ import * as path from 'node:path';
 import { draftsDir, proposeSkill } from './skillCatalog';
 import { resetSkillCache, skillsDir } from './skillService';
 import { parseSkillMarkdown, tokens } from './skillRuntime';
+import { bestLikeness, generalizeRequest, jobWords, SAME_JOB } from './skillMatch';
+export { generalizeRequest };
 
 export const WORKFLOW_FILE = 'workflow.json';
 export const WORKFLOW_SCHEMA = 1;
@@ -26,6 +28,8 @@ export interface WorkflowStep {
   consequential: boolean;
   /** Names of the read-back checks that passed for this tool in the learning turn (what to re-run). */
   checks: string[];
+  /** It ran for several files, messages or parts, one after another. */
+  repeated?: boolean;
 }
 
 export interface SkillWorkflow {
@@ -34,6 +38,10 @@ export interface SkillWorkflow {
   version: number;
   signature: string;
   tags: string[];
+  /** The words of the jobs it worked for (newest last): what the next request is compared with. Older files have only their tags. */
+  jobs?: string[][];
+  /** What must be there before it can work: the tools of its steps, and an open folder when it worked in one. */
+  needs?: { folder: boolean; tools: string[] };
   steps: WorkflowStep[];
   provenance: { /** learned: the tool order of a verified turn. practice, recovery: a lesson in words (practiceSkill.ts). hermes: brought in as text (hermesSkillDrafts.ts). */ origin: 'learned' | 'practice' | 'recovery' | 'hermes'; attemptIds: string[]; models: string[]; firstLearnedAt: string; lastLearnedAt: string };
   counters: { learned: number };
@@ -41,7 +49,7 @@ export interface SkillWorkflow {
   requires: string[];
   /** The active skill this draft would replace. */
   supersedes?: string;
-  promotion: { offers: number };
+  promotion: { offers: number; /** The person said no to its card: it is not offered again. */ declined?: boolean };
   /** Set when the ledger sent an active skill back to a draft because it kept failing; cleared when it is turned on again. */
   needsRepair?: { at: string; reason: string };
   /** Set by an exam (skillExam.ts: the runs that decided about it), and by the practice that wrote the skill. */
@@ -103,33 +111,50 @@ const jaccard = (a: ReadonlySet<string>, b: ReadonlySet<string>): number => {
   return shared / (a.size + b.size - shared);
 };
 
-export const WORD_OVERLAP_MIN = 0.6;
 export const TOOL_OVERLAP_MIN = 0.5;
+export const MAX_JOBS = 4;
+/** So many learned drafts are kept; then nothing new is written until the person clears some on the Skills page. */
+export const MAX_DRAFTS = 200;
 
-/** The learned skill this candidate is a repeat of: same ordered tool/effect signature, or the same words and mostly the same tools. */
-export function findFamily(existing: readonly StoredWorkflow[], candidate: { signature: string; tags: string[]; steps: WorkflowStep[] }): StoredWorkflow | null {
-  const bySig = existing.filter((e) => e.workflow.signature === candidate.signature);
-  if (bySig.length) return bySig.find((e) => e.location === 'skill') ?? bySig[0];
-  const words = new Set(candidate.tags);
+export const jobsOf = (w: Pick<SkillWorkflow, 'jobs' | 'tags'>): string[][] => (w.jobs?.length ? w.jobs : [jobWords(w.tags.join(' '))]);
+
+/** The learned skill this candidate is a repeat of: the same kind of job, done with mostly the same tools. The same tools alone say nothing (a workbook is not a letter). */
+export function findFamily(existing: readonly StoredWorkflow[], candidate: { job: readonly string[]; steps: readonly WorkflowStep[] }): StoredWorkflow | null {
   const tools = new Set(candidate.steps.map((s) => s.tool));
   let best: { e: StoredWorkflow; score: number } | null = null;
   for (const e of existing) {
-    const w = jaccard(words, new Set(e.workflow.tags));
+    const w = bestLikeness(candidate.job, jobsOf(e.workflow));
     const t = jaccard(tools, new Set(e.workflow.steps.map((s) => s.tool)));
-    if (w >= WORD_OVERLAP_MIN && t >= TOOL_OVERLAP_MIN && (!best || w + t > best.score)) best = { e, score: w + t };
+    const score = w + t + (e.location === 'skill' ? 0.01 : 0);
+    if (w >= SAME_JOB && t >= TOOL_OVERLAP_MIN && (!best || score > best.score)) best = { e, score };
   }
   return best?.e ?? null;
 }
 
-/** A request with its particulars removed: file names and paths, quoted text, addresses and long numbers become placeholders. */
-export function generalizeRequest(text: string): string {
-  return String(text ?? '')
-    .replace(/["“”'‘’`][^"“”'‘’`\n]{1,200}["“”'‘’`]/g, ' <text> ')
-    .replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, ' <address> ')
-    .replace(/(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\.{1,2}[\\/])[^\s"'<>|*?]+/g, ' <file> ')
-    .replace(/[^\s"'<>|*?\\/:]+\.[A-Za-z0-9]{1,8}\b/g, ' <file> ')
-    .replace(/\b\d{3,}\b/g, ' <n> ')
-    .replace(/\s+/g, ' ').trim().slice(0, 200);
+/**
+ * The working sequence without its volume: twelve reads are one step "for each", a block that repeats (read, write, read, write) is
+ * that block once, and look-ups after the last change are left out (Core checks each change itself).
+ */
+export function compactSteps(steps: readonly WorkflowStep[]): WorkflowStep[] {
+  const changes = (s: WorkflowStep) => s.consequential || s.effect !== 'read';
+  const last = steps.reduce((n, s, i) => (changes(s) ? i : n), -1);
+  let out = (last >= 0 ? steps.slice(0, last + 1) : steps).map((s) => ({ ...s }));
+  const join = (a: WorkflowStep, b: WorkflowStep): WorkflowStep => ({ ...a, params: [...a.params, ...b.params.filter((p) => !a.params.some((x) => x.name === p.name))].slice(0, 12), checks: [...new Set([...a.checks, ...b.checks])].slice(0, 6), repeated: true });
+  // Look-ups before a change: each tool once, in the order it was first needed.
+  const kept: WorkflowStep[] = []; let from = 0;
+  for (const s of out) {
+    const at = changes(s) ? -1 : kept.findIndex((k, i) => i >= from && k.tool === s.tool);
+    if (at >= 0) kept[at] = join(kept[at]!, s); else kept.push(s);
+    if (changes(s)) from = kept.length;
+  }
+  out = kept;
+  for (let size = 1; size <= 4; size++) {
+    for (let i = 0; i + 2 * size <= out.length;) {
+      if (out.slice(i, i + size).every((s, k) => s.tool === out[i + size + k]!.tool)) out.splice(i, 2 * size, ...out.slice(i, i + size).map((s, k) => join(s, out[i + size + k]!)));
+      else i++;
+    }
+  }
+  return out;
 }
 
 /** Words a later request is matched on: plain lower-case words of the generalized request. Anything with a digit or an odd length (an id, a key, a code) is left out. */
@@ -137,19 +162,21 @@ export function tagsOf(generalized: string): string[] {
   return tokens(generalized.replace(/<[a-z]+>/g, ' ')).filter((t) => /^[a-z]{3,16}$/.test(t)).slice(0, 8);
 }
 
-function render(w: SkillWorkflow, _generalized: string): { description: string; body: string } {
+function render(w: SkillWorkflow): { description: string; body: string } {
   const lines = w.steps.map((s, i) => {
     const params = s.params.length ? ` (${s.params.map((p) => `${p.name}: ${p.kind}`).join(', ')})` : '';
     const check = s.checks.length ? ` Check afterwards: ${s.checks.join(', ')}.` : '';
-    return `${i + 1}. ${s.tool}${params}${s.consequential ? ' — changes something, so it asks first' : ''}.${check}`;
+    return `${i + 1}. ${s.tool}${params}${s.repeated ? ', for each one' : ''}${s.consequential ? ' — changes something, so it asks first' : ''}.${check}`;
   });
   const distinct = [...new Set(w.steps.map((s) => s.tool))].join(', ');
+  const about = w.tags.join(', ') || 'a task';
   return {
-    description: `Learned from a verified task about: ${w.tags.join(', ') || 'a task'}. Reuse the same order of tools for a similar request.`,
+    description: `For a job about: ${about}. Worked before with ${distinct}.`,
     body: [
-      '## When to use', `A request about: ${w.tags.join(', ') || 'a task'}. The names, folders and values come from the new request, never from this note.`, '',
+      '## When to use', `A request about: ${about}. The names, folders and values come from the new request, never from this note.`, '',
+      '## What must be there', `The tools ${distinct}${w.needs?.folder ? ', and an open folder' : ''}.`, '',
       '## Steps that worked', ...lines, '',
-      '## How to check it', `Pandesh checks each change itself right after it is made (the checks above): do not repeat a check it already passed. Check more when evidence is missing, a check failed, the content must be right, or a result is unexpected. Tools used: ${distinct}.`, '',
+      '## How to check it', `Pandesh checks each change itself right after it is made (the checks above): do not repeat a check it already passed. Check more when evidence is missing, a check failed, the content must be right, or a result is unexpected.`, '',
       '## When not to use', 'When the new request needs a different tool or a different outcome. A step that changes something still asks for approval each time, and this note grants no permission.',
     ].join('\n'),
   };
@@ -157,7 +184,10 @@ function render(w: SkillWorkflow, _generalized: string): { description: string; 
 
 export interface LearnedCandidate {
   steps: WorkflowStep[];
-  generalizedRequest: string;
+  /** The person's request: only its general words are kept. */
+  request: string;
+  /** The turn worked in an open folder. */
+  folder?: boolean;
   attemptId: string;
   model: string;
   nowIso: string;
@@ -187,26 +217,29 @@ export function saveLearned(dataDir: string, c: LearnedCandidate): SaveResult {
     return { ok: true, action: 'counted', id: e.id, location: e.location, version: e.workflow.version, detail: 'this attempt was already learned' };
   }
   const signature = signatureOf(c.steps);
-  const tags = tagsOf(c.generalizedRequest);
+  const tags = tagsOf(generalizeRequest(c.request)); const job = jobWords(c.request);
+  const jobs = (prior: string[][]) => (prior.some((j) => j.join() === job.join()) ? prior : [...prior, job]).slice(-MAX_JOBS);
   const hinted = c.familyHint ? existing.find((e) => e.id === c.familyHint && e.location === 'skill') ?? null : null;
   // A lesson in words is not replaced by a bare list of tools: a verified turn that followed one has nothing to add.
   if (hinted && hinted.workflow.provenance.origin !== 'learned') return { ok: true, action: 'counted', id: hinted.id, location: 'skill', version: hinted.workflow.version, detail: 'the turn followed a lesson; there is nothing to add' };
-  const family = hinted ?? findFamily(existing.filter((e) => e.workflow.provenance.origin === 'learned'), { signature, tags, steps: c.steps });
+  const family = hinted ?? findFamily(existing.filter((e) => e.workflow.provenance.origin === 'learned'), { job, steps: c.steps });
   const attemptIds = (prior: string[]) => [...prior, c.attemptId].slice(-MAX_ATTEMPT_IDS);
   const models = (prior: string[]) => [...new Set([...prior, c.model].filter(Boolean))].slice(-5);
 
-  if (family && family.location === 'skill' && family.workflow.signature === signature) {
-    const w: SkillWorkflow = { ...family.workflow, counters: { learned: family.workflow.counters.learned + 1 }, provenance: { ...family.workflow.provenance, attemptIds: attemptIds(family.workflow.provenance.attemptIds), models: models(family.workflow.provenance.models), lastLearnedAt: c.nowIso } };
+  if (family && family.workflow.signature === signature) {
+    const w: SkillWorkflow = { ...family.workflow, jobs: jobs(jobsOf(family.workflow)), counters: { learned: family.workflow.counters.learned + 1 }, provenance: { ...family.workflow.provenance, attemptIds: attemptIds(family.workflow.provenance.attemptIds), models: models(family.workflow.provenance.models), lastLearnedAt: c.nowIso } };
     writeJson(path.join(family.dir, WORKFLOW_FILE), w);
-    return { ok: true, action: 'counted', id: family.id, location: 'skill', version: w.version, detail: 'the active skill already has these steps; its counters went up' };
+    return { ok: true, action: 'counted', id: family.id, location: family.location, version: w.version, detail: 'it worked again with the same steps' };
   }
+  if (!family && existing.filter((x) => x.location === 'draft').length >= MAX_DRAFTS) return { ok: false, action: 'refused', id: '', location: 'draft', version: 0, detail: `there are already ${MAX_DRAFTS} drafts` };
 
   const supersedes = family?.location === 'skill' ? family.id : family?.workflow.supersedes;
   const baseVersion = family ? family.workflow.version : 0;
   const version = baseVersion + 1;
   const id = family?.location === 'draft' ? family.id : family?.location === 'skill' ? `${family.id.replace(/-v\d+$/, '')}-v${version}`.slice(0, 48) : newId(tags, signature);
   const workflow: SkillWorkflow = {
-    schema: WORKFLOW_SCHEMA, id, version, signature, tags: family?.location === 'draft' ? [...new Set([...family.workflow.tags, ...tags])].slice(0, 10) : tags, steps: c.steps,
+    schema: WORKFLOW_SCHEMA, id, version, signature, tags: family?.location === 'draft' ? [...new Set([...family.workflow.tags, ...tags])].slice(0, 10) : tags,
+    jobs: jobs(family ? jobsOf(family.workflow) : []), needs: { folder: c.folder === true, tools: [...new Set(c.steps.map((s) => s.tool))] }, steps: c.steps,
     provenance: {
       origin: 'learned',
       attemptIds: attemptIds(family?.location === 'draft' ? family.workflow.provenance.attemptIds : []),
@@ -217,9 +250,9 @@ export function saveLearned(dataDir: string, c: LearnedCandidate): SaveResult {
     counters: { learned: family?.location === 'draft' ? family.workflow.counters.learned + 1 : 1 },
     requires: [],
     ...(supersedes ? { supersedes } : {}),
-    promotion: { offers: family?.location === 'draft' ? family.workflow.promotion.offers : 0 },
+    promotion: family?.location === 'draft' ? family.workflow.promotion : { offers: 0 },
   };
-  const { description, body } = render(workflow, c.generalizedRequest);
+  const { description, body } = render(workflow);
   const checks = [...new Set(c.steps.flatMap((s) => s.checks))];
   const saved = proposeSkill(dataDir, {
     id, name: `Learned: ${tags.slice(0, 4).join(' ') || 'task'}`.slice(0, 100), description, body,
@@ -230,15 +263,23 @@ export function saveLearned(dataDir: string, c: LearnedCandidate): SaveResult {
   return { ok: true, action: family?.location === 'draft' ? 'bumped' : 'created', id, location: 'draft', version, detail: saved.text };
 }
 
-/** Counts one more card offer on a draft (the owner is not asked more than twice about the same version). */
-export function noteOffer(dataDir: string, id: string): void {
+/** Counts one more card offer on a draft (the owner is not asked more than twice), or notes that the person said no. */
+export function noteOffer(dataDir: string, id: string, declined = false): void {
   const dir = path.join(draftsDir(dataDir), id);
   const w = readWorkflowFile(dir);
   if (!w) return;
-  writeJson(path.join(dir, WORKFLOW_FILE), { ...w, promotion: { offers: w.promotion.offers + 1 } });
+  writeJson(path.join(dir, WORKFLOW_FILE), { ...w, promotion: declined ? { ...w.promotion, declined: true } : { ...w.promotion, offers: w.promotion.offers + 1 } });
 }
 
 export const MAX_OFFERS = 2;
+
+/** A draft that failed twice since it last worked: it stays where it is, marked, and is not offered until better steps replace it or the person turns it on. */
+export function setAside(dataDir: string, id: string): boolean {
+  const dir = path.join(draftsDir(dataDir), id); const w = readWorkflowFile(dir);
+  if (!w || w.needsRepair) return false;
+  writeJson(path.join(dir, WORKFLOW_FILE), { ...w, needsRepair: { at: new Date().toISOString(), reason: 'it failed twice since it last worked' } });
+  return true;
+}
 
 export interface MoveResult { ok: boolean; detail: string }
 
@@ -266,7 +307,7 @@ export async function promoteLearned(dataDir: string, id: string): Promise<MoveR
     }
   }
   fs.renameSync(from, to);
-  if (w?.needsRepair) { const { needsRepair: _cleared, ...rest } = w; writeJson(path.join(to, WORKFLOW_FILE), rest); }
+  if (w?.needsRepair || w?.promotion.declined) { const { needsRepair: _cleared, ...rest } = w; writeJson(path.join(to, WORKFLOW_FILE), { ...rest, promotion: { offers: w.promotion.offers } }); }
   resetSkillCache();
   return { ok: true, detail: `"${id}" is now an active skill` };
 }
@@ -281,7 +322,8 @@ export function demoteLearned(dataDir: string, id: string, why: 'manual' | 'ledg
   if (fs.existsSync(to)) return { ok: false, detail: 'no free draft name' };
   fs.mkdirSync(draftsDir(dataDir), { recursive: true });
   fs.renameSync(from, to);
-  if (why === 'ledger') writeJson(path.join(to, WORKFLOW_FILE), { ...w, needsRepair: { at: new Date().toISOString(), reason: 'it failed more often than it worked' } });
+  // Put back by the person: not used again until they turn it on (a draft's steps would otherwise be offered).
+  writeJson(path.join(to, WORKFLOW_FILE), why === 'ledger' ? { ...w, needsRepair: { at: new Date().toISOString(), reason: 'it failed twice since it last worked' } } : { ...w, promotion: { ...w.promotion, declined: true } });
   resetSkillCache();
   return { ok: true, detail: `"${id}" went back to a draft` };
 }

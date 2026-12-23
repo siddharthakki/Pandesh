@@ -2,6 +2,7 @@ import * as cp from 'node:child_process';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { believedNow, commitFile, diskState } from './fileCommit';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import { randomBytes } from 'node:crypto';
@@ -61,6 +62,13 @@ import {
   EngineRegistry
 } from './adapters/EngineAdapter';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
+
+/** The project may have an opencode.json of its own: it is kept for Undo before Pandesh's policy takes its place. Throws when it cannot be written. */
+function writeProjectPolicy(file: string, config: unknown): void {
+  const there = diskState(file);
+  const done = commitFile({ path: file, content: { bytes: Buffer.from(JSON.stringify(config, null, 2), 'utf8') }, believed: believedNow(there), intent: there.kind === 'absent' ? 'create' : 'edit', order: { by: 'approval', namedLoss: true } });
+  if (!done.ok) throw new Error(done.message);
+}
 
 const DEFAULT_MODEL = 'qwen3.8:27b-mtp-q4_K_M';
 const DEFAULT_OLLAMA_URL = defaultOllamaUrl();
@@ -201,7 +209,6 @@ export class OpenCodeEngine {
 
     // Configure workspace .opencode/opencode.json
     const opencodeDir = path.join(workspaceRoot, '.opencode');
-    fs.mkdirSync(opencodeDir, { recursive: true });
     const configPath = path.join(opencodeDir, 'opencode.json');
     const config = withPandeshPermissions({
       $schema: 'https://opencode.ai/config.json',
@@ -227,7 +234,7 @@ export class OpenCodeEngine {
       },
       model: `ollama/${DEFAULT_MODEL}`,
     });
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2), 'utf8');
+    writeProjectPolicy(configPath, config);
 
     const port = await getFreePort();
     const serverUrl = `http://127.0.0.1:${port}`;
@@ -365,8 +372,7 @@ export class OpenCodeEngine {
         enabled_providers: ['ollama'],
     });
     try {
-      fs.mkdirSync(opencodeDir, { recursive: true });
-      fs.writeFileSync(path.join(opencodeDir, 'opencode.json'), JSON.stringify(config, null, 2), 'utf8');
+      writeProjectPolicy(path.join(opencodeDir, 'opencode.json'), config);
     } catch (err: any) {
       // A stale workspace config could still grant OpenCode more than Pandesh allows: do not run.
       const errMessage = `OpenCode was not started: Pandesh could not apply its permission policy in ${workspaceRoot} (${err?.message ?? err}).`;

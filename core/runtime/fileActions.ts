@@ -8,7 +8,8 @@ import * as path from 'node:path';
 import type { CallVerification } from './turnOutcome';
 import { verifyFileCopy, verifyFileMove } from './callVerifiers';
 import { batchCard, fitsOneCard, isBatch, itemsOf, runBatch, type BatchTool } from './fileBatch';
-import { describeFileMove, performFileCopy, performFileMove, planFileMove, type FileMovePlan } from './fileMove';
+import { commitFile, diskState, moveFile, type UndoPlace } from './fileCommit';
+import { describeFileMove, planFileMove, type FileMovePlan } from './fileMove';
 import type { RecycleResult } from './recycleBin';
 import type { Args } from './toolPipeline';
 import type { StepStore } from './toolSteps';
@@ -28,14 +29,13 @@ export interface FileActionHost {
   authorized: (p: string) => boolean;
   fullAccess: (tool: string, args: Args) => boolean;
   protectedReason: (p: string) => string | null;
-  /** "absent", or size and digest. */
-  fingerprint: (p: string) => string;
   /** The card. `mustAsk`: no standing permission answers it. */
   approve: (summary: Args, mustAsk: boolean) => Promise<Allowed>;
   /** Whether a standing permission covers this one action by itself. */
   covered: (summary: Args) => boolean;
   note: (event: string, metadata: Args) => void;
-  receipt: (kind: 'moved' | 'copied', from: string, to: string) => string | null;
+  /** Where the undo record goes. */
+  undo: UndoPlace;
   moved: (to: string) => void;
   verified: (v: CallVerification, plan: Plan) => CallVerification;
   recycle: (file: string) => Promise<RecycleResult>;
@@ -50,6 +50,9 @@ const WORDS = {
   copy_file: { no: 'NOT COPIED', done: 'copied', event: 'file_copy_refused' },
   delete_file: { no: 'NOT DELETED', done: 'deleted', event: 'file_delete_refused' },
 } as const;
+
+/** What a file is right now: the digest of its contents, or what stands in its place. */
+const stateOf = (file: string): string => { const s = diskState(file); return s.kind === 'file' ? s.sha256 : s.kind; };
 
 export class FileActions {
   /** What the person said yes to on the card of a list: the exact places, and what each file was then. */
@@ -113,11 +116,11 @@ export class FileActions {
     const { plan } = t;
     const what = !plan ? `delete ${t.relFrom}` : tool === 'move_file' ? describeFileMove(plan) : `copy ${plan.relFrom} to ${plan.relTo}${plan.createsFolder ? ' (the folder is created)' : ''}`;
     const granted = this.grant?.files.get(this.key(tool, t));
-    const shown = granted ?? host.fingerprint(t.from);
+    const shown = granted ?? stateOf(t.from);
     const outcome: Allowed = granted !== undefined ? { outcome: 'approved', approvalId: this.grant?.approvalId } : await host.approve(this.summary(tool, t, what), tool === 'delete_file');
     if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
     if (outcome.outcome !== 'approved') return refuse(`Not done: ${'why' in outcome ? outcome.why : 'no answer was recorded'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
-    if (host.fingerprint(t.from) !== shown) return refuse(`${w.no}: ${t.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
+    if (stateOf(t.from) !== shown) return refuse(`${w.no}: ${t.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
     const approvalId = ('approvalId' in outcome ? outcome.approvalId : null) ?? null;
     if (!plan) {
       const gone = await host.recycle(t.from);
@@ -127,17 +130,16 @@ export class FileActions {
       return { content: [{ type: 'text', text: `${title} (checked: it is gone from the folder and lies in the recycle bin, from where the user can put it back).` }],
         details: { success: true, output: t.from, activity: { kind: 'tool', title, path: t.relFrom }, verification: { ok: true, checks: [{ name: 'file_gone', ok: !fs.existsSync(t.from) }, { name: 'in_recycle_bin', ok: true }] } } };
     }
-    const done = tool === 'move_file' ? performFileMove(plan) : performFileCopy(plan);
-    if (!done.ok) return refuse(`${w.no}: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
-    if (host.fingerprint(plan.to) !== shown) return refuse(`NOT VERIFIED: ${plan.relTo} exists but its contents differ from ${plan.relFrom} before the ${tool === 'move_file' ? 'move' : 'copy'}. Tell the user plainly.`, 'contents differ after the move');
+    const done = tool === 'move_file' ? moveFile({ from: plan.from, to: plan.to, believed: { sha256: shown }, undo: host.undo })
+      : commitFile({ path: plan.to, content: { file: plan.from, copyOf: true }, believed: 'absent', intent: 'create', undo: host.undo });
+    if (!done.ok) return refuse(done.message.replace('NOT WRITTEN', done.code === 'unverified' ? 'NOT VERIFIED' : w.no), done.code);
     host.moved(plan.to);
     host.note(tool === 'move_file' ? 'file_moved' : 'file_copied', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId });
     const title = tool === 'copy_file' ? `Copied ${plan.relFrom} to ${plan.relTo}` : plan.kind === 'rename' ? `Renamed ${path.basename(plan.from)} to ${path.basename(plan.to)}` : `Moved ${plan.relFrom} to ${plan.relTo}`;
-    const receipt = host.receipt(tool === 'move_file' ? 'moved' : 'copied', plan.from, plan.to);
     const seen = tool === 'copy_file' ? ` and ${plan.relFrom} is still in place` : plan.caseOnly ? '' : `, ${plan.relFrom} is gone`;
     return {
-      content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${seen}).${receipt ? ` ${title} — undo available (receipt ${receipt}).` : ''}` }],
-      details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: tool === 'copy_file' ? verifyFileCopy(plan, host.requestText) : host.verified(verifyFileMove(plan, { bytes: done.bytes, sha256: shown.split(':')[1] }, host.requestText), plan) },
+      content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${seen}).${done.undoId ? ` ${title} — undo available (receipt ${done.undoId}).` : ''}` }],
+      details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: tool === 'copy_file' ? verifyFileCopy(plan, host.requestText) : host.verified(verifyFileMove(plan, { bytes: done.bytes, sha256: done.after }, host.requestText), plan) },
     };
   }
 
@@ -152,7 +154,7 @@ export class FileActions {
         if (tool !== 'delete_file' && all.every((t) => host.covered(this.summary(tool, t, '')))) return items.length;
         const shown = all.map((t) => (t.plan ? { from: t.relFrom, to: t.plan.relTo } : { path: t.relFrom }));
         const targets = all.slice(0, fitsOneCard(tool, shown, host.workspace));
-        const files = new Map(targets.map((t) => [this.key(tool, t), host.fingerprint(t.from)]));
+        const files = new Map(targets.map((t) => [this.key(tool, t), stateOf(t.from)]));
         const outcome = await host.approve({ toolName: tool, arguments: { files: targets.length, sha256: crypto.createHash('sha256').update([...files].flat().join('\n')).digest('hex') }, workspaceRoot: host.workspace, cardText: batchCard(tool, shown.slice(0, targets.length), host.workspace) }, true);
         if (outcome.outcome === 'approved') { this.grant = { approvalId: 'approvalId' in outcome ? outcome.approvalId : undefined, files }; return targets.length; }
         return outcome.outcome === 'rejected' ? 'the user did not approve this. Ask the user how to proceed' : 'why' in outcome ? outcome.why : 'no answer was recorded';

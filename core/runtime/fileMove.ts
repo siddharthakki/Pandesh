@@ -3,22 +3,17 @@
  *
  * Everyday tasks, 2026-11-24: "Rename draft.txt to final.txt" had no tool. The model wrote a new final.txt holding
  * "[dummy content for renaming]", tried to blank draft.txt, and then said it could not rename, without mentioning the
- * file it had left behind. A rename is its own operation: the bytes are never rewritten, nothing is ever overwritten,
- * and the result is checked on disk before anything is reported.
+ * file it had left behind. A rename is its own operation. Here it is planned; fileCommit.ts (moveFile, commitFile) does it.
  */
 import * as fs from 'fs';
 import * as path from 'path';
+import { isInvalidWindowsFileName } from './fileCommit';
+
+export { isInvalidWindowsFileName };
 
 export type FileMovePlan =
   | { ok: true; from: string; to: string; relFrom: string; relTo: string; kind: 'rename' | 'move'; createsFolder: boolean; caseOnly: boolean }
   | { ok: false; reason: string; text: string };
-
-const RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
-
-/** A file name Windows cannot keep as written: an illegal character, a trailing dot or space, or a reserved device name. Shared by move_file and write_file. */
-export function isInvalidWindowsFileName(name: string): boolean {
-  return /[<>:"|?*\u0000-\u001f]/.test(name) || /[. ]$/.test(name) || RESERVED_WINDOWS_NAME.test(name);
-}
 
 function inside(root: string, target: string): string | null {
   const rel = path.relative(root, target);
@@ -78,42 +73,3 @@ export function describeFileMove(plan: Extract<FileMovePlan, { ok: true }>): str
     : `move ${plan.relFrom} to ${plan.relTo}${plan.createsFolder ? ' (the folder is created)' : ''}`;
 }
 
-/**
- * Does the move and checks it on disk: the file is at the new place with the same size, and no longer at the old one.
- * Never overwrites: the destination is checked again immediately before the rename.
- */
-export function performFileMove(plan: Extract<FileMovePlan, { ok: true }>): { ok: true; bytes: number } | { ok: false; error: string } {
-  try {
-    const before = fs.statSync(plan.from);
-    if (!plan.caseOnly && fs.existsSync(plan.to)) return { ok: false, error: `${plan.relTo} appeared in the meantime; nothing was overwritten` };
-    if (plan.createsFolder) fs.mkdirSync(path.dirname(plan.to), { recursive: true });
-    fs.renameSync(plan.from, plan.to);
-    const after = fs.statSync(plan.to);
-    if (!after.isFile() || after.size !== before.size) return { ok: false, error: `${plan.relTo} is not the same file after the move (${after.size} bytes, expected ${before.size})` };
-    if (!plan.caseOnly && fs.existsSync(plan.from)) return { ok: false, error: `${plan.relFrom} is still there after the move` };
-    if (plan.caseOnly && !fs.readdirSync(path.dirname(plan.to)).includes(path.basename(plan.to))) return { ok: false, error: `the folder does not list ${path.basename(plan.to)} after the rename` };
-    return { ok: true, bytes: after.size };
-  } catch (err: any) {
-    return { ok: false, error: err?.code === 'EXDEV' ? 'the destination is on another drive' : String(err?.message ?? err) };
-  }
-}
-
-/**
- * Copies the file and checks it on disk: the copy exists with the same size and the original is still there. Never
- * overwrites (exclusive creation). Acceptance 73 (2026-11-30): "copy the missing files into backup" had no tool and was
- * done with move_file, which emptied the source folder.
- */
-export function performFileCopy(plan: Extract<FileMovePlan, { ok: true }>): { ok: true; bytes: number } | { ok: false; error: string } {
-  if (plan.caseOnly) return { ok: false, error: 'a copy needs a different name or place' };
-  try {
-    const before = fs.statSync(plan.from);
-    if (plan.createsFolder) fs.mkdirSync(path.dirname(plan.to), { recursive: true });
-    fs.copyFileSync(plan.from, plan.to, fs.constants.COPYFILE_EXCL);
-    const after = fs.statSync(plan.to);
-    if (!after.isFile() || after.size !== before.size) return { ok: false, error: `${plan.relTo} is not the same file after the copy (${after.size} bytes, expected ${before.size})` };
-    if (!fs.existsSync(plan.from)) return { ok: false, error: `${plan.relFrom} is gone after the copy` };
-    return { ok: true, bytes: after.size };
-  } catch (err: any) {
-    return { ok: false, error: err?.code === 'EEXIST' ? `${plan.relTo} already exists; nothing was overwritten` : String(err?.message ?? err) };
-  }
-}

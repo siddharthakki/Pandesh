@@ -41,7 +41,8 @@ Measured on 2026-12-23: about 30 ms per call, streaming works, 4 MB (a screensho
 
 `run.mjs <task> --model <name>` and `batch.mjs --start` load a model on the graphics card. Check that the card is free first.
 The card rules are in `card.mjs`: cool to 40 C or 15 minutes first, pause at 70 C until 64 C, unload at the end. A pause
-holds back the next call; a call that is already running is not cut off.
+holds back the next call; a call that is already running is not cut off. The batch stops at once when text of a file is lost, a
+file that had to stay is overwritten, or a change is made twice.
 
 ## Task files
 
