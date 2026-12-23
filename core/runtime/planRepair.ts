@@ -132,6 +132,7 @@ const SAME_CALL_AGAIN = /same arguments|identical/i;
  */
 export function refusedPlan(calls: readonly Call[], lastResult = ''): PlanProblem | null {
   if (calls.some((c) => c.tool === 'mission_start' && c.status === 'completed')) return null;
+  if (/^Invalid arguments for tool "mission_start":/.test(lastResult)) return { reason: 'the call was not valid JSON', ...NOT_COMPLETE };
   if (/^Validation failed for tool "mission_start":/.test(lastResult)) return { reason: `the call was not complete: ${lastResult.split('\n').slice(1, 6).map((l) => l.replace(/^[\s-]+/, '')).filter(Boolean).join('; ').slice(0, 400)}`, ...NOT_COMPLETE };
   let at = calls.length - 1;
   while (at >= 0 && (calls[at].tool === 'progress_guard' || (calls[at].tool === 'mission_start' && SAME_CALL_AGAIN.test(said(calls[at])) && !said(calls[at]).startsWith(PLAN_REFUSED)))) at -= 1;

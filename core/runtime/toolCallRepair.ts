@@ -19,6 +19,8 @@
  *    ("5" -> 5 and "true" -> true are already done by the agent library's own validation and are not repeated here.)
  */
 
+import { isArgumentError, refusedArgumentText } from './toolArgumentErrors';
+
 export type ToolNameRepairKind = 'case_or_separator' | 'prefix_removed' | 'suffix_removed';
 export type ToolArgumentRepairKind = 'arguments_text_parsed' | 'json_text_parsed' | 'single_value_wrapped' | 'boolean_text' | 'parameter_renamed';
 
@@ -349,7 +351,8 @@ export function expectedParametersHint(parameters: unknown, args: unknown, valid
   const names = ordered.slice(0, 10).map((k) => (required.has(k) ? `${k} (required)` : k)).join(', ');
   const more = ordered.length > 10 ? `, and ${ordered.length - 10} more` : '';
   const short = (keys: string[]) => keys.slice(0, 8).map((k) => k.slice(0, 40)).join(', ');
-  const yours = unknown.length > 0 ? ` Not a parameter of this tool: ${short(unknown)}.` : sent.length > 0 ? ` You sent: ${short(sent)}.` : ' You sent no parameters.';
+  // `args` undefined: what was sent is not known (it was not valid JSON), so nothing is said about it.
+  const yours = unknown.length > 0 ? ` Not a parameter of this tool: ${short(unknown)}.` : sent.length > 0 ? ` You sent: ${short(sent)}.` : args === undefined ? '' : ' You sent no parameters.';
   return `Expected parameters: ${names}${more}.${yours}`;
 }
 
@@ -360,7 +363,7 @@ export function expectedParametersHint(parameters: unknown, args: unknown, valid
  */
 export function argumentsWereTheProblem(resultText: string): boolean {
   const text = String(resultText ?? '').trim();
-  if (/^Validation failed for tool "[^"\r\n]*":/.test(text)) return true;
+  if (isArgumentError(text)) return true;
   if (/NOT DONE|\bnot run\b|\brefus|\bdeclin|\breject|\bden(?:y|ied)\b|Plan Only|\bapprov|\bnot allowed\b|\bpermission\b|\bscope\b|\bauthoriz|\bblocked\b|\bstopped\b/i.test(text)) return false;
   return text.length <= 300 && /\b(?:is|are) required\b|\bmissing (?:required )?(?:argument|parameter)s?\b|\b(?:argument|parameter)s? (?:is|are) missing\b|\bmust be provided\b/i.test(text);
 }
@@ -384,6 +387,16 @@ export interface ToolCallRepairRecord {
 const repairedMessages = new WeakSet<object>();
 
 /**
+ * Arguments the agent library refused as "not valid JSON" that this module reads without a guess: a code fence around
+ * them, a comma before a closing bracket, or the whole object encoded twice. Anything else stays refused.
+ */
+function readRefusedArguments(argumentsError: string): unknown {
+  let text = refusedArgumentText(argumentsError);
+  try { const once: unknown = JSON.parse(text); if (typeof once === 'string') text = once; } catch { /* not encoded twice */ }
+  return readJsonContainerText(text, 'object');
+}
+
+/**
  * Repairs the tool calls of one finished assistant message in place (name and arguments of each `toolCall` block), so
  * that everything after it — the agent loop's lookup and validation, Core's gates, the stored history, the journal —
  * sees one and the same final call. `allTools` are the tools that exist in this turn; `offered` the names the model was
@@ -399,7 +412,7 @@ export function repairAssistantToolCalls(message: unknown, allTools: readonly Re
   const record: ToolCallRepairRecord = { calls: 0, repairedCalls: 0, tools: [], nameRepairs: {}, argumentRepairs: {} };
   for (const block of content) {
     if (!block || typeof block !== 'object' || (block as { type?: unknown }).type !== 'toolCall') continue;
-    const call = block as { name?: unknown; arguments?: unknown };
+    const call = block as { name?: unknown; arguments?: unknown; argumentsError?: unknown };
     record.calls += 1;
     let changed = false;
     if (typeof call.name === 'string' && !byName.has(call.name)) {
@@ -413,6 +426,13 @@ export function repairAssistantToolCalls(message: unknown, allTools: readonly Re
     // Arguments are repaired for a tool that is offered in this turn only; any other call is left exactly as written.
     const tool = typeof call.name === 'string' && offeredNames.includes(call.name) ? byName.get(call.name) : undefined;
     if (tool) {
+      const read = typeof call.argumentsError === 'string' ? readRefusedArguments(call.argumentsError) : undefined;
+      if (read !== undefined) {
+        call.arguments = read;
+        delete call.argumentsError;
+        record.argumentRepairs.arguments_text_parsed = (record.argumentRepairs.arguments_text_parsed ?? 0) + 1;
+        changed = true;
+      }
       const named = repairParameterName(tool.parameters, call.arguments, tool.name);
       const fixed = repairToolArguments(tool.parameters, named.args);
       if (named.renamed) fixed.kinds.unshift('parameter_renamed');

@@ -200,7 +200,7 @@ for (const [src, dest] of [
 }
 copyRecursive(path.join(repoRoot, 'runtime-assets', 'node_modules'), path.join(outDir, 'runtime-assets', 'node_modules'));
 // Pi agent runtime dependency: the Core dynamically imports @earendil-works/pi-agent-core
-// and @earendil-works/pi-ai against runtime/core.js, so they must live in
+// and @earendil-works/pi-ai (which need pi-schema and pi-telemetry of the same folder) against runtime/core.js, so they must live in
 // runtime/node_modules (next to core.js) in the packaged app. Without them every
 // Pi task fails with ERR_MODULE_NOT_FOUND and surfaces as an interrupted task.
 const piDepsSrc = path.join(repoRoot, 'node_modules', '@earendil-works');
@@ -209,11 +209,6 @@ if (fs.existsSync(piDepsSrc)) {
   copyRecursive(piDepsSrc, piDepsDest);
 } else {
   console.warn('[package-portable] @earendil-works not installed; Pi agent will be unavailable in the packaged app');
-}
-const typeboxSrc = path.join(repoRoot, 'node_modules', 'typebox');
-const typeboxDest = path.join(outDir, 'runtime', 'node_modules', 'typebox');
-if (fs.existsSync(typeboxSrc)) {
-  copyRecursive(typeboxSrc, typeboxDest);
 }
 const partialJsonSrc = path.join(repoRoot, 'node_modules', 'partial-json');
 const partialJsonDest = path.join(outDir, 'runtime', 'node_modules', 'partial-json');

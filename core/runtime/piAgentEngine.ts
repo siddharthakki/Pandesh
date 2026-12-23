@@ -259,6 +259,7 @@ import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from '.
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
 import { argumentsWereTheProblem, expectedParametersHint, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
+import { guessedArguments, isArgumentError, isNotJsonError, shortArgumentError } from './toolArgumentErrors';
 import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
@@ -959,10 +960,10 @@ export function isUnknownToolResult(text: string): boolean {
   return /^Tool \S+ not found(?:$|\. )/.test(text.trim());
 }
 
-/** pi-ai's result when a call's arguments fail the tool's schema (`Validation failed for tool "x": ...`). Build 326: counted in
+/** pi-ai's result when a call's arguments fail the tool's schema or are not valid JSON. Build 326: counted in
  * the same streak as unknown tools, so a model that keeps sending bad arguments is stopped by the same six-in-a-row guard. */
 export function isInvalidArgumentsResult(text: string): boolean {
-  return /^Validation failed for tool "[^"\r\n]*":/.test(text.trim());
+  return isArgumentError(text);
 }
 
 export function isPublicResearchTask(text: string | null | undefined): boolean {
@@ -8291,6 +8292,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         return prepared.messages;
       },
       toolExecution: 'sequential',
+      // Cloud pools are not told that Pandesh's requests come from pi (pi-agent-core's default since 1.4.0).
+      identity: { attribution: null },
+      // A call to a tool that does not exist fails, and the model is told which offered tools are closest and how to get one
+      // that is not offered. A tool that exists but is not offered already runs when called by its exact name (the hidden-tool
+      // rule in beforeToolCall, through every check), so a slip of exactly one such name is answered with the exact name.
+      missingToolError: (call: { name: string }) => {
+        if (simpleInteractive || modelWithoutTools) return undefined;
+        const hint = unknownToolHint(`Tool ${call.name} not found`, tools.filter((t) => activeToolNames.has(t.name)).map((t) => String(t.name)), tools.filter((t) => !activeToolNames.has(t.name)).map((t) => String(t.name)));
+        if (hint) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_named', { offered: activeToolNames.size }, actor);
+        return hint ?? undefined;
+      },
       beforeToolCall: async (hookCtx: any) => {
         // Cooperative yield at tool-call boundary for interactive responsiveness
         const toolYielded = await interactiveLane.yieldToInteractiveAtTool(attemptId, signal, DEFAULT_MAX_TOOL_YIELD_MS);
@@ -8302,6 +8314,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_cancel_requested', { tool: toolName, stage: 'before' }, actor);
           return { block: true, reason: 'Not run: the task was stopped.' };
         }
+        // Arguments the library had to guess at never reach a card, the journal or a tool.
+        const guessed = guessedArguments(toolName, hookCtx.toolCall.arguments, hookCtx.args);
+        if (guessed) return { block: true, reason: guessed };
         const callId = hookCtx.toolCall.id || `${toolName}_${Date.now()}`;
         const args = hookCtx.args || {};
         if (lookupsOnly && !LOOKUP_ONLY_TOOL.test(toolName) && !asksAReader(toolName, args)) {
@@ -8694,18 +8709,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (event.type === 'tool_execution_start' && sentArguments.size < 64) sentArguments.set(String(event.toolCallId ?? ''), event.args);
         if (event.type === 'tool_execution_end') {
           const resultText = String(event.result?.content?.[0]?.text ?? '');
-          // A call to a tool that does not exist still fails, but the model is told which offered tools are closest and how to
-          // get one that is not offered. The result object is the one the loop keeps, so the model reads this text.
-          if (event.isError && !simpleInteractive && !modelWithoutTools) {
-            // A tool that exists but is not offered already runs when called by its exact name (the hidden-tool rule in
-            // beforeToolCall, through every check), so a slip of exactly one such name is answered with the exact name.
-            const hint = unknownToolHint(resultText, tools.filter((t) => activeToolNames.has(t.name)).map((t) => String(t.name)), tools.filter((t) => !activeToolNames.has(t.name)).map((t) => String(t.name)));
-            const first = event.result?.content?.[0];
-            if (hint && first && typeof first === 'object') { first.text = hint; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_named', { offered: activeToolNames.size }, actor); }
-          }
+          // The result object is the one the loop keeps, so the model reads the text set here: an argument error without the
+          // whole of a long write in it.
+          if (event.isError && isArgumentError(resultText) && typeof event.result.content[0]?.text === 'string') event.result.content[0].text = shortArgumentError(resultText);
           // A call that failed on its arguments (validation, or the tool's own "x is required") is told the tool's parameters in
           // one line. Never after a refusal (Plan Only, a rejected card, scope, a rule of Core): that would invite a retry.
-          const sentArgs = sentArguments.get(String(event.toolCallId ?? ''));
+          const sentArgs = isNotJsonError(resultText) ? undefined : sentArguments.get(String(event.toolCallId ?? ''));
           sentArguments.delete(String(event.toolCallId ?? ''));
           if (event.isError && !resultText.includes('Expected parameters:') && argumentsWereTheProblem(resultText)) {
             const failedTool = tools.find((t) => t.name === event.toolName);

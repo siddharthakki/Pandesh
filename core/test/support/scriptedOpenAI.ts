@@ -7,6 +7,10 @@ import type { ScriptedModelCall, ScriptedReply } from './scriptedOllama';
  * `/v1/chat/completions`), standing in for llama-swap / LocalAI / llama.cpp server in engine tests. Like scriptedOllama
  * it records what the engine sends and answers with the test's script. Nothing leaves the machine.
  */
+/** Argument text sent exactly as written, also when it is not valid JSON: `args: new RawArguments('{"a": ')`. */
+export class RawArguments { constructor(readonly text: string) {} }
+const argumentText = (args: unknown): string => (args instanceof RawArguments ? args.text : JSON.stringify(args));
+
 export interface ScriptedOpenAI {
   url: string;
   calls: Array<ScriptedModelCall & { model: string; maxTokens?: number; reasoningEffort?: string }>;
@@ -113,7 +117,7 @@ export async function startScriptedOpenAI(models: string[], script: (call: Scrip
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end(JSON.stringify({
           id: 'c1', object: 'chat.completion', model: payload.model,
-          choices: [{ index: 0, finish_reason: toolCalls.length ? 'tool_calls' : 'stop', message: { role: 'assistant', content: 'text' in reply ? reply.text : '', ...(toolCalls.length ? { tool_calls: toolCalls.map((t, i) => ({ id: `call_${i}`, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } })) } : {}) } }],
+          choices: [{ index: 0, finish_reason: toolCalls.length ? 'tool_calls' : 'stop', message: { role: 'assistant', content: 'text' in reply ? reply.text : '', ...(toolCalls.length ? { tool_calls: toolCalls.map((t, i) => ({ id: `call_${i}`, type: 'function', function: { name: t.name, arguments: argumentText(t.args) } })) } : {}) } }],
           usage: { prompt_tokens: 1, completion_tokens: 1 },
         }));
         return;
@@ -122,7 +126,7 @@ export async function startScriptedOpenAI(models: string[], script: (call: Scrip
       const send = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
       const chunk = (delta: Record<string, unknown>, finish: string | null) => ({ id: 'c1', object: 'chat.completion.chunk', model: payload.model, choices: [{ index: 0, delta, finish_reason: finish }] });
       if (toolCalls.length) {
-        send(chunk({ role: 'assistant', tool_calls: toolCalls.map((t, i) => ({ index: i, id: `call_${calls.length}_${i}`, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } })) }, null));
+        send(chunk({ role: 'assistant', tool_calls: toolCalls.map((t, i) => ({ index: i, id: `call_${calls.length}_${i}`, type: 'function', function: { name: t.name, arguments: argumentText(t.args) } })) }, null));
         send(chunk({}, 'tool_calls'));
       } else {
         send(chunk({ role: 'assistant', content: 'text' in reply ? reply.text : '' }, null));
