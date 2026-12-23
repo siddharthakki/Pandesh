@@ -75,6 +75,12 @@ describe('a page that answers no input is not a working game (everyday run 2026-
   });
 });
 
+it('a page to read passes when it opens cleanly; one with a dead button or an unread check does not', () => {
+  const read = { ...REPORT, reaction: 'static' as const, controlsTried: 0, checks: [], unreadChecks: 0 };
+  expect(passesBuildCheck(read)).toBe(true); expect(formatWebArtifactReport({ ...read, passed: true })).toMatch(/^PASSED[\s\S]*A page to read/);
+  for (const over of [{ deadControls: ['Save'] }, { unreadChecks: 1 }, { loadErrors: ['x'] }, { stubSigns: ['TODO'] }, { reaction: 'reacts' as const }]) expect(passesBuildCheck({ ...read, ...over })).toBe(false);
+});
+
 describe('a wrong check is repaired or judged; the work is not handed over for it (everyday run 2026-12-23)', () => {
   it('reads a check with one step and one expectation written without lists, and counts what it cannot read', () => {
     const raw = [{ action: 'click', locator: { role: 'button', name: 'New game' }, expect: { visible: true } }, { action: 'click', selector: '#a', expect: { textIncludes: 'X' } }, { steps: { action: 'key', key: 'Enter' }, expect: [{ changes: true }] }, { name: 'nothing expected' }];

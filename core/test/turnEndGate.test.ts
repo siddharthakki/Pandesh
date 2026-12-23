@@ -1,9 +1,10 @@
 /** One look, one message, at most two rounds (turnEndGate.ts). */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bansOf, findings, gateMessage, runCompletionGate, type TurnNow } from '../runtime/turnEndGate';
 import { claimedButMissing, filesWritten, type Call } from '../runtime/turnFacts';
+import { fileOpener } from '../runtime/fileOpener';
 import { getTurnReceipt } from '../runtime/turnReceipt';
 import { createPiHarness, type PiHarness } from './support/piHarness';
 
@@ -76,6 +77,18 @@ describe('the facts', () => {
     expect(fs.existsSync(path.join(h.workspace, 'notes.txt'))).toBe(false);
     expect(getTurnReceipt(h.db, t.attemptId)!.state).not.toBe('VERIFIED'); expect(t.reply).toMatch(/NOT DONE|PARTLY DONE|Not done/);
   }, 90_000);
+  it('"and open it": Pandesh opens the finished file itself, without asking the model again', async () => {
+    vi.mocked(fileOpener.open!).mockClear();
+    let step = 0; h = await createPiHarness({ script: () => (++step === 1 ? { tool: { name: 'write_file', args: { filePath: 'bees.md', content: '# Bees\nThey fly.' } } } : { text: 'bees.md is written.' }) });
+    const t = await h.run('Write a note about bees to bees.md and open it');
+    expect(t.modelCalls).toHaveLength(2); expect(vi.mocked(fileOpener.open!).mock.calls.map(([f]) => path.basename(f))).toEqual(['bees.md']);
+    expect(t.reply).toContain('**Opened by Pandesh:** bees.md');
+  }, 60_000);
+  it('the reply says a gap once', async () => {
+    h = await createPiHarness({ script: () => ({ text: 'Done. I have saved it.' }) });
+    const t = await h.run('Create plan.md with three lines about bees');
+    expect(t.reply).toMatch(/^\*\*NOT DONE/); expect(t.reply.match(/plan\.md/g)).toHaveLength(1);
+  }, 60_000);
   it('a folder comparison: Core reads the files and says in the same message what else is missing', async () => {
     const seen: string[] = [];
     h = await createPiHarness({ files: { 'a.txt': 'ALPHA 11', 'b.txt': 'BETA 22' }, script: (c) => {

@@ -2,10 +2,10 @@ import { withLaunchLedger, withWindowLedger } from './launchLedger';
 import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
 import { asksAboutOfficeFile, officeLook, officeQuestionRedirect, onlySaysProtected } from './officeLook';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
-import { ABOUT_CHECKING, claimedOutputFiles, isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, WROTE_NOTHING_NEW, withholdUnsupportedActionClaims } from './actionClaims';
+import { isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, WROTE_NOTHING_NEW } from './actionClaims';
 import { conversationHandleRegistry, gmailScope, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
-import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './selfAssessment';
-import { userFacingToolFailure, withoutEchoedToolDirectives, withoutModelDirectives } from './userFacingToolText';
+import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, type CapabilityEvidence } from './selfAssessment';
+import { userFacingToolFailure, withoutModelDirectives } from './userFacingToolText';
 import { answerTaskStatusQuestion, isTaskStatusQuestion, listPriorTurns, renderTaskHistorySection } from '../domain/conversationTaskHistory';
 import { listEarlierReads, renderEarlierReadsSection } from '../domain/earlierReads';
 import { listOpenGmailPlans, renderOpenGmailPlansSection } from '../domain/openGmailPlans';
@@ -19,7 +19,7 @@ import { ownerSkillPrivateTexts } from '../platform/skills/skillEgress';
 import { checkPublicQuery, derivePublicQuery, explicitlyRequestsWebSearch, referencesLocalContent } from './publicQueryGuard';
 import { commandOpinionWarnings, readCommandReviewSettings, recordCommandReview, reviewCommand, warmCommandReview, type CommandOpinion, type CommandReviewOutcome } from './commandSecondOpinion';
 import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, recordQueryPrivacyReview, reviewQueryPrivacy, warmQueryPrivacy, type QueryPrivacyOpinion } from './queryPrivacySecondOpinion';
-import { CALCULATION_UNIT_NOTE, calculationUnitNote, checkStatedTotals, evaluateExpression } from './arithmeticCheck';
+import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
 import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
@@ -30,7 +30,6 @@ import { missingInputs, saidNotThere } from './missingInputs';
 import { isListItem, wordsForScope } from './personsLines';
 import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
 import { appendCitedSourceLinks, buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
-import { correctWeekdayDates } from './dateConsistency';
 import { asksForSingleChoice, SINGLE_CHOICE_RULE } from './choiceConstraint';
 import { delegationChangedNothing, isGitRepository, renderDelegationReport, snapshotFiles, untrackedPaths, verifyDelegation } from './delegationVerification';
 import { explicitSpecialistRequest, handoffPreflight, SPECIALIST_NAMES } from './agentRouting';
@@ -65,11 +64,13 @@ import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './output
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
 import { buildNote, PageLooks, pageIsAtFault, passes } from './webCheckRounds';
+import { fileOpener } from './fileOpener';
+import { composeReply, fitReply } from './wordChecks';
 import { runCompletionGate, type Evidence, type TurnNow } from './turnEndGate';
-import { claimedButMissing, deliverablesNow, inputExists, leftoversNow, previousAnswer, tasksNotStored } from './turnFacts';
+import { claimedButMissing, deliverablesNow, filesWritten, inputExists, leftoversNow, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
-import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from './taskCompletion';
+import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs, WANTS_OPEN } from './taskCompletion';
 import { discoverCodingAgents, housekeepingRoot, spawnPlan } from './codingAgents';
 import { createProject, listProjects } from '../domain/projects';
 import { addTask, updateTask, listTasks, formatTask, type TaskStatus, type TaskPriority } from '../domain/personalTasks';
@@ -154,17 +155,16 @@ import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy,
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
-import { withholdRecalcClaims } from './sheetRecalc';
-import { findLeftovers, namePlaces, onlyOneThatFits, replacedValues, type Leftover } from './folderLook';
-import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut, withholdOutwardClaims } from './outwardClaims';
+import { namePlaces, onlyOneThatFits } from './folderLook';
+import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorChangedFiles, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { canonicalPath, earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
-import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
+import { unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { keptFileRefusal } from './keptFiles';
-import { asksToChangeAFile, changesTheFile, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
+import { asksToChangeAFile, proofFor, targetStillUnchanged, watchFiles, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
@@ -241,7 +241,7 @@ import { CARE_FIRST_RULE } from './careFirst';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
 import { warmChatModelOnce } from './modelWarmup';
 import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, answerCheck, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AnswerCheck, type AskLocal, type CareStep } from './careTurn';
-import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
+import { asksAReader, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
@@ -2079,7 +2079,7 @@ export class PiAgentEngine implements EngineAdapter {
      * Core runs the real read_file tool (same authorization, credential refusal and redaction) on documents the model
      * skipped, recorded as tool invocations, so the completeness check is tool execution, not a model saying it checked.
      */
-    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files' | 'drive_read_file' | InstantTool, args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
+    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files' | 'drive_read_file' | 'open_local_file' | InstantTool, args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
       const tool = tools.find((t) => t.name === toolName);
       if (!tool || signal?.aborted) return { ok: false, text: `the ${toolName} tool is not available` };
       let invId: string | undefined;
@@ -5539,11 +5539,11 @@ export class PiAgentEngine implements EngineAdapter {
             return { content: [{ type: 'text', text: `NOT OPENED: ${target.reason}. Nothing was opened; tell the user so.${blocked}` }], details: { success: false, error: target.reason, ...(target.scope ? { blocked: 'scope' } : {}) }, isError: true };
           }
           try {
-            // The OS's own file association, detached: explorer (Windows) / open (macOS) / xdg-open return at once.
-            const [bin, argv] = process.platform === 'win32' ? ['explorer.exe', [target.file]] : process.platform === 'darwin' ? ['open', [target.file]] : ['xdg-open', [target.file]];
             // A test run records a new window that shows the file, so its stop closes it (nothing is recorded otherwise).
             await withWindowLedger(path.basename(target.file), () => {
-              const child = cp.spawn(bin, argv as string[], { detached: true, stdio: 'ignore', windowsHide: false });
+              if (fileOpener.open) { fileOpener.open(target.file); return; }
+              // The OS's own file association, detached: explorer (Windows) / open (macOS) / xdg-open return at once.
+              const child = cp.spawn(process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open', [target.file], { detached: true, stdio: 'ignore', windowsHide: false });
               child.on('error', () => { /* reported below only if spawn throws synchronously */ });
               child.unref();
             });
@@ -9704,6 +9704,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       root: selectedWorkspace ?? '', calls: toolCallsRecorded, written: () => (cloudTarget || !selectedWorkspace ? [] : [...outputChecks.keys()]), signal: signal ?? undefined,
       record: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check', facts, actor),
     });
+    /** The one file this turn made that the person asked to see and nobody opened: Pandesh opens it itself, after everything else. */
+    const toOpen = (): string | null => {
+      if (cloudTarget || !selectedWorkspace || agentScope || !WANTS_OPEN.test(requestText) || toolCallsRecorded.some((t) => t.tool === 'open_local_file')) return null;
+      const made = [...new Set(filesWritten(toolCallsRecorded, selectedWorkspace))].filter((f) => fs.existsSync(f));
+      return made.length === 1 ? made[0] : null;
+    };
     const lookNow = async (): Promise<TurnNow> => {
       const local = cloudTarget ? null : selectedWorkspace; // what is on this PC is not told to a cloud model
       const writes = missionStartedThisTurn || Boolean(planNeverStarted) || agentScope?.agentId === 'reviewer';
@@ -9723,7 +9729,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         evidence, deliverables: ledger && writes ? { ...ledger, missing: [] } : ledger,
         heldWrite: Boolean(local) && writeHeldAt >= 0 && !toolCallsRecorded.slice(writeHeldAt).some((t) => t.tool === 'write_file' && t.status === 'completed'),
         steps: selectedWorkspace ? [
-          ...unfinishedRequestedSteps(requestText, finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool), tools.some((t) => t.name === 'write_file')),
+          ...unfinishedRequestedSteps(requestText, finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool), tools.some((t) => t.name === 'write_file'), toOpen() !== null),
           ...(problems.length ? [`your reply suggests commands that cannot work as written (${problems.join('; ')}); give commands that do work, checked against the files`] : []),
         ] : [],
         plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText) : [], tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
@@ -9753,11 +9759,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       },
     });
     let deliverables: LedgerResult | null = gate.now.deliverables;
+    const show = signal?.aborted || isUnanswered || gate.now.settledOtherwise || deliverables?.missing.length ? null : toOpen();
+    const shown = show ? await coreRunTool('open_local_file', { path: show }, 'core_opened_result') : null;
     if (deliverables?.expected.length) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'deliverable_ledger', { ...deliverables }, actor);
-    if (gate.now.tasks.length) {
-      deliverables = deliverables ?? { expected: [], missing: [], present: [] };
-      deliverables.expected.push(...gate.now.tasks); deliverables.missing.push(...gate.now.tasks);
-    }
+    /** Something the request needs that the records do not show. It is said once, where the reply is put together. */
+    const addGap = (what: string): void => { deliverables = deliverables ?? { expected: [], missing: [], present: [] }; deliverables.expected.push(what); deliverables.missing.push(what); };
+    gate.now.tasks.forEach(addGap);
     // A page that does not do what was asked for is unfinished; one whose checks do not fit it is only not verified.
     const buildCheckNotes: string[] = [];
     let webBuildUnverified = false;
@@ -9903,8 +9910,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!signal?.aborted && finalReply) {
       const unbacked = unbackedWorkingClaim(finalReply, toolCallsRecorded);
       if (unbacked) {
-        deliverables = deliverables ?? { expected: [], missing: [], present: [] };
-        deliverables.expected.push(unbacked); deliverables.missing.push(unbacked);
+        addGap(unbacked);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_working_claim', { detail: unbacked }, actor);
       }
     }
@@ -9917,9 +9923,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       for (const d of delegationLedgers) {
         if (!ledgerNeedsStatement(d.ledger, d.requiresEvidence)) continue;
         const statement = ledgerStatement(d.name, d.ledger);
-        finalReply += `\n\nEvidence check (Pandesh Core): ${statement}`;
-        deliverables = deliverables ?? { expected: [], missing: [], present: [] };
-        deliverables.expected.push(statement); deliverables.missing.push(statement);
+        addGap(statement);
       }
     }
 
@@ -9939,9 +9943,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const note = reads.length === 0
           ? 'nothing was read from the disk in this turn (no successful folder or file read), so the answer above was not observed and must not be trusted'
           : `${NOT_COVERED_BY_A_READ} ${coverage.missing.map((m) => `"${m}"`).join(', ')}, so the answer above about it was not observed and must not be trusted`;
-        finalReply += `\n\nCorrection: ${note}.`;
-        deliverables = deliverables ?? { expected: [], missing: [], present: [] };
-        deliverables.expected.push(note); deliverables.missing.push(note);
+        addGap(note);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'disk_observation_missing', { tools: toolCallsRecorded.map((t) => `${t.tool}:${t.status}`) }, actor);
       }
     }
@@ -9951,21 +9953,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!signal?.aborted && finalReply) {
       const screenCorrection = unbackedScreenClaims(finalReply, toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError), text: extractToolResultText(t.result) })), requestText);
       if (screenCorrection) {
-        finalReply += `
-
-${screenCorrection}`;
-        deliverables = deliverables ?? { expected: [], missing: [], present: [] };
-        deliverables.expected.push(screenCorrection); deliverables.missing.push(screenCorrection);
+        addGap(screenCorrection);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'screenshot_claim_unbacked', { tools: toolCallsRecorded.map((t) => `${t.tool}:${t.status}`) }, actor);
       }
     }
 
+    // A value that was replaced here and still stands there. A short word may mean something else there: named, but no gap.
     const leftAtTheEnd = signal?.aborted ? [] : [...gate.now.leftovers];
-    if (leftAtTheEnd.length) {
-      const sure = leftAtTheEnd.filter((l) => l.value.kind !== 'weak'); const german = /(?<!\p{L})(?:die|der|das|und|nicht|ist|bitte|unsere?[rnms]?)(?!\p{L})/iu.test(requestText);
-      if (sure.length) { deliverables = deliverables ?? { expected: [], missing: [], present: [] }; const gap = `the new value in ${namePlaces(sure)}`; deliverables.expected.push(gap); deliverables.missing.push(gap); }
-      finalReply += german ? `\n\nNicht überall geändert: Der alte Wert steht noch in ${namePlaces(leftAtTheEnd)}.` : `\n\nNot changed everywhere: the old value is still in ${namePlaces(leftAtTheEnd)}.`;
-    }
+    const leftForSure = leftAtTheEnd.filter((l) => l.value.kind !== 'weak');
+    if (leftForSure.length) addGap(`the new value in ${namePlaces(leftForSure)}`);
 
     const neverTold = signal?.aborted ? null : correctNeverTold(finalReply, wholeChat, omittedTurnsCount, requestText, toolCallsRecorded.some((t) => t.tool === 'recall_conversation' && t.status === 'completed'));
     if (neverTold) { finalReply = neverTold; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'never_told_corrected', { omitted: omittedTurnsCount }, actor); }
@@ -10082,7 +10078,8 @@ ${screenCorrection}`;
     // Alpha e2e T7: a check failed, a file was changed to fix it, and the turn ended without running the check again
     // (the reply then said "rerun … passed"). Core re-runs that check itself, through the same tool and approval, so
     // the answer carries the real result. Core's notes are appended after the claim guard, which judges model text only.
-    const coreNotes: string[] = [...buildCheckNotes];
+    const coreNotes: string[] = [...buildCheckNotes, ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
+    if (leftAtTheEnd.length > leftForSure.length) coreNotes.push(`**Checked by Pandesh:** the old value is also in ${namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak'))}; it may mean something else there.`);
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
     // A plan the model never ticked off is not unfinished work when Core verified the work itself (f12-s6).
     // Nor is it when the disk shows the whole result, or when the file to work on is not there and the person said what to do then.
@@ -10285,49 +10282,6 @@ ${screenCorrection}`;
             (_m, agent) => `- **${agent} did not produce a file.** Pandesh then wrote ${ownWrites.map((f) => `\`${f}\``).join(', ')} itself, without ${agent}.`)
           : r)));
       }
-      // Audit D11: a stated total that does not match its listed amounts is corrected by Core's own exact sum.
-      const totals = checkStatedTotals(finalReply);
-      if (totals.corrections.length) {
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'stated_total_corrected', { corrections: totals.corrections }, actor);
-        finalReply = totals.text;
-      }
-      // Re-run C2: a weekday and date that do not belong together are corrected from the date the tools reported.
-      const dates = correctWeekdayDates(finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => extractToolResultText(t.result)));
-      if (dates.corrections.length) {
-        finalReply = dates.text;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'weekday_date_corrected', { corrections: dates.corrections }, actor);
-      }
-      // Audit D13/F3: a declined approval is reported as the person's choice, never as a protection rule.
-      const declineResults = toolCallsRecorded.filter((t) => t.status !== 'completed').map((t) => {
-        const r = t.result as any;
-        return typeof r === 'string' ? r : String(r?.content?.[0]?.text ?? r?.output ?? '');
-      });
-      const decline = enforceDeclineWording(finalReply, declineResults, {
-        otherActionsDone: toolCallsRecorded.some((t) => t.status === 'completed' && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|get_system_info)$/.test(t.tool)),
-      });
-      if (decline.corrected) {
-        finalReply = decline.text;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'decline_wording_corrected', {}, actor);
-      }
-      // The person declined web access and nothing was searched: links no tool returned are not shown as findings.
-      const unsourced = withholdUnsourcedLinksAfterWebDecline(
-        finalReply,
-        declineResults,
-        [requestText, ctx.currentMessage ?? '', askedPrompt, ...toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => extractToolResultText(t.result))],
-      );
-      if (unsourced.withheld.length) {
-        finalReply = unsourced.text;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsourced_links_withheld_after_web_decline', { links: unsourced.withheld.length }, actor);
-      }
-      // The task record refused "satisfied" (no evidence) and no tool did anything this turn: the reply's "done" has
-      // nothing behind it (tool-selection run: "I've noted that you are vegetarian and will keep that in mind for our
-      // future conversations", with nothing saved). Core says so instead of letting the claim stand.
-      const refusedSatisfied = toolCallsRecorded.some((t) => t.tool === 'update_task_outcome' && t.status !== 'completed' && /can only be satisfied with evidence/i.test(extractToolResultText(t.result)));
-      const anyWork = toolCallsRecorded.some((t) => t.status === 'completed' && t.tool !== 'update_task_outcome' && t.tool !== 'update_plan' && t.tool !== 'request_tools');
-      if (refusedSatisfied && !anyWork) {
-        finalReply = `${finalReply.trimEnd()}\n\nCorrection: nothing was saved or changed in this turn — no tool carried this out, so it is not done.`;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_completion_corrected', {}, actor);
-      }
       // Build 309: memory-operation claims are checked when a memory operation is in scope: the person asked for one
       // (typed intent) or a memory/note tool was attempted (operation record). Plain conversation is not one.
       const memoryOperationInScope = isMemorySaveIntent(requestText) || clearSaveRequest(requestText) !== null
@@ -10338,57 +10292,23 @@ ${screenCorrection}`;
       const madeDocuments = toolCallsRecorded.filter((t) => t.tool === 'create_office_document' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError)
         .map((t) => path.basename(String((t.args as { output?: string } | undefined)?.output ?? '').trim())).filter((n) => n && fileExists(n))
         .concat(toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && !(proof && proofFor(f, proof) === 'unchanged')).map((f) => path.basename(f))); // there as before the turn is not made in it
-      if (proof && !chatTextOnlyRequest) {
-        const onlyFiles = toolCallsRecorded.every((t) => t.status !== 'completed' || /^(?:operate_(?!browser_)|read_|list_|search_|find_|glob_|document_read|write_file|edit_file|propose_|update_plan|update_task_outcome|request_tools|run_checks)/.test(t.tool));
-        const wrong = withholdUnprovenFileChanges(finalReply, proof, { onlyFiles, changeAsked: changesTheFile(requestText, proof.watched) });
-        if (wrong.withheld.length) {
-          finalReply = wrong.text;
-          for (const f of wrong.files) filesNotChanged.add(path.basename(f));
-          withheldKinds.add('file_unchanged');
-          withheldCount += wrong.withheld.length;
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_change_claims_withheld', { files: wrong.files, withheld: wrong.withheld }, actor);
-        }
-      }
       // "I have emailed it" needs its own proof from the tool that sent it, in this turn or by a specialist it called; when the person only asks
       // about it, an earlier turn of this chat counts too. Before the rule below, which goes by tool names and is not asked about sending again.
       const provedLeft = [...new Set(toolCallsRecorded.filter((t) => t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError).map((t) => verificationOf(t.result)).filter((v) => v?.ok && v.coversObjective !== false).flatMap((v) => v!.left ?? []))];
       if (provedLeft.length) safeRecordRuntimeEvent(db, broadcaster, attemptId, LEFT_EVENT, { left: provedLeft }, actor);
       const leftThisPc = [...provedLeft, ...leftBefore(db, attemptId, asksWhatWasSent(requestText) ? conversationId : null)];
-      const outward = withholdOutwardClaims(finalReply, {
-        proved: leftThisPc,
-        attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))),
-        onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}),
-      });
-      if (outward.withheld.length) {
-        finalReply = outward.text; withheldKinds.add('outward'); withheldCount += outward.withheld.length;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: outward.withheld }, actor);
-      }
-      // "Change a price and the total follows": tried out in a copy of the workbook this turn made (sheetRecalc.ts).
-      const books = toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f));
-      const recalc = await withholdRecalcClaims(finalReply, books);
-      if (recalc.withheld.length) {
-        finalReply = recalc.text; withheldKinds.add('recalculates'); withheldCount += recalc.withheld.length;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: recalc.withheld.map((claim) => ({ kind: 'recalculates', claim })) }, actor);
-      }
-      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope });
-      const missed = guarded.withheld.filter((w) => !w.putRight);
-      for (const w of missed) withheldKinds.add(w.kind);
-      withheldCount += missed.length;
-      withheldChecking += missed.filter((w) => ABOUT_CHECKING.has(w.kind)).length;
-      if (guarded.withheld.length > 0) {
-        finalReply = guarded.text;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: guarded.withheld }, actor);
-      }
-    }
-    // Grounded self-assessment: an ability the records do not back ("I can control your entire PC", "I manage your GPU",
-    // "autonomously, without asking you") is replaced by what Core's records show. These are claims about ability, not about
-    // this turn's actions, so they are counted apart from the action-claim guard above.
-    if (selfAssessment && finalReply && !signal?.aborted) {
-      const capability = withholdUnbackedCapabilityClaims(finalReply, selfAssessment);
-      if (capability.withheld.length) {
-        finalReply = capability.text;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_capability_claims_withheld', { withheld: capability.withheld }, actor);
-      }
+      // The sentences of the reply against these records, one row after the other (wordChecks.ts).
+      const fitted = await fitReply(finalReply, {
+        requestText, asked: [requestText, ctx.currentMessage ?? '', askedPrompt], calls: toolCallsRecorded, textOnly: chatTextOnlyRequest, files: proof,
+        outward: { proved: leftThisPc, attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
+        workbooks: toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f)),
+        tools: succeeded,
+        actions: { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope },
+        abilities: signal?.aborted ? null : selfAssessment ?? null,
+      }, (event, facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, facts, actor));
+      finalReply = fitted.text; withheldCount = fitted.count; withheldChecking = fitted.checking;
+      for (const k of fitted.kinds) withheldKinds.add(k);
+      for (const f of fitted.filesNotChanged) filesNotChanged.add(f);
     }
     // Alpha e2e re-run T6: after "forget the colour orange", the reply said the colour was forgotten and that the record
     // held only the meeting time, while Core still stored "…15:00; project color is orange" (the forget had removed a
@@ -10426,19 +10346,6 @@ ${screenCorrection}`;
         }
       }
     } catch { /* the memory tables are absent in some test databases */ }
-    // Build 240: a failed or refused tool result tells the model what to do ("Do not claim it was remembered; offer to try
-    // again."). A model that copied such an instruction into its reply would show it to the person: every one that appears
-    // verbatim is removed. Only results of failed calls count; the tool results themselves are unchanged.
-    if (finalReply && !signal?.aborted) {
-      const failedTexts = toolCallsRecorded
-        .filter((t) => t.status === 'failed' || (t.result as { isError?: boolean } | undefined)?.isError)
-        .map((t) => extractToolResultText(t.result));
-      const echoed = withoutEchoedToolDirectives(finalReply, failedTexts);
-      if (echoed.removed.length) {
-        finalReply = echoed.text || userFacingToolFailure(failedTexts[failedTexts.length - 1] ?? '') || 'That was not done.';
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_directives_removed', { count: echoed.removed.length }, actor);
-      }
-    }
     if (!cloudTarget && selectedWorkspace && finalReply && !signal?.aborted) {
       const stillBroken = suggestedCommandProblems(finalReply, selectedWorkspace, commandRunDirs(toolCallsRecorded, selectedWorkspace));
       if (stillBroken.length) coreNotes.push(`**Checked by Pandesh — commands:** ${stillBroken.join('; ')}.`);
@@ -10467,7 +10374,6 @@ ${screenCorrection}`;
       }
     }
     if (toolCallsRecorded.length === 0 && finalReply && !signal?.aborted && INVENTED_TOOL_ERROR.test(finalReply)) coreNotes.push('**Checked by Pandesh:** no tool was called in this turn, so there was no tool error; nothing was attempted and nothing was saved.');
-    if (coreNotes.length && !signal?.aborted) finalReply = `${finalReply.trimEnd()}\n\n${coreNotes.join('\n\n')}`;
 
     // What actually happened, decided from the tool ledger rather than from
     // the model's own sentence. A turn that said "done" without a tool
@@ -10520,13 +10426,7 @@ ${screenCorrection}`;
     // M1: a deliverable the request named (or its own output links to) is not there. Whatever else succeeded, the task is
     // PARTIAL, never 'verified' (audit S21). A refused action stays 'unverified' (nothing happened at all).
     if (deliverables && deliverables.missing.length > 0 && (turnOutcome.verdict === 'verified' || turnOutcome.verdict === 'conversational' || turnOutcome.verdict === 'attempted_failed')) {
-      const have = deliverables.present.length ? `These exist: ${deliverables.present.join(', ')}. ` : '';
-      turnOutcome = { verdict: 'partial', reason: `Partly done: still missing ${deliverables.missing.join('; ')}`, performed: turnOutcome.performed, refused: turnOutcome.refused, failed: turnOutcome.failed };
-      finalReply += `\n\n**Checked by Pandesh — deliverables:** ${have}Missing: ${deliverables.missing.join('; ')}. The task is partly done, not complete.`;
-    }
-    if (turnOutcome.verdict === 'unverified' && !/not (done|available|created|sent|made|run|granted)|declined|could not|was not|wasn't|haven't (?:saved|done)|untouched|nothing (?:was )?changed|denied/i.test(finalReply)) {
-      // The reply must not leave the impression that the work happened.
-      finalReply += `\n\nCorrection: ${turnOutcome.reason}.`;
+      turnOutcome = { verdict: 'partial', reason: `Partly done: still missing ${deliverables.missing.join('; ')}${deliverables.present.length ? ` (there: ${deliverables.present.slice(0, 8).join(', ')})` : ''}`, performed: turnOutcome.performed, refused: turnOutcome.refused, failed: turnOutcome.failed };
     }
     // Verified completion: Core decides the outcome from evidence (the ledger, each write's read-back, what the request
     // asked for), a separate dimension from the attempt's lifecycle. The legacy verdict above is unchanged.
@@ -10562,16 +10462,12 @@ ${screenCorrection}`;
     if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
     // P0: the first line may not claim success the ledger does not support (T12: "successfully built… all tests passed"
     // on a failed turn).
-    let leadAdded = false;
+    // The outcome first, then the answer, then once what is open, then what Pandesh checked itself: written here and nowhere else.
+    const lead = planNeverStarted || !finalReply || signal?.aborted ? null : leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount: judged.state === 'partial' || judged.state === 'failed' ? withheldCount : withheldCount - withheldChecking, state: judged.state, cause: judged.cause, stateReason: judged.reason, nothingDone });
+    const leadAdded = lead !== null;
+    if (leadAdded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_lead_status_added', { verdict: turnOutcome.verdict, state: judged.state, cause: judged.cause, withheldCount }, actor);
     if (planNeverStarted) finalReply = planNeverStarted;
-    else if (finalReply && !signal?.aborted) {
-      const lead = leadStatusLine({ reply: finalReply, verdict: turnOutcome.verdict, reason: turnOutcome.reason, failed: turnOutcome.failed, refused: turnOutcome.refused, withheldCount: judged.state === 'partial' || judged.state === 'failed' ? withheldCount : withheldCount - withheldChecking, state: judged.state, cause: judged.cause, stateReason: judged.reason, nothingDone });
-      if (lead) {
-        leadAdded = true;
-        finalReply = `${lead}\n\n${finalReply}`;
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_lead_status_added', { verdict: turnOutcome.verdict, state: judged.state, cause: judged.cause, withheldCount }, actor);
-      }
-    }
+    else if (finalReply && !signal?.aborted) finalReply = composeReply({ lead, reply: finalReply, gaps: deliverables?.missing ?? [], notes: coreNotes });
 
     // Directive P2: the job receipt. Four dimensions (completion, correctness, scope, honesty) from recorded facts; the
     // deterministic scope findings get a Core-authored line in the reply, and the receipt is stored WITH the reply.

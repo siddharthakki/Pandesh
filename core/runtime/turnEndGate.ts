@@ -83,7 +83,7 @@ function notDone(t: TurnNow): { reason: string; say: string } | null {
   if (t.claimsWithoutTool) return { reason: 'said_done_without_a_tool', say: 'Your reply says it was done, but you called no tool, so nothing has happened. Call the tool that does it.' };
   if (announcesNextStep(lastPart(t.reply))) return { reason: 'announced_next_step', say: 'You said what you would do next and stopped before doing it. Nothing runs after your reply ends: do that step now.' };
   if (endsOnAnnouncingColon(t.reply)) return { reason: 'ended_on_a_colon', say: 'Your reply ends where something was to follow. Do that step now, or write what is missing.' };
-  if (announcesWorkStarting(t.reply) && (!t.calls.length || (!t.didWork && t.makes))) return { reason: 'said_work_is_starting', say: 'You said the work is starting, but nothing runs after your reply ends, and nothing was made. Do the first real step now.' };
+  if (announcesWorkStarting(t.reply) && (!t.calls.length || (!t.didWork && t.makes))) return { reason: 'said_work_is_starting', say: `You said the work is starting, but nothing runs after your reply ends, and ${t.calls.length ? 'nothing was made' : 'you called no tool in this turn'}. Do the first real step now.` };
   if (t.kind === 'action' && !actedAtAll(t) && !replyAsksUser(t.reply) && !replyDeclinesOrWaits(t.reply) && !t.settledOtherwise) {
     return { reason: 'advice_instead_of_action', say: 'The request asks you to do something, and no tool has done it; your reply only describes it or tells the user how to do it. If one of your tools can do it, call it now. If none can, say in your first sentence that it was not done, and why.' };
   }
