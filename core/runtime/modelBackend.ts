@@ -14,7 +14,7 @@ import {
 } from './ollamaStreamTransport';
 import { CAPABILITY_UNSUPPORTED_PATTERN } from '../platform/autoReroute';
 import { parseInlineToolCalls, type InlineToolCallsResult } from './inlineToolCalls';
-import { createReasoningFilter } from './reasoningMarkers';
+import { createEmptyChannelFilter, createReasoningFilter } from './reasoningMarkers';
 import {
   assertPromptFitsContext,
   benchmarkSamplingOptions,
@@ -310,6 +310,7 @@ export class OllamaModelBackend implements ModelBackend {
 
     let content = '';
     const reasoning = createReasoningFilter();
+    const channel = createEmptyChannelFilter(request.model);
     let actualModel = request.model;
     let promptTokens: number | null | undefined;
     let completionTokens: number | null | undefined;
@@ -335,7 +336,7 @@ export class OllamaModelBackend implements ModelBackend {
             firstChunkRawLogged = true;
             console.log(`[karkedikha-core ${new Date().toISOString()}] model=${request.model} stage=ollama_first_chunk_raw`);
           }
-          const visible = reasoning.push(delta);
+          const visible = reasoning.push(channel.push(delta));
           if (visible) { content += visible; onToken(visible); }
         }
         for (const tc of frame.message?.tool_calls ?? []) {
@@ -366,7 +367,7 @@ export class OllamaModelBackend implements ModelBackend {
       streamed.destroy();
     }
 
-    const tail = reasoning.flush();
+    const tail = reasoning.push(channel.end(toolCalls.length > 0)) + reasoning.flush();
     if (tail) { content += tail; onToken(tail); }
 
     console.log(

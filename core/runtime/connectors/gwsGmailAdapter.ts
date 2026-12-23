@@ -29,6 +29,7 @@ import * as path from 'node:path';
 import type { ConnectorExecutor, ConnectorPrepare, ConnectorProbe } from './connectorCapability';
 import { analyzeInbox, applyPlan, planChanges, prepareOrganizeAction, undoPlan, type GmailOrganizeStore, type OrganizeEnv } from './gmailOrganize';
 import { createTask, nextBatch, settleTaskBatch, taskStatus, type GmailTaskStore } from './gmailTask';
+import { deliverAttachment } from '../mailAttachmentSave';
 import type { ToolExecutionResult } from '../toolRunner';
 import {
   GWS_PINNED_SHA256_WINDOWS_X64,
@@ -467,6 +468,17 @@ async function resolveAttachmentFromMessage(deps: CallDeps, messageId: string, r
   return { ok: false, result: { status: 'failed', exitCode: null, resultCategory: 'gmail_attachment_not_found', output: `${why}. Its attachments: ${list}. Call gmail_read_thread for this message to get their handles, or pass a file name that appears exactly once.` } };
 }
 
+/** The bytes of one attachment, given to the approved save and to nothing else: they are in no result and no record. */
+async function runGmailFetchAttachment(args: Record<string, unknown>, deps: CallDeps): Promise<ToolExecutionResult> {
+  const messageId = trimmedNonEmptyString(args.messageId); const id = trimmedNonEmptyString(args.attachmentId); const key = trimmedNonEmptyString(args.saveKey);
+  if (!messageId || !id || !key) return invalidArgs('gmail_fetch_attachment: messageId, attachmentId and saveKey are required');
+  const got = await callGws(deps, ['gmail', 'users', 'messages', 'attachments', 'get', '--params', JSON.stringify({ userId: 'me', messageId, id })], 'gmail_save_attachment_failed', { maxOutputChars: ATTACHMENT_MAX_OUTPUT_CHARS, timeoutMs: 120_000 });
+  if (!got.ok) return got.result;
+  const data = got.data as { size?: number; data?: string } | null;
+  if (!data?.data) return { status: 'failed', exitCode: null, output: 'Gmail delivered no content for this attachment; nothing was saved', resultCategory: 'gmail_save_attachment_failed' };
+  return deliverAttachment(key, Buffer.from(data.data, 'base64url'), typeof data.size === 'number' ? data.size : null);
+}
+
 async function runGmailReadAttachment(args: Record<string, unknown>, deps: CallDeps): Promise<ToolExecutionResult> {
   const messageId = trimmedNonEmptyString(args.messageId);
   const attachmentId = trimmedNonEmptyString(args.attachmentId);
@@ -852,7 +864,7 @@ async function runGmailSendDraft(
   if (!check.ok) return unconfirmed('reading the sent message back failed', sent.id, [], ['message_exists']);
   const labels = (check.data as { labelIds?: unknown } | null)?.labelIds;
   if (!Array.isArray(labels) || !labels.includes('SENT')) return unconfirmed('the message does not carry the SENT label', sent.id, ['message_exists'], ['in_sent']);
-  return { ...succeeded('gmail_send_draft_succeeded', { verified: true, messageId: sent.id, threadId: sent.threadId ?? null }), verification: readBackMatched('message_exists', 'in_sent') };
+  return { ...succeeded('gmail_send_draft_succeeded', { verified: true, messageId: sent.id, threadId: sent.threadId ?? null }), verification: { ...readBackMatched('message_exists', 'in_sent'), left: ['email'] } };
 }
 
 export function createGwsGmailProbe(config: GwsGmailAdapterConfig): ConnectorProbe {
@@ -877,7 +889,7 @@ export function createGwsGmailProbe(config: GwsGmailAdapterConfig): ConnectorPro
   };
 }
 
-const GMAIL_TOOL_NAMES = new Set(['gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_collect_documents', 'gmail_create_draft', 'gmail_send_draft', 'gmail_analyze_inbox', 'gmail_plan_changes', 'gmail_apply_plan', 'gmail_undo_plan', 'gmail_create_task', 'gmail_task_next_batch', 'gmail_task_status']);
+const GMAIL_TOOL_NAMES = new Set(['gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_fetch_attachment', 'gmail_collect_documents', 'gmail_create_draft', 'gmail_send_draft', 'gmail_analyze_inbox', 'gmail_plan_changes', 'gmail_apply_plan', 'gmail_undo_plan', 'gmail_create_task', 'gmail_task_next_batch', 'gmail_task_status']);
 
 function organizeEnv(config: GwsGmailAdapterConfig, deps: CallDeps, accountEmail: string): OrganizeEnv {
   return {
@@ -945,6 +957,8 @@ export function createGwsGmailExecutor(config: GwsGmailAdapterConfig): Connector
           return await runGmailReadThread(args, deps);
         case 'gmail_read_attachment':
           return await runGmailReadAttachment(args, deps);
+        case 'gmail_fetch_attachment':
+          return await runGmailFetchAttachment(args, deps);
         case 'gmail_collect_documents':
           return await runGmailCollectDocuments(args, deps);
         case 'gmail_create_draft':

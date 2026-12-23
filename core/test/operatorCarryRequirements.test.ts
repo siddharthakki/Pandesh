@@ -148,7 +148,7 @@ describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFIL
     const sent = await run('operate_browser_send', { steps: [{ action: 'type', name: 'Uploader name', text: 'Test Buyer' }, { action: 'upload', file, name: 'Report file' }, { action: 'click', name: 'Upload report' }], summary: 'Upload with uploader name Test Buyer' });
     expect(sent.status).toBe('succeeded');
     expect(driver.posts).toEqual([{ uploader: 'Test Buyer', file: 'q4-2026-final.csv' }]);
-    expect(sent.output).toContain('checked: the page after sending shows Uploader name "Test Buyer"');
+    expect(sent.output).toContain('the page shows Uploader name "Test Buyer"');
     expect(sent.verification?.coversObjective).toBe(true);
   });
 
@@ -169,7 +169,7 @@ describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFIL
     expect(sent.status).toBe('succeeded');
     expect(driver.posts).toHaveLength(1);
     expect(sent.verification?.coversObjective).toBe(false);
-    expect(sent.output).toMatch(/SENT, BUT NOT AS ASKED: the page after sending does not show Uploader name "Test Buyer"\. It WAS sent once: do not send it again/);
+    expect(sent.output).toMatch(/SENT, BUT NOT AS ASKED: the page after sending does not show Uploader name "Test Buyer"\. It WAS sent once \(the form is gone\): do not send it again/);
     // The turn judge reads that verification: not done as asked (never verified), and the reply cannot open as plain success.
     const calls: TurnToolCall[] = [
       { tool: 'operate_browser_open', status: 'completed', callId: 'o', result: { content: [{ type: 'text', text: 'Opened' }] } },
@@ -233,8 +233,8 @@ describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFIL
     const r = await run('operate_browser_act', { steps: [{ action: 'type', name: 'Uploader name', text: 'A' }, { action: 'type', name: 'Uploader name', text: 'B' }] });
     expect(r.status).toBe('failed');
     expect(r.resultCategory).toBe('operator_stopped');
-    expect(r.output).toMatch(/done: type "A" into Uploader name/);
-    expect(r.output).toMatch(/STOPPED: stopped by the user/);
+    expect(r.output).toMatch(/1\. type "A" into Uploader name/);
+    expect(r.output).toMatch(/Cause: stopped by the user/);
     expect(driver.calls.filter((c) => c.name === 'browser_type')).toHaveLength(1);
   });
 

@@ -22,6 +22,8 @@ export const SEARCH_SKIP_DIRS = new Set([
 
 const MAX_LINE_CHARS = 300;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
+/** Lines shown of one file when a folder is searched; a search in named files only is bounded by maxResults. */
+const LINES_PER_FILE = 20;
 
 let ripgrepPath: string | null | undefined;
 
@@ -77,7 +79,23 @@ export interface ContentSearchInput {
   forceNode?: boolean;
 }
 
-const clip = (s: string) => (s.length > MAX_LINE_CHARS ? `${s.slice(0, MAX_LINE_CHARS)}…` : s);
+/** A long line (a paragraph is one line) is shown around what was found, never cut before it. */
+function clipAround(line: string, at: number): string {
+  if (line.length <= MAX_LINE_CHARS) return line;
+  let from = Math.max(0, Math.min(at - Math.floor(MAX_LINE_CHARS / 3), line.length - MAX_LINE_CHARS));
+  // Start at a word, but only if one starts near.
+  const space = from > 0 ? line.indexOf(' ', from) : -1;
+  if (space >= 0 && space < Math.min(at, from + 20)) from = space + 1;
+  const to = Math.min(line.length, from + MAX_LINE_CHARS);
+  return `${from > 0 ? '…' : ''}${line.slice(from, to)}${to < line.length ? '…' : ''}`;
+}
+const isFile = (p: string): boolean => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+/** What the search could not look at, in words: "No matches" alone would say more than was looked at. */
+function notLookedAt(roots: readonly string[]): string[] {
+  return roots.flatMap((r) => {
+    try { const st = fs.statSync(r); return st.isFile() && st.size > MAX_FILE_BYTES ? [`${r} is larger than 4 MB and was not searched; read it with read_file`] : []; } catch { return [`there is no ${r}, so nothing was searched there`]; }
+  });
+}
 
 /** Converts a simple glob (*, **, ?, {a,b}) into a RegExp over forward-slash paths. */
 export function globToRegExp(glob: string): RegExp {
@@ -131,6 +149,7 @@ function runRipgrep(rg: string, args: string[], timeoutMs: number, signal: Abort
 
 async function* walk(root: string, depth: number, signal?: AbortSignal): AsyncGenerator<string> {
   if (depth > 12 || signal?.aborted) return;
+  if (depth === 0 && isFile(root)) { yield root; return; } // one file named as the place to search
   let entries: fs.Dirent[];
   try { entries = await fs.promises.readdir(root, { withFileTypes: true }); } catch { return; }
   for (const e of entries) {
@@ -144,7 +163,7 @@ async function* walk(root: string, depth: number, signal?: AbortSignal): AsyncGe
 }
 
 function relForGlob(root: string, file: string): string {
-  return path.relative(root, file).replace(/\\/g, '/');
+  return (path.relative(root, file) || path.basename(file)).replace(/\\/g, '/');
 }
 
 /** Content search over authorized roots. Plain text by default; `regex: true` for a regular expression. */
@@ -156,14 +175,19 @@ export async function searchContent(input: ContentSearchInput): Promise<ContentS
   const matches: ContentMatch[] = [];
   const files = new Set<string>();
   let truncated = false;
+  const perFileLimit = input.roots.every(isFile) ? maxResults : LINES_PER_FILE;
+  const ofFile = new Map<string, number>();
+  const unlooked = notLookedAt(input.roots);
+  const noteOf = (more?: string): { note?: string } => { const all = [...unlooked, ...(more ? [more] : [])]; return all.length ? { note: all.join('; ') } : {}; };
   const rg = input.forceNode ? null : findRipgrep();
   if (rg) {
-    const args = ['--json', '--max-columns', String(MAX_LINE_CHARS), '--max-filesize', '4M', '--max-count', '20'];
+    const args = ['--json', '--max-columns', String(MAX_LINE_CHARS), '--max-filesize', '4M', '--max-count', String(perFileLimit + 1)];
     if (!input.regex) args.push('--fixed-strings');
     args.push(input.caseSensitive ? '--case-sensitive' : '--smart-case');
     for (const d of SEARCH_SKIP_DIRS) args.push('--glob', `!${d}`);
     if (input.glob) args.push('--glob', input.glob);
-    args.push('--regexp', input.pattern, '--', ...input.roots);
+    args.push('--regexp', input.pattern, '--', ...input.roots.filter((r) => fs.existsSync(r)));
+    if (input.roots.every((r) => !fs.existsSync(r))) return { matches, files: 0, truncated: false, engine: 'ripgrep', durationMs: Date.now() - started, ...noteOf() };
     const run = await runRipgrep(rg, args, timeoutMs, input.signal, (line) => {
       let evt: any;
       try { evt = JSON.parse(line); } catch { return true; }
@@ -172,17 +196,20 @@ export async function searchContent(input: ContentSearchInput): Promise<ContentS
       if (!file || exclude(file)) return true;
       files.add(file);
       if (matches.length >= maxResults) { truncated = true; return files.size < maxResults * 4; }
-      matches.push({ path: file, line: Number(evt.data.line_number ?? 0), text: clip(String(evt.data.lines?.text ?? '').replace(/\r?\n$/, '')) });
+      const n = (ofFile.get(file) ?? 0) + 1; ofFile.set(file, n);
+      if (n > perFileLimit) { truncated = true; return true; }
+      const text = String(evt.data.lines?.text ?? '').replace(/\r?\n$/, '');
+      matches.push({ path: file, line: Number(evt.data.line_number ?? 0), text: clipAround(text, Math.max(0, text.indexOf(String(evt.data.submatches?.[0]?.match?.text ?? '')))) });
       return true;
     });
-    return { matches, files: files.size, truncated: truncated || run.timedOut, engine: 'ripgrep', durationMs: Date.now() - started, ...(run.timedOut ? { note: `stopped after ${timeoutMs} ms` } : run.error ? { note: run.error } : {}) };
+    return { matches, files: files.size, truncated: truncated || run.timedOut, engine: 'ripgrep', durationMs: Date.now() - started, ...noteOf(run.timedOut ? `stopped after ${timeoutMs} ms` : run.error) };
   }
   // Node fallback: bounded walk, plain-text or regex line match, binary files skipped.
-  let test: (line: string) => boolean;
+  let test: (line: string) => number;
   try {
-    if (input.regex) { const re = new RegExp(input.pattern, input.caseSensitive ? '' : 'i'); test = (l) => re.test(l); }
-    else if (input.caseSensitive) test = (l) => l.includes(input.pattern);
-    else { const p = input.pattern.toLowerCase(); test = (l) => l.toLowerCase().includes(p); }
+    if (input.regex) { const re = new RegExp(input.pattern, input.caseSensitive ? '' : 'i'); test = (l) => l.search(re); }
+    else if (input.caseSensitive) test = (l) => l.indexOf(input.pattern);
+    else { const p = input.pattern.toLowerCase(); test = (l) => l.toLowerCase().indexOf(p); }
   } catch (err: any) {
     return { matches, files: 0, truncated: false, engine: 'node', durationMs: Date.now() - started, note: `invalid pattern: ${err?.message ?? err}` };
   }
@@ -200,16 +227,17 @@ export async function searchContent(input: ContentSearchInput): Promise<ContentS
       const lines = data.toString('utf8').split(/\r?\n/);
       let perFile = 0;
       for (let i = 0; i < lines.length; i++) {
-        if (!test(lines[i])) continue;
+        const at = test(lines[i]);
+        if (at < 0) continue;
         files.add(file);
         if (matches.length >= maxResults) { truncated = true; break; }
-        matches.push({ path: file, line: i + 1, text: clip(lines[i]) });
-        if (++perFile >= 20) break;
+        if (++perFile > perFileLimit) { truncated = true; break; }
+        matches.push({ path: file, line: i + 1, text: clipAround(lines[i], at) });
       }
       if (truncated && files.size >= maxResults * 4) break outer;
     }
   }
-  return { matches, files: files.size, truncated, engine: 'node', durationMs: Date.now() - started, ...(note ? { note } : {}) };
+  return { matches, files: files.size, truncated, engine: 'node', durationMs: Date.now() - started, ...noteOf(note) };
 }
 
 export interface FindFilesResult { files: Array<{ path: string; size: number; modified: string }>; truncated: boolean; engine: 'ripgrep' | 'node'; durationMs: number; note?: string }

@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { runLocalTool, pdfPageCount, resolveOcrTools, type OcrTools } from './documentOcr';
 import { resolveExecutable } from './capabilityInventory';
+import { commitFile, type UndoPlace } from './fileCommit';
 
 const MAX_INPUTS = 30;
 const RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
@@ -135,8 +136,8 @@ const ANNOTATE_SCRIPT = [
   'if n < want: sys.exit("the annotation was not saved")',
 ].join(String.fromCharCode(10));
 
-/** Does it and checks the result with Poppler; a result that fails the check is removed again. */
-export async function performPdfPlan(plan: Extract<PdfPlan, { ok: true }>, tools: PdfTools = resolvePdfTools(), options: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<{ ok: true; pages: number; bytes: number } | { ok: false; error: string }> {
+/** Does it and checks the result with Poppler; only a checked result becomes a file in the folder. */
+export async function performPdfPlan(plan: Extract<PdfPlan, { ok: true }>, tools: PdfTools = resolvePdfTools(), options: { signal?: AbortSignal; timeoutMs?: number; undo?: UndoPlace } = {}): Promise<{ ok: true; pages: number; bytes: number; undoId: string | null } | { ok: false; error: string }> {
   if (!tools.pdfunite || !tools.pdfinfo) return { ok: false, error: 'Poppler (pdfunite, pdfinfo) is not installed on this PC' };
   if (plan.kind === 'extract' && !tools.pdfseparate) return { ok: false, error: 'Poppler (pdfseparate) is not installed on this PC' };
   if (fs.existsSync(plan.output)) return { ok: false, error: `${plan.relOutput} appeared in the meantime; nothing was overwritten` };
@@ -170,15 +171,12 @@ export async function performPdfPlan(plan: Extract<PdfPlan, { ok: true }>, tools
         if (r.code !== 0) return { ok: false, error: `pdfunite failed: ${r.stderr.trim().slice(0, 200) || `exit ${r.code}`}` };
       }
     }
-    // Verified in temporary storage first; only a verified file is published, by exclusive creation (never replaces a file).
+    // Verified in temporary storage first; only a verified file is published, as a new one.
     const got = await pdfPageCount(staged, tools, { signal: options.signal });
     if (got !== expected) return { ok: false, error: `the new PDF would have ${got ?? 'an unreadable number of'} pages, expected ${expected}; nothing was created` };
-    try { fs.copyFileSync(staged, plan.output, fs.constants.COPYFILE_EXCL); } catch (e: any) {
-      return { ok: false, error: e?.code === 'EEXIST' ? `${plan.relOutput} appeared in the meantime; nothing was overwritten` : `the file could not be created: ${e?.message ?? e}` };
-    }
-    const bytes = fs.statSync(plan.output).size;
-    if (bytes !== fs.statSync(staged).size) { try { fs.rmSync(plan.output, { force: true }); } catch { /* best effort */ } return { ok: false, error: 'the published file differs from the verified one; it was removed' }; }
-    return { ok: true, pages: got, bytes };
+    const saved = commitFile({ path: plan.output, content: { file: staged, take: true }, believed: 'absent', intent: 'create', undo: options.undo });
+    if (!saved.ok) return { ok: false, error: saved.code === 'exists' ? `${plan.relOutput} appeared in the meantime; nothing was overwritten` : `the file could not be created: ${saved.message}` };
+    return { ok: true, pages: got, bytes: saved.bytes, undoId: saved.undoId };
   } finally {
     try { fs.rmSync(tmp, { recursive: true, force: true }); } catch { /* temp */ }
   }

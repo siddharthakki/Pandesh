@@ -1,0 +1,365 @@
+/**
+ * The handover of a long job: what Core itself recorded about the work so far, for the next round that starts in a
+ * fresh context (keepGoing.ts), and for a "continue" in an ordinary chat.
+ *
+ * Every line comes from Core's own records: the request (the person's words), the tool journal (what each call did),
+ * the tool ledger (calls without a recorded outcome), the approvals, the turn's plan record, and the disk as it is now.
+ * The model's last text may ride along as notes, marked as unverified and checked against the records; it never
+ * replaces a line above it.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { CoreDatabase } from '../db/connection';
+import { getAttempt } from '../domain/attempts';
+import { getAttemptContext } from '../domain/attemptContext';
+import { getRequest } from '../domain/requests';
+import { listEntriesForAttempt, type JournalEntry } from '../domain/toolJournal';
+import { getTurnReceipt } from './turnReceipt';
+import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
+import { normalizedSignature } from './progressGuard';
+import { applyPlanUpdate, type PlanItem } from './turnPlan';
+
+/** The most attempts one job chain is followed over (rounds, plus a resume after a restart). */
+export const CHAIN_LIMIT = 64;
+/** The full handover: about 1,500 tokens at four characters per token. */
+export const HANDOVER_MAX_CHARS = 6_000;
+
+const CHECK_TOOLS: ReadonlySet<string> = new Set(['run_checks', 'run_command']);
+const NOT_DONE_AGAIN = /^(?:Already in place|ALREADY DONE|NOT DONE|Not run)\b/;
+
+export interface HandoverFile { path: string; state: 'created' | 'modified'; onDisk: boolean; bytes: number | null; writes: number }
+export interface HandoverFailure { what: string; times: number; why: string; stoppedTheRound: boolean }
+
+export interface HandoverFacts {
+  goal: string;
+  folder: string | null;
+  rounds: number;
+  modelSteps: number;
+  toolCalls: number;
+  startedAt: string;
+  files: HandoverFile[];
+  /** Checks and commands that ended without an error the last time they ran. */
+  checksPassed: string[];
+  checksFailing: Array<{ what: string; why: string }>;
+  actions: Array<{ what: string; times: number }>;
+  failures: HandoverFailure[];
+  unknown: string[];
+  planOpen: string[];
+  planDone: string[];
+  decisions: string[];
+  lastSteps: string[];
+  /** What Core's own check of the last round found missing. */
+  missing: string | null;
+  /** Why Core itself ended the last round early (a loop guard), in its own words. */
+  stoppedBy: string | null;
+  notes: string | null;
+  noteConflicts: string[];
+}
+
+/** The attempts of one job, oldest first, ending with `attemptId` (follows predecessorAttemptId; bounded and cycle-safe). */
+export function jobChain(db: CoreDatabase, attemptId: string): string[] {
+  const chain: string[] = [attemptId];
+  let cursor: string | null = attemptId;
+  while (cursor && chain.length < CHAIN_LIMIT) {
+    const prev: string | null = db.get<{ predecessorAttemptId: string | null }>('SELECT predecessorAttemptId FROM attempts WHERE id = ?', [cursor])?.predecessorAttemptId ?? null;
+    if (!prev || chain.includes(prev)) break;
+    chain.push(prev);
+    cursor = prev;
+  }
+  return chain.reverse();
+}
+
+const one = (text: unknown, max: number): string => { const t = String(text ?? '').replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
+
+function callInShort(e: Pick<JournalEntry, 'toolName' | 'args'>): string {
+  const a = e.args as Record<string, unknown>;
+  const target = a.filePath ?? a.path ?? a.command ?? a.dirPath ?? a.url ?? a.query ?? a.expression;
+  if (typeof target === 'string' && target.trim()) return `${e.toolName} ${one(target, 90)}`;
+  const json = JSON.stringify(a ?? {});
+  return json === '{}' ? e.toolName : `${e.toolName} ${one(json, 90)}`;
+}
+
+/** The line of a failed check that says what is wrong; without one, the end of its output. */
+function whyItFailed(output: string): string {
+  const said = output.split('\n').slice(1).find((l) => /\b(?:error|failed|failure|expected|exception)\b|Error:/i.test(l));
+  return said ? one(said, 260) : one(output.replace(/\s+/g, ' ').trim().slice(-259), 260);
+}
+
+/** A call the journal holds as succeeded although nothing happened (Core or the person refused it, or it was already there). */
+function nothingHappened(e: JournalEntry): boolean {
+  const first = String(e.resultText ?? '').split('\n')[0];
+  return REFUSED_PATTERN.test(first) || NOT_DONE_AGAIN.test(first);
+}
+
+function resolveIn(folder: string | null, file: string): string {
+  return path.isAbsolute(file) ? path.normalize(file) : folder ? path.resolve(folder, file) : file;
+}
+
+/** File names a text mentions (report.md, src/app.ts): only words that end in a short extension. */
+export function fileNamesMentioned(text: string): string[] {
+  const found = new Set<string>();
+  for (const m of text.matchAll(/(?:^|[\s"'`(\[])((?:[\w.-]+[\\/])*[\w-][\w.-]*\.[A-Za-z][A-Za-z0-9]{0,5})(?=$|[\s"'`)\],;:!?]|\.(?:\s|$))/g)) {
+    const name = m[1];
+    if (/^\d+(?:\.\d+)+$/.test(name) || /^(?:e\.g|i\.e|etc|vs|approx)$/i.test(name.replace(/\.$/, ''))) continue;
+    found.add(name);
+  }
+  return [...found].slice(0, 24);
+}
+
+/** The model's own text of a round: what stands before Core's "NOT done" line in the stored reply. */
+function notesOf(db: CoreDatabase, attemptId: string, conversationId: string | null): string | null {
+  let content: string | null = null;
+  try {
+    const messageId = getTurnReceipt(db, attemptId)?.messageId ?? null;
+    if (messageId) content = db.get<{ content: string }>('SELECT content FROM conversation_messages WHERE id = ?', [messageId])?.content ?? null;
+  } catch { /* no receipt: the latest reply since the round began */ }
+  if (content === null && conversationId) {
+    const since = getAttempt(db, attemptId).createdAt;
+    content = db.get<{ content: string }>("SELECT content FROM conversation_messages WHERE conversationId = ? AND role = 'assistant' AND createdAt >= ? ORDER BY seq DESC LIMIT 1", [conversationId, since])?.content ?? null;
+  }
+  if (!content) return null;
+  // Core's own lines in the stored reply are no notes of the model.
+  const own = content.split(/This task is NOT done:/)[0].replace(/\*\*(?:Plan steps not ticked off|Checked by Pandesh)[\s\S]*$/i, '').replace(/^\*\*[^*\n]+\*\* \(checked by Pandesh Core\)[^\n]*$/gim, '').trim();
+  return own.length > 12 ? own : null;
+}
+
+/** Everything Core recorded about the job that ends (for now) with `attemptId`. Reads only. */
+export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFacts {
+  const chain = jobChain(db, attemptId);
+  const first = getAttempt(db, chain[0]);
+  const request = getRequest(db, first.requestId);
+  const context = getAttemptContext(db, attemptId);
+  const folder = (context as { workspaceRoot?: string | null }).workspaceRoot ?? null;
+
+  const files = new Map<string, HandoverFile>();
+  const checks = new Map<string, { what: string; passed: boolean; why: string; at: number }>();
+  let lastWrite = 0;
+  const actions = new Map<string, { what: string; times: number }>();
+  const failures = new Map<string, HandoverFailure>();
+  const steps: string[] = [];
+  let toolCalls = 0;
+  let plan: PlanItem[] = [];
+
+  for (const id of chain) {
+    for (const row of db.all<{ argsSummary: string; status: string }>("SELECT argsSummary, status FROM tool_invocations WHERE attemptId = ? AND toolName = 'update_plan' ORDER BY startedAt ASC, rowid ASC", [id])) {
+      if (row.status !== 'succeeded') continue;
+      try { const next = applyPlanUpdate(plan, JSON.parse(row.argsSummary)); if (!next.error) plan = next.items; } catch { /* an unreadable plan call changes nothing */ }
+    }
+    for (const e of listEntriesForAttempt(db, id)) {
+      toolCalls += 1;
+      const signature = normalizedSignature(e.toolName, e.args);
+      const ok = e.status === 'succeeded' && !nothingHappened(e);
+      steps.push(`${callInShort(e)} → ${ok ? 'ok' : e.status === 'succeeded' ? 'not run' : e.status}`);
+      if (CHECK_TOOLS.has(e.toolName)) {
+        if (nothingHappened(e)) continue; // held back by Core or the person: the last real result stands
+        checks.set(signature, { what: callInShort(e), passed: ok, why: ok ? '' : whyItFailed(String(e.resultText ?? '')), at: toolCalls });
+        continue;
+      }
+      if (!ok) {
+        if (e.status === 'succeeded' && NOT_DONE_AGAIN.test(String(e.resultText ?? ''))) continue; // "already in place" is no failure
+        const known = failures.get(signature);
+        failures.set(signature, { what: callInShort(e), times: (known?.times ?? 0) + 1, why: one(e.resultText || e.summary, 200), stoppedTheRound: false });
+        continue;
+      }
+      failures.delete(signature); // it worked in the end
+      if (!isConsequentialTool(e.toolName)) continue;
+      const fileRefs = e.refs.filter((r) => (r.role === 'created' || r.role === 'modified') && (r.kind === 'file' || r.kind === 'document' || /[\\/]|\.\w{1,6}$/.test(r.id)));
+      if (fileRefs.length) {
+        lastWrite = toolCalls;
+        const inThisCall = new Set<string>();
+        for (const r of fileRefs) {
+          const full = resolveIn(folder, r.id);
+          const key = process.platform === 'win32' ? full.toLowerCase() : full;
+          if (inThisCall.has(key)) continue; // one call may name its file twice (as given and resolved)
+          inThisCall.add(key);
+          const known = files.get(key);
+          files.delete(key); // the newest write goes to the end
+          files.set(key, { path: full, state: known?.state ?? (r.role === 'created' ? 'created' : 'modified'), onDisk: false, bytes: null, writes: (known?.writes ?? 0) + 1 });
+        }
+      } else {
+        const what = callInShort(e);
+        actions.set(signature, { what, times: (actions.get(signature)?.times ?? 0) + 1 });
+      }
+    }
+  }
+  for (const f of files.values()) {
+    try { const stat = fs.statSync(f.path); f.onDisk = stat.isFile() || stat.isDirectory(); f.bytes = stat.isFile() ? stat.size : null; } catch { f.onDisk = false; }
+  }
+
+  // Calls that started and have no recorded outcome (the process died in the middle).
+  const unknown: string[] = [];
+  for (const id of chain) {
+    for (const r of db.all<{ toolName: string; argsSummary: string }>("SELECT toolName, argsSummary FROM tool_invocations WHERE attemptId = ? AND status IN ('pending','outcome_unknown')", [id])) {
+      if (isConsequentialTool(r.toolName)) unknown.push(`${r.toolName} ${one(r.argsSummary, 110)}`);
+    }
+  }
+
+  // A loop guard ended the last round: name the call, so the next round takes another way.
+  let stoppedBy: string | null = null;
+  const guard = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'progress_guard_stopped' ORDER BY sequence DESC LIMIT 1", [attemptId]);
+  if (guard) {
+    try {
+      const meta = JSON.parse(guard.metadata) as { reason?: string; toolName?: string };
+      stoppedBy = one(meta.reason ?? 'a loop guard stopped the round', 240);
+      const last = [...failures.values()].reverse().find((f) => f.what.startsWith(String(meta.toolName ?? '\u0000')));
+      if (last) last.stoppedTheRound = true;
+    } catch { stoppedBy = 'a loop guard stopped the round'; }
+  }
+
+  const decisions: string[] = [];
+  if (folder) decisions.push(`Work folder: ${folder}`);
+  for (const id of chain) {
+    for (const a of db.all<{ kind: string; status: string; summary: string }>("SELECT kind, status, summary FROM approvals WHERE attemptId = ? AND status IN ('approved','rejected','expired') ORDER BY requestedAt ASC", [id])) {
+      let what = a.kind;
+      try { const s = JSON.parse(a.summary) as { toolName?: string; title?: string }; what = String(s.title ?? s.toolName ?? a.kind); } catch { /* the kind says enough */ }
+      // The Auto folder's own record of what it covered is no answer of the person to a card.
+      if (what === 'authorize_mission') { const line = 'This folder is on Auto: file work inside it needs no card; deletes, installs, sends and anything outside it still ask'; if (!decisions.includes(line)) decisions.push(line); continue; }
+      decisions.push(`${a.status === 'approved' ? 'The person said yes to' : a.status === 'rejected' ? 'The person said NO to' : 'The person did not answer'}: ${one(what, 120)}`);
+    }
+  }
+
+  const notes = notesOf(db, attemptId, request.conversationId ?? null);
+  const noteConflicts: string[] = [];
+  if (notes) {
+    const known = new Set([...files.values()].map((f) => path.basename(f.path).toLowerCase()));
+    for (const name of fileNamesMentioned(notes)) {
+      const base = path.basename(name).toLowerCase();
+      if (known.has(base)) continue;
+      const onDisk = folder ? fs.existsSync(resolveIn(folder, name)) : path.isAbsolute(name) && fs.existsSync(name);
+      // Only a claim of having made it is a conflict; a file that was merely read or named is not.
+      if (!onDisk && new RegExp(`\\b(?:wrote|written|created|saved|generated|made|added|finished|completed|updated)\\b[^.\\n]{0,80}${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^.\\n]{0,60}\\b(?:is|was|has been) (?:written|created|saved|done|finished|complete|ready)\\b`, 'i').test(notes)) {
+        noteConflicts.push(`The notes say ${name} was made: Core has no record of a write to it and it is not on disk.`);
+      }
+    }
+    const failing = [...checks.values()].filter((c) => !c.passed);
+    if (/\b(?:all )?(?:tests?|checks?|build)\b[^.\n]{0,40}\b(?:pass(?:es|ed)?|succeed(?:s|ed)?|green|ok)\b|\bverified\b/i.test(notes)) {
+      if (failing.length) noteConflicts.push(`The notes say a check passes: Core's last record of ${failing[0].what} is a FAILURE.`);
+      else if (!checks.size) noteConflicts.push('The notes say a check passes: Core recorded no check at all in this job.');
+    }
+  }
+
+  const modelSteps = chain.reduce((sum, id) => sum + (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'model_call'", [id])?.n ?? 0), 0);
+  return {
+    goal: String(request.currentMessage ?? ''),
+    folder,
+    rounds: chain.length,
+    modelSteps,
+    toolCalls,
+    startedAt: first.createdAt,
+    files: [...files.values()],
+    checksPassed: [...checks.values()].filter((c) => c.passed).map((c) => (c.at < lastWrite ? `${c.what} (files were written after it: run it again before relying on it)` : c.what)),
+    checksFailing: [...checks.values()].filter((c) => !c.passed).map((c) => ({ what: c.what, why: c.why })),
+    actions: [...actions.values()],
+    failures: [...failures.values()],
+    unknown,
+    planOpen: plan.filter((p) => p.status !== 'completed').map((p) => p.content),
+    planDone: plan.filter((p) => p.status === 'completed').map((p) => p.content),
+    decisions,
+    lastSteps: steps.slice(-5),
+    missing: one((getAttempt(db, attemptId).failureReason ?? '').replace(/^(?:Partly done|Interrupted):\s*/, ''), 300) || null,
+    stoppedBy,
+    notes: notes ? one(notes, 700) : null,
+    noteConflicts,
+  };
+}
+
+function fileLine(f: HandoverFile, folder: string | null): string {
+  const shown = folder && f.path.toLowerCase().startsWith(folder.toLowerCase()) ? f.path.slice(folder.length).replace(/^[\\/]+/, '') : f.path;
+  return f.onDisk ? `${shown}${f.bytes !== null ? ` (${f.bytes} bytes${f.writes > 1 ? `, written ${f.writes} times` : ''})` : ''}` : `${shown} (written, but NOT on disk now)`;
+}
+
+function listOf(items: string[], limit: number, more: string): string {
+  if (items.length <= limit) return items.join('; ');
+  return `${items.slice(-limit).join('; ')} (and ${items.length - limit} ${more} before these)`;
+}
+
+function clampTo(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max - 60).replace(/\n[^\n]*$/, '')}\n[shortened to fit; the full record is in the execution journal]`;
+}
+
+/** What is proven and what is open, as lines (shared by the handover and the closing report). */
+function provenLines(f: HandoverFacts, fileLimit: number): string[] {
+  const lines: string[] = [];
+  const present = f.files.filter((x) => x.onDisk);
+  if (present.length) lines.push(`- files on disk now (${present.length}): ${listOf(present.map((x) => fileLine(x, f.folder)), fileLimit, 'more')}`);
+  if (f.checksPassed.length) lines.push(`- checks and commands that ended without an error the last time they ran: ${listOf(f.checksPassed, 6, 'more')}`);
+  if (f.actions.length) lines.push(`- other completed actions: ${listOf(f.actions.map((a) => `${a.what}${a.times > 1 ? ` ×${a.times}` : ''}`), 8, 'more')}`);
+  return lines;
+}
+
+/** What the person said NO to is never dropped for a longer list of yeses. */
+function decisionLines(decisions: string[]): string[] {
+  const no = decisions.filter((d) => /^The person (?:said NO|did not answer)/.test(d)).slice(-6);
+  return [...decisions.filter((d) => !no.includes(d)).slice(-(8 - no.length)), ...no];
+}
+
+function openLines(f: HandoverFacts): string[] {
+  const lines: string[] = [];
+  if (f.missing) lines.push(`- Core's check after the last round: ${f.missing}`);
+  if (f.planOpen.length) lines.push(`- plan steps not finished: ${listOf(f.planOpen.map((p) => one(p, 120)), 12, 'more')}`);
+  for (const c of f.checksFailing.slice(-4)) lines.push(`- check failing now: ${c.what}${c.why ? ` — ${c.why}` : ''}`);
+  const gone = f.files.filter((x) => !x.onDisk);
+  if (gone.length) lines.push(`- written earlier but missing on disk now: ${listOf(gone.map((x) => fileLine(x, f.folder)), 8, 'more')}`);
+  return lines;
+}
+
+const unknownLines = (f: HandoverFacts): string[] => f.unknown.slice(0, 6).map((u) => `- ${u}`);
+
+function failureLines(f: HandoverFacts): string[] {
+  return f.failures.slice(-8).map((x) => `- ${x.what}${x.times > 1 ? ` — failed ${x.times} times` : ''}: ${x.why || 'no message recorded'}${x.stoppedTheRound ? ' (this call ended the last round: do not repeat it, another way is needed)' : ''}`);
+}
+
+export interface HandoverRenderOptions {
+  /** 'round': Core goes on by itself; 'continue': the person asked to go on. */
+  purpose: 'round' | 'continue';
+  /** Shown for a round: "round 3 of at most 16". */
+  round?: number;
+  maxRounds?: number;
+}
+
+/** The full handover, as the next context gets it. Bounded by HANDOVER_MAX_CHARS. */
+export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions): string {
+  const lines: string[] = [];
+  lines.push(options.purpose === 'round'
+    ? `HANDOVER (written by Pandesh Core from its own records, not by a model). This job reached the limit of one working round, so it goes on here in a fresh context${options.round ? `: round ${options.round}${options.maxRounds ? ` of at most ${options.maxRounds}` : ''}` : ''}. So far: ${f.rounds} round${f.rounds === 1 ? '' : 's'}, ${f.modelSteps} model steps, ${f.toolCalls} tool calls.`
+    : `HANDOVER (written by Pandesh Core from its own records, not by a model). The person asks to go on with the job below, which stopped unfinished after ${f.modelSteps} model steps and ${f.toolCalls} tool calls.`);
+  lines.push(`GOAL, in the person's own words:\n${one(f.goal, 1_200)}`);
+  if (f.decisions.length) lines.push(`DECISIONS AND LIMITS OF THE PERSON:\n- ${decisionLines(f.decisions).join('\n- ')}\n- Every permission is as before: nothing wider. What needed a card still needs its card.`);
+  const proven = provenLines(f, 30);
+  lines.push(proven.length ? `DONE AND PROVEN (do not do it again):\n${proven.join('\n')}` : 'DONE AND PROVEN: nothing yet. No file was written and no check passed.');
+  const open = openLines(f);
+  if (open.length) lines.push(`OPEN:\n${open.join('\n')}`);
+  if (f.unknown.length) lines.push(`UNVERIFIED (started, and its end is not on record: it may or may not have happened. Look at the real state first. What is there is done; what is missing you do with a new call that does only that. A command that works only inside this folder may simply be run again):\n${unknownLines(f).join('\n')}`);
+  const failed = failureLines(f);
+  if (failed.length) lines.push(`FAILED, AND WHY:\n${failed.join('\n')}`);
+  if (f.stoppedBy) lines.push(`CORE ENDED THE LAST ROUND EARLY: ${f.stoppedBy}. The same call will fail the same way; choose a different way to reach the goal.`);
+  if (f.planDone.length) lines.push(`PLAN STEPS THE MODEL TICKED OFF (its own bookkeeping, not proof): ${listOf(f.planDone.map((p) => one(p, 120)), 8, 'more')}`);
+  if (f.lastSteps.length) lines.push(`LAST STEPS BEFORE THE CUT (oldest first):\n- ${f.lastSteps.join('\n- ')}`);
+  // Core's check stands before the notes, so a long record can cut the notes but never leave them unchecked.
+  if (f.noteConflicts.length) lines.push(`CORE'S CHECK OF THE MODEL'S NOTES BELOW:\n- ${f.noteConflicts.join('\n- ')}`);
+  if (f.notes) lines.push(`THE MODEL'S OWN NOTES FROM THE LAST ROUND (unverified; where they differ from the record above, the record is right):\n${f.notes}`);
+  const last = '\n\nGo on with the SAME goal from here. Do not start over and do not ask whether to continue. Do what is still open, check it, and at the end say exactly what exists.';
+  return clampTo(lines.join('\n\n'), HANDOVER_MAX_CHARS - last.length) + last;
+}
+
+export function durationWords(ms: number): string {
+  const minutes = Math.max(0, Math.round(ms / 60_000));
+  if (minutes < 1) return 'under a minute';
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`;
+}
+
+/** The one closing report of a job that went on by itself: done, not done and why, how long, how many rounds. */
+export function renderJobReport(f: HandoverFacts, ended: string, nowMs: number): string {
+  const lines: string[] = [`**Job report** (written by Pandesh Core from its own records)`];
+  lines.push(`**Ended:** ${ended}`);
+  lines.push(`**Time and size:** ${durationWords(nowMs - Date.parse(f.startedAt))} in ${f.rounds} round${f.rounds === 1 ? '' : 's'} (${f.modelSteps} model steps, ${f.toolCalls} tool calls).`);
+  const proven = provenLines(f, 40);
+  lines.push(proven.length ? `**Done and proven:**\n${proven.join('\n')}` : '**Done and proven:** nothing. No file was written and no check passed.');
+  if (f.unknown.length) lines.push(`**Unverified** (started, end not on record; please look):\n${unknownLines(f).join('\n')}`);
+  const notDone = [...openLines(f), ...failureLines(f)];
+  lines.push(notDone.length ? `**Not done, and why:**\n${notDone.join('\n')}` : '**Not done:** Core has nothing open on record. A plan step or a check that was never written down is not covered by this.');
+  return clampTo(lines.join('\n\n'), 12_000);
+}
+
+/** Size of a text in tokens, by the same four-characters estimate the engine uses for its window. */
+export const tokensOf = (text: string): number => Math.ceil(text.length / 4);

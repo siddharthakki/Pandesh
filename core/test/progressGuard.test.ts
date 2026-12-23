@@ -12,6 +12,26 @@ describe('normalizedSignature', () => {
   });
 });
 
+describe('a write that Core held back', () => {
+  it('is no failure: the same call is made again, although Core put the whole new text into its arguments meanwhile', () => {
+    const g = guard();
+    const asked = () => ({ filePath: 'game.js', find: '  let a = 1;\n  show();', replace: '  show();' });
+    // The same words with another indentation were not found: that is another call.
+    g.before('write_file', { ...asked(), find: '   let a = 1;\n   show();' }); g.after('write_file', { ...asked(), find: '   let a = 1;\n   show();' }, { failed: true });
+    g.before('write_file', asked());
+    expect(g.after('write_file', { ...asked(), content: 'the whole file' }, { failed: true, heldBack: true })).toEqual({});
+    expect(g.before('write_file', asked())).toEqual({});
+    g.after('write_file', { ...asked(), content: 'the whole file' }, { failed: false });
+    expect(g.stop).toBeNull();
+  });
+  it('still ends when it is held back again and again', () => {
+    const g = guard();
+    let stopped = false;
+    for (let i = 0; i < 20 && !stopped; i++) { stopped = Boolean(g.before('write_file', { filePath: 'a', content: 'x' }).stop); if (!stopped) g.after('write_file', { filePath: 'a', content: 'x' }, { failed: true, heldBack: true }); }
+    expect(stopped).toBe(true);
+  });
+});
+
 describe('identical failure', () => {
   it('ends the turn at the third failure of the same call; refused repeats count once each', () => {
     const g = guard();

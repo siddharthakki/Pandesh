@@ -93,6 +93,7 @@ export async function renderRecipe(recipe: VideoRecipe, pictures: string[], opti
     const output = path.join(staging, 'video.mp4');
     const captions = recipe.scenes.some((s) => s.caption) ? recipe.scenes.map((s) => s.caption) : 'none';
     const result = await createPromoVideo({
+      undo: false,
       images: pictures, output, secondsPerImage: recipe.secondsPerScene, captions, width: recipe.width, height: recipe.height, fit: recipe.fit, onStage: options.onStage, fadeFromBlack: false,
     }, options.deps ?? {});
     const expected = recipeDuration(recipe);

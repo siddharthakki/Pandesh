@@ -27,9 +27,48 @@ env:
     core/test/runtime.test.ts
 
 jobs:
-  test:
+  checks:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install
+        run: |
+          npm ci
+          npm ci --prefix apps/desktop
+      - name: Typecheck
+        # bash with -e: on a Windows runner the default shell let an earlier failing tsc pass when the last one succeeded.
+        shell: bash
+        run: |
+          set -e
+          npx tsc -p tsconfig.core.json --noEmit
+          npx tsc -p ./ --noEmit
+          npx tsc -p apps/desktop/renderer-v2/tsconfig.json --noEmit
+          npx tsc -p apps/desktop/tsconfig.host.json --noEmit
+      - name: No owner paths or scenario literals in shipped code
+        run: node scripts/check-owner-assumptions.mjs
+      # Always, not by impact: this guard reads every source file and imports none, so the unit step below never picked it when a
+      # change broke it (#368 was merged with it failing, and main's own run stayed green).
+      - name: Only approved files may start programs (architecture guard)
+        run: npx vitest run core/test/m54RealityAcceptance.reality.test.ts -t "Reality J"
+      # The same reason: a new address that listens beyond this PC must never pass unseen.
+      - name: Network and window hardening
+        run: npx vitest run apps/desktop/test/releaseHardening.test.ts
+  # A large change reaches more than 600 test files, and one machine was cut off at 45 minutes with every test green (2026-12-23). Four
+  # machines share them; each file runs on exactly one.
+  unit:
     runs-on: windows-latest
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -54,24 +93,6 @@ jobs:
           Expand-Archive $zip -DestinationPath (Join-Path $env:RUNNER_TEMP 'rg')
           Add-Content $env:GITHUB_PATH (Join-Path $env:RUNNER_TEMP 'rg\ripgrep-15.1.0-x86_64-pc-windows-msvc')
           & (Join-Path $env:RUNNER_TEMP 'rg\ripgrep-15.1.0-x86_64-pc-windows-msvc\rg.exe') --version
-      - name: Typecheck
-        # bash with -e: on a Windows runner the default shell let an earlier failing tsc pass when the last one succeeded.
-        shell: bash
-        run: |
-          set -e
-          npx tsc -p tsconfig.core.json --noEmit
-          npx tsc -p ./ --noEmit
-          npx tsc -p apps/desktop/renderer-v2/tsconfig.json --noEmit
-          npx tsc -p apps/desktop/tsconfig.host.json --noEmit
-      - name: No owner paths or scenario literals in shipped code
-        run: node scripts/check-owner-assumptions.mjs
-      # Always, not by impact: this guard reads every source file and imports none, so the unit step below never picked it when a
-      # change broke it (#368 was merged with it failing, and main's own run stayed green).
-      - name: Only approved files may start programs (architecture guard)
-        run: npx vitest run core/test/m54RealityAcceptance.reality.test.ts -t "Reality J"
-      # The same reason: a new address that listens beyond this PC must never pass unseen.
-      - name: Network and window hardening
-        run: npx vitest run apps/desktop/test/releaseHardening.test.ts
       - name: Build bundles
         run: |
           node esbuild.core.js
@@ -85,7 +106,22 @@ jobs:
           base="origin/${{ github.base_ref || 'main' }}"
           if [ "${{ github.event_name }}" = "push" ]; then base="HEAD^"; fi
           node scripts/ci/ollama-tags-stub.mjs &
-          node scripts/test-tiers.mjs unit --base "$base"
+          node scripts/test-tiers.mjs unit --no-typecheck --shard "${{ matrix.part }}/4" --base "$base"
+
+  # The one name that a merge needs: green only when every job above is.
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [checks, unit]
+    if: always()
+    steps:
+      - name: Every check and every part of the tests passed
+        env:
+          CHECKS: ${{ needs.checks.result }}
+          UNIT: ${{ needs.unit.result }}
+        run: |
+          echo "checks: $CHECKS, unit: $UNIT"
+          [ "$CHECKS" = "success" ] && [ "$UNIT" = "success" ]
 
   timing-sensitive:
     runs-on: windows-latest

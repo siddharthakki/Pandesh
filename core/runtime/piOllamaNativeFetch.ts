@@ -14,7 +14,9 @@
 import { resolveKeepAlive } from './ollamaResidency';
 import { streamOllamaChatNdjson } from './ollamaStreamTransport';
 import { exactToolCallShape, parseInlineToolCalls } from './inlineToolCalls';
-import { contextExhausted, estimatePromptTokens, recordPromptCalibration } from './contextBudget';
+import { contextExhausted, recordPromptCalibration } from './contextBudget';
+import { doesNotFit, measureRequest } from './contextKeeper';
+import { createEmptyChannelFilter } from './reasoningMarkers';
 import type { ModelToolDefinition } from './modelBackend';
 
 /** One model call as Ollama measured it, plus what Core sent. Durations are milliseconds. */
@@ -43,6 +45,8 @@ export interface OllamaCallMetrics {
   contextExhausted?: boolean;
   /** The first attempt produced nothing within the allowance and the call was repeated once. */
   stallRetried?: boolean;
+  /** Calls whose arguments broke off with the reply; they were not run. */
+  incompleteToolCalls?: string[];
   /** Ollama's done_reason: 'stop' (finished), 'length' (cut by the token limit or the window). */
   finishReason?: string;
   /** Set when the response hit the per-response tool-call limit: generation was stopped there. */
@@ -155,6 +159,10 @@ type OpenAiMessage = {
   tool_call_id?: string;
 };
 
+function isJsonObject(text: string): boolean {
+  try { const v: unknown = JSON.parse(text); return typeof v === 'object' && v !== null; } catch { return !text.trim(); }
+}
+
 function parseArguments(raw: unknown): Record<string, unknown> {
   if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
   if (typeof raw !== 'string' || !raw.trim()) return {};
@@ -196,12 +204,6 @@ export function toOllamaMessages(messages: OpenAiMessage[]): Array<Record<string
     }
     return out;
   });
-}
-
-function contentChars(m: OpenAiMessage): number {
-  if (typeof m.content === 'string') return m.content.length;
-  if (Array.isArray(m.content)) return m.content.reduce((n, p) => n + (p.text?.length ?? 0), 0);
-  return 0;
 }
 
 const sse = (payload: unknown) => `data: ${JSON.stringify(payload)}\n\n`;
@@ -271,14 +273,11 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
       .map((t: { function?: { name?: string; description?: string; parameters?: Record<string, unknown> } }) => ({ name: String(t.function?.name ?? ''), description: String(t.function?.description ?? ''), parameters: t.function?.parameters ?? { type: 'object' } }))
       .filter((t: ModelToolDefinition) => t.name);
     const offeredNames = new Set(offeredToolDefs.map((t) => t.name));
-    const chars = {
-      system: messages.filter((m) => m.role === 'system' || m.role === 'developer').reduce((n, m) => n + contentChars(m), 0),
-      history: messages.filter((m) => m.role !== 'system' && m.role !== 'developer').reduce((n, m) => n + contentChars(m), 0),
-      tools: tools.length ? JSON.stringify(tools).length : 0,
-    };
-    // Calibrated per model from Ollama's real prompt_eval_count (chars / 4 under-counted JSON-heavy prompts by ~22%).
-    const sentChars = chars.system + chars.history + chars.tools;
-    const numCtx = options.numCtx(estimatePromptTokens(sentChars, String(params.model)));
+    // Calibrated per model from Ollama's real prompt_eval_count (chars / 4 under-counted JSON-heavy prompts by ~22%). The texts
+    // inside the model's own calls count too: 24,000 characters of them went unseen in one recorded turn.
+    const sent = measureRequest({ model: params.model, messages, tools });
+    const chars = { system: sent.system.chars, history: sent.history.chars, tools: sent.tools.chars };
+    const numCtx = options.numCtx(sent.tokens);
     const effort = params.reasoning_effort;
     const think: boolean | string | undefined = effort === 'none' ? false : typeof effort === 'string' ? true
       : typeof options.think === 'function' ? options.think() : options.think;
@@ -288,7 +287,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
     // single token for the answer, and the turn ended without a reply (the 07:00 briefing, 2026-12-17 and 12-21). An answer needs room:
     // it gets what the window really has left. A limit that is small for any other reason in a window with no room stays as it is.
     if (typeof maxTokens === 'number') {
-      const room = numCtx - Math.ceil(estimatePromptTokens(sentChars, String(params.model)) * 1.05) - 256;
+      const room = numCtx - Math.ceil(sent.tokens * 1.05) - 256;
       ollamaOptions.num_predict = maxTokens < MIN_ANSWER_TOKENS && room > maxTokens && options.answerTokens ? Math.min(options.answerTokens, room) : maxTokens;
     }
     for (const key of ['temperature', 'top_p', 'seed', 'stop'] as const) {
@@ -316,6 +315,14 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
       metrics.totalMs = Date.now() - started;
       try { options.onMetrics?.(metrics); } catch { /* metrics never break a turn */ }
     };
+
+    const tooLong = doesNotFit(sent.tokens, numCtx);
+    if (tooLong) {
+      metrics.status = 'error';
+      metrics.error = tooLong;
+      report();
+      return new Response(JSON.stringify({ error: { message: tooLong, type: 'context_length_exceeded' } }), { status: 400, headers: { 'content-type': 'application/json' } });
+    }
 
     const firstOutputMs = options.firstOutputTimeoutMs ?? positiveEnv('PANDESH_MODEL_FIRST_OUTPUT_TIMEOUT_MS', 300_000);
     const plainIdleMs = options.idleTimeoutMs ?? positiveEnv('PANDESH_MODEL_IDLE_TIMEOUT_MS', 120_000);
@@ -374,6 +381,8 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
         const seenCalls = new Set<string>();
         let capped = false;
         /** Returns false once the response has reached its tool-call limit (the caller then stops reading). */
+        /** Calls that broke off with the reply: their arguments may stop anywhere, so they do not go to the loop as calls to run. */
+        const brokenOff: Array<{ name: string; args: unknown }> = [];
         const emitToolCall = (name: string, args: unknown): boolean => {
           const argText = typeof args === 'string' ? args : JSON.stringify(args ?? {});
           const key = `${name}\u0000${argText}`;
@@ -390,6 +399,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
           if (removed) metrics.controlTokensRemoved = (metrics.controlTokensRemoved ?? 0) + removed;
           return out;
         };
+        const channel = createEmptyChannelFilter(String(params.model));
         const inline: { mode: 'undecided' | 'holding' | 'streaming'; held: string } = { mode: 'undecided', held: '' };
         let sawDone = false;
         // Silence watchdog: until the first frame the whole first-output allowance applies, then the idle allowance.
@@ -421,7 +431,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
               metrics.thinkingChars += msg.thinking.length;
               push(chunk({ reasoning: msg.thinking }));
             }
-            const content = msg?.content ? cleanText(msg.content) : '';
+            const content = (msg?.content ? channel.push(cleanText(msg.content)) : '') + (frame.done ? channel.end(metrics.toolCalls > 0 || Boolean(msg?.tool_calls?.length)) : '');
             if (msg?.content) firstToken();
             if (content) {
               // A reply that starts like a JSON object or a code fence may be a tool call written as text: hold it.
@@ -438,7 +448,10 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
             }
             for (const call of msg?.tool_calls ?? []) {
               firstToken();
-              if (!emitToolCall(call.function?.name ?? '', call.function?.arguments ?? {})) break read;
+              const args = call.function?.arguments ?? {};
+              // Ollama closes a call before it sends it. One that comes with the frame that ends a cut reply was closed by the limit.
+              if ((frame.done && frame.done_reason === 'length') || (typeof args === 'string' && !isJsonObject(args))) { brokenOff.push({ name: call.function?.name ?? '', args }); continue; }
+              if (!emitToolCall(call.function?.name ?? '', args)) break read;
             }
             if (frame.done) {
               if (inline.held) {
@@ -465,7 +478,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
               }
               sawDone = true;
               metrics.promptTokens = frame.prompt_eval_count ?? 0;
-              recordPromptCalibration(String(params.model), sentChars, metrics.promptTokens);
+              if (!sent.total.images) recordPromptCalibration(String(params.model), sent.total.chars, metrics.promptTokens, sent.total.dense);
               metrics.promptMs = Math.round((frame.prompt_eval_duration ?? 0) / 1e6);
               metrics.outputTokens = frame.eval_count ?? 0;
               metrics.generationMs = Math.round((frame.eval_duration ?? 0) / 1e6);
@@ -473,7 +486,13 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
               if (typeof frame.prompt_eval_cached_count === 'number') metrics.cachedTokens = frame.prompt_eval_cached_count;
               if (frame.done_reason) metrics.finishReason = frame.done_reason;
               if (contextExhausted(metrics.promptTokens, metrics.outputTokens, numCtx)) metrics.contextExhausted = true;
-              const finish = metrics.toolCalls ? 'tool_calls' : frame.done_reason === 'length' ? 'length' : 'stop';
+              let finish = metrics.toolCalls ? 'tool_calls' : frame.done_reason === 'length' ? 'length' : 'stop';
+              if (brokenOff.length) {
+                metrics.incompleteToolCalls = brokenOff.map((c) => c.name);
+                metrics.finishReason = 'length';
+                // Nothing else in the reply: the loop gets them with "length", which it answers with "not executed" and asks for them again.
+                if (!metrics.toolCalls) { for (const c of brokenOff) emitToolCall(c.name, c.args); finish = 'length'; }
+              }
               push(chunk({}, finish, { prompt_tokens: metrics.promptTokens, completion_tokens: metrics.outputTokens, total_tokens: metrics.promptTokens + metrics.outputTokens }));
             }
           }

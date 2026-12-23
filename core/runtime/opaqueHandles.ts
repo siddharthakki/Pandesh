@@ -139,7 +139,7 @@ export function conversationHandleRegistry(conversationId: string, prefix: strin
 
 export const GMAIL_ATTACHMENT_HANDLE_PREFIX = 'att';
 
-function gmailScope(account: string, messageId: string): string {
+export function gmailScope(account: string, messageId: string): string {
   return `gmail\u0000${account}\u0000${messageId}`;
 }
 

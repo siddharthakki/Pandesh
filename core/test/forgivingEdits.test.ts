@@ -37,6 +37,15 @@ const EDITS: Array<[string, string, string, string, string, AnchorMatchKind]> = 
   ['written \\n', 'a()\nb()\nc()\n', 'a()\\nb()', 'a()\\nd()', 'a()\nd()\nc()\n', 'escapes'],
   ['written \\n, CRLF', 'a()\r\nb()\r\n', 'a()\\nb()', 'x()\\ny()', 'x()\r\ny()\r\n', 'escapes'],
   ['written \\t', 'k:\n\tv = 1\n', 'k:\\n\\tv = 1', 'k:\\n\\tv = 2', 'k:\n\tv = 2\n', 'escapes'],
+  ['quoted from the first word of its first line, the lines below too shallow', '  <ul>\n        <li>Sa</li>\n        <li>So</li>\n      </ul>\n', '<li>Sa</li>\n    <li>So</li>\n  </ul>', '<li>Sa</li>\n    <li>24.</li>\n    <li>So</li>\n  </ul>', '  <ul>\n        <li>Sa</li>\n        <li>24.</li>\n        <li>So</li>\n      </ul>\n', 'indentation'],
+  ['quoted from the first word, the lines below one space too deep', 'if (hit) {\n      let points = 1;\n      show();\n      return;\n}\n', 'let points = 1;\n       show();\n       return;', 'show();\n       return;', 'if (hit) {\n      show();\n      return;\n}\n', 'indentation'],
+  ['quoted from the first word, replaced by one line', 'x:\n    a()\n    b()\n', 'a()\n  b()', 'c()', 'x:\n    c()\n', 'indentation'],
+  ['a stray sign in a closing tag, and it does not get into the file', '<footer>Tel. 12</footer>\n', '<footer>Tel. 12</footer\\>', '<footer>Tel. 34</footer\\>', '<footer>Tel. 34</footer>\n', 'escapes'],
+  ['a stray sign in both tags', '<footer>Tel. 12</footer>\n', '<footer\\>Tel. 12</footer\\>', '<footer\\>Tel. 34</footer>', '<footer>Tel. 34</footer>\n', 'escapes'],
+  ['the last sign of the last tag came out wrong', '<footer>Tel. 12</footer>\n', '<footer>Tel. 12</footer|', '<footer>Tel. 34</footer|', '<footer>Tel. 34</footer>\n', 'escapes'],
+  ['a stray sign in a closing tag and another indentation', '      <li>So</li>\n    </ul>\n', '  <li>So</li>\n</ul\\>', '  <li>Mo</li>\n</ul\\>', '      <li>Mo</li>\n    </ul>\n', 'escapes'],
+  ['a space in a closing tag, and it does not get into the file', '<main>\n  <footer>Tel. 12</footer>\n</main>\n', '<footer>Tel. 12</footer >', '<footer>Tel. 34</footer >', '<main>\n  <footer>Tel. 34</footer>\n</main>\n', 'tag_spaces'],
+  ['spaces between and around attributes, CRLF', '<a  class="x"\r\n   href="a.html" >Go</a>\r\n', '<a class = "x" href="a.html">Go</a>', '<a class="x" href="b.html">Go</a>', '<a class="x" href="b.html">Go</a>\r\n', 'tag_spaces'],
   ['a line added after a quoted string', 'msg = "hi"\n', 'msg = \\"hi\\"', 'msg = \\"hi\\"\\nprint(msg)', 'msg = "hi"\nprint(msg)\n', 'escapes'],
   ['a quoted string added between lines', 'a\nb\n', 'a\\nb', 'a\\nprint(\\"x\\")\\nb', 'a\nprint("x")\nb\n', 'escapes'],
   ['a one-letter condition is no drive', 'a\nb\n', 'a\\nb', 'if X:\\n\\ta\\nb', 'if X:\n\ta\nb\n', 'escapes'],
@@ -47,6 +56,9 @@ const EDITS: Array<[string, string, string, string, string, AnchorMatchKind]> = 
 
 /** [name, file text, find, replace, refusal code] */
 const REFUSED: Array<[string, string, string, string, 'anchor_not_found' | 'anchor_ambiguous']> = [
+  ['two places once spaces in tags are ignored', '<p>a</p>\n<p >a</p >\n', '<p>a</p\t>', '<p>b</p>', 'anchor_ambiguous'],
+  ['a space in a quoted value counts', '<p class="a b">x</p>\n', '<p class="ab" >x</p>', 'y', 'anchor_not_found'],
+  ['a space in the text counts', '<p>ab</p>\n', '<p>a b</p >', 'y', 'anchor_not_found'],
   ['two exact places', 'x\nx\n', 'x', 'y', 'anchor_ambiguous'],
   ['two places once trailing spaces are ignored', 'a \nb\n--\na\t\nb\n', 'a\nb', 'c', 'anchor_ambiguous'],
   ['two places once indentation is ignored', 'if p:\n    go()\n    end()\nif q:\n        go()\n        end()\n', 'go()\nend()', 'x()', 'anchor_ambiguous'],
@@ -66,6 +78,8 @@ const REFUSED: Array<[string, string, string, string, 'anchor_not_found' | 'anch
   ["a Windows path", "msg = \"hi\"\n", "msg = \\\"hi\\\"", "msg = \\\"hi\\\"\\ncd C:\\new\\table", 'anchor_not_found'],
   ['written escapes next to real line breaks', 'a\nb\n', 'a\\nb', 'print("\\n")\nb', 'anchor_not_found'],
   ['a new line that cannot be moved the same way', '    a()\n    b()\n', '\t\ta()\n\t\tb()', 'c()', 'anchor_not_found'],
+  ['quoted from the first word, a new line that is not under the quoted ones', '    a()\n    b()\n', 'a()\n  b()', 'a()\nc()', 'anchor_not_found'],
+  ['quoted from the first word, the lines below uneven', '    a()\n    b()\n    c()\n', 'a()\n  b()\n   c()', 'x', 'anchor_not_found'],
   ['only blanks', 'a\nb\n', '   \n  ', 'x', 'anchor_not_found'],
 ];
 
@@ -98,9 +112,30 @@ describe('forgiving partial edits', () => {
     expect(fs.readFileSync(p, 'utf8')).toBe('def f():\r\n    return 1\r\n'); // a proposal writes nothing
   });
 
+  it.each([
+    ['a list', '<ul>\n  <li>So</li>\n</ul>\n', '<li>So</li>', '<li>So</li>\n  <li>24.</li>\n</ul>', '<ul>\n  <li>So</li>\n  <li>24.</li>\n</ul>\n', '</ul>'],
+    ['a function, CRLF', 'f() {\r\n  a();\r\n}\r\n', '  a();\n', '  a();\n  b();\n}\n', 'f() {\r\n  a();\r\n  b();\r\n}\r\n', '}'],
+  ])('does not write the closing line behind the place twice: %s', (_name, before, find, replace, after, leftOut) => {
+    expect(anchoredWriteContent(file('f.txt', before), find, replace, 'f.txt')).toMatchObject({ ok: true, content: after, leftOut });
+  });
+  it('writes a closing line that belongs to the new text', () => {
+    const nested = anchoredWriteContent(file('a.txt', 'if (x) {\n  a();\n}\n'), '  a();', '  if (y) {\n  a();\n}', 'a.txt');
+    expect(nested).toEqual({ ok: true, content: 'if (x) {\n  if (y) {\n  a();\n}\n}\n', matched: 'exact' });
+    // The file lacks it: the edit repairs that.
+    expect(anchoredWriteContent(file('b.txt', '{\n  a();\nend\n'), '  a();', '  a();\n}', 'b.txt')).toEqual({ ok: true, content: '{\n  a();\n}\nend\n', matched: 'exact' });
+  });
+
+  it('a word everywhere is not changed inside longer words, and those are named', () => {
+    const p = file('menu.txt', 'rice soup\nfried rice, no price given\n');
+    expect(anchoredWriteContent(p, 'rice', 'potato', 'menu.txt', true)).toEqual({ ok: true, content: 'potato soup\nfried potato, no price given\n', matched: 'exact', places: 2, spared: ['price'] });
+    expect(anchoredWriteContent(p, 'rice,', 'potato,', 'menu.txt', true)).toMatchObject({ content: 'rice soup\nfried potato, no price given\n', places: 1 });
+    expect(anchoredWriteContent(file('b.txt', 'price\nprices\n'), 'price', 'cost', 'b.txt', true)).toMatchObject({ content: 'cost\nprices\n', spared: ['prices'] });
+    expect(anchoredWriteContent(file('c.txt', 'width widths'), 'idth', 'ide', 'c.txt', true)).toMatchObject({ content: 'wide wides', places: 2 });
+  });
+
   it('says in a few words that the quoted text differed', () => {
     expect(quotedTextNote('exact')).toBe('');
-    for (const kind of ['line_ends', 'indentation', 'escapes'] as const) expect(quotedTextNote(kind)).toMatch(/quoted text/i);
+    for (const kind of ['line_ends', 'indentation', 'escapes', 'tag_spaces'] as const) expect(quotedTextNote(kind)).toMatch(/quoted text/i);
   });
 
   it('a cut-off deletion that was only quoted differently is not taken as done', () => {

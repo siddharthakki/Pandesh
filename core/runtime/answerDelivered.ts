@@ -69,11 +69,11 @@ export interface AnswerCheckDeps {
 }
 
 /**
- * Asks the local model (native Ollama /api/chat, thinking off). The check must not make Ollama reload the model: it uses
+ * One short closed question to the local model (native Ollama /api/chat, thinking off). It must not make Ollama reload the model: it uses
  * exactly the window the loaded model has (/api/ps context_length), and is skipped when that is unknown or the model is
- * not loaded. null = no verdict, the reply stays as it is.
+ * not loaded. null = no answer.
  */
-export async function checkAnswerDelivered(deps: AnswerCheckDeps, request: string, reply: string, previousReply?: string): Promise<'delivers' | 'acknowledges' | null> {
+export async function askLoadedModel(deps: AnswerCheckDeps, messages: Array<{ role: 'system' | 'user'; content: string }>): Promise<string | null> {
   const root = deps.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
   const doFetch = deps.fetchImpl ?? fetch;
   const controller = new AbortController();
@@ -96,7 +96,7 @@ export async function checkAnswerDelivered(deps: AnswerCheckDeps, request: strin
       signal: controller.signal,
       body: JSON.stringify({
         model: deps.model,
-        messages: answerCheckMessages(request, reply, previousReply),
+        messages,
         stream: false,
         think: false,
         options: { temperature: 0, num_predict: 8, ...(numCtx ? { num_ctx: numCtx } : {}) },
@@ -104,10 +104,15 @@ export async function checkAnswerDelivered(deps: AnswerCheckDeps, request: strin
     });
     if (!res.ok) return null;
     const body = await res.json() as { message?: { content?: string } };
-    return parseAnswerCheck(body?.message?.content ?? '');
+    return body?.message?.content ?? '';
   } catch {
     return null;
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** null = no verdict, the reply stays as it is. */
+export async function checkAnswerDelivered(deps: AnswerCheckDeps, request: string, reply: string, previousReply?: string): Promise<'delivers' | 'acknowledges' | null> {
+  return parseAnswerCheck(await askLoadedModel(deps, answerCheckMessages(request, reply, previousReply)) ?? '');
 }

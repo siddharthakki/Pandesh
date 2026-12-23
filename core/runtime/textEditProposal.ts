@@ -18,6 +18,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { recoverRepositoryPath } from './repositoryPathRecovery';
 import { buildAnchorContext, type AnchorMissKind } from './anchorContext';
+import { wordsLeftAlone } from './documentEdit';
 import { forgivingAnchoredEdit, type AnchorMatchKind } from './forgivingAnchor';
 import {
   buildUnifiedDiff,
@@ -26,8 +27,11 @@ import {
   type WriteProposalPresentation,
 } from './writeProposal';
 
+/** From this length on, finding the new text in the file is no accident. */
+const TELLING_CHARS = 20;
+
 export type AnchorResolution =
-  | { ok: true; content: string; matched: AnchorMatchKind }
+  | { ok: true; content: string; matched: AnchorMatchKind; /** How many places were changed, when all were asked for. */ places?: number; /** Longer words that hold the text and were left alone. */ spared?: string[] }
   | {
       ok: false;
       reason: string;
@@ -35,6 +39,8 @@ export type AnchorResolution =
       code: 'anchor_empty' | 'anchor_not_found' | 'anchor_ambiguous';
       /** Bounded, verbatim context of the current file, when the anchor missed. */
       context?: string;
+      /** The old text is gone and the new text is there. */
+      alreadyThere?: true;
     };
 
 /**
@@ -51,19 +57,28 @@ export function resolveAnchoredEdit(
   baselineText: string,
   find: string,
   replace: string,
-  options: { relativePath?: string } = {},
+  /** `all`: every place, exact ones only. A place that only looks alike is never changed together with others. */
+  options: { relativePath?: string; all?: boolean } = {},
 ): AnchorResolution {
   if (find === '') return { ok: false, reason: 'find must not be empty', code: 'anchor_empty' };
   let occurrences = baselineText.split(find).length - 1;
-  if (occurrences === 0) {
+  if (options.all && occurrences > 0) {
+    // "rice" everywhere, and "price" stays: the longer words are named in the result (documentEdit.ts).
+    const spared = wordsLeftAlone(baselineText, find);
+    const parts = spared ? baselineText.split(new RegExp(`(?<![\\p{L}\\p{N}_])${find}(?![\\p{L}\\p{N}_])`, 'u')) : baselineText.split(find);
+    return { ok: true, content: parts.join(replace), matched: 'exact', places: parts.length - 1, ...(spared ? { spared: spared.inside } : {}) };
+  }
+  if (occurrences === 0 && !options.all) {
     const forgiven = forgivingAnchoredEdit(baselineText, find, replace);
     if (forgiven.kind === 'found') return { ok: true, content: forgiven.content, matched: forgiven.matched };
     if (forgiven.kind === 'ambiguous') occurrences = forgiven.count;
   }
   if (occurrences === 0) {
+    const alreadyThere = replace.trim().length >= TELLING_CHARS && baselineText.includes(replace) && !find.includes(replace);
     return {
       ok: false,
-      reason: 'find text was not found in the file',
+      reason: alreadyThere ? 'find text was not found in the file, but the new text is there: this change seems to be made already' : 'find text was not found in the file',
+      ...(alreadyThere ? { alreadyThere } : {}),
       code: 'anchor_not_found',
       ...anchorContextFor('not_found', options.relativePath, baselineText, find),
     };

@@ -46,12 +46,15 @@ import { classifyRequestKind } from './makeIntent';
 import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
-import { completeFromCutOff, notSafeToRepeat, unknownCalls, callInWords, unknownOutcomes } from './replayGuard';
+import { changedAnything, filesWithoutSource, NO_SOURCE, onlyAsksToGoOn, ordersAChange, YES_IS_GIVEN } from './itemActs';
+import { personsLines } from './personsLines';
+import { completeFromCutOff, notSafeToRepeat, predecessorChain, unknownCalls, callInWords, unknownOutcomes } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryChange, type StepRung } from './missionRecovery';
 import { interactiveLane } from './interactiveLane';
 import { holdAwaitedApproval } from './cancellationRecovery';
-import { checkedIn, closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { leadModelPicked, modelsLine } from './missionModels';
+import { checkedIn, closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
@@ -90,8 +93,6 @@ export interface MissionRunnerDeps {
   setHandoffFacts: (attemptId: string, facts: { text: string; privateTexts: string[] } | null) => void;
   /** Every tool name the engine knows, for spotting tools a report cites that never ran. */
   knownToolNames?: () => string[];
-  /** Called once for a mission that finished with every step backed by evidence (see missionProcedure). */
-  recordExperience?: (mission: Mission) => void;
   pollMs?: number;
   log?: (line: string) => void;
   /** Failure ladder: whether a tool changes something (read from the child's tool records by turnFailureFacts). */
@@ -359,7 +360,7 @@ export class MissionRunner {
       if (m.list?.pauseRequested) { stopReason = 'you asked for it'; paused = true; break; }
       const changed = changedSince(m.list?.files);
       if (changed.length) { stopReason = this.changedReason(changed); paused = true; break; }
-      const needs = openNeeds(m, next);
+      const needs = openNeeds(db, m, next);
       if (needs.length) {
         const text = `it needs item ${needs.map((s) => `${s.idx + 1} (${s.title})`).join(' and item ')}, which is open`;
         updateMissionStep(db, next.id, { status: 'skipped', error: `Not started: ${text}`, cause: { kind: 'item', text }, completedAt: nowIso() });
@@ -521,7 +522,7 @@ export class MissionRunner {
     const triedAgain = new Set(m.list?.triedAgain ?? []);
     const parked = m.steps.filter((s) => s.status === 'failed' && s.cause?.parked && !triedAgain.has(s.id) && s.completedAt && personSeenSince(this.deps.db, m.conversationId, s.completedAt));
     if (parked.length) updateList(this.deps.db, m.id, { triedAgain: [...triedAgain, ...parked.map((s) => s.id)] }); // once in all: a restart does not give another
-    const freed = m.steps.filter((s) => s.status === 'skipped' && s.cause && !openNeeds(m, s).length);
+    const freed = m.steps.filter((s) => s.status === 'skipped' && s.cause && !openNeeds(this.deps.db, m, s).length);
     return [...parked, ...freed].map((s) => s.id);
   }
 
@@ -571,7 +572,7 @@ export class MissionRunner {
   }
 
   private modelWasPicked(mission: Mission): boolean {
-    try { return Boolean(getAttemptContext(this.deps.db, mission.parentAttemptId).modelSelection?.userOverrode); } catch { return false; }
+    return leadModelPicked(this.deps.db, mission.parentAttemptId);
   }
 
   /** Why an item is open: from its own attempt's receipt and records. */
@@ -617,8 +618,10 @@ export class MissionRunner {
     const tried: StepRung[] = [];
     const usedModels: string[] = [];
     let change: StepRetryChange & { cloudTarget?: { provider: string; model: string } } = {};
+    let toldYes = false;
     for (;;) {
       const outcome = await this.runStep(mission, step, change);
+      if (mission.list) this.nameWithoutSource(mission, step);
       if (outcome !== 'failed' || this.shuttingDown) return outcome;
       let failed: MissionStep;
       try { failed = getMission(db, mission.id).steps[step.idx]; } catch { return outcome; }
@@ -626,10 +629,20 @@ export class MissionRunner {
       const childId = failed.childAttemptId;
       // No child attempt (Core refused to start it, an internal error): nothing to classify, nothing to retry.
       if (!childId) return outcome;
+      // It only asked for the yes the list already has: told so once, whatever else was tried.
+      if (mission.list && !toldYes && this.folderAllowed(mission.id) && onlyAsksToGoOn(failed.resultText ?? '') && !this.changedIn(childId, mission.workspaceRoot)) {
+        toldYes = true;
+        change = { ...(change.model ? { model: change.model } : {}), lesson: YES_IS_GIVEN };
+        this.event(mission, 'mission_step_told_yes', { step: step.idx, previousChild: childId });
+        continue;
+      }
       let cause: ReturnType<typeof classifyTurnFailure> = 'none';
       let model: string | null = null;
       try {
-        cause = classifyTurnFailure(turnFailureFacts(db, childId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true) }));
+        const facts = turnFailureFacts(db, childId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true) });
+        // What it works from is not there. Another try finds nothing either, and a push for the result is what makes one up.
+        if (facts.judgedCause === 'input_not_found') { this.event(mission, 'mission_step_recovery_stopped', { step: step.idx, cause: 'input_not_found', reason: 'its input is not there', tried }); return outcome; }
+        cause = classifyTurnFailure(facts);
         // The model server went away after the step had already changed something. The next run is this child's successor, so the replay
         // guard keeps what was done from being done again; the model is what is missing, and that is waited for. (Whether it may
         // run again at all is decided below, for every cause that is waited for.)
@@ -680,6 +693,25 @@ export class MissionRunner {
       }
       if (this.shuttingDown) return outcome;
     }
+  }
+
+  /** The person's permission for the list's folder is in force. */
+  private folderAllowed(missionId: string): boolean {
+    const m = getMission(this.deps.db, missionId);
+    return Boolean(m.fileGrantApprovalId && m.fileGrantFolder && !m.fileGrantRevokedAt && m.fileGrantExpiresAt && Date.parse(m.fileGrantExpiresAt) > Date.now());
+  }
+  private changedIn(attemptId: string, folder: string | null): boolean {
+    return changedAnything(this.deps.db.all<{ toolName: string; status: string; args: string }>('SELECT toolName, status, argsSummary AS args FROM tool_invocations WHERE attemptId = ?', [attemptId]), folder ?? '');
+  }
+  /** A file an item left behind with made-up content is named with the item, whichever try wrote it. It is not deleted. */
+  private nameWithoutSource(mission: Mission, step: MissionStep): void {
+    if (this.shuttingDown) return;
+    try {
+      const now = getMission(this.deps.db, mission.id).steps[step.idx];
+      const lines = now.childAttemptId ? filesWithoutSource(this.deps.db, now.childAttemptId) : [];
+      const open = [...now.open.filter((o) => !o.startsWith(NO_SOURCE)), ...lines];
+      if (open.join('\n') !== now.open.join('\n')) updateMissionStep(this.deps.db, step.id, { open });
+    } catch { /* the database is closing */ }
   }
 
   /** Waits for the model with the step shown as waiting, and stops waiting when the person cancels or Core shuts down. */
@@ -742,6 +774,7 @@ export class MissionRunner {
     };
 
     if (this.shuttingDown) return 'failed'; // no new child while Core shuts down (it could never start)
+    const ranWithout = mission.list ? claimedButOpen(db, mission, step) : [];
     const full = mission.list ? listContext(db, mission, step, change.compactContext) : resultsForStep(db, mission, step);
     // The reset_context rung: a fresh child with a short summary, not the full hand-off.
     const context = change.compactContext && !mission.list ? { text: full.text.slice(0, 1_500), privateTexts: full.privateTexts } : full;
@@ -857,13 +890,14 @@ ${change.lesson}` : '';
       if (mission.list) {
         // A list item is done only on its own VERIFIED receipt. One finished before a cut-off (kept) has no receipt of its own.
         const receipt = kept.length ? null : getTurnReceipt(db, childAttemptId);
-        const closed = closeItem(receipt, out.answer, evidence.caveats);
+        const orders = [step.brief, personsLines(db, mission)[step.idx] ?? ''].some(ordersAChange);
+        const closed = closeItem(receipt, out.answer, [...(evidence.caveats ?? []), ...filesWithoutSource(db, childAttemptId)], kept.length || step.kind === 'review' ? undefined : { orders, changed: [childAttemptId, ...predecessorChain(db, childAttemptId)].some((id) => this.changedIn(id, mission.workspaceRoot)) });
         const checked = checkedIn(receipt); if (checked) evidence.checked = checked;
         if (closed.status === 'failed') {
           updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open });
           return fail(closed.reason);
         }
-        status = closed.status; open = closed.open;
+        status = closed.status; open = [...closed.open, ...ranWithout.map((s) => `It ran although item ${s.idx + 1} (${s.title}) is open`)];
       }
       updateMissionStep(db, step.id, { open, status, resultText: out.answer.slice(0, 12_000), evidence, artifacts, completedAt: nowIso(), error: null });
       restoreAutoResume(db, mission.id);
@@ -883,6 +917,8 @@ ${change.lesson}` : '';
     const fresh = getMission(db, mission.id);
     if (fresh.status !== 'running') return; // it has ended, and its report is there
     let report = (fresh.list ? renderListReport : renderMissionReport)({ ...fresh, status }, this.agentName, note);
+    const models = modelsLine(db, fresh);
+    if (models) report = `${report}\n\n${models}`;
     if (report.length > MAX_REPORT_CHARS) report = `${report.slice(0, MAX_REPORT_CHARS)}\n\n(The report is longer than a chat message can be; the rest is on the card.)`;
     const open = openCaveats(fresh.steps);
     const summary = fresh.list ? `${listSummary(fresh)}.${note ? ` ${note}` : ''}` : note ?? (status === 'completed' ? 'All steps finished and each is backed by recorded tool calls.' : open.length ? `Finished, but not everything was checked or delivered: ${open[0].slice(0, 200)}${open.length > 1 ? ` (and ${open.length - 1} more)` : ''}` : 'Finished, with points that need your attention.');
@@ -904,8 +940,6 @@ ${change.lesson}` : '';
       this.event(held, 'mission_report_failed', { wanted: status });
       return;
     }
-    // A mission that finished clean is a procedure that worked: leave it as an inactive draft the owner can adopt.
-    if (status === 'completed' && !fresh.list) { try { this.deps.recordExperience?.(done); } catch (err) { this.deps.log?.(`mission ${mission.id}: experience not recorded: ${err instanceof Error ? err.message : String(err)}`); } }
     this.event(done, 'mission_finished', { status, reportMessageId, summary: summary.slice(0, 300) });
     // Build 326: how the mission ended, countable from core.log (counts and words only).
     this.deps.log?.(formatMissionOutcome({ missionId: done.id, status, steps: done.steps }));
@@ -1009,33 +1043,6 @@ export function stepBatches<T extends { parallel: boolean }>(steps: readonly T[]
     else batches.push([step]);
   }
   return batches;
-}
-
-/**
- * The reusable part of a mission that worked, as a skill draft: when to use it, which specialist did what with which
- * tools, and what proved the result. It is saved through the ordinary proposal path (inactive, cleaned, reviewed by the
- * owner before it can ever be loaded), so learning never grants a tool or a permission.
- */
-export function missionProcedure(mission: Mission, agentName: (id: string) => string): { id: string; name: string; description: string; body: string; evidence: string } | null {
-  const done = mission.steps.filter((s) => s.status === 'succeeded');
-  if (openCaveats(mission.steps).length) return null;
-  if (done.length !== mission.steps.length || !done.some((s) => (s.evidence?.verified.length ?? 0) > 0)) return null;
-  const words = mission.objective.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter((w) => w.length >= 4 && !/^(?:this|that|with|from|have|into|about|them|they|their|then|what|which|should|would|could|please|before|after|while|make|sure|yes)$/.test(w)).slice(0, 5);
-  if (words.length < 2) return null;
-  const id = `mission-${words.join('-')}`.slice(0, 48).replace(/-+$/, '');
-  const steps = mission.steps.map((s) => {
-    const tools = s.evidence?.verified.map((v) => v.tool).join(', ');
-    return `${s.idx + 1}. ${agentName(s.agentId)} specialist: ${s.title}${s.parallel ? ' (ran alongside the step before it)' : ''}.\n   Brief that worked: ${s.brief.replace(/\s+/g, ' ').slice(0, 420)}\n   Tools that ran: ${tools || 'none recorded'}.`;
-  });
-  const review = mission.steps.find((s) => s.kind === 'review');
-  const body = [
-    `## When to use`, `A request like: "${mission.objective.slice(0, 300)}".`, '',
-    '## Plan that worked', 'Start one mission (mission_start) with these steps, adapting the briefs to the new request:', ...steps, '',
-    '## The check that proved it', review ? `An independent ${agentName(review.agentId)} step inspected the real output with its own tools (${review.evidence?.verified.map((v) => v.tool).join(', ') || 'none recorded'}).` : 'Every step\'s report was backed by recorded tool calls in Core\'s evidence ledger. Add review=true when the user will rely on the result.', '',
-    '## When not to use', 'When the request needs different tools or a different specialist than the ones above; find the capabilities again instead of forcing this plan. Every consequential action still asks the owner, as always.',
-  ].join('\n');
-  const evidence = `Mission ${mission.id}, finished ${mission.completedAt ?? ''} as completed: ${mission.steps.length} step(s), each backed by recorded tool calls${mission.steps.reduce((n, s) => n + s.artifacts.filter((a) => a.exists).length, 0) ? `; files were found on disk afterwards` : ''}.`;
-  return { id, name: `Mission plan: ${mission.objective.slice(0, 70)}`, description: `A plan that worked for "${mission.objective.slice(0, 160)}": which specialists did what, with which tools, and how the result was checked.`, body, evidence };
 }
 
 const STATUS_WORD: Record<string, string> = {

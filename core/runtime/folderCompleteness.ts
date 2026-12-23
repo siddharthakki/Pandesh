@@ -14,6 +14,7 @@
  *     (reading a large folder is a task of its own; the reply must then state its coverage instead).
  */
 import * as path from 'node:path';
+import { coalesce, type LineRange } from './readEvidence';
 
 const FOLDER_SCOPE = /\b(?:this|the|my|selected|that)\s+folder\b|\b(?:these|those|all\s+(?:of\s+)?(?:the\s+|my\s+)?|every|each)\s*(?:files?|documents?|price\s*lists?|lists?|invoices?|quotes?|offers?|reports?|statements?|receipts?|suppliers?)\b/i;
 const ACROSS_FILES = /\b(?:which(?:\s+one)?|compare|comparison|cheapest|cheaper|best|lowest|highest|most|least|all|every|each|total|sum|summari[sz]e|overview|rank|differences?)\b/i;
@@ -71,10 +72,14 @@ export function requestedOutputStems(requestText: string): string[] {
 
 export interface ListedEntry { name: string; size?: number; isDirectory?: boolean }
 
+/** What one read gave the model of a file. */
+export interface ReadLines { start: number; end: number; total: number; /** The content the lines are from. */ sha256?: string; /** Part of it was cut or taken out (a line too long for a page, a credential). */ incomplete?: boolean }
+interface FileRead { file: string; total: number; ranges: LineRange[]; sha256?: string; incomplete: boolean; /** Nothing more is asked for. */ settled: boolean; /** Another tool took in the whole file. */ byTool?: boolean }
+
 export class FolderReadLedger {
   private readonly listed = new Map<string, string[]>();
   private readonly skippedFolders = new Map<string, number>();
-  private readonly read = new Set<string>();
+  private readonly read = new Map<string, FileRead>();
   private readonly written = new Set<string>();
   private readonly created = new Set<string>();   // files that did not exist before this turn wrote them
   private readonly writtenPaths = new Map<string, string>();
@@ -99,14 +104,52 @@ export class FolderReadLedger {
     this.listed.set(key(directory), documents.map((entry) => path.join(directory, entry.name)));
   }
 
-  noteRead(file: string): void { this.read.add(key(file)); }
+  /** A read of these lines, or, without them, a tool that takes in the whole file. A search hit is not a read. */
+  noteRead(file: string, lines?: ReadLines): void {
+    const known = this.read.get(key(file));
+    if (!lines) { this.read.set(key(file), { ...(known ?? { file, total: 0, ranges: [], incomplete: false }), settled: true, byTool: true }); return; }
+    // Another content: the lines seen before are lines of a file that is gone.
+    const same = known && known.total === lines.total && known.sha256 === lines.sha256 ? known : undefined;
+    this.read.set(key(file), {
+      file, total: lines.total, sha256: lines.sha256, settled: known?.settled ?? false, byTool: known?.byTool, incomplete: Boolean(same?.incomplete || lines.incomplete),
+      ranges: coalesce(same?.ranges ?? [], [lines.start, lines.end]),
+    });
+  }
 
-  /** Whether this turn has read or already written the file — i.e. the model has seen its contents. */
-  hasSeen(file: string): boolean { const k = key(file); return this.read.has(k) || this.written.has(k); }
+  /** The first line of the file nobody has seen yet; null when every line was. */
+  unseenFrom(file: string): number | null {
+    const r = this.read.get(key(file));
+    if (!r || !r.total) return r?.settled ? null : 1;
+    const from = r.ranges[0]?.[0] === 1 ? r.ranges[0][1] + 1 : 1;
+    return from > r.total ? null : from;
+  }
+
+  /** The content the model has seen in full, line by line and with nothing taken out. */
+  wholeContentSeen(file: string): string | null {
+    const r = this.read.get(key(file));
+    return r?.sha256 && r.total && !r.incomplete && this.unseenFrom(file) === null ? r.sha256 : null;
+  }
+
+  /** Core has given what there is room for: the file is not asked for again, and the answer says what is missing. */
+  settle(file: string): void { const r = this.read.get(key(file)); if (r) r.settled = true; }
+
+  /** Files of which only some lines were seen. */
+  partlyRead(): Array<{ file: string; seen: number; total: number }> {
+    return [...this.read.values()].filter((r) => r.total && !r.byTool && this.unseenFrom(r.file) !== null)
+      .map((r) => ({ file: r.file, seen: r.ranges.reduce((n, [a, b]) => n + b - a + 1, 0), total: r.total }));
+  }
+
+  /** Files whose reading was begun and not finished. */
+  unfinished(except?: string): string[] {
+    return this.partlyRead().map((r) => r.file).filter((f) => key(f) !== (except ? key(except) : null) && !this.read.get(key(f))!.settled && !this.written.has(key(f)));
+  }
 
   hasListed(directory: string): boolean { return this.listed.has(key(directory)); }
 
-  /** Documents actually read this turn (by the model or by Core). */
+  /** Whether this turn read a part of the file or wrote it. */
+  touched(file: string): boolean { return this.read.has(key(file)) || this.written.has(key(file)); }
+
+  /** Documents of which this turn has read at least a part (the model or Core). */
   readCount(): number { return this.read.size; }
 
   noteWritten(file: string): void { this.written.add(key(file)); this.writtenPaths.set(key(file), path.resolve(file)); }
@@ -119,14 +162,14 @@ export class FolderReadLedger {
 
   writtenFiles(): string[] { return [...this.writtenPaths.values()]; }
 
-  /** Relevant documents that were neither read nor written by this turn (the target of a pending write excluded). */
+  /** Relevant documents that were neither read to their end nor written by this turn (the target of a pending write excluded). */
   unread(except?: string): string[] {
     const skip = except ? key(except) : null;
     const out: string[] = [];
     for (const files of this.listed.values()) {
       for (const file of files) {
         const k = key(file);
-        if (k !== skip && !this.read.has(k) && !this.written.has(k)) out.push(file);
+        if (k !== skip && !this.written.has(k) && !this.read.get(k)?.settled && this.unseenFrom(file) !== null) out.push(file);
       }
     }
     return out;

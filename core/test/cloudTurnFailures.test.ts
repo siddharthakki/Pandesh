@@ -158,7 +158,7 @@ describe('Build 246: cloud turn failures', () => {
     expect(t.meta('request_diagnostics')[0]).toMatchObject({ provider: 'nvidia' });
     expect(t.meta('request_diagnostics')[0].modelCalls[0]).toMatchObject({ provider: 'nvidia', finishReason: 'stop' });
     expect(t.meta('step_finish').at(-1)?.modelCalls).toBe(1);
-    expect(t.meta('empty_reply_retried')).toEqual([]);
+    expect(t.meta('completion_gate_round')).toEqual([]);
   }, 60_000);
 
   it('B: thinking-only cut by the token limit is retried once with a larger budget, not the identical call', async () => {
@@ -168,7 +168,7 @@ describe('Build 246: cloud turn failures', () => {
     expect(t.meta('model_call')[0]).toMatchObject({ finishReason: 'length', textChars: 0 });
     expect(t.meta('model_call')[0].reasoningChars).toBeGreaterThan(100);
     expect(t.meta('reasoning_budget_retry')).toHaveLength(1);
-    expect(t.meta('empty_reply_retried')).toEqual([]);
+    expect(t.meta('completion_gate_round')).toEqual([]);
     expect(t.reply).toMatch(/Quantum tunnelling lets a particle/);
     // The model is now known to think: the next turn starts with the larger budget.
     cloudCalls = [];
@@ -183,7 +183,7 @@ describe('Build 246: cloud turn failures', () => {
     expect(t.reply).toContain(THOUGHT_OUT_OF_BUDGET_REPLY);
     expect(t.reply.match(/NOT DONE/g)).toHaveLength(1);
     expect(t.meta('reasoning_budget_exhausted')).toHaveLength(1);
-    expect(t.meta('empty_reply_retried')).toEqual([]);
+    expect(t.meta('completion_gate_round')).toEqual([]);
     expect(t.meta('turn_unfinished')[0]).toMatchObject({ reason: 'no_reply', lastFinishReason: 'length', cause: 'reasoning_used_output_budget' });
     expect(JSON.stringify(t.meta('final_verification_recorded'))).toMatch(/whole output budget thinking/);
     expect(t.meta('step_finish').at(-1)?.modelCalls).toBe(2);

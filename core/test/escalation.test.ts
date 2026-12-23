@@ -14,8 +14,15 @@ import { getAttemptContext } from '../domain/attemptContext';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { classifyOfferReply, coreRuleNotice, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
+import { stepFailedTwice, classifyOfferReply, coreRuleNotice, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
 import { getAttempt } from '../domain/attempts';
+import { createApproval, resolveApproval } from '../domain/approvals';
+import { startDelegation } from '../domain/delegation';
+import { createMission, getMission, updateMission, updateMissionStep } from '../domain/missions';
+import { decidePermission } from '../domain/permissionModes';
+import { FailureCooldowns } from '../platform/autoReroute';
+import { maybeAutoReroute } from '../runtime/autoRerouteRuntime';
+import { modelsLine } from '../runtime/missionModels';
 
 /** The owner's PC on 2026-11-12 (Ollama /api/show), trimmed. */
 const INSTALLED: InstalledModel[] = [
@@ -151,9 +158,53 @@ describe('maybeEscalate', () => {
   }
   function endUnfinished(attemptId: string) {
     db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [attemptId]);
-    recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'turn_unfinished', actor: 'test', metadata: { reason: 'nothing_built' } });
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'turn_unfinished', actor: 'test', metadata: { reason: 'step_failed_twice' } });
   }
   const chat = () => listMessages(db, conversationId).map((m: { content: string }) => m.content);
+
+  // Live 2026-12-22: a list started on a picked Gemma, one job was handed to a 27B model, and that attempt had lost the folder permission.
+  describe('inside a mission step', () => {
+    const PICKED = { requiredCapabilities: { readOnlyExplanation: true, repositoryExploration: false, toolCalling: true, fileModification: false, codingComplexity: 'none' as const, contextRequirement: 'small' as const, vision: false, validationAndRepair: false }, selectedProvider: 'ollama', selectedModel: 'zeta:1b', selectionReason: 'picked', suitabilitySummary: 'picked', userOverrode: true, candidates: [], escalationCandidates: [] };
+    const GEMMA = 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL';
+    function step(model: 'picked' | 'auto') {
+      const lead = submitRequest(db, { clientId: 'test-client', currentMessage: 'Work through my list', requestedMode: 'baat_kar', conversationId, workspaceRoot: dir, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `c-${++n}`, toolPermissionPolicy: {}, selectedProvider: 'ollama', selectedModel: GEMMA,
+        ...(model === 'picked' ? { modelSelection: { ...PICKED, selectedModel: GEMMA } } : {}) } as unknown as Parameters<typeof submitRequest>[1]).attempt!.id;
+      const a = createApproval(db, { attemptId: lead, kind: 'mutation', summary: { toolName: 'mission_start' }, actor: 'test' });
+      resolveApproval(db, a.id, { resolution: 'approved', attemptId: lead, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'host:test', hostVerified: true });
+      const folder = fs.realpathSync.native(dir);
+      const m = createMission(db, { conversationId, parentAttemptId: lead, clientId: 'test-client', objective: 'Make the workbook of the invoices', workspaceRoot: folder, selectedProvider: 'ollama', selectedModel: GEMMA, fileGrant: { approvalId: a.id, folder }, list: { maxWorkMs: 3_600_000, until: null },
+        steps: [{ agentId: 'operations', title: 'workbook', brief: 'Create the workbook invoices.xlsx', doneWhen: 'invoices.xlsx opens in Excel' }] });
+      const child = startDelegation(db, { parentAttemptId: lead, toAgentId: 'operations', brief: 'Create the workbook invoices.xlsx', clientId: 'test-client', defaults: { selectedProvider: 'ollama', selectedModel: GEMMA }, workspaceRoot: folder, conversation: 'own' }).attemptId!;
+      updateMissionStep(db, m.steps[0].id, { status: 'running', childAttemptId: child });
+      const may = (attemptId: string, file: string) => decidePermission(db, { attemptIds: [attemptId], toolName: 'authorize_mission', arguments: { digest: 'sha256:x', path: file }, mutating: true, workspaceRoot: folder }).decision;
+      const ran = (attemptId: string, name: string) => db.run('INSERT INTO model_invocations (id, attemptId, requestedProvider, requestedModel, policyProvider, policyModel, actualProvider, actualModel, status, startedAt) VALUES (?,?,?,?,?,?,?,?,?,?)', [`mi-${++n}`, attemptId, 'ollama', name, 'ollama', name, 'ollama', name, 'succeeded', new Date().toISOString()]);
+      endUnfinished(child); ran(child, GEMMA);
+      return { m, child, may, ran, folder };
+    }
+    const events = (type: string) => db.all('SELECT 1 FROM runtime_events WHERE eventType = ?', [type]).length;
+
+    it('a picked model is never replaced: no hand-over, no reroute, no other engine, no cloud offer', async () => {
+      const s = step('picked');
+      const more = { ...deps(), otherEngineModels: async () => { throw new Error('asked for another engine'); }, installedModels: async () => { throw new Error('asked for another model'); }, cloudOffer: () => { throw new Error('offered a cloud model'); } };
+      expect(await maybeEscalate(more, s.child)).toBeUndefined();
+      db.run("UPDATE attempts SET status = 'failed', failureReason = 'the model could not be loaded' WHERE id = ?", [s.child]);
+      expect(await maybeAutoReroute({ db, actor: 'test', cooldowns: new FailureCooldowns(), isMutatingTool: () => false, environment: () => { throw new Error('asked for another model'); } }, s.child)).toBeUndefined();
+      expect([events('attempt_escalated'), events('attempt_rerouted'), events('escalation_failed'), events('escalation_skipped_picked_model')]).toEqual([0, 0, 0, 1]);
+      expect(modelsLine(db, getMission(db, s.m.id))).toBe(`Model: ${GEMMA}, for every job that ran.`);
+    });
+
+    it('with Auto the hand-over stays, keeps the folder permission as it was, and is named in the report', async () => {
+      const s = step('auto');
+      const next = (await maybeEscalate(deps(), s.child))!.id;
+      s.ran(next, 'qwen3.8:27b-mtp-q4_K_M');
+      expect(events('attempt_escalated')).toBe(1);
+      expect(s.may(next, 'invoices.csv')).toBe('auto_authorize');
+      expect(s.may(next, path.join(path.dirname(s.folder), 'elsewhere.csv'))).toBe('review');
+      expect(modelsLine(db, getMission(db, s.m.id))).toBe(`Models: job 1: ${GEMMA}, then qwen3.8:27b-mtp-q4_K_M (handed over).`);
+      updateMission(db, s.m.id, { status: 'cancelled' });
+      expect(s.may(next, 'invoices.csv')).toBe('review');
+    });
+  });
 
   // Directive 2026-12-19: a missing program or service is not solved by a stronger model.
   it('the environment block: a last failure saying a program is missing stops escalation; a later success does not', async () => {
@@ -171,16 +222,20 @@ describe('maybeEscalate', () => {
     expect(environmentBlockOf(db, a3)).toBeNull();
   });
 
-  // Build 252 (scratch 2026-12-02, the Rubik's cube): a stand-in written to the folder, or a build that ended PARTLY DONE
-  // because the requested file is missing, is handed to a stronger model when only workspace files were touched.
-  it('a stand-in build (built_incomplete) escalates to the next stronger model', async () => {
-    const first = submit('Build a single-file web page rubik_cube.html in my folder', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
-    tool(first, 'write_file');
+  // Until 2026-12-23 these went to a stronger model: a word rule or a status line cost minutes for an answer that was right.
+  it.each(['nothing_built', 'built_incomplete', 'not_done', 'something new'])('what only a rule or a status line says (%s) costs no second model', async (reason) => {
+    const first = submit('Name three board games for four people', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
     db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [first]);
-    recordRuntimeEvent(db, { domain: 'attempt', entityId: first, eventType: 'turn_unfinished', actor: 'test', metadata: { reason: 'built_incomplete' } });
-    const next = await maybeEscalate(deps(), first);
-    expect(getAttemptContext(db, next!.id).selectedModel).toBe('qwen3.8:27b-mtp-q4_K_M');
-    expect(chat().at(-1)).toMatch(/only a stand-in was built/);
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: first, eventType: 'turn_unfinished', actor: 'test', metadata: { reason } });
+    const before = chat().length;
+    expect(await maybeEscalate(deps(), first)).toBeUndefined(); expect(chat()).toHaveLength(before);
+  });
+  it('the same step failed twice: only for a reason that is not its form, a permission or this PC', () => {
+    const failed = (text: string, tool = 'make_chart') => ({ tool, status: 'failed', text });
+    expect(stepFailedTwice([failed('series 2 has 3 values, 4 expected'), failed('series 2 has 5 values, 4 expected')])).toBe(true);
+    for (const text of ['Validation failed for tool "make_chart": x', 'NOT DONE: the user declined this', 'spawn blender ENOENT', 'Tool make_chart not found']) expect(stepFailedTwice([failed(text), failed(text)]), text).toBe(false);
+    expect(stepFailedTwice([failed('bad'), { tool: 'make_chart', status: 'completed', text: 'ok' }, failed('bad')])).toBe(false);
+    expect(stepFailedTwice([failed('bad'), failed('bad'), { tool: 'write_file', status: 'completed', text: 'ok' }])).toBe(false);
   });
 
   it('a tool call written as text is described as such, not as "nothing was built"', () => {
@@ -192,19 +247,17 @@ describe('maybeEscalate', () => {
     expect(why?.detail).not.toMatch(/nothing was built/);
   });
 
-  it('a PARTLY DONE build (requested file missing) escalates; one that changed something outside the folder does not', async () => {
+  it('a build that ended PARTLY DONE is told to the person and stays with its model', async () => {
     const first = submit('Build a single-file web page rubik_cube.html in my folder', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
     tool(first, 'create_design');
     db.run("UPDATE attempts SET status = 'failed', failureReason = 'Partly done: still missing rubik_cube.html' WHERE id = ?", [first]);
-    const next = await maybeEscalate(deps(), first);
-    expect(getAttemptContext(db, next!.id).selectedModel).toBe('qwen3.8:27b-mtp-q4_K_M');
-    expect(chat().at(-1)).toMatch(/the requested file was not created \(missing rubik_cube\.html\)/);
+    expect(await maybeEscalate(deps(), first)).toBeUndefined();
+  });
 
-    const sent = submit('Write report.md and email it to the team', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
-    tool(sent, 'gmail_send');
-    db.run("UPDATE attempts SET status = 'failed', failureReason = 'Partly done: still missing report.md' WHERE id = ?", [sent]);
-    const outward = { ...deps(), isMutatingTool: (t: string) => t === 'write_file' || t === 'gmail_send' };
-    expect(await maybeEscalate(outward, sent)).toBeUndefined();
+  it('a doubt whether the right folder was read is no missing file: no other model is asked', async () => {
+    const first = submit('Which files are in the bills folder?', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
+    db.run(`UPDATE attempts SET status = 'failed', failureReason = 'Partly done: still missing no successful read in this turn covered "bills", so the answer above about it was not observed and must not be trusted' WHERE id = ?`, [first]);
+    expect(await maybeEscalate(deps(), first)).toBeUndefined();
   });
 
   it('replays the widget chat: gemma 12B built nothing → gemma 26B → qwen3.8 (approved order) → honest report', async () => {
@@ -216,8 +269,8 @@ describe('maybeEscalate', () => {
     expect(second).toBeDefined();
     const ctx2 = getAttemptContext(db, second!.id);
     expect(ctx2.selectedModel).toBe('hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
-    expect(ctx2.retryGuidance).toMatch(/gemma4:12b did not finish it: nothing was built.*It ran: navigate_to, web_research ×2/);
-    expect(chat().at(-1)).toMatch(/\*\*gemma4:12b did not finish this:\*\* nothing was built.*Continuing with \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*/);
+    expect(ctx2.retryGuidance).toMatch(/gemma4:12b did not finish it: the same step failed twice.*It ran: navigate_to, web_research ×2/);
+    expect(chat().at(-1)).toMatch(/\*\*gemma4:12b did not finish this:\*\* the same step failed twice.*Continuing with \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*/);
     // Asking again for the same attempt does not start a second successor.
     expect(await maybeEscalate(deps(), first)).toBeUndefined();
 
@@ -229,7 +282,7 @@ describe('maybeEscalate', () => {
     expect(await maybeEscalate(deps(), third!.id)).toBeUndefined();
     const report = chat().at(-1)!;
     expect(report).toMatch(/^\*\*This request is not done\.\*\*/);
-    expect(report).toMatch(/\*\*gemma4:12b\*\*: nothing was built.*\n- \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*.*\n- \*\*qwen3.8:27b-mtp-q4_K_M\*\*/);
+    expect(report).toMatch(/\*\*gemma4:12b\*\*: the same step failed twice.*\n- \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*.*\n- \*\*qwen3.8:27b-mtp-q4_K_M\*\*/);
     expect(report).toMatch(/A cloud model is never used without your OK/);
   });
 

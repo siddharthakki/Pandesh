@@ -7,6 +7,7 @@ export const APPROVAL_TOOL_PHRASE: Record<string, string> = {
   write_file: 'write a file',
   move_file: 'rename or move a file',
   copy_file: 'copy a file',
+  delete_file: 'delete a file (to the recycle bin)',
   pdf_merge: 'merge PDFs into a new PDF',
   pdf_extract_pages: 'copy pages of a PDF into a new PDF',
   pdf_annotate: 'highlight or add a note in a copy of a PDF',
@@ -18,12 +19,15 @@ export const APPROVAL_TOOL_PHRASE: Record<string, string> = {
   calendar_update_event: 'change a calendar event',
   calendar_delete_event: 'delete a calendar event',
   gmail_send_draft: 'send an email',
+  gmail_save_attachment: 'save an attachment from your mail',
   gmail_apply_plan: 'organize your Gmail',
   gmail_undo_plan: 'undo a Gmail change',
   memory_remember: 'remember something',
   memory_forget: 'forget something',
   memory_correct: 'correct a remembered fact',
   image_generate: 'generate an image',
+  picture_remove_background: 'remove the background in a copy of a picture',
+  picture_change: 'change one thing in a copy of a picture',
   video_generate: 'generate a video',
 };
 

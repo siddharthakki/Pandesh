@@ -63,6 +63,7 @@ export function parseDirectFileRequest(text: string): DirectFileRequest | null {
 
 /** A readable reply from the tool's text: list_directory returns JSON for the model; people get a list. */
 export function formatDirectAnswer(tool: DirectFileRequest['tool'], text: string): string {
+  if (tool === 'read_file') return text.replace(/^PARTIAL: [^\n]*\n/, ''); // for the model: the person asked for just these lines
   if (tool !== 'list_directory') return text;
   try {
     const j = JSON.parse(text) as { directory?: string; fileCount?: number; folderCount?: number; totalCount?: number; returnedCount?: number; items?: Array<{ name: string; isDirectory?: boolean; size?: number; lastModified?: string }> };

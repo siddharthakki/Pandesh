@@ -226,7 +226,7 @@ export const CATEGORIES: ActionClaimCategory[] = [
     // Tools that produce or change files; read-only tools (read_file, document_read, list_directory, list_printers)
     // never support it.
     // copy_file added 2026-11-30 (acceptance 73 retest): two verified copies were reported as "Not done: no file change".
-    tools: /write|^move_file$|^copy_file$|propose_|edit|create_note|export|build_|image_generate|comfyui_generate|media_|download|print_|organize_apply|pdf|file_change|delegate_to_opencode|delegate_to_coding_agent|^operate_save_file$|^blender_run$|^blender_resume_jobs$|^comfyui_run_workflow$|^comfyui_save_workflow$/i,
+    tools: /write|^move_file$|^copy_file$|propose_|edit|create_note|export|build_|image_generate|^picture_|comfyui_generate|media_|download|print_|organize_apply|pdf|file_change|delegate_to_opencode|delegate_to_coding_agent|^operate_save_file$|^blender_run$|^blender_resume_jobs$|^comfyui_run_workflow$|^comfyui_save_workflow$/i,
     label: 'file change',
   },
   {
@@ -264,7 +264,7 @@ export const CATEGORIES: ActionClaimCategory[] = [
     kind: 'verified',
     object: /\b(?:files?|dashboard|report|page|html|output|result|app|script|code|data|everything|it|calculations?|totals?)\b/i,
     verbs: '',
-    claim: /\b(?:(?:has|have|was|were|been|is|are)\s+(?:now\s+|also\s+|successfully\s+|fully\s+)*(?:verified|validated|double-checked)|i\s+(?:have\s+|also\s+|successfully\s+)*(?:verified|validated|double-checked))\b/i,
+    claim: /\b(?:(?:has|have|was|were|been|is|are)\s+(?:now\s+|also\s+|successfully\s+|fully\s+|\w+ed\s+and\s+)*(?:verified|validated|double-checked)|i\s+(?:have\s+|also\s+|successfully\s+|\w+ed\s+and\s+)*(?:verified|validated|double-checked))\b/i,
     exclude: /\b(?:not|never|cannot|unable|could(?:n't| not)|would|should|will|please|if|before)\b|n't\b/i,
     tools: /^(?:run_checks|read_file|inspect_page|file_hash|download_file)$/,
     label: 'verification of the result',
@@ -389,6 +389,8 @@ function claimPattern(verbs: string): RegExp {
 const COMPILED = CATEGORIES.map((category) => ({ ...category, claim: category.claim ?? claimPattern(category.verbs) }));
 
 export interface ActionClaimResult {
+  /** With `noteApart`: that something claimed was not performed, and what did run. */
+  note?: string;
   text: string;
   withheld: Array<{ kind: string; claim: string; /** Corrected in the text; nothing the person asked for is missing. */ putRight?: true }>;
 }
@@ -413,8 +415,40 @@ const NEGATED_DONE = /\b(?:not|never|n't|no)\s+(?:(?:yet|actually|really|success
 /** "opened gruss.txt" / "opened the file report.pdf": the verb's object is a file, not an app Pandesh launched. */
 const OPENED_FILE = /\b(?:opened|launched|displayed)\s+(?:up\s+|again\s+)?(?:the\s+|your\s+)?(?:file\s+)?["'`]?[\w.-]+\.(?:pdf|md|txt|html?|png|jpe?g|svg|gif|webp|docx|xlsx|pptx)\b/i;
 
-export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
+/** Claims about checking, not about work: taken out of the reply, they leave what was done as it is. */
+export const ABOUT_CHECKING: ReadonlySet<string> = new Set(['verified', 'tests_passed']);
+const DONE_TO_A_FILE = /\b(?:moved|renamed|copied|deleted|removed|printed|organi[sz]ed|updated|modified|edited|rewritten|rewrote)\b/i;
+/** The change an existing file is said to have had. A write that found the same text there already does not back it. */
+const CHANGED_IT = /\b(?:updated|modified|edited|changed|rewritten|rewrote|corrected|fixed)\b/i;
+/** The name a write_file counts under when the file already held exactly this text. */
+export const WROTE_NOTHING_NEW = 'write_file:unchanged';
+/** "into the folder D:\\invoices": where it went, not a folder that was made. */
+const PLACE = /\b(?:in(?:to|side)?|to|under|at)\s+(?:(?:the|your|a|my|this|that)\s+)?(?:[^\s.!?]+\s+){0,3}?folders?\b/gi;
+const HOW_MANY: Readonly<Record<string, number>> = { two: 2, both: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+/** At least how many files the sentence speaks of. */
+function filesSpokenOf(sentence: string): number {
+  const said = /\b(\d{1,3}|two|both|three|four|five|six|seven|eight|nine|ten)\s+(?:[\w-]+\s+){0,2}?(?:files|documents|attachments|pdfs|reports|pictures|images)\b/i.exec(sentence)?.[1]?.toLowerCase();
+  return said ? HOW_MANY[said] ?? Number(said) : /\b(?:files|documents|attachments|pdfs)\b/i.test(sentence) ? 2 : 1;
+}
+/** "... based on `costs.csv`", "from notes.txt": where it came from, not what was made (a workbook that was there counted as not made, 23 Dec 2026). */
+const CAME_FROM = /\b(?:based\s+on|from|using|out\s+of|with\s+the\s+(?:data|numbers|figures|contents?)\s+(?:of|in|from)|aus|anhand\s+von|auf\s+(?:der\s+)?(?:basis|grundlage)\s+(?:von|der))\s+(?:\w+\s+){0,3}?[`"'*]*[\w.\\/:-]+\.\w{1,5}\b[`"'*]*/gi;
+/**
+ * "The file costs.xlsx has been created", "I saved the attachment": true for the files Core's own read-backs found in this turn, and only
+ * when the sentence speaks of no other file and of no more files than there are.
+ */
+function saysDocumentWasMade(sentence: string, made: readonly string[] | undefined): boolean {
+  if (!made?.length || DONE_TO_A_FILE.test(sentence)) return false;
+  sentence = sentence.replace(PLACE, ' ').replace(CAME_FROM, ' ');
+  const names = [...sentence.matchAll(OUTPUT_FILE)].map((m) => (m[0].split(/[\\/]/).pop() ?? '').toLowerCase());
+  const have = new Set(made.map((m) => m.toLowerCase()));
+  if (names.length) return /\bconverted\b/i.test(sentence) ? have.has(names[names.length - 1]) : names.every((n) => have.has(n));
+  return !/\bfolders?\b/i.test(sentence) && filesSpokenOf(sentence) <= have.size;
+}
+
+export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'fileProven' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
   sentence = sentence.replace(NEGATED_DONE, ' ');
+  const nothingNew = succeededTools.includes(WROTE_NOTHING_NEW);
+  const didChange = nothingNew && CHANGED_IT.test(sentence) ? succeededTools.filter((t) => t !== WROTE_NOTHING_NEW) : succeededTools;
   for (const category of COMPILED) {
     if (options.skipKinds?.includes(category.kind)) continue;
     if (category.needsMemoryOperation && options.memoryOperationInScope === false) continue;
@@ -429,7 +463,12 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
       if (options.testsVerified || succeededTools.includes('delegate_to_agent')) continue;
       return category;
     }
-    if (succeededTools.some((tool) => supportsClaim(category, sentence, tool))) continue;
+    if ((category.kind === 'file' ? didChange : succeededTools).some((tool) => supportsClaim(category, sentence, tool))) continue;
+    if (category.kind === 'file' && saysDocumentWasMade(sentence, options.madeDocuments)) continue;
+    if (category.kind === 'file' && options.fileProven) {
+      const named = [...sentence.matchAll(OUTPUT_FILE)].map((m) => m[0]);
+      if (named.length && named.every(options.fileProven)) continue;
+    }
     if (category.kind === 'open' && succeededTools.includes('operate_open_app') && !OPENED_FILE.test(sentence)) continue;
     return category;
   }
@@ -441,12 +480,18 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
  * names of tool invocations recorded as succeeded for this attempt (never model text).
  */
 export interface ActionClaimOptions {
+  /** The closing note comes back beside the text, for the status of the turn. */
+  noteApart?: boolean;
   /**
    * Resolves an output file the reply names (a bare name, relative or absolute path) and says whether it exists now.
    * When given, a reply that presents a file as created/saved/available is withheld if the file does not exist,
    * whatever tools ran: a successful write of report.md is not evidence for report.pdf.
    */
   fileExists?: (reference: string) => boolean;
+  /** Names of the files made in this turn that the tools' own read-backs found on disk, whichever tool made them. */
+  madeDocuments?: readonly string[];
+  /** Whether the disk shows that this file was made or changed in this turn, whichever tool did it (a ZIP file File Explorer packed). */
+  fileProven?: (reference: string) => boolean;
   /**
    * Whether a check really passed after the last file change of this turn. When given, a "tests pass / re-run passed"
    * sentence stands only if it is true (a pass before a later edit, or a failed re-run, is not evidence).
@@ -486,6 +531,18 @@ export function isInstallCommand(command: unknown): boolean {
 /** The name a completed call supports claims under: run_checks with an install command also counts as an installation. */
 export const RUN_CHECKS_INSTALL = 'run_checks:install';
 
+/**
+ * "I created your packing checklist and saved it as list.pdf" is about a file, not about an entry in the to-do list. It stands when a
+ * tool that makes files succeeded and the reply names a file that is really there, in this sentence or in the next ("You can find it at ..."). A task as such ("the task
+ * 'Pay rent' … and saved notes.txt") is still a claim about the to-do list.
+ */
+function isListSavedAsFile(sentence: string, message: string, kind: string, succeededTools: readonly string[], fileExists: (file: string) => boolean): boolean {
+  const named = [...message.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ').matchAll(OUTPUT_FILE)].map((m) => m[0]);
+  return (kind === 'task' || kind === 'note') && named.some(fileExists)
+    && /\b(?:check-?lists?|(?:to-?dos?|tasks?)[\s-]+(?:check-?)?lists?|notes)\b/i.test(sentence) && !/\btasks?\b(?![\s-]+(?:check-?)?lists?\b)|\b(?:projects?|board|your\s+(?:to-?dos?|notes))\b/i.test(sentence)
+    && succeededTools.some((t) => /^(?:write_file|edit_file|copy_file|move_file|export_document_pdf|create_office_document)$/.test(t));
+}
+
 export const KEPT_IN_CHAT = 'I have this in our conversation; I did not save it to memory.';
 
 export function withholdUnsupportedActionClaims(message: string, succeededTools: readonly string[], options: ActionClaimOptions = {}): ActionClaimResult {
@@ -509,7 +566,7 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
         }
       }
       const category = unsupportedActionClaim(sentence, succeededTools, options);
-      if (!category) return sentence;
+      if (!category || (options.fileExists && isListSavedAsFile(sentence, message, category.kind, succeededTools, options.fileExists))) return sentence;
       changed = true;
       // Nobody asked for a memory change: the wrong claim is put right in a few words ("Keep these details in mind" for a trip,
       // answered "I have updated your preferences", became two notices and nothing else, 22 Dec 2026).
@@ -525,12 +582,14 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
   }
   if (withheld.length === 0) return { text: message, withheld };
   if (withheld.every((w) => w.putRight)) return { text: out.join('\n'), withheld };
-  const performed = succeededTools.length > 0 ? `Tools that actually succeeded this turn: ${[...new Set(succeededTools)].join(', ')}.` : 'No tool ran this turn.';
+  const performed = succeededTools.length > 0 ? `Tools that actually succeeded this turn: ${[...new Set(succeededTools.map((t) => t.replace(/:unchanged$/, ' (the file already had this text)')))].join(', ')}.` : 'No tool ran this turn.';
   // Re-run T6c: "so nothing changed" was false when other tools had really changed things.
   const consequence = succeededTools.some((t) => !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate)$|^memory_recall$|^(?:read|list|get|search)_/.test(t))
     ? 'that action did not happen (the tools listed below did run)'
     : 'so nothing changed';
-  out.push('', `**Not performed:** the reply above claimed an action that no tool carried out, ${consequence}. ${performed}`);
+  const note = `**Not performed:** the reply above claimed an action that no tool carried out, ${consequence}. ${performed}`;
+  if (options.noteApart) return { text: out.join('\n'), withheld, note };
+  out.push('', note);
   return { text: out.join('\n'), withheld };
 }
 
@@ -551,6 +610,8 @@ export interface LeadStatusInput {
   state?: string;
   cause?: string;
   stateReason?: string;
+  /** Nothing but looking and opening succeeded in this turn. */
+  nothingDone?: boolean;
 }
 
 /**
@@ -585,6 +646,9 @@ export function leadStatusLine(input: LeadStatusInput): string | null {
   if (!readsAsSuccess) return null;
   if (input.verdict === 'attempted_failed') {
     return `**NOT COMPLETE** (checked by Pandesh Core): ${input.failed.join(', ')} reported a failure. Read the evidence below before relying on the summary.`;
+  }
+  if (input.withheldCount > 0 && input.nothingDone) {
+    return `**NOT DONE** (checked by Pandesh Core): ${input.withheldCount} claim${input.withheldCount === 1 ? '' : 's'} below had no tool behind ${input.withheldCount === 1 ? 'it' : 'them'}, and nothing else was done.`;
   }
   if (input.withheldCount > 0) {
     return `**PARTLY DONE** (checked by Pandesh Core): ${input.withheldCount} claim${input.withheldCount === 1 ? '' : 's'} below had no tool behind ${input.withheldCount === 1 ? 'it and is' : 'them and are'} marked "Not done".`;

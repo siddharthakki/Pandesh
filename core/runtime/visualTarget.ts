@@ -189,6 +189,39 @@ export function markPoint(img: Rgba, x: number, y: number, radius = 14): Rgba {
   return out;
 }
 
+/** A described line of text ("the line with Jonas", "die Zeile mit ..."): it is wide and low, so two looks can name two places on it. */
+const LINE_OF_TEXT = /(?<!\p{L})(?:lines?|rows?|text|words?|paragraph|entry|number|zeilen?|reihe|wort|wörter|absatz|eintrag|nummer)(?!\p{L})/iu;
+const LINE_FILLER = /^(?:the|a|an|of|in|on|at|with|that|which|and|to|line|lines|row|text|word|words|paragraph|entry|number|starting|starts|beginning|begins|containing|contains|contain|says|saying|reading|editor|area|window|document|start|end|first|last|second|third|die|der|das|den|dem|mit|im|in|zeile|reihe|wort|text|absatz|eintrag|nummer|von|und|beginnt|enthält|steht|am|anfang|ende)$/iu;
+const wordsOf = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+
+export interface TextRow { top: number; bottom: number; left: number; right: number }
+/** The rows of text around x between two heights: bands of rows with ink, on whatever plain background they stand. */
+export function textRows(img: Rgba, x: number, y0: number, y1: number, half = 260): TextRow[] {
+  const x0 = Math.max(0, Math.round(x - half)); const x1 = Math.min(img.width, Math.round(x + half));
+  const top = Math.max(0, Math.round(y0)); const bottom = Math.min(img.height, Math.round(y1));
+  if (x1 - x0 < 8 || bottom - top < 4) return [];
+  const light = (px: number, py: number) => { const i = (py * img.width + px) * 4; return img.data[i] * 0.3 + img.data[i + 1] * 0.59 + img.data[i + 2] * 0.11; };
+  const seen = new Map<number, number>();
+  for (let y = top; y < bottom; y++) for (let px = x0; px < x1; px += 2) { const b = light(px, y) >> 3; seen.set(b, (seen.get(b) ?? 0) + 1); }
+  const back = ([...seen].sort((a, b) => b[1] - a[1])[0]?.[0] ?? 31) * 8 + 4;
+  // Dark without a break for more than a line's height is a border or a margin, not text.
+  const w = x1 - x0; const ink = new Uint8Array(w * (bottom - top));
+  for (let px = x0; px < x1; px++) for (let y = top, from = top; y <= bottom; y++) {
+    if (y < bottom && Math.abs(light(px, y) - back) > 60) continue;
+    if (y - from <= 40) for (let k = from; k < y; k++) ink[(k - top) * w + px - x0] = 1;
+    from = y + 1;
+  }
+  const rows: TextRow[] = []; let open: TextRow | null = null; let gap = 0;
+  for (let y = top; y < bottom; y++) {
+    let left = -1; let right = -1;
+    for (let px = x0; px < x1; px++) if (ink[(y - top) * w + px - x0]) { if (left < 0) left = px; right = px; }
+    if (left >= 0) { if (open) { open.bottom = y; open.left = Math.min(open.left, left); open.right = Math.max(open.right, right); } else rows.push(open = { top: y, bottom: y, left, right }); gap = 0; } else if (open && ++gap > 1) open = null;
+  }
+  return rows.filter((r) => r.bottom - r.top >= 4 && r.bottom - r.top <= 60 && r.right - r.left >= 4);
+}
+const middle = (r: TextRow) => (r.top + r.bottom) / 2;
+const rowAt = (rows: TextRow[], y: number): TextRow | null => rows.map((r) => ({ r, d: Math.abs(middle(r) - y) })).sort((a, b) => a.d - b.d).filter((c) => c.d <= (c.r.bottom - c.r.top + 8) * 0.8)[0]?.r ?? null;
+
 /** Finds `target` in the window capture: the whole window (shrunk), a closer native crop, then what is at the chosen point. */
 export async function locateTarget(o: LocateOptions): Promise<LocateResult> {
   const passes: string[] = [];
@@ -263,18 +296,49 @@ export async function locateTarget(o: LocateOptions): Promise<LocateResult> {
     //    (measured 2026-12-14: the crops placed every toolbar target within a few pixels; a "what is at this point?" check on an
     //    enlarged crop misread correct points, so agreement between two independent finds is the check).
     const side3 = Math.min(Math.max(100, Math.round(Math.max(img.width, img.height) * 0.12)), img.width, img.height);
-    const c3x = Math.max(0, Math.min(img.width - side3, Math.round(p.x - side3 * 0.4)));
+    // A line of text needs its beginning in the picture, else the model does not know it again ("onas 0170 2222").
+    const wide3 = LINE_OF_TEXT.test(o.target) ? Math.min(img.width, Math.max(side3, Math.round(img.width * 0.35))) : side3;
+    const c3x = Math.max(0, Math.min(img.width - wide3, Math.round(p.x - wide3 * (wide3 > side3 ? 0.6 : 0.4))));
     const c3y = Math.max(0, Math.min(img.height - side3, Math.round(p.y - side3 * 0.6)));
-    const k = Math.max(1, Math.floor(720 / side3));
-    const near = enlargeImage(cropImage(img, c3x, c3y, side3, side3), k);
+    const k = Math.max(1, Math.floor(720 / wide3));
+    const near = enlargeImage(cropImage(img, c3x, c3y, wide3, side3), k);
     const third = await ask(write('near', near), askPoint(o.target, 'This is an enlarged small part of one application window.'));
     if (typeof third === 'string') return { ok: false, reason: third, model, passes };
     const q3 = point(third, near.width, near.height);
     const p3 = q3 ? { x: c3x + q3.x / k, y: c3y + q3.y / k } : null;
     const tolerance = Math.max(10, side3 * 0.08);
-    const apart = p3 ? Math.hypot(p3.x - p.x, p3.y - p.y) : Infinity;
+    let apart = p3 ? Math.hypot(p3.x - p.x, p3.y - p.y) : Infinity;
     passes.push(`second closer look (${side3} px): ${p3 ? `(${Math.round(p3.x)}, ${Math.round(p3.y)}), ${Math.round(apart)} px from the first` : 'not found'} "${String(third.what ?? '').slice(0, 80)}"`);
     if (!p3) return { ok: false, reason: `on a second closer look the vision model does not see ${o.target} there (it sees "${String(third.what ?? '').slice(0, 120)}"), so nothing was clicked`, model, passes };
+    if (apart > tolerance && LINE_OF_TEXT.test(o.target)) {
+      // Two looks at one line of text (2026-12-23: 13 px apart on lines 17 px high): the same line is agreement. On two neighbouring
+      // lines, each is read by itself, and the one that holds the asked words is meant; none or both of them is no answer.
+      const rows = textRows(img, p3.x, Math.min(p.y, p3.y) - 60, Math.max(p.y, p3.y) + 60);
+      const a = rowAt(rows, p.y); const b = rowAt(rows, p3.y);
+      const pitch = Math.max(...[a, b].map((r) => (r ? Math.min(...rows.filter((x) => x !== r).map((x) => Math.abs(middle(x) - middle(r))), (r.bottom - r.top) * 2) : 0)));
+      const wanted = wordsOf(o.target).filter((w) => !LINE_FILLER.test(w));
+      let row: TextRow | null = null;
+      if (a && b && Math.abs(p.y - p3.y) <= pitch * 1.25) {
+        if (a === b) row = a;
+        else if (wanted.length) {
+          const holds: TextRow[] = [];
+          for (const [i, r] of [a, b].entries()) {
+            const x0 = Math.max(0, r.left - 12); const y0 = Math.max(0, r.top - 3);
+            const strip = cropImage(img, x0, y0, Math.min(img.width - x0, r.right - r.left + 25), Math.min(img.height - y0, r.bottom - r.top + 7));
+            const read = await ask(write(`line${i}`, enlargeImage(strip, 3)), 'This is one line of text from an application window. Read it. Answer with JSON only: {"text": "<the line, exactly>"}');
+            const words = typeof read === 'string' ? [] : wordsOf(String(read.text ?? ''));
+            passes.push(`the line at ${Math.round(middle(r))}: "${words.join(' ').slice(0, 80)}"`);
+            if (wanted.every((w) => words.includes(w))) holds.push(r);
+          }
+          if (holds.length === 1) row = holds[0];
+        }
+      }
+      if (row) {
+        p3.x = Math.min(Math.max(p3.x, row.left + 1), row.right); p3.y = middle(row);
+        passes.push(`both looks are on one line of text (${row.top}-${row.bottom})`);
+        apart = 0;
+      }
+    }
     if (apart > tolerance) return { ok: false, reason: `the vision model placed ${o.target} at two different points (${Math.round(apart)} px apart), so nothing was clicked`, model, passes };
     const markFile = path.join(o.workDir, `look-${stamp}-mark.png`);
     const ex = Math.max(0, Math.min(img.width - 480, Math.round(p3.x - 240))); const ey = Math.max(0, Math.min(img.height - 320, Math.round(p3.y - 160)));

@@ -22,25 +22,28 @@
 import { closeShownOfficeFile, checkOfficeResult, officeAppOf, officeExePath, officeFileBusy, officeJobProblem, runOfficeJob, showInOfficeApp, type OfficeJob, type OfficeOp } from './officeCom';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
+import { problemText } from './toolPipeline';
 import * as path from 'node:path';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { excelOpLine } from './officeExcelOps';
-import { dropBeforeImage, saveBeforeImage, writeFileWithUndo } from './undoReceipts';
+import { believedNow, checkCommit, commitFile, diskState, type CommitInput, undoOf, requestSaid } from './fileCommit';
 import { restOfWorkbook } from '../attachments/spreadsheetText';
 import { readFileTextForModel } from './readFileText';
 import { nowIso } from '../domain/ids';
 import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore';
-import { renameWithRetrySync } from '../platform/renameRetry';
 import { OcrError, ocrFile, resolveOcrTools, runLocalTool, type OcrTools } from './documentOcr';
 import { isNonPublicAddress } from './browserHostPolicy';
 import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProxy';
 import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderReportHtml } from './documentExport';
 import { resolveHostBrowserBin } from './hostBrowserBin';
-import { verifyOfficeFile, verifyPdfExport } from './callVerifiers';
+import { textsSent, verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
 import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
+import { fixedFiguresNote } from './sheetRecalc';
+import { bakedInNumbers, circularFormula, liveFiguresNote, pulledIntoColumns, withLiveFigures } from './liveFigures';
+import { slidesAsked } from './plainTextContent';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -255,6 +258,30 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     return tools ?? resolveOcrTools();
   }
 
+  type RunContext = { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string; turnAttemptId?: string };
+  const REPLACES = 'REPLACE this file (the version before is kept, so it can be undone):';
+  const undone = (undoId: string | null | undefined) => (undoId ? ` Undo available (receipt ${undoId}).` : '');
+  /**
+   * How a finished document takes its place: a new file, the file the person agreed to replace, or Pandesh's own file whose check had failed.
+   * "overwrite" is the model's word; what may go is the file as it was when the card was shown (replacesSha256, frozen by prepare).
+   */
+  function placeFor(file: string, args: Record<string, unknown>, ctx?: RunContext): Pick<CommitInput, 'believed' | 'intent' | 'order' | 'undo'> {
+    const undo = { ...undoOf(ctx), dataDir: options.dataDir };
+    const state = diskState(file);
+    if (state.kind === 'file' && madeAndFailed(file)) return { believed: { sha256: state.sha256 }, intent: 'edit', order: { by: 'approval', namedLoss: true }, undo };
+    if (state.kind === 'absent' || args.overwrite !== true) return { believed: 'absent', intent: 'create', undo };
+    return { believed: typeof args.replacesSha256 === 'string' ? { sha256: args.replacesSha256 } : believedNow(state), intent: 'replace', order: { by: 'approval' }, undo };
+  }
+  /** Puts what a call would replace into the arguments the person approves; never taken from the model. */
+  function withReplaced(toolName: string, args: Record<string, unknown>, cwd?: string): Record<string, unknown> {
+    const given = 'replacesSha256' in args ? Object.fromEntries(Object.entries(args).filter(([k]) => k !== 'replacesSha256')) : args;
+    if (args.overwrite !== true || !['create_office_document', 'export_document_pdf', 'download_file'].includes(toolName)) return given;
+    const raw = typeof args.output === 'string' && args.output.trim() ? args.output.trim() : toolName === 'export_document_pdf' && typeof args.source === 'string' ? args.source.trim().replace(/\.[^.\\/]+$/, '.pdf') : '';
+    if (!raw || (!path.isAbsolute(raw) && !cwd)) return given;
+    const file = path.isAbsolute(raw) ? raw : path.resolve(cwd!, raw); const state = diskState(file);
+    return state.kind === 'file' ? { ...given, replacesSha256: state.sha256, ...(toolName === 'create_office_document' ? {} : { card: `${REPLACES}\n${file}\n\n${toolName === 'download_file' ? `with the download from ${String(args.url ?? '')}` : String(args.markdown ?? `the PDF of ${String(args.source ?? '')}`).slice(0, 1500)}` }) } : given;
+  }
+
   async function runOcr(call: ModelToolCall, signal?: AbortSignal): Promise<ToolExecutionResult> {
     const args = call.arguments ?? {};
     const resolved = resolveDocumentPath(args.path);
@@ -444,7 +471,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
   }
 
   /** Audit D5: Markdown or a text report becomes a verified PDF, printed locally by the browser Windows ships. */
-  async function runExport(call: ModelToolCall, signal?: AbortSignal): Promise<ToolExecutionResult> {
+  async function runExport(call: ModelToolCall, ctx?: RunContext): Promise<ToolExecutionResult> {
     const args = call.arguments ?? {};
     const checked = validateExport(args);
     if ('error' in checked) return checked.error;
@@ -456,12 +483,12 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     try {
       const html = renderReportHtml(content, title, plainText);
       const verified = await printHtmlToPdf(html, outputPath, {
-        browserBin, pdftotext: ocr.pdftotext, pdfinfo: ocr.pdfinfo, signal,
+        browserBin, pdftotext: ocr.pdftotext, pdfinfo: ocr.pdfinfo, signal: ctx?.signal, save: placeFor(outputPath, args, ctx),
       });
       const facts = [`${verified.bytes} bytes`, verified.pages !== null ? `${verified.pages} page(s)` : null, verified.textChars !== null ? `${verified.textChars} characters of text verified` : null].filter(Boolean).join(', ');
       return {
         status: 'succeeded', exitCode: 0,
-        output: `Saved PDF: ${outputPath} (${facts}). Printed locally${sourcePath ? ` from ${path.basename(sourcePath)}` : ''}; nothing was sent off this PC.`,
+        output: `Saved PDF: ${outputPath} (${facts}). Printed locally${sourcePath ? ` from ${path.basename(sourcePath)}` : ''}; nothing was sent off this PC.${undone(verified.undoId)}`,
         resultCategory: 'pdf_export_completed',
         normalizedArguments: { source: sourcePath, output: outputPath },
         // Verified completion: the saved file read back from disk, with the export's own page and text checks.
@@ -486,9 +513,11 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     // A folder that does not exist yet is created when the document is written (runOffice), as write_file does. Refusing here
     // failed "create docs/launch-summary.docx" in every live acceptance run (2026-12-07 and 2026-12-08): the model then wrote
     // the file somewhere else or gave up.
-    if (fs.existsSync(file) && args.overwrite !== true && !failedHere.has(fileKey(file))) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
+    if (fs.existsSync(file) && args.overwrite !== true && !madeAndFailed(file)) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
     const need = kind === 'docx' ? 'blocks' : kind === 'xlsx' ? 'sheets' : 'slides';
-    if (!Array.isArray(args[need]) || !(args[need] as unknown[]).length) return { error: failure(`a .${kind} needs "${need}" (see the tool description)`, 'invalid_arguments') };
+    // Everything in the content that would be refused is refused here, before the person is asked (23 Dec 2026: yes to a card, then "block 4 has no text").
+    const content = officeContent(kind, args);
+    if ('problem' in content) return { error: failure(`NOT SAVED: ${content.problem}. Nothing was written`, 'invalid_arguments') };
     return { file, kind };
   }
 
@@ -507,14 +536,14 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     return { url: resolvedUrl.url!, file, expected };
   }
 
-  async function runFileDownload(call: ModelToolCall, cwd?: string, signal?: AbortSignal): Promise<ToolExecutionResult> {
-    const checked = validateFileDownload(call.arguments ?? {}, cwd);
+  async function runFileDownload(call: ModelToolCall, ctx?: RunContext): Promise<ToolExecutionResult> {
+    const checked = validateFileDownload(call.arguments ?? {}, ctx?.cwd);
     if ('error' in checked) return checked.error;
     const { url, file, expected } = checked;
     try { fs.mkdirSync(path.dirname(file), { recursive: true }); } catch { return failure(`the folder "${path.dirname(file)}" could not be created`, 'download_failed'); }
-    const got = await downloadPublicFile(url, file, { signal, ...(options.downloadVet ? { vet: options.downloadVet } : {}) });
+    const got = await downloadPublicFile(url, file, { signal: ctx?.signal, save: placeFor(file, call.arguments ?? {}, ctx), ...(options.downloadVet ? { vet: options.downloadVet } : {}) });
     if (!got.ok) return failure(`NOT SAVED: ${got.reason}.`, `download_${got.category}`);
-    const measured = `Saved: ${got.file} (${got.bytes} bytes). SHA-256 measured by Pandesh while writing: ${got.sha256}.`;
+    const measured = `Saved: ${got.file} (${got.bytes} bytes). SHA-256 measured by Pandesh while writing: ${got.sha256}.${undone(got.undoId)}`;
     if (expected && expected !== got.sha256) {
       return { status: 'failed', exitCode: 1, output: `${measured} It DOES NOT MATCH the expected SHA-256 ${expected}. The file was kept so it can be inspected; do not trust or run it.`, resultCategory: 'download_hash_mismatch', normalizedArguments: { url, output: file } };
     }
@@ -539,26 +568,19 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       const r = await (options.officeRun ?? runOfficeJob)(job, { signal, timeoutMs: 90_000 });
       if (!r.result?.after || !fs.existsSync(temp)) return later('Excel did not answer now');
       const check = checkOfficeResult(job, r.result);
-      renameWithRetrySync(temp, file);
+      fs.copyFileSync(temp, file); // the staged file of runOffice, not the person's
       return { ...report, bytes: fs.statSync(file).size, verified: check.problems.length === 0, problems: check.problems.length ? [...check.problems, ...strange] : [], facts: [...report.facts.filter((f) => !f.startsWith('not checked')), ...check.facts] };
     } catch (e) { return later(`Excel could not calculate the file (${e instanceof Error ? e.message : String(e)})`); } finally { try { fs.rmSync(temp, { force: true }); } catch { /* replaced by the next write */ } }
   }
 
-  async function runOffice(call: ModelToolCall, cwd?: string, signal?: AbortSignal): Promise<ToolExecutionResult> {
+  async function runOffice(call: ModelToolCall, ctx?: RunContext): Promise<ToolExecutionResult> {
     const args = call.arguments ?? {};
-    const checked = validateOffice(args, cwd);
+    const checked = validateOffice(args, ctx?.cwd);
     if ('error' in checked) return checked.error;
     const { file, kind } = checked;
-    if (kind === 'docx') {
-      const normal = normalizeDocBlocks(args.blocks);
-      if ('problem' in normal) return failure(`NOT SAVED: ${normal.problem}. Nothing was written.`, 'invalid_arguments');
-      args.blocks = normal.blocks;
-    }
-    if (kind === 'xlsx') {
-      const normal = normalizeSheets(args.sheets);
-      if ('problem' in normal) return failure(`NOT SAVED: ${normal.problem}. Nothing was written.`, 'invalid_arguments');
-      args.sheets = normal.sheets;
-    }
+    const content = officeContent(kind, args); // checked already: a relative output is judged only here
+    if ('problem' in content) return failure(`NOT SAVED: ${content.problem}. Nothing was written.`, 'invalid_arguments');
+    Object.assign(args, content);
     const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
     // A deck's title (or a heading given as blocks) that no slide carries is the title slide the person asked for (round 2,
     // 2026-12-13: "a title slide 'Q4 Review' and a second slide 'Totals'" came as title + blocks + one slide, and the deck had
@@ -567,22 +589,37 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       const slides = args.slides as SlideInput[];
       const heading = Array.isArray(args.blocks) ? (args.blocks as Array<Record<string, unknown>>).find((b) => /heading|title/i.test(String(b.type ?? '')) && typeof b.text === 'string')?.text as string | undefined : undefined;
       const deckTitle = title ?? heading;
-      if (deckTitle && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
+      // "Five slides", and five were sent: a sixth on top of them is not what was asked (23 December 2026).
+      const wanted = slidesAsked(requestSaid(ctx?.correlationId));
+      if (deckTitle && !(wanted && slides.length >= wanted) && !slides.some((x) => String(x.title ?? '').trim().toLowerCase() === deckTitle.trim().toLowerCase())) args.slides = [{ title: deckTitle }, ...slides];
     }
-    const existed = fs.existsSync(file) && !failedHere.has(fileKey(file));
+    // Written beside the place it goes to, checked there, and only then put in it.
+    const place = placeFor(file, args, ctx); const draft = nextVersionOf(file);
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
-        : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(file, args.sheets as SheetInput[], title), signal)
-          : await writePptx(file, title, args.slides as SlideInput[]);
+      fs.rmSync(draft, { force: true });
+      const written = kind === 'docx' ? await writeDocx(draft, title, args.blocks as DocBlock[])
+        : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(draft, args.sheets as SheetInput[], title), ctx?.signal)
+          : await writePptx(draft, title, args.slides as SlideInput[]);
+      const report = { ...written, file };
+      const asked = kind === 'pptx' ? slidesAsked(requestSaid(ctx?.correlationId)) : null;
+      if (asked && asked !== (args.slides as SlideInput[]).length) report.facts.push(`the user asked for ${asked} slides, and this has ${(args.slides as SlideInput[]).length}`);
+      const note = kind === 'xlsx' ? fixedFiguresNote(args.sheets as SheetInput[]) : null; if (note) report.facts.push(note);
+      const live = kind === 'xlsx' ? liveFiguresNote(args.sheets as SheetInput[]) : null; if (live) report.facts.push(live);
       const output = formatOfficeReport(report);
-      if (report.verified) failedHere.delete(fileKey(file)); else if (!existed && fs.existsSync(file)) failedHere.add(fileKey(file));
+      const failedCheck: ToolExecutionResult = { status: 'failed', exitCode: 1, output: `NOT VERIFIED: ${output}`, resultCategory: 'office_document_check_failed', normalizedArguments: { output: file, kind } };
+      if (!fs.existsSync(draft)) return failedCheck; // refused before anything was written
+      // A file that is there is never replaced by one that did not come out right.
+      if (!report.verified && place.intent === 'replace') return { ...failedCheck, output: `NOT SAVED: ${path.basename(file)} was left as it was, because the new one did not come out right. ${output}` };
+      const saved = commitFile({ ...place, path: file, content: { file: draft, take: true } });
+      if (!saved.ok) return failure(saved.code === 'exists' ? `"${path.basename(file)}" was made by something else meanwhile and was left unchanged` : `NOT SAVED: ${saved.message}`, saved.code === 'exists' ? 'office_exists' : 'office_document_failed');
+      if (report.verified) failedHere.delete(fileKey(file)); else failedHere.set(fileKey(file), saved.after);
       return report.verified
-        ? { status: 'succeeded', exitCode: 0, output, resultCategory: 'office_document_verified', normalizedArguments: { output: file, kind } }
-        : { status: 'failed', exitCode: 1, output: `NOT VERIFIED: ${output}`, resultCategory: 'office_document_check_failed', normalizedArguments: { output: file, kind } };
+        ? { status: 'succeeded', exitCode: 0, output: `${output}${undone(saved.undoId)}${saved.note ? ` ${saved.note}` : ''}`, resultCategory: 'office_document_verified', normalizedArguments: { output: file, kind } }
+        : failedCheck;
     } catch (error) {
       return failure(`NOT SAVED: ${error instanceof Error ? error.message : String(error)}`, 'office_document_failed');
-    }
+    } finally { try { fs.rmSync(draft, { force: true }); } catch { /* the next write removes it */ } }
   }
 
   /** office_app_edit: the job, with relative paths resolved against the selected folder, or the problem. */
@@ -602,7 +639,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     });
     const ops = rawOps.map((o) => {
       const x = (o && typeof o === 'object' ? o : {}) as Record<string, unknown>;
-      const op = String(x.op ?? x.operation ?? x.action ?? '').trim().toLowerCase();
+      // {cell, value} or {cell, formula} and nothing else has one meaning (doc-budget, 23 December 2026: three refused calls).
+      const onlyACell = Object.keys(x).every((k) => ['sheet', 'cell', 'value', 'formula'].includes(k)) && typeof x.cell === 'string' && (x.value !== undefined) !== (x.formula !== undefined);
+      const op = String(x.op ?? x.operation ?? x.action ?? (onlyACell ? 'set_cell' : '')).trim().toLowerCase();
       // {op:"set_paragraph", type:"heading", level:1} (Word chat run 2026-12-13) names the first heading of that level's order.
       const headingWord = /^heading/i.test(String(x.type ?? x.style ?? ''));
       const pick = op === 'set_paragraph' && headingWord && x.match === undefined && x.index === undefined && x.heading === undefined ? { heading: 1 } : {};
@@ -617,6 +656,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       return { ...x, op, ...pick, ...cellFix, ...(typeof x.image === 'string' ? { image: abs(x.image) } : {}) } as unknown as OfficeOp;
     });
     const source = abs(args.source) || (openStep && fs.existsSync(openStep) ? openStep : '');
+    // "Change it in place" without saying what: a new file with one cell in it was made and reported as the finished budget (2026-12-23).
+    if (args.replace_source === true && !source && output && !fs.existsSync(output)) return { problem: `replace_source changes a file that is there, but no "source" was given and ${path.basename(output)} does not exist, so the result would hold only these changes and nothing of the file you mean. Give the file to change as "source"` };
     // The source named as the output too: the output must be the new copy.
     if (source && output && ops.length > 0 && path.resolve(source).toLowerCase() === path.resolve(output).toLowerCase()) return { problem: `output is the file to open (${path.basename(source)}); give the NEW file as output and the existing one as source${app === 'excel' ? ', or, when the person asked to change this file itself, leave output out and pass replace_source: true' : ''}` };
     if (output && isProtectedDocumentPath(output)) return { problem: 'that location holds credentials or protected application data; nothing is written there' };
@@ -625,8 +666,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const job: OfficeJob = { app, output: inspect ? '' : output, operations: ops, ...(source ? { source } : {}), ...(args.visible === true ? { visible: true } : {}), ...(inspect ? { inspect: true } : {}) };
     // Chat run 2026-12-13 (round 2): "show me" on a deck that already existed came with restated operations and no output.
     if (source && !output && ops.length > 0 && (args.show === true || args.visible === true)) return { problem: `to show ${path.basename(source)} on the screen as it is, call office_app_edit with only {app, source, show: true} and no operations; to change it, also give "output" (the new file)` };
-    // A copy whose check failed may be written again under its name.
-    const problem = officeJobProblem(job, { overwrite: args.overwrite === true || (Boolean(output) && failedHere.has(fileKey(output))) });
+    const problem = officeJobProblem(job, { overwrite: args.overwrite === true });
     return problem ? { problem } : { job };
   }
 
@@ -658,8 +698,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
    */
   const ownOffice = new Map<string, Map<string, { shown: boolean }>>();
   const fileKey = (p: string) => path.resolve(p).toLowerCase();
-  /** New files Pandesh saved whose check failed. Never one that existed before, nor one that was fine: the person may have changed it. */
-  const failedHere = new Set<string>();
+  /** New files Pandesh saved whose check failed, with what it wrote: written again only while they still hold exactly that. */
+  const failedHere = new Map<string, string>();
+  const madeAndFailed = (file: string) => { const sha = failedHere.get(fileKey(file)); const now = sha ? diskState(file) : null; return now?.kind === 'file' && now.sha256 === sha; };
   const madeHere = (p: string) => [...ownOffice.values()].some((m) => m.has(fileKey(p)));
   const ownIn = (conv: string) => { let m = ownOffice.get(conv); if (!m) { m = new Map(); ownOffice.set(conv, m); } return m; };
 
@@ -680,45 +721,13 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
   }
   const nextVersionOf = (file: string) => path.join(path.dirname(file), `${path.basename(file, path.extname(file))}.pandesh-next${path.extname(file)}`);
 
-  /** Changes the person's own workbook: a checked copy takes its place, and the version before stays for undo. */
-  async function runReplaceSource(args: Record<string, unknown>, file: string, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string }): Promise<ToolExecutionResult> {
-    const name = path.basename(file); const dataDir = options.dataDir;
-    const no = (why: string, category = 'office_app_failed') => failure(`NOT DONE: ${why}. ${name} was not changed.`, category);
-    const bad = replaceProblem(file);
-    if (bad) return no(bad, 'invalid_arguments');
-    if (!dataDir) return no('the previous version cannot be kept here, so the file is not changed in place; save the result as a new file ("output")');
-    const temp = nextVersionOf(file);
-    if (fs.existsSync(temp)) { try { fs.rmSync(temp, { force: true }); } catch { return no(`${path.basename(temp)} from an earlier try is in the way and in use`); } }
-    const built = officeJobOf({ ...args, source: file, output: temp, replace_source: undefined }, ctx?.cwd);
-    if ('problem' in built) return no(built.problem, 'invalid_arguments');
-    const before = saveBeforeImage(dataDir, file);
-    if (!before) return no('its previous version could not be kept for undo (over 64 MB, or not readable); save the result as a new file ("output")');
-    let keepBefore = false;
-    try {
-      const r = await (options.officeRun ?? runOfficeJob)(built.job, { signal: ctx?.signal });
-      const said = r.output.split(temp).join(`a checked copy of ${name}`).split(path.basename(temp)).join(name).replace(/^Source .*$/gm, '').trim();
-      if (!r.ok) return { status: 'failed', exitCode: 1, output: `${said}\n${name} itself was NOT changed.`, resultCategory: r.category, normalizedArguments: { app: built.job.app, source: file, performedBy: 'com' } };
-      const busy = officeFileBusy(file);
-      if (busy) return no(busy);
-      const placed = writeFileWithUndo(dataDir, { attemptId: ctx?.attemptId ?? '', conversationId: ctx?.correlationId ?? null, to: file, bytes: fs.readFileSync(temp), before });
-      keepBefore = placed.ok || placed.keepBefore;
-      if (!placed.ok) return failure(placed.message, 'office_app_failed');
-      const output = `Changed ${file} itself. The version before is kept: "undo that" puts it back (receipt ${placed.receipt.id}).${placed.note ? ` ${placed.note}` : ''}\n${said}`;
-      const shown = args.show === true ? await (options.officeShow ?? showInOfficeApp)(built.job.app, file) : null;
-      return { status: 'succeeded', exitCode: 0, output: shown ? `${output}\n${shown.text}` : output, resultCategory: shown?.shown ? 'office_app_shown' : r.category, normalizedArguments: { app: built.job.app, output: file, source: file, replacedSource: true, undoReceiptId: placed.receipt.id, performedBy: 'com', ...(shown ? { shown: shown.shown } : {}) } };
-    } finally {
-      if (!keepBefore) dropBeforeImage(before);
-      try { fs.rmSync(temp, { force: true }); } catch { /* the next call removes it */ }
-    }
-  }
-
   /** The approval card of an Office call in plain words: which file is written or changed, and with what. */
   function officeCard(toolName: string, args: Record<string, unknown>): string {
     const name = (v: unknown) => String(v ?? '').trim().replace(/^"|"$/g, '');
     const list = (v: unknown) => (Array.isArray(v) ? v.filter((x) => x && typeof x === 'object') as Array<Record<string, unknown>> : []);
     const lines: string[] = [];
     if (toolName === 'create_office_document') {
-      lines.push(`${args.overwrite === true ? 'Write (and replace, if it exists)' : 'Create'} this file:\n${name(args.output)}`, '');
+      lines.push(`${args.replacesSha256 ? REPLACES : 'Create this file:'}\n${name(args.output)}`, '', ...(typeof args.placeholders === 'string' ? [args.placeholders, ''] : []));
       for (const s of list(args.sheets)) lines.push(`Sheet "${String(s.name ?? 'Sheet')}": ${Array.isArray(s.rows) ? s.rows.length : 0} rows`);
       for (const b of list(args.blocks)) lines.push(`${String(b.type ?? 'text')}: ${String(b.text ?? (Array.isArray(b.items) ? b.items.join('; ') : Array.isArray(b.rows) ? `${b.rows.length} rows` : '')).slice(0, 160)}`);
       list(args.slides).forEach((s, i) => lines.push(`Slide ${i + 1}: ${String(s.title ?? '').slice(0, 120)}`));
@@ -736,7 +745,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     return text.length > 3000 ? `${text.slice(0, 3000)}…` : text;
   }
 
-  async function runOfficeApp(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string }): Promise<ToolExecutionResult> {
+  async function runOfficeApp(call: ModelToolCall, ctx?: RunContext): Promise<ToolExecutionResult> {
     const args = { ...((call.arguments ?? {}) as Record<string, unknown>) };
     const look = lookedAt(args, ctx?.cwd);
     if (look) return readOfficeFile(look);
@@ -746,77 +755,78 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const hasOps = Array.isArray(args.operations) && args.operations.length > 0;
     const prior = src ? own.get(fileKey(src)) : undefined;
     const replaced = prior ? null : replacedSource(args, ctx?.cwd);
-    if (replaced) return runReplaceSource(args, replaced, ctx);
-    // Continue Pandesh's own file in place: saved to a sibling first, checked, then put in its place.
-    let inPlace: { file: string; temp: string } | null = null;
-    if (src && hasOps && prior && fs.existsSync(src) && (!out || fileKey(out) === fileKey(src))) {
-      const temp = nextVersionOf(src);
-      try { fs.rmSync(temp, { force: true }); } catch { /* replaced below */ }
-      inPlace = { file: src, temp }; args.output = temp;
+    // Pandesh's own file of this chat is continued in place; the person's workbook only with replace_source.
+    const ownInPlace = Boolean(src && hasOps && prior && fs.existsSync(src) && (!out || fileKey(out) === fileKey(src)));
+    const inPlace = replaced ?? (ownInPlace ? src : null);
+    const refuse = (why: string, category = 'office_app_failed') => failure(`NOT DONE: ${why}. ${replaced ? `${path.basename(replaced)} was not changed.` : 'Nothing was opened or saved.'}`, category);
+    if (replaced) { const bad = replaceProblem(replaced); if (bad) return refuse(bad, 'invalid_arguments'); }
+    // The app always saves beside the real place; only a checked result takes it. The state of the file is the one the app is about to read.
+    const undo = { ...undoOf(ctx), dataDir: options.dataDir };
+    const believed = inPlace ? believedNow(diskState(inPlace)) : null;
+    const built = officeJobOf(inPlace ? { ...args, source: inPlace, output: nextVersionOf(inPlace), overwrite: true, replace_source: undefined } : args, ctx?.cwd);
+    if ('problem' in built) return refuse(built.problem, 'invalid_arguments');
+    const target = inPlace ?? built.job.output; // empty: only a look, nothing is saved
+    const draft = target ? nextVersionOf(target) : '';
+    const place = inPlace ? { believed: believed!, intent: 'edit' as const, undo, ...(replaced ? {} : { order: { by: 'approval' as const, namedLoss: true } }) } : target ? placeFor(target, args, ctx) : null;
+    const cannot = place ? checkCommit({ ...place, path: target }) : null;
+    if (cannot) return refuse(cannot.message.replace(/^NOT WRITTEN: /, '').replace(/\.$/, ''));
+    if (target) {
+      try { fs.mkdirSync(path.dirname(target), { recursive: true }); } catch { return failure(`the folder "${path.dirname(target)}" could not be created`, 'office_app_failed'); }
+      try { fs.rmSync(draft, { force: true }); } catch { return refuse(`${path.basename(draft)} from an earlier try is in the way and in use`); }
     }
-    const built = officeJobOf(args, ctx?.cwd);
-    if ('problem' in built) return failure(`NOT DONE: ${built.problem}. Nothing was opened or saved.`, 'invalid_arguments');
-    const existed = Boolean(built.job.output) && fs.existsSync(built.job.output);
-    try { fs.mkdirSync(path.dirname(built.job.output || built.job.source || '.'), { recursive: true }); } catch { return failure(`the folder "${path.dirname(built.job.output)}" could not be created`, 'office_app_failed'); }
-    const r = await (options.officeRun ?? runOfficeJob)(built.job, { signal: ctx?.signal });
-    if (built.job.output && !inPlace) { if (r.ok) failedHere.delete(fileKey(built.job.output)); else if (!existed && fs.existsSync(built.job.output)) failedHere.add(fileKey(built.job.output)); }
-    let output = r.output;
-    let finalFile = built.job.output;
-    if (inPlace && r.ok) {
-      // The version on screen is Pandesh's own shown copy: closed (unchanged, already saved) so the new version can take its place.
-      // Build 326: a copy the person has edited on the screen (unsaved changes) is left open and the file is NOT replaced.
-      if (prior?.shown && (options.officeClose ?? closeShownOfficeFile)(built.job.app, inPlace.file) === 'unsaved') {
-        return { status: 'succeeded', exitCode: 0, resultCategory: r.category, output: `${r.output}\nNOT IN PLACE: ${path.basename(inPlace.file)} is open on the screen with changes that are not saved, so Pandesh left it open and did NOT replace the file (that would have thrown the changes away). The changed version is ${inPlace.temp}. Tell the person: they can save or close ${path.basename(inPlace.file)} and ask again.`, normalizedArguments: { app: built.job.app, output: inPlace.temp, source: inPlace.file, performedBy: 'com' } };
+    let keepDraft = false;
+    try {
+      const r = await (options.officeRun ?? runOfficeJob)(target ? { ...built.job, output: draft } : built.job, { signal: ctx?.signal });
+      let output = target ? r.output.split(draft).join(replaced && !r.ok ? `a checked copy of ${path.basename(target)}` : target).split(path.basename(draft)).join(path.basename(target)) : r.output;
+      if (replaced) output = output.replace(/^(?:- )?Source .*$/gm, '').trim();
+      const normalizedArguments: Record<string, unknown> = { app: built.job.app, output: target, ...(built.job.source ? { source: built.job.source } : {}), performedBy: 'com' };
+      if (!r.ok) return { status: 'failed', exitCode: 1, output: `${output}${replaced ? `\n${path.basename(replaced)} itself was NOT changed.` : ''}`, resultCategory: r.category, normalizedArguments: { ...normalizedArguments, output: '' } };
+      if (target) {
+        const name = path.basename(target);
+        const notInPlace = (why: string, then: string): ToolExecutionResult => { keepDraft = true; return { status: 'succeeded', exitCode: 0, resultCategory: r.category, output: `${r.output}\nNOT IN PLACE: ${why}. The changed version is ${draft}. ${then}`, normalizedArguments: { ...normalizedArguments, output: draft } }; };
+        // The version on screen is Pandesh's own shown copy: closed (already saved) so the new one can take its place. One the person has
+        // edited there (unsaved changes) stays open, and the file is NOT replaced: that would throw the changes away.
+        if (ownInPlace && prior?.shown && (options.officeClose ?? closeShownOfficeFile)(built.job.app, target) === 'unsaved') return notInPlace(`${name} is open on the screen with changes that are not saved, so Pandesh left it open and did NOT replace the file (that would have thrown the changes away)`, `Tell the person: they can save or close ${name} and ask again.`);
+        const saved = commitFile({ ...place!, path: target, content: { file: draft, take: true } });
+        if (!saved.ok) {
+          if (ownInPlace) return notInPlace(`${name} could not be replaced (${saved.message.replace(/^NOT WRITTEN: /, '').replace(/\.$/, '')})`, 'Say so.');
+          return refuse(saved.message.replace(/^NOT WRITTEN: /, '').replace(/\.$/, ''));
+        }
+        if (replaced) { output = `Changed ${target} itself. The version before is kept: "undo that" puts it back (receipt ${saved.undoId}).${saved.note ? ` ${saved.note}` : ''}\n${output}`; Object.assign(normalizedArguments, { replacedSource: true, undoReceiptId: saved.undoId }); }
+        else output += `${ownInPlace ? `\nContinued ${name} in place: it is the file Pandesh made earlier in this chat (checked as above, then put in its place).` : ''}${undone(saved.undoId)}${saved.note ? ` ${saved.note}` : ''}`;
+        if (!replaced) own.set(fileKey(target), { shown: Boolean(prior?.shown) || own.get(fileKey(target))?.shown === true });
       }
-      // Build 326: rename over the original (with the Windows retry); a failed rename leaves the original in place.
-      try { renameWithRetrySync(inPlace.temp, inPlace.file); finalFile = inPlace.file; } catch (e) {
-        return { status: 'succeeded', exitCode: 0, resultCategory: r.category, output: `${r.output}\nNOT IN PLACE: ${path.basename(inPlace.file)} could not be replaced (${e instanceof Error ? e.message : String(e)}); the changed version is ${inPlace.temp}. Say so.`, normalizedArguments: { app: built.job.app, output: inPlace.temp, source: inPlace.file, performedBy: 'com' } };
-      }
-      output = output.split(inPlace.temp).join(inPlace.file).split(path.basename(inPlace.temp)).join(path.basename(inPlace.file))
-        + `\nContinued ${path.basename(inPlace.file)} in place: it is the file Pandesh made earlier in this chat (checked as above, then put in its place).`;
-    }
-    const normalizedArguments = { app: built.job.app, output: finalFile, ...(built.job.source ? { source: built.job.source } : {}), performedBy: 'com' };
-    // "show me" / "leave it open": the checked file opened in its app for the person (show: true; visible: true on a read-only
-    // look at an existing file means the same: the person wants to see it). A later version of a file that was shown is shown too.
-    const showFile = finalFile || built.job.source || '';
-    const wantShow = args.show === true || (built.job.inspect && args.visible === true) || (!built.job.inspect && Boolean(prior?.shown));
-    if (r.ok && finalFile) own.set(fileKey(finalFile), { shown: Boolean(prior?.shown) || own.get(fileKey(finalFile))?.shown === true });
-    if (r.ok && showFile && wantShow) {
+      // "show me" / "leave it open": the checked file opened in its app for the person (show: true; visible: true on a read-only
+      // look at an existing file means the same: the person wants to see it). A later version of a file that was shown is shown too.
+      const showFile = target || built.job.source || '';
+      const wantShow = args.show === true || (!replaced && ((built.job.inspect && args.visible === true) || (!built.job.inspect && Boolean(prior?.shown))));
+      if (!showFile || !wantShow) return { status: 'succeeded', exitCode: 0, output, resultCategory: r.category, normalizedArguments };
       const shown = await (options.officeShow ?? showInOfficeApp)(built.job.app, showFile);
-      if (shown.shown) own.set(fileKey(showFile), { shown: true });
+      if (shown.shown && !replaced) own.set(fileKey(showFile), { shown: true });
       return { status: 'succeeded', exitCode: 0, output: `${output}\n${shown.text}`, resultCategory: shown.shown ? 'office_app_shown' : r.category, normalizedArguments: { ...normalizedArguments, shown: shown.shown } };
-    }
-    if (r.ok) return { status: 'succeeded', exitCode: 0, output, resultCategory: r.category, normalizedArguments };
-    return r.ok
-      ? { status: 'succeeded', exitCode: 0, output: r.output, resultCategory: r.category, normalizedArguments }
-      : { status: 'failed', exitCode: 1, output: r.output, resultCategory: r.category, normalizedArguments };
+    } finally { if (draft && !keepDraft) try { fs.rmSync(draft, { force: true }); } catch { /* the next call removes it */ } }
   }
 
-  /** The texts a create_office_document call asked for (strings only: formulas and numbers are checked by the writer). */
-  function officeExpectedTexts(args: Record<string, unknown>): string[] {
-  const out: string[] = [];
-  const push = (v: unknown) => { if (typeof v === 'string' && v.trim()) out.push(v); };
-  push(args.title);
-  for (const b of Array.isArray(args.blocks) ? args.blocks as Array<Record<string, unknown>> : []) {
-    push(b?.text);
-    for (const i of Array.isArray(b?.items) ? b.items as unknown[] : []) push(i);
-    for (const row of Array.isArray(b?.rows) ? b.rows as unknown[] : []) for (const c of Array.isArray(row) ? row : []) push(c);
-  }
-  for (const sh of Array.isArray(args.sheets) ? args.sheets as Array<Record<string, unknown>> : []) for (const row of Array.isArray(sh?.rows) ? sh.rows as unknown[] : []) for (const c of Array.isArray(row) ? row : []) push(c);
-  for (const sl of Array.isArray(args.slides) ? args.slides as Array<Record<string, unknown>> : []) { push(sl?.title); for (const b of Array.isArray(sl?.bullets) ? sl.bullets as unknown[] : []) push(b); }
-  return out.slice(0, 200);
-}
-
-  async function run(call: ModelToolCall, ctx?: { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string }): Promise<ToolExecutionResult> {
+  async function run(call: ModelToolCall, ctx?: RunContext): Promise<ToolExecutionResult> {
     const signal = ctx?.signal;
     if (call.name === 'create_office_document') {
-      const r = await runOffice(call, ctx?.cwd, signal);
+      // What was sent, before anything is made of it: the file is compared with this.
+      // The title of a deck whose slides were all given stands in the file's properties; a slide of its own for it was not asked for.
+      const given = (call.arguments ?? {}) as Record<string, unknown>;
+      const deck = /\.pptx$/i.test(String(given.output ?? '')) && Array.isArray(given.slides) && given.slides.length > 0;
+      const sent = textsSent(deck ? { ...given, title: undefined } : given, /\.xlsx$/i.test(String(call.arguments?.output ?? '')) ? ['name'] : []);
+      const r = await runOffice(call, ctx);
       const raw = String(((call.arguments ?? {}) as Record<string, unknown>).output ?? '').trim();
       if (r.status === 'succeeded' && raw) { const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : ''; if (full && fs.existsSync(full)) ownIn(ctx?.correlationId ?? 'default').set(fileKey(full), { shown: false }); }
       // Verified completion: the saved file is opened again from disk, independently of the writer's own report.
       if (r.status === 'succeeded' && raw) {
         const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : '';
-        if (full) return { ...r, verification: await verifyOfficeFile(full, officeExpectedTexts((call.arguments ?? {}) as Record<string, unknown>)) };
+        const verification = full ? await verifyOfficeFile(full, sent) : null;
+        if (verification && !verification.ok) {
+          const now = diskState(full); if (now.kind === 'file') failedHere.set(fileKey(full), now.sha256);
+          return { ...r, status: 'failed', exitCode: 1, resultCategory: 'office_document_check_failed', verification, output: `PARTLY DONE: ${verification.detail}. The rest is saved in ${full}. Send the whole document again with these texts in it, under the same name.` };
+        }
+        if (verification) return { ...r, verification };
       }
       return r;
     }
@@ -831,8 +841,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     if (call.name === 'document_ocr') return runOcr(call, signal);
     if (call.name === 'document_read') return runRead(call, signal);
     if (call.name === 'media_download') return runDownload(call, signal);
-    if (call.name === 'download_file') return runFileDownload(call, ctx?.cwd, signal);
-    if (call.name === 'export_document_pdf') return runExport(call, signal);
+    if (call.name === 'download_file') return runFileDownload(call, ctx);
+    if (call.name === 'export_document_pdf') return runExport(call, ctx);
     return failure(`unknown tool '${call.name}'`, 'invalid_arguments');
   }
 
@@ -887,7 +897,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
       {
         name: 'create_office_document',
-        description: 'Create a real Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file, then read it back from disk and verify it (text, headings and tables; every Excel formula result recomputed by Pandesh; slide titles and bullets). Use this whenever the user wants a document, spreadsheet, budget, table or presentation, instead of write_file or clicking through Word/Excel/PowerPoint. Excel: put real formulas as {"formula": "SUM(B2:B5)"} so totals stay live. Never invent figures: use numbers the user gave or that a tool returned. Consequential: the person approves the file first.',
+        description: 'Create a real Word (.docx), Excel (.xlsx) or PowerPoint (.pptx) file, then read it back from disk and verify it (text, headings and tables; every Excel formula result recomputed by Pandesh; slide titles and bullets). Use this whenever the user wants a Word document, spreadsheet, budget, table or presentation (for a PDF call export_document_pdf directly, never this first), instead of write_file or clicking through Word/Excel/PowerPoint. Excel: put real formulas as {"formula": "SUM(B2:B5)"} so totals stay live. Never invent figures: use numbers the user gave or that a tool returned. Consequential: the person approves the file first.',
         parameters: {
           type: 'object',
           properties: {
@@ -895,7 +905,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
             title: { type: 'string', description: 'Document or deck title. For Excel it is saved with the file: the rows stay in the cells the person named, and no row is added for the title.' },
             blocks: { type: 'array', description: 'Word content in order. Each: {type: heading|paragraph|bullets|numbered|table, text?, level? (1-3, headings), items? (bullets/numbered), rows? (table: first row is the header)}.', items: { type: 'object' } },
             sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions and other sheets, such as VLOOKUP(A2,Products!A:C,3,FALSE), are calculated by Excel when it is installed, and the results are in the answer; a formula that fills several cells, such as SORT or FILTER, needs the cells under and beside it empty). Row 1 is the header.', items: { type: 'object' } },
-            slides: { type: 'array', description: 'PowerPoint slides. Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },
+            slides: { type: 'array', description: 'PowerPoint slides (not "blocks"). Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },
             overwrite: { type: 'boolean', description: 'Replace an existing file; only when the person asked to.' },
           },
           required: ['output'],
@@ -921,7 +931,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       },
       {
         name: 'export_document_pdf',
-        description: 'Turn a report into a real PDF file on this PC. Give either "source" (a .md or .txt file, e.g. one you just wrote with write_file) or "markdown" (the report text, with headings, lists and tables) plus "output" (the .pdf path). Markdown formatting is kept; the PDF is printed locally and verified before success is reported. Use this instead of pandoc, LibreOffice or installing a converter. Consequential: the person approves the output file first.',
+        description: 'Make a real PDF file on this PC in ONE call: "markdown" (the whole content you write: headings, lists, tables) plus "output" (the .pdf path). No Word or .md file is needed first. Only to convert a file the user already has, give "source" (a .md or .txt file) instead. Markdown formatting is kept; the PDF is printed locally and verified before success is reported. Use this instead of pandoc, LibreOffice or installing a converter. Consequential: the person approves the output file first.',
         parameters: {
           type: 'object',
           properties: {
@@ -958,15 +968,19 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       }
       return { state: 'available', checkedAt: nowIso() };
     },
-    prepare: async (toolName, args) => (toolName === 'office_app_edit' || toolName === 'create_office_document' ? { ...args, card: officeCard(toolName, args) } : args),
+    prepare: async (toolName, given, context) => { const args = withReplaced(toolName, given, context?.cwd); return (toolName === 'office_app_edit' || toolName === 'create_office_document' ? { ...args, card: officeCard(toolName, args) }
+      : toolName === 'export_document_pdf' && typeof args.placeholders === 'string' ? { ...args, card: `${args.replacesSha256 ? REPLACES : 'Create this file:'}\n${String(args.output ?? '')}\n\n${args.placeholders}\n\n${String(args.markdown ?? '').slice(0, 1500)}` } : args); },
     // An export that cannot happen (no source, bad arguments, an existing PDF without overwrite) gets no approval card.
     precheck: (toolName, args, context) => {
       // A relative output is resolved against the selected folder only when it runs; the precheck judges full paths.
       if (toolName === 'create_office_document') {
         const out = typeof args?.output === 'string' ? args.output.trim() : '';
-        if (out && !path.isAbsolute(out)) return null;
-        const c = validateOffice(args ?? {});
-        return 'error' in c ? `NOT DONE: ${c.error.output}.` : null;
+        if (out && !path.isAbsolute(out)) {
+          const kind = officeKindOf(out); const content = kind ? officeContent(kind, args ?? {}) : {};
+          if ('problem' in content || !context?.cwd) return 'problem' in content ? officeRefusal(args ?? {}, String(content.problem)) : null;
+        }
+        const c = validateOffice(args ?? {}, context?.cwd);
+        return 'error' in c ? officeRefusal(args ?? {}, String(c.error.output)) : null;
       }
       if (toolName === 'office_app_edit') {
         const paths = [args?.output, args?.source].filter((v) => typeof v === 'string' && v.trim()) as string[];
@@ -977,7 +991,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
           if (bad) return `NOT DONE: ${bad}. ${path.basename(replaced)} was not changed.`;
         }
         const built = officeJobOf(replaced ? { ...args, output: nextVersionOf(replaced), overwrite: true, replace_source: undefined } : args ?? {}, context?.cwd);
-        return 'problem' in built ? `NOT DONE: ${built.problem}.` : null;
+        const forms: Record<string, unknown> = { excel: { op: 'set_cell', cell: 'B2', value: 12 }, word: { op: 'add_paragraph', text: '...' }, powerpoint: { op: 'add_slide', title: '...', text: '...' } };
+        const endings: Record<string, string> = { excel: 'xlsx', word: 'docx', powerpoint: 'pptx' }; const app = String(args?.app ?? '').toLowerCase() in forms ? String(args.app).toLowerCase() : 'excel';
+        return 'problem' in built ? problemText(toolName, { wrong: built.problem, ...(/protected|write-protected|open in/i.test(built.problem) ? {} : { example: { app, source: `<existing>.${endings[app]}`, output: `<new>.${endings[app]}`, operations: [forms[app]] } }) }) : null;
       }
       if (toolName === 'download_file') {
         const out = typeof args?.output === 'string' ? args.output.trim() : '';
@@ -987,11 +1003,102 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       }
       if (toolName !== 'export_document_pdf') return null;
       const checked = validateExport(args ?? {});
-      return 'error' in checked ? `NOT DONE: ${checked.error.output}.` : null;
+      return 'error' in checked ? problemText(toolName, { wrong: String(checked.error.output), ...(/exist|holds credentials|larger than|no Edge/.test(String(checked.error.output)) ? {} : { example: { markdown: '# Packing list\n\n- Tent\n- Pad', output: 'D:\\Trip\\packing.pdf' } }) }) : null;
     },
     redactArguments: (_toolName, args) => ({ ...args, ...(typeof args.markdown === 'string' && args.markdown.length > 400 ? { markdown: `${args.markdown.slice(0, 400)}… (${args.markdown.length} characters)` } : {}) }),
     run,
   };
+}
+
+/** Why an Office file cannot be written as sent: the field, what is wrong with it, and a call that is right for this kind of file. */
+function officeRefusal(args: Record<string, unknown>, wrong: string): string {
+  const kind = officeKindOf(String(args.output ?? '')) ?? (Array.isArray(args.sheets) ? 'xlsx' : Array.isArray(args.slides) ? 'pptx' : 'docx');
+  const [field, form] = ({ docx: ['blocks', [{ type: 'heading', text: 'Trip' }, { type: 'bullets', items: ['Tent', 'Pad'] }]], xlsx: ['sheets', [{ name: 'Costs', rows: [['Item', 'EUR'], ['Tent', 80]] }]], pptx: ['slides', [{ title: 'Trip', bullets: ['Tent', 'Pad'] }]] } as const)[kind];
+  const inContent = /^NOT SAVED: |\bneeds "|\bblock \d|\bcell |\bsheet \d/.test(wrong);
+  const said = wrong.replace(/^NOT SAVED: /, '').replace(/\. Nothing was written\.?$/, '');
+  return problemText('create_office_document', { field: inContent ? field : 'output', wrong: said, ...(/for example/.test(said) || !inContent ? {} : { example: { output: `<name>.${kind}`, [field]: form } }) });
+}
+const SLIDES_FORM = 'a .pptx needs "slides", one entry for each slide, for example "slides": [{"title": "Our garden", "bullets": ["Since 2019", "40 beds"]}, {"title": "What it costs", "bullets": ["12 euros a month"]}]';
+/** What a call wants to have written, in the form the writers take, or what is wrong with it. Called before the card and again when it is written. */
+export function officeContent(kind: OfficeKind, args: Record<string, unknown>): { blocks: DocBlock[] } | { sheets: SheetInput[] } | { slides: SlideInput[] } | { problem: string } {
+  const some = (v: unknown): v is unknown[] => Array.isArray(v) && v.length > 0;
+  if (kind === 'docx') return some(args.blocks) ? normalizeDocBlocks(args.blocks) : { problem: 'a .docx needs "blocks", for example "blocks": [{"type": "heading", "text": "Our garden"}, {"type": "paragraph", "text": "..."}]' };
+  if (kind === 'xlsx') return some(args.sheets) ? normalizeSheets(args.sheets) : { problem: 'a .xlsx needs "sheets", for example "sheets": [{"name": "Costs", "rows": [["Item", "Price"], ["Seeds", 12], ["Total", {"formula": "SUM(B2:B2)"}]]}]' };
+  if (some(args.slides)) return normalizeSlides(args.slides, args.blocks);
+  return (some(args.blocks) ? slidesFromBlocks(args.blocks) : null) ?? { problem: SLIDES_FORM };
+}
+
+/** What document blocks say, as the points of a slide: every text of them, a table row as one line. */
+function pointsOf(raw: unknown, without = ''): string[] | { problem: string } {
+  const normal = normalizeDocBlocks(raw);
+  if ('problem' in normal) return normal;
+  return normal.blocks.flatMap((b) => (b.type === 'table' ? (b.rows ?? []).map((r) => r.join(' | ')) : b.items ?? [String(b.text ?? '')])).filter((t) => t.trim() && t.trim().toLowerCase() !== without.trim().toLowerCase());
+}
+
+/**
+ * Slides as models really send them: the points under another name, as one text, or as the blocks of a document inside the slide
+ * (23 December 2026: five slides came that way and were saved with nothing but their titles). Blocks beside the slides are the
+ * title slide. Everything that was sent stands on a slide, or the call comes back.
+ */
+export function normalizeSlides(raw: unknown[], blocks?: unknown): { slides: SlideInput[] } | { problem: string } {
+  const slides: SlideInput[] = [];
+  for (const [i, entry] of raw.entries()) {
+    if (typeof entry === 'string') { slides.push({ title: entry }); continue; }
+    const s = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+    const where = `slide ${i + 1}`;
+    const title = [s.title, s.heading, s.name].find((v) => typeof v === 'string' && v.trim()) as string | undefined;
+    const bullets: string[] = [];
+    for (const v of [s.bullets, s.points, s.items, s.content, s.text, s.body, s.blocks]) {
+      if (v === undefined || v === null || v === '') continue;
+      const parts = Array.isArray(v) ? v : typeof v === 'string' ? v.split(/\r?\n/).map((l) => l.replace(/^\s*(?:[-*•]|\d{1,3}[.)])\s+/, '')) : null;
+      if (!parts) return { problem: `${where}: its points must be a list of texts` };
+      const texts = parts.map((p) => (v === s.blocks ? null : itemText(p)));
+      if (!texts.includes(null)) { bullets.push(...texts.map(String).filter((t) => t.trim())); continue; }
+      const points = pointsOf(parts, title);
+      if ('problem' in points) return { problem: `${where}: ${points.problem}` };
+      bullets.push(...points);
+    }
+    if (!title && !bullets.length) return { problem: `${where} has no "title" and no "bullets"` };
+    slides.push({ title: title ?? '', ...(bullets.length ? { bullets } : {}), ...(typeof s.notes === 'string' && s.notes.trim() ? { notes: s.notes } : {}) });
+  }
+  if (!Array.isArray(blocks) || !blocks.length) return { slides };
+  const normal = normalizeDocBlocks(blocks);
+  if ('problem' in normal) return { problem: `"blocks" beside "slides": ${normal.problem}` };
+  const heading = normal.blocks.find((b) => b.type === 'heading')?.text ?? '';
+  const points = pointsOf(blocks, heading) as string[];
+  const same = slides.find((s) => s.title.trim().toLowerCase() === heading.trim().toLowerCase());
+  if (same) { const more = points.filter((p) => !(same.bullets ?? []).includes(p)); if (more.length) same.bullets = [...more, ...(same.bullets ?? [])]; } else slides.unshift({ title: heading, ...(points.length ? { bullets: points } : {}) });
+  return { slides };
+}
+
+/**
+ * A deck written like a document: every heading starts a slide, and what follows it are its points. Only when that is plain: at least two
+ * headings, nothing before the first one, no table. Null otherwise.
+ */
+export function slidesFromBlocks(raw: unknown[]): { slides: SlideInput[] } | null {
+  const normal = normalizeDocBlocks(raw); if ('problem' in normal) return null;
+  const blocks = normal.blocks.filter((b) => b.type !== 'paragraph' || String(b.text ?? '').trim());
+  if (blocks[0]?.type !== 'heading' || blocks.filter((b) => b.type === 'heading').length < 2 || blocks.some((b) => b.type === 'table')) return null;
+  const slides: Array<SlideInput & { bullets: string[] }> = [];
+  for (const b of blocks) {
+    if (b.type === 'heading') slides.push({ title: String(b.text), bullets: [] });
+    else slides[slides.length - 1].bullets.push(...(b.type === 'paragraph' ? String(b.text).split('\n') : b.items ?? []).map((x) => String(x).trim()).filter(Boolean));
+  }
+  return { slides };
+}
+
+/** One point of a list: a text, a number, or an object that holds just one text. Null when it is anything else. */
+function itemText(v: unknown): string | null {
+  if (v === null || v === undefined) return '';
+  if (typeof v !== 'object') return String(v);
+  const texts = Object.values(v as object).filter((x) => typeof x === 'string' && x.trim());
+  return !Array.isArray(v) && texts.length === 1 ? String(texts[0]) : null;
+}
+/** The rows of a table written as Markdown, or null. */
+function markdownRows(text: string): string[][] | null {
+  const rows = text.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.startsWith('|') && l.length > 2).map((l) => l.replace(/^\||\|$/g, '').split('|').map((c) => c.trim()));
+  const body = rows.filter((r) => !r.every((c) => /^:?-{2,}:?$/.test(c)));
+  return rows.length > body.length && body.length ? body : null;
 }
 
 /**
@@ -1003,6 +1110,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
 export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { problem: string } {
   if (!Array.isArray(raw)) return { problem: '"blocks" must be a list' };
   const blocks: DocBlock[] = [];
+  const ownBlock = new Set<DocBlock>();
   for (let i = 0; i < raw.length; i++) {
     const b0 = (raw[i] && typeof raw[i] === 'object' ? raw[i] : {}) as Record<string, unknown>;
     // The block's kind as its key (mission run 2026-12-13): {"paragraph": {"text": "..."}}, {"paragraph": "..."},
@@ -1012,24 +1120,45 @@ export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { pro
       : inner(b0.paragraph) ? { ...b0, ...inner(b0.paragraph), type: 'paragraph' }
         : typeof b0.heading === 'number' ? { ...b0, type: 'heading', level: b0.level ?? b0.heading }
           : inner(b0.heading) ? { ...b0, ...inner(b0.heading), type: 'heading' }
-            : b0;
+            // {"bullets": ["a", "b"]}, {"table": [[...]]}, {"level": 1, "text": "Title"} (a letter, 23 December 2026).
+            : (['bullets', 'numbered'] as const).some((k) => Array.isArray(b0[k])) ? { ...b0, type: Array.isArray(b0.bullets) ? 'bullets' : 'numbered', items: b0.bullets ?? b0.numbered }
+              : Array.isArray(b0.table) || Array.isArray(b0.rows) ? { ...b0, type: 'table', rows: b0.table ?? b0.rows }
+                : typeof b0.level === 'number' && typeof b0.text === 'string' ? { ...b0, type: 'heading' }
+                  : b0;
     const type = String(b.type ?? 'paragraph') as DocBlock['type'];
     const text = [b.text, b.content, b.value].find((v) => typeof v === 'string' && v.trim().length > 0) as string | undefined;
-    const items = Array.isArray(b.items) ? b.items : Array.isArray(b.content) ? b.content : undefined;
+    // The points of a list: under another of its names, as the lines of a text, or one point for each block (then joined to one list below).
+    const lines = (v: string) => v.split(/\r?\n|&#10;/).map((x) => x.replace(/^\s*(?:[-*•]|\d{1,3}[.)])\s+/, '').trim()).filter(Boolean);
+    const listed = [b.items, b.content, b.bullets, b.points].find((v) => Array.isArray(v)) as unknown[] | undefined;
+    const items = listed ? listed.map(itemText) : (type === 'bullets' || type === 'numbered') && text ? lines(text) : undefined;
     const where = `block ${i + 1} (${type})`;
     if (type === 'heading' || type === 'paragraph') {
-      if (!text) return { problem: `${where} has no "text"` };
+      if (!text) {
+        // Space between two paragraphs, written as an empty one (23 Dec 2026: a letter was refused for it). No text at all is a slip.
+        if ([b.text, b.content, b.value].some((v) => typeof v === 'string')) { if (type === 'paragraph') blocks.push({ type, text: '' }); continue; }
+        return { problem: `${where} has no "text"` };
+      }
       blocks.push({ ...(b as unknown as DocBlock), type, text });
     } else if (type === 'bullets' || type === 'numbered') {
+      if (items?.includes(null)) return { problem: `${where}: every entry of "items" is one text, for example "items": ["Passport", "Charger"]` };
       if (!items || !items.some((x) => String(x ?? '').trim())) return { problem: `${where} has no "items"` };
-      blocks.push({ ...(b as unknown as DocBlock), type, items: items.map((x) => String(x ?? '')) });
+      // A line above the points ("Items to pack:") is a paragraph of its own: the list has no place for it, and it was lost.
+      if (listed && text) blocks.push({ type: 'paragraph', text });
+      const before = blocks[blocks.length - 1];
+      if (!listed && items.length === 1 && before?.type === type && ownBlock.has(before)) { before.items!.push(items[0]!); continue; }
+      const made: DocBlock = { type, items: items as string[] };
+      if (!listed) ownBlock.add(made);
+      blocks.push(made);
     } else if (type === 'table') {
-      if (!Array.isArray(b.rows) || b.rows.length === 0) return { problem: `${where} has no "rows"` };
-      blocks.push(b as unknown as DocBlock);
+      const rows = Array.isArray(b.rows) && b.rows.length ? b.rows : text ? markdownRows(text) : null;
+      if (!rows) return { problem: `${where} has no "rows"` };
+      if (text && rows === b.rows) blocks.push({ type: 'paragraph', text });
+      blocks.push({ type, rows: rows as DocBlock['rows'] });
     } else {
       return { problem: `${where}: the type must be heading, paragraph, bullets, numbered or table` };
     }
   }
+  if (!blocks.some((b) => b.type !== 'paragraph' || String(b.text ?? '').trim())) return { problem: '"blocks" holds no text' };
   return { blocks };
 }
 
@@ -1070,7 +1199,9 @@ export function normalizeSheets(raw: unknown): { sheets: SheetInput[] } | { prob
       }
       rows.push(out);
     }
-    sheets.push({ ...(sheet as unknown as SheetInput), rows });
+    const live = withLiveFigures(pulledIntoColumns(rows)); const baked = circularFormula(live) ?? bakedInNumbers(live);
+    if (baked) return { problem: `sheet ${s + 1}: ${baked}` };
+    sheets.push({ ...(sheet as unknown as SheetInput), rows: live });
   }
   return { sheets };
 }

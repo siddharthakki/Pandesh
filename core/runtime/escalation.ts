@@ -23,6 +23,7 @@ import { getRequest } from '../domain/requests';
 import { appendMessage } from '../domain/conversations';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { classifyFailureFingerprint } from '../platform/autoReroute';
+import { modelIsFixedByMission } from './missionModels';
 import { practiceTurn } from '../platform/skills/practiceTurns';
 import { providerDeclaresNoChat } from '../domain/empiricalRouting';
 import { cloudProviderLabel } from './attemptModelBackend';
@@ -31,7 +32,8 @@ import { detectGpuAsync } from './hardwareCapacity';
 import { clearModelInfoCache, estimateModelBytes, gpuBudgetBytes, modelMemoryProfile, showModel, type ModelMemoryProfile } from './ollamaModelInfo';
 import { clearOllamaCapabilitiesCache } from './ollamaCatalog';
 import { APPROVED_LOCAL_MODELS, approvedRank, isApprovedLocalModel } from '../shared/approvedModels';
-import { onlyWorkspaceFileSteps } from './turnOutcome';
+import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
+import { argumentsWereTheProblem } from './toolCallRepair';
 import { causeAllowsStrongerModel, classifyTurnFailure, recoveryFor, type TurnFailureCause } from './routing/failureCause';
 import { coreRuleRefusalOf, turnFailureFacts } from './routing/turnFailureFacts';
 import { resolveRoutingMode, type RoutingMode } from './routing/measuredRouting';
@@ -277,6 +279,15 @@ function pickOtherEngineModel(models: readonly OtherEngineModel[], input: { used
     .sort((a, b) => Number(b.ready) - Number(a.ready))[0];
 }
 
+/** What the engine records when the model itself failed, after its one repair. */
+const MODEL_FAILED: Readonly<Record<string, Pick<UnfinishedTurn, 'reason' | 'detail'>>> = {
+  no_reply: { reason: 'no_reply', detail: 'the model produced no reply' },
+  reply_cut_off: { reason: 'no_reply', detail: 'the model stopped before finishing its reply; the step it announced was not carried out' },
+  // Build 331: the model wrote its tool call as text; the step never ran (same wording as taskOutcomes).
+  tool_call_as_text: { reason: 'nothing_built', detail: 'the model wrote its tool call as text instead of issuing it; the step was not run' },
+  step_failed_twice: { reason: 'nothing_built', detail: 'the same step failed twice, and the reason was not its form, a permission or this PC' },
+};
+
 export interface UnfinishedTurn { reason: 'nothing_built' | 'no_reply' | 'model_failure'; detail: string; toolsRun: string[] }
 
 function chainOf(db: CoreDatabase, attempt: AttemptRecord): AttemptRecord[] {
@@ -307,30 +318,11 @@ export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutating
     let meta: { reason?: string; toolsRun?: string[] } = {};
     try { meta = JSON.parse(row.metadata) as typeof meta; } catch { /* reason stays generic */ }
     const toolsRun = toolsRunBy(db, attemptId);
-    return meta.reason === 'no_reply'
-      ? { reason: 'no_reply', detail: 'the model produced no reply', toolsRun }
-      // Recorded only when nothing acted in the turn, so handing it to another model repeats no side effect.
-      : meta.reason === 'reply_cut_off'
-        ? { reason: 'no_reply', detail: 'the model stopped before finishing its reply; the step it announced was not carried out', toolsRun }
-        // Build 252: a stand-in was written (only workspace files, so a stronger model may write them again).
-        : meta.reason === 'built_incomplete'
-          ? { reason: 'nothing_built', detail: 'only a stand-in was built (a stub or simulation, or a step reported it could not do the work), not the working thing that was asked for', toolsRun }
-          // Real-site test 2026-12-03: the reply said the task could not be done (nothing was sent or written).
-          : meta.reason === 'not_done'
-            ? { reason: 'nothing_built', detail: 'the reply says the task could not be done; nothing was sent or written', toolsRun }
-            // Build 331: the model wrote its tool call as text; the step never ran (same wording as taskOutcomes).
-            : meta.reason === 'tool_call_as_text'
-              ? { reason: 'nothing_built', detail: 'the model wrote its tool call as text instead of issuing it; the step was not run', toolsRun }
-              : { reason: 'nothing_built', detail: 'nothing was built — no file was written or changed', toolsRun };
-  }
-  // Build 252 (scratch 2026-12-02): a build that ended PARTLY DONE because a requested file is missing (the Rubik's cube
-  // went into the Workshop preview instead of the folder) is a model failure a stronger model may fix, when every step
-  // that acted was a file in the workspace (nothing else is repeated).
-  if (attempt.status === 'failed' && /^Partly done: still missing /.test(attempt.failureReason ?? '')) {
-    const acted = db.all<{ toolName: string; status: string }>('SELECT toolName, status FROM tool_invocations WHERE attemptId = ?', [attemptId])
-      .filter((r) => isMutatingTool(r.toolName) && r.status !== 'failed' && r.status !== 'cancelled').map((r) => r.toolName);
-    if (!onlyWorkspaceFileSteps(acted)) return null;
-    return { reason: 'nothing_built', detail: `the requested file was not created (${attempt.failureReason!.replace(/^Partly done: still /, '').slice(0, 200)})`, toolsRun: toolsRunBy(db, attemptId) };
+    // Only a failure of the model itself. What a rule about words or a status line says ("nothing was built", "the reply says it was not
+    // done", a file still missing) is told to the person and costs no second model: a perfect answer to "Name three board games" went
+    // through two models for minutes because "game" was read as an order (live 2026-12-23).
+    const failed = MODEL_FAILED[meta.reason ?? ''];
+    return failed ? { ...failed, toolsRun } : null;
   }
   // Build 242: a load the GPU could not take (Build 241's outcome words in the reason) is also a failure escalation decides
   // on; the cause gate in maybeEscalate then steps down (Auto) or reports, never up. Only with measured routing 'on':
@@ -701,6 +693,11 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
       });
       return undefined;
     }
+    // A mission step whose model the person picked: it ends with its own reason. No other model, local or on another engine, and no cloud offer.
+    if (modelIsFixedByMission(db, attemptId)) {
+      deps.mutate(() => recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: 'escalation_skipped_picked_model', actor: deps.actor, metadata: { model: context.selectedModel, why: why.reason } }));
+      return undefined;
+    }
     const chain = chainOf(db, attempt);
     const stepsOf = () => chain.slice().reverse().map((a) => ({ model: getAttemptContext(db, a.id).selectedModel, why: unfinishedTurnOf(db, a.id, deps.isMutatingTool, routingMode) }))
       .filter((s): s is { model: string; why: UnfinishedTurn } => Boolean(s.why));
@@ -838,4 +835,19 @@ export async function nextStrongerLocalModel(
     gpuBudgetBytes: gpuBudgetBytes((await detectGpuAsync())?.totalVramMb),
   });
   return plan.kind === 'escalate' ? plan.model : null;
+}
+
+/**
+ * The same step failed twice and never worked, for a reason the model could have avoided: not the form of the call (that has its own
+ * repair), not a permission, not something this PC lacks. Only when nothing was done yet, so another model repeats nothing.
+ */
+export function stepFailedTwice(calls: ReadonlyArray<{ tool: string; status: string; text: string }>): boolean {
+  if (calls.some((c) => c.status === 'completed' && isConsequentialTool(c.tool) && !/^(?:update_task_outcome|update_plan|request_tools)$/.test(c.tool))) return false;
+  const count = new Map<string, number>();
+  for (const c of calls) {
+    if (c.status === 'completed') { count.delete(c.tool); continue; }
+    if (c.tool === 'progress_guard' || REFUSED_PATTERN.test(c.text) || argumentsWereTheProblem(c.text) || /^Tool \S+ not found|\bnot found\b|\bno such\b|does not exist/i.test(c.text) || ENVIRONMENT_FAILURE.test(c.text)) continue;
+    count.set(c.tool, (count.get(c.tool) ?? 0) + 1);
+  }
+  return [...count.values()].some((n) => n >= 2);
 }

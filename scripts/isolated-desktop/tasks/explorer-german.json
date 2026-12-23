@@ -1,0 +1,74 @@
+{
+  "name": "explorer-german",
+  "kind": "scripted",
+  "language": "as-is",
+  "timeLimitS": 240,
+  "request": "In File Explorer, open the folder inbox in {{workspace}} and rename a.txt to b.txt.",
+  "files": {
+    "inbox/a.txt": "hello"
+  },
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "explorer",
+          "folder": "{{workspace}}"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "explorer",
+          "steps": [
+            {
+              "action": "open_folder",
+              "text": "{{workspace}}\\inbox"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "explorer",
+          "steps": [
+            {
+              "action": "rename",
+              "name": "a.txt",
+              "text": "b.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "a.txt is now called b.txt."
+    }
+  ],
+  "check": [
+    {
+      "tree": [
+        "inbox/b.txt"
+      ]
+    },
+    {
+      "file": "inbox/b.txt",
+      "equals": "hello"
+    }
+  ]
+}

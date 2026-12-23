@@ -136,7 +136,7 @@ describe('status shortcut boundary: filesystem questions are never Pandesh Gmail
   it('a folder question the model answers without reading is corrected, not left as a completed answer', async () => {
     const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'liar' });
     const t = await turn(conv.id, 'How many files are in the liar folder?');
-    expect(t.result.reply).toMatch(/Correction: nothing was read from the disk/);
+    expect(t.result.reply).toMatch(/^\*\*PARTLY DONE[\s\S]*nothing was read from the disk/);
     expect(t.events).toContain('disk_observation_missing');
   });
 
@@ -164,7 +164,7 @@ describe('status shortcut boundary: filesystem questions are never Pandesh Gmail
     const t = await turn(conv.id, 'How many files are in the rw/outbox folder?');
     expect(t.events).not.toContain('assistant_status_answered');
     expect(t.events).toContain('disk_observation_missing');
-    expect(t.result.reply).toMatch(/Correction: nothing was read/);
+    expect(t.result.reply).toMatch(/nothing was read from the disk/);
   });
 
   it('keeps genuine Gmail progress questions on the recorded-state shortcut (no model, no tool)', async () => {

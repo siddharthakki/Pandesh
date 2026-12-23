@@ -19,6 +19,7 @@ import { resolvePublicWebUrl } from '../runtime/browserHostPolicy';
 import { wholePcReadable } from '../runtime/wholePcRead';
 import { canonicalPathSpelling, classifyWorkspaceCommand, commandTokens, folderAutoRefusal, isProjectLocalInstall, outsideReadablePc, shadowedInWorkspace, underPath } from './permissionModes';
 import { classifyPrivacy } from './operatorPlan';
+import { isOwnPictureFolder, newPictureCopy, PICTURE_COPY_TOOLS } from './pictureCopies';
 
 export interface BoundFile { path: string; sha256: string }
 export type FullAccessVerdict =
@@ -406,7 +407,7 @@ const PUBLIC_SEARCH: ReadonlySet<string> = new Set(['web_research', 'governed_re
 /** For the prompt and the settings page; the tests check that every tool here is really covered and the rest is not. */
 export const FULL_ACCESS_TOOLS: readonly string[] = [
   'write_file', 'move_file', 'copy_file', 'run_checks', 'run_command', 'request_search_permission', 'open_app',
-  'browser_open_site', 'browser_decline_cookies', ...PUBLIC_SEARCH, ...SCREEN_LOOKS, ...LOCAL_MAKERS, ...DOCUMENT_MAKERS,
+  'browser_open_site', 'browser_decline_cookies', ...PUBLIC_SEARCH, ...SCREEN_LOOKS, ...LOCAL_MAKERS, ...DOCUMENT_MAKERS, ...PICTURE_COPY_TOOLS,
 ];
 
 function place(p: unknown, base: string | null, what: string): { full: string } | { refused: FullAccessVerdict } {
@@ -481,6 +482,13 @@ export function fullAccessVerdict(input: { toolName: string; arguments: Record<s
       if ('refused' in target) return target.refused;
     }
     return yes('made on this PC, opened in the Workshop');
+  }
+  if (PICTURE_COPY_TOOLS.has(toolName)) {
+    const file = newPictureCopy(args);
+    if (!file) return no('it is not settled which new file would be made');
+    if (isOwnPictureFolder(file)) return yes('a changed copy of a picture, kept in Pandesh\'s own picture folder');
+    const target = place(file, null, 'the new picture');
+    return 'refused' in target ? target.refused : yes(`a changed copy of a picture: ${target.full}`);
   }
   if (DOCUMENT_MAKERS.has(toolName)) {
     const output = args.output ?? (typeof args.source === 'string' ? args.source.replace(/\.[^.\\/]+$/, '.pdf') : undefined);

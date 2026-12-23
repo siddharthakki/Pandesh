@@ -11,6 +11,8 @@ export interface Exercise {
   literals: string[];
   setup(folder: string): void;
   check(folder: string): ExerciseCheck;
+  /** What was done wrong, in general words without a particular of the draw: for the lesson writer after a training task. Decides nothing. */
+  missed?(folder: string): string[];
 }
 export interface ExerciseFamily {
   id: string;

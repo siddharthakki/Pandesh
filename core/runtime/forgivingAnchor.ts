@@ -2,18 +2,22 @@
  * Second tries for an anchored edit whose find text is not in the file character for character.
  *
  * A local model often quotes the right place slightly wrong: stray spaces at line ends, another indentation, or \n written
- * as two characters. Each try here forgives only HOW the text was quoted, never which words it has, and is accepted only
- * when exactly one place matches. Only the matched region changes; every other byte of the file stays.
+ * as two characters, a space inside a tag, "..." for „…“. Each try here forgives only HOW the text was quoted, never which words it has,
+ * and is accepted only when exactly one place matches. Only the matched region changes; every other byte of the file stays.
  */
 
+import { findIgnoringTagSpaces } from '../shared/tagSpaces';
+
 /** How the find text matched: character for character, or with one kind of difference in the quoting. */
-export type AnchorMatchKind = 'exact' | 'line_ends' | 'indentation' | 'escapes';
+export type AnchorMatchKind = 'exact' | 'line_ends' | 'indentation' | 'escapes' | 'tag_spaces' | 'typography';
 
 /** A few words for the model when the file did not say what it quoted; empty for an exact match. */
 export function quotedTextNote(matched: AnchorMatchKind): string {
   if (matched === 'line_ends') return ' (The quoted text differed from the file in spaces at line ends or in line ends.)';
   if (matched === 'indentation') return ' (The quoted text was indented differently from the file; the new text was indented like the file.)';
-  if (matched === 'escapes') return ' (The quoted text had \\n, \\t or \\" written out; they were read as the characters.)';
+  if (matched === 'escapes') return ' (The quoted text had \\n, \\t, \\" or \\> written out, or its last sign wrong; they were read as the characters.)';
+  if (matched === 'tag_spaces') return ' (The quoted text differed from the file in spaces inside a tag.)';
+  if (matched === 'typography') return ' (The file has other quotes, dashes or spaces there than the quoted text, for example „…“ or a no-break space.)';
   return '';
 }
 
@@ -148,9 +152,16 @@ function reindent(replace: string, shift: Shift, realRests: string[], lines: Lin
   return out;
 }
 
-/** Try 2: whole lines whose words are the same and whose indentation differs by one amount for all of them. */
-function ignoringIndentation(lines: Line[], find: string, replace: string): Tried {
+/**
+ * Try 2: whole lines whose words are the same and whose indentation differs by one amount for all of them.
+ * With `firstBegins` the quote begins at the first word of its first line ("let a = 1;\n      let b = 2;"), as a model quotes a place
+ * most often: that line says nothing about the indentation, the lines below it do.
+ */
+function ignoringIndentation(lines: Line[], find: string, replace: string, firstBegins = false): Tried {
   const quoted = find.split(/\r?\n/);
+  if (firstBegins && (indentOf(quoted[0]) || !quoted[0].trim() || !quoted.slice(1).some((l) => l.trim() && indentOf(l)))) return [];
+  const [first, ...below] = replace.split(/\r?\n/);
+  if (firstBegins && indentOf(first)) return [];
   const wantsEol = quoted.length > 1 && quoted[quoted.length - 1] === '';
   if (wantsEol) quoted.pop();
   if (!quoted.some((l) => l.trim())) return [];
@@ -161,19 +172,20 @@ function ignoringIndentation(lines: Line[], find: string, replace: string): Trie
     const same = quoted.every((line, j) => {
       const real = lines[i + j].body;
       if (!line.trim() || !real.trim()) return !line.trim() && !real.trim();
-      q.push(indentOf(line));
-      r.push(indentOf(real));
+      if (!firstBegins || j > 0) { q.push(indentOf(line)); r.push(indentOf(real)); }
       return trimLineEnd(line.slice(indentOf(line).length)) === trimLineEnd(real.slice(indentOf(real).length));
     });
     const last = lines[i + quoted.length - 1];
     if (!same || (wantsEol && !last.eol)) continue;
     const shift = indentShift(q, r);
     if (!shift) continue;
-    const moved = reindent(replace, shift, r.map((x) => x.slice(shift.B.length)), lines);
+    const rests = r.map((x) => x.slice(shift.B.length));
+    const under = firstBegins && below.length ? reindent(below.join('\n'), shift, rests, lines) : [];
+    const moved = firstBegins ? under && [first, ...under] : reindent(replace, shift, rests, lines);
     if (!moved) continue;
     const keptSpaces = /[ \t]$/.test(quoted[quoted.length - 1]) ? last.body.length : trimLineEnd(last.body).length;
     found.push({
-      start: lines[i].start,
+      start: lines[i].start + (firstBegins && replace ? indentOf(lines[i].body).length : 0),
       end: last.start + (wantsEol ? last.body.length + last.eol.length : keptSpaces),
       text: moved.join(lines[i].eol || fileEol(lines)),
     });
@@ -212,13 +224,74 @@ function ignoringEscapes(text: string, lines: Line[], find: string, replace: str
   return ignoringLineEnds(text, lines, unescapeText(find), unescapeText(replace));
 }
 
+/** Curly quotes, dashes and special spaces as the plain character they stand for: one for one, so every place in the text stays where it is. */
+const plainTypography = (s: string): string => s
+  .replace(/[\u2018-\u201b]/g, "'")
+  .replace(/[\u201c-\u201f]/g, '"')
+  .replace(/[\u2010-\u2015\u2212]/g, '-')
+  .replace(/[\u00a0\u2000-\u200a\u202f\u205f\u3000]/g, ' ');
+
+/** The new text for a place, with the file's own characters at both ends as far as the new text says the same as the quote. */
+function keepingEnds(real: string, quoted: string, fresh: string): string {
+  const most = Math.min(quoted.length, fresh.length);
+  let front = 0;
+  while (front < most && quoted[front] === fresh[front]) front += 1;
+  let back = 0;
+  while (back < most - front && quoted[quoted.length - 1 - back] === fresh[fresh.length - 1 - back]) back += 1;
+  return real.slice(0, front) + fresh.slice(front, fresh.length - back) + real.slice(real.length - back);
+}
+
+/** Try 5, the last: the text differs only in such characters. What the new text leaves as it was quoted keeps the file's own characters. */
+function ignoringTypography(text: string, find: string, replace: string): Tried {
+  const plain = plainTypography(text);
+  const needle = plainTypography(find);
+  if (plain === text && needle === find) return [];
+  return ignoringLineEnds(plain, linesOf(plain), needle, replace).map((r) => {
+    const real = text.slice(r.start, r.end);
+    const quoted = find.replace(/\r?\n/g, /\r?\n/.exec(real)?.[0] ?? '\n');
+    if (quoted.length !== real.length) return r; // spaces at a line end differ as well: no character stands beside its own
+    const [reals, quotes, fresh] = [real, quoted, r.text].map((s) => s.split('\n'));
+    return { ...r, text: quotes.length === fresh.length ? fresh.map((line, i) => keepingEnds(reals[i], quotes[i], line)).join('\n') : keepingEnds(real, quoted, r.text) };
+  });
+}
+
+/**
+ * "</ul\\>", or a text that ends in "</ul|": in some models' call form the sign that ends a text begins with ">" or "|", and the ">" of a
+ * closing tag right before it comes out wrong. No page has either.
+ */
+const STRAY_TAG_END = /(<\/?[A-Za-z][\w:-]*\s*)\\>|(<\/[A-Za-z][\w:-]*\s*)[|\\](?=\s*$)/g;
+export const withoutStrayTagEnds = (s: string): string => s.replace(STRAY_TAG_END, (_m, a?: string, b?: string) => `${a ?? b}>`);
+
+const net = (s: string, open: RegExp, close: RegExp): number => (s.match(open)?.length ?? 0) - (s.match(close)?.length ?? 0);
+/**
+ * The new text without its last line, when that line only closes something ("</ul>", "}"), stands in the file right behind the place
+ * already, and the new text closes one more than the quoted one: the model went on into the next line. Null when it is as it should be.
+ */
+export function withoutRepeatedEnd(text: string, find: string, replace: string): { replace: string; line: string } | null {
+  const at = text.indexOf(find);
+  if (at < 0 || text.indexOf(find, at + 1) >= 0) return null;
+  const cut = replace.trimEnd().lastIndexOf('\n');
+  const line = replace.slice(cut + 1).trim();
+  const tag = /^<\/([A-Za-z][\w:-]*)\s*>$/.exec(line)?.[1];
+  const bracket = /^([}\])])[;,]?$/.exec(line)?.[1];
+  if (cut < 0 || (!tag && !bracket) || find.trimEnd().endsWith(line)) return null;
+  const behind = text.slice(at + find.length).split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+  if (behind !== line) return null;
+  const [open, close] = tag ? [new RegExp(`<${tag}(?=[\\s>])`, 'gi'), new RegExp(`</${tag}\\s*>`, 'gi')] : [{ '}': /\{/g, ']': /\[/g, ')': /\(/g }[bracket!]!, new RegExp(`\\${bracket}`, 'g')];
+  if (net(find, open, close) - net(replace, open, close) !== 1) return null;
+  return { replace: replace.slice(0, cut).replace(/\r$/, '') + (/\r?\n$/.exec(find)?.[0] ?? ''), line };
+}
+
 /** The tries in order. The first one that finds any place decides: one place is an edit, more than one is ambiguous. */
 export function forgivingAnchoredEdit(text: string, find: string, replace: string): ForgivingResult {
   const lines = linesOf(text);
   const tries: Array<[AnchorMatchKind, () => Tried]> = [
     ['line_ends', () => ignoringLineEnds(text, lines, find, replace)],
     ['indentation', () => ignoringIndentation(lines, find, replace)],
+    ['indentation', () => ignoringIndentation(lines, find, replace, true)],
     ['escapes', () => ignoringEscapes(text, lines, find, replace)],
+    ['tag_spaces', () => findIgnoringTagSpaces(text, find, replace)],
+    ['typography', () => ignoringTypography(text, find, replace)],
   ];
   for (const [matched, attempt] of tries) {
     const found = attempt();
@@ -228,5 +301,8 @@ export function forgivingAnchoredEdit(text: string, find: string, replace: strin
       return { kind: 'found', matched, content: text.slice(0, r.start) + r.text + text.slice(r.end) };
     }
   }
-  return { kind: 'none' };
+  const plain = withoutStrayTagEnds(find);
+  if (plain === find) return { kind: 'none' };
+  const again = forgivingAnchoredEdit(text, plain, withoutStrayTagEnds(replace));
+  return again.kind === 'found' ? { ...again, matched: 'escapes' } : again;
 }

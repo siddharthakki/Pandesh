@@ -60,12 +60,17 @@ const NEUTRAL_TOOL = /^(?:request_tools|calculate|resolve_time|get_system_info)$
 /** Tools by which the model keeps its plan or task record up to date: visible progress, not silent exploration. */
 const PROGRESS_RECORD_TOOL = /^(?:update_plan|declare_execution_plan|update_task_outcome)$/;
 
+/** Text that goes into a file or is looked for in one: another indentation is another call. */
+const EXACT_TEXT = new Set(['find', 'replace', 'content', 'oldText', 'newText']);
+
 /** The same call, however it was spelled: sorted keys, trimmed and whitespace-collapsed strings. */
 export function normalizedSignature(tool: string, args: unknown): string {
+  // A change by find and replace gets its whole new text from Core while it runs: that is not what the model called with.
+  if (args && typeof args === 'object' && typeof (args as Record<string, unknown>).find === 'string') args = { ...(args as Record<string, unknown>), content: undefined };
   const norm = (v: unknown): unknown => {
     if (typeof v === 'string') return v.trim().replace(/\s+/g, ' ');
     if (Array.isArray(v)) return v.map(norm);
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, norm(x)]));
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, x]) => [k, EXACT_TEXT.has(k) && typeof x === 'string' ? x : norm(x)]));
     return v;
   };
   return `${tool.toLowerCase()}:${JSON.stringify(norm(args ?? {}))}`;
@@ -151,7 +156,7 @@ export class ProgressGuard {
   }
 
   /** After a call ran (a call refused before it ran does not reach here). */
-  after(tool: string, args: unknown, result: { failed: boolean; fingerprint?: string }): GuardVerdict {
+  after(tool: string, args: unknown, result: { failed: boolean; fingerprint?: string; heldBack?: boolean; unchanged?: boolean }): GuardVerdict {
     if (this.stopped) return { stop: this.stopped };
     if (NEUTRAL_TOOL.test(tool)) return {};
     if (PROGRESS_RECORD_TOOL.test(tool)) { this.exploration = 0; this.explorationNoted = false; return {}; }
@@ -159,6 +164,10 @@ export class ProgressGuard {
     const isNew = this.fresh.delete(sig);
     const pending = this.pendingRepeats.get(sig) ?? 0;
     if (pending > 0) this.pendingRepeats.set(sig, pending - 1); // this attempt ran: it is counted by its result below
+    // Core held it back to read something first and asked for the same call again: no failure. Repeats of it still count in before().
+    if (result.heldBack) return {};
+    // A write of what is there already moved nothing: what was seen before still holds, and its repeats count in before().
+    if (result.unchanged) return {};
     if (result.failed) {
       const failed = this.remember(this.failures, sig);
       const refused = this.pendingRepeats.get(sig) ?? 0;

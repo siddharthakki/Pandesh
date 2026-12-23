@@ -53,7 +53,8 @@ import { isCredentialFilePath } from '../platform/credentialStore';
 import { confinedLauncherForUse, prepareConfinedFolder } from '../runtime/confinedRunner';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ExecutionGrant } from '../security/types';
-import { publicWebReadsOpen, decidePermission, recordPermissionDecision, sameAuthority, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
+import { canonicalPathSpelling, freezeRequestPermission, publicWebReadsOpen, readOnlyWorkspaceRefusal, underPath, decidePermission, recordPermissionDecision, sameAuthority, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
+import { PICTURE_COPY_TOOLS } from './pictureCopies';
 import { agentScopeForAttempt, allowedMemoryScopes, checkEgress, checkMemoryArguments, checkPathArguments, getAgentDefinition, isToolAllowed, recordScopeRefusal } from './agents';
 import { MEMORY_SCOPE_FILTER_ARG } from './memory';
 import { webStepsNeedPerson, type PublicWebFacts } from './publicWebRead';
@@ -449,11 +450,18 @@ export interface DispatchCapabilityInput {
   actor: string;
   clientId: string;
   signal?: AbortSignal;
+  /** Core-owned: how many characters of a result the turn's model has room for. It only shapes the answer; never part of approvals. */
+  resultRoomChars?: number;
   /** Core-owned: the turn runs on a LOCAL model. Owner 2026-12-18/19: then reading an ordinary file anywhere on the PC
    * (wholePcRead.ts) asks no card. A cloud turn never sets it. HTTP callers never supply it. */
   localModelTurn?: boolean;
   /** Core-owned facts for reading the public web without a card (publicWebRead.ts). HTTP callers never supply it. */
   publicWeb?: PublicWebFacts | null;
+  /** Core-owned: a person asked for this in the Pandesh window itself, outside any turn. The API sets it from the verified host transport;
+   * a client cannot. It counts for the picture tools only, which then follow the permissions in force right now. */
+  personAsksNow?: boolean;
+  /** The folder open in the window when Pandesh may only read it. It can only refuse: no picture tool writes into it. */
+  readOnlyFolder?: string;
   /**
    * Core-computed, proposal-time identity for a consequential mutation (today:
    * `write_file` — see `core/runtime/writeProposal.ts`). Set only by Core's own
@@ -759,10 +767,12 @@ async function executeAndRecord(
     result = await registry.run({ name: input.toolName, arguments: input.arguments }, {
       cwd: policyEnvelope.workspaceRoot,
       signal: controller.signal,
+      ...(input.resultRoomChars ? { resultRoomChars: input.resultRoomChars } : {}),
       // M39: the governed identities this call already has. Core sets them —
       // a caller can never fabricate or widen them.
       correlationId: input.correlationId,
       attemptId,
+      ...(input.scopeIdentity ? { turnAttemptId: input.scopeIdentity } : {}),
       approvalId,
       invocationId: started.id,
       // Read out of the FROZEN approval by the caller below, never from the
@@ -902,15 +912,15 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   // the arguments BEFORE the approval digest is computed (for example the
   // creation time of the process a termination would kill). The approval then
   // binds that fact, and execution can re-verify it.
-  const preparedArguments = await registry.prepare(input.toolName, input.arguments, { correlationId: input.correlationId, ...(input.signal ? { signal: input.signal } : {}) });
+  const preparedArguments = await registry.prepare(input.toolName, input.arguments, { correlationId: input.correlationId, cwd: input.cwd, ...(input.signal ? { signal: input.signal } : {}) });
   if (preparedArguments && preparedArguments !== input.arguments) {
     input = { ...input, arguments: preparedArguments };
   }
 
   // An action that cannot happen (the file to read does not exist) gets no approval card: the model is told at once.
   const envelope = resolveDispatchEnvelope(db, input, attemptId);
-  const impossible = registry.precheck(input.toolName, input.arguments, { cwd: envelope.workspaceRoot });
-  if (impossible) return { outcome: 'denied', attemptId, reason: `${impossible} Nothing was done and no approval was asked.` };
+  const impossible = registry.precheck(input.toolName, input.arguments, { cwd: envelope.workspaceRoot, correlationId: input.correlationId });
+  if (impossible) return { outcome: 'denied', attemptId, reason: /no approval was asked/i.test(impossible) ? impossible : `${impossible} Nothing was done and no approval was asked.` };
 
   // Reading one document inside the folder the user selected is like read_file there: no card (acceptance 507, 129).
   // Owner 2026-12-19 ("reads never ask"): on a local-model turn, reading an ordinary file anywhere on the PC is the same.
@@ -971,13 +981,19 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
 
   // Chat permission mode frozen on the real turn: Plan Only refuses every non-read action here; Auto is applied below,
   // only after every explicit denial has had its say.
+  if (input.readOnlyFolder && PICTURE_COPY_TOOLS.has(input.toolName) && typeof input.arguments.output === 'string' && underPath(canonicalPathSpelling(input.arguments.output), canonicalPathSpelling(input.readOnlyFolder))) {
+    return { outcome: 'denied', attemptId, reason: readOnlyWorkspaceRefusal(input.toolName, input.arguments, null) ?? 'Read-only folder: nothing was changed.' };
+  }
+  const personNow = input.personAsksNow === true && !input.permissionScope && !input.scopeIdentity && PICTURE_COPY_TOOLS.has(input.toolName);
   const permissionInput = {
+    ...(personNow ? { permissionNow: freezeRequestPermission(db, { conversationId: db.get('SELECT id FROM conversations WHERE id = ?', [input.correlationId]) ? input.correlationId : null, clientPolicy: undefined, actor: input.actor, personOrigin: true }).permission } : {}),
     attemptIds: [input.permissionScope, input.scopeIdentity, attemptId],
     toolName: input.toolName,
     arguments: input.arguments,
     mutating: risk !== 'read_only',
     workspaceRoot: envelope.workspaceRoot,
-    localModelTurn: input.localModelTurn === true,
+    // These tools look and draw on this PC only, so a request straight from the window counts as local.
+    localModelTurn: input.localModelTurn === true || personNow,
     publicWeb: input.publicWeb ?? null,
   };
   let permission = decidePermission(db, permissionInput);

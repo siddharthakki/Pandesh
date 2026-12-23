@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { computeSheet, evaluateFormula, writeDocx, writePptx, writeXlsx } from '../runtime/officeDocuments';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
+import { noteRequest } from '../runtime/fileCommit';
 import { groupsForText } from '../runtime/chatToolSelection';
 import type { OfficeJob } from '../runtime/officeCom';
 
@@ -26,6 +27,16 @@ describe('create_office_document tool', () => {
     expect((await a.run(call({ output: 'notes.txt', blocks: [{ type: 'paragraph', text: 'x' }] }), { cwd: dir } as never)).output).toMatch(/\.docx \(Word\), \.xlsx/);
     expect((await a.run(call({ output: path.join(dir, 'deck.pptx') }), { cwd: dir } as never)).output).toMatch(/needs "slides"/);
   }, 30_000);
+
+  it('never replaces a file that was made there after the look, and leaves no empty file behind', async () => {
+    const file = path.join(dir, 'race.xlsx');
+    const args = { output: 'race.xlsx', sheets: [{ name: 'B', rows: [['x']] }], get title() { fs.writeFileSync(file, 'made by the person'); return undefined; } };
+    const r = await a.run(call(args as never), { cwd: dir } as never);
+    expect(r).toMatchObject({ status: 'failed', resultCategory: 'office_exists' });
+    expect(fs.readFileSync(file, 'utf8')).toBe('made by the person');
+    const bad = await a.run(call({ output: 'bad.xlsx', sheets: [{ name: 'a/b:c*?[]', rows: [['x']] }, { name: 'a/b:c*?[]', rows: [['x']] }] }), { cwd: dir } as never);
+    if (bad.status === 'failed') expect(fs.existsSync(path.join(dir, 'bad.xlsx')) && fs.statSync(path.join(dir, 'bad.xlsx')).size === 0).toBe(false);
+  });
 
   it('a deck title no slide carries becomes the first slide (round 2, 2026-12-13)', async () => {
     const r = await a.run(call({ output: 'review.pptx', title: 'Q4 Review', blocks: [{ type: 'heading', level: 1, text: 'Q4 Review' }], slides: [{ title: 'Totals', bullets: ['Total 17.6'] }] }), { cwd: dir } as never);
@@ -154,4 +165,28 @@ describe('Office files Pandesh writes and reads back (Build 256)', () => {
     expect(r.verified).toBe(true);
     expect(r.facts[0]).toMatch(/2 slide/);
   }, 30_000);
+});
+
+describe('a deck whose slides were all given (2026-12-23)', () => {
+  it('is not called partly done because its title stands on no slide', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-title-'));
+    try {
+      noteRequest('deck-title', 'Make a presentation with two slides.', Date.now());
+      const a = createDocumentToolsAdapter({ browserBin: null });
+      const r = await a.run({ id: 't', name: 'create_office_document', arguments: { output: 'trip.pptx', title: 'Trip of class 6b', slides: [{ title: 'Dates', bullets: ['18 May'] }, { title: 'Costs', bullets: ['245 euros'] }] } } as never, { cwd: dir, correlationId: 'deck-title' } as never);
+      expect([r.status, r.output]).toEqual(['succeeded', expect.stringContaining('trip.pptx')]);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe('an edit that does not say which file it means (2026-12-23)', () => {
+  it('makes no new file with only the change in it', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'edit-nothing-'));
+    try {
+      const a = createDocumentToolsAdapter({ browserBin: null });
+      const r = await a.run({ id: 't', name: 'office_app_edit', arguments: { app: 'excel', operations: [{ op: 'set_cell', cell: 'A1', value: 'Holiday Costs' }], output: 'costs_fixed.xlsx', replace_source: true } } as never, { cwd: dir } as never);
+      expect(r.status).toBe('failed'); expect(r.output).toMatch(/no "source" was given and costs_fixed\.xlsx does not exist/);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
 });

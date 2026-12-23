@@ -2,9 +2,8 @@
  * Conversation relevance — the latest user request is authoritative.
  *
  * Durable tasks stay stored and resumable, but they are only offered to the model when the
- * current request clearly refers to them. Prior turns are bounded and, when the request is a
- * new topic, reduced to a short tail so an old answer (a contract table, say) is not available
- * to be echoed back as the answer to an unrelated question.
+ * current request clearly refers to them. Prior turns are bounded by size, never by their number,
+ * and an old answer (a contract table, say) is shortened so that it is not re-delivered whole.
  *
  * Deterministic and request-text-only: no model is consulted.
  */
@@ -92,27 +91,35 @@ export interface ContextTurn {
 
 export interface BoundedContext<T extends ContextTurn> {
   turns: T[];
+  /** Messages the model does not see, oldest first, as they are stored. */
+  left: T[];
   omitted: number;
   /** Earlier assistant replies that were shortened to their opening and closing. */
   shortened: number;
 }
 
-export const MAX_RELEVANT_TURNS = 10;
 export const MAX_TURN_CHARS = 4_000;
 /** An assistant reply before the latest one keeps this much: its opening and its closing (decisions usually come last). */
 export const OLD_REPLY_HEAD_CHARS = 1_000;
 export const OLD_REPLY_TAIL_CHARS = 500;
 export const SHORTENED_MARK = '\n[... earlier answer shortened ...]\n';
 
+/** Stands for an old answer that did not fit, so that question and answer still alternate. */
+export const ANSWER_LEFT_OUT = '[This earlier answer is not shown here.]';
+/** Cut in steps: a cut that moved by one message on every turn would make the model read the whole chat again each time. */
+const CUT_STEP = 8;
+
 /**
- * Bounds the prior turns offered to the model. The last MAX_RELEVANT_TURNS turns are always kept, whatever words the
- * new message uses: a short follow-up ("I only have 15 minutes") continues the conversation, and a word-overlap test
- * cut the topic away from it (2026-12-11, Build 319). The user's own messages are never shortened beyond
+ * Bounds the prior turns offered to the model by `budgetChars` alone, whatever words the new message uses: a short
+ * follow-up ("I only have 15 minutes") continues the conversation, and a word-overlap test cut the topic away from it
+ * (2026-12-11, Build 319). A limit of ten turns lost what the person had said in message 3 although nearly the whole
+ * window was free (2026-12-23). When it does not fit, the oldest answers go first and the person's own messages last;
+ * the last exchange always stays. The user's own messages are never shortened beyond
  * MAX_TURN_CHARS, because they carry the objective and the standing instructions. A long assistant reply before the
  * latest one keeps its opening and closing, so a big table from an earlier topic is not there to be re-delivered whole.
  */
-export function boundConversationContext<T extends ContextTurn>(turns: readonly T[], _requestText: string): BoundedContext<T> {
-  const recent = turns.slice(-MAX_RELEVANT_TURNS);
+export function boundConversationContext<T extends ContextTurn>(turns: readonly T[], budgetChars: number): BoundedContext<T> {
+  const recent = turns;
   const latestReply = recent.map((t) => t.role).lastIndexOf('assistant');
   let shortened = 0;
   const capped = recent.map((t, i) => {
@@ -122,7 +129,56 @@ export function boundConversationContext<T extends ContextTurn>(turns: readonly 
     }
     return t.content.length > MAX_TURN_CHARS ? { ...t, content: `${t.content.slice(0, MAX_TURN_CHARS)}...` } : t;
   });
-  return { turns: capped, omitted: Math.max(0, turns.length - capped.length), shortened };
+  const size = (list: ReadonlyArray<ContextTurn | null>) => list.reduce((n, t) => n + (t ? t.content.length : 0), 0);
+  const kept: Array<T | null> = [...capped]; const gone = new Set<number>();
+  const cut = (indices: number[], drop: (i: number) => void) => {
+    for (let n = 0; n < indices.length && size(kept) > budgetChars; n += CUT_STEP) indices.slice(n, n + CUT_STEP).forEach(drop);
+  };
+  const old = capped.map((_, i) => i).slice(0, Math.max(0, capped.length - 2));
+  cut(old.filter((i) => capped[i].role === 'assistant' && capped[i].content.length > ANSWER_LEFT_OUT.length), (i) => { gone.add(i); kept[i] = { ...capped[i], content: ANSWER_LEFT_OUT }; });
+  // Only now the person's own messages, each with the mark of its answer.
+  cut(old, (i) => { gone.add(i); kept[i] = null; });
+  return { turns: kept.filter((t): t is T => t !== null), left: turns.filter((_, i) => gone.has(i)), omitted: gone.size, shortened };
+}
+
+/** Words for finding something in the chat again, in any language; short and common ones carry nothing. */
+const COMMON = new Set('the and for that this with from have has had was were are you your what when where which who how did does not but can could would should tell told said say about again earlier before mentioned remember know please there here they them then than der die das und ist sind war wie was wer wann welche welcher welches dass mir mich dir dich mein meine dein deine habe hast hat hatte ich wir ihr sie nicht noch auch von mit für auf ein eine einen einem bitte sagen gesagt vorhin'.split(' '));
+const searchWords = (text: string): string[] => [...new Set((text.toLowerCase().normalize('NFC').match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter((w) => !COMMON.has(w)))];
+
+/**
+ * What the part of the chat that is not shown says about `query`: the messages with most of its words, the person's before Pandesh's, in the
+ * order they were written. Empty when none has any of them.
+ */
+export function findInConversation(left: readonly ContextTurn[], query: string, limits: { messages: number; chars: number } = { messages: 4, chars: 1_600 }): Array<{ index: number; role: string; text: string }> {
+  const words = searchWords(query); if (!words.length) return [];
+  const hits = left.map((t, index) => {
+    const have = searchWords(t.content); const n = words.filter((w) => have.some((h) => h === w || (w.length >= 5 && h.length >= 5 && (h.startsWith(w.slice(0, -1)) || w.startsWith(h.slice(0, -1)))))).length;
+    return { index, role: t.role, content: t.content, score: n * 2 + (n && t.role === 'user' ? 1 : 0) };
+  }).filter((h) => h.score > 0).sort((a, b) => b.score - a.score || b.index - a.index).slice(0, limits.messages).sort((a, b) => a.index - b.index);
+  const each = Math.floor(limits.chars / Math.max(1, hits.length));
+  return hits.map((h) => ({ index: h.index, role: h.role, text: h.content.length <= each ? h.content : around(h.content, words, each) }));
+}
+function around(text: string, words: readonly string[], chars: number): string {
+  const low = text.toLowerCase(); const at = Math.min(...words.map((w) => low.indexOf(w)).filter((i) => i >= 0), text.length); const from = Math.max(0, Math.min(at - Math.floor(chars / 3), text.length - chars));
+  return `${from ? '…' : ''}${text.slice(from, from + chars).trim()}…`;
+}
+
+/** "You never told me", "there is no mention of it in our conversation", said by a model that did not see all of it. */
+const NEVER_TOLD = /\byou\s+(?:have\s+not|haven['’]t|never|did\s+not|didn['’]t)\s+(?:\w+\s+)?(?:told|tell|mention(?:ed)?|sa(?:y|id)|shared?|given|give|provided?|specif(?:y|ied))\b|\b(?:no|not|nothing|don['’]t|cannot|can['’]t)\b[^.!?\n]{0,30}\b(?:mention(?:ed)?|find|found|sa(?:y|id)|told|information|record|reference|details?|see|stated|discussed)\b[^.!?\n]{0,60}\b(?:in|from|during)\s+(?:our|this|the)\s+(?:\w+\s+)?(?:conversation|chat|messages?)\b|(?<!\p{L})du\s+hast\s+(?:mir\s+)?[^.!?\n]{0,60}(?:nicht|nie|noch\s+nicht|kein\p{L}*)\s+[^.!?\n]{0,40}(?:gesagt|erwähnt|genannt|erzählt|mitgeteilt)|(?:nicht|nichts|kein\p{L}*)[^.!?\n]{0,60}\s(?:in|aus)\s+(?:unsere[rm]|diese[rm])\s+(?:\p{L}+\s+)?(?:gespräch|chat|unterhaltung|verlauf)/iu;
+/**
+ * A long chat is not shown whole, so "you never told me" cannot be known from what was shown. Null when the sentence may stand (all was shown, or
+ * the stored chat was searched); otherwise the reply with what the stored chat says instead.
+ */
+export function correctNeverTold(reply: string, whole: readonly ContextTurn[], omitted: number, requestText: string, searched: boolean): string | null {
+  if (!omitted || searched || !NEVER_TOLD.test(reply)) return null;
+  const german = /(?<!\p{L})(?:du|nicht|unser\p{L}*|habe|ich)(?!\p{L})/iu.test(reply) && !/\b(?:you|the|our)\b/i.test(reply);
+  const found = findInConversation(whole.filter((t) => t.role === 'user'), requestText, { messages: 2, chars: 600 });
+  const said = found.map((h) => `> ${h.text.replace(/\s*\n\s*/g, ' ')}`).join('\n');
+  const plain = german
+    ? said ? `Weiter oben in diesem langen Chat hast du geschrieben:\n\n${said}` : 'Den Anfang dieses langen Chats habe ich nicht mehr vor mir, und die Suche darin hat dazu nichts gefunden. Schreib es mir bitte noch einmal.'
+    : said ? `Earlier in this long chat you wrote:\n\n${said}` : 'I no longer see the beginning of this long chat, and searching it found nothing about this. Please tell me again.';
+  let once = false;
+  return reply.split('\n').map((line) => (NEVER_TOLD.test(line) ? line.split(/(?<=[.!?])\s+/).map((s) => (!NEVER_TOLD.test(s) ? s : once ? '' : ((once = true), plain))).filter(Boolean).join(' ') : line)).join('\n').trim();
 }
 
 const SMALL_TALK = new RegExp(String.raw`^(?:(?:hi|hello|hey|hiya|yo|namaste|good (?:morning|afternoon|evening|night)|(?:many )?thanks(?: a lot| so much)?|thank you(?: so much| very much)?|thx|ty|cheers|ok(?:ay)?|cool|nice|great|awesome|perfect|got it|sounds good|bye|goodbye|see you(?: later)?|how are you(?: doing)?|who are you|what(?:'s| is) your name|what model are you(?: running| using)?|which model are you(?: running| using)?)[\s,.!?]*)+$`, 'i');

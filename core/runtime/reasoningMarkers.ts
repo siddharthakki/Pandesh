@@ -48,6 +48,31 @@ export interface ReasoningFilter {
  */
 const LEAD = 'thought\n';
 
+/**
+ * Gemma opens a reasoning channel (<|channel>thought ... <channel|>) even when it has nothing to reason about, and the server drops both marker tokens:
+ * only the channel's name is left, as the first line of the answer ("thought\nI have started ...", live 2026-12-23). This sits where the server's text
+ * comes in, and acts for those models only. A reply with the closing marker passes unchanged (the filter below drops its reasoning). Without one, the
+ * name goes only when an answer follows that starts like one: a word list or a verse that goes on in small letters is text.
+ */
+export function createEmptyChannelFilter(model: string): { push(delta: string): string; end(acts: boolean): string } {
+  let open = /gemma/i.test(model); let held = '';
+  const release = () => { const text = held; held = ''; open = false; return text; };
+  return {
+    push(delta) {
+      if (!open) return delta;
+      held += delta;
+      return (held.length < LEAD.length ? LEAD.startsWith(held) : held.startsWith(LEAD)) && !held.includes('<channel|>') ? '' : release();
+    },
+    /** `acts`: a tool call follows, so the bare name is all the text there is. */
+    end(acts) {
+      const text = release();
+      if (!text.startsWith(LEAD)) return text;
+      const rest = text.slice(LEAD.length).replace(/^\n+/, '');
+      return (rest ? !/^\p{Ll}/u.test(rest) : acts) ? rest : text;
+    },
+  };
+}
+
 export function createReasoningFilter(): ReasoningFilter {
   let buffer = '';
   let hidden = false;

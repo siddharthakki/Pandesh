@@ -27,7 +27,7 @@ import {
   impactedTestFiles,
   relPosix,
 } from './lib/test-impact.mjs';
-import { runVitest, writeJsonReport } from './lib/vitest-runner.mjs';
+import { runVitest, writeJsonReport, shardOf } from './lib/vitest-runner.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const evidenceRoot = path.join(repoRoot, '.tmp', 'validation');
@@ -155,7 +155,9 @@ async function tierUnit() {
     console.log(`Directly impacted test files: ${selected.length} (governance surface touched: ${impact.governanceTouched ? 'yes' : 'no'})`);
     if (slow.length > 0) console.log(`Deferred to the full tier (slow, >10 s each; KARKEDIKHA_INCLUDE_SLOW=1 runs them): ${slow.join(', ')}`);
   }
-  const typecheckResult = typecheck();
+  const shard = arg('shard', '');
+  if (shard) { const all = selected.length; selected = shardOf(selected, shard); console.log(`Part ${shard}: ${selected.length} of ${all} test files`); }
+  const typecheckResult = hasFlag('no-typecheck') ? { ok: true, durationMs: 0 } : typecheck();
   if (!typecheckResult.ok) {
     const report = { tier: 'unit', ok: false, failedAt: 'typecheck', fingerprint: workspaceFingerprint(), durationMs: Date.now() - started };
     record(report);

@@ -163,6 +163,15 @@ export function isFileChangingShellCommand(command: string): boolean {
   return !segments.every((segment) => VALIDATION_ONLY_COMMAND.test(segment));
 }
 
+/** A command that only checks or only reads, every part of it: `npm test`, `cd app && npx tsc`. Inline code (`node -e`) and redirection are not. */
+export function isCheckOrReadCommand(command: string): boolean {
+  const text = String(command ?? '').trim();
+  if (!text || hasOutputRedirection(text) || /[`]|\$\(/.test(text)) return false;
+  const segments = text.replace(/\d?>&\d/g, ' ').split(/[;|&\n]/).map((segment) => segment.trim()).filter(Boolean);
+  return segments.length > 0 && segments.every((segment) => isNonMutatingShellCommand(segment)
+    || (VALIDATION_ONLY_COMMAND.test(segment) && !/^node\s+(?!--check\b|-c\b)/i.test(segment)));
+}
+
 export interface MutationPolicyVerdict {
   allowed: boolean;
   reason?: string;
@@ -175,7 +184,7 @@ export interface MutationPolicyVerdict {
 const STATE_CHANGING_TOOL_NAMES = new Set([
   'system_kill_process', 'system_start_service', 'system_stop_service', 'system_set_scheduled_task_enabled',
   'connect_network_drive', 'disconnect_network_drive', 'github_comment_on_issue',
-  'memory_remember', 'memory_correct', 'memory_forget', 'memory_resolve_contradiction', 'memory_learning_policy', 'image_generate',
+  'memory_remember', 'memory_correct', 'memory_forget', 'memory_resolve_contradiction', 'memory_learning_policy', 'image_generate', 'picture_remove_background', 'picture_change', 'gmail_save_attachment',
 ]);
 
 /** Informational tools that adapters conservatively classify `consequential`

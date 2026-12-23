@@ -65,7 +65,7 @@ export interface Snapshot {
   running: boolean;
   awaitingApproval: boolean;
   pendingApproval: ApprovalCard | null;
-  pendingImageApproval?: { approvalId: string; presentation: Record<string, unknown> | null; request?: { prompt: string } } | null;
+  pendingImageApproval?: { approvalId: string; presentation: Record<string, unknown> | null; request?: { prompt: string; toolName?: string } } | null;
   pendingWeatherApproval?: { approvalId: string; presentation: Record<string, unknown> | null } | null;
   workspaceActivities: WorkspaceActivity[];
   lastTurnOutcome: 'completed' | 'failed' | 'cancelled' | null;

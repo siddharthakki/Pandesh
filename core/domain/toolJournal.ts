@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { redactSecrets } from '../security/securityJournal';
 import { projectEventArguments } from './eventArguments';
+import { cutKeepingBlock } from '../runtime/untrustedBlock';
 
 /**
  * Tool execution journal: Core's durable, structured record of what each tool call actually did, keyed by the tool
@@ -103,7 +104,7 @@ export function classifyEffect(toolName: string): JournalEffect {
   const t = toolName.toLowerCase();
   if (/undo|revert|restore/.test(t)) return 'undone';
   if (/^(?:move_file|update_|edit_|apply_|dismiss_|cancel_|delete_|memory_correct|memory_forget|routine_control|system_(?:stop|start|kill|set)_|port_stop|port_cleanup|scout_(?:pause|remove)|dev_story_(?:approve|reassign|retry)|household_obligation_update|advance_wish|update_wish)|_apply(?:_plan)?$|_update(?:_event)?$|_delete(?:_event)?$/.test(t)) return 'modified';
-  if (/^(?:create_|copy_file|add_task|write_file|schedule_task|routine_create|propose_|export_|image_generate|video_generate|comfyui_generate|media_create|media_download|download_file|build_wish|scout_add|delegate_to|dev_stories_plan|dev_stories_dispatch|declare_execution_plan|memory_remember|send_to_phone|revenue_record|wish_create|wish_order|wish_record|record_wish|wish_prepare|port_allocate|gmail_create_|gmail_plan_changes|calendar_(?:create|draft)_|pc_organize_scan|household_scan|print_test_page|jugaad_send|ollama_pull|connect_network_drive)/.test(t)) return 'created';
+  if (/^(?:create_|copy_file|add_task|write_file|schedule_task|routine_create|propose_|export_|image_generate|picture_|video_generate|comfyui_generate|media_create|media_download|download_file|build_wish|scout_add|delegate_to|dev_stories_plan|dev_stories_dispatch|declare_execution_plan|memory_remember|send_to_phone|revenue_record|wish_create|wish_order|wish_record|record_wish|wish_prepare|port_allocate|gmail_create_|gmail_plan_changes|calendar_(?:create|draft)_|pc_organize_scan|household_scan|print_test_page|jugaad_send|ollama_pull|connect_network_drive)/.test(t)) return 'created';
   if (/^(?:read|list|get|search|find|recall|inspect|personal_overview|document_|browser_read|governed_research|web_research|software_updates|listening_ports|system_(?:list|hardware)|pc_capability|pc_organize_plan|execution_plan_status|wish_status|routine_list|dev_stories_status|scout_list|resolve_time|calculate|memory_(?:recall|export|impact)|household_obligations|github_read|calendar_list|calendar_check|gmail_(?:search|read|analyze|task_status))/.test(t)) return 'read';
   return 'other';
 }
@@ -551,6 +552,11 @@ export function clarificationQuestion(res: Extract<ReferenceResolution, { status
 export interface JournalContextOptions {
   message: string;
   excludeAttemptId?: string;
+  /**
+   * Earlier rounds of this same request (keepGoing.ts). Their work is shown, but "that" and "it" in the message were written
+   * before it existed and never mean it: without this, a further round asked "which one do you mean?" about its own files.
+   */
+  sameRequestAttemptIds?: readonly string[];
   /** False when the turn's model is not local: private results are then referenced by id only. */
   localModel: boolean;
   maxChars?: number;
@@ -565,7 +571,8 @@ export interface JournalContext {
 export function buildJournalContext(db: CoreDatabase, scope: JournalScope, options: JournalContextOptions): JournalContext {
   backfillConversationJournal(db, scope.conversationId);
   const entries = listConversationEntries(db, scope, { excludeAttemptId: options.excludeAttemptId });
-  const resolution = resolveReference(options.message, entries, foreignIdsInMessage(db, options.message, scope));
+  const own = new Set(options.sameRequestAttemptIds ?? []);
+  const resolution = resolveReference(options.message, own.size ? entries.filter((e) => !own.has(e.attemptId)) : entries, foreignIdsInMessage(db, options.message, scope));
   if (!entries.length && resolution.status !== 'inaccessible') return { section: '', resolution, entries: 0 };
   const maxChars = options.maxChars ?? 4_500;
   const show = (e: JournalEntry) => e.sensitivity === 'private' && !options.localModel ? '[private result: content withheld from a non-local model]' : e.summary;
@@ -614,20 +621,30 @@ export function buildJournalContext(db: CoreDatabase, scope: JournalScope, optio
 }
 
 /** The `recall_execution` tool: complete persisted records, only from this conversation and agent. */
-export function recallJournal(db: CoreDatabase, scope: JournalScope, query: string, options: { localModel: boolean; maxChars?: number }): { ok: boolean; text: string } {
+export function recallJournal(db: CoreDatabase, scope: JournalScope, query: string, options: { localModel: boolean; maxChars?: number; from?: number }): { ok: boolean; text: string } {
   const q = String(query ?? '').trim();
   if (!q) return { ok: false, text: 'Give a record id (tinv_…), an item id, or a file path.' };
   backfillConversationJournal(db, scope.conversationId);
   const entries = listConversationEntries(db, scope);
-  const matches = entries.filter((e) => e.invocationId === q || e.refs.some((r) => r.id === q || (r.kind === 'document' || r.kind === 'file') && path.basename(r.id).toLowerCase() === q.toLowerCase()) || e.artifactIds.includes(q));
+  // The start of a record id is enough: the record of a compacted turn (contextKeeper.ts) shows ids shortened.
+  const matches = entries.filter((e) => e.invocationId === q || (q.length >= 13 && q.startsWith('tinv_') && e.invocationId.startsWith(q)) || e.refs.some((r) => r.id === q || (r.kind === 'document' || r.kind === 'file') && path.basename(r.id).toLowerCase() === q.toLowerCase()) || e.artifactIds.includes(q));
   if (!matches.length) {
     const elsewhere = (() => { try { return db.get('SELECT 1 FROM tool_execution_journal WHERE invocationId = ? OR refsJson LIKE ? LIMIT 1', [q, `%${q}%`]); } catch { return null; } })();
     return { ok: false, text: elsewhere ? `NOT ACCESSIBLE: ${q} belongs to another conversation or agent. It cannot be used here.` : `No record of ${q} in this conversation.` };
   }
   const max = options.maxChars ?? 12_000;
+  const from = Math.max(0, Math.floor(Number(options.from) || 0));
+  if (from > 0) {
+    // The rest of one long result, from the place where the model's view of it was cut.
+    const e = matches[matches.length - 1];
+    if (e.sensitivity === 'private' && !options.localModel) return { ok: true, text: '[private result withheld from a non-local model]' };
+    if (from >= e.resultText.length) return { ok: false, text: `RECORD ${e.invocationId} has ${e.resultText.length} characters; there is nothing from ${from} on.` };
+    const end = Math.min(e.resultText.length, from + max - 200);
+    return { ok: true, text: `RECORD ${e.invocationId}: ${e.toolName}, characters ${from} to ${end} of ${e.resultText.length}${end < e.resultText.length ? ` (go on with "from": ${end})` : ' (the end)'}\n${cutKeepingBlock(e.resultText, from, end)}` };
+  }
   const out = matches.slice(-4).map((e) => {
     const body = e.sensitivity === 'private' && !options.localModel ? '[private result withheld from a non-local model]' : e.resultText;
     return `RECORD ${e.invocationId}: ${e.toolName} ${e.status} at ${e.endedAt}\nargs: ${safeJson(e.args).slice(0, 600)}\nrefs: ${e.refs.map((r) => `${r.role} ${r.kind} ${r.id}`).join(', ') || 'none'}\nresult:\n${body}`;
   }).join('\n\n');
-  return { ok: true, text: out.length > max ? `${out.slice(0, max)}\n[…truncated]` : out };
+  return { ok: true, text: out.length > max ? `${cutKeepingBlock(out, 0, max)}\n[…truncated: the first ${max} of ${out.length} characters]` : out };
 }

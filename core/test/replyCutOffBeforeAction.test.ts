@@ -94,12 +94,8 @@ describe('the reply itself', () => {
 
 describe('the engine uses them', () => {
   const engine = fs.readFileSync(path.join(__dirname, '../runtime/piAgentEngine.ts'), 'utf8');
-  it('retries a call that was cut off while writing, but never one that already issued a tool call', () => {
-    expect(engine).toContain("&& !(failedCall.content || []).some((c: any) => c.type === 'toolCall')");
-    expect(engine).toContain('partialChars:');
-  });
-  it('continues a reply that ends on a colon, and records an unfinished turn from the record or the failed call', () => {
-    expect(engine).toContain('if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {');
+  // A failed model call that is tried again: modelRetry.test.ts, with the real loop.
+  it('records an unfinished turn from the record or the failed call', () => {
     expect(engine).toContain("nothingMade: (buildWanted || stillInProgress) && !producedSomething,");
     expect(engine).toContain(": stillInProgress && !isQuestion && !producedSomething ? 'nothing_built'");
     expect(engine).toContain(": replyCutOff && !producedSomething ? 'reply_cut_off'");
@@ -110,6 +106,6 @@ describe('the engine uses them', () => {
     const read = (f: string) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
     expect(read('domain/resultStatus.ts')).toContain("meta.reason === 'reply_cut_off' ? 'the model stopped before finishing its reply");
     expect(read('domain/taskOutcomes.ts')).toContain("=== 'reply_cut_off' ? 'the model stopped before finishing its reply");
-    expect(read('runtime/escalation.ts')).toContain("meta.reason === 'reply_cut_off'");
+    expect(read('runtime/escalation.ts')).toContain("reply_cut_off: { reason: 'no_reply'");
   });
 });

@@ -18,7 +18,8 @@ import {
   createMission, getMission, interruptRunningMissionsOnBoot, listMissions, missionsToResumeOnBoot, reopenMission, reportInterruptedMissions, requestMissionCancel, restoreAutoResume,
   updateMission, updateMissionStep, MISSION_FILE_GRANT_HOURS, MAX_AUTO_RESUMES,
 } from '../domain/missions';
-import { decidePermission, missionGrantFolder, MISSION_FILE_TOOLS } from '../domain/permissionModes';
+import { decidePermission, missionGrantFolder, MISSION_FILE_TOOLS, NEW_DOCUMENTS_LINE, newDocumentsIn } from '../domain/permissionModes';
+import { askToRenewFiles } from '../domain/missionRenewal';
 import { MissionRunner, resultsForStep } from '../runtime/missionRunner';
 import { buildMissionTools } from '../runtime/missionTools';
 
@@ -108,6 +109,64 @@ describe('what the mission file permission covers', () => {
       expect(d, tool).toMatchObject({ decision: 'auto_authorize', category: 'mission_files', authorizationId: s.approvalId });
     }
     for (const tool of calls.map((c) => c[0])) expect(MISSION_FILE_TOOLS.has(tool)).toBe(true);
+  });
+
+  it('covers a later try of the same item, and no other attempt', () => {
+    const s = setup();
+    const request = db.get<{ requestId: string }>('SELECT requestId FROM attempts WHERE id = ?', [s.child])!.requestId;
+    const again = (id: string, requestId: string) => db.run("INSERT INTO attempts (id, requestId, predecessorAttemptId, kind, status, createdAt, updatedAt, revision) SELECT ?, ?, id, kind, 'running', createdAt, updatedAt, 1 FROM attempts WHERE id = ?", [id, requestId, s.child]);
+    again('att_second_try', request);
+    expect(decide('att_second_try', 'authorize_mission', { digest: 'sha256:x', firstFile: 'a.csv' }, {}, s.folder)).toMatchObject({ decision: 'auto_authorize', category: 'mission_files', authorizationId: s.approvalId });
+    expect(decide('att_second_try', 'write_file', { path: path.join(dir, 'x.txt'), content: 'x' }, {}, s.folder).decision).toBe('review');
+    expect(decide('att_second_try', 'run_command', { command: 'npm test' }, {}, s.folder).decision).not.toBe('auto_authorize');
+    expect(decide(lead('another task').attemptId, 'write_file', { path: 'a.txt', content: 'x' }, {}, s.folder).decision).toBe('review');
+    updateMissionStep(db, s.stepId, { status: 'succeeded' });
+    expect(decide('att_second_try', 'write_file', { path: 'a.txt', content: 'x' }, {}, s.folder).decision).toBe('review');
+  });
+
+  describe('new Office and PDF files (the owner\'s yes of 2026-12-23)', () => {
+    /** The permission as it is given since then: the card said it. */
+    const allowed = () => { const s = setup(); db.run('UPDATE approvals SET summary = ? WHERE id = ?', [JSON.stringify({ toolName: 'mission_start', ...newDocumentsIn(`... ${NEW_DOCUMENTS_LINE}`) }), s.approvalId]); return s; };
+    const make = (s: ReturnType<typeof setup>, output: string, over: Record<string, unknown> = {}, tool = 'create_office_document') => decide(s.child, tool, { output, sheets: [], ...over }, {}, s.folder);
+
+    it('are made without a card each, inside the folder', () => {
+      const s = allowed();
+      for (const f of ['a.xlsx', 'b.docx', 'reports/new/c.pptx', path.join(s.folder, 'd.xlsx')]) expect(make(s, f), f).toMatchObject({ decision: 'auto_authorize', category: 'mission_files', authorizationId: s.approvalId });
+      expect(make(s, path.join(s.folder, 'e.pdf'), { source: path.join(s.folder, 'notes.md') }, 'export_document_pdf').decision).toBe('auto_authorize');
+    });
+
+    it('still ask when the file is there, is to be replaced, has macros, or another tool changes one', () => {
+      const s = allowed(); fs.writeFileSync(path.join(s.folder, 'there.xlsx'), 'x');
+      expect(make(s, 'there.xlsx').decision).toBe('review'); expect(make(s, 'THERE.XLSX').decision).toBe('review');
+      expect(make(s, 'new.xlsx', { overwrite: true }).decision).toBe('review');
+      for (const f of ['m.xlsm', 'm.docm', 'm.pptm', 'm.exe', 'm', '']) expect(make(s, f).decision, f).toBe('review');
+      expect(make(s, 'x.pdf').decision).toBe('review'); expect(make(s, path.join(s.folder, 'x.xlsx'), {}, 'export_document_pdf').decision).toBe('review');
+      for (const args of [{ source: 'there.xlsx', output: 'copy.xlsx' }, { source: 'there.xlsx', replace_source: true }, { app: 'word', output: 'w.docx' }]) expect(make(s, 'copy.xlsx', args, 'office_app_edit').decision).toBe('review');
+    });
+
+    it('still ask outside the folder, through a link, and for a source from elsewhere', () => {
+      const s = allowed(); const other = path.join(dir, 'other'); fs.mkdirSync(other); fs.mkdirSync(path.join(s.folder, 'real'));
+      fs.symlinkSync(other, path.join(s.folder, 'out'), 'junction'); fs.symlinkSync(path.join(s.folder, 'real'), path.join(s.folder, 'in'), 'junction'); fs.symlinkSync(path.join(dir, 'nowhere'), path.join(s.folder, 'dead.xlsx'), 'junction');
+      for (const f of [path.join(other, 'a.xlsx'), '../a.xlsx', 'out/a.xlsx', 'in/a.xlsx', 'dead.xlsx', path.join(dir, 'work-evil', 'a.xlsx')]) expect(make(s, f).decision, f).toBe('review');
+      expect(make(s, path.join(s.folder, 'e.pdf'), { source: path.join(other, 'private.md') }, 'export_document_pdf').decision).toBe('review');
+    });
+
+    it('still ask under a permission from before, one the person did not give, and in another chat', () => {
+      const old = setup(); expect(make(old, 'a.xlsx').decision).toBe('review'); expect(decide(old.child, 'write_file', { path: 'a.txt', content: 'x' }, {}, old.folder).decision).toBe('auto_authorize');
+      const s = allowed(); expect(decide(lead('another task').attemptId, 'create_office_document', { output: 'a.xlsx' }, {}, s.folder).decision).toBe('review');
+      updateMission(db, old.m.id, { status: 'cancelled' }); updateMission(db, s.m.id, { status: 'cancelled' });
+      for (const approval of ['rejected', 'core', 'pending', 'none'] as const) { const x = setup({ name: approval, approval }); if (x.approvalId) db.run('UPDATE approvals SET summary = ? WHERE id = ?', [JSON.stringify({ newDocuments: true }), x.approvalId]); expect(make(x, 'a.xlsx').decision, approval).toBe('review'); updateMission(db, x.m.id, { status: 'cancelled' }); }
+    });
+
+    it.each(['completed', 'failed', 'cancelled', 'paused'] as const)('still ask when the mission is %s', (status) => {
+      const s = allowed(); updateMission(db, s.m.id, { status }); expect(make(s, 'a.xlsx').decision).toBe('review');
+    });
+
+    it('another day of the permission holds them only when the first card did, and its card says so', () => {
+      const card = (s: ReturnType<typeof setup>) => JSON.parse(db.get<{ s: string }>('SELECT summary AS s FROM approvals WHERE id = ?', [askToRenewFiles(db, getMission(db, s.m.id), 'One more day?')])!.s) as Record<string, unknown>;
+      expect(card(allowed())).toMatchObject({ newDocuments: true, cardText: `One more day?\n${NEW_DOCUMENTS_LINE}` });
+      const old = card(setup()); expect(old.newDocuments).toBeUndefined(); expect(old.cardText).toBe('One more day?');
+    });
   });
 
   it('never covers a command, a check run, a validation or a page inspection', () => {
@@ -298,6 +357,7 @@ describe('the one card at mission start', () => {
     expect(t.asks[0].folder).toBe(real);
     expect(t.asks[0].card).toContain(real);
     expect(t.asks[0].card).toContain('24 hours');
+    expect(t.asks[0].card).toContain('They may also create new Office and PDF files there; changing or replacing one that exists still asks.');
     expect(t.asks[0].card).toContain('running commands');
     expect(m.fileGrantApprovalId).toMatch(/^appr_/);
     expect(approvalDecidedByPerson(db, m.fileGrantApprovalId!)).toBe(true);

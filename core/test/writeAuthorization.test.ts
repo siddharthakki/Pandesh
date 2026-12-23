@@ -103,6 +103,8 @@ async function turn(text: string, options: { workspace?: string | null; access?:
 }
 
 const write = (filePath: string, content = 'export const ok = true;\n'): ScriptedReply => ({ tool: { name: 'write_file', args: { filePath, content } } });
+/** A whole rewrite of a file that exists needs its text to have been read (2026-12-23; rewriteNeedsRead.test.ts). */
+const read = (filePath: string): ScriptedReply => ({ tool: { name: 'read_file', args: { filePath } } });
 
 function writeEvents(attemptId: string) {
   return db.all<{ eventType: string; metadata: string }>(
@@ -186,7 +188,7 @@ describe('DRV-010: an existing file is never silently overwritten under a folder
   it('an existing file requires a per-file approval card (not silent auto-authorize)', async () => {
     human(() => 'approved');
     fs.writeFileSync(path.join(ws, 'test_document.txt'), original);
-    steps = [write('test_document.txt', '93')];
+    steps = [read('test_document.txt'), write('test_document.txt', '93')];
     const { attemptId } = await turn('Rename the selected test file.');
     // A per-file write_file card was shown: the overwrite was not silent.
     expect(asked).toContain('write_file');
@@ -196,20 +198,20 @@ describe('DRV-010: an existing file is never silently overwritten under a folder
   }, 60_000);
 
   // Filename occurrence in the request is NOT authorization (reviewer examples).
-  it('"Do not change report.txt" still requires per-file approval', async () => {
+  it('"Do not change report.txt" is not even asked about: the file stays as it is', async () => {
     human(() => 'approved');
     fs.writeFileSync(path.join(ws, 'report.txt'), 'original report\n');
-    steps = [write('report.txt', 'changed\n')];
+    steps = [read('report.txt'), write('report.txt', 'changed\n')];
     const { attemptId } = await turn('Do not change report.txt.');
-    expect(asked).toContain('write_file');
-    const events = writeEvents(attemptId);
-    expect(events.map((e) => e.authorizationSource)).toContain('human_approval');
+    expect(asked).not.toContain('write_file');
+    expect(writeEvents(attemptId)).toEqual([]);
+    expect(fs.readFileSync(path.join(ws, 'report.txt'), 'utf8')).toBe('original report\n');
   }, 60_000);
 
   it('"Rename report.txt" still requires per-file approval', async () => {
     human(() => 'approved');
     fs.writeFileSync(path.join(ws, 'report.txt'), 'original report\n');
-    steps = [write('report.txt', 'renamed content\n')];
+    steps = [read('report.txt'), write('report.txt', 'renamed content\n')];
     const { attemptId } = await turn('Rename report.txt.');
     expect(asked).toContain('write_file');
   }, 60_000);
@@ -217,7 +219,7 @@ describe('DRV-010: an existing file is never silently overwritten under a folder
   it('"Compare report.txt with another document" still requires per-file approval', async () => {
     human(() => 'approved');
     fs.writeFileSync(path.join(ws, 'report.txt'), 'original report\n');
-    steps = [write('report.txt', 'compared\n')];
+    steps = [read('report.txt'), write('report.txt', 'compared\n')];
     const { attemptId } = await turn('Compare report.txt with another document.');
     expect(asked).toContain('write_file');
   }, 60_000);
@@ -418,7 +420,7 @@ describe('an approval for a file that changed while its card was open (micro-tes
       if (tool === 'authorize_mission') fs.writeFileSync(stale, 'edited by the person while the card was open\n');
       return 'approved';
     });
-    steps = [write('stale.txt', 'version 2 from Pandesh\n')];
+    steps = [read('stale.txt'), write('stale.txt', 'version 2 from Pandesh\n')];
     const { attemptId } = await turn('Update stale.txt to version 2');
     expect(asked).toEqual(['authorize_mission']);
     expect(fs.readFileSync(stale, 'utf8')).toBe('edited by the person while the card was open\n');
@@ -434,6 +436,7 @@ describe('an approval for a file that changed while its card was open (micro-tes
     });
     steps = [
       { tool: { name: 'request_search_permission', args: { proposedRoots: [outside], purpose: 'update the report', accessLevel: 'read_only' } } },
+      read(target),
       write(target, '# Report v2\n'),
     ];
     const { attemptId } = await turn('Update the report in that folder', { workspace: null });
@@ -446,7 +449,7 @@ describe('an approval for a file that changed while its card was open (micro-tes
     const target = path.join(ws, 'steady.txt');
     fs.writeFileSync(target, 'version 1\n');
     human(() => 'approved');
-    steps = [write('steady.txt', 'version 2\n')];
+    steps = [read('steady.txt'), write('steady.txt', 'version 2\n')];
     await turn('Update steady.txt');
     expect(fs.readFileSync(target, 'utf8')).toBe('version 2\n');
   }, 60_000);
@@ -582,7 +585,7 @@ describe('write_file names, text style and the written file (Build 326)', () => 
   it('keeps the BOM and CRLF of an existing file on a whole rewrite, and reports the path it wrote', async () => {
     fs.writeFileSync(path.join(ws, 'notes.txt'), '﻿first\r\nsecond\r\n', 'utf8');
     human(() => 'approved');
-    steps = [write(path.join(ws, 'notes.txt'), 'first\nsecond\nthird\n')];
+    steps = [read('notes.txt'), write(path.join(ws, 'notes.txt'), 'first\nsecond\nthird\n')];
     await turn('Add a third line to notes.txt');
     const bytes = fs.readFileSync(path.join(ws, 'notes.txt'));
     expect([...bytes.subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf]);
@@ -595,7 +598,7 @@ describe('write_file names, text style and the written file (Build 326)', () => 
   it('keeps LF in an LF file, and writes a new file exactly as given', async () => {
     fs.writeFileSync(path.join(ws, 'lf.txt'), 'a\nb\n', 'utf8');
     human(() => 'approved');
-    steps = [write('lf.txt', 'a\r\nb\r\nc\r\n'), write('fresh.txt', 'x\r\ny\n')];
+    steps = [read('lf.txt'), write('lf.txt', 'a\r\nb\r\nc\r\n'), write('fresh.txt', 'x\r\ny\n')];
     await turn('Update lf.txt and create fresh.txt');
     expect(fs.readFileSync(path.join(ws, 'lf.txt'), 'utf8')).toBe('a\nb\nc\n');
     expect(fs.readFileSync(path.join(ws, 'fresh.txt'), 'utf8')).toBe('x\r\ny\n');

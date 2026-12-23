@@ -15,6 +15,7 @@ import { getMemoryFact, normalizeMemoryText } from '../domain/memory';
 import { getReminder } from '../domain/everydayTools';
 import { formatZoned, parseClock, resolveTimeExpression, zonedParts } from '../domain/timeResolution';
 import { namedOutputFiles } from './deliverableLedger';
+import { decodeText } from './fileCommit';
 import { withoutPastedData } from './makeIntent';
 import type { CallVerification, VerificationCheck } from './turnOutcome';
 
@@ -96,6 +97,17 @@ export function coversRequest(objective: string, stored: string, extraStop: Read
 }
 
 /**
+ * The request does not say what the reminders should say; it points at where that stands: "a reminder for each action item", "for
+ * the deadlines in notes.txt", "remind me of all of them". Then the person's words cannot be held against the stored title
+ * (2026-12-23: two reminders set right from a file were reported as NOT DONE); the time is still checked.
+ */
+function contentIsElsewhere(sentence: string): boolean {
+  const after = /\b(?:remind(?:er)?s?|remind\s+me)\b([\s\S]*)$/i.exec(sentence)?.[1] ?? '';
+  return /^\s*(?:me\s+)?(?:\w+\s+){0,2}?(?:for|of|about|on|from|to\s+(?:match|cover))\s+(?:(?:each|every|all|both|any)\b|(?:them|these|those|it)\b)/i.test(after)
+    || /^\s*(?:me\s+)?(?:\w+\s+){0,2}?(?:for|of|about|from)\s+(?!to\b)[^.!?]*?\b(?:in|from|listed|mentioned)\s+(?:\S*(?:[\\/]\S|\.[a-z]{2,5}\b)|(?:the|that|this|my)\s+(?:file|list|notes?|e-?mail|mail|document|pdf|page|table|minutes)\b)/i.test(after);
+}
+
+/**
  * What a reminder request asks to be reminded of: its sentence, without the time words. Null when the request names no reminder.
  * Build 257: when the sentence says what to be reminded of with "to <task>" after the reminder words ("Remind me tomorrow at 9
  * to call the dentist", "Check my reminders, then add one for today at 6 pm to water the plants"), the subject is that task,
@@ -104,6 +116,7 @@ export function coversRequest(objective: string, stored: string, extraStop: Read
 export function reminderSubject(requestText: string): string | null {
   const sentence = withoutPastedData(String(requestText ?? '')).split(/(?<=[.!?])\s+|\n+/).find((s) => /\bremind|\breminder/i.test(s));
   if (!sentence) return null;
+  if (contentIsElsewhere(sentence)) return null;
   // A negation right before "to" ("remind me … not to call") stays part of the task, so the polarity check still sees it.
   const m = /\b(?:remind(?:er)?s?|one)\b.*?\b((?:not|never)\s+)?to\s+(.+)$/i.exec(sentence);
   const task = m ? `${m[1] ?? ''}${m[2]}` : '';
@@ -231,7 +244,7 @@ export function fileRoleInRequest(requestText: string | undefined, file: string)
 export function verifyFileWrite(filePath: string, written: string, check?: { syntaxOk?: boolean | null; syntaxProblem?: string | null }, requestText?: string): CallVerification {
   const checks: VerificationCheck[] = [];
   let text: string | null = null;
-  try { text = fs.readFileSync(filePath, 'utf8'); } catch { text = null; }
+  try { text = decodeText(fs.readFileSync(filePath)).text; } catch { text = null; }
   checks.push({ name: 'file_exists', ok: text !== null, detail: filePath });
   if (text === null) return { ok: false, checks, detail: `${filePath} was reported written, but reading it back found no file` };
   checks.push({ name: 'content_as_written', ok: text === written });
@@ -485,6 +498,28 @@ export function xmlText(xml: string): string {
     .replace(/&(#\d+|#x[0-9a-f]+|[a-z]+);/gi, (m, e: string) => HTML_ENTITIES[e.toLowerCase()] ?? (/^#x/i.test(e) ? String.fromCodePoint(parseInt(e.slice(2), 16)) : /^#\d/.test(e) ? String.fromCodePoint(Number(e.slice(1))) : m));
 }
 
+/** Not content: how something is written, where, or a formula (its result is recomputed). */
+const NOT_CONTENT = new Set(['output', 'type', 'level', 'formula', 'overwrite', 'card', 'placeholders', 'columnWidths']);
+/**
+ * Every text a call sent as content, wherever it stands in the arguments and whatever its field is called, one line each and
+ * without the marks of a list or a table. The saved file is compared with these and not with what was left after reading them.
+ */
+export function textsSent(args: unknown, without: readonly string[] = []): string[] {
+  const out: string[] = [];
+  const walk = (v: unknown): void => {
+    if (typeof v === 'string') {
+      if (/^=\s*\S/.test(v)) return;
+      for (const line of v.split(/\r?\n|&#10;/)) {
+        const parts = /^\s*\|.*\|\s*$/.test(line) ? line.split('|').filter((c) => !/^\s*:?-{2,}:?\s*$/.test(c)) : [line.replace(/^\s*(?:[-*•]|\d{1,3}[.)])\s+/, '')];
+        for (const p of parts) if (/[\p{L}\p{N}]/u.test(p)) out.push(p.trim());
+      }
+    } else if (Array.isArray(v)) v.forEach(walk);
+    else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) if (!NOT_CONTENT.has(k) && !without.includes(k)) walk(x);
+  };
+  walk(args);
+  return [...new Set(out)].slice(0, 5_000);
+}
+
 /**
  * After an Office file was saved: open it again as a zip, require the package manifest and the main part, and (when the
  * caller names texts it wrote) require each of them in the saved text. Does not judge whether the file is what the user
@@ -507,14 +542,14 @@ export async function verifyOfficeFile(file: string, expectedTexts: readonly str
   checks.push({ name: 'has_main_part', ok: hasManifest && Boolean(mainXml), detail: main.part });
   if (!hasManifest || !mainXml) return { ok: false, checks, detail: `${file} has no ${main.label} (${main.part}) when read back` };
   if (expectedTexts.length) {
-    const parts = kind === 'docx' ? ['word/document.xml'] : kind === 'pptx' ? Object.keys(zip.files).filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)) : ['docProps/core.xml', 'xl/sharedStrings.xml', ...Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))];
+    const parts = kind === 'docx' ? ['word/document.xml'] : kind === 'pptx' ? Object.keys(zip.files).filter((n) => /^ppt\/(?:slides\/slide|notesSlides\/notesSlide)\d+\.xml$/.test(n)) : ['docProps/core.xml', 'xl/sharedStrings.xml', ...Object.keys(zip.files).filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n))];
     let saved = '';
     for (const p of parts) { const x = await zip.file(p)?.async('string'); if (x) saved += `\n${xmlText(p === 'docProps/core.xml' ? /<dc:title>[\s\S]*?<\/dc:title>/.exec(x)?.[0] ?? '' : x)}`; }
     const key = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
     const haystack = key(saved);
     const missing = expectedTexts.filter((t) => t.trim() && !haystack.includes(key(t)));
     checks.push({ name: 'texts_saved', ok: missing.length === 0, ...(missing.length ? { detail: `${missing.length} missing` } : {}) });
-    if (missing.length) return { ok: false, checks, detail: `${file} was saved, but ${missing.length} of the texts it should hold are not in it when read back` };
+    if (missing.length) return { ok: false, checks, detail: `${file} was saved, but ${missing.length} of the texts it should hold are not in it when read back: ${missing.slice(0, 5).map((t) => `"${t.replace(/\s+/g, ' ').trim().slice(0, 80)}"`).join(', ')}${missing.length > 5 ? ' …' : ''}` };
   }
   return { ok: true, checks };
 }

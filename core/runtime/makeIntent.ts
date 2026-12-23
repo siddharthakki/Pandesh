@@ -9,6 +9,7 @@
  * the answer IS the reply text. An explicit "just show me / draft only" or a negated action ("don't send it") puts the destination
  * back in the reply.
  */
+import { changesSomething, thingToMake, type ThingKind } from './makingThing';
 const ACTION_VERB = /\b(?:copy|restore|extract(?!\s+(?:(?:the|all|every|these|those|my|any)\s+)?(?:contacts?|names?|numbers?|dates?|text|data|tables?|key|figures?|items?|rows?|columns?|amounts?|emails?|addresses|entities|information|details|facts|lines?|sentences?|quotes?|values?|keywords?|totals?|prices?|links?|phone)(?![-.\w]))|unzip|synchroni[sz]e|build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open|move|rename|send|schedule|book|convert|export|download|upload|print|publish|post|set up)\b/i;
 
 /** Kinds of artifact: output that exists outside the reply. "Website" tolerates one stray space ("web site", and the owner's
@@ -128,8 +129,18 @@ const RECALL_QUESTION = /\bremind\s+(?:me|us)\s*[,:]?\s+(?:what|who|where|which|
  * makes a file.
  */
 const FORGET_TO_REMINDER = /\bmake\s+sure\s+(?:i|we)\s+(?:don'?t|do\s+not|never)\s+forget\s+to\b/i;
+/**
+ * "Can you make sure I don't forget to call mum on Sunday at 6pm?", "Don't let me forget the bins tomorrow", "Nicht vergessen: Sonntag 18 Uhr
+ * Mama anrufen": with a time it is a reminder, however it is worded (2026-12-23: only the memory tools were offered, and "don't forget" went
+ * into memory). "Don't forget that my flight is at 6" tells Pandesh a fact and stays one.
+ */
+const NOT_TO_FORGET = /\b(?:(?:make|making)\s+(?:sure|certain)|see\s+to\s+it|ensure)\s+(?:that\s+)?(?:i|we)\s+(?:don'?t|don’t|do\s+not|never|won'?t|won’t)\s+forget\b|\b(?:don'?t|don’t|do\s+not|never)\s+let\s+(?:me|us)\s+forget\b|\b(?:so|that)\s+(?:i|we)\s+(?:don'?t|don’t|do\s+not|won'?t|won’t)\s+forget\b|\b(?:i|we)\s+(?:must\s*n[o']t|must\s+not|can'?t|can’t|cannot|shouldn'?t|shouldn’t)\s+forget\b|(?<![\p{L}])nicht\s+(?:zu\s+)?vergess(?:en|e|t)(?![\p{L}])(?!\s*,?\s+dass(?![\p{L}]))|(?<![\p{L}])lass\s+(?:mich|uns)\b[^.!?\n]{0,80}?(?<![\p{L}])nicht\s+vergessen(?![\p{L}])/iu;
+const A_TIME = /\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|noon|midnight|next\s+(?:week|month)|this\s+(?:morning|afternoon|evening|weekend)|\d{1,2}(?::[0-5]\d)?\s*(?:am|pm|a\.m\.|p\.m\.)|at\s+\d{1,2}(?::[0-5]\d)?|in\s+(?:\d+|an?|one|two|three|four|five|ten|half\s+an?)\s+(?:minutes?|mins?|hours?|days?|weeks?))\b|\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\b\d{1,2}(?:[.:][0-5]\d)?\s*uhr\b|\b\d{1,2}\.\s?\d{1,2}\.|(?<![\p{L}])(?:heute|morgen|übermorgen|(?:mon|diens|donners|frei|sams|sonn)tags?|mittwochs?|mittags?|abends?|nächste\w*\s+(?:woche|monat)|in\s+(?:\d+|eine[rmn]?|zwei|drei|vier|fünf|zehn)\s+(?:minuten?|stunden?|tag(?:en)?|wochen?))(?![\p{L}])/iu;
+/** Something is not to be forgotten at a named time: a reminder. */
+export function remindsAtATime(text: string): boolean { return requestClauses(text).some((c, i, all) => NOT_TO_FORGET.test(c) && A_TIME.test([c, all[i + 1] ?? ''].join(' '))); }
+
 const NOTE_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:jot\s+(?:(?:this|it|that)\s+)?down|jot\b|write\s+(?:this|it|that)\s+down|take\s+(?:a\s+)?note\b|add\s+(?:this\s+|it\s+|that\s+)?to\s+(?:my\s+)?notes?\b)/i;
-const FORGET_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?forget\s+(?:my|that\s+(?:i|my|we)|about\s+my|what\s+i\s+(?:said|told\s+you))\b/i;
+const FORGET_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+|bitte\s+)?(?:forget\s+(?:my|that\s+(?:i|my|we)|about\s+my|what\s+(?:i\s+(?:said|told\s+you)|you\s+(?:know|saved|stored|remember)))|vergiss\s*,?\s+(?:bitte\s+)?(?:mein\w*|dass\s+(?:ich|mein\w*|wir)|was\s+(?:ich|du)))\b|\b(?:delete|remove|erase)\b[^.!?\n]{1,80}\bfrom\s+(?:your\s+|the\s+)?memory\b|\b(?:lösch\w*|entfern\w*)\b[^.!?\n]{1,80}\baus\s+(?:deinem\s+|dem\s+)?gedächtnis/i;
 const REPLY_TO_MESSAGE = /\b(?:draft|prepare|write|compose)\s+(?:a\s+|an\s+)?(?:[\w-]+\s+){0,2}?(?:reply|response|answer)\s+to\s+(?:the|my|that|this|her|his|their|latest|last|most\s+recent)\b[^.?!\n]*?\b(?:e-?mails?|mails?|messages?|gmail)\b/i;
 const CONVERT_INTO_FILE = /\b(?:turn|convert|export|save)\s+(?:[^.?!\n]|\.(?=\S)){1,80}?\s+(?:in)?to\s+(?:an?\s+)?(?:pdf|csv|xlsx|docx|excel|word\s+document|spreadsheet|file)\b/i;
 
@@ -138,7 +149,35 @@ function requestClauses(text: string): string[] {
   return withoutPastedData(String(text ?? '')).split(/(?<=[.!?])\s+|\n+|;\s*/).map((c) => c.trim()).filter(Boolean);
 }
 
+/** Core's own words for what an order works on: a file by name, a program or its tests, an Office file. A letter or a table may otherwise stand in the chat. */
+const WORKS_ON_A_FILE = /\b[\w-]+\.[a-z][a-z0-9]{1,4}\b|\b[A-Za-z]:[\\/]|--[a-z][\w-]*|\b(?:word|excel|powerpoint|docx|xlsx|pptx|pdf|csv)\b|\brun\s+the\s+tests?\b|\btests?\s+(?:laufen|ausführen)\b/i;
+/** "Can you make the prices show ...", "let the button open ...", "kannst du machen, dass ...": something that is there is to behave differently. */
+const TO_BEHAVE = /(?:^|[.!?\n]\s*|\b(?:please|pls|and|then)\s+|\b(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?)(?:please\s+)?(?:make|let|have|get)\s+(?!sense\b|sure\b|me\b|us\b)(?:(?!\b(?:what|how|why)\b)[^.!?\n]){1,80}?\s(?:show|print|display|accept|support|use|return|work|run|open|close|start|stop|count|sort|move|change|look|say|write|save|load|handle|ignore|skip|convert)\b|(?:^|[.!?\n]\s*|\bbitte\s+|\bdu\s+)(?:machst?|machen|sorge?)\b[^.!?\n]{0,20},?\s*dass\b/i;
+/** The change is to something they both know: "it", "the title", "both". */
+const THAT_ONE = /\b(?:it|this|that|these|those|them|the|both|all|every|my|our|es|sie|ihn|das|die|der|den|dem|beide\w*|alle\w*|diese\w*|mein\w*|unser\w*)\b/i;
+const EXPLAIN_IT = /\b(?:make|making)\s+(?:any\s+|some\s+)?sense\b|\b(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?(?:explain|describe|tell|show\s+me\s+how|help\s+me\s+understand|clarify)\b/i;
+/**
+ * An order to make, change or repair something that is made of files, however politely it is put (2026-12-23: "Can you make me a ..." and "can you
+ * make it nicer" were questions to Core, so a program written into the chat and into no file was recorded as "an answer, not a task").
+ * `aboutFiles`: the chat works on files in a folder, so "make this nicer" means them; without that it can mean the text of the last answer.
+ */
+export function ordersWork(text: string, options: { aboutFiles?: boolean } = {}): boolean {
+  const whole = withoutPastedData(String(text ?? ''));
+  // "Make this nicer: Dear team, ...": the text to work on stands in the message.
+  const all = /^[^:\n]{1,60}:\s+\S/.test(whole) && /^\W*(?:please\s+|bitte\s+)?(?:make|rewrite|improve|polish|shorten|mache?|formulier)\b[^:]{0,40}\b(?:it|this|that|text|es|das|den)\b/i.test(whole) && !WORKS_ON_A_FILE.test(whole) ? '' : whole;
+  // "Use the calculator" orders the way to work, not a calculator; "add these numbers" is arithmetic.
+  const said = all.replace(/(?:^|[.!?\n]\s*|\b(?:and|und|bitte|please)\s+)(?:use|using|with|benutze?|verwende?|nimm|nutze?)\b[^.!?\n]*/gi, ' ').replace(ARITHMETIC_ADD, ' sum ');
+  if (!said.trim() || EXPLAIN_IT.test(said) || REPLY_DESTINATION.test(said)) return false;
+  const file = WORKS_ON_A_FILE.test(said); const making = thingToMake(said, { folderOpen: options.aboutFiles === true });
+  if (['page', 'game', 'app', 'slides', 'video'].some((k) => making.kinds.has(k as ThingKind))) return true;
+  if (making.kinds.size) return making.kinds.has('script') && !file && options.aboutFiles !== true ? false : file || (options.aboutFiles === true && (making.change || making.kinds.has('script')));
+  const sentences = said.split(/[!?\n]+|\.(?=\s|$)/).map((s) => s.trim()).filter(Boolean);
+  return (file || options.aboutFiles === true) && sentences.some((s) => (changesSomething(s) && (file || THAT_ONE.test(s))) || TO_BEHAVE.test(s));
+}
+
 export interface RequestKindOptions {
+  /** The chat works on files in a folder (see ordersWork). */
+  aboutFiles?: boolean;
   /** The request explicitly asks Pandesh to remember something (isMemorySaveIntent). */
   memorySave?: boolean;
   /** A conditional mutation detector ("if the file exists, delete it"): a clause it matches is not an action now. */
@@ -151,6 +190,7 @@ export interface RequestKindOptions {
  * how-to question or a conditional instruction. When unclear, 'answer' (a question is never judged a failed action).
  */
 export function classifyRequestKind(text: string, options: RequestKindOptions = {}): 'action' | 'answer' {
+  if (remindsAtATime(text) || ordersWork(text, options)) return 'action';
   if (options.memorySave) return 'action';
   for (const clause of requestClauses(text)) {
     if (HOW_TO_QUESTION.test(clause) || RECALL_QUESTION.test(clause)) continue;
@@ -161,6 +201,16 @@ export function classifyRequestKind(text: string, options: RequestKindOptions = 
     if (asksToMakeSomething(clause.replace(DELIVERED_IN_REPLY, ' tell me '))) return 'action';
   }
   return 'answer';
+}
+
+/**
+ * The request asks for something to be told: a question, or "give me the sum", "list them", "wie viel". Together with a look-up that worked
+ * and a reply it is an answer, also when the model kept a task record about it (2026-12-23: the right sum of three invoices was called
+ * "NOT DONE, nothing was built" and given to a second model for 94 s). Never for a request that classifyRequestKind calls an action.
+ */
+const TELL_ME = /\?\s*$|\b(?:give|tell|show|send|get)\s+(?:me|us)\b|\b(?:how\s+(?:much|many|long|often)|what(?:'s|\s+is|\s+are|\s+was|\s+were)|which|who|when|where)\b|\b(?:list|sum\s+up|add\s+up|total|count|compare|summari[sz]e|look\s+up|check|find(?:\s+out)?)\b|(?<![\p{L}])(?:gib|sag|zeig|nenn|schick)e?\s+(?:mir|uns)(?![\p{L}])|(?<![\p{L}])(?:wie\s*viele?|welche[rsnm]?|wer|wann|wo|was|liste|summe|zähle?|vergleiche?|rechne|prüfe?|finde?|such)(?![\p{L}])/iu;
+export function asksToBeTold(text: string, options: RequestKindOptions = {}): boolean {
+  return classifyRequestKind(text, options) === 'answer' && !asksToMakeSomething(text) && requestClauses(text).some((c) => TELL_ME.test(c));
 }
 
 /** Opening a web page: a page, site or address after "open", in the same clause; never a ticket, file, app or account. */
@@ -198,7 +248,7 @@ export function isExplicitNoteRequest(text: string): boolean {
 export function requestNeeds(text: string, options: RequestKindOptions = {}): string[] {
   const needs: string[] = [];
   const clauses = requestClauses(text).filter((c) => !HOW_TO_QUESTION.test(c) && !RECALL_QUESTION.test(c) && !options.isConditional?.(c));
-  if (clauses.some((c) => REMINDER_REQUEST.test(c) || FORGET_TO_REMINDER.test(c))) needs.push('reminder');
+  if (clauses.some((c) => REMINDER_REQUEST.test(c) || FORGET_TO_REMINDER.test(c)) || remindsAtATime(text)) needs.push('reminder');
   if (!options.memorySave && clauses.some((c) => NOTE_REQUEST.test(c))) needs.push('note');
   if (!options.memorySave && clauses.some((c) => FORGET_REQUEST.test(c))) needs.push('forget');
   if (options.memorySave) needs.push(isExplicitNoteRequest(text) ? 'note' : /\b(?:remember|memory|keep\s+in\s+mind|don'?t\s+forget)\b/i.test(String(text ?? '')) ? 'memory' : 'note_or_memory');

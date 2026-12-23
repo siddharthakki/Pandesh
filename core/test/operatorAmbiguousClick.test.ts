@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ambiguousActionableRole, editorValue, nearestExactRole, operatorReopenRefusal, operatorShellBypassRefusal, reapLauncherStub, stepTarget, operatorBypassRefusal, operatorSavePaths } from '../runtime/operatorCapability';
+import { ambiguousActionableRole, editorValue, nearestExactRole, operatorReopenRefusal, operatorShellBypassRefusal, reapLauncherStub, stepTarget, operatorBypassRefusal, operatorSaveAttempts, operatorSavePaths } from '../runtime/operatorCapability';
 
 describe('a name that matches a control and its own label (Notepad File menu, 2026-12-13)', () => {
   it('picks the one actionable role from the driver message', () => {
@@ -20,13 +20,23 @@ describe('write_file in place of an app save (2026-12-13)', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'opbypass-'));
   const target = path.join(dir, 'how-are-you.txt');
   const calls = [{ tool: 'operate_act', args: { steps: [{ action: 'type', text: 'How are you?' }, { action: 'type', text: target }, { action: 'key', keys: ['enter'] }] } }];
-  it('finds the path a save step typed, not the document text', () => {
-    expect(operatorSavePaths(calls)).toEqual([target.replace(/\\/g, '/').toLowerCase()]);
+  const saved = [{ ...calls[0], result: { content: [{ type: 'text', text: `done: type "x"\nSaved on disk by the app: ${target}\nWhat the window shows now:\nSaved on disk by the app: D:\\other.txt` }] } }];
+  it('counts a save only when it happened: a path that was typed is an attempt', () => {
+    expect(operatorSaveAttempts(calls)).toEqual([target.replace(/\\/g, '/').toLowerCase()]);
+    expect(operatorSavePaths(calls)).toEqual([]);
+    expect(operatorSavePaths(saved)).toEqual([target.replace(/\\/g, '/').toLowerCase()]);
+  });
+  it('never says "was just saved" about a file no save wrote', () => {
+    fs.writeFileSync(target, 'as before');
+    const said = operatorBypassRefusal('write_file', target, null, calls);
+    expect(said).toMatch(/no save in the app has written/);
+    expect(said).not.toMatch(/just saved/);
+    fs.rmSync(target);
   });
   it('refuses write_file to that path, saying the file is checked when it exists and not substituted when it does not', () => {
     expect(operatorBypassRefusal('write_file', target, null, calls)).toMatch(/does not produce|did not produce/);
     fs.writeFileSync(target, 'How are you?');
-    expect(operatorBypassRefusal('write_file', target, null, calls)).toMatch(/just saved through the app's own Save dialog \(12 bytes\)/);
+    expect(operatorBypassRefusal('write_file', target, null, saved)).toMatch(/just saved through the app's own Save dialog \(12 bytes\)/);
   });
   it('leaves other paths, other tools and turns without an operator step alone', () => {
     expect(operatorBypassRefusal('write_file', path.join(dir, 'other.txt'), null, calls)).toBeNull();
@@ -141,7 +151,7 @@ describe('"opened Notepad and a new tab" after the operator did it (run 2026-12-
 
 describe('a save_as step names its file for the ledger (pass 1, 2026-12-13)', () => {
   it('is one of the turn\'s save paths', () => {
-    expect(operatorSavePaths([{ tool: 'operate_act', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-p1.txt' }] } }])).toEqual(['d:/t/how-are-you-p1.txt']);
+    expect(operatorSaveAttempts([{ tool: 'operate_act', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-p1.txt' }] } }])).toEqual(['d:/t/how-are-you-p1.txt']);
   });
 });
 
@@ -196,7 +206,7 @@ describe('the bridge selecting the operator for a desktop app does not bring the
 
 describe('reopening a file the app saved (pass K, 2026-12-13)', () => {
   it('sends open_local_file of that file to the app\'s open_file; other files are left alone', () => {
-    const calls = [{ tool: 'operate_act', status: 'completed', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-k.txt' }] } }];
+    const calls = [{ tool: 'operate_act', status: 'completed', args: { steps: [{ action: 'save_as', text: 'D:\\t\\how-are-you-k.txt' }] }, result: { content: [{ type: 'text', text: 'done: save as\nSaved on disk by the app: D:\\t\\how-are-you-k.txt' }] } }];
     expect(operatorReopenRefusal('D:\\t\\how-are-you-k.txt', null, calls)).toMatch(/open_file/);
     expect(operatorReopenRefusal('D:\\t\\other.txt', null, calls)).toBeNull();
     expect(operatorReopenRefusal('D:\\t\\how-are-you-k.txt', null, [])).toBeNull();
@@ -219,6 +229,9 @@ describe('a key list written as a string (Notepad pass Y, 2026-12-13: each press
   });
   it('an unknown key name is refused, never sent', () => {
     expect(forbiddenStepReason({ action: 'key', key: '[weird' })).toMatch(/not a key name/);
+    // The next letter of a menu shortcut lands in the text when the menu is not open yet.
+    for (const steps of [[{ action: 'key', key: 'alt+f' }], [{ action: 'hotkey', keys: ['alt', 'f'] }], [{ action: 'key', key: '%f' }]]) expect(stepsOf(steps).map(forbiddenStepReason).find(Boolean), JSON.stringify(steps)).toMatch(/save_as/);
+    for (const step of [{ action: 'hotkey', keys: ['ctrl', 'a'] }, { action: 'key', key: 'a' }, { action: 'key', key: 'enter' }]) expect(stepsOf([step]).map(forbiddenStepReason).find(Boolean) ?? null, JSON.stringify(step)).toBeNull();
     expect(forbiddenStepReason({ action: 'key', key: 'How are you?' })).toMatch(/not a key name/);
     expect(forbiddenStepReason({ action: 'key', key: 'enter' })).toBeNull();
     expect(forbiddenStepReason({ action: 'hotkey', keys: ['ctrl', 's'] })).toBeNull();
@@ -277,10 +290,11 @@ describe('a save shortcut followed by a path is one save (final Notepad run 2026
   });
 });
 
-describe('a click on Save as keeps its own flow (live test 2026-12-13)', () => {
-  it('does not collapse File > Save as clicks', () => {
+// Until 2026-12-23 these clicks were sent as they came (live test 2026-12-13); in Notepad++ they then saved in two of five runs.
+describe('a click on Save as with the path behind it', () => {
+  it('is the one step that saves and checks', () => {
     const steps = stepsOf([{ action: 'click', name: 'File' }, { action: 'click', name: 'Save as' }, { action: 'type', text: 'D:\\x\\a.txt' }, { action: 'key', key: 'enter' }]);
-    expect(collapseSaveShortcuts(steps)).toHaveLength(4);
+    expect(collapseSaveShortcuts(steps)).toEqual([{ action: 'save_as', text: 'D:\\x\\a.txt' }]);
   });
 });
 
@@ -314,5 +328,31 @@ describe('Blender and ComfyUI workflow files back their claims (clean replay f12
     expect(unsupportedActionClaim(reply, ['list_directory', 'blender_run'])).toBeNull();
     expect(unsupportedActionClaim('I saved the workflow as comfy-s12/biryani-workflow.json.', ['comfyui_save_workflow'])).toBeNull();
     expect(unsupportedActionClaim(reply, ['list_directory'])).not.toBeNull();
+  });
+});
+
+describe('saving by the menus, and a line break that came as two characters (2026-12-23)', () => {
+  const P = 'C:\\Users\\x\\project\\dentist.txt';
+  const fold = (steps: unknown[]) => collapseSaveShortcuts(stepsOf(steps));
+  it.each([
+    ['as operate_read shows the names', [{ action: 'click', target: '[37] MenuItem \\"File\\" [actions=[invoke,expand]]' }, { action: 'click', target: '[38] MenuItem \\"Save As...\\" [actions=[invoke]]' }, { action: 'type', text: P }, { action: 'click', target: 'Button "Save"' }]],
+    ['with the shortcut beside the name', [{ action: 'click', target: 'MenuItem "File"' }, { action: 'click', target: 'MenuItem "Save As...\tCtrl+Alt+S"' }, { action: 'type', text: P }, { action: 'key', key: 'enter' }]],
+    ['in German', [{ action: 'click', name: 'Datei' }, { action: 'click', name: 'Speichern unter...' }, { action: 'click', name: 'Dateiname:' }, { action: 'type', text: P }, { action: 'click', name: 'Speichern' }]],
+  ])('File, Save As, the path, Save is one save_as: %s', (_n, steps) => { expect(fold([{ action: 'type', text: 'Hello' }, ...steps])).toEqual([{ action: 'type', text: 'Hello' }, { action: 'save_as', text: P }]); });
+  // 2026-12-23: with nothing changed "Save" is grey and not listed; the model was told of three other items and never that nothing had changed.
+  it('File, Save is the save shortcut, which says when nothing was waiting', () => {
+    const s = { action: 'hotkey', keys: ['ctrl', 's'] };
+    expect(fold([{ action: 'click', name: 'File', role: 'menuitem' }, { action: 'click', name: 'Save', role: 'menuitem' }])).toEqual([s]);
+    expect(fold([{ action: 'click', name: 'Datei' }, { action: 'click', name: 'Speichern' }])).toEqual([s]);
+    expect(fold([{ action: 'click', name: 'Save', role: 'button' }])).toEqual([{ action: 'click', name: 'Save', role: 'button' }]);
+  });
+  it('without a path nothing is clicked, and the step that saves is named', () => {
+    const [step] = fold([{ action: 'click', target: 'MenuItem "Save As..."' }]);
+    expect(forbiddenStepReason(step)).toMatch(/nothing was clicked[\s\S]*save_as/);
+    expect(forbiddenStepReason(fold([{ action: 'click', name: 'Save' }])[0])).toBeNull();
+  });
+  it('the line break is a line break; a path and a text with real ones stay', () => {
+    expect(stepsOf([{ action: 'type', text: 'Dentist at 10:30\\nBring the card' }])[0].text).toBe('Dentist at 10:30\nBring the card');
+    for (const text of ['C:\\new\\notes', 'a\\nb\nc', 'one line']) expect(stepsOf([{ action: 'type', text }])[0].text).toBe(text);
   });
 });

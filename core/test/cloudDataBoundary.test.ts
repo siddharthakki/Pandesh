@@ -213,7 +213,7 @@ describe('a cloud turn in a chat that holds private data', () => {
     await cloudTurn(conv.id, 'SUGGEST-COMMANDS How do I finish the setup?');
     await cloudTurn(conv.id, 'And then?');
     const sent = cloudCalls.map((c) => c.body).join('\n');
-    expect(sent).not.toMatch(/does not exist|has no "probe-script-x9"|Checked by Pandesh — commands|Completion check by Pandesh/);
+    expect(sent).not.toMatch(/does not exist|has no "probe-script-x9"|Checked by Pandesh — commands|cannot work as written/);
   }, 60_000);
 
   it('answers a project question locally instead of sending the project files to the cloud model', async () => {

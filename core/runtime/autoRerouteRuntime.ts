@@ -8,6 +8,7 @@ import type { AttemptContextRecord, AttemptRecord } from '../shared/wireTypes';
 import { getAttempt, rerouteAttempt } from '../domain/attempts';
 import { getAttemptContext } from '../domain/attemptContext';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
+import { modelIsFixedByMission } from './missionModels';
 import { FailureCooldowns, planAutoReroute, DEFAULT_MAX_REROUTES } from '../platform/autoReroute';
 import { LOCAL_PROVIDER_ID, modelKey, parseLocalOllamaModels, type ModelDescriptor, type ModelRequirements } from '../platform/modelCatalog';
 import { DEFAULT_SPEND_POLICY, type CloudSpendPolicy, type QuotaTracker } from '../platform/cloudRouting';
@@ -107,6 +108,7 @@ export async function maybeAutoReroute(deps: AutoRerouteDeps, attemptId: string)
       });
       return undefined;
     };
+    if (modelIsFixedByMission(deps.db, attemptId)) return decline('The person picked the model of this mission; no model was substituted.');
     if (!isAutoSelection(context)) return decline('Manual selection is exact; no model was substituted.');
     const cause = classifyTurnFailure(turnFailureFacts(deps.db, attemptId, { isMutatingTool: deps.isMutatingTool }));
     if (NOT_A_REROUTE_CAUSE.has(cause)) {

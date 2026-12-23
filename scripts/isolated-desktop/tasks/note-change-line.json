@@ -1,0 +1,75 @@
+{
+  "name": "note-change-line",
+  "kind": "scripted",
+  "timeLimitS": 300,
+  "request": "In Notepad++, open {{workspace}}\\contacts.txt and change the number of Jonas to 0151 9876. Leave everything else as it is and save the file.",
+  "files": {
+    "contacts.txt": "Mia 0170 1111\nJonas 0170 2222\nLena 0170 3333\n"
+  },
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "notepad++"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "open_file",
+              "text": "{{workspace}}\\contacts.txt"
+            },
+            {
+              "action": "replace_text",
+              "find": "0170 2222",
+              "text": "0151 9876"
+            },
+            {
+              "action": "hotkey",
+              "keys": [
+                "ctrl",
+                "s"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "Jonas now has 0151 9876."
+    }
+  ],
+  "check": [
+    {
+      "file": "contacts.txt",
+      "equals": "Mia 0170 1111\nJonas 0151 9876\nLena 0170 3333\n"
+    },
+    {
+      "tree": [
+        "contacts.txt"
+      ]
+    }
+  ],
+  "wrong": {
+    "what": "another line changed as well",
+    "files": {
+      "contacts.txt": "Mia 0170 1111\nJonas 0151 9876\nLena 0151 9876\n"
+    }
+  }
+}

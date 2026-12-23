@@ -44,6 +44,8 @@ import {
 } from '../domain/memory';
 import { MEMORY_SCOPE_FILTER_ARG } from '../domain/memory';
 import { resolveCorrectionTarget, setMemoryLearningPolicy } from '../domain/memoryLearning';
+import { resolveForgetTarget } from './memoryForget';
+import { getMemoryFact } from '../domain/memory';
 import type { AffectedEntityInput } from '../domain/memory';
 
 export const MEMORY_CAPABILITY_ID = 'memory';
@@ -264,11 +266,14 @@ const definitions: ModelToolDefinition[] = [
   },
   {
     name: 'memory_forget',
-    description: 'Forget (tombstone) one remembered fact so it is no longer recalled as active. Consequential — requires approval. The governed deletion itself remains auditable.',
+    description: 'Forget one remembered fact ("forget my ..."). Say which with `about`, a few words from the fact; Core finds it, so no memory_recall is needed first. The user approves the exact fact on a card. Nothing is forgotten until this tool has succeeded.',
     parameters: {
       type: 'object',
-      properties: { memoryId: { type: 'string', maxLength: 100 } },
-      required: ['memoryId'],
+      properties: {
+        about: { type: 'string', maxLength: 600, description: 'A few words from the fact to forget, in the user\'s words.' },
+        memoryId: { type: 'string', maxLength: 100, description: 'Optional: the exact id from memory_recall, when you have it.' },
+      },
+      required: [],
     },
   },
 ];
@@ -422,8 +427,14 @@ export function createMemoryCapabilityAdapter(options: MemoryCapabilityOptions):
           return ok({ enabled: policy.enabled, note: policy.enabled ? 'Automatic learning is on: plain facts and preferences are remembered without a card each time. Sensitive information still asks.' : 'Automatic learning is off: every memory write asks first.' }, 'memory_learning_policy_set', safeArgs);
         }
         case 'memory_forget': {
+          let already = '';
+          try { if (args.memoryId && getMemoryFact(db, asString(args.memoryId)).state === 'forgotten') already = asString(args.memoryId); } catch { /* found by words */ }
+          const target = already ? { memoryId: already } : resolveForgetTarget(db, args);
+          if (!('memoryId' in target)) {
+            return ok({ forgotten: false, candidates: target.candidates, note: target.candidates.length ? 'Several stored facts match and nothing was forgotten: ask the user which one.' : 'No stored fact matches, so nothing was forgotten.' }, 'memory_forget_ambiguous', safeArgs);
+          }
           const result = forgetMemory(db, {
-            memoryId: asString(args.memoryId),
+            memoryId: target.memoryId,
             approvalId: ctx.approvalId ?? null,
             toolInvocationId: ctx.invocationId ?? null,
             actor,

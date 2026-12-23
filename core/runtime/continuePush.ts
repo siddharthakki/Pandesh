@@ -39,18 +39,18 @@ export function clearlyTalk(message: string): boolean {
 }
 
 const ANNOUNCES = /\b(?:let me|i'll|i will|now i(?:'ll| will)|next,? i(?:'ll| will)|i am going to|i'm going to)\s+(?:now\s+|then\s+|go ahead and\s+)?(?:build|create|write|generate|make|run|verify|open|fix|update|save|put|assemble|render|draft|correct|change|replace|adjust|edit|rewrite|re-?write|apply|finish|complete|add)\b/i;
+/** "I am now appending the line and saving the file": said, and the turn ended there. */
+const DOING_NOW = /\bi(?:'m| am) (?:now |currently |just )(?:build|creat|writ|generat|mak|runn|verify|open|fix|updat|sav|putt|chang|replac|adjust|edit|apply|add|append|insert|mov|renam|copy|typ)ing\b|(?<!\p{L})ich (?:werde|füge|schreibe|ändere|speichere|erstelle|öffne|kopiere|verschiebe|ersetze|trage)\s[^.?!]{0,80}(?<!\p{L})(?:jetzt|nun)(?!\p{L})|(?<!\p{L})(?:jetzt|nun) (?:füge|schreibe|ändere|speichere|erstelle|öffne|kopiere|verschiebe|ersetze|trage|werde) ich(?!\p{L})/iu;
 /** "Tell me the wording and I'll draft that": it waits for the person, so there is nothing to carry out yet. */
 const OFFER = /\b(?:if|once|when|as soon as)\s+you\b|\b(?:tell|give|send|show)\s+me\b|\blet me know\b|\bwould you like\b|\bjust say\b|\bsay the word\b|\bshould you\b/i;
 
 /** The last paragraph of a reply says that the model does something next, and does not make it depend on the person. */
 export function announcesNextStep(tail: string): boolean {
   if (/\?\s*$/.test(tail)) return false;
-  return tail.split(/(?<=[.!?])\s+|\n/).some((sentence) => ANNOUNCES.test(sentence) && !OFFER.test(sentence));
+  return tail.split(/(?<=[.!?])\s+|\n/).some((sentence) => (ANNOUNCES.test(sentence) || DOING_NOW.test(sentence)) && !OFFER.test(sentence));
 }
 
 /** Asking these specialists is looking something up: they only read and report. */
 export const asksAReader = (tool: string, args: unknown): boolean => tool === 'delegate_to_agent' && /^(?:research|reviewer)$/.test(String((args as { agent?: unknown } | null)?.agent ?? ''));
 
-export const LOOKUP_ONLY_PUSH = 'Your reply says that you will do something next, and nothing runs after it ends. Their message reads as a question or a remark, not as an order, so create, change, run, open and send nothing. If looking something up completes the answer, do it now. Then give the complete answer to their message in the chat, without announcing further steps; you may offer one as a question.';
-export const NO_FILE_WANTED_PUSH = (files: string) => `File check by Pandesh: your reply says ${files} exists, but it does not, and the person did not ask for a file. Create none. Give the answer to their message in the chat, complete, and without saying that a file was made.`;
 export const NOT_ASKED_REFUSAL = 'NOT DONE (refused by Pandesh Core): the message of the person reads as a question or a remark, not as an order to create, change, run, open or send something. Answer it in the chat; you may offer this as a question.';

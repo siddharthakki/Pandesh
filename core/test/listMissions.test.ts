@@ -14,6 +14,7 @@ import { newId, nowIso } from '../domain/ids';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, reopenMission, requestMissionCancel, MAX_LIST_ITEMS, type MissionStepInput, type OpenCause } from '../domain/missions';
 import { interactiveLane, PATIENT_MAX_YIELD_MS } from '../runtime/interactiveLane';
 import { closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, stopAfterOpen } from '../runtime/missionList';
+import { itemsNamedIn, needsOf } from '../runtime/itemNeeds';
 import { groupsForText } from '../runtime/chatToolSelection';
 import { MissionRunner } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, listLimits } from '../runtime/missionTools';
@@ -24,9 +25,9 @@ let dir: string; let db: CoreDatabase; let n = 0;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lists-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; });
 afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-function lead() {
+function lead(message = 'Work through this list') {
   const conv = createConversation(db, { mode: 'baat_kar', actor: 'test' });
-  const r = submitRequest(db, { clientId: 'test-client', currentMessage: 'Work through this list', requestedMode: 'baat_kar', conversationId: conv.id, workspaceRoot: dir, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `corr-${++n}`, toolPermissionPolicy: {}, selectedProvider: 'ollama', selectedModel: 'zeta:1b' });
+  const r = submitRequest(db, { clientId: 'test-client', currentMessage: message, requestedMode: 'baat_kar', conversationId: conv.id, workspaceRoot: dir, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `corr-${++n}`, toolPermissionPolicy: {}, selectedProvider: 'ollama', selectedModel: 'zeta:1b' });
   return { conversationId: conv.id, attemptId: r.attempt.id };
 }
 const item = (title: string, over: Partial<MissionStepInput> = {}): MissionStepInput => ({ agentId: 'coding', title, brief: `Create the file ${title}.txt with its content`, doneWhen: `${title}.txt exists and is not empty`, ...over });
@@ -71,7 +72,7 @@ const statuses = (m: ReturnType<typeof getMission>) => m.steps.map((s) => s.stat
 
 describe('working through a list', () => {
   it('goes on after an item that cannot be done, skips only what needs it, and says what is proven', async () => {
-    const m = list([item('sort'), item('invoices'), item('table'), item('chart', { dependsOn: [2] }), item('repair'), item('summary', { dependsOn: [1, 4] })]);
+    const m = list([item('sort'), item('invoices'), item('table'), item('chart', { dependsOn: [2], brief: 'Create the file chart.txt from the result of item 3' }), item('repair'), item('summary', { dependsOn: [1, 4], brief: 'Create the file summary.txt from jobs 2 and 5' })]);
     const { r, ran, facts } = runner((t) => (t === 'table' ? missing('prices.pdf') : t === 'repair' ? { state: 'UNVERIFIED', answer: 'Repaired.\nStill open: the slow test was not run' } : { state: 'VERIFIED' }));
     r.start(m.id);
     const done = await settle(r, m.id);
@@ -96,7 +97,7 @@ describe('working through a list', () => {
   });
 
   it('runs only the open items again when it is continued', async () => {
-    const m = list([item('a'), item('b'), item('c', { dependsOn: [1] })]);
+    const m = list([item('a'), item('b'), item('c', { dependsOn: [1], brief: 'Create the file c.txt with what b.txt says' })]);
     const first = runner((t) => (t === 'b' ? missing('b.csv') : { state: 'VERIFIED' }));
     first.r.start(m.id);
     expect(canContinueMission(await settle(first.r, m.id))).toBe(true);
@@ -301,6 +302,76 @@ describe('how an item closes', () => {
   });
 });
 
+describe('an order is no need', () => {
+  /** The plan as a small model writes it: every job needs the one before it. */
+  const chained = (message: string, briefs: Array<[title: string, brief: string, doneWhen: string]>) => {
+    const l = lead(message);
+    return createMission(db, { conversationId: l.conversationId, parentAttemptId: l.attemptId, clientId: 'test-client', objective: 'Do the jobs of the list', workspaceRoot: dir, selectedProvider: 'ollama', selectedModel: 'zeta:1b',
+      steps: briefs.map(([title, brief, doneWhen], i) => ({ agentId: 'operations', title, brief, doneWhen, ...(i ? { dependsOn: [i - 1] } : {}) })), list: { maxWorkMs: 8 * HOURS, until: null } });
+  };
+  const walk = async (m: ReturnType<typeof chained>, open: string) => { const { r, facts } = runner((t) => (t === open ? missing(open) : { state: 'VERIFIED' })); r.start(m.id); return { done: await settle(r, m.id), facts }; };
+
+  it('photos: an open job does not take the next ones with it, and the one that uses its file waits', async () => {
+    const m = chained('Do these one by one, I am out:\n1. Make thumbnails of the photos in the folder holiday\n2. Write captions.csv with one line per photo\n3. Zip the folder receipts\n4. Build album.html from captions.csv', [
+      ['thumbs', 'Make small copies of the photos in holiday', 'Each photo has a small copy'], ['captions', 'Write one caption per photo to captions.csv', 'captions.csv has one line per photo'],
+      ['zip', 'Zip the folder receipts into receipts.zip', 'receipts.zip opens'], ['album', 'Build album.html with the captions of captions.csv', 'album.html shows the captions']]);
+    const { done, facts } = await walk(m, 'captions');
+    expect(statuses(done)).toEqual(['succeeded', 'failed', 'succeeded', 'skipped']);
+    expect(done.steps[3].cause?.text).toBe('it needs item 2 (captions), which is open');
+    expect(facts[2]).toMatch(/Not done: item 2 \(captions\)\. If this item needs that result, never invent it/);
+  });
+
+  it('school: "after" is when, "from job 1" is what, and a file both only read is no need', async () => {
+    const m = chained('Work through my list:\n- Count the pupils in classes.csv\n- After job 1, write a letter to the parents and save it as letter.md\n- List the teachers in classes.csv\n- Put the number from job 1 into report.md', [
+      ['count', 'Count the pupils in classes.csv', 'The number is known'], ['letter', 'After job 1, write letter.md to the parents', 'letter.md exists'],
+      ['teachers', 'List the teachers named in classes.csv', 'All teachers are listed'], ['report', 'Write report.md with the number of pupils', 'report.md names the number']]);
+    const { done } = await walk(m, 'count');
+    expect(statuses(done)).toEqual(['failed', 'succeeded', 'succeeded', 'skipped']);
+  });
+
+  it('German: the same', async () => {
+    const m = chained('Arbeite diese Liste ab, ich bin nicht da:\n1. Benenne die Scans im Ordner post nach Datum um\n2. Erstelle kosten.xlsx aus den Rechnungen\n3. Räume den Ordner downloads auf\n4. Schreibe bericht.md mit der Summe aus Aufgabe 2', [
+      ['scans', 'Benenne die Scans nach ihrem Datum um', 'Alle Scans tragen ihr Datum'], ['kosten', 'Erstelle die Arbeitsmappe kosten.xlsx', 'kosten.xlsx hat eine Zeile je Rechnung'],
+      ['downloads', 'Räume den Ordner downloads auf', 'Der Ordner ist sortiert'], ['bericht', 'Schreibe bericht.md mit der Summe', 'bericht.md nennt die Summe']]);
+    const { done } = await walk(m, 'kosten');
+    expect(statuses(done)).toEqual(['succeeded', 'failed', 'succeeded', 'skipped']);
+  });
+
+  it.each<[string, number[]]>([
+    ['Use the results of jobs 1, 2 and 4', [1, 2, 4]], ['Fasse die Ergebnisse der Aufgaben 1 bis 3 zusammen', [1, 2, 3]], ['Send the previous result to the printer', [4]], ['Write a letter with the names from step 2', [2]],
+    // A "not" that belongs to something else hides no need (review of 2026-12-22).
+    ['Do not forget to use the total from job 2 in report.md', [2]], ['Without changing anything else, put the total from job 2 into report.md', [2]], ['Vergiss nicht, die Summe aus Aufgabe 2 in bericht.md zu schreiben', [2]],
+    ['If job 1 did not work, use job 2', [2]],
+    ['Once step 2 is done, start', []], ['Do not use the file of job 2', []], ['List item 5 of 6: write a letter', []], ['Buy 2 lamps', []],
+    ['Summarise parts 1 to 2 of book.pdf', []], ['Prepare point 1 of the agenda', []], ['Prepare the notes for item 1 of the agenda', []], ['Schreibe an Hauptstrasse Nr. 2', []],
+  ])('the person\'s line: %s', (text, items) => { expect([...itemsNamedIn(text, 5)]).toEqual(items); });
+
+  it('takes no bare step number from a brief a model wrote', () => {
+    expect([...itemsNamedIn('Step 1: read sales.csv. Step 2: draw chart.png from job 1', 4, 'model')]).toEqual([]);
+    expect([...itemsNamedIn('Write report.md with the result of item 2', 4, 'model')]).toEqual([2]);
+  });
+
+  it('lets the person\'s own line decide when it says which jobs it uses: what the brief adds holds nothing back', () => {
+    const m = list([item('costs', { brief: 'Create costs.xlsx', doneWhen: 'costs.xlsx is there' }), item('plants', { brief: 'Make plants.md from nursery.pdf', doneWhen: 'plants.md is there' }), item('note', { brief: 'Write note.md with the total of costs.xlsx, and one line on plants.md', doneWhen: 'note.md is there', dependsOn: [0, 1] })]);
+    const lines = ['Create costs.xlsx.', 'Make plants.md from nursery.pdf.', 'Write note.md: the total from job 1.'];
+    expect({ proven: [...needsOf(m, m.steps[2], lines).proven], claimed: [...needsOf(m, m.steps[2], lines).claimed] }).toEqual({ proven: [0], claimed: [1] });
+    // A line that names no job leaves it to the brief.
+    expect([...needsOf(m, m.steps[2], [lines[0], lines[1], 'Write note.md with the most important points.']).proven]).toEqual([0, 1]);
+  });
+
+  it('compares whole file names', () => {
+    const m = list([item('a', { brief: 'Write a.txt with the names', doneWhen: 'a.txt has the names' }), item('b', { brief: 'Count the lines of data.txt', doneWhen: 'the number is known' }), item('c', { brief: 'Print a.txt', doneWhen: 'it is printed' }), item('d', { brief: 'Leave a.txt as it is and never open a.txt', doneWhen: 'nothing happened' })]);
+    expect(m.steps.map((s) => [...needsOf(m, s).proven])).toEqual([[], [], [0], [0]]);
+  });
+
+  it('tells the person when a job ran although one it was planned to need is open', async () => {
+    const m = chained('Do these:\n1. Write captions.csv with one line per photo\n2. Zip the folder receipts', [['captions', 'Write one caption per photo to captions.csv', 'captions.csv has one line per photo'], ['zip', 'Zip the folder receipts into receipts.zip', 'receipts.zip opens']]);
+    const { done } = await walk(m, 'captions');
+    expect(done.steps[1]).toMatchObject({ status: 'succeeded', open: ['It ran although item 1 (captions) is open'] });
+    expect(listMessages(db, m.conversationId).at(-1)!.content).toMatch(/\*\*Done and checked\*\*\n2\. zip\n[^*]*It ran although item 1 \(captions\) is open/);
+  });
+});
+
 describe('asking for it', () => {
   it('a list of jobs offers the mission tools; an ordinary list does not', () => {
     for (const t of ['Work through this list for me tonight: 1. sort the files 2. put the invoices into a workbook', 'Do these jobs one after another: sort, invoices, repair the script', 'Here is a list of tasks in tasks.md, do all of them overnight', 'continue the list', 'Arbeite diese Liste ab']) expect(groupsForText(t).has('missions'), t).toBe(true);
@@ -336,7 +407,7 @@ describe('the record and the tools', () => {
     expect(getMission(db, m.id).steps[2].dependsOn).toEqual([1]);
     expect((await manage.execute('c', { action: 'add', items: [step('x', { done_when: '' })] })).content[0].text).toMatch(/NOT DONE: item 4 does not say when it is done/);
     expect(describeMission(db, getMission(db, m.id))).toMatch(/0 of 3 done, 3 not started[^]*next: 1\. seeds/);
-    expect((await start.execute('c', { objective: 'Do the jobs of the garden list', list: true, until: 'tomorrow', steps: [step('a')] })).content[0].text).toMatch(/NOT DONE: "until" must be/);
+    expect((await start.execute('c', { objective: 'Do the jobs of the garden list', list: true, until: 'tomorrow', steps: [step('a')] })).content[0].text).toMatch(/NOT DONE \(plan refused[^]*"until" must be/);
   });
 
   it('checks the plan before anybody is asked, and reads one that counts from 0', async () => {
@@ -344,9 +415,9 @@ describe('the record and the tools', () => {
     const [start] = tools(l, started, cards);
     const jobs = (...needs: Array<number[] | undefined>) => ({ objective: 'Do the jobs of the garden list', list: true, steps: needs.map((n, i) => ({ agent: 'coding', title: `job ${i + 1}`, brief: `Create the file ${i + 1}.txt with its content`, done_when: `${i + 1}.txt exists`, ...(n ? { needs: n } : {}) })) });
     const run = async (...needs: Array<number[] | undefined>) => (await start.execute('c', jobs(...needs))).content[0].text;
-    expect(await run(undefined, [2])).toMatch(/item 2 can only need items before it, and it names item 2 \(the first item is number 1\)[^]*the user was not asked/);
-    // 0 on the first item cannot be a count from 0 (it would need itself), so the plan is not guessed at.
-    expect(await run([0], [1])).toMatch(/item 1 can only need items before it/);
+    // Only an order that contradicts the words is refused: item 1 reads what item 2 makes.
+    const turned = jobs([2], undefined); turned.steps[0].brief = 'Read 2.txt and create the file 1.txt from it';
+    expect((await start.execute('c', turned)).content[0].text).toMatch(/item 1 can only need items before it, and it names item 2 \(the first item is number 1\)[^]*nobody was asked/);
     const long = jobs(undefined); long.steps[0].brief = 'x'.repeat(3001);
     expect((await start.execute('c', long)).content[0].text).toMatch(/limited to 3000 characters/);
     expect(cards).toEqual([]);
@@ -354,6 +425,10 @@ describe('the record and the tools', () => {
     expect(await run(undefined, [0], [1], [2], [3])).toMatch(/LIST STARTED/);
     expect(cards).toHaveLength(1);
     expect(getMission(db, started[0]).steps.map((s) => s.dependsOn)).toEqual([[], [0], [1], [2], [3]]);
+    // A need on the item itself, on none ("0") or on a later item it does not use says nothing: dropped, and the order stays.
+    expect(await run(undefined, [2])).toMatch(/LIST STARTED/);
+    expect(await run([0, 3], [1], [9])).toMatch(/LIST STARTED/);
+    expect(started.slice(1).map((id) => getMission(db, id).steps.map((s) => s.dependsOn))).toEqual([[[], []], [[], [0], []]]);
   });
 
   it('a second plan that names no item 0 still counts from 1', async () => {
@@ -362,6 +437,17 @@ describe('the record and the tools', () => {
     const step = (title: string, needs?: number[]) => ({ agent: 'coding', title, brief: `Create the file ${title}.txt with its content`, done_when: `${title}.txt exists`, needs });
     await start.execute('c', { objective: 'Do the jobs of the garden list', list: true, steps: [step('a'), step('b'), step('c', [1])] });
     expect(getMission(db, started[0]).steps[2].dependsOn).toEqual([0]);
+  });
+
+  it('gives file work planned for an agent without a folder to the one that has it, and says so on the card', async () => {
+    const l = lead(); const cards: string[] = []; const started: string[] = [];
+    const [start] = tools(l, started, cards);
+    const plan = (agent: string) => ({ objective: 'Do the jobs of the garden list', list: true, steps: [{ agent, title: 'prices', brief: 'Extract the prices from prices.pdf and save them as prices.md', done_when: 'prices.md exists with a table' }] });
+    expect((await start.execute('c', plan('research'))).content[0].text).toMatch(/LIST STARTED[^]*1\. prices \(done by Operations: Research works in no folder\)/);
+    expect(cards[0]).toMatch(/1\. prices \(done by Operations: Research works in no folder\)/);
+    expect(cards[0]).not.toMatch(/may use the internet/);
+    expect(getMission(db, started[0]).steps[0].agentId).toBe('operations');
+    expect((await start.execute('c', plan('operations'))).content[0].text).toMatch(/LIST STARTED/);
   });
 
   it('reads the limits the person set', () => {

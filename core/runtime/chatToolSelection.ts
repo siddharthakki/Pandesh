@@ -25,7 +25,8 @@ export interface ToolGroup {
   pattern: RegExp;
 }
 
-import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './makeIntent';
+import { asksAboutThings, changesSomething, thingToMake, toolsForMaking, type Making } from './makingThing';
+import { BUILD_WEB_REQUEST, asksToMakeSomething, remindsAtATime, suppliesItsOwnData } from './makeIntent';
 import { asksWhatIsInFront } from './screenClaims';
 import { appNamedForWork } from './appNames';
 import { asksAboutOfficeFile } from './officeLook';
@@ -35,6 +36,17 @@ export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsof
 
 /** Volume, mute, brightness, media keys and "play music / a video" (core/runtime/windowsControls.ts). */
 export const CONTROLS_PATTERN = /\b(?:volume|un-?mute|mute|louder|quieter|softer|sound (?:up|down|off|on)|turn (?:it|the sound|the music) (?:up|down)|brightness|brighter|dimmer|dim (?:the|my) (?:screen|monitor|display)|(?:play|put on|start)\s+(?:(?:me|us)\s+)?(?:some|a|an|the|my|that|this)?\s*(?:music|songs?|tracks?|playlists?|albums?|videos?|podcasts?|radio|lo-?fi|mix)|play\b[^.?!]{0,60}\bon youtube|youtube\b[^.?!]{0,60}\bplay|(?:pause|resume|stop)\s+(?:the\s+)?(?:music|song|track|video|playback|podcast)|(?:next|previous|skip(?: this)?)\s+(?:song|track))\b/i;
+
+/**
+ * Every everyday name of the day's briefing, English and German. "My brief for the designer" and the German "Brief" (a letter) are
+ * texts, not the briefing.
+ */
+const BRIEFING_WORDS = new RegExp([
+  String.raw`\b(?:briefing|brief\s+me|(?:morning|evening)\s+(?:summary|update|brief|overview)|(?:daily|today'?s)\s+(?:brief|summary|overview|update)|what'?s\s+on\s+(?:today|my\s+day)|(?:how\s+does\s+my\s+day\s+look|what\s+does\s+my\s+day\s+look\s+like))\b`,
+  String.raw`\bmy\s+brief\b(?!\s+(?:about|on|from|to|by|with|and)\b|\s+for\s+(?!today\b|the\s+day\b|this\s+morning\b))`,
+  String.raw`\b(?:tages|morgen)(?:ü|ue)berblick\b|\btages(?:zusammenfassung|briefing|(?:ü|ue)bersicht)\b|(?:ü|ue)berblick\s+(?:ü|ue)ber\s+(?:den|meinen)\s+(?:heutigen\s+)?tag\b|\bwas\s+(?:steht|liegt)\s+(?:bei\s+mir\s+)?heute\s+(?:bei\s+mir\s+)?(?:alles\s+)?an\b|\bwie\s+sieht\s+mein\s+tag\s+(?:heute\s+)?aus\b`,
+].join('|'), 'i');
+const DAILY_BRIEF_NAME = /\bdaily\s+(?=(?:brief(?:ing)?|summary|overview|update)\b)/gi;
 
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
@@ -101,7 +113,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   email: {
     short: 'Gmail: search and read mail and attachments',
     purpose: 'Gmail: search and read email, attachments, invoices and documents in it',
-    pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|mails|senders?|(?:wrote|write|written) to me|unread (?:messages?|mails?)|messages? (?:from|about|had|with)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
+    pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|mails|senders?|(?:wrote|write|written) to me|unread (?:messages?|mails?)|messages? (?:from|about|had|with)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|\b(?:last|latest|newest|(?:most )?recent|letzten?|neuesten?|jüngsten?)\s+(?:[\w-]+\s+){0,3}?(?:invoices?|receipts?|bills?|[\w-]*rechnung(?:en)?)\b|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
   },
   // Offered only through request_tools or a direct call (no wording selects them), so a plain question carries none of their definitions.
   revenue: {
@@ -177,7 +189,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   briefing: {
     short: 'daily briefing',
     purpose: 'the daily briefing: what is on today',
-    pattern: /\b(?:briefing|brief me|morning (?:summary|update)|what'?s on (?:today|my day)|daily summary)\b/i,
+    pattern: BRIEFING_WORDS,
   },
   printing: {
     short: 'printers and test pages',
@@ -242,7 +254,7 @@ export const BASE_TOOLS = new Set([
   'update_plan',
   'list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'open_local_file', 'open_in_my_browser',
   // Everyday tasks 2026-11-24: renaming a file and opening an app had no tool at all. Two small definitions.
-  'move_file', 'copy_file', 'open_app',
+  'move_file', 'copy_file', 'delete_file', 'open_app',
   // Challenge (Project Birch): "When and where is the Project Birch review?" in a new chat searched files and said
   // nothing was known, because recall was only offered when the request said "remember"/"memory". Read-only.
   'memory_recall',
@@ -271,6 +283,8 @@ const NOT_PLAIN_THING = /\b(?:this|these|those|here|there|files?|folders?|direct
 /** The same in German. A list, not a language check: one that is missing costs the tools of that message, so the common words are here. */
 const GERMAN_THING = /(?<!\p{L})(?:datei(?:en)?|ordner\p{L}*|verzeichnis\p{L}*|unterordner|laufwerk\p{L}*|festplatte\p{L}*|speicherplatz|rechner|computer|bildschirm\p{L}*|fenster|programme?|projekte?|dokumente?|tabelle|rechnungen|fotos?|bilder|downloads?|desktop|kalender|termine?|notiz(?:en)?|aufgaben?|gespeichert\p{L}*|erinnerungen|hier|diese[rnms]?)(?!\p{L})/iu;
 const GERMAN_ACT_START = /^\s*(?:bitte\s+|kannst\s+du\s+|könntest\s+du\s+)?(?:öffne|starte|schließe?|beende|lies|finde|suche?|lösche?|entferne?|benenne?|verschiebe?|kopiere?|sende|schicke?|speicher\p{L}*|drucke?|installiere?|lade|räume?|sortiere?|ordne|erinnere?\s+mich)(?!\p{L})/iu;
+/** "Zip the folder trip", "Entpacke fotos.zip": one command does it, so the terminal is there from the first call. Not "what should I pack for my trip". */
+const PACKS_FILES = /^\s*(?:please\s+|(?:can|could|would) you\s+(?:please\s+)?)?(?:un)?zip\b|\.(?:zip|7z)\b|\bzip[- ]?(?:files?|archives?|folders?)\b|\b(?:(?:un)?zip|compress|pack|extract|unpack|decompress)\b[^.?!\n]{0,80}\b(?:folders?|files?|director(?:y|ies)|archives?)\b|(?<!\p{L})(?:zippe\p{L}*|(?:ent)?pack\p{L}*|komprimier\p{L}*|entzipp\p{L}*)(?!\p{L})[^.?!\n]{0,80}(?:(?<!\p{L})(?:ordner|datei\p{L}*|verzeichnis|archiv)(?!\p{L})|\.(?:zip|7z|tar)\b)/iu;
 const PLAIN_CHAT_MAX_WORDS = 80;
 const POSSESSIVE = /\b(?:my|our|mine)\b/i;
 /** A first-person statement (no question mark anywhere): with automatic learning on it may state a lasting fact, so the memory tools are offered. */
@@ -312,7 +326,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   build_wish_deliverable: 'wish', wish_order: 'wish', wish_owner_decision: 'wish',
   get_briefing_data: 'briefing',
   web_research: 'web', agent_reach: 'web',
-  run_checks: 'coding', delegate_to_opencode: 'coding', delegate_to_coding_agent: 'coding',
+  run_checks: 'coding', command_status: 'coding', command_stop: 'coding', delegate_to_opencode: 'coding', delegate_to_coding_agent: 'coding',
   list_printers: 'printing', print_test_page: 'printing',
   send_to_phone: 'phone',
   delegate_to_agent: 'agents',
@@ -327,6 +341,7 @@ export const NATIVE_GROUP: Record<string, string> = {
 /** Governed capability id → group. */
 export const CAPABILITY_GROUP: Record<string, string> = {
   'image-studio': 'images',
+  'picture-edit': 'images',
   blender: '3d',
   'windows-controls': 'controls',
   filesystem: 'documents',
@@ -415,6 +430,8 @@ export function groupsForText(text: string): Set<string> {
   if (!text) return groups;
   const asked = scrubMentions(text);
   for (const [group, spec] of Object.entries(TOOL_GROUPS)) if (spec.pattern.test(MENTION_SENSITIVE.has(group) ? asked : text)) groups.add(group);
+  // "daily" in "my daily brief" is the brief's name, not a Bot's routine: with the Bots offered the model asked for a Bot that was not there.
+  if (groups.has('briefing')) for (const g of ['bots', 'scheduling']) if (groups.has(g) && !TOOL_GROUPS[g].pattern.test(text.replace(DAILY_BRIEF_NAME, ' '))) groups.delete(g);
   if (asksWhatIsInFront(text)) groups.add('pc');
   // Any app installed here counts as "this PC", not only the ones the wording above names.
   if (appNamedForWork(text)) groups.add('pc');
@@ -437,6 +454,10 @@ export interface ToolSelectionInput {
   recentToolNames?: Iterable<string>;
   /** Governed capability tools: which capability owns each, and whether the bridge deferred it. */
   capabilities?: ReadonlyMap<string, CapabilityMark>;
+  /** A folder is open for this chat. */
+  folderOpen?: boolean;
+  /** Groups Core knows the request needs although its words do not name them (an attachment that is not in the chat: the mail). */
+  alsoNeeded?: readonly string[];
   /** The user switched automatic learning on: a message about themselves also gets the memory tools, so a stated fact can be saved. */
   learningOn?: boolean;
 }
@@ -446,6 +467,8 @@ export interface ToolSelection {
   offered: Set<string>;
   /** Groups pointed at, with what pointed at them. */
   groups: Array<{ group: string; source: 'request' | 'previous_message' | 'recent_tool' }>;
+  /** What is to be made or changed, when the message asks for that. */
+  making: Making;
 }
 
 /**
@@ -455,6 +478,8 @@ export interface ToolSelection {
  */
 export function messageGroups(text: string): Set<string> {
   const groups = groupsForText(text);
+  // "Make sure I don't forget to call mum on Sunday at 6pm": its "forget" and "remember" mean the reminder, not the memory.
+  if (remindsAtATime(text)) { groups.add('reminders'); if (groups.has('memory') && !groupsForText(text.replace(/\bforget\b/gi, ' ')).has('memory')) groups.delete('memory'); }
   if (!groups.has('email_write')) return groups;
   const asked = scrubMentions(text);
   if (groups.has('email') && !TOOL_GROUPS.email.pattern.test(asked.replace(MAIL_NOUN, ' '))) groups.delete('email');
@@ -466,6 +491,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   const caps = input.capabilities ?? new Map<string, CapabilityMark>();
   const matched = new Map<string, 'request' | 'previous_message' | 'recent_tool'>();
   for (const g of messageGroups(input.requestText)) matched.set(g, 'request');
+  for (const g of input.alsoNeeded ?? []) matched.set(g, 'request');
   // A request that names its own subject gets that subject's tools only. Earlier turns' groups carry over for a
   // follow-up: one that points at nothing itself ("and the second one?"), or a short one that refers back ("it's blocked: the
   // insurer has to send the policy number" mentions sending but continues the task). An extra group costs ~2K tokens on
@@ -495,6 +521,11 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // "my inbox"); a meeting that is only the subject of the message does not bring the calendar. request_tools adds either.
   // (messageGroups applies it to this message and to the previous one.)
   const writeLookup = matched.has('email_write') && !matched.has('email');
+  // Something is to be made, changed or repaired: the tools for that thing, one by one (makingThing.ts). "Make it bigger" means the thing of the message before.
+  const own = thingToMake(input.requestText, input);
+  const inGeneral = own.kinds.size || (input.alsoNeeded ?? []).length || asksWhatIsInFront(input.requestText) ? null : asksAboutThings(input.requestText);
+  if (inGeneral !== null) for (const [g, source] of [...matched]) if (source === 'request' && TOOL_GROUPS[g] && !TOOL_GROUPS[g].pattern.test(inGeneral)) matched.delete(g);
+  const making = own.kinds.size || !(matched.size === 0 || refersBack) || !changesSomething(input.requestText) ? own : { ...thingToMake(input.previousUserText ?? '', input), change: true };
   const offered = new Set<string>();
   // Nothing in this message or the recent turns points at a tool group, and it names no file, PC or personal thing: it is
   // conversation or a general question, whatever its wording (typos, greetings, no question word). request_tools still adds a group.
@@ -502,9 +533,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // Build 310: the trim no longer needs a short message or a question mark ("Add 10% extra.", "Put them in order of importance, most urgent first."):
   // what decides is that nothing points at a tool group, nothing names a file, the PC or the user's records, and the message is not one that
   // asksToMakeSomething (the existing make/act classifier) or starts with a PC or file action.
-  const plainChat = matched.size === 0 && words <= PLAIN_CHAT_MAX_WORDS
+  const plainChat = matched.size === 0 && !making.kinds.size && words <= PLAIN_CHAT_MAX_WORDS
     && !NOT_PLAIN_THING.test(input.requestText) && !ACT_ON_PC_START.test(input.requestText) && !FILE_TOKEN.test(input.requestText) && !GERMAN_THING.test(input.requestText) && !GERMAN_ACT_START.test(input.requestText) && !asksToMakeSomething(input.requestText);
-  const knowledgeOnly = plainChat || ([...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText)));
+  const knowledgeOnly = plainChat || (inGeneral !== null && matched.size === 0) || (!making.kinds.size && [...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText)));
   for (const name of allNames) {
     if (BASE_TOOLS.has(name)) { if (!knowledgeOnly || KNOWLEDGE_TOOLS.has(name)) offered.add(name); continue; }
     const cap = caps.get(name);
@@ -520,8 +551,11 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // "Build a gear assembly": a local model offered navigate_to opened Wish to Reality instead of building (Workshop
   // acceptance, 2026-11-11). For a request that plainly asks for a 3D model, the window navigation tool is not offered.
   if (matched.get('workshop') === 'request' && BUILD_3D_REQUEST.test(input.requestText)) offered.delete('navigate_to');
+  if (making.kinds.size) for (const name of toolsForMaking(making)) if (allNames.includes(name)) offered.add(name);
+  // In File Explorer when the person says so (the pc group); otherwise the direct way, not clicking.
+  if (!knowledgeOnly && !matched.has('pc') && PACKS_FILES.test(input.requestText) && allNames.includes('run_checks')) offered.add('run_checks');
   if (writeLookup) for (const name of EMAIL_WRITE_LOOKUP) if (allNames.includes(name)) offered.add(name);
-  return { offered, groups: [...matched].map(([group, source]) => ({ group, source })) };
+  return { offered, groups: [...matched].map(([group, source]) => ({ group, source })), making };
 }
 
 /** Groups that still have tools to add, for the request_tools description. */
@@ -536,7 +570,7 @@ export function hiddenGroups(allNames: readonly string[], offered: ReadonlySet<s
 }
 
 /** Base tools for files. They are in no group, so once a message was taken for plain talk, request_tools could not bring them back. */
-const BASE_FILE_TOOLS = new Set(['list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'open_local_file', 'move_file', 'copy_file']);
+const BASE_FILE_TOOLS = new Set(['list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'open_local_file', 'move_file', 'copy_file', 'delete_file']);
 
 export function toolsInGroups(allNames: readonly string[], groups: readonly string[], capabilities?: ReadonlyMap<string, CapabilityMark>): string[] {
   const wanted = new Set(groups);
@@ -547,22 +581,60 @@ export function toolsInGroups(allNames: readonly string[], groups: readonly stri
   });
 }
 
+/** Characters of tool definitions a call may carry in full: a quarter to a third of the prompt (73 tools once took 52,000 of a 32k window). */
+export const toolDefinitionBudget = (windowTokens: number): number => Math.max(16_000, windowTokens);
+
+const firstSentence = (text: unknown, max: number): string => {
+  const t = String(text ?? '').replace(/\s+/g, ' ').trim();
+  const end = t.search(/(?<!\b(?:e\.g|i\.e))[.!?;](?:\s|$)/);
+  const s = end > 8 ? t.slice(0, end + 1) : t;
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+};
+/** The same tool in few words: what it does, and every parameter with its type, choices and a few words. Nothing about how it runs changes. */
+export function shortDefinition<T extends { description?: unknown; parameters?: unknown }>(tool: T): T {
+  const short = (schema: any): any => {
+    if (!schema || typeof schema !== 'object') return schema;
+    if (Array.isArray(schema)) return schema.map(short);
+    const out: any = {};
+    for (const [k, v] of Object.entries(schema)) {
+      if (k === 'description' && typeof v === 'string') out[k] = firstSentence(v, 60);
+      else if (k === 'properties' && v && typeof v === 'object') out[k] = Object.fromEntries(Object.entries(v).map(([name, p]) => [name, short(p)]));
+      else out[k] = k === 'enum' || k === 'required' ? v : short(v);
+    }
+    return out;
+  };
+  return { ...tool, description: firstSentence(tool.description, 160), parameters: short(tool.parameters) };
+}
+
+/**
+ * The offered tools in the order they joined, within the budget: the base tools in full, the others in full while there is room and in
+ * few words after that. What one tool looks like depends only on the tools before it, so adding one never changes the prompt's front.
+ */
+export function offeredDefinitions<T extends { name?: string; description?: unknown; parameters?: unknown }>(list: readonly T[], offered: ReadonlySet<string>, budgetChars = Infinity): T[] {
+  const byName = new Map<string, T>();
+  for (const t of list) if (t && typeof t.name === 'string' && !byName.has(t.name)) byName.set(t.name, t);
+  const out: T[] = [];
+  let used = 0;
+  for (const name of offered) {
+    const tool = byName.get(name);
+    if (!tool) continue;
+    const chars = JSON.stringify([tool.name, tool.description, tool.parameters]).length;
+    const full = BASE_TOOLS.has(name) || used + chars <= budgetChars;
+    out.push(full ? tool : shortDefinition(tool));
+    if (full) used += chars;
+  }
+  return out;
+}
+
 /**
  * The model-facing copy of a Pi request context: tool declarations (on system messages, and `tools` when present)
  * limited to the offered names. The loop's own context, which decides what can execute, is left untouched.
  */
-export function offerActiveTools<C extends { messages?: any[]; tools?: any[] }>(context: C, offered: ReadonlySet<string>): C {
+export function offerActiveTools<C extends { messages?: any[]; tools?: any[] }>(context: C, offered: ReadonlySet<string>, budgetChars = Infinity): C {
   // Build 310: the order is the order the names joined the offered set, not the catalogue order. Ollama's prompt cache keeps the
   // prefix only while the tools array changes at its end (measured: appending keeps 83-89% cached, inserting anywhere else 0%), so a
   // group added during the turn or in a later turn of the conversation lands last instead of in the middle.
-  const keep = (list: any[] | undefined) => {
-    if (!Array.isArray(list)) return list;
-    const byName = new Map<string, any>();
-    for (const t of list) if (t && typeof t.name === 'string' && !byName.has(t.name)) byName.set(t.name, t);
-    const out: any[] = [];
-    for (const name of offered) { const t = byName.get(name); if (t) out.push(t); }
-    return out;
-  };
+  const keep = (list: any[] | undefined) => (Array.isArray(list) ? offeredDefinitions(list, offered, budgetChars) : list);
   return {
     ...context,
     ...(Array.isArray(context.tools) ? { tools: keep(context.tools) } : {}),

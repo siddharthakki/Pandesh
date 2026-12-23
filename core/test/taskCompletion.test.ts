@@ -6,7 +6,8 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { importedTopModules, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from '../runtime/taskCompletion';
+import { importedTopModules, stillMissingImports, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from '../runtime/taskCompletion';
+import { inputExists } from '../runtime/turnFacts';
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-complete-'));
 const run = (command: string, args: string[]) => {
@@ -76,6 +77,10 @@ describe('gap 5: packages a program needs must load on this PC', () => {
     expect(thirdPartyImportProblems(file, 'import os\nimport json\n', run)).toEqual([]);
     const missing = thirdPartyImportProblems(file, 'import pandesh_surely_not_installed_pkg\n', run);
     expect(missing[0]).toMatch(/pandesh_surely_not_installed_pkg: ModuleNotFoundError/);
+    expect(stillMissingImports(file, missing)).toEqual(missing);
+    // The program's own module, written after the file that uses it.
+    fs.writeFileSync(path.join(dir, 'pandesh_surely_not_installed_pkg.py'), 'x = 1\n');
+    expect(stillMissingImports(file, missing)).toEqual([]);
   });
 });
 
@@ -111,8 +116,8 @@ describe('a named input file that does not exist is reported', () => {
   it('accepts a reply that names the file as missing', () => {
     expect(unreportedMissingInputs('Summarize quarterly-report.pdf in three bullets.', 'I could not find quarterly-report.pdf in this folder.', none, false)).toEqual([]);
     // P1 scratch run: a file attached to the conversation counts as present (the engine's inWorkspace checks attachments first).
-    const engine = fs.readFileSync(path.join(__dirname, '..', 'runtime', 'piAgentEngine.ts'), 'utf8');
-    expect(engine).toContain('if (isAttached(ref)) return true;');
+    expect(inputExists(__dirname, () => ['Quote-A.txt'])('quote-a.txt')).toBe(true);
+    expect(inputExists(__dirname, () => [])('quote-a.txt')).toBe(false);
     expect(unreportedMissingInputs('Compare quote-a.txt and quote-b.txt', 'B is cheaper.', (ref) => ['quote-a.txt', 'quote-b.txt'].includes(ref), false)).toEqual([]);
   });
   it('does nothing when the file exists, a read succeeded, or the file is an output', () => {

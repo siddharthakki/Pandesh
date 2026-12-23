@@ -14,15 +14,15 @@ describe('System management governed capability', () => {
     expect(adapter.classify('system_set_scheduled_task_enabled')).toBe('consequential');
   });
 
-  it('lists processes sorted by CPU', async () => {
+  it('lists processes with their memory by app', async () => {
     const runScript = vi.fn(async () => ({
       succeeded: true, exitCode: 0,
-      output: JSON.stringify([{ Id: 1234, ProcessName: 'chrome', CPU: 42.5, WorkingSetMB: 512.3 }]),
+      output: JSON.stringify([{ Id: 1234, ProcessName: 'chrome', CPU: 42.5, Bytes: 512 * 2 ** 20 }]),
     }));
     const adapter = createSystemManagementCapabilityAdapter({ runScript });
     const result = await adapter.run({ name: 'system_list_processes', arguments: {} }, { cwd: process.cwd() });
     expect(result.status).toBe('succeeded');
-    expect(result.output).toContain('1234 chrome (CPU 42.5, 512.3 MB)');
+    expect(result.output).toContain('1234 chrome (CPU 42.5, 512 MB)');
   });
 
   it('kills a process by validated positive-integer pid', async () => {

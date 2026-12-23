@@ -1,0 +1,118 @@
+{
+  "name": "files-sort",
+  "kind": "scripted",
+  "timeLimitS": 300,
+  "request": "In File Explorer, sort the files in {{workspace}}: make the folders pictures, documents and tables, and move the .jpg files into pictures, the .docx files into documents and the .xlsx file into tables. Leave readme.txt where it is.",
+  "files": {
+    "beach.jpg": "picture of the beach",
+    "cat.jpg": "picture of the cat",
+    "letter.docx": "letter",
+    "plan.docx": "plan",
+    "costs.xlsx": "costs",
+    "readme.txt": "stays here"
+  },
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "explorer",
+          "folder": "{{workspace}}"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "explorer",
+          "steps": [
+            {
+              "action": "new_folder",
+              "text": "pictures"
+            },
+            {
+              "action": "new_folder",
+              "text": "documents"
+            },
+            {
+              "action": "new_folder",
+              "text": "tables"
+            },
+            {
+              "action": "move_to",
+              "name": "*.jpg",
+              "text": "{{workspace}}\\pictures"
+            },
+            {
+              "action": "move_to",
+              "name": "*.docx",
+              "text": "documents"
+            },
+            {
+              "action": "move_to",
+              "name": "*.xlsx",
+              "text": "tables"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "The files are sorted."
+    }
+  ],
+  "check": [
+    {
+      "tree": [
+        "pictures/beach.jpg",
+        "pictures/cat.jpg",
+        "documents/letter.docx",
+        "documents/plan.docx",
+        "tables/costs.xlsx",
+        "readme.txt"
+      ]
+    },
+    {
+      "file": "pictures/beach.jpg",
+      "equals": "picture of the beach"
+    },
+    {
+      "file": "pictures/cat.jpg",
+      "equals": "picture of the cat"
+    },
+    {
+      "file": "documents/letter.docx",
+      "equals": "letter"
+    },
+    {
+      "file": "documents/plan.docx",
+      "equals": "plan"
+    },
+    {
+      "file": "tables/costs.xlsx",
+      "equals": "costs"
+    },
+    {
+      "file": "readme.txt",
+      "equals": "stays here"
+    }
+  ],
+  "wrong": {
+    "what": "one picture is among the documents",
+    "files": {
+      "pictures/cat.jpg": null,
+      "documents/cat.jpg": "picture of the cat"
+    }
+  }
+}

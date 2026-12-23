@@ -640,6 +640,11 @@ export class CoreClient {
     return this.request<ConversationMessageRecord>(`/v1/conversations/${conversationId}/messages`, { method: 'POST', body: input });
   }
 
+  /** Whether this chat has an open care: its messages are sent at once, also while a task runs. */
+  async careOpen(conversationId: string): Promise<boolean> {
+    return (await this.request<{ open: boolean }>(`/v1/conversations/${encodeURIComponent(conversationId)}/care`)).open === true;
+  }
+
   async listMessages(conversationId: string, query?: { limit?: number; afterSeq?: number }): Promise<{ messages: ConversationMessageRecord[] }> {
     return this.request(`/v1/conversations/${conversationId}/messages`, { query });
   }
@@ -813,7 +818,7 @@ export class CoreClient {
   }
 
   /** Hands an instruction to a task that is still working. `accepted: false` says why it could not be (finished, not steerable). */
-  async steerAttempt(attemptId: string, text: string, options: { correction?: boolean } = {}): Promise<{ accepted: boolean; reason?: string; mode?: 'superseded' | 'steered' }> {
+  async steerAttempt(attemptId: string, text: string, options: { correction?: boolean } = {}): Promise<{ accepted: boolean; /** Core wants this message as a turn of its own (careTurn.ts). */ ownTurn?: boolean; reason?: string; mode?: 'superseded' | 'steered' }> {
     return this.request(`/v1/attempts/${encodeURIComponent(attemptId)}/steer`, { method: 'POST', body: options.correction ? { text, correction: true } : { text } });
   }
 
@@ -1159,6 +1164,8 @@ export class CoreClient {
   async getAttemptReceipt(attemptId: string): Promise<Record<string, any>> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt`); }
   async listConversationReceipts(conversationId: string): Promise<{ receipts: Array<Record<string, any>> }> { return this.requestAsHost(`/v1/conversations/${encodeURIComponent(conversationId)}/receipts`); }
   async recheckAttemptReceipt(attemptId: string): Promise<Record<string, any>> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/recheck`, { method: 'POST', body: {} }); }
+  /** Undo of one file of a turn (evidence.undo of its receipt). */
+  async undoAttemptFile(attemptId: string, undoId: string): Promise<{ ok: boolean; message: string }> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/undo`, { method: 'POST', body: { undoId } }); }
   async getAttemptReceiptReport(attemptId: string): Promise<{ state: string; markdown: string; retry: { eligible: boolean; summary?: string } }> { return this.requestAsHost(`/v1/attempts/${encodeURIComponent(attemptId)}/receipt/report`); }
   /** The model selection service (core/runtime/modelSelection.ts): one authority for voice, header, tray, chat, Settings. */
   async getModelSelection(ctx: { conversationId?: string; taskId?: string } = {}): Promise<ModelSelectionStatusWire> {
@@ -1302,6 +1309,8 @@ export class CoreClient {
     toolName: string;
     arguments: Record<string, unknown>;
     cwd: string;
+    /** The open folder when Pandesh may only read it: no changed picture is written there. */
+    readOnlyFolder?: string;
   }): Promise<CapabilityDispatchResult> {
     return this.request('/v1/capabilities/dispatch', { method: 'POST', body: input });
   }

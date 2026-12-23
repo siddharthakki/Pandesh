@@ -21,10 +21,12 @@ import {
 import { ABSENT_FILE_SHA256, decideMutationOutcome } from '../domain/mutationLedger';
 import { recoverRepositoryPath, type RepositoryPathRecoveryResult } from './repositoryPathRecovery';
 import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore';
-import { buildUnifiedDiff, describeBaseline, missingParentDirectories, readBaselineIdentity, sameBaseline, sha256OfBuffer, type WriteBaselineIdentity } from './writeProposal';
+import { buildUnifiedDiff, describeBaseline, readBaselineIdentity, sameBaseline, sha256OfBuffer, type WriteBaselineIdentity } from './writeProposal';
 import type { ToolActivity } from '../shared/toolActivity';
 import { resolveAnchoredEdit } from './textEditProposal';
+import { filePage } from './filePage';
 import { quotedTextNote } from './forgivingAnchor';
+import { believedNow, commitFile, diskState, type Believed, undoOf } from './fileCommit';
 import {
   defaultCommandPolicyEnvelope,
   evaluateGovernedAction,
@@ -36,32 +38,11 @@ import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import { confinedLauncherForUse, launcherFailed, spawnConfined } from './confinedRunner';
 
-/**
- * True when `candidate` really resolves (symlinks included) inside `root`. Both sides go through the OS resolver:
- * the JavaScript `realpathSync` keeps 8.3 short names (C:\Users\RUNNER~1\…) while a path recovered from disk is spelled
- * in full, so an approved write into a new folder was refused as "outside the workspace" (Build 161 audit; the CI-only
- * governedNewFileCreation / m53ReadEvidence failures).
- */
-function isInsideWorkspace(root: string, candidate: string): boolean {
-  try {
-    const rel = path.relative(fs.realpathSync.native(root), fs.realpathSync.native(candidate));
-    return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
-  } catch {
-    return false;
-  }
-}
-
-/** Removes only directories this write created, deepest first, and only while
- * they are still empty — never anything that appeared since. */
-function rollbackCreatedDirectories(created: string[]): void {
-  for (const dir of [...created].reverse()) {
-    try { fs.rmdirSync(dir); } catch { /* not empty or already gone: leave it */ }
-  }
-}
-
 export interface ToolExecutionContext {
   /** Working directory tool processes run in. */
   cwd: string;
+  /** How many characters of a result the turn's model has room for; absent when the caller does not know. */
+  resultRoomChars?: number;
   signal?: AbortSignal;
   /**
    * Frozen task envelope used as the last Core execution fence. Absent means
@@ -77,6 +58,8 @@ export interface ToolExecutionContext {
    */
   correlationId?: string;
   attemptId?: string;
+  /** The turn this call belongs to (attemptId is the conversation's anchor for governed calls): what the turn changed is put on record under it. */
+  turnAttemptId?: string;
   approvalId?: string;
   invocationId?: string;
   /**
@@ -141,7 +124,7 @@ export interface ToolExecutionResult {
   /** What the contextual workspace shows for this call (see core/shared/toolActivity.ts). */
   activity?: ToolActivity;
   /** Verified completion: the tool's read-back of what it persisted (same shape as turnOutcome's CallVerification). */
-  verification?: { ok: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; coversObjective?: boolean; detail?: string };
+  verification?: { ok: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; coversObjective?: boolean; detail?: string; left?: readonly import('./outwardClaims').LeftThisPc[] };
   /**
    * Core-internal structured data from a connector call. `output` stays the
    * model-readable text; this is what a multi-account wrapper must not hide
@@ -225,16 +208,10 @@ function readLineRange(text: string, range: LineRange): string {
   const from = range.startLine ?? 1;
   const requestedTo = Math.min(range.endLine ?? total, total);
   if (from > requestedTo) return `LINES ${from}-${from - 1} of ${total}\n(no lines in the requested range; the file has ${total} lines)`;
-  const picked: string[] = [];
-  let chars = 0;
-  for (let n = from; n <= requestedTo; n += 1) {
-    if (picked.length > 0 && chars + lines[n - 1].length + 1 > MAX_OUTPUT_CHARS) break;
-    picked.push(lines[n - 1]);
-    chars += lines[n - 1].length + 1;
-  }
-  const to = from + picked.length - 1;
-  const cut = to < requestedTo ? `\n…[truncated at line ${to}; continue with startLine=${to + 1}]` : '';
-  return `LINES ${from}-${to} of ${total}\n${bound(picked.join('\n'))}${cut}`;
+  const page = filePage(lines, range, MAX_OUTPUT_CHARS);
+  const part = page.cutLine ? `\n…[only the beginning of line ${page.end}, which has ${page.cutLine.chars} characters]` : '';
+  const cut = page.end < requestedTo ? `\n…[truncated at line ${page.end}; continue with startLine=${page.end + 1}]` : '';
+  return `LINES ${from}-${page.end} of ${total}\n${page.text}${part}${cut}`;
 }
 
 /** Models emit `command` as a string or as an argv array (`["echo","hi"]`). */
@@ -434,7 +411,7 @@ export class CoreToolRunner implements ToolRunner {
       return {
         status: 'succeeded',
         exitCode: 0,
-        output: redactSecrets(`${correction}${range ? readLineRange(text, range) : bound(text)}`),
+        output: redactSecrets(`${correction}${range || text.length > MAX_OUTPUT_CHARS ? readLineRange(text, range ?? {}) : text}`),
         resultCategory: recovery.status === 'corrected' ? 'path_corrected' : 'read_succeeded',
         normalizedArguments,
         pathRecovery: recovery,
@@ -527,49 +504,29 @@ export class CoreToolRunner implements ToolRunner {
         };
       }
     }
-    // Reached only after approval (and the workspace-boundary check in path
-    // recovery). Parents are created here, never at proposal time, and only
-    // the ones this call created are ever rolled back.
-    const created: string[] = [];
-    try {
-      for (const dir of missingParentDirectories(recovery.resolvedPath)) {
-        fs.mkdirSync(dir);
-        created.push(dir);
-      }
-      if (created.length > 0 && !isInsideWorkspace(ctx.cwd, path.dirname(recovery.resolvedPath))) {
-        rollbackCreatedDirectories(created);
-        return {
-          status: 'failed',
-          exitCode: null,
-          output: `Repository path blocked: the new parent directory resolves outside the workspace. Nothing was written and the created directories were removed.`,
-          resultCategory: 'path_outside_workspace',
-          normalizedArguments,
-          pathRecovery: recovery,
-        };
-      }
-      let before = '';
-      try { before = fs.readFileSync(recovery.resolvedPath, 'utf8'); } catch { before = ''; }
-      fs.writeFileSync(recovery.resolvedPath, content, 'utf8');
-      return {
-        status: 'succeeded',
-        exitCode: 0,
-        output: `Wrote ${Buffer.byteLength(content, 'utf8')} byte(s) to ${recovery.selected}.`,
-        resultCategory: recovery.status === 'corrected' ? 'path_corrected' : 'write_succeeded',
-        normalizedArguments,
-        pathRecovery: recovery,
-        activity: changeActivity(recovery.selected ?? rel, before, content),
-      };
-    } catch (err) {
-      rollbackCreatedDirectories(created);
-      return {
-        status: 'failed',
-        exitCode: null,
-        output: err instanceof Error ? err.message : String(err),
-        resultCategory: 'write_failed',
-        normalizedArguments,
-        pathRecovery: recovery,
-      };
-    }
+    // Reached only after approval (and the workspace-boundary check in path recovery).
+    const base = ctx.expectedBaseline;
+    return this.commitText(recovery, rel, content, !base ? believedNow(diskState(recovery.resolvedPath)) : base.kind === 'absent' ? 'absent' : { sha256: base.sha256 }, normalizedArguments, ctx);
+  }
+
+  /** The approved bytes, exactly: the person saw this content (or its difference), so it is not brought into another style. */
+  private commitText(recovery: ReturnType<typeof recoverRepositoryPath>, rel: string, content: string, believed: Believed, normalizedArguments: Record<string, unknown>, ctx: ToolExecutionContext, note = ''): ToolExecutionResult {
+    const file = recovery.resolvedPath!;
+    const was = readFileTextOrNull(file);
+    const done = commitFile({
+      path: file, content: { bytes: Buffer.from(content, 'utf8') }, believed, intent: believed === 'absent' ? 'create' : 'replace',
+      order: { by: 'approval', namedLoss: true }, within: ctx.cwd, undo: undoOf(ctx),
+    });
+    if (!done.ok) return { status: 'failed', exitCode: null, output: done.message, resultCategory: done.code === 'outside' ? 'path_outside_workspace' : 'write_failed', normalizedArguments, pathRecovery: recovery };
+    return {
+      status: 'succeeded',
+      exitCode: 0,
+      output: `Wrote ${done.bytes} byte(s) to ${recovery.selected}.${note}`,
+      resultCategory: recovery.status === 'corrected' ? 'path_corrected' : 'write_succeeded',
+      normalizedArguments,
+      pathRecovery: recovery,
+      activity: changeActivity(recovery.selected ?? rel, was ?? '', content),
+    };
   }
 
   /**
@@ -663,27 +620,7 @@ export class CoreToolRunner implements ToolRunner {
         pathRecovery: recovery,
       };
     }
-    try {
-      fs.writeFileSync(recovery.resolvedPath, resolved.content, 'utf8');
-      return {
-        status: 'succeeded',
-        exitCode: 0,
-        output: `Wrote ${Buffer.byteLength(resolved.content, 'utf8')} byte(s) to ${recovery.selected}.${quotedTextNote(resolved.matched)}`,
-        resultCategory: recovery.status === 'corrected' ? 'path_corrected' : 'write_succeeded',
-        normalizedArguments,
-        pathRecovery: recovery,
-        activity: changeActivity(recovery.selected ?? rel, buffer.toString('utf8'), resolved.content),
-      };
-    } catch (err) {
-      return {
-        status: 'failed',
-        exitCode: null,
-        output: err instanceof Error ? err.message : String(err),
-        resultCategory: 'write_failed',
-        normalizedArguments,
-        pathRecovery: recovery,
-      };
-    }
+    return this.commitText(recovery, rel, resolved.content, { sha256: sha256OfBuffer(buffer) }, normalizedArguments, ctx, quotedTextNote(resolved.matched));
   }
 
   private runCommand(command: string, ctx: ToolExecutionContext, kernel?: LocalAutonomySecurityKernel): Promise<ToolExecutionResult> {

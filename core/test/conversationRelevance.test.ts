@@ -36,8 +36,8 @@ describe('boundConversationContext', () => {
     { role: 'assistant', content: 'Printers: Brother.' },
   ];
   it('keeps the conversation whatever words the new message uses', () => {
-    expect(boundConversationContext(turns, 'What is the capital of France?').turns.length).toBe(6);
-    expect(boundConversationContext(turns, 'Continue').turns.length).toBe(6);
+    expect(boundConversationContext(turns, 40_000).turns.length).toBe(6);
+    expect(boundConversationContext(turns, 20_000).turns.length).toBe(6);
   });
   it('a short follow-up keeps the topic and the standing instructions (picnic, Hindi only)', () => {
     const picnic = [
@@ -48,7 +48,7 @@ describe('boundConversationContext', () => {
       { role: 'user', content: 'Assume rain happens. What would you do?' },
       { role: 'assistant', content: 'Bring a tarp and pick a sheltered spot.' },
     ];
-    const b = boundConversationContext(picnic, 'I only have 15 minutes.');
+    const b = boundConversationContext(picnic, 40_000);
     expect(b.turns).toEqual(picnic);
     expect(b.omitted).toBe(0);
   });
@@ -61,7 +61,7 @@ describe('boundConversationContext', () => {
       { role: 'assistant', content: table },
       { role: 'user', content: 'weather?' },
       { role: 'assistant', content: latest },
-    ], 'What is the capital of France?');
+    ], 40_000);
     expect(b.shortened).toBe(1);
     expect(b.turns[1].content.length).toBeLessThan(table.length / 2);
     expect(b.turns[1].content).toContain('| Contract Type |');
@@ -75,7 +75,7 @@ describe('boundConversationContext', () => {
     expect(LATEST_REQUEST_AUTHORITATIVE).toMatch(/Never repeat, summarize or re-deliver an earlier answer/);
   });
   it('caps each turn', () => {
-    const b = boundConversationContext([{ role: 'assistant', content: 'x'.repeat(MAX_TURN_CHARS * 3) }], 'hello');
+    const b = boundConversationContext([{ role: 'assistant', content: 'x'.repeat(MAX_TURN_CHARS * 3) }], 40_000);
     expect(b.turns[0].content.length).toBeLessThan(MAX_TURN_CHARS + 60);
   });
   it('detects resume wording', () => {

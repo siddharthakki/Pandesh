@@ -61,7 +61,7 @@ describe('the turn that starts a mission', () => {
     expect(listMissions(db), toolSaid.join(' | ')).toHaveLength(1);
     expect(reply).toMatch(/started a mission/i);
     expect(reply).not.toMatch(/partly done|still missing|could not find/i);
-    expect(model.calls.some((c) => /Deliverable check by Pandesh/.test(JSON.stringify(c)))).toBe(false);
+    expect(model.calls.some((c) => /Check by Pandesh: the request is not finished/.test(JSON.stringify(c)))).toBe(false);
   }, 60_000);
   it('a turn that only says it started one is still judged by the missing file', async () => {
     const reply = await turn(false);

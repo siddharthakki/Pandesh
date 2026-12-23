@@ -88,7 +88,8 @@ describe('Full Access through the real engine', () => {
     const notes = path.join(ws, 'notes.md');
     fs.writeFileSync(notes, 'my old notes\n');
     const { conversationId, attemptId } = await turn('Write letter.md in my Documents, replace notes.md with new notes, then move notes.md into Documents.', [
-      write(letter, 'Dear bank\n'), write(notes, 'new notes\n'), { tool: { name: 'move_file', args: { from: notes, to: path.join(home, 'Documents', 'moved.md') } } },
+      // A rewrite replaces only what the model has seen (2026-12-23), so it reads the old notes first.
+      write(letter, 'Dear bank\n'), { tool: { name: 'read_file', args: { filePath: notes } } }, write(notes, 'new notes\n'), { tool: { name: 'move_file', args: { from: notes, to: path.join(home, 'Documents', 'moved.md') } } },
     ]);
     expect(cards).toEqual([]);
     expect(fs.readFileSync(letter, 'utf8')).toBe('Dear bank\n');
@@ -102,6 +103,21 @@ describe('Full Access through the real engine', () => {
     expect(undoReceipt(data, conversationId, listReceipts(data, conversationId).find((r) => r.kind === 'replaced')!.id).ok).toBe(true);
     expect(fs.readFileSync(notes, 'utf8')).toBe('my old notes\n');
   }, 60_000);
+
+  it.runIf(process.platform === 'win32')('the command from the request is tried with and without its option, and no card comes', async () => {
+    resetConfinedRunnerForTests();
+    expect(await configureConfinedRunner({ dataDir: path.join(dir, 'runner') })).toMatchObject({ available: true });
+    setConfinedRunnerProbe(confinedRunnerAvailable);
+    fs.writeFileSync(path.join(ws, 'boats.mjs'), 'console.log("Speed 10");\n');
+    const { conversationId, attemptId } = await turn('Change boats.mjs so that it shows knots when I type `node boats.mjs --knots`.', [
+      { tool: { name: 'read_file', args: { filePath: 'boats.mjs' } } }, write('boats.mjs', 'const x = 1;\nconsole.log("Speed 10");\n'), { text: 'boats.mjs shows knots now.' }, { text: 'It does now.' },
+    ]);
+    expect(cards).toEqual([]);
+    const ran = db.all<{ argsSummary: string }>("SELECT argsSummary FROM tool_invocations WHERE attemptId = ? AND toolName = 'run_checks' ORDER BY startedAt, rowid", [attemptId]).map((r) => (JSON.parse(r.argsSummary) as { command: string }).command);
+    expect(ran).toEqual(['node boats.mjs --knots', 'node boats.mjs']);
+    expect(JSON.stringify(db.all('SELECT content FROM conversation_messages WHERE conversationId = ?', [conversationId]))).toContain('prints the same with and without --knots');
+    resetConfinedRunnerForTests();
+  }, 120_000);
 
   it('turned off in the middle of a turn, the very next step asks', async () => {
     await turn('Write one.md and two.md in this folder.', [

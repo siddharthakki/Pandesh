@@ -28,6 +28,7 @@ import { classifyPrivacy } from './operatorPlan';
 import { assertPersonDecision, approvalDecidedByPerson } from './personDecision';
 import { isNonMutatingShellCommand } from './mutationPolicy';
 import { fullAccessVerdict, modelLeavesThisPc, type BoundFile } from './fullAccess';
+import { newPictureCopy, PICTURE_COPY_TOOLS } from './pictureCopies';
 import { PUBLIC_WEB_AUTHORIZATION_ID, PUBLIC_WEB_CATEGORY, publicWebVerdict, type PublicWebFacts } from './publicWebRead';
 
 export type PermissionMode = 'ask' | 'auto' | 'plan';
@@ -604,9 +605,9 @@ export function setFullAccess(db: CoreDatabase, input: { on: boolean; actor: str
  * on a model on this PC. The model is read from Core's own record of the attempt; `localModelTurn` is the caller's own fact and
  * must agree (an unknown caller counts as not local).
  */
-export function fullAccessGrantFor(db: CoreDatabase, attemptIds: Array<string | null | undefined>, localModelTurn: boolean | undefined, nowMs = Date.now()): FolderScopedGrant | null {
+export function fullAccessGrantFor(db: CoreDatabase, attemptIds: Array<string | null | undefined>, localModelTurn: boolean | undefined, nowMs = Date.now(), permissionNow?: FrozenPermission): FolderScopedGrant | null {
   if (localModelTurn !== true) return null;
-  const permission = frozenPermissionFor(db, attemptIds);
+  const permission = permissionNow ?? frozenPermissionFor(db, attemptIds);
   if (permission.mode === 'plan' || !(permission.fullAccessIds ?? []).length) return null;
   for (const id of attemptIds) {
     if (!id) continue;
@@ -636,12 +637,38 @@ export const MISSION_FILE_TOOLS: ReadonlySet<string> = new Set([
   'propose_file_change', 'propose_text_edit', 'file_modification',
 ]);
 
+/**
+ * NEW Office and PDF files under a mission's permission (the owner's yes of 2026-12-23). Only these tools, only these endings (no macros), and
+ * only when the card the person approved said so: a permission given before says nothing about it and keeps asking.
+ */
+const NEW_DOCUMENT_TOOLS: Readonly<Record<string, RegExp>> = { create_office_document: /\.(?:docx|xlsx|pptx)$/i, export_document_pdf: /\.pdf$/i };
+export const NEW_DOCUMENTS_LINE = 'They may also create new Office and PDF files there; changing or replacing one that exists still asks.';
+/** For the card's summary: the card says it, so its approval covers it. */
+export const newDocumentsIn = (cardText: string): { newDocuments?: true } => (cardText.includes(NEW_DOCUMENTS_LINE) ? { newDocuments: true } : {});
+export function grantAllowsNewDocuments(db: CoreDatabase, approvalId: string | null | undefined): boolean {
+  if (!approvalId) return false;
+  try { return (JSON.parse(db.get<{ s: string }>('SELECT summary AS s FROM approvals WHERE id = ?', [approvalId])?.s ?? '{}') as { newDocuments?: unknown }).newDocuments === true; } catch { return false; }
+}
+
+/** The new document this call would make inside `folder`, or null when it is anything else: there already, elsewhere, reached through a link, another kind. */
+function newDocumentIn(toolName: string, args: Record<string, unknown>, where: string, folder: string): string | null {
+  const output = typeof args.output === 'string' ? args.output.trim() : '';
+  if (!output || args.overwrite === true || !NEW_DOCUMENT_TOOLS[toolName].test(output)) return null;
+  const file = path.resolve(where, output);
+  // The spelled path is the real one: no link, no other name of a folder on the way.
+  if (canonicalPathSpelling(file) !== file.toLowerCase() || !underPath(file.toLowerCase(), folder)) return null;
+  try { fs.lstatSync(file); return null; } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return null; } // also a link that leads nowhere is "there"
+  if (typeof args.source === 'string' && args.source.trim() && !underPath(canonicalPathSpelling(path.resolve(where, args.source.trim())), folder)) return null;
+  return file;
+}
+
 export interface MissionFileGrant { missionId: string; approvalId: string; folder: string; expiresAt: string }
 
 /**
  * The file permission of the mission this attempt is a step of, if it is in force right now. Every fact is read from Core's own
  * records at the moment of the call, never from the caller:
- *   - the attempt is the CURRENT child of a step that is running, in a mission that is running and not being cancelled;
+ *   - the attempt is the CURRENT child of a step that is running, in a mission that is running and not being cancelled, or a later try of
+ *     that same child (the same request, taken up by a retry or another model): without this a second try asked again for what was allowed;
  *   - the mission carries an approval a person gave in the app (host-verified), still recorded as approved;
  *   - the permission has not been revoked (a mission that ends, fails or is cancelled revokes it) and has not expired;
  *   - the folder frozen at approval still resolves to the same real folder (moved or re-pointed: covers nothing).
@@ -653,8 +680,9 @@ export function missionFileGrantFor(db: CoreDatabase, attemptIds: Array<string |
     let row: { id: string; fileGrantApprovalId: string | null; fileGrantFolder: string | null; fileGrantExpiresAt: string | null } | undefined;
     try {
       row = db.get(
-        `SELECT m.id, m.fileGrantApprovalId, m.fileGrantFolder, m.fileGrantExpiresAt FROM mission_steps s JOIN missions m ON m.id = s.missionId
-         WHERE s.childAttemptId = ? AND s.status = 'running' AND m.status = 'running' AND m.cancelRequestedAt IS NULL AND m.fileGrantRevokedAt IS NULL`,
+        `SELECT m.id, m.fileGrantApprovalId, m.fileGrantFolder, m.fileGrantExpiresAt FROM attempts t JOIN attempts c ON c.requestId = t.requestId AND c.rowid <= t.rowid
+         JOIN mission_steps s ON s.childAttemptId = c.id JOIN missions m ON m.id = s.missionId
+         WHERE t.id = ? AND s.status = 'running' AND m.status = 'running' AND m.cancelRequestedAt IS NULL AND m.fileGrantRevokedAt IS NULL`,
         [attemptId],
       );
     } catch { return null; } // a database from before missions
@@ -679,7 +707,8 @@ function decideMissionFiles(db: CoreDatabase, permission: FrozenPermission, inpu
   const mode = permission.mode;
   // Build 334: a command in the mission's folder is covered only when the confined runner holds it there.
   const confined = permission.confinedRunner === true && input.confinedRunner !== false && CONFINED_COMMAND_TOOLS.has(input.toolName);
-  if (!MISSION_FILE_TOOLS.has(input.toolName) && !confined) return null;
+  const newDocument = Object.hasOwn(NEW_DOCUMENT_TOOLS, input.toolName);
+  if (!MISSION_FILE_TOOLS.has(input.toolName) && !confined && !newDocument) return null;
   const args = input.arguments ?? {};
   if (args.alwaysAsk === true) return null;
   const grant = missionFileGrantFor(db, input.attemptIds, nowMs);
@@ -689,6 +718,10 @@ function decideMissionFiles(db: CoreDatabase, permission: FrozenPermission, inpu
   if (!where || !path.isAbsolute(where)) return null;
   const folder = grant.folder.toLowerCase();
   if (!namedPaths(args, where).map(canonicalPathSpelling).every((p) => underPath(p, folder))) return null;
+  if (newDocument) {
+    if (!grantAllowsNewDocuments(db, grant.approvalId) || !newDocumentIn(input.toolName, args, where, folder)) return null;
+    return { decision: 'auto_authorize', mode, authorizationId: grant.approvalId, category: MISSION_FILES_CATEGORY, reason: `a new document inside ${grant.folder}, which you approved once for mission ${grant.missionId} (${grant.approvalId}), until it ends or ${grant.expiresAt}` };
+  }
   if (confined) {
     if (folderAutoEscalation(args, where, true)) return null; // the ordinary path asks, with its own reason
     return { decision: 'auto_authorize', mode, authorizationId: grant.approvalId, category: MISSION_FILES_CATEGORY, confinedFolder: grant.folder, reason: `command inside ${grant.folder}, which you approved once for mission ${grant.missionId} (${grant.approvalId}); it runs held inside that folder by Windows, until the mission ends or ${grant.expiresAt}` };
@@ -938,6 +971,13 @@ function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, inpu
       return { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'read_pc', reason: `covered by "Search this PC" (${grant.id}): read-only, nothing is changed` };
     }
     return null;
+  }
+  if (PICTURE_COPY_TOOLS.has(input.toolName)) {
+    // A changed copy of a picture: only where the new file lands counts, not where the chat runs or where the picture came from.
+    const file = (permission.folderAutoIds ?? []).length ? newPictureCopy(args) : null;
+    const real = file ? canonicalPathSpelling(file) : null;
+    const grant = real ? activeFolderAutoGrants(db, nowMs).find((g) => permission.folderAutoIds!.includes(g.id) && Boolean(g.folder) && underPath(real, g.folder!.toLowerCase())) : undefined;
+    return grant ? { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'folder_auto', reason: `a new picture inside the Auto folder ${grant.folder} (${grant.id}), which the person set until they turn it off; the original stays` } : null;
   }
   if ((permission.folderAutoIds ?? []).length === 0 || !FOLDER_AUTO_TOOLS.has(input.toolName)) return null;
   const root = input.workspaceRoot || (typeof args.workspaceRoot === 'string' ? args.workspaceRoot : null);
@@ -1329,8 +1369,10 @@ export function decidePermission(db: CoreDatabase, input: {
   localModelTurn?: boolean;
   /** Core-owned facts for reading the public web without a card (publicWebRead.ts). Absent: the web asks. */
   publicWeb?: PublicWebFacts | null;
+  /** Core-owned: what is in force right now, for an action a person starts in the window without a turn (nothing was frozen for it). */
+  permissionNow?: FrozenPermission;
 }): PermissionDecision {
-  const permission = frozenPermissionFor(db, input.attemptIds);
+  const permission = input.permissionNow ?? frozenPermissionFor(db, input.attemptIds);
   const mode = permission.mode;
   // A read-only folder refuses before any mode is applied: not even an Auto authorization can change it.
   if (input.mutating && frozenWorkspaceAccess(db, input.attemptIds) === 'read') {
@@ -1351,7 +1393,7 @@ export function decidePermission(db: CoreDatabase, input: {
   const missionFiles = decideMissionFiles(db, permission, input, input.nowMs ?? Date.now());
   if (missionFiles) return missionFiles;
   // Full Access: the owner's one switch for ordinary work on this PC. Everything it does not name asks as before.
-  const fullAccess = fullAccessGrantFor(db, input.attemptIds, input.localModelTurn, input.nowMs ?? Date.now());
+  const fullAccess = fullAccessGrantFor(db, input.attemptIds, input.localModelTurn, input.nowMs ?? Date.now(), input.permissionNow);
   if (fullAccess) {
     const verdict = fullAccessVerdict({ toolName: input.toolName, arguments: input.arguments, workspaceRoot: input.workspaceRoot ?? null, confinedReady: permission.confinedRunner === true && input.confinedRunner !== false });
     if (verdict.covered) {
@@ -1478,7 +1520,7 @@ export function rootsOutsideUserFolders(roots: string[], home: string = os.homed
 
 /** Chat tools that only read (some still ask their own consent, e.g. web access). Anything not listed is a mutation. */
 export const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
-  'recall_execution', 'personal_overview', 'search_second_brain', 'list_tasks',
+  'recall_execution', 'recall_conversation', 'personal_overview', 'search_second_brain', 'list_tasks',
   'get_system_info', 'list_system_drives', 'request_search_permission', 'find_project_roots', 'search_files', 'search_content', 'find_files', 'resolve_time',
   'dev_stories_status', 'list_reminders', 'list_commitments', 'list_scheduled_tasks', 'get_briefing_data', 'web_research', 'agent_reach',
   'find_duplicate_files', 'file_hash', 'list_directory', 'get_project_context', 'read_file', 'search_recent_projects', 'list_printers',
@@ -1491,6 +1533,8 @@ export const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
   // request_tools only widens which tool definitions are offered; open_in_my_browser shows an item the owner asked to see.
   'request_tools', 'open_in_my_browser', 'read_skill', 'find_skill', 'assess_skill_candidate', 'provider_readiness',
   'software_updates', 'listening_ports', 'recall_decisions', 'list_projects',
+  // Only looks at a command this conversation started.
+  'command_status',
 ]);
 /** Pandesh's own record of what this turn did; it changes nothing outside the turn. */
 export const CHAT_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(['update_task_outcome', 'update_plan']);
@@ -1564,8 +1608,8 @@ export const READ_ONLY_WORKSPACE_ACTOR = 'core:workspace_access:read_only';
 
 /** Tools that create or change files, or run programs, in a folder. A read-only workspace refuses all of them. */
 export const WORKSPACE_CHANGE_TOOLS: ReadonlySet<string> = new Set([
-  'write_file', 'move_file', 'copy_file', 'pdf_merge', 'pdf_extract_pages', 'pdf_annotate', 'propose_file_change', 'propose_text_edit', 'authorize_mission', 'run_command', 'run_checks',
-  'workspace_validation', 'delegate_to_opencode', 'delegate_to_coding_agent', 'file_modification',
+  'write_file', 'move_file', 'copy_file', 'delete_file', 'pdf_merge', 'pdf_extract_pages', 'pdf_annotate', 'propose_file_change', 'propose_text_edit', 'authorize_mission', 'run_command', 'run_checks',
+  'workspace_validation', 'delegate_to_opencode', 'delegate_to_coding_agent', 'file_modification', 'picture_remove_background', 'picture_change',
 ]);
 
 /**

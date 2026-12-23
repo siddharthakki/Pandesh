@@ -6,6 +6,8 @@
 export type ReceiptStateName = 'VERIFIED' | 'ANSWERED' | 'PARTIAL' | 'FAILED' | 'BLOCKED' | 'CANCELLED' | 'UNVERIFIED' | 'OUT_OF_SCOPE';
 
 export interface ReceiptLike {
+  /** judgeTurn's short cause. */
+  cause?: string;
   attemptId: string;
   state: ReceiptStateName;
   dimensions: {
@@ -23,6 +25,18 @@ export interface ReceiptLike {
     unfinished?: string[];
     model?: string; provider?: string; durationMs?: number;
   };
+}
+
+/** What Pandesh says about a turn beside its answer. Stored with the receipt, never in the answer. */
+export interface TurnStatus { /** "**NOT DONE** (checked by Pandesh Core): ..." */ lead: string | null; /** What is open, each once. */ after: string[] }
+
+/**
+ * The answer with its status, for everyone who has no result view: phone, voice, export, plain API, and the model that reads the chat.
+ * The one place where the two are put together.
+ */
+export function withStatus(answer: string, status: TurnStatus | null | undefined): string {
+  if (!status || (!status.lead && !status.after?.length)) return answer;
+  return [status.lead, answer.trimEnd(), ...(status.after ?? [])].filter(Boolean).join('\n\n');
 }
 
 export const STATE_WORDS: Record<ReceiptStateName, string> = {

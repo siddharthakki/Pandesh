@@ -11,6 +11,7 @@
  *   KARKEDIKHA_CORE_PORT      - optional fixed port (default: OS-assigned ephemeral)
  *   KARKEDIKHA_OPENROUTER_API_KEY - host-injected OpenRouter key (never logged)
  */
+import { deliverAttachment } from './runtime/mailAttachmentSave';
 import { findRegisteredService, sharedProjectPortsController } from './runtime/projectPorts';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -22,6 +23,7 @@ import { resolveDataDir, resolvePaths } from './env/dataDir';
 import { configureConfinedRunner, confinedRunnerAvailable } from './runtime/confinedRunner';
 import { setConfinedRunnerProbe } from './domain/permissionModes';
 import { openCoreDatabase } from './db/openCore';
+import { configureFileCommits } from './runtime/fileCommit';
 import { recoverPendingWrites } from './runtime/undoReceipts';
 import { CoreDatabaseFailedError } from './db/preflight';
 import { pruneOfferPollKeys } from './domain/commandQueue';
@@ -67,6 +69,7 @@ import { createResearchCapabilityAdapter } from './runtime/researchCapability';
 import { createMemoryCapabilityAdapter } from './runtime/memoryCapability';
 import { createBrowserCapabilityAdapter } from './runtime/browserCapability';
 import { createImageStudioCapabilityAdapter } from './runtime/imageStudioCapability';
+import { createPictureEditAdapter } from './runtime/pictureEditCapability';
 import { createDocumentToolsAdapter } from './runtime/documentToolsCapability';
 import { createRevenueCapabilityAdapter } from './runtime/revenueCapability';
 import { createOllamaManagementAdapter } from './runtime/ollamaManagementCapability';
@@ -74,6 +77,7 @@ import { createExecutionPlanAdapter } from './runtime/executionPlanCapability';
 import { createWishCapabilityAdapter } from './runtime/wishCapability';
 import { resolveHostBrowserBin } from './runtime/hostBrowserBin';
 import { closeAllBrowserSessions, reapOrphanedBrowsers } from './runtime/browserSession';
+import { stopRunningCommands } from './runtime/longCommand';
 import { buildConnectorAdapters, CONNECTOR_CREDENTIAL_ENV } from './runtime/connectors/connectorDefinitions';
 import type { ConnectorAdapter } from './runtime/connectors/connectorCapability';
 import { createGwsGmailProbe, createGwsGmailExecutor, createGwsGmailPrepare, defaultGwsGmailConfigDir, type GwsGmailAdapterConfig, type GwsGmailDraftBindingStore } from './runtime/connectors/gwsGmailAdapter';
@@ -112,6 +116,9 @@ import { activeCompanionDeviceCount } from './domain/companionSync';
 import { listHouseholdRoutines } from './domain/householdRoutines';
 import { companionController } from './api/companionServer';
 import type { ToolExecutionResult } from './runtime/toolRunner';
+import { lastAsked } from './runtime/pictures/newPicture';
+import { predecessorChain } from './runtime/replayGuard';
+import { DbStepStore } from './runtime/toolSteps';
 
 /**
  * Acceptance-only escape hatch: when set, the GitHub capability shells out
@@ -247,6 +254,12 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
               exitCode: 0,
               output: JSON.stringify(att),
             };
+          }
+          // Saving: the fixture's own bytes, or its text as bytes.
+          if (toolName === 'gmail_fetch_attachment') {
+            const att = fixtureData.attachments?.[String(args.attachmentId || '')] as { base64?: string; extractedText?: string } | undefined;
+            if (!att) return { status: 'failed', exitCode: 1, output: 'Invalid attachment token', resultCategory: 'gmail_save_attachment_failed' } as ToolExecutionResult;
+            return deliverAttachment(String(args.saveKey || ''), Buffer.from(att.base64 ?? att.extractedText ?? '', att.base64 ? 'base64' : 'utf8'), null);
           }
           return { status: 'failed', exitCode: 1, output: `Tool ${toolName} not supported in read-only test fixture` };
         },
@@ -409,9 +422,11 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
       // A local vision model checks each generated picture against the request (and drives one retry of a change it misses).
       inspectImage: createLocalVisionInspector(),
     }))
+    // Editing a picture that is there: background away, one thing recoloured, removed or replaced.
+    .register(createPictureEditAdapter({ db, dataDir, inspectImage: createLocalVisionInspector(), services: { find: (match: RegExp) => findRegisteredService(sharedProjectPortsController(dataDir), match), start: (id: string) => sharedProjectPortsController(dataDir).start(id) } }))
     .register(createBrowserCapabilityAdapter({ browserBin: resolveHostBrowserBin(), db, previewDir: path.join(dataDir, 'activity-previews', 'browser'), dataDir }))
     .register(createComputerUseCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
-    .register(createOperatorCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
+    .register(createOperatorCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector(), lastAsked: (conversation) => lastAsked(db, conversation), stepStore: (attemptId) => new DbStepStore(db, [attemptId, ...predecessorChain(db, attemptId)]) }))
     .register(createHermesSkillCapabilityAdapter())
     .register(createWeatherCapabilityAdapter())
     .register(n8n)
@@ -532,7 +547,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  // A Full Access write that a crash interrupted: put its file back or settle its undo record (nothing pending: nothing written).
+  configureFileCommits({ dataDir });
+  // A write to a person's file that a crash interrupted: put its file back or settle its undo record (nothing pending: nothing written).
   try { recoverPendingWrites(dataDir); } catch (err) { console.warn('[karkedikha-core] interrupted writes were not recovered:', err instanceof Error ? err.message : err); }
 
   // Build 334: the confined command runner. The launcher is compiled once into <data dir>\bin in the background; a turn that
@@ -712,6 +728,9 @@ async function main(): Promise<void> {
     }
     for (const id of reportInterruptedMissions(db)) redactedLog(`boot reconciliation: mission ${id} stays interrupted; the person was told how to continue it`);
   } catch { /* a database from before missions */ }
+  // A long job that was going on by itself when Core stopped (keepGoing.ts): its round is taken up again or closed with its
+  // report. One decision per round is on record, so a second start finds nothing to do.
+  try { const rounds = api.executor.keepGoingTick(); if (rounds.length) redactedLog(`boot reconciliation: ${rounds.length} round(s) of a long job continue after the restart`); } catch (err) { redactedLog(`boot reconciliation: long jobs were not looked at: ${err instanceof Error ? err.message : String(err)}`); }
 
   // Reap host browsers left behind when a previous Core process crashed. Uses
   // the existing browser lifecycle (process records + killProcessTree) so a
@@ -837,6 +856,9 @@ async function main(): Promise<void> {
     wsHandle.close();
     await companion.close().catch(() => undefined);
     await closeAllBrowserSessions();
+    // Commands that went on in the background end with the app.
+    const commands = await stopRunningCommands();
+    if (commands > 0) redactedLog(`shutdown: ${commands} background command(s) stopped`);
     // This Core's own operation-driver children: only this process can talk to them, so they are ended here when
     // they are idle (work was drained above). A busy or starting one is left and named.
     try {

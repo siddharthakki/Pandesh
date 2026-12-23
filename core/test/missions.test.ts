@@ -18,16 +18,13 @@ import {
   createMission, expireStepApprovals, getMission, interruptRunningMissionsOnBoot, listMissions, reopenMission, requestMissionCancel,
   similarFinishedMissions, updateMission, updateMissionStep, MAX_MISSION_STEPS, liveCloudGrant,
 } from '../domain/missions';
-import { MISSION_WORK_MS, MissionRunner, missionWorkedMs, existingPathsIn, missionProcedure, openCaveats, renderMissionReport, resultsForStep, reviewFoundProblems, stepBatches, toolCaveats } from '../runtime/missionRunner';
+import { MISSION_WORK_MS, MissionRunner, missionWorkedMs, existingPathsIn, openCaveats, renderMissionReport, resultsForStep, reviewFoundProblems, stepBatches, toolCaveats } from '../runtime/missionRunner';
 import { buildMissionTools, describeMission, mailboxSortStepRefusal, missionRoster, missionTurnFact } from '../runtime/missionTools';
 import { missionView, approvalLine } from '../api/missionRoutes';
 import { getAgentDefinition } from '../domain/agents';
 import { getAttemptContext } from '../domain/attemptContext';
 import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, rungsFor } from '../runtime/missionRecovery';
 import { hasActiveWorker } from '../runtime/assistantStatus';
-import { DAILY_CAP, learnFromMission, missionSkillId } from '../runtime/skillLearning';
-import { setSkillLearningMode } from '../domain/skillLearningMode';
-import { getMetadata, setMetadata } from '../db/metadata';
 
 let dir: string;
 let db: CoreDatabase;
@@ -353,22 +350,6 @@ describe('mission runner', () => {
     expect(forCoding.text).toMatch(/Tax-2026/);
     expect(forCoding.text).toMatch(/vendor documents the fix/);
   });
-
-  it('a clean mission is saved as an inactive procedure draft; an unverified one is not', async () => {
-    const saved: string[] = [];
-    const m = mission([{ agentId: 'operations', title: 'Diagnostics' }, { agentId: 'reviewer', kind: 'review' }], 'Diagnose why the laptop battery drains quickly and verify the findings');
-    const { r } = runner(() => ({ answer: 'Verdict: ready. Measured.', tools: [{ name: 'run_system_diagnostics' }] }), { recordExperience: (mm) => { const d = missionProcedure(mm, (id) => id); if (d) saved.push(d.id); } });
-    r.start(m.id);
-    const done = await settle(r, m.id);
-    expect(done.status).toBe('completed');
-    expect(saved).toEqual(['mission-diagnose-laptop-battery-drains-quickly']);
-    const draft = missionProcedure(done, (id) => id)!;
-    expect(draft.body).toMatch(/Plan that worked/);
-    expect(draft.body).toMatch(/Tools that ran: run_system_diagnostics/);
-    expect(draft.body).not.toMatch(/without (?:approval|asking|permission)/i);
-    const weak = { ...done, steps: done.steps.map((s) => ({ ...s, status: 'unverified' as const })) };
-    expect(missionProcedure(weak, (id) => id)).toBeNull();
-  });
 });
 
 describe('technical check, sampled inspection, complete verification', () => {
@@ -432,32 +413,28 @@ describe('technical check, sampled inspection, complete verification', () => {
 
   const run = async (reviewOutputs: string[], reviewAnswer = 'Verdict: ready. The visuals are consistent and child-friendly.') => {
     const m = mission([{ agentId: 'studio', title: 'Make the video', brief: 'Write and produce the narrated video.' }, { agentId: 'reviewer', kind: 'review', brief: 'Inspect the produced video file and its package.' }], 'Produce a narrated video about tides');
-    const saved: string[] = [];
     const { r } = runner(({ agentId }) => agentId === 'studio'
       ? { answer: 'Done: the video is ready.', tools: [{ name: 'media_produce_video', evidence: JSON.stringify({ output: produced(7, false) }) }] }
       : { answer: reviewAnswer, tools: reviewOutputs.map((output) => ({ name: 'media_inspect', evidence: JSON.stringify({ output }) })) },
-    { recordExperience: (mm) => { const d = missionProcedure(mm, (id) => id); if (d) saved.push(d.id); } });
+    );
     r.start(m.id);
-    return { done: await settle(r, m.id), saved };
+    return { done: await settle(r, m.id) };
   };
 
-  it('a mission whose review only sampled is not complete, says so, and leaves no skill draft, whatever the review says', async () => {
-    const { done, saved } = await run([frames]);
+  it('a mission whose review only sampled is not complete, says so, whatever the review says', async () => {
+    const { done } = await run([frames]);
     expect(done.status).toBe('completed_with_issues');
     expect(done.resultSummary).toMatch(/Partly checked: what the pictures show — 0 of 7 looked at/);
     const report = listMessages(db, done.conversationId, { limit: 10 }).pop()!.content;
     expect(report).toMatch(/Mission finished, with points to check/);
     expect(report).toMatch(/only partly checked/);
     expect(report).toMatch(/0 of 7 looked at; the rest is not verified/);
-    expect(saved).toEqual([]);
-    expect(missionProcedure(done, (id) => id)).toBeNull();
   });
 
-  it('a mission whose review looked at every picture is complete and may be kept as a procedure', async () => {
-    const { done, saved } = await run(names(7).map(picture));
+  it('a mission whose review looked at every picture is complete', async () => {
+    const { done } = await run(names(7).map(picture));
     expect(openCaveats(done.steps)).toEqual([]);
     expect(done.status).toBe('completed');
-    expect(saved).toHaveLength(1);
   });
 
   it('nothing declared, nothing invented', () => {
@@ -525,7 +502,7 @@ describe('the lead\'s mission tools', () => {
 
   it('offers the specialists that are on, from their definitions, with what each is for', () => {
     const { start } = tools();
-    const agentEnum = (start.parameters as any).properties.steps.items.properties.agent.enum as string[];
+    const agentEnum = String((start.parameters as any).properties.steps.items.properties.agent.description).match(/[a-z]+(?=[,.])/g) as string[];
     expect(agentEnum).toEqual(expect.arrayContaining(['operations', 'coding', 'research', 'studio', 'reviewer']));
     expect(agentEnum).not.toContain('chief');
     expect(agentEnum).not.toContain('voice');
@@ -580,7 +557,7 @@ describe('the lead\'s mission tools', () => {
     const unknown = await start.execute('t2', { objective: 'Do something with a ghost', steps: [{ agent: 'ghost', title: 'x', brief: 'Do the thing and report back.' }] });
     expect(text(unknown)).toMatch(/does not exist or is turned off/);
     // A plan the model wrote wrongly (an agent that does not exist) is its own mistake, not a rule: nothing more is recorded.
-    expect(recorded).toHaveLength(1);
+    expect(recorded.filter(([e]) => e === 'mission_plan_refused')).toHaveLength(1);
   });
 
   it('refuses an inbox-sorting step for a specialist without the Gmail sort tools, and starts nothing', async () => {
@@ -905,68 +882,6 @@ describe('review hash guard (missionArtifactGuard.ts)', () => {
     const done = await settle(r, m.id);
     expect(done.steps.map((x) => x.status)).toEqual(['succeeded', 'succeeded']);
     expect(done.status).toBe('completed');
-  });
-});
-
-describe('a completed mission is proposed once as a skill draft (Build 334)', () => {
-  const draftDirs = (data: string) => { try { return fs.readdirSync(path.join(data, 'skill-proposals')); } catch { return []; } };
-  const daily = () => getMetadata<{ day: string; count: number }>(db, 'skills.learning.daily');
-  const finished = async (data: string) => {
-    const m = mission([{ agentId: 'operations', title: 'Diagnostics' }, { agentId: 'reviewer', kind: 'review' }], 'Diagnose why the laptop battery drains quickly and verify the findings');
-    const { r } = runner(() => ({ answer: 'Verdict: ready. Measured.', tools: [{ name: 'run_system_diagnostics' }] }), { recordExperience: (mm) => { learnFromMission({ db, dataDir: data, mission: mm, agentName: (id) => id }); } });
-    r.start(m.id);
-    return settle(r, m.id);
-  };
-  const agentName = (id: string) => id;
-
-  it('finishing writes one draft named from the mission id, with the objective, each step and its tools; no second one ever', async () => {
-    const data = path.join(dir, 'data');
-    const done = await finished(data);
-    expect(done.status).toBe('completed');
-    const id = missionSkillId(done.id);
-    expect(draftDirs(data)).toEqual([id]);
-    const text = fs.readFileSync(path.join(data, 'skill-proposals', id, 'SKILL.md'), 'utf8');
-    expect(text).toMatch(/Diagnose why the laptop battery drains quickly/);
-    expect(text).toMatch(/1\. operations specialist: Diagnostics/);
-    expect(text).toMatch(/Tools that ran: run_system_diagnostics/);
-    expect(daily()?.count).toBe(1);
-    const before = fs.readFileSync(path.join(data, 'skill-proposals', id, 'SKILL.md'), 'utf8');
-    for (let i = 0; i < 200; i += 1) expect(learnFromMission({ db, dataDir: data, mission: done, agentName }).proposed).toBe(false);
-    // a fresh load of the store: the database is closed and opened again; the draft folder is the record
-    db.close();
-    db = openCoreDatabase(path.join(dir, 'core.db')).db;
-    for (let i = 0; i < 50; i += 1) expect(learnFromMission({ db, dataDir: data, mission: getMission(db, done.id), agentName }).reason).toMatch(/already proposed/);
-    expect(draftDirs(data)).toEqual([id]);
-    expect(fs.readFileSync(path.join(data, 'skill-proposals', id, 'SKILL.md'), 'utf8')).toBe(before);
-    expect(daily()?.count).toBe(1);
-  });
-
-  it('a failed, cancelled, interrupted or issue-ridden mission proposes nothing', async () => {
-    const data = path.join(dir, 'data');
-    const done = await finished(data);
-    fs.rmSync(path.join(data, 'skill-proposals'), { recursive: true, force: true });
-    setMetadata(db, 'skills.learning.daily', { day: '1999-01-01', count: 0 });
-    for (const status of ['failed', 'cancelled', 'interrupted', 'completed_with_issues', 'running'] as const) {
-      expect(learnFromMission({ db, dataDir: data, mission: { ...done, status }, agentName }).proposed).toBe(false);
-    }
-    expect(draftDirs(data)).toEqual([]);
-  });
-
-  it('learning off proposes nothing; the daily limit holds; no data folder or a broken one never throws', async () => {
-    const data = path.join(dir, 'data');
-    const done = await finished(data);
-    fs.rmSync(path.join(data, 'skill-proposals'), { recursive: true, force: true });
-    setSkillLearningMode(db, 'off', 'test');
-    expect(learnFromMission({ db, dataDir: data, mission: done, agentName })).toMatchObject({ proposed: false, reason: 'learning is off' });
-    setSkillLearningMode(db, 'suggest', 'test');
-    setMetadata(db, 'skills.learning.daily', { day: new Date().toISOString().slice(0, 10), count: DAILY_CAP });
-    expect(learnFromMission({ db, dataDir: data, mission: done, agentName }).reason).toMatch(/daily limit/);
-    expect(draftDirs(data)).toEqual([]);
-    setMetadata(db, 'skills.learning.daily', { day: '1999-01-01', count: 0 });
-    expect(learnFromMission({ db, dataDir: undefined, mission: done, agentName }).proposed).toBe(false);
-    const blocker = path.join(dir, 'a-file');
-    fs.writeFileSync(blocker, 'x');
-    expect(learnFromMission({ db, dataDir: blocker, mission: done, agentName }).proposed).toBe(false);
   });
 });
 

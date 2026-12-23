@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { searchContent, findFiles, findRipgrep, globToRegExp } from '../runtime/fastFiles';
-import { parseRegQuery, resolveUserFolderAlias, userFolders } from '../platform/userFolders';
+import { parseRegQuery, resolveSaveFolder, resolveUserFolderAlias, SEARCHED_BY_DEFAULT, userFolders } from '../platform/userFolders';
 
 /**
  * Build 247 Fast Files. Live baseline 2026-12-01: chat matched file NAMES only, so "find the invoice that mentions
@@ -48,6 +48,37 @@ for (const e of engines) {
       expect(plain.matches).toHaveLength(0);
       const re = await searchContent({ pattern: 'total = 4.', roots: [dir], regex: true, forceNode: e.forceNode });
       expect(re.matches.map((m) => path.basename(m.path))).toEqual(['app.ts']);
+    });
+
+    it('shows a long line around what was found, wherever in the line that is', async () => {
+      const p = path.join(dir, 'long.txt');
+      fs.writeFileSync(p, `${'It rained again. '.repeat(40)}The mill bridge was built by Ada Holm for 311 crowns.${' It rained again.'.repeat(40)}\n`);
+      try {
+        const r = await searchContent({ pattern: 'mill bridge', roots: [p], forceNode: e.forceNode });
+        expect(r.matches).toHaveLength(1);
+        expect(r.matches[0].text).toContain('The mill bridge was built by Ada Holm for 311 crowns.');
+        expect(r.matches[0].text.length).toBeLessThanOrEqual(302);
+      } finally { fs.rmSync(p); }
+    });
+
+    it('says that a file has more hits than are shown, and shows all of them when only that file is searched', async () => {
+      const p = path.join(dir, 'many.txt');
+      fs.writeFileSync(p, 'one bridge\n'.repeat(30));
+      try {
+        const folder = await searchContent({ pattern: 'bridge', roots: [dir], forceNode: e.forceNode });
+        expect([folder.matches.length, folder.truncated]).toEqual([20, true]);
+        const file = await searchContent({ pattern: 'bridge', roots: [p], forceNode: e.forceNode });
+        expect([file.matches.length, file.truncated]).toEqual([30, false]);
+      } finally { fs.rmSync(p); }
+    });
+
+    it('says that a place it was to search is not there', async () => {
+      const gone = path.join(dir, 'gone');
+      const r = await searchContent({ pattern: 'acme', roots: [gone], forceNode: e.forceNode });
+      expect([r.matches.length, r.note]).toEqual([0, `there is no ${gone}, so nothing was searched there`]);
+      const both = await searchContent({ pattern: 'acme', roots: [gone, dir], forceNode: e.forceNode });
+      expect(both.matches).toHaveLength(3);
+      expect(both.note).toContain('there is no');
     });
 
     it('caps results and says so', async () => {
@@ -97,7 +128,30 @@ describe('user folders (real locations, never an invented account)', () => {
     expect(resolveUserFolderAlias('C:\\Users\\SomeoneInvented\\Documents\\cv.pdf', folders, home)).toBe(path.join(folders.Documents!, 'cv.pdf'));
   });
 
+  it('knows Pictures and the German names; a search without a folder does not look in the photos', () => {
+    const pics = fs.mkdtempSync(path.join(os.tmpdir(), 'onedrive-pics-')); const f = userFolders({ home, shellValues: new Map([...shell, ['My Pictures', pics]]) });
+    for (const said of ['Pictures', 'my pictures folder', 'Bilder', 'meine Bilder', 'Bilder-Ordner']) expect(resolveUserFolderAlias(said, f, home), said).toBe(fs.realpathSync.native(pics));
+    expect(resolveUserFolderAlias('Dokumente', f, home)).toBe(f.Documents); expect(resolveUserFolderAlias('den Schreibtisch', f, home)).toBe(f.Desktop);
+    expect(SEARCHED_BY_DEFAULT).not.toContain('Pictures');
+    expect(resolveUserFolderAlias('Bilder von Oma', f, home)).toBe('Bilder von Oma');
+  });
+
+  it('a new file for <home>\\Documents goes to the moved folder, also when an empty one was left behind', () => {
+    const old = path.join(home, 'Documents');
+    expect(resolveSaveFolder(path.join(old, 'Bills'), folders, home)).toBe(path.join(folders.Documents!, 'Bills')); expect(fs.existsSync(old)).toBe(false);
+    fs.mkdirSync(old); try { expect(resolveSaveFolder(old, folders, home)).toBe(folders.Documents); } finally { fs.rmdirSync(old); }
+    expect(resolveSaveFolder('Dokumente', folders, home)).toBe(folders.Documents);
+    for (const p of ['D:\\Work\\Documents', path.join(home, 'Projects'), home]) expect(resolveSaveFolder(p, folders, home), p).toBe(path.resolve(p));
+    expect(resolveSaveFolder('orders', folders, home)).toBe('orders');
+  });
+
   it('leaves ordinary paths alone', () => {
+    // A folder of that name in the selected folder is meant first, unless the person says "my".
+    const project = path.join(home, 'project'); fs.mkdirSync(path.join(project, 'Downloads'), { recursive: true });
+    expect(resolveUserFolderAlias('downloads', folders, home, project)).toBe('downloads');
+    expect(resolveSaveFolder('downloads', folders, home, project)).toBe('downloads');
+    expect(resolveUserFolderAlias('my downloads', folders, home, project)).toBe(folders.Downloads);
+    expect(resolveUserFolderAlias('Documents', folders, home, project)).toBe(folders.Documents);
     expect(resolveUserFolderAlias('D:\\Work\\Downloads', folders, home)).toBe('D:\\Work\\Downloads');
     expect(resolveUserFolderAlias('notes.md', folders, home)).toBe('notes.md');
   });

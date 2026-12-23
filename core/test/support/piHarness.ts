@@ -29,6 +29,7 @@ import type { ModelToolCall } from '../../runtime/modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from '../../runtime/toolRunner';
 import type { RuntimeExecutor } from '../../runtime/executor';
 import { startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './scriptedOllama';
+import type { ScriptedQuestion } from './scriptedOllama';
 
 export type { ScriptedModelCall, ScriptedReply } from './scriptedOllama';
 export { afterToolResult, lastUserText } from './scriptedOllama';
@@ -95,7 +96,7 @@ export function fakeCapability(tools: FakeTool[], id: string = FAKE_CAPABILITY_I
     id,
     calls,
     callsTo: (tool) => calls.filter((c) => c.tool === tool),
-    definitions: () => tools.map((t) => ({ name: t.name, description: t.description ?? `Fake tool ${t.name}`, parameters: { type: 'object', properties: { value: { type: 'string' }, path: { type: 'string' }, command: { type: 'string' } }, required: [] } })),
+    definitions: () => tools.map((t) => ({ name: t.name, description: t.description ?? `Fake tool ${t.name}`, parameters: { type: 'object', additionalProperties: true, properties: { value: { type: 'string' }, path: { type: 'string' }, command: { type: 'string' } }, required: [] } })),
     classify: (name) => byName.get(name)?.risk ?? 'consequential',
     health: () => ({ state: 'available', checkedAt: new Date().toISOString() }),
     run: async (call: ModelToolCall, ctx: ToolExecutionContext) => {
@@ -116,6 +117,8 @@ export function fakeCapability(tools: FakeTool[], id: string = FAKE_CAPABILITY_I
 export type ApprovalAnswer = 'approve' | 'reject' | 'none';
 
 export interface PiHarnessOptions {
+  /** Answers a single question outside the chat (/api/generate), e.g. the care step. Default: no answer. */
+  generate?: (q: ScriptedQuestion) => string | undefined;
   /** The scripted model. Default: always answers "ok". */
   script?: (call: ScriptedModelCall) => ScriptedReply;
   capabilities?: GovernedCapabilityAdapter[];
@@ -125,6 +128,8 @@ export interface PiHarnessOptions {
   files?: Record<string, string>;
   /** Conversation mode and tool policy; production's desktop default is baat_kar + confirm-mutations. */
   mode?: 'baat_kar' | 'saath_kar';
+  /** A real model server instead of the scripted one (scripts/isolated-desktop, inside the sandbox). No test in the suite sets it. */
+  realModel?: { url: string; model: string };
   /** Wait this long (ms) for a turn before the test fails (default 60 s). */
   turnTimeoutMs?: number;
 }
@@ -157,11 +162,14 @@ export interface PiHarness {
   /** Set before or during a turn: how the simulated user answers approval cards. */
   answer: ApprovalAnswer;
   /** Submits a request the way the desktop host does and starts it; `running` settles when the attempt is terminal. */
-  start(text: string, opts?: { conversationId?: string }): { attemptId: string; conversationId: string; running: Promise<unknown> };
+  start(text: string, opts?: { conversationId?: string; noFolder?: true }): { attemptId: string; conversationId: string; running: Promise<unknown> };
   /** start + wait + collect. */
-  run(text: string, opts?: { conversationId?: string }): Promise<TurnRecord>;
+  run(text: string, opts?: { conversationId?: string; noFolder?: true }): Promise<TurnRecord>;
   /** Stop: POST /v1/attempts/:id/cancel (the route the chat Stop button reaches). */
   stop(attemptId: string): Promise<number>;
+  /** POST to a Core route the way the desktop does; the answer's body. */
+  post(route: string, body: Record<string, unknown>): Promise<Record<string, unknown>>;
+  get(route: string): Promise<Record<string, unknown>>;
   /** Collects the record of an attempt (also while it still runs). */
   collect(attemptId: string, conversationId: string, callsBefore?: number): TurnRecord;
   /** The files in the workspace (relative, sorted): to assert that nothing was written. */
@@ -175,12 +183,12 @@ const TOKEN = generateToken();
 
 // The engine reads the model server's address once, when its module loads, so one scripted server serves every harness of
 // a test file; each harness swaps in its own script and clears the recorded calls. It is unref'd: it never keeps a worker alive.
-let sharedServer: { server: ScriptedOllama; script: (call: ScriptedModelCall) => ScriptedReply } | undefined;
+let sharedServer: { server: ScriptedOllama; script: (call: ScriptedModelCall) => ScriptedReply; generate?: (q: ScriptedQuestion) => string | undefined } | undefined;
 let active = 0;
 async function sharedModel(): Promise<NonNullable<typeof sharedServer>> {
   if (!sharedServer) {
-    const holder = { server: undefined as unknown as ScriptedOllama, script: (() => ({ text: 'ok' })) as (call: ScriptedModelCall) => ScriptedReply };
-    holder.server = await startScriptedOllama((call) => holder.script(call));
+    const holder = { server: undefined as unknown as ScriptedOllama, script: (() => ({ text: 'ok' })) as (call: ScriptedModelCall) => ScriptedReply, generate: undefined as ((q: ScriptedQuestion) => string | undefined) | undefined };
+    holder.server = await startScriptedOllama((call) => holder.script(call), { generate: (q) => holder.generate?.(q) });
     sharedServer = holder;
     process.env.KARKEDIKHA_OLLAMA_URL = holder.server.url;
   }
@@ -193,7 +201,10 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
   const model = shared.server;
   model.reset();
   shared.script = options.script ?? (() => ({ text: 'ok' }));
+  shared.generate = options.generate;
   active += 1;
+  if (options.realModel) process.env.KARKEDIKHA_OLLAMA_URL = options.realModel.url;
+  const modelName = options.realModel?.model ?? 'fake-model';
   // Imported only now: the engine reads the model server's address when its module loads.
   const { RuntimeExecutor: Executor } = await import('../../runtime/executor');
   const { startApiServer } = await import('../../api/server');
@@ -211,7 +222,7 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
   let governed: GovernedCapabilityRegistry | undefined;
   if (options.capabilities?.length) { governed = new GovernedCapabilityRegistry(); for (const c of options.capabilities) governed.register(c); }
   // No `backend`: the production fork (executor.ts selectEngine -> runPiAgentLoop) is taken, not the legacy loops.
-  const executor = new Executor(db, broadcaster, { defaultModel: 'fake-model', dataDir: dir, defaultWorkingDirectory: workspace, ...(governed ? { governedCapabilities: governed } : {}) });
+  const executor = new Executor(db, broadcaster, { defaultModel: modelName, dataDir: dir, defaultWorkingDirectory: workspace, ...(governed ? { governedCapabilities: governed } : {}) });
   const api: RunningApiServer = await startApiServer({
     db, token: TOKEN, broadcaster, dataDir: dir, executor, onShutdown: () => {},
     coreInfo: () => ({ coreVersion: '0.1.0', apiVersion: 1, instanceId: 'pi-harness', startedAt: new Date().toISOString(), nodeVersion: process.version, electronVersion: null, dataDir: dir }),
@@ -224,9 +235,9 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
       const conv = opts.conversationId ? { id: opts.conversationId } : createConversation(db, { mode: options.mode ?? 'baat_kar', actor: 'user' });
       appendMessage(db, conv.id, { role: 'user', content: text, actor: 'user' });
       const { attempt } = submitRequest(db, {
-        clientId: 'desktop', currentMessage: text, requestedMode: options.mode ?? 'baat_kar', conversationId: conv.id, workspaceRoot: workspace,
-        requestedProvider: 'ollama', selectedProvider: 'ollama', selectedModel: 'fake-model', toolPermissionPolicy: { profile: 'confirm-mutations' },
-        capability: { hasWorkspace: true, gitCapable: false }, correlationId: `c-${Math.random()}`,
+        clientId: 'desktop', currentMessage: text, requestedMode: options.mode ?? 'baat_kar', conversationId: conv.id, ...(opts.noFolder ? {} : { workspaceRoot: workspace }),
+        requestedProvider: 'ollama', selectedProvider: 'ollama', selectedModel: modelName, toolPermissionPolicy: { profile: 'confirm-mutations' },
+        capability: { hasWorkspace: !opts.noFolder, gitCapable: false }, correlationId: `c-${Math.random()}`,
       } as Parameters<typeof submitRequest>[1]);
       return { attemptId: attempt.id, conversationId: conv.id, running: executor.execute(attempt.id) };
     },
@@ -245,6 +256,11 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
         headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', 'X-Client-Id': 'desktop', 'Idempotency-Key': `stop-${attemptId}-${Math.random()}` },
       });
       return res.status;
+    },
+    async get(route) { return await (await fetch(`http://127.0.0.1:${api.port}${route}`, { headers: { Authorization: `Bearer ${TOKEN}`, 'X-Client-Id': 'desktop' } })).json() as Record<string, unknown>; },
+    async post(route, body) {
+      const res = await fetch(`http://127.0.0.1:${api.port}${route}`, { method: 'POST', body: JSON.stringify(body), headers: { Authorization: `Bearer ${TOKEN}`, 'Content-Type': 'application/json', 'X-Client-Id': 'desktop', 'Idempotency-Key': `post-${Math.random()}` } });
+      return await res.json() as Record<string, unknown>;
     },
     collect(attemptId, conversationId, callsBefore = 0) {
       const events = db.all<{ domain: string; eventType: string; metadata: string }>('SELECT domain, eventType, metadata FROM runtime_events WHERE entityId = ? ORDER BY rowid', [attemptId])

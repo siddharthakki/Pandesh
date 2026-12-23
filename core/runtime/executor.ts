@@ -3,7 +3,6 @@ import { personsRequest } from './scheduledRequest';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { MissionRunner, isMissionStepAttempt } from './missionRunner';
 import { listViewFolder } from './missionList';
-import { learnFromMission } from './skillLearning';
 import { getAgentDefinition as missionAgentDefinition } from '../domain/agents';
 import { OpenCodeEngine, openCodeCandidates } from './opencodeEngine';
 import { HermesEngine, hermesAutoRouteAllowed, hermesTaskAllowed } from './hermesEngine';
@@ -25,6 +24,7 @@ import { EngineRegistry } from './adapters/EngineAdapter';
 import type { CoreDatabase } from '../db/connection';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import { maybeAutoReroute, type RerouteEnvironmentProvider } from './autoRerouteRuntime';
+import { closeJob, isJobRound, nextRound, refuseLateStart, roundsLeftBehind } from './keepGoing';
 import { FailureCooldowns } from '../platform/autoReroute';
 import { getAttempt, transitionAttempt, failAttempt, confirmAttemptCancelled, settleCancelledAttempt } from '../domain/attempts';
 import { settleOwnerGone } from '../domain/ownerSettlement';
@@ -106,6 +106,7 @@ import {
   type RecordedInvocation,
 } from './validationFreshness';
 import { isStaticHtmlPath, summarizeStaticHtmlCheck, validateStaticHtml } from './staticHtmlValidation';
+import { WHOLE_TEXT_ATTACHMENT_BYTES } from './seenContent';
 import { NARROW_READ_LINES, decideRead, isPinnedReadKey, normalizeReadPath, recordRead, refusedReadMessage, seedFromPack, splitLines, type ReadGuardResult } from './readEvidence';
 import type { GovernedCapabilityRegistry } from './governedCapability';
 import { executionEnvironmentPrompt } from './executionEnvironment';
@@ -262,7 +263,7 @@ type Attempt = ReturnType<typeof getAttempt>;
 
 /** Bounded text-attachment content included in prompt assembly — matches the
  * old Extension-Host-side limit that this replaces (docs/m36-gap-map.md). */
-const MAX_TEXT_ATTACHMENT_BYTES = 50 * 1024;
+const MAX_TEXT_ATTACHMENT_BYTES = WHOLE_TEXT_ATTACHMENT_BYTES;
 /** Hard cap on bytes ever read for one image attachment before base64 encode. */
 const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_EXTRACTED_TEXT_APPEND_CHARS = 50 * 1024;
@@ -482,10 +483,6 @@ export class RuntimeExecutor {
       cloudOffer: () => (this.cloudCredentials ?? sharedCloudCredentials).offerableModel(),
       ...(this.escalationInventory ? { nextLocalModel: (input) => nextStrongerLocalModel({ installedModels: this.escalationInventory!, ...(this.escalationResidency ? { residentModels: this.escalationResidency } : {}) }, input) } : {}),
       knownToolNames: () => [...new Set([...this.allToolDefinitions().map((t) => t.name), ...(this.governedCapabilities?.definitions().map((d) => d.name) ?? [])])],
-      recordExperience: (mission) => {
-        const out = learnFromMission({ db: this.db, dataDir: this.dataDir, mission, agentName: (id) => { try { return missionAgentDefinition(this.db, id).name; } catch { return id; } } });
-        console.log(`[karkedikha-core ${new Date().toISOString()}] mission ${mission.id}: ${out.proposed ? `procedure draft "${out.id}" saved (inactive)` : `procedure draft not saved: ${out.reason.slice(0, 160)}`}`);
-      },
       log: (line) => console.log(`[karkedikha-core ${new Date().toISOString()}] ${line}`),
     });
     return this.missionRunner;
@@ -871,6 +868,16 @@ export class RuntimeExecutor {
     }
     // Live Auto recovery: the fence is released, so a bounded successor on another model may continue the objective.
     if (this.shuttingDown) return;
+    // A long job in the person's Auto folder goes on by itself in a fresh context (keepGoing.ts): bounded, same model, same
+    // permission. Asked first: the step limit of one turn is no model failure, so no other model takes the job over.
+    const round = this.mutate(() => nextRound(this.db, attemptId));
+    if (round) {
+      await this.execute(round.id, options);
+      return;
+    }
+    // A job that went on by itself ends here with its one report. Nothing below may take it over: that would be another
+    // model, and it would go on after a Stop, a "no" or the end of the permission.
+    if (this.mutate(() => closeJob(this.db, attemptId))) return;
     const sequenceBefore = latestRuntimeSequence(this.db);
     const successor = await maybeAutoReroute({
       db: this.db, actor: CORE_ACTOR, environment: this.rerouteEnvironment, cooldowns: this.rerouteCooldowns,
@@ -904,6 +911,25 @@ export class RuntimeExecutor {
         await this.releaseEscalationModel(escalated.id);
       }
     }
+  }
+
+  /**
+   * Rounds of a long job that a restart left behind (keepGoing.ts): one that was decided and never started is started, one
+   * that was cut off is taken up again or closed with its report. Every round has one decision on record, so calling this
+   * any number of times with nothing changed starts nothing and writes nothing.
+   */
+  keepGoingTick(): string[] {
+    if (this.shuttingDown) return [];
+    const started: string[] = [];
+    for (const left of roundsLeftBehind(this.db)) {
+      if (this.active.has(left.attemptId)) continue;
+      if (left.state === 'not_started' && this.mutate(() => refuseLateStart(this.db, left.attemptId))) continue;
+      const next = left.state === 'not_started' ? left.attemptId : this.mutate(() => nextRound(this.db, left.attemptId, { afterRestart: true }))?.id;
+      if (!next) { this.mutate(() => closeJob(this.db, left.attemptId, { afterRestart: true })); continue; }
+      started.push(next);
+      void this.execute(next).catch(() => { /* the round's end is on record */ });
+    }
+    return started;
   }
 
   /**
@@ -5040,7 +5066,7 @@ export class RuntimeExecutor {
     let images: Array<{ type: 'image'; data: string; mimeType: string }> | undefined;
     // An escalated successor carries Core's account of the weaker model's turn (escalation.ts); the request itself
     // (`currentMessage`) is unchanged, so routing and checks still judge the user's words.
-    if (context.retryGuidance && this.db.get("SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [attemptId])) prompt = `${context.retryGuidance}\n\nThe request:\n${prompt}`;
+    if (context.retryGuidance && (isJobRound(this.db, attemptId) || this.db.get("SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [attemptId]))) prompt = `${context.retryGuidance}\n\nThe request:\n${prompt}`;
     const frozen = context.attachments ?? [];
     if (frozen.length > 0 || this.continuationAttachmentsFor(context, frozen).length > 0) {
       const probe: ModelChatMessage[] = [{ role: 'user', content: prompt }];

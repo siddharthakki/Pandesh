@@ -29,6 +29,7 @@ import { BUILD_WEB_REQUEST } from './makeIntent';
 import type { CapabilityInventory } from './capabilityInventory';
 import { appNamedForWork } from './appNames';
 import type { PublicWebFacts } from '../domain/publicWebRead';
+import { pictureEdit } from '../shared/pictureWishes';
 
 export interface PiCapabilityBridge {
   /**
@@ -36,7 +37,7 @@ export interface PiCapabilityBridge {
    * chat engine offers them only when the model asks for their group (request_tools).
    */
   definitions: Array<{ name: string; description: string; parameters: any; consequential: boolean; capabilityId?: string; deferred?: boolean }>;
-  dispatch(toolName: string, args: Record<string, unknown>): Promise<CapabilityDispatchResult>;
+  dispatch(toolName: string, args: Record<string, unknown>, resultRoomChars?: number): Promise<CapabilityDispatchResult>;
   /**
    * The honest, current capability brief: what this build can really do and
    * what is unavailable right now, with the reason. It is built from the
@@ -69,6 +70,7 @@ export const CHAT_CAPABILITY_IDS = [
   // acceptance workflows (documents, ComfyUI, phone, plan, wish, browser,
   // research) plus honest capability reporting.
   'image-studio',
+  'picture-edit',
   'filesystem',
   'document-tools',
   'household',
@@ -172,6 +174,9 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
 
   // The same for any other app that is really installed here ("cut the first minute in Audacity").
   if (appNamedForWork(text)) caps.add('operator');
+
+  // Changing a picture that is there (core/runtime/pictureEditCapability.ts).
+  if (pictureEdit(text)) caps.add('picture-edit');
 
   // Image creation / editing / studio
   if (/\b(?:image|photo|picture|artwork|illustration|drawing|render|generate (?:an? )?image|edit (?:the |this )?image)\b/i.test(text)) {
@@ -313,7 +318,8 @@ export function buildPiCapabilityBridge(options: BuildPiCapabilityBridgeOptions)
       };
     }),
     brief: brief.text,
-    dispatch: (toolName, args) => dispatchCapability(options.db, registry, {
+    dispatch: (toolName, args, resultRoomChars) => dispatchCapability(options.db, registry, {
+      ...(resultRoomChars ? { resultRoomChars } : {}),
       correlationId: options.correlationId,
       // The anchor attempt is NOT owned by the chat attempt: it is the
       // conversation's governed anchor, exactly like the connector and memory

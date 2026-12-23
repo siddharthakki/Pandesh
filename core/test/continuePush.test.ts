@@ -5,7 +5,7 @@ import { afterToolResult, createPiHarness, type PiHarness, type TurnRecord } fro
 /** Core pushed the model on, and it made files and ran commands nobody had asked for (Build 343, Strata, 22 Dec 2026). */
 let h: PiHarness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
-const PUSH = /Your reply says that you will do something next|Continue now:|File check by Pandesh/;
+const PUSH = /Check by Pandesh: the request is not finished/;
 /** The first reply; after Core's push the model tries the tool, and then says what it was told. */
 async function pushed(ask: string, reply: string, tool: { name: string; args: Record<string, unknown> }): Promise<{ t: TurnRecord; told: string; files: string[] }> {
   let told = ''; let tried = false;
@@ -22,11 +22,12 @@ async function pushed(ask: string, reply: string, tool: { name: string; args: Re
   return { t, told, files: h.workspaceFiles() };
 }
 const types = (t: TurnRecord) => t.events.map((e) => e.eventType);
+const pushedFor = (t: TurnRecord) => t.events.filter((e) => e.eventType === 'completion_gate_round').flatMap((e) => (e.metadata as { findings: string[] }).findings);
 
 describe('a push by Core does nothing the person did not ask for', () => {
   it('"I have only one worker" about a plan: no command runs, no file is made, no card', async () => {
     const { t, told, files } = await pushed('I have only one worker.', 'Then it is one after the other. I am starting the backup now.', { name: 'write_file', args: { filePath: 'backup_manifest.csv', content: 'x' } });
-    expect(types(t)).toContain('announced_step_continued');
+    expect(pushedFor(t)).toHaveLength(1);
     expect(types(t)).toContain('unasked_action_refused');
     expect(told).toMatch(/not as an order/);
     expect(files).toEqual([]); expect(t.approvals).toEqual([]);
@@ -35,7 +36,7 @@ describe('a push by Core does nothing the person did not ask for', () => {
 
   it('a reply that claims a file for a plan: none is made afterwards', async () => {
     const { t, files } = await pushed('Plan backup, then file indexing, then report generation.', 'Created `index.md` with the plan.', { name: 'write_file', args: { filePath: 'index.md', content: '# Index' } });
-    expect(types(t)).toContain('claimed_file_missing_recovery');
+    expect(pushedFor(t)).toEqual(['claimed_file_missing']);
     expect(files).toEqual([]);
   }, 60_000);
 
@@ -43,13 +44,13 @@ describe('a push by Core does nothing the person did not ask for', () => {
     const note = 'Shopping list\n- Flax seed\n- Oat milk\n\nIf you meant a note for someone else, tell me the wording and I\'ll draft that instead.';
     h = await createPiHarness({ script: () => ({ text: note }) });
     const t = await h.run('Give me a list for vegan baking.');
-    expect(types(t)).not.toContain('announced_step_continued');
+    expect(pushedFor(t)).toEqual([]);
     expect(t.reply).toBe(note);
   }, 60_000);
 
   it('what was ordered is still carried out after the push', async () => {
     const { t, files } = await pushed('Write the plan to plan.md', 'Good. I will now create the file.', { name: 'write_file', args: { filePath: 'plan.md', content: '# Plan' } });
-    expect(types(t)).toContain('announced_step_continued');
+    expect(pushedFor(t)).toHaveLength(1);
     expect(types(t)).not.toContain('unasked_action_refused');
     expect(files).toContain('plan.md');
   }, 60_000);

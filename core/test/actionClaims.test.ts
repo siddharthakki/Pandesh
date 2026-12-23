@@ -114,3 +114,13 @@ describe('a checklist (Build 343, evaluation journey MS-27, 22 Dec 2026)', () =>
     expect(withholdUnsupportedActionClaims(list('[x]'), []).withheld.length).toBeGreaterThan(0);
   });
 });
+
+describe('a file that was made, and the file it was made from (holiday budget, 23 December 2026)', () => {
+  const made = { madeDocuments: ['holiday_costs.xlsx'] };
+  it.each(["I've created the Excel file for your holiday costs based on `costs.csv`.", 'I have created holiday_costs.xlsx from costs.csv.', 'I generated the file using the data in costs.csv.'])('stands: %s', (s) => {
+    expect(withholdUnsupportedActionClaims(s, ['read_file', 'create_office_document'], made).withheld).toEqual([]);
+  });
+  it.each(['I have updated costs.csv.', 'I have created holiday_costs.xlsx and saved notes.txt.'])('does not: %s', (s) => {
+    expect(withholdUnsupportedActionClaims(s, ['read_file', 'create_office_document'], made).withheld).toHaveLength(1);
+  });
+});
