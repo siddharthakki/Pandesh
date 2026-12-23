@@ -28,6 +28,10 @@ import { checkWrittenScene, judgeScenePictures, localSceneWriter, writeSceneCode
 import { snapshotModels, type ModelSnapshot } from './modelAwareness';
 import { applySimulationChanges, describeMetrics, parseSimulationFile, queueAssumptions, runQueue, validateSimulation, type SimulationSpec } from '../shared/workshop/simulation';
 import { MAX_DESIGN_BYTES, applyDesignEdits, checkDesignHtml, designTitle, lineDiff } from '../shared/workshop/design';
+import { closeQuotes } from '../shared/workshop/htmlQuotes';
+import { missingFromPage } from '../shared/workshop/pageKeeps';
+import { pagesInFolder, readDesignSource } from './designSource';
+import { openFolder } from './pictures/newPicture';
 import { reviseDesign, writeDesign } from './workshopDesignWriter';
 import { VIDEO_ASPECTS, aspectFromText, applyVideoChanges, describeRecipe, parseVideoRecipe, secondsForTotal } from '../shared/workshop/video';
 import { keepPictures, picturesOf, renderRecipe, resolvePictures, type PictureFile } from './workshopVideo';
@@ -279,17 +283,27 @@ export function createWorkshopCapabilityAdapter(options: WorkshopCapabilityOptio
       let html = typeof a.html === 'string' ? a.html : '';
       let writtenBy: string | null = null;
       let warnings: string[] = [];
+      // A page of the folder in a new look: the writer gets the page, and what it hands back is compared with it.
+      const page = typeof a.page === 'string' && a.page.trim() ? readDesignSource(ctx.cwd, a.page.trim()) : null;
+      if (page && !page.ok) return fail(`NOT CREATED: ${page.reason}.`, 'workshop_design_page_missing');
+      if (page && a.pageSha256 && page.sha256 !== a.pageSha256) return fail(`NOT CREATED: ${page.name} changed after the approval. Ask the user again.`, 'workshop_stale_approval');
+      const lost = (missing: string[]) => fail(`NOT DONE: the new look of ${page?.name} lacks parts of the page, so it was not saved. ${page?.name} is unchanged. Missing:\n${missing.slice(0, 20).map((m) => `- ${m}`).join('\n')}${missing.length > 20 ? `\n- and ${missing.length - 20} more` : ''}\nTell the user this. If one of these is meant to go or to change, change it in ${page?.name} first and then ask for the new look.`, 'workshop_design_lost_content');
       if (!html.trim()) {
         if (!description) return fail('NOT CREATED: give a description of the page (or its html).', 'workshop_invalid_design');
         const model = localModelFor(db, conversationId);
         if (!model) return fail('NOT CREATED: writing a page from a description needs a local (Ollama) model selected for this chat; nothing was sent anywhere.', 'workshop_no_local_model');
         const progress = (stage: string) => recordWorkshopProgress(db, { workshopId: null, conversationId, attemptId: ctx.attemptId ?? null, stage, actor: 'core:workshop', publish: options.publish });
-        const written = await (options.pageWriter ?? writeDesign)(description, { model, signal: ctx.signal, onStage: progress });
+        const written = await (options.pageWriter ?? writeDesign)(description, { model, signal: ctx.signal, onStage: progress, ...(page ? { source: page.html } : {}) });
+        if (!written.ok && written.missing?.length) return lost(written.missing);
         if (!written.ok) return fail(`NOT CREATED: ${model} could not write a page that can be shown: ${written.error}. Nothing was saved.`, 'workshop_design_failed');
         html = written.html; writtenBy = model; warnings = written.warnings;
+        if (written.added?.length) warnings = [...warnings, `these numbers are not on ${page?.name}, tell the user: ${written.added.join(', ')}`];
       }
+      html = closeQuotes(html) ?? html;
       const check = checkDesignHtml(html);
       if (!check.ok) return fail(`NOT CREATED: ${check.errors.join('; ')}.`, 'workshop_invalid_design');
+      const missing = page ? missingFromPage(page.html, html) : [];
+      if (missing.length) return lost(missing);
       warnings = [...new Set([...warnings, ...check.warnings])];
       const title = typeof a.title === 'string' && a.title.trim() ? a.title.trim().slice(0, 120) : designTitle(html);
       const { artifact, meta } = writeWorkshopVersion(db, {
@@ -297,11 +311,11 @@ export function createWorkshopCapabilityAdapter(options: WorkshopCapabilityOptio
         bytes: Buffer.from(html, 'utf8'), extension: 'html', mimeType: WORKSHOP_MIME.design, kind: 'document',
         op: { kind: 'create', summary: `Created "${title}"${description ? ` from "${description.slice(0, 120)}"` : ''}` },
         engine: { tool: 'create_design', engine: 'pandesh design checks', model: writtenBy, provider: 'local', costUsd: 0 },
-        verification: { ok: true, checks: [`PASS ${Buffer.byteLength(html, 'utf8')} bytes of HTML, under the ${MAX_DESIGN_BYTES / 1024} KB limit; shown only in the sandboxed offline preview`, ...warnings.map((w) => `NOTE ${w}`)] },
+        verification: { ok: true, checks: [`PASS ${Buffer.byteLength(html, 'utf8')} bytes of HTML, under the ${MAX_DESIGN_BYTES / 1024} KB limit; shown only in the sandboxed offline preview`, ...(page ? [`PASS every sentence, number, link, control and script part of ${page.name} is in it`] : []), ...warnings.map((w) => `NOTE ${w}`)] },
         notes: ['Shown in a sandboxed, offline preview: no network, no forms, no access to Pandesh.', ...warnings].slice(0, 6),
         actor: 'core:workshop', clientId: null,
       });
-      return finishVersion(ctx, meta.workshopId, artifact.id, 'create', `CREATED: version 1 of a new design page.${warnings.length ? ` Notes: ${warnings.join(' ')}` : ''}`);
+      return finishVersion(ctx, meta.workshopId, artifact.id, 'create', `CREATED: version 1 of a new design page.${page ? ` It is ${page.name} in a new look; Pandesh compared the two and every sentence, number, link, control and script part is there. It is in the Workshop; ${page.name} itself is unchanged.` : ''}${warnings.length ? ` Notes: ${warnings.join('. ')}` : ''}`);
     }
     if (type === 'video') {
       // The pictures exactly as approved: prepare() froze each one's digest; a changed or missing picture is refused.
@@ -807,8 +821,8 @@ export function createWorkshopCapabilityAdapter(options: WorkshopCapabilityOptio
     },
     {
       name: 'create_design',
-      description: 'Make a web page or UI design (a landing page, a dashboard, a form) in the Pandesh Workshop and open its live preview. Pass description = what the page should have, in the user\'s words; Pandesh writes one self-contained HTML page on this PC with the local model. The preview is sandboxed and offline. Approval-gated.',
-      parameters: { type: 'object', properties: { description: { type: 'string', description: 'what the page should have' }, title: { type: 'string' }, html: { type: 'string', description: 'optional: the complete page yourself instead of a description' } }, required: ['description'] },
+      description: 'Make a web page or UI design (a landing page, a dashboard, a form) in the Pandesh Workshop and open its live preview. Pass description = what the page should have, in the user\'s words; Pandesh writes one self-contained HTML page on this PC with the local model. For a new look of a page that is in the selected folder pass page = its file name: the writer then gets that page and Pandesh checks that its text, numbers and functions are all kept. The preview is sandboxed and offline. Approval-gated.',
+      parameters: { type: 'object', properties: { description: { type: 'string', description: 'what the page should have' }, title: { type: 'string' }, html: { type: 'string', description: 'optional: the complete page yourself instead of a description' }, page: { type: 'string', description: 'the page in the selected folder that gets a new look, e.g. index.html' }, newPage: { type: 'boolean', description: 'true when it is another page than the ones in the selected folder' } }, required: ['description'] },
     },
     {
       name: 'create_video',
@@ -859,12 +873,25 @@ export function createWorkshopCapabilityAdapter(options: WorkshopCapabilityOptio
           ...(problems.length ? { notUsed: problems.slice(0, 6) } : {}),
         };
       }
+      if (toolName === 'create_design') {
+        // Without a local model nothing is written, and the names of the files here are not for a cloud model.
+        const folder = localModelFor(db, context?.correlationId ?? null) ? openFolder(context?.cwd, dataDir) : null;
+        if (!folder) return args;
+        if (typeof args.page === 'string' && args.page.trim()) {
+          const page = readDesignSource(folder, args.page.trim());
+          return page.ok ? { ...args, page: page.name, pageSha256: page.sha256 } : { ...args, refused: `NOT CREATED: ${page.reason}.` };
+        }
+        const pages = args.newPage === true ? [] : pagesInFolder(folder);
+        if (!pages.length) return args;
+        return { ...args, refused: `NOT CREATED YET: the selected folder has ${pages.join(', ')}. Is one of them the page that is to get a new look? Then call create_design again with page = its file name, so that its text and functions are kept. Is it a different, new page? Then call it again with newPage: true.` };
+      }
       if (!['workshop_edit', 'workshop_restore', 'workshop_export'].includes(toolName)) return args;
       const target = resolveWorkshopTarget(db, { conversationId: context?.correlationId ?? null, named: typeof args.workshop === 'string' ? args.workshop : null });
       if (!target.ok) return args;
       const latest = target.workshop.versions[target.workshop.versions.length - 1];
       return { ...args, workshop: target.workshop.workshopId, workshopTitle: target.workshop.title, baseArtifactId: latest.artifactId, baseVersion: latest.number };
     },
+    precheck: (toolName, args) => (toolName === 'create_design' && typeof args.refused === 'string' ? args.refused : null),
     redactArguments: (toolName, args) => {
       // The approval card and evidence show what will be built in words, and stay bound to the exact data by digest
       // (execution always reads the full arguments; dispatchCapability never runs the redacted copy).

@@ -25,7 +25,8 @@ export type InspectResult =
 /** What the picture is; it decides the instruction the model gets and what counts as a relevant answer. */
 export type VisionKind = 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' | 'ui_target';
 /** `signal`: the user's Stop. Aborting it ends the request to the local model at once; it is joined with the request's own timeout. */
-export interface InspectArgs { path: string; question: string; kind?: VisionKind; signal?: AbortSignal }
+/** `not`: models that have looked at it already; another one is asked, or none (`model` of their answers). */
+export interface InspectArgs { path: string; question: string; kind?: VisionKind; signal?: AbortSignal; not?: readonly string[] }
 export type ImageInspector = (args: InspectArgs) => Promise<InspectResult>;
 
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -79,7 +80,7 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
   const fetchFn = options.fetchFn ?? fetch;
   const timeout = options.timeoutMs ?? 180_000;
   const engineUrl = options.engineUrl ?? ((id: string) => getActiveEngineConfig().entries.find((e) => e.id === id)?.baseUrl ?? null);
-  return async ({ path: imagePath, question, kind = 'screenshot', signal: stopSignal }) => {
+  return async ({ path: imagePath, question, kind = 'screenshot', signal: stopSignal, not }) => {
     if (stopSignal?.aborted) return { ok: false, reason: 'stopped by the user before the picture was sent to the local model' };
     const abortable = (ms: number): AbortSignal => (stopSignal ? AbortSignal.any([AbortSignal.timeout(ms), stopSignal]) : AbortSignal.timeout(ms));
     let bytes: Buffer;
@@ -100,7 +101,7 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
     // 1. The turn's own model, when it runs on a local engine other than Ollama (no second model is loaded).
     const active = (options.active ?? activeModel)();
     let engineNote = '';
-    if (active && active.kind === 'local' && isNonOllamaLocalRef(active.name)) {
+    if (active && active.kind === 'local' && isNonOllamaLocalRef(active.name) && !not?.includes(active.name)) {
       const { engine, model } = parseLocalModelRef(active.name);
       const base = engineUrl(engine)?.replace(/\/+$/, '').replace(/\/v1$/, '');
       if (base && isLoopbackUrl(base)) {
@@ -138,7 +139,7 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
     const root = (options.baseUrl ?? defaultOllamaUrl()).replace(/\/v1\/?$/, '').replace(/\/$/, '');
     if (!isLoopbackUrl(root)) return { ok: false, reason: `the model endpoint ${root} is not on this PC, and a private picture is never sent off this PC without separate consent` };
     let choice: ModelChoice;
-    try { choice = chooseModel(await (options.snapshot ? options.snapshot() : snapshotModels({ baseUrl: root })), { vision: true }); } catch (err) { return { ok: false, reason: `${engineNote}the local model server did not answer: ${err instanceof Error ? err.message : String(err)}` }; }
+    try { choice = chooseModel(await (options.snapshot ? options.snapshot() : snapshotModels({ baseUrl: root })), { vision: true, ...(not?.length ? { not } : {}) }); } catch (err) { return { ok: false, reason: `${engineNote}the local model server did not answer: ${err instanceof Error ? err.message : String(err)}` }; }
     if (choice.model === null) return { ok: false, reason: `${engineNote}${choice.why}; install or select one that can, for example a vision model in Ollama, to analyze pictures on this PC` };
     const model = choice.model;
     try {

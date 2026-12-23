@@ -37,6 +37,8 @@ const EDITS: Array<[string, string, string, string, string, AnchorMatchKind]> = 
   ['written \\n', 'a()\nb()\nc()\n', 'a()\\nb()', 'a()\\nd()', 'a()\nd()\nc()\n', 'escapes'],
   ['written \\n, CRLF', 'a()\r\nb()\r\n', 'a()\\nb()', 'x()\\ny()', 'x()\r\ny()\r\n', 'escapes'],
   ['written \\t', 'k:\n\tv = 1\n', 'k:\\n\\tv = 1', 'k:\\n\\tv = 2', 'k:\n\tv = 2\n', 'escapes'],
+  ['a space in a closing tag, and it does not get into the file', '<main>\n  <footer>Tel. 12</footer>\n</main>\n', '<footer>Tel. 12</footer >', '<footer>Tel. 34</footer >', '<main>\n  <footer>Tel. 34</footer>\n</main>\n', 'tag_spaces'],
+  ['spaces between and around attributes, CRLF', '<a  class="x"\r\n   href="a.html" >Go</a>\r\n', '<a class = "x" href="a.html">Go</a>', '<a class="x" href="b.html">Go</a>', '<a class="x" href="b.html">Go</a>\r\n', 'tag_spaces'],
   ['a line added after a quoted string', 'msg = "hi"\n', 'msg = \\"hi\\"', 'msg = \\"hi\\"\\nprint(msg)', 'msg = "hi"\nprint(msg)\n', 'escapes'],
   ['a quoted string added between lines', 'a\nb\n', 'a\\nb', 'a\\nprint(\\"x\\")\\nb', 'a\nprint("x")\nb\n', 'escapes'],
   ['a one-letter condition is no drive', 'a\nb\n', 'a\\nb', 'if X:\\n\\ta\\nb', 'if X:\n\ta\nb\n', 'escapes'],
@@ -47,6 +49,9 @@ const EDITS: Array<[string, string, string, string, string, AnchorMatchKind]> = 
 
 /** [name, file text, find, replace, refusal code] */
 const REFUSED: Array<[string, string, string, string, 'anchor_not_found' | 'anchor_ambiguous']> = [
+  ['two places once spaces in tags are ignored', '<p>a</p>\n<p >a</p >\n', '<p>a</p\t>', '<p>b</p>', 'anchor_ambiguous'],
+  ['a space in a quoted value counts', '<p class="a b">x</p>\n', '<p class="ab" >x</p>', 'y', 'anchor_not_found'],
+  ['a space in the text counts', '<p>ab</p>\n', '<p>a b</p >', 'y', 'anchor_not_found'],
   ['two exact places', 'x\nx\n', 'x', 'y', 'anchor_ambiguous'],
   ['two places once trailing spaces are ignored', 'a \nb\n--\na\t\nb\n', 'a\nb', 'c', 'anchor_ambiguous'],
   ['two places once indentation is ignored', 'if p:\n    go()\n    end()\nif q:\n        go()\n        end()\n', 'go()\nend()', 'x()', 'anchor_ambiguous'],
@@ -100,7 +105,7 @@ describe('forgiving partial edits', () => {
 
   it('says in a few words that the quoted text differed', () => {
     expect(quotedTextNote('exact')).toBe('');
-    for (const kind of ['line_ends', 'indentation', 'escapes'] as const) expect(quotedTextNote(kind)).toMatch(/quoted text/i);
+    for (const kind of ['line_ends', 'indentation', 'escapes', 'tag_spaces'] as const) expect(quotedTextNote(kind)).toMatch(/quoted text/i);
   });
 
   it('a cut-off deletion that was only quoted differently is not taken as done', () => {

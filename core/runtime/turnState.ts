@@ -35,9 +35,11 @@ export function formatTurnState(parts: Array<string | null | undefined | false>)
  * history window or the history budget). It belongs in the per-turn state block, never in the stable system prompt.
  * '' when nothing was left out.
  */
-export function earlierMessagesNotShownFact(omittedCount: number): string {
+export function earlierMessagesNotShownFact(omittedCount: number, found: ReadonlyArray<{ role: string; text: string }> = []): string {
   if (!(omittedCount > 0)) return '';
-  return `${omittedCount} earlier message${omittedCount === 1 ? '' : 's'} of this conversation ${omittedCount === 1 ? 'is' : 'are'} not shown here. Do not assume you have seen the whole conversation; if the user refers to something you cannot see, say so and ask instead of guessing.`;
+  const matches = found.length ? `\nPandesh looked for the words of this message in them and found:\n${found.map((f) => `- ${f.role === 'user' ? 'the user' : 'you'}: ${JSON.stringify(f.text)}`).join('\n')}` : '';
+  const one = omittedCount === 1;
+  return `${omittedCount} earlier message${one ? '' : 's'} of this conversation ${one ? 'is' : 'are'} not shown here. Do not assume you have seen the whole conversation, and never say the user did not tell you something or that it is not in this conversation: call recall_conversation with the words to look for first; only when that finds nothing, say so and ask.${matches}`;
 }
 
 type Message = { role?: unknown; content?: unknown };

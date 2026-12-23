@@ -15,7 +15,7 @@
 
 /** Looks something up about Pandesh itself or computes; changes nothing and reads nothing of the person's. */
 export const SELF_LOOKUP_TOOL_NAMES: readonly string[] = [
-  'find_skill', 'read_skill', 'assess_skill_candidate', 'capability_explain', 'provider_readiness', 'recall_execution',
+  'find_skill', 'read_skill', 'assess_skill_candidate', 'capability_explain', 'provider_readiness', 'recall_execution', 'recall_conversation',
   'get_system_info', 'calculate', 'resolve_time', 'memory_recall',
 ];
 

@@ -424,6 +424,42 @@ export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot:
   } catch { return 'unverifiable'; }
 }
 
+/** Tools that make one file, named in `output`. */
+const MAKES_ONE_FILE: ReadonlySet<string> = new Set(['create_office_document', 'office_app_edit', 'export_document_pdf', 'pdf_merge', 'pdf_extract_pages']);
+
+/**
+ * "Already done" about a file is a statement about the disk, not about the record (dry run 2026-12-23: a finished file was broken by somebody
+ * else, the job wrote the right text back word for word, and was told "Already done" round after round while the broken file lay there).
+ * Asked when an earlier attempt of the chain made exactly this call. Null: the disk does not show its result any more, so the call may run, and the
+ * tool's own rules hold (a move or a copy overwrites nothing; a write over somebody's change needs a read first, unreadEarlierWrite). A text: it
+ * may not run yet, and why. 'done': its result is there, or Core cannot tell (no file named, an edit whose traces are not clear, a tool that
+ * acts outside the disk): then the record counts as before, and what goes out is never repeated.
+ */
+export function earlierFileResult(db: CoreDatabase, attemptId: string, toolName: string, args: Record<string, unknown>, twin: PriorTwin, workspaceRoot: string | null): 'done' | null | { refusal: string } {
+  if (twin.kind !== 'done') return 'done';
+  const isFile = (p: string) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+  if (toolName === 'write_file') {
+    const state = reconcileFileWrite(args, workspaceRoot);
+    return state === 'missing' || state === 'differs' || state === 'other_content' ? null : 'done';
+  }
+  if (toolName === 'move_file' || toolName === 'copy_file') {
+    const from = canonicalPath(String(args.from ?? ''), workspaceRoot); const to = String(args.to ?? '');
+    if (!from || !to) return 'done';
+    // "to" is a place in the folder, a folder that takes the file, or only a new name beside the old one.
+    const there = [canonicalPath(to, workspaceRoot), path.join(canonicalPath(to, workspaceRoot), path.basename(from)), path.join(path.dirname(from), to)].filter(isFile);
+    if (toolName === 'move_file') return there.length && !isFile(from) ? 'done' : null;
+    const sha = fileSha256(from);
+    return there.some((p) => sha !== null && fileSha256(p) === sha) ? 'done' : null;
+  }
+  if (!MAKES_ONE_FILE.has(toolName) || typeof args.output !== 'string' || !args.output.trim()) return 'done';
+  const file = canonicalPath(args.output, workspaceRoot);
+  if (!isFile(file)) return null;
+  // These leave no digest: the file's own time tells whether it was changed after the call.
+  if (notNewerThan({ file, at: Date.parse(twin.at), sha: null, whole: true, finished: true }, 2_000)) return 'done';
+  if (filesOf(db, attemptId, 'read_file', workspaceRoot).some((r) => r.file === file && asItWas(r))) return null;
+  return { refusal: `Not done: ${path.basename(file)} was made by this same task before, and it was changed since. Call read_file on it now. What was changed must be kept: leave the file as it is when it is right, and make it again only if something is wrong.` };
+}
+
 /** Tools whose outcome can be checked against real state by Core itself. Everything else that is consequential fails closed. */
 export const RECONCILABLE_TOOLS: ReadonlySet<string> = new Set(['write_file']);
 /** Records in Core's own stores: reconcileOwnAction finds out whether an unfinished one exists, and a reworded repeat is recognised. */

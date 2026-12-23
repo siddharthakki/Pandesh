@@ -12,7 +12,7 @@ import type { ObjectInfo } from '../comfyWorkflows';
 import { boxOf, crop, share, shrink, widen, type Box, type Mask } from './maskOps';
 import { encodePng, type Pixels } from './png';
 
-export interface Look { found: boolean; box: Box | null; /** It is a person, or a part of one, or something a person wears. */ ofPerson: boolean | null; person: boolean | null; english: string; /** What it is to become, in English. */ into: string; behind: string; more: number }
+export interface Look { found: boolean; box: Box | null; /** It is a person, or a part of one, or something a person wears. */ ofPerson: boolean | null; person: boolean | null; english: string; /** What it is to become, in English. */ into: string; behind: string; more: number; /** The model that looked. */ by: string }
 
 /** The first JSON object of an answer, or null. */
 export function jsonIn(text: string): Record<string, unknown> | null {
@@ -25,11 +25,16 @@ const words = (v: unknown, max: number): string => (typeof v === 'string' ? v.re
 
 /** Asks the local vision model about a small copy of the picture. Null when nobody could look. */
 export async function askAbout(inspect: ImageInspector | undefined, p: Pixels, question: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+  return (await lookAt(inspect, p, question, signal))?.answer ?? null;
+}
+
+/** The same with the name of the model that answered; `not` names models that are not asked (again). */
+async function lookAt(inspect: ImageInspector | undefined, p: Pixels, question: string, signal?: AbortSignal, not: readonly string[] = []): Promise<{ answer: Record<string, unknown>; by: string } | null> {
   if (!inspect) return null;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-look-')); const file = path.join(dir, 'picture.png');
   try {
     fs.writeFileSync(file, encodePng({ ...shrink(p, 1280), colour: [] }, { alpha: false }));
-    for (let n = 0; n < 2; n++) { const r = await inspect({ path: file, question, kind: 'image', signal }); if (!r.ok) return null; const j = jsonIn(r.text); if (j) return j; }
+    for (let n = 0; n < 2; n++) { const r = await inspect({ path: file, question, kind: 'image', signal, ...(not.length ? { not } : {}) }); if (!r.ok) return null; const j = jsonIn(r.text); if (j) return { answer: j, by: r.model }; }
     return null;
   } catch { return null; } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
@@ -40,13 +45,36 @@ export async function personIn(inspect: ImageInspector | undefined, p: Pixels, s
   return j ? bool(j.person) : null;
 }
 
-export async function lookFor(inspect: ImageInspector | undefined, p: Pixels, thing: string, into = '', signal?: AbortSignal): Promise<Look | null> {
+export async function lookFor(inspect: ImageInspector | undefined, p: Pixels, thing: string, into = '', signal?: AbortSignal, not: readonly string[] = []): Promise<Look | null> {
   const what = thing ? `"${thing.replace(/["\r\n]+/g, ' ')}"` : 'the main object';
-  const j = await askAbout(inspect, p, `Find ${what} in this picture (the name may be English or German). Reply with ONLY one JSON object: {"found": true or false, "left": number, "top": number, "right": number, "bottom": number, "count": how many of them there are, "english": "its name in English, two or three words", "of_person": true or false, "person": true or false, "behind": "what would be seen in its place if it were gone, a few English words"${into ? `, "into": "in English: ${into.replace(/["\r\n]+/g, ' ')}"` : ''}}. left, right are thousandths of the picture's width (0 to 1000), top, bottom thousandths of its height; the box holds the whole thing, not more. of_person is true when it is a person, a part of a person (face, hair, skin, hand), or clothes, glasses or jewellery that a person wears. person is true when any real person is in the picture. found is false when it is not there; never point at something else.`, signal);
-  if (!j) return null;
+  const seen = await lookAt(inspect, p, `Find ${what} in this picture (the name may be English or German). Reply with ONLY one JSON object: {"found": true or false, "left": number, "top": number, "right": number, "bottom": number, "count": how many of them there are, "english": "its name in English, two or three words", "of_person": true or false, "person": true or false, "behind": "what would be seen in its place if it were gone, a few English words"${into ? `, "into": "in English: ${into.replace(/["\r\n]+/g, ' ')}"` : ''}}. left, right are thousandths of the picture's width (0 to 1000), top, bottom thousandths of its height; the box holds the whole thing, not more. of_person is true when it is a person, a part of a person (face, hair, skin, hand), or clothes, glasses or jewellery that a person wears. person is true when any real person is in the picture. found is false when it is not there; never point at something else.`, signal, not);
+  if (!seen) return null;
+  const j = seen.answer;
   const n = ['left', 'top', 'right', 'bottom'].map((k) => Number(j[k])); const sound = n.every((v) => Number.isFinite(v) && v >= 0 && v <= 1000) && n[2] - n[0] >= 4 && n[3] - n[1] >= 4;
   const x = Math.floor((n[0] / 1000) * p.width); const y = Math.floor((n[1] / 1000) * p.height);
-  return { found: bool(j.found) === true, box: sound ? { x, y, w: Math.min(p.width, Math.ceil((n[2] / 1000) * p.width)) - x, h: Math.min(p.height, Math.ceil((n[3] / 1000) * p.height)) - y } : null, ofPerson: bool(j.of_person), person: bool(j.person), english: words(j.english, 60), into: into ? words(j.into, 100).replace(/^in english:\s*/i, '') || into : '', behind: words(j.behind, 100), more: Math.max(0, (Number(j.count) || 1) - 1) };
+  return { found: bool(j.found) === true, box: sound ? { x, y, w: Math.min(p.width, Math.ceil((n[2] / 1000) * p.width)) - x, h: Math.min(p.height, Math.ceil((n[3] / 1000) * p.height)) - y } : null, ofPerson: bool(j.of_person), person: bool(j.person), english: words(j.english, 60), into: into ? words(j.into, 100).replace(/^in english:\s*/i, '') || into : '', behind: words(j.behind, 100), more: Math.max(0, (Number(j.count) || 1) - 1), by: seen.by };
+}
+
+/**
+ * Looks for the thing, and when the model does not see it asks one other model on this PC, once. The model of the chat goes first
+ * because it is loaded, but it is not the one that sees best: it missed a lemon that a smaller one found three times of three
+ * (2026-12-23). A person that either of them sees counts, so a second opinion never opens what the first one closed.
+ */
+export async function lookTwice(inspect: ImageInspector | undefined, p: Pixels, thing: string, into = '', signal?: AbortSignal): Promise<{ look: Look; asked: string[] } | null> {
+  const first = await lookFor(inspect, p, thing, into, signal);
+  if (!first) return null;
+  if (first.found || signal?.aborted) return { look: first, asked: [first.by] };
+  const second = await lookFor(inspect, p, thing, into, signal, [first.by]);
+  if (!second || second.by === first.by) return { look: first, asked: [first.by] };
+  const either = (a: boolean | null, b: boolean | null) => (a === true || b === true ? true : b);
+  return { look: { ...second, ofPerson: either(first.ofPerson, second.ofPerson), person: either(first.person, second.person) }, asked: [first.by, second.by] };
+}
+
+/** Up to six things that can be seen, for a person whose word for the thing was not understood. The model that looked last is asked. */
+export async function thingsIn(inspect: ImageInspector | undefined, p: Pixels, german: boolean, asked: readonly string[], signal?: AbortSignal): Promise<string[]> {
+  const j = await lookAt(inspect, p, `Which things can be seen clearly in this picture? Reply with ONLY one JSON object: {"things": ["up to six things, each in one to three ${german ? 'German' : 'English'} words, the largest first"]}. Name only what is really there.`, signal, asked.slice(0, -1));
+  const things = Array.isArray(j?.answer.things) ? j.answer.things : [];
+  return [...new Set(things.map((t) => words(t, 40)).filter(Boolean))].slice(0, 6);
 }
 
 export type Outline = { ok: true; mask: Mask; by: string; note?: string } | { ok: false; reason: string; missing?: boolean };

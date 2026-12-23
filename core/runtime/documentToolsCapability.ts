@@ -41,6 +41,7 @@ import { resolveHostBrowserBin } from './hostBrowserBin';
 import { verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
 import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
+import { fixedFiguresNote } from './sheetRecalc';
 
 const MAX_OCR_CHARS = 120_000;
 const MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024;
@@ -488,7 +489,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     // the file somewhere else or gave up.
     if (fs.existsSync(file) && args.overwrite !== true && !failedHere.has(fileKey(file))) return { error: failure(`"${path.basename(file)}" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it`, 'office_exists') };
     const need = kind === 'docx' ? 'blocks' : kind === 'xlsx' ? 'sheets' : 'slides';
-    if (!Array.isArray(args[need]) || !(args[need] as unknown[]).length) return { error: failure(`a .${kind} needs "${need}" (see the tool description)`, 'invalid_arguments') };
+    // Everything in the content that would be refused is refused here, before the person is asked (23 Dec 2026: yes to a card, then "block 4 has no text").
+    const content = officeContent(kind, args);
+    if ('problem' in content) return { error: failure(`NOT SAVED: ${content.problem}. Nothing was written`, 'invalid_arguments') };
     return { file, kind };
   }
 
@@ -559,16 +562,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const checked = validateOffice(args, cwd);
     if ('error' in checked) return checked.error;
     const { file, kind } = checked;
-    if (kind === 'docx') {
-      const normal = normalizeDocBlocks(args.blocks);
-      if ('problem' in normal) return failure(`NOT SAVED: ${normal.problem}. Nothing was written.`, 'invalid_arguments');
-      args.blocks = normal.blocks;
-    }
-    if (kind === 'xlsx') {
-      const normal = normalizeSheets(args.sheets);
-      if ('problem' in normal) return failure(`NOT SAVED: ${normal.problem}. Nothing was written.`, 'invalid_arguments');
-      args.sheets = normal.sheets;
-    }
+    const content = officeContent(kind, args); // checked already: a relative output is judged only here
+    if ('problem' in content) return failure(`NOT SAVED: ${content.problem}. Nothing was written.`, 'invalid_arguments');
+    Object.assign(args, content);
     const title = typeof args.title === 'string' && args.title.trim() ? args.title.trim() : undefined;
     // A deck's title (or a heading given as blocks) that no slide carries is the title slide the person asked for (round 2,
     // 2026-12-13: "a title slide 'Q4 Review' and a second slide 'Totals'" came as title + blocks + one slide, and the deck had
@@ -588,6 +584,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       const report = kind === 'docx' ? await writeDocx(file, title, args.blocks as DocBlock[])
         : kind === 'xlsx' ? await calculateWithExcel(await writeXlsx(file, args.sheets as SheetInput[], title), signal)
           : await writePptx(file, title, args.slides as SlideInput[]);
+      const note = kind === 'xlsx' ? fixedFiguresNote(args.sheets as SheetInput[]) : null; if (note) report.facts.push(note);
       const output = formatOfficeReport(report);
       if (report.verified) failedHere.delete(fileKey(file)); else if (!existed && fs.existsSync(file)) failedHere.add(fileKey(file));
       return report.verified
@@ -908,7 +905,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
             title: { type: 'string', description: 'Document or deck title. For Excel it is saved with the file: the rows stay in the cells the person named, and no row is added for the title.' },
             blocks: { type: 'array', description: 'Word content in order. Each: {type: heading|paragraph|bullets|numbered|table, text?, level? (1-3, headings), items? (bullets/numbered), rows? (table: first row is the header)}.', items: { type: 'object' } },
             sheets: { type: 'array', description: 'Excel sheets. Each: {name, rows: [[cell, ...], ...], columnWidths?: [number]}; a cell is text, a number, or {"formula": "SUM(B2:B5)"} (SUM, AVERAGE, MIN, MAX, COUNT, PRODUCT, ROUND and + - * / ^ are checked by Pandesh; other functions and other sheets, such as VLOOKUP(A2,Products!A:C,3,FALSE), are calculated by Excel when it is installed, and the results are in the answer; a formula that fills several cells, such as SORT or FILTER, needs the cells under and beside it empty). Row 1 is the header.', items: { type: 'object' } },
-            slides: { type: 'array', description: 'PowerPoint slides. Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },
+            slides: { type: 'array', description: 'PowerPoint slides (not "blocks"). Each: {title, bullets?: [text], notes?}.', items: { type: 'object' } },
             overwrite: { type: 'boolean', description: 'Replace an existing file; only when the person asked to.' },
           },
           required: ['output'],
@@ -978,7 +975,10 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       // A relative output is resolved against the selected folder only when it runs; the precheck judges full paths.
       if (toolName === 'create_office_document') {
         const out = typeof args?.output === 'string' ? args.output.trim() : '';
-        if (out && !path.isAbsolute(out)) return null;
+        if (out && !path.isAbsolute(out)) {
+          const kind = officeKindOf(out); const content = kind ? officeContent(kind, args ?? {}) : {};
+          return 'problem' in content ? `NOT DONE: ${content.problem}. Nothing was written.` : null;
+        }
         const c = validateOffice(args ?? {});
         return 'error' in c ? `NOT DONE: ${c.error.output}.` : null;
       }
@@ -1008,6 +1008,32 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
   };
 }
 
+const SLIDES_FORM = 'a .pptx needs "slides", one entry for each slide, for example "slides": [{"title": "Our garden", "bullets": ["Since 2019", "40 beds"]}, {"title": "What it costs", "bullets": ["12 euros a month"]}]';
+/** What a call wants to have written, in the form the writers take, or what is wrong with it. Called before the card and again when it is written. */
+export function officeContent(kind: OfficeKind, args: Record<string, unknown>): { blocks: DocBlock[] } | { sheets: SheetInput[] } | { slides: SlideInput[] } | { problem: string } {
+  const some = (v: unknown): v is unknown[] => Array.isArray(v) && v.length > 0;
+  if (kind === 'docx') return some(args.blocks) ? normalizeDocBlocks(args.blocks) : { problem: 'a .docx needs "blocks", for example "blocks": [{"type": "heading", "text": "Our garden"}, {"type": "paragraph", "text": "..."}]' };
+  if (kind === 'xlsx') return some(args.sheets) ? normalizeSheets(args.sheets) : { problem: 'a .xlsx needs "sheets", for example "sheets": [{"name": "Costs", "rows": [["Item", "Price"], ["Seeds", 12], ["Total", {"formula": "SUM(B2:B2)"}]]}]' };
+  if (some(args.slides)) return { slides: args.slides as SlideInput[] };
+  return (some(args.blocks) ? slidesFromBlocks(args.blocks) : null) ?? { problem: SLIDES_FORM };
+}
+
+/**
+ * A deck written like a document: every heading starts a slide, and what follows it are its points. Only when that is plain: at least two
+ * headings, nothing before the first one, no table. Null otherwise.
+ */
+export function slidesFromBlocks(raw: unknown[]): { slides: SlideInput[] } | null {
+  const normal = normalizeDocBlocks(raw); if ('problem' in normal) return null;
+  const blocks = normal.blocks.filter((b) => b.type !== 'paragraph' || String(b.text ?? '').trim());
+  if (blocks[0]?.type !== 'heading' || blocks.filter((b) => b.type === 'heading').length < 2 || blocks.some((b) => b.type === 'table')) return null;
+  const slides: Array<SlideInput & { bullets: string[] }> = [];
+  for (const b of blocks) {
+    if (b.type === 'heading') slides.push({ title: String(b.text), bullets: [] });
+    else slides[slides.length - 1].bullets.push(...(b.type === 'paragraph' ? String(b.text).split('\n') : b.items ?? []).map((x) => String(x).trim()).filter(Boolean));
+  }
+  return { slides };
+}
+
 /**
  * Build 305. Live acceptance on Build 304: the model sent {"type":"paragraph","content":"..."} instead of "text"; the tool
  * saved a document with only its title and reported it "saved and verified", so the person got a thinner document than
@@ -1032,7 +1058,11 @@ export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { pro
     const items = Array.isArray(b.items) ? b.items : Array.isArray(b.content) ? b.content : undefined;
     const where = `block ${i + 1} (${type})`;
     if (type === 'heading' || type === 'paragraph') {
-      if (!text) return { problem: `${where} has no "text"` };
+      if (!text) {
+        // Space between two paragraphs, written as an empty one (23 Dec 2026: a letter was refused for it). No text at all is a slip.
+        if ([b.text, b.content, b.value].some((v) => typeof v === 'string')) { if (type === 'paragraph') blocks.push({ type, text: '' }); continue; }
+        return { problem: `${where} has no "text"` };
+      }
       blocks.push({ ...(b as unknown as DocBlock), type, text });
     } else if (type === 'bullets' || type === 'numbered') {
       if (!items || !items.some((x) => String(x ?? '').trim())) return { problem: `${where} has no "items"` };
@@ -1044,6 +1074,7 @@ export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { pro
       return { problem: `${where}: the type must be heading, paragraph, bullets, numbered or table` };
     }
   }
+  if (!blocks.some((b) => b.type !== 'paragraph' || String(b.text ?? '').trim())) return { problem: '"blocks" holds no text' };
   return { blocks };
 }
 

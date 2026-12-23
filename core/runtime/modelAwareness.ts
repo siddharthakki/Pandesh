@@ -223,7 +223,7 @@ export async function snapshotModels(options: SnapshotOptions = {}): Promise<Mod
   return snapshot;
 }
 
-export interface ModelNeed { vision?: boolean; tools?: boolean }
+export interface ModelNeed { vision?: boolean; tools?: boolean; /** Models that have been asked already: another opinion is wanted. */ not?: readonly string[] }
 export type ModelChoice =
   | { model: string; why: string; willLoad: boolean; alternatives: Array<{ name: string; whyNot: string }> }
   | { model: null; why: string; alternatives: Array<{ name: string; whyNot: string }> };
@@ -241,6 +241,7 @@ export function chooseModel(snap: ModelSnapshot, need: ModelNeed): ModelChoice {
   const ok: ModelFact[] = [];
   for (const m of snap.models) {
     if (m.isEmbedding) { alternatives.push({ name: m.name, whyNot: 'an embedding model, not a chat model' }); continue; }
+    if (need.not?.includes(m.name)) { alternatives.push({ name: m.name, whyNot: 'was asked already' }); continue; }
     if (!m.autoEligible) { alternatives.push({ name: m.name, whyNot: NOT_AUTO.test(m.name) ? 'a modified variant that only the owner picks by hand' : 'not on the approved model list (the owner can pick it by hand)' }); continue; }
     if (need.vision && !m.canSee) { alternatives.push({ name: m.name, whyNot: 'does not report the vision capability' }); continue; }
     if (need.tools && !m.canUseTools) { alternatives.push({ name: m.name, whyNot: 'does not report tool use' }); continue; }
@@ -248,7 +249,7 @@ export function chooseModel(snap: ModelSnapshot, need: ModelNeed): ModelChoice {
   }
   if (ok.length === 0) {
     const have = snap.models.filter((m) => !m.isEmbedding).map((m) => m.name);
-    return { model: null, why: `no installed local model can ${needText(need)}${have.length ? ` (installed: ${have.join(', ')})` : ''}`, alternatives };
+    return { model: null, why: `no ${need.not?.length ? 'other ' : ''}installed local model can ${needText(need)}${have.length ? ` (installed: ${have.join(', ')})` : ''}`, alternatives };
   }
   const size = (m: ModelFact) => m.estimatedBytes ?? Number.POSITIVE_INFINITY;
   // Selected first (the user's own pick), then a loaded model that fits (free to use and fast). A loaded model that is

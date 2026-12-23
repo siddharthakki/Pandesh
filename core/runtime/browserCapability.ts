@@ -16,7 +16,7 @@ import {
   type BrowserInspectionRunner,
 } from './browserInspection';
 import { parsePageLocator } from './pageLocator';
-import { checkWebArtifact, formatWebArtifactReport, parseWebChecks } from './webArtifactCheck';
+import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks, worksInOwnLook } from './webArtifactCheck';
 import { BrowserSessionError, BrowserSessionManager, browserLocator, type BrowserPageState } from './browserSession';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -172,7 +172,7 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
     {
       name: 'verify_web_artifact',
       description:
-        'Run a web page or game you built (a workspace .html file) in an isolated browser and check that it WORKS: it reports errors while loading and using it, controls that do nothing, keyboard handling, stand-in code, and runs your behaviour checks, each on a fresh page. Call it after every write of the page, before telling the user it works. Write checks for EVERY feature the user asked for, with known answers: a calculator — press 12+3= and expect 15; a game — press keys and expect the score/position/state to change, and that losing/winning shows; a solver — make a state by hand (not only via Scramble) and expect Solve to reach the solved state. For a game with random parts, make the first round predictable (e.g. the first food a fixed number of cells ahead of the snake) so a check can reach it with known key presses. If it FAILS, fix the file and call this again (up to 3 rounds); never call a failing page done. No internet: the page must work on its own. No card.',
+        'Run a web page or game you built (a workspace .html file) in an isolated browser and check that it WORKS: it reports errors while loading and using it, controls that do nothing, keyboard handling, stand-in code, and runs your behaviour checks, each on a fresh page. Call it after every write of the page, before telling the user it works. Write checks for EVERY feature the user asked for, with known answers: a calculator — press 12+3= and expect 15; a game — press keys and expect the score/position/state to change, and that losing/winning shows; a solver — make a state by hand (not only via Scramble) and expect Solve to reach the solved state. For a game with random parts, make the first round predictable (e.g. the first food a fixed number of cells ahead of the snake) so a check can reach it with known key presses. If it FAILS, fix the file and call this again (up to 3 rounds); never call a failing page done. If only a check does not pass and the page works, look at the check first: it may point to something that is not there or expect the wrong text. No internet: the page must work on its own. No card.',
       parameters: {
         type: 'object',
         properties: {
@@ -431,13 +431,13 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
         const normalized = { path: target, checks: checks.map((c) => c.name) };
         if (!target) return { status: 'failed', exitCode: null, output: 'verify_web_artifact needs the page path', resultCategory: 'browser_invalid_arguments', normalizedArguments: normalized };
         try {
-          const report = await (options.webCheck ?? checkWebArtifact)({ workspaceRoot: ctx.cwd, relativePath: target, checks, browserBin: resolveBin(), signal: ctx.signal });
+          const report = await (options.webCheck ?? checkWebArtifact)({ workspaceRoot: ctx.cwd, relativePath: target, checks, unreadChecks: unreadWebChecks(call.arguments.checks), browserBin: resolveBin(), signal: ctx.signal });
           // A failing page is a failed step, so the turn cannot read it as done.
           return {
             status: report.passed ? 'succeeded' : 'failed',
             exitCode: report.passed ? 0 : 1,
             output: bound(formatWebArtifactReport(report)),
-            resultCategory: report.passed ? 'web_artifact_verified' : report.checks.length || report.loadErrors.length ? 'web_artifact_failed' : 'web_artifact_unverified',
+            resultCategory: report.passed ? 'web_artifact_verified' : report.loadErrors.length || report.reaction === 'none' || (report.checks.length && !worksInOwnLook(report)) ? 'web_artifact_failed' : 'web_artifact_unverified',
             normalizedArguments: { ...normalized, passed: report.passed, ...(report.screenshotPath ? { screenshotPath: report.screenshotPath } : {}) },
           };
         } catch (err) {

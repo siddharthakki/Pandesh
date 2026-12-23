@@ -31,7 +31,7 @@ const DE_INF_CHANGE = String.raw`ändern|reparieren|korrigieren|einfügen|hinzuf
 const ORDER = String.raw`(?:^|[,;:]\s*|${L}(?:please|pls|plz|kindly|and|then|just|also|to|(?:can|could|would|will)\s+(?:you|u)|bitte|und|dann|mal|doch)\s+)(?:(?:please|pls|just|also|now|quickly|then|bitte|mal|jetzt|noch)\s+)*`;
 const orderOf = (verbs: string): RegExp => new RegExp(`${ORDER}(?:${verbs})${R}`, 'iu');
 const ASKED_DE = String.raw`${L}(?:kannst|könntest|würdest|magst|willst)\s+du${R}|${L}(?:können|könnten|würden)\s+sie${R}|${L}bitte${R}`;
-const askedDe = (verbs: string): RegExp => new RegExp(`(?:${ASKED_DE})[^.!?]*${L}(?:${verbs})${R}|${L}(?:${verbs})\\s*,?\\s*bitte${R}`, 'iu');
+const askedDe = (verbs: string): RegExp => new RegExp(`(?:${ASKED_DE})(?:[^.!?]|\\.(?=\\S))*${L}(?:${verbs})${R}|${L}(?:${verbs})\\s*,?\\s*bitte${R}`, 'iu');
 const MAKES = [orderOf(MAKE), askedDe(DE_INF_MAKE)]; const CHANGES = [orderOf(CHANGE), askedDe(DE_INF_CHANGE)];
 /** A wish for a thing ("I need a small app", "ich hätte gern ein Spiel"), not for doing something else with one. */
 const WISH = new RegExp(`${L}(?:(?:i|we)\\s*(?:want|need|(?:['’]?d|would)\\s+(?:like|love))(?!\\s+(?:you\\s+)?to${R})|can\\s+i\\s+(?:get|have)|give\\s+me|(?:ich|wir)\\s+(?:brauche?n?|bräuchte?n?|möchten?|will|wollen|wünsche?n?|hätte?n?\\s+gerne?)|gib\\s+mir)${R}`, 'iu');

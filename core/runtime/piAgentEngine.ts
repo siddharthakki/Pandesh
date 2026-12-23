@@ -80,7 +80,8 @@ import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
-import { checkWebArtifact, formatWebArtifactReport, parseWebChecks } from './webArtifactCheck';
+import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
+import { buildNote, nextRoundPrompt, pageIsAtFault, type RunPage } from './webCheckRounds';
 import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs } from './taskCompletion';
 import { discoverCodingAgents, housekeepingRoot, spawnPlan } from './codingAgents';
 import { createProject, listProjects } from '../domain/projects';
@@ -166,12 +167,14 @@ import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy,
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
+import { withholdRecalcClaims } from './sheetRecalc';
+import { findLeftovers, namePlaces, onlyOneThatFits, replacedValues, type Leftover } from './folderLook';
 import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut, withholdOutwardClaims } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorChangedFiles, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
-import { canonicalPath, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
+import { canonicalPath, earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { keptFileRefusal } from './keptFiles';
 import { asksToChangeAFile, changesTheFile, lostLines, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
@@ -208,7 +211,7 @@ import { sharedCloudCredentials } from './cloudCredentials';
 import { declinesToRead, NOT_COVERED_BY_A_READ, observationCoversRequest } from './diskObservation';
 import { announcesWorkStarting, asksAboutConversationTask, asksForDiskObservation, auditPromises, classifyStatusRequest, composeStatusAnswer, describeConversationTask, hasActiveWorker, hasRecentGmailWork, latestConversationTask, type StatusTopic } from './assistantStatus';
 import { notificationCapability } from '../domain/notificationOutbox';
-import { boundConversationContext, isExplicitResumeRequest, isSmallTalk, selectRelevantTask, LATEST_REQUEST_AUTHORITATIVE } from '../domain/conversationRelevance';
+import { boundConversationContext, correctNeverTold, findInConversation, isExplicitResumeRequest, isSmallTalk, selectRelevantTask, LATEST_REQUEST_AUTHORITATIVE } from '../domain/conversationRelevance';
 import type { PowerShellRunner } from './windowsPrinting';
 import { listInstalledPrinters, resolvePrinter, submitTestPage, buildTestDocument, hasPriorPrintSubmission, isShellPrintCommand, PRINT_SUBMITTING_EVENT, PRINT_FAILED_EVENT } from './windowsPrinting';
 import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/connectorTruth';
@@ -239,7 +242,7 @@ import { personsRequest } from './scheduledRequest';
 import { orderedSort, sortFor, sortProof, SortWatch } from './sortRule';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { needsPriceSearch } from './priceSearchNeed';
-import { asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
+import { ordersWork, asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -7886,6 +7889,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const priorMessages: any[] = [];
     let priorTurnsTotal = 0;
     let omittedTurnsCount = 0;
+    /** Messages of this chat the model does not see: searched for it, and by it. */
+    let leftOut: Array<{ role: string; content: string }> = [];
+    let wholeChat: Array<{ role: string; content: string }> = [];
 
     // The capability brief: the honest, current answer to "what can you
     // actually do". It is built from the governed registry, so a capability
@@ -8038,7 +8044,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     let cloudWithheldHistory = 0;
     if (conversationId) {
       try {
-        const dbMsgs = listMessages(db, conversationId);
+        // The newest messages: the default is the first 500, and a longer chat went on without what was said last.
+        const lastSeq = db.get<{ seq: number | null }>('SELECT max(seq) AS seq FROM conversation_messages WHERE conversationId = ?', [conversationId])?.seq ?? 0;
+        const dbMsgs = listMessages(db, conversationId, { limit: 2_000, afterSeq: Math.max(0, lastSeq - 2_000) });
         // D15: Core's own "no answer" notices are not conversation content. Left in the history, the model echoed them
         // on the retry — it read the earlier turn as "I could not answer" and ended its turn with an empty reply. The
         // task-history section already states that the earlier turn failed.
@@ -8072,8 +8080,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           addTurnFact(formatConnectorTruthPrompt(connectorState, { activeTask }));
         }
         priorTurnsTotal = turns.length;
-        const bounded = boundConversationContext(turns.map((m) => ({ role: m.role, content: String(m.content) })), requestText);
-        let keptTurns = bounded.turns;
         // D15: in a long conversation the history plus this turn's tool results pushed the prompt past the 32K window;
         // Core then widened num_ctx to 64K, which spills out of VRAM and returned an empty reply (the same request in a
         // new conversation worked). Keep history within a share of the window so the turn's own work still fits:
@@ -8082,14 +8088,24 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         try { toolChars = JSON.stringify(tools.filter((t) => activeToolNames.has(t.name))).length; } catch { /* estimate only */ }
         // Slice 332: a model on another engine keeps history for the window the turn's calls really use (windowTokens); Ollama keeps the fixed 32K share.
         const historyBudgetChars = historyBudgetCharsFor({ windowTokens: otherEngine && !cloudTarget ? windowTokens : PI_CONTEXT_WINDOW, model: selectedModel, fixedChars: systemPrompt.length + turnStateParts.join('\n\n').length + toolChars });
-        let historyChars = keptTurns.reduce((sum, t) => sum + t.content.length, 0);
-        while (keptTurns.length > 2 && historyChars > historyBudgetChars) {
-          historyChars -= keptTurns[0].content.length;
-          keptTurns = keptTurns.slice(1);
+        wholeChat = turns.map((m) => ({ role: m.role, content: String(m.content) }));
+        const bounded = boundConversationContext(wholeChat, historyBudgetChars);
+        const keptTurns = bounded.turns;
+        omittedTurnsCount = bounded.omitted; leftOut = bounded.left;
+        if (leftOut.length) {
+          if (!simpleInteractive) addTurnFact(earlierMessagesNotShownFact(omittedTurnsCount, findInConversation(leftOut, requestText)));
+          tools.push({
+            name: 'recall_conversation',
+            label: 'recall_conversation',
+            description: 'Search the earlier messages of THIS conversation that are not shown to you. Use it before saying that the user did not tell you something.',
+            parameters: { type: 'object', properties: { query: { type: 'string', description: 'The words to look for, e.g. a name, a thing, a place.' } }, required: ['query'] },
+            execute: async (_id: string, args: any) => {
+              const hits = findInConversation(leftOut, String(args?.query ?? ''), { messages: 6, chars: 4_000 });
+              return { content: [{ type: 'text', text: hits.length ? hits.map((h) => `${h.role === 'user' ? 'The user wrote' : 'You wrote'}: ${h.text}`).join('\n\n') : `Nothing in the ${leftOut.length} earlier messages has these words. Try other words once; then tell the user you did not find it and ask.` }] };
+            },
+          });
+          activeToolNames.add('recall_conversation');
         }
-        // Build 326: priorTurnsTotal - keptTurns.length is the window cut (bounded.omitted) plus the budget cut, i.e. the total.
-        omittedTurnsCount = Math.max(0, priorTurnsTotal - keptTurns.length);
-        if (!simpleInteractive) addTurnFact(earlierMessagesNotShownFact(omittedTurnsCount));
         if (bounded.shortened) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_old_reply_shortened', { priorTurns: priorTurnsTotal, kept: keptTurns.length, shortened: bounded.shortened }, actor);
         for (const m of keptTurns) {
           priorMessages.push({
@@ -8528,8 +8544,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // context has forgotten what it ran, so a command with an effect is not run twice (keepGoing.ts).
         if (toolName === 'run_checks') {
           const repeated = repeatedCommandRefusal(db, attemptId, (args ?? {}) as Record<string, unknown>);
-          if (repeated) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: repeated.kind }, actor);
+          if (repeated?.kind === 'again') safeRecordRuntimeEvent(db, broadcaster, attemptId, 'interrupted_command_repeated', { toolName, reason: repeated.reason }, actor);
+          else if (repeated) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: repeated.kind, ...(repeated.kind === 'done' ? {} : { command: String((args as { command?: unknown })?.command ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) }) }, actor);
             if (repeated.kind === 'done') toolCallsRecorded.push({ tool: toolName, args, status: 'completed', result: { content: [{ type: 'text', text: repeated.reason }], details: { success: true, replayedFrom: 'earlier_round' } } });
             return { block: true, reason: repeated.reason };
           }
@@ -8552,7 +8569,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             // Started, never confirmed, and the anchored old text still is there: it did not happen.
             // A file that exists with other content stays refused: it may be the person's own edit after the stop.
             else if (fileWriteNotDone(state) && twin?.kind === 'unknown') twin = null;
-            // A recorded success whose file has changed since stays blocked: rewriting could destroy a later edit.
+          }
+          // "Already done" about a file has to be true on the disk, not only in the record. A write over somebody's change still needs a read first (below).
+          if (resumed && twin && !inPlace) {
+            const onDisk = earlierFileResult(db, attemptId, toolName, args, twin, selectedWorkspace ?? null);
+            if (onDisk === null) twin = null;
+            else if (onDisk !== 'done') {
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: 'read_first' }, actor);
+              return { block: true, reason: onDisk.refusal };
+            }
           }
           // Core's own stores (reminders, notes, promises, routines) settle an unknown outcome by looking: the record is there (done) or it
           // is not (the call never completed, so it may run). Email and calendar live outside Core and stay fail-closed.
@@ -9997,9 +10022,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // brief describes someone else's work. Found live: a review brief that named the fix was judged as "nothing was
     // built", escalated to a larger model and ended as NOT DONE, replacing the review.
     const readOnlySpecialist = Boolean(agentScope && agentScope.depth > 0) && !tools.some((t) => /^(?:write_file|edit_file|apply_patch|delegate_to_opencode|delegate_to_coding_agent|media_produce_video|media_create_video|create_\w+|add_task|schedule_task|gmail_create_draft|calendar_draft_event|image_generate|video_generate)$|^propose_(?!skill$)|^revenue_record/.test(t.name));
-    const asksToBuildOutsideChat = asksToMakeOutsideChat(requestText) && !readOnlySpecialist;
+    // "Make it nicer" means the files of the folder, unless the message before asked for a text in the chat.
+    const before = conversationId ? String(db.get<{ content: string }>("SELECT content FROM conversation_messages WHERE conversationId = ? AND role = 'user' ORDER BY seq DESC LIMIT 1 OFFSET 1", [conversationId])?.content ?? '') : '';
+    const aboutFiles = Boolean(selectedWorkspace) && !(before && isChatTextRequest(before) && !ordersWork(before));
+    const asksToBuildOutsideChat = (asksToMakeOutsideChat(requestText) || ordersWork(requestText, { aboutFiles })) && !readOnlySpecialist;
     // Verified completion (Rule J/K): is this a request to DO something, and what does it need done? Unclear → answer.
-    const kindOptions = { memorySave: isMemorySaveIntent(requestText), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null };
+    const kindOptions = { aboutFiles, memorySave: isMemorySaveIntent(requestText), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null };
     const requestKind: 'action' | 'answer' = readOnlySpecialist ? 'answer' : classifyRequestKind(requestText, kindOptions);
     // The page the request asked for is open: that request is carried out, although opening one is otherwise only a lookup.
     const pageOpenedAsAsked = (): boolean => onlyOpensAWebPage(requestText) && toolCallsRecorded.some((t) => OPENS_A_PAGE_TOOL.test(t.tool)
@@ -10051,11 +10079,21 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // asks nor declines, gets the same single continuation. Any acting call (even a failed one) rules it out: Core never
       // asks for a consequential operation to be repeated.
       const adviceInsteadOfAction = !announcesNextStep && !endsOnColon && !startsWithoutWork && !startsWithNoToolCall
-        && requestKind === 'action' && !pageOpenedAsAsked() && !toolCallsRecorded.some((t) => isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))
+        && requestKind === 'action' && !pageOpenedAsAsked() && !toolCallsRecorded.some((t) => !/^(?:update_task_outcome|update_plan|request_tools)$/.test(t.tool) && (isConsequentialTool(t.tool) || !LOOKUP_ONLY_TOOL.test(t.tool))) // a note in the task record changed nothing
         && !replyAsksUser(finalReply) && !replyDeclinesOrWaits(finalReply) && !coreRefusedSecret && !nothingToForget && !hasActiveWorker(db, conversationId, attemptId)
         && !permissionBlockOf(db, attemptId) // "Don't allow" is an answer: the model is never told to call the tool again
         && !inputsGone().length && !saidNotThere(requestText, finalReply, selectedWorkspace).files.length;
-      if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
+      // "Which page do you mean?" when the open folder has exactly one: Core looks, and the question goes back once with its name.
+      const theOne = selectedWorkspace && !cloudTarget && requestKind === 'action' && !didRealWork ? onlyOneThatFits(selectedWorkspace, requestText, finalReply) : null;
+      if (theOne) {
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'asked_which_file_answered', { what: theOne.what }, actor);
+        try {
+          const floor = agent.state.messages.length;
+          await pushOn(`Do not ask which file: the open folder has exactly one ${theOne.what}, ${theOne.file}, so that is the one meant. Read it and carry out the request on it now with your tools, then say what really changed.`);
+          const continued = lastAssistantTextFrom(floor);
+          if (continued && !isTruncationArtifact(continued)) finalReply = continued;
+        } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continue_failed', { error: err?.message ?? String(err) }, actor); }
+      } else if (announcesNextStep || endsOnColon || startsWithoutWork || startsWithNoToolCall || adviceInsteadOfAction) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continued', { tail: tail.slice(0, 200), ...(actionWanted ? {} : { lookupsOnly: true }), reason: announcesNextStep ? 'announced_next_step' : endsOnColon ? 'ended_on_a_colon' : startsWithNoToolCall ? 'said_work_is_starting_without_a_tool_call' : startsWithoutWork ? 'said_work_is_starting' : 'advice_instead_of_action' }, actor);
         try {
           const floor = agent.state.messages.length;
@@ -10131,6 +10169,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // or unverified is said under the answer and marks the build unfinished (a stronger model gets one try).
     const buildCheckNotes: string[] = [];
     let webBuildUnverified = false;
+    // The page works in Pandesh's own look and only the model's checks for it stayed open: not verified, and no other model's job.
+    let webChecksOpen = false;
     if (!cloudTarget && !signal?.aborted && finalReply && selectedWorkspace) {
       const root = selectedWorkspace;
       const WRITES = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
@@ -10152,34 +10192,34 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (!verifiedAfter) pending.push({ file, checks });
         }
         if (!pending.length) break;
-        const reports: string[] = [];
-        let allPassed = true;
+        const ran: RunPage[] = [];
         for (const p of pending) {
           const rel = path.relative(root, p.file).replace(/\\/g, '/');
           let text: string;
-          let passed = false;
+          let report: RunPage['report'] = null;
           try {
-            const r = await checkWebArtifact({ workspaceRoot: root, relativePath: rel, checks: parseWebChecks(p.checks), signal });
-            passed = r.passed;
-            text = formatWebArtifactReport(r);
+            report = await checkWebArtifact({ workspaceRoot: root, relativePath: rel, checks: parseWebChecks(p.checks), unreadChecks: unreadWebChecks(p.checks), signal });
+            text = formatWebArtifactReport(report);
           } catch (err: any) {
             text = `NOT VERIFIED: ${rel} could not be run (${String(err?.message ?? err).slice(0, 200)})`;
           }
+          const passed = report?.passed === true;
           toolCallsRecorded.push({ tool: 'verify_web_artifact', args: { path: rel, checks: p.checks, initiatedBy: 'core_build_check' }, result: { content: [{ type: 'text', text }], isError: !passed }, status: passed ? 'completed' : 'failed' });
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check', { file: rel, passed, round }, actor);
-          reports.push(text);
-          if (!passed) allPassed = false;
+          ran.push({ text, report, checks: p.checks });
         }
-        if (allPassed) { buildCheckNotes.push(...reports.map((t) => `**Checked by Pandesh (ran it):** ${t}`)); break; }
-        if (round === 2 || !tools.some((t) => t.name === 'write_file')) {
-          webBuildUnverified = true;
-          buildCheckNotes.push(...reports.map((t) => `**Checked by Pandesh (ran it) — not working yet:** ${t}`));
-          break;
-        }
+        const endRounds = async () => {
+          for (const page of ran) {
+            const atFault = !page.report?.passed && (signal?.aborted === true || await pageIsAtFault({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, page));
+            if (atFault) webBuildUnverified = true; else if (!page.report?.passed) webChecksOpen = true;
+            buildCheckNotes.push(buildNote(page, atFault));
+          }
+        };
+        if (ran.every((p) => p.report?.passed) || round === 2 || !tools.some((t) => t.name === 'write_file')) { await endRounds(); break; }
         try {
           const floor = agent.state.messages.length;
           for (const name of ['write_file', 'read_file', 'verify_web_artifact']) activeToolNames.add(name);
-          await promptWithinBudget(`Build check by Pandesh — Pandesh opened and ran what you built:\n${reports.join('\n\n')}\n\nThe user asked for a working product. Fix what fails now (rewrite the file with write_file), then call verify_web_artifact on it with behaviour checks for EVERY feature the user asked for, using known answers. Only then give the final answer, saying exactly what the checks proved and what still does not work.`);
+          await promptWithinBudget(nextRoundPrompt(ran));
           await agent.waitForIdle();
           const fixed = lastAssistantTextFrom(floor);
           // Live 2026-12-03: after the repair rounds the 26B model's last text was a write_file call as raw JSON; the
@@ -10187,8 +10227,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (fixed && !isTruncationArtifact(fixed) && !/^\s*\{\s*"(?:content|filePath|path|name|arguments)"\s*:/.test(fixed)) finalReply = fixed;
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check_failed', { error: err?.message ?? String(err) }, actor);
-          webBuildUnverified = true;
-          buildCheckNotes.push(...reports.map((t) => `**Checked by Pandesh (ran it) — not working yet:** ${t}`));
+          await endRounds();
           break;
         }
       }
@@ -10302,6 +10341,21 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const again = lastAssistantTextFrom(floor);
         if (again && !isTruncationArtifact(again)) finalReply = again;
       } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'stopped_with_open_steps_nudge_failed', { error: err?.message ?? String(err) }, actor); }
+    }
+    // An old value ("our phone number") replaced in one file and still in another: told once, with file and line (folderLook.ts).
+    const stillOld = (): Leftover[] => (!selectedWorkspace || cloudTarget ? [] : findLeftovers(selectedWorkspace, replacedValues(toolCallsRecorded.filter((t) => t.status === 'completed').flatMap((t) => {
+      const d = (t.result as { details?: { absolutePath?: string; activity?: { diff?: string } } } | undefined)?.details;
+      return d?.absolutePath && d.activity?.diff ? [{ file: d.absolutePath, diff: d.activity.diff }] : [];
+    })), requestText));
+    const leftNow = signal?.aborted || !finalReply ? [] : stillOld();
+    if (leftNow.length) {
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'old_value_left', { places: leftNow.length }, actor);
+      try {
+        const floor = agent.state.messages.length;
+        await pushOn(`Not finished: a value you replaced still stands in other places of the open folder: ${namePlaces(leftNow)}. Replace it there too with write_file (find and replace), unless it means something else there; then give the final answer and name every file you changed.`);
+        const again = lastAssistantTextFrom(floor);
+        if (again && !isTruncationArtifact(again)) finalReply = again;
+      } catch (err: any) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'announced_step_continue_failed', { error: err?.message ?? String(err) }, actor); }
     }
     // M1 deliverable ledger: what the request asked to exist, checked against the file system (audit S21: six files asked,
     // four written, "verified"). One "still missing" nudge, then whatever is still absent makes the turn PARTIAL.
@@ -10468,6 +10522,16 @@ ${screenCorrection}`;
       }
     }
 
+    const leftAtTheEnd = leftNow.length && !signal?.aborted ? stillOld() : [];
+    if (leftAtTheEnd.length) {
+      const sure = leftAtTheEnd.filter((l) => l.value.kind !== 'weak'); const german = /(?<!\p{L})(?:die|der|das|und|nicht|ist|bitte|unsere?[rnms]?)(?!\p{L})/iu.test(requestText);
+      if (sure.length) { deliverables = deliverables ?? { expected: [], missing: [], present: [] }; const gap = `the new value in ${namePlaces(sure)}`; deliverables.expected.push(gap); deliverables.missing.push(gap); }
+      finalReply += german ? `\n\nNicht überall geändert: Der alte Wert steht noch in ${namePlaces(leftAtTheEnd)}.` : `\n\nNot changed everywhere: the old value is still in ${namePlaces(leftAtTheEnd)}.`;
+    }
+
+    const neverTold = signal?.aborted ? null : correctNeverTold(finalReply, wholeChat, omittedTurnsCount, requestText, toolCallsRecorded.some((t) => t.tool === 'recall_conversation' && t.status === 'completed'));
+    if (neverTold) { finalReply = neverTold; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'never_told_corrected', { omitted: omittedTurnsCount }, actor); }
+
     // A reply may not promise background work or a notification that nothing is set up to deliver. Judged after every
     // continuation above: appended earlier, this correction became the reply's last paragraph, so the "do the step you
     // announced" check read the correction instead of the model's promise and never fired (widget chat, 2026-11-12).
@@ -10529,7 +10593,8 @@ ${screenCorrection}`;
       // The durable signal for escalation (executor → stronger model): a request to build something that ended with
       // nothing built, or a turn with no reply. A question ("…, possible?"), a stopped turn or work still running in
       // this chat is not an unfinished turn.
-      const isQuestion = /\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText);
+      // An order stays one with "can you" in front and a question mark behind.
+      const isQuestion = requestKind !== 'action' && (/\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText));
       const asksUser = !replyCutOff && replyAsksUser(finalReply);
       const declinesOrWaits = replyDeclinesOrWaits(finalReply);
       replyAsksOrDeclines = asksUser || declinesOrWaits || coreRefusedSecret || nothingToForget;
@@ -10670,7 +10735,7 @@ ${screenCorrection}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_values_checked_again', { path: file, ungrounded }, actor);
       }
       const coreChecksPass = outputChecks.size > 0 && [...outputChecks.entries()].every(([file, c]) => c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length) && fs.existsSync(file));
-      outputsVerified = !webBuildUnverified && (lastWrite < 0 ? lastLook >= 0 : (coreChecksPass || lastLook > lastWrite));
+      outputsVerified = !webBuildUnverified && !webChecksOpen && (lastWrite < 0 ? lastLook >= 0 : (coreChecksPass || lastLook > lastWrite));
       for (const [file, c] of outputChecks) {
         if (!fs.existsSync(file) || (c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length))) continue;
         const name = workspaceRelative(file) ?? path.basename(file);
@@ -10866,6 +10931,13 @@ ${screenCorrection}`;
         finalReply = `${finalReply.trimEnd()}\n\n[Not right: ${path.basename(gone.file)} no longer holds what was in it before: ${list}${gone.lines.length > 5 ? ` and ${gone.lines.length - 5} more lines` : ''}. This was not asked for.]`;
         withheldKinds.add('file_unchanged'); withheldCount += 1;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_content_lost', { file: gone.file, lines: gone.lines.length }, actor);
+      }
+      // "Change a price and the total follows": tried out in a copy of the workbook this turn made (sheetRecalc.ts).
+      const books = toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f));
+      const recalc = await withholdRecalcClaims(finalReply, books);
+      if (recalc.withheld.length) {
+        finalReply = recalc.text; withheldKinds.add('recalculates'); withheldCount += recalc.withheld.length;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: recalc.withheld.map((claim) => ({ kind: 'recalculates', claim })) }, actor);
       }
       const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope });
       const missed = guarded.withheld.filter((w) => !w.putRight);
