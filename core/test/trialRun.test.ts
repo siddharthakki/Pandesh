@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { askedCommand, commandsIn, onlyShows, printedMessage, printedNow, tryAsked, type Ran } from '../runtime/trialRun';
+import { askedCommand, siblingCommands, commandsIn, onlyShows, printedMessage, printedNow, tryAsked, type Ran } from '../runtime/trialRun';
 import type { Call } from '../runtime/turnFacts';
 import { listApprovalsForAttempt } from '../domain/approvals';
 import { createPiHarness, type PiHarness } from './support/piHarness';
@@ -63,6 +63,18 @@ describe('what is said', () => {
     const how = async (calls: Call[]) => { const asked: string[] = []; await tryAsked({ requestText: ASK, root: folder(), calls, run: async (c, h2) => { asked.push(`${c === ON ? 'on' : 'off'}:${h2.mayAsk}`); return ok('Speed 9'); } }); return asked; };
     expect(await how([change])).toEqual(['on:true', 'off:false']); expect(await how([ran(ON, 'Check passed with output:\nx'), change])).toEqual(['on:false', 'off:false']);
     expect(await how([ran(ON, 'Not run: the user did not approve this command.', false), change])).toEqual(['on:false', 'off:false']);
+  });
+  it('the other command of the same sentence is tried with the option too', async () => {
+    const files = { 'boats.mjs': "const c = process.argv[2]; if (c === 'list') {} else if (c === 'show') {} else if (c === 'csv') {}" };
+    const text = 'Can you make the list and show give knots when I put --knots at the end, like: node boats.mjs show data/a.json --knots? The csv has to work as before.';
+    const both = [{ command: 'node boats.mjs list --knots', without: 'node boats.mjs list' }];
+    expect(siblingCommands(askedCommand(text, folder(files))!, text, root)).toEqual(both);
+    const stays = text.replace('Can you make the list and show give', 'The list stays in km/h. Let show give').replace('list stays in km/h. Let', 'list stays, let');
+    expect(siblingCommands(askedCommand(stays, root)!, stays, root)).toEqual([]);
+    const outs: Record<string, string> = { 'node boats.mjs show data/a.json --knots': '5 kn', 'node boats.mjs show data/a.json': '9', [both[0].command]: 'A 9', [both[0].without]: 'A 9' };
+    const t = await tryAsked({ requestText: text, root, calls: [change], run: async (c) => ok(outs[c]) });
+    expect(t).toMatchObject({ kind: 'same', command: both[0].command, option: '--knots' });
+    expect(await tryAsked({ requestText: text, root, calls: [change], run: async (c) => ok(c === both[0].command ? 'A 5 kn' : outs[c]) })).toBeNull();
   });
   it('without a change of code nothing is tried', async () => expect(await go({}, [])).toEqual({ kind: null, started: [] }));
 });

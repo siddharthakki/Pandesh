@@ -100,6 +100,8 @@ function notDone(t: TurnNow): { reason: string; say: string } | null {
   if (t.theOne) return { reason: 'asked_which_file', say: `Do not ask which file: the open folder has exactly one ${t.theOne.what}, ${t.theOne.file}, so that is the one meant. Read it and carry out the request on it.` };
   if (t.openFolder) return { reason: 'asked_which_folder', say: `Do not ask which folder: the folder "${t.openFolder}" is open, so that is the one meant, for reading and for what you make. Carry out the request there.` };
   if (!actedAtAll(t) && !t.settledOtherwise && askedToProceed(t.reply) && asksToChangeAFile(t.requestText)) return { reason: 'asked_to_proceed', say: 'The user already asked for this, so do not ask whether to proceed. Do it now; Pandesh shows a card for any step that needs approval.' };
+  // It looked at the files and then said nothing: for a question the answer is made from what was read, but an order is still to be carried out.
+  if (t.incomplete && t.kind === 'action' && !actedAtAll(t) && !t.settledOtherwise && succeeded(t.calls).length) return { reason: 'no_reply', say: 'You looked at what is there and then stopped: nothing was changed and there is no answer. Carry out the request now with your tools.' };
   if (t.incomplete) return succeeded(t.calls).some((c) => !RECORDS.test(c.tool) && !/^(?:resolve_time|get_system_info)$/.test(c.tool)) ? null
     : { reason: 'no_reply', say: 'There is no answer yet, and nothing was done. Carry out the request with your tools, or answer it.' };
   if (t.claimsWithoutTool) return { reason: 'said_done_without_a_tool', say: 'Your reply says it was done, but you called no tool, so nothing has happened. Call the tool that does it.' };

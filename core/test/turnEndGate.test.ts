@@ -22,6 +22,11 @@ describe('an order is work until it is done', () => {
     expect(findings(now({ requestText: 'Pack the folder trip into trip.zip.', actionWanted: true, settledOtherwise: true, reply }))).toEqual([]);
     expect(findings(now({ requestText: 'What is a ZIP file?', kind: 'answer', actionWanted: false, reply }))).toEqual([]);
   });
+  it('looked at the files and then said nothing: an order goes on, a question is answered from what was read', () => {
+    const read: Call = { tool: 'read_file', args: { filePath: 'index.html' }, status: 'completed', result: { content: [{ type: 'text', text: '<p>0731</p>' }] } };
+    expect(findings(now({ requestText: 'Die Nummer stimmt nicht, schreib die neue auf die Seite.', reply: '', incomplete: true, calls: [read] })).map((f) => f.reason)).toEqual(['no_reply']);
+    expect(findings(now({ requestText: 'Which number is on the page?', kind: 'answer', actionWanted: false, reply: '', incomplete: true, calls: [read] }))).toEqual([]);
+  });
   it('lines a file lost are named, so that they can be put back', () => {
     const [f] = findings(now({ kind: 'answer', requestText: 'Add a line to pay.txt.', actionWanted: true, lost: { file: 'C:/x/pay.txt', lines: ['Rent: 900'] } }));
     expect(f.id).toBe('lines_lost'); expect(f.say).toContain('"Rent: 900"');

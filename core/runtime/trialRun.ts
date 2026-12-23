@@ -65,6 +65,23 @@ export function onlyShows(asked: AskedCommand, root: string): boolean {
   return code.every((f) => { try { const file = path.join(root, f); return fs.statSync(file).size <= 400_000 && !ACTS.test(fs.readFileSync(file, 'utf8')); } catch { return false; } });
 }
 
+/**
+ * "Make the list and the receipt show francs, like: shop.mjs receipt 1.json --chf": the example shows one of the two. The other words of
+ * that sentence which the program itself knows as commands are tried with the option as well, without the example's files first.
+ */
+export function siblingCommands(asked: AskedCommand, request: string, root: string): Array<{ command: string; without: string }> {
+  let source: string; try { source = fs.readFileSync(path.join(root, asked.script), 'utf8'); } catch { return []; }
+  const known = new Set([...source.matchAll(/['"`]([a-z][\w-]{2,30})['"`]/g)].map((m) => m[1]));
+  const words = asked.command.split(' '); const at = words.findIndex((w) => w.replace(/\\/g, '/') === asked.script) + 1; const own = words[at];
+  if (!own || !known.has(own)) return [];
+  const sentence = request.split(/(?<=[.!?])\s+(?=\p{Lu})|\n+/u).find((s) => s.includes(asked.option)) ?? '';
+  // "but the list stays in euros": then the same output is right.
+  if (/\b(?:not|except|only|stays?|remains?|unchanged|as before|without)\b|(?<!\p{L})(?:nicht|außer|nur|bleib\p{L}*|wie bisher|ohne)(?!\p{L})/iu.test(sentence.replace(asked.command, ''))) return [];
+  const named = [...new Set(sentence.match(/[\p{L}\d_-]+/gu) ?? [])].map((w) => w.toLowerCase()).filter((w) => w !== own && known.has(w));
+  const option = words.slice(words.lastIndexOf(asked.option) < 0 ? words.length : words.lastIndexOf(asked.option));
+  return named.slice(0, 2).map((w) => { const base = [...words.slice(0, at), w]; return { command: [...base, ...option].join(' '), without: base.join(' ') }; });
+}
+
 export interface Ran { ok: boolean; text: string }
 const plain = (command: unknown): string => String(command ?? '').trim().replace(/\s+/g, ' ').replace(/\\/g, '/').replace(/(^| )\.\//g, '$1');
 const body = (text: string): string => text.replace(/^Check (?:passed with output:|failed\.[^\n]*)\n?/, '').trim();
@@ -97,7 +114,13 @@ export async function tryAsked(q: { requestText: string; root: string; calls: re
   if (broken.length && !/\bNaN\b|\bundefined\b|\[object/.test(q.requestText)) return say('broken', broken.slice(0, 5).map((l) => l.trim()).join('\n'));
   if (!text) return null;
   const off = await show(asked.without, false);
-  return off?.ok && body(off.text) === text ? say('same', text.split('\n').slice(0, 8).join('\n')) : null;
+  if (off?.ok && body(off.text) === text) return say('same', text.split('\n').slice(0, 8).join('\n'));
+  if (off?.ok) for (const s of siblingCommands(asked, q.requestText, q.root)) {
+    const [with_, plainly] = [await show(s.command, false), await show(s.without, false)];
+    const shown = with_?.ok ? body(with_.text) : '';
+    if (shown && plainly?.ok && shown === body(plainly.text)) return { ...say('same', shown.split('\n').slice(0, 8).join('\n')), command: s.command };
+  }
+  return null;
 }
 
 /** For the model. */
