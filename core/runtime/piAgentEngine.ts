@@ -170,6 +170,7 @@ import { withholdRecalcClaims } from './sheetRecalc';
 import { findLeftovers, namePlaces, onlyOneThatFits, replacedValues, type Leftover } from './folderLook';
 import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut, withholdOutwardClaims } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
+import { UNNAMED_CALL } from './unreadableCall';
 import { decide, resultText, ToolPipeline } from './toolPipeline';
 import { CallMemory, resultFingerprint, TOOL_POLICIES, type TurnFacts } from './toolPolicies';
 import { ProgressGuard, type GuardStop } from './progressGuard';
@@ -8396,6 +8397,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             tools: () => tools,
             offered: () => activeToolNames,
             onRepair: (record) => safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { ...record }, actor),
+            onUnreadable: (names) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_call_unreadable', { tools: names }, actor),
           })),
       getApiKey: () => piApiKey,
       // Runs before every model call of the loop: the cooperative yield point for the interactive lane.
@@ -8632,7 +8634,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             // beforeToolCall, through every check), so a slip of exactly one such name is answered with the exact name.
             const hint = unknownToolHint(resultText, tools.filter((t) => activeToolNames.has(t.name)).map((t) => String(t.name)), tools.filter((t) => !activeToolNames.has(t.name)).map((t) => String(t.name)));
             const first = event.result?.content?.[0];
-            if (hint && first && typeof first === 'object') { first.text = hint; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_named', { offered: activeToolNames.size }, actor); }
+            if (event.toolName === UNNAMED_CALL && first) first.text = `Tool ${UNNAMED_CALL} not found. The engine could not read your tool call, so nothing was done. Send it again as one complete JSON object with every bracket closed and quotes inside a text written \\"; a long call is safer in smaller parts.`;
+            else if (hint && first && typeof first === 'object') { first.text = hint; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_named', { offered: activeToolNames.size }, actor); }
           }
           // A call that failed on its arguments (validation, or the tool's own "x is required") is told the tool's parameters in
           // one line. Never after a refusal (Plan Only, a rejected card, scope, a rule of Core): that would invite a retry.

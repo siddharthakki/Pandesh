@@ -12,6 +12,7 @@
  * `adopt` replaces the `execute` of every tool, so that nothing can run a tool around the pipeline: a call that was neither admitted
  * by `admit` nor started by `core` does not run.
  */
+import { takeUnreadable } from './unreadableCall';
 import { normalizeArguments, type RepairableTool, type ToolArgumentRepairKind } from './toolCallRepair';
 
 export type Args = Record<string, unknown>;
@@ -129,6 +130,11 @@ export class ToolPipeline {
 
   /** Steps 1 and 2: the arguments in the right form, or an error the model can act on. */
   private form(tool: PipelineTool, sent: unknown): unknown {
+    const unreadable = takeUnreadable(sent);
+    if (unreadable !== null) {
+      this.host.note('tool_form_refused', { tool: tool.name, unreadable: true });
+      throw new Error(`Validation failed for tool "${tool.name}":\n  - arguments: they could not be read as JSON (${unreadable})\nNothing was done. Send the call again as one complete JSON object: text in double quotes, quotes inside a text written \\", line breaks written \\n, every bracket closed. A long call is safer in smaller parts. Example: ${tool.name} ${exampleOf(tool)}`);
+    }
     const { args, kinds } = normalizeArguments(tool, sent);
     if (kinds.length) this.host.note('tool_call_normalized', { tool: tool.name, kinds: [...new Set<ToolArgumentRepairKind>(kinds)] });
     if (!this.host.validate) return args;

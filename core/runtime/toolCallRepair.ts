@@ -19,6 +19,8 @@
  *    ("5" -> 5 and "true" -> true are already done by the agent library's own validation and are not repeated here.)
  */
 
+import { keepUnreadableCalls } from './unreadableCall';
+
 export type ToolNameRepairKind = 'case_or_separator' | 'prefix_removed' | 'suffix_removed';
 export type ToolArgumentRepairKind = 'arguments_text_parsed' | 'json_text_parsed' | 'single_value_wrapped' | 'boolean_text' | 'parameter_renamed'
   | 'choice_spelling' | 'lines_to_list' | 'text_unwrapped' | 'path_moved';
@@ -482,18 +484,24 @@ export function repairAssistantToolCalls(message: unknown, allTools: readonly Re
   return record.repairedCalls > 0 ? record : null;
 }
 
+interface ToolCallDelta { type?: string; contentIndex?: number; delta?: unknown }
 interface AssistantStreamLike { [Symbol.asyncIterator](): AsyncIterator<unknown>; result(): Promise<unknown> }
 
 /**
  * Wraps a model stream so its final message is repaired before the agent loop reads the tool calls from it. The events
- * pass through untouched; only `result()` (the message the loop acts on and keeps) is changed.
+ * pass through untouched; only `result()` (the message the loop acts on and keeps) is changed. A call the engine rejected, or
+ * whose text is broken, comes back as that one call, marked (unreadableCall.ts), instead of ending the answer.
  */
 export function withRepairedToolCalls<T extends AssistantStreamLike>(
   stream: T,
-  options: { tools: () => readonly RepairableTool[]; offered: () => Iterable<string>; onRepair?: (record: ToolCallRepairRecord) => void },
+  options: { tools: () => readonly RepairableTool[]; offered: () => Iterable<string>; onRepair?: (record: ToolCallRepairRecord) => void; onUnreadable?: (tools: string[]) => void },
 ): T {
+  // The argument text as it came, by its place in the answer: the library only keeps what it could make of it.
+  const raw = new Map<number, string>();
   const repair = (message: unknown): unknown => {
     try {
+      const unreadable = keepUnreadableCalls(message, raw);
+      if (unreadable.length) options.onUnreadable?.(unreadable);
       const record = repairAssistantToolCalls(message, options.tools(), options.offered());
       if (record) options.onRepair?.(record);
     } catch { /* a repair that fails leaves the call as the model wrote it */ }
@@ -502,6 +510,15 @@ export function withRepairedToolCalls<T extends AssistantStreamLike>(
   return new Proxy(stream, {
     get(target, prop) {
       if (prop === 'result') return async () => repair(await target.result());
+      if (prop === Symbol.asyncIterator) {
+        return async function* () {
+          for await (const event of target) {
+            const e = event as ToolCallDelta;
+            if (e?.type === 'toolcall_delta' && typeof e.contentIndex === 'number' && typeof e.delta === 'string') raw.set(e.contentIndex, (raw.get(e.contentIndex) ?? '') + e.delta);
+            yield event;
+          }
+        };
+      }
       const value = Reflect.get(target, prop, target);
       return typeof value === 'function' ? value.bind(target) : value;
     },

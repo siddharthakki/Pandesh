@@ -17,6 +17,7 @@
  * temporary hold (bounded wait), a 404 without one is a missing model, 503/429 back off a few times. After that the
  * caller gets a clear error.
  */
+import { readArguments } from '../unreadableCall';
 import { fetch as undiciFetch } from 'undici';
 import { getCoreOllamaStreamAgent } from '../ollamaStreamTransport';
 import {
@@ -107,14 +108,8 @@ export function toGatewayChatBody(body: OllamaChatBody): Record<string, unknown>
   return out;
 }
 
-function toolArgs(raw: string): Record<string, unknown> {
-  if (!raw) return {};
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
-  } catch { /* an unparsable argument string is an empty call, as the OpenAI backend treats it */ }
-  return {};
-}
+/** Broken argument text is told to the model as that; it used to become a call with no arguments, without a word. */
+const toolArgs = readArguments;
 
 /** OpenAI SSE bytes -> Ollama NDJSON frames (content / thinking deltas, one tool-call frame, one done frame). */
 export function sseToOllamaNdjson(body: ReadableStream<Uint8Array>, model: string): ReadableStream<Uint8Array> {
@@ -140,6 +135,8 @@ export function sseToOllamaNdjson(body: ReadableStream<Uint8Array>, model: strin
         if (!data || data === '[DONE]') return;
         let chunk: any;
         try { chunk = JSON.parse(data); } catch { return; }
+        // llama.cpp ends a stream it cannot go on with by an error in it (a tool call it could not read).
+        if (chunk.error) { emit({ error: typeof chunk.error === 'string' ? chunk.error : String(chunk.error.message ?? JSON.stringify(chunk.error)) }); return; }
         if (typeof chunk.model === 'string' && chunk.model) actualModel = chunk.model;
         if (chunk.usage) {
           if (typeof chunk.usage.prompt_tokens === 'number') promptTokens = chunk.usage.prompt_tokens;

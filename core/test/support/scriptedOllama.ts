@@ -26,7 +26,7 @@ export type ScriptedReply =
   | { tools: Array<{ name: string; args: unknown }> }
   | { status: number; body?: string }
   | { stall: true }
-  | { raw: Record<string, unknown> };
+  | { raw: Record<string, unknown>; error?: string };
 
 export interface ScriptedOllama {
   url: string;
@@ -90,7 +90,7 @@ export async function startScriptedOllama(script: (call: ScriptedModelCall) => S
       if ('status' in reply) { res.writeHead(reply.status, { 'content-type': 'application/json' }); res.end(reply.body ?? JSON.stringify({ error: `scripted ${reply.status}` })); return; }
       res.writeHead(200, { 'content-type': 'application/x-ndjson' });
       if ('stall' in reply) { res.on('close', () => { if (!res.writableEnded) state.aborted += 1; }); res.write(''); return; }
-      if ('raw' in reply) { frame(res, reply.raw, false); frame(res, {}, true); res.end(); return; }
+      if ('raw' in reply) { frame(res, reply.raw, false); if (reply.error) { res.write(`${JSON.stringify({ error: reply.error })}\n`); res.end(); return; } frame(res, {}, true); res.end(); return; }
       if ('tool' in reply) frame(res, { tool_calls: [{ function: { name: reply.tool.name, arguments: reply.tool.args } }] }, false);
       else if ('tools' in reply) frame(res, { tool_calls: reply.tools.map((t) => ({ function: { name: t.name, arguments: t.args } })) }, false);
       else frame(res, { content: reply.text }, false);
