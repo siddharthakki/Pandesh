@@ -76,7 +76,7 @@ describe('typed text arrives', () => {
     const r = await act({ action: 'type', text: 'Buy milk' });
     expect(e.sent).toEqual([{ to: CONTROL, text: 'Buy milk' }]);
     expect(e.holds()).toBe('Buy milk');
-    expect(r.output).toMatch(/^done: type "Buy milk"/);
+    expect(r.output).toMatch(/^DONE\nAlready done:\n1\. type "Buy milk"/);
   });
   it('text that provably did not arrive is sent once more, and then it is a failure', async () => {
     const once = editor({ drops: 1 }); expect((await (await open(once)).act({ action: 'type', text: 'Buy milk' })).status).toBe('succeeded');
@@ -84,7 +84,7 @@ describe('typed text arrives', () => {
     const never = editor({ drops: 9 }); const r = await (await open(never)).act({ action: 'type', text: 'Buy milk' });
     expect(never.sent).toHaveLength(2);
     expect(r.status).toBe('failed');
-    expect(r.output).toMatch(/FAILED: type "Buy milk" — the text did not arrive/);
+    expect(r.output).toMatch(/Failed:\n1\. type "Buy milk" \(the text did not arrive/);
   });
   it('nothing is sent when nothing in the window could take it, and never into a password field', async () => {
     const none = editor({ target: 'none' }); const r = await (await open(none)).act({ action: 'type', text: 'x' });
@@ -105,15 +105,14 @@ describe('a step says "done" only when the text is proven', () => {
   it('an editor that cannot be read: "sent, but not confirmed", for typing and for setting a field', async () => {
     const e = editor({ readable: false, marks: false }); const { act } = await open(e);
     const r = await act({ action: 'type', text: 'Buy milk' }, { action: 'set_value', name: 'Title', text: 'Shopping' });
-    expect(r.output).toMatch(/SENT, but not confirmed that it arrived: type "Buy milk"/);
-    expect(r.output).toMatch(/SENT, but not confirmed that it arrived: set "Title"/);
-    expect(r.output).toMatch(/NOT CONFIRMED/);
-    expect(r.output).not.toMatch(/done: (?:type|set)/);
+    expect(r.output).toMatch(/Not known whether it happened:\n1\. type "Buy milk" \(sent, but NOT confirmed that it arrived\)/);
+    expect(r.output).toMatch(/\n2\. set "Title" to .* \(sent, but NOT confirmed that it arrived\)/);
+    expect(r.output).not.toMatch(/^DONE|Already done/m);
     expect(r.verification).toBeUndefined();
   });
   it("the title's new unsaved mark is proof when nothing else can be read", async () => {
     const r = await (await open(editor({ readable: false }))).act({ action: 'type', text: 'Buy milk' });
-    expect(r.output).toMatch(/^done: type "Buy milk"/);
+    expect(r.output).toMatch(/^DONE\nAlready done:\n1\. type "Buy milk"/);
   });
   it('the next save is checked against the unconfirmed text: there, it is done; missing, it is a failure that says so', async () => {
     const good = editor({ readable: false, marks: false }); const a = await open(good);
@@ -130,7 +129,7 @@ describe('a step says "done" only when the text is proven', () => {
     const file = path.join(cwd, 'list.txt');
     await act({ action: 'type', text: 'one' }); await act({ action: 'save_as', text: file });
     const ok = await act({ action: 'type', text: ' and two' }, { action: 'hotkey', keys: ['ctrl', 's'] });
-    expect(ok.output).toMatch(/done: press ctrl\+s — saved; on disk: 11 bytes, content "one and two"/);
+    expect(ok.output).toMatch(/press ctrl\+s \(saved; on disk: 11 bytes, content "one and two"/);
     const lost = editor({ readable: false, marks: false, drops: 0, writes: 'one' }); const l = await open(lost);
     await l.act({ action: 'save_as', text: path.join(l.cwd, 'x.txt') });
     expect((await l.act({ action: 'type', text: ' and two' }, { action: 'hotkey', keys: ['ctrl', 's'] })).status).toBe('failed');

@@ -233,8 +233,8 @@ describe.skipIf(!chromeInstalled || !!process.env.PANDESH_OPERATOR_CHROME_PROFIL
     const r = await run('operate_browser_act', { steps: [{ action: 'type', name: 'Uploader name', text: 'A' }, { action: 'type', name: 'Uploader name', text: 'B' }] });
     expect(r.status).toBe('failed');
     expect(r.resultCategory).toBe('operator_stopped');
-    expect(r.output).toMatch(/done: type "A" into Uploader name/);
-    expect(r.output).toMatch(/STOPPED: stopped by the user/);
+    expect(r.output).toMatch(/1\. type "A" into Uploader name/);
+    expect(r.output).toMatch(/Cause: stopped by the user/);
     expect(driver.calls.filter((c) => c.name === 'browser_type')).toHaveLength(1);
   });
 
