@@ -1,5 +1,5 @@
 /**
- * The everyday tasks with a real model: each once, then each failed one twice more; or, with --times 3, every one three times.
+ * The everyday tasks with a real model: each once; or, with --times 3, every one three times.
  *
  *   node scripts/isolated-desktop/batch.mjs                 says what would run; loads nothing
  *   node scripts/isolated-desktop/batch.mjs --start         runs it. Only when the graphics card is free.
@@ -34,12 +34,12 @@ async function once(task, model) {
 
 async function main() {
   const model = option('--model') ?? MODEL;
-  const times = option('--times') === undefined ? null : Number(option('--times'));
-  if (times !== null && !(Number.isInteger(times) && times >= 1 && times <= 10)) throw new Error('--times needs a whole number from 1 to 10');
+  const times = option('--times') === undefined ? 1 : Number(option('--times'));
+  if (!(Number.isInteger(times) && times >= 1 && times <= 10)) throw new Error('--times needs a whole number from 1 to 10');
   const tasks = (option('--only')?.split(',') ?? EVERYDAY).filter(Boolean);
   for (const t of tasks) parseTask(fs.readFileSync(path.join(here, 'tasks', `${t}.json`), 'utf8'));
   if (!process.argv.includes('--start')) {
-    console.log(`Would run with ${model}: ${tasks.join(', ')}\n${times ? `every task ${times} time(s), ${times * tasks.length} runs` : 'each once, then each failed one twice more'}.\nCard: cool to ${CARD.startAt} C or ${CARD.startWaitMs / 60_000} minutes first, pause at ${CARD.pauseAt} C until ${CARD.resumeAt} C, unload at the end.\nNothing was loaded. Add --start when the graphics card is free.`);
+    console.log(`Would run with ${model}: ${tasks.join(', ')}\nevery task ${times} time(s), ${times * tasks.length} run(s).\nCard: cool to ${CARD.startAt} C or ${CARD.startWaitMs / 60_000} minutes first, pause at ${CARD.pauseAt} C until ${CARD.resumeAt} C, unload at the end.\nNothing was loaded. Add --start when the graphics card is free.`);
     return 0;
   }
   const out = path.join(HOME, `batch-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}.json`);
@@ -51,13 +51,12 @@ async function main() {
     await coolDown({ log: console.log, stopped: () => stopped });
     for (const t of tasks) { if (stopped) break; add({ run: 1, ...(await once(t, model)) }); }
     // The whole round again, not one task three times in a row: a run never leans on the one just before it.
-    const again = times ? tasks : rows.filter((r) => !r.pass).map((r) => r.task);
-    for (let run = 2; run <= (times ?? 3); run++) for (const t of again) { if (stopped) break; add({ run, ...(await once(t, model)) }); }
+    for (let run = 2; run <= times; run++) for (const t of tasks) { if (stopped) break; add({ run, ...(await once(t, model)) }); }
   } finally { console.log(await unload(model) ? 'The model is unloaded.' : `The model may still be on the card: ollama stop ${model}`); }
   const bad = rows.find((r) => r.faults.length);
   if (bad) console.log(`Stopped: ${bad.task}: ${bad.faults.map((f) => `${f.kind} ${f.file}`).join(', ')}. This must be understood before anything else runs.`);
   const first = rows.filter((r) => r.run === 1);
-  if (times) for (const t of tasks) { const mine = rows.filter((r) => r.task === t); console.log(`${t}: ${mine.filter((r) => r.pass).length} of ${mine.length}`); }
+  if (times > 1) for (const t of tasks) { const mine = rows.filter((r) => r.task === t); console.log(`${t}: ${mine.filter((r) => r.pass).length} of ${mine.length}`); }
   console.log(`first try: ${first.filter((r) => r.pass).length} of ${first.length}; all runs: ${rows.filter((r) => r.pass).length} of ${rows.length}; results: ${out}`);
   return 0;
 }
