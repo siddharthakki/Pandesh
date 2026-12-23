@@ -41,9 +41,14 @@ describe('with a real file', () => {
     expect(r.withheld).toHaveLength(1); expect(r.text).toMatch(/^The file costs\.xlsx is ready\. The sheet does not recalculate this by itself: .*C3 \(Lamps, Price each\).*D4 stayed the same.* The total is 170\.$/); expect(fs.readFileSync(file).equals(bytes)).toBe(true);
     await writeXlsx(file, sheet(live)); expect((await withholdRecalcClaims('If you change the lamp price, the total updates automatically.', [file])).withheld).toEqual([]);
   });
-  it('in a whole turn: not said, and the turn is not "done"', async () => {
+  it('in a whole turn: what Pandesh can put right itself is right, and may be said', async () => {
     h = await createPiHarness({ capabilities: [createDocumentToolsAdapter({ browserBin: null })], script: sequence([{ tool: { name: 'create_office_document', args: { output: 'costs.xlsx', sheets: sheet(fixed) } } }], { text: 'I created costs.xlsx. If you change a price, the total updates automatically.' }) });
     const t = await h.run('Make an Excel file costs.xlsx with four chairs at 30 and two lamps at 25, and the total.');
-    expect(JSON.stringify(t.modelCalls[1].messages)).toContain('are fixed numbers'); expect(t.reply).toMatch(/does not recalculate this by itself/); expect(t.reply).not.toMatch(/updates automatically/); expect(getTurnReceipt(h.db, t.attemptId)!.state).toBe('PARTIAL');
+    expect(JSON.stringify(t.modelCalls[1].messages)).toMatch(/follow when a figure is changed: D2 \(=B2\*C2\)/); expect(t.reply).toMatch(/updates automatically/);
+  }, 90_000);
+  it('in a whole turn: not said, and the turn is not "done"', async () => {
+    h = await createPiHarness({ capabilities: [createDocumentToolsAdapter({ browserBin: null })], script: sequence([{ tool: { name: 'create_office_document', args: { output: 'costs.xlsx', sheets: sheet([HEAD, ['Chairs', 4, 30, 120], ['Total', null, null, f('SUM(D2:D2)')]]) } } }], { text: 'I created costs.xlsx. If you change a price, the total updates automatically.' }) });
+    const t = await h.run('Make an Excel file costs.xlsx with four chairs at 30 and two lamps at 25, and the total.');
+    expect(JSON.stringify(t.modelCalls[1].messages)).toContain('wrote as a number or inside a text does not follow'); expect(t.reply).toMatch(/does not recalculate this by itself/); expect(t.reply).not.toMatch(/updates automatically/); expect(getTurnReceipt(h.db, t.attemptId)!.state).toBe('PARTIAL');
   }, 90_000);
 });
