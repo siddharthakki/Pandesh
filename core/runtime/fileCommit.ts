@@ -90,11 +90,12 @@ export function isInvalidWindowsFileName(name: string): boolean {
 /** Inside the folder, also after links and junctions are followed. */
 function liesWithin(root: string, target: string): boolean {
   const under = (a: string, b: string) => { const rel = path.relative(a, b); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
-  if (!under(path.resolve(root), target)) return false;
   try {
+    // One folder has several spellings (a short name such as C:\Users\RUNNER~1, a junction): only the real places are compared.
+    if (!fs.existsSync(root)) return under(path.resolve(root), target);
     let probe = target;
     while (!fs.existsSync(probe)) { const up = path.dirname(probe); if (up === probe) return false; probe = up; }
-    return !fs.existsSync(root) || under(fs.realpathSync.native(root), fs.realpathSync.native(probe));
+    return under(fs.realpathSync.native(root), fs.realpathSync.native(probe));
   } catch { return false; }
 }
 

@@ -2507,7 +2507,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       try { const b = fs.readFileSync(real); return `File check: ${real} exists, but was NOT saved by these steps, ${b.length} bytes, content "${b.toString('utf8').slice(0, 200)}"`; } catch { return `File check: ${real} does NOT exist on disk (the save did not happen)`; }
     });
     const dialog = await frontDialogNote(g, startIds, ctx?.signal).catch(() => '');
-    const output = `${[ran.text, ...mended.notes.concat(Array.isArray(told) ? told.map(String) : []).map((x) => `note: ${x}`), ...fileChecks, ...[...savedFiles].map((f) => `${SAVED_LINE}${f}`)].join('\n')}\nWhat the window shows now:\n${untrusted(observed)}${dialog}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
+    // A step that failed before it touched the window has only its own reason to show, and that stands above already.
+    const repeated = !ok && observed.trim().length > 0 && ran.text.includes(observed.trim());
+    const output = `${[ran.text, ...mended.notes.concat(Array.isArray(told) ? told.map(String) : []).map((x) => `note: ${x}`), ...fileChecks, ...[...savedFiles].map((f) => `${SAVED_LINE}${f}`)].join('\n')}${repeated ? '' : `\nWhat the window shows now:\n${untrusted(observed)}`}${dialog}${ok ? '\nCheck the result (operate_read, or the file on disk) before telling the user it worked.' : ''}`;
     const models = [...visionModels];
     const visual = visualChecks.length
       ? { verification: { ok: ok && visualChecks.every((c) => c.ok || /window changed/.test(c.name)), checks: visualChecks, ...(visualExpect !== undefined ? { coversObjective: visualExpect && !unproven.length, ...(sending && ok && visualExpect && !unproven.length ? { left: ['web' as const] } : {}) } : {}), ...(visualExpect === false ? { detail: 'CLICKED, BUT NOT AS EXPECTED: the window after the click does not show what was expected' } : {}) } }

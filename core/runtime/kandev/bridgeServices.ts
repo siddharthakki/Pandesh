@@ -58,9 +58,9 @@ export class ServiceRegistry {
 /** Resolves a path and refuses anything outside the allowed roots (including `..` and symlink escapes). */
 export function resolveInsideRoots(requested: unknown, roots: string[]): string {
   if (typeof requested !== 'string' || !requested) throw new Error('args.path is required');
-  const real = fs.realpathSync(path.resolve(requested));
+  const real = fs.realpathSync.native(path.resolve(requested));
   const ok = roots.some(r => {
-    const root = fs.realpathSync(path.resolve(r));
+    const root = fs.realpathSync.native(path.resolve(r));
     const rel = path.relative(root, real);
     return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
   });
