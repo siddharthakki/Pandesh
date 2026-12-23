@@ -68,7 +68,8 @@ import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { fitReply, turnStatus } from './wordChecks';
 import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
-import { claimedButMissing, committedFiles, deliverablesNow, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
+import { copiedValues, nameCopied } from './copiedValues';
+import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
 import { expectedOutputFiles, inventedDates, suggestedCommandProblems, thirdPartyImportProblems, unfinishedRequestedSteps, unreportedMissingInputs, WANTS_OPEN } from './taskCompletion';
@@ -9497,7 +9498,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           ...unfinishedRequestedSteps(requestText, finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool), tools.some((t) => t.name === 'write_file'), toOpen() !== null),
           ...(problems.length ? [`your reply suggests commands that cannot work as written (${problems.join('; ')}); give commands that do work, checked against the files`] : []),
         ] : [],
-        plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText) : [], lost: local && didRealWork() ? filesLost() : null, tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
+        plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText) : [], copied: local ? copiedValues(local, requestText, diffsOf(toolCallsRecorded)) : [], lost: local && didRealWork() ? filesLost() : null, tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
         claimedFiles: local ? claimedButMissing(finalReply, toolCallsRecorded, local) : [], pages,
       };
     };
@@ -9727,6 +9728,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const leftAtTheEnd = signal?.aborted ? [] : [...gate.now.leftovers];
     const leftForSure = leftAtTheEnd.filter((l) => l.value.kind !== 'weak');
     if (leftForSure.length) addGap(`the new value in ${namePlaces(leftForSure)}`);
+
+    if (!signal?.aborted && gate.now.copied.length) addGap(nameCopied(gate.now.copied));
 
     const neverTold = signal?.aborted ? null : correctNeverTold(finalReply, wholeChat, omittedTurnsCount, requestText, toolCallsRecorded.some((t) => t.tool === 'recall_conversation' && t.status === 'completed'));
     if (neverTold) { finalReply = neverTold; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'never_told_corrected', { omitted: omittedTurnsCount }, actor); }
