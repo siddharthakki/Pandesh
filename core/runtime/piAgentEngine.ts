@@ -106,6 +106,7 @@ import { carriesADocument, LOOK_IN_THE_MAIL, noSuchDocument, speaksOfAnAttachmen
 import { forgetNotSettled, forgetRequest, resolveForgetTarget, verifyMemoryForget } from './memoryForget';
 import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTool } from './instantCommand';
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
+import { createReadRoom, fairShare, isWhole, readFileResult } from './filePage';
 import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
 import { confinedLauncherForUse, launcherFailed, prepareConfinedFolder, spawnConfined } from './confinedRunner';
@@ -2128,6 +2129,8 @@ export class PiAgentEngine implements EngineAdapter {
     const resultCapChars = toolResultCapChars(cloudTarget ? undefined : fitWindowTokens, selectedModel);
     /** The same, held to the room the turn has left once its fixed text is known. */
     let resultRoom = (): number => resultCapChars;
+    /** What the file reads of one reply may bring together. */
+    let stepReadRoom = (): number => resultCapChars * 4;
     const modelConfig: any = {
       id: engineModel,
       name: cloudTarget ? `${cloudTarget.label} model` : otherEngine ? `${otherEngine.id} model` : 'ollama-model',
@@ -2196,9 +2199,31 @@ export class PiAgentEngine implements EngineAdapter {
       toolCallsRecorded.push({ tool: toolName, args, result, status: ok ? 'completed' : 'failed' });
       return { ok, text };
     }
-    async function coreReadDocuments(files: string[]): Promise<Array<{ file: string; ok: boolean; text: string }>> {
+    /** The room of a read whose caller has shared it out, by its arguments; any other read gets what the step has left. */
+    const readRooms = new WeakMap<object, number>();
+    const readRoom = createReadRoom({ cap: () => resultRoom(), stepRoom: () => stepReadRoom(), step: () => modelCalls.length });
+    /** Reads on where the model stopped, page by page. All of it together fits `roomChars`; a document that does not is read as far as it does. */
+    async function coreReadDocuments(files: string[], roomChars: number): Promise<Array<{ file: string; ok: boolean; text: string }>> {
       const reads: Array<{ file: string; ok: boolean; text: string }> = [];
-      for (const file of files) reads.push({ file, ...(await coreRunTool('read_file', { filePath: file })) });
+      let left = roomChars;
+      for (const [i, file] of files.entries()) {
+        let mine = Math.max(1_500, Math.floor(left / (files.length - i)));
+        const pages: Array<{ ok: boolean; text: string }> = [];
+        for (let from = folderLedger.unseenFrom(file) ?? 1; ;) {
+          const args = { filePath: file, ...(from > 1 ? { startLine: from } : {}) };
+          readRooms.set(args, mine);
+          const page = await coreRunTool('read_file', args);
+          pages.push(page);
+          mine -= page.text.length;
+          left -= page.text.length;
+          const next = folderLedger.unseenFrom(file);
+          if (!page.ok || next === null || next <= from || mine < 1_500) break;
+          from = next;
+        }
+        folderLedger.settle(file);
+        const good = pages.filter((p) => p.ok);
+        reads.push({ file, ok: good.length > 0, text: (good.length ? good : pages).map((p) => p.text).join('\n\n') });
+      }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'folder_evidence_read_by_core', { read: reads.filter((r) => r.ok).map((r) => path.basename(r.file)), failed: reads.filter((r) => !r.ok).map((r) => path.basename(r.file)) }, actor);
       return reads;
     }
@@ -2216,14 +2241,14 @@ export class PiAgentEngine implements EngineAdapter {
       } else if (sourceEvidenceRequest && folderLedger.readCount() === 0 && selectedWorkspace) {
         if (!folderLedger.hasListed(selectedWorkspace)) await coreRunTool('list_directory', { dirPath: selectedWorkspace });
         missing = folderLedger.unread(target ?? undefined);
-      }
+      } else if (sourceEvidenceRequest) missing = folderLedger.unfinished(target ?? undefined); // one page or one line is not the source
       if (!missing.length) return null;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'write_held_for_source_evidence', { tool: toolName, unread: missing.map((f) => path.basename(f)) }, actor);
       writeHeldAt = toolCallsRecorded.length;
-      const reads = await coreReadDocuments(missing);
+      const reads = await coreReadDocuments(missing, resultRoom() - 1_200);
       const gathered = reads.filter((r) => r.ok).map((r) => r.text).join('\n\n');
       const failedReads = reads.filter((r) => !r.ok).map((r) => `${path.basename(r.file)}: ${r.text.slice(0, 160)}`);
-      return `NOT WRITTEN YET: the content must come from the user's documents, and you had not read ${unreadFilesNotice(missing)}. Pandesh has now read them; their real contents are below. Use ONLY these figures and facts (do not invent any), then call ${toolName} again with the corrected content.${failedReads.length ? ` Could not be read: ${failedReads.join('; ')} — say so in your answer.` : ''}\n\n${gathered}`;
+      return `NOT WRITTEN YET: the content must come from the user's documents, and you had not read ${unreadFilesNotice(missing)} (or not to the end). Pandesh has now read on; the real contents are below. Use ONLY these figures and facts (do not invent any), then call ${toolName} again with the corrected content.${failedReads.length ? ` Could not be read: ${failedReads.join('; ')} — say so in your answer.` : ''}\n\n${gathered}`;
     }
     const invocationMap = new Map<string, string>();
     /** What the files of a read or a write held, by tool call: kept in the call's evidence for the replay guard. */
@@ -3333,7 +3358,6 @@ export class PiAgentEngine implements EngineAdapter {
             if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, unauthorized) }], isError: true };
           }
           const r = await searchContent({ pattern, roots, glob: args?.glob ? String(args.glob) : undefined, regex: args?.regex === true, caseSensitive: args?.caseSensitive === true, maxResults: Number(args?.maxResults ?? 50), signal, exclude: (p) => isCredentialFilePath(p) });
-          for (const m of r.matches) folderLedger.noteRead(m.path);
           const lines = r.matches.map((m) => `${m.path}:${m.line}: ${redactCredentialShapes(m.text)}`);
           const head = r.matches.length === 0
             ? `No matches for ${JSON.stringify(pattern)} in ${roots.join(', ')}${r.note ? ` (${r.note})` : ''}.`
@@ -4833,7 +4857,13 @@ export class PiAgentEngine implements EngineAdapter {
               if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, unauth) }], isError: true };
             }
             const self = (tools as any[]).find((t) => t.name === 'read_file');
-            const results = await Promise.all(batch.map((f: any) => self.execute(_id, { filePath: f.filePath, startLine: f.startLine, endLine: f.endLine })));
+            // The files share the room of one result: a short one whole, the long ones an equal part each.
+            const share = fairShare(batch.map((f: any) => { try { return Math.ceil(fs.statSync(path.resolve(selectedWorkspace || inspectedPath || '.', f.filePath)).size * 1.3) + 600; } catch { return 600; } }), readRoom.next() - 2 * batch.length);
+            const results = await Promise.all(batch.map((f: any) => {
+              const one = { filePath: f.filePath, startLine: f.startLine, endLine: f.endLine };
+              readRooms.set(one, share);
+              return self.execute(_id, one);
+            }));
             const text = results.map((r: any) => r.content?.[0]?.text ?? '').join('\n\n');
             const failed = results.filter((r: any) => r.isError).length;
             return {
@@ -4894,17 +4924,22 @@ export class PiAgentEngine implements EngineAdapter {
               };
             }
 
+            const onDisk = diskState(full);
             const text = await readFileTextForModel(full, stat.size);
             const lines = text.split(/\r?\n/);
-            const start = typeof args.startLine === 'number' && args.startLine >= 1 ? args.startLine : 1;
-            const end = typeof args.endLine === 'number' && args.endLine >= start ? Math.min(args.endLine, lines.length) : Math.min(start + 400, lines.length);
-
-            const slice = lines.slice(start - 1, end).map((line, idx) => `${start + idx}: ${line}`).join('\n');
-            folderLedger.noteRead(full);
+            const lineNo = (v: unknown) => (typeof v === 'number' && v >= 1 ? v : undefined);
+            const { text: shown, page, hidden } = readFileResult({
+              path: full, lines, asked: { startLine: lineNo(args.startLine), endLine: lineNo(args.endLine) }, roomChars: readRooms.get(args) ?? readRoom.next(),
+              hide: redactCredentialShapes, ...(/\.xls[xm]$/i.test(full) ? { after: (last: number) => restOfWorkbook(lines, last) } : {}),
+            });
+            readRoom.used(shown.length);
+            if (page.end < page.start) return { content: [{ type: 'text', text: shown }], details: { path: full, totalLines: lines.length } };
+            const { start, end } = page;
+            folderLedger.noteRead(full, { start, end, total: page.total, incomplete: hidden || Boolean(page.cutLine), ...(onDisk.kind === 'file' ? { sha256: onDisk.sha256 } : {}) });
             return {
-              content: [{ type: 'text', text: redactCredentialShapes(`[${full} (lines ${start}-${end} of ${lines.length})]:\n${slice}${/\.xls[xm]$/i.test(full) ? restOfWorkbook(lines, end) : ''}`) }],
+              content: [{ type: 'text', text: shown }],
               details: {
-                path: full, totalLines: lines.length, startLine: start, endLine: end,
+                path: full, totalLines: lines.length, startLine: start, endLine: end, ...(page.cutLine ? { cutLine: page.cutLine.line } : {}), ...(isWhole(page) ? {} : { partial: true }),
                 activity: fileActivity(full, { excerpt: redactCredentialShapes(lines.slice(start - 1, end).join('\n').slice(0, 1_200)) }),
               },
             };
@@ -8262,6 +8297,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       recordOf: (callId) => (tools.some((t) => t.name === 'recall_execution') ? invocationMap.get(callId) : undefined), openSteps: () => turnPlan.filter((p) => p.status !== 'completed').map((p) => p.content),
     });
     resultRoom = () => Math.min(resultCapChars, cloudTarget ? resultCapChars : contextKeeper.resultRoomChars());
+    // resultRoomChars is half of what is free; the reads of one reply together stay a little under all of it.
+    if (!cloudTarget) stepReadRoom = () => Math.floor(contextKeeper.resultRoomChars() * 1.8);
     // A failed call is sent again below the loop, so a tool that ran never runs again for it (modelRetry.ts).
     const modelRetry = createModelRetry({ onRetry: (info) => { liveFilter = createReasoningFilter(); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', { ...info }, actor); } });
     const agent = new Agent({
@@ -9617,7 +9654,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const evidenceLimits: string[] = [];
     if (unreadAtAnswer.length) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'folder_evidence_incomplete', { unread: unreadAtAnswer.map((f) => path.basename(f)) }, actor);
-      const reads = await coreReadDocuments(unreadAtAnswer);
+      const reads = await coreReadDocuments(unreadAtAnswer, Math.floor(stepReadRoom() * 0.6)); // they go out in a message that is never shortened
       const gathered = reads.filter((r) => r.ok);
       for (const r of reads.filter((x) => !x.ok)) evidenceLimits.push(`${path.basename(r.file)} could not be read (${r.text.replace(/^Error:\s*/i, '').slice(0, 160)})`);
       if (gathered.length && !signal?.aborted) {
@@ -9635,6 +9672,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
     if (wholeFolderRequest) {
+      for (const p of folderLedger.partlyRead()) evidenceLimits.push(`${path.basename(p.file)} was read only in part (${p.seen} of ${p.total} lines)`);
       for (const folder of folderLedger.oversizedFolders()) {
         evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents, more than Pandesh examines automatically, so the answer may not cover all of them`);
       }

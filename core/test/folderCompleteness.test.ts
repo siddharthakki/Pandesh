@@ -57,6 +57,29 @@ describe('FolderReadLedger (C1: task-aware evidence completeness)', () => {
     expect(ledger.unread()).toEqual([]);
   });
 
+  it('a page is not the file: it stays unread until every line was seen, or Core has given what fits', () => {
+    const file = path.join(DIR, 'spice_route.csv');
+    const ledger = new FolderReadLedger(C1);
+    ledger.noteListed(DIR, [{ name: 'spice_route.csv', size: 900 }]);
+    ledger.noteRead(file, { start: 1, end: 40, total: 100, sha256: 'a' });
+    expect(ledger.unread()).toEqual([file]);
+    expect(ledger.unfinished()).toEqual([file]);
+    expect(ledger.unseenFrom(file)).toBe(41);
+    expect(ledger.wholeContentSeen(file)).toBeNull();
+    ledger.noteRead(file, { start: 60, end: 100, total: 100, sha256: 'a' });
+    expect(ledger.unseenFrom(file)).toBe(41);
+    ledger.noteRead(file, { start: 41, end: 59, total: 100, sha256: 'a' });
+    expect(ledger.unread()).toEqual([]);
+    expect(ledger.wholeContentSeen(file)).toBe('a');
+    // The file changed: what was seen of the old one does not count.
+    ledger.noteRead(file, { start: 1, end: 10, total: 100, sha256: 'b' });
+    expect(ledger.wholeContentSeen(file)).toBeNull();
+    expect(ledger.unread()).toEqual([file]);
+    ledger.settle(file);
+    expect(ledger.unread()).toEqual([]);
+    expect(ledger.partlyRead()).toEqual([{ file, seen: 10, total: 100 }]);
+  });
+
   it('extracts the requested output, never an input file the request names', () => {
     expect(requestedOutputStems(C1)).toEqual(['rice_order']);
     expect(requestedOutputFiles(C1)).toEqual(['rice_order.txt']);

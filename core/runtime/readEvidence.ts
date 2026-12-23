@@ -19,6 +19,8 @@
  * `loopProgress`, so it survives a restart with the rest of the loop continuation.
  */
 
+import { filePage } from './filePage';
+
 export const MAX_DELIVERIES_PER_RANGE = 2;
 /** Same bound the read tool applies to one result (toolRunner MAX_OUTPUT_CHARS). */
 export const READ_RESULT_MAX_CHARS = 8000;
@@ -64,15 +66,8 @@ export function effectiveReadRange(text: string, requested: { startLine?: number
   const requestedTo = Math.min(requested.endLine ?? totalLines, totalLines);
   if (from > requestedTo) return { range: undefined, totalLines, truncated: false };
   if (!ranged && text.length <= READ_RESULT_MAX_CHARS) return { range: totalLines === 0 ? undefined : [1, totalLines], totalLines, truncated: false };
-  let chars = 0;
-  let count = 0;
-  for (let n = from; n <= requestedTo; n += 1) {
-    if (count > 0 && chars + lines[n - 1].length + 1 > READ_RESULT_MAX_CHARS) break;
-    count += 1;
-    chars += lines[n - 1].length + 1;
-  }
-  const to = from + count - 1;
-  return { range: [from, to], totalLines, truncated: to < requestedTo };
+  const page = filePage(lines, requested, READ_RESULT_MAX_CHARS);
+  return { range: [page.start, page.end], totalLines, truncated: page.end < requestedTo };
 }
 
 export function coalesce(ranges: readonly LineRange[], added: LineRange): LineRange[] {
