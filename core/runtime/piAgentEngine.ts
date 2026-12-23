@@ -166,6 +166,7 @@ import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy,
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
+import { withholdRecalcClaims } from './sheetRecalc';
 import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut, withholdOutwardClaims } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
@@ -10876,6 +10877,13 @@ ${screenCorrection}`;
       if (outward.withheld.length) {
         finalReply = outward.text; withheldKinds.add('outward'); withheldCount += outward.withheld.length;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: outward.withheld }, actor);
+      }
+      // "Change a price and the total follows": tried out in a copy of the workbook this turn made (sheetRecalc.ts).
+      const books = toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f));
+      const recalc = await withholdRecalcClaims(finalReply, books);
+      if (recalc.withheld.length) {
+        finalReply = recalc.text; withheldKinds.add('recalculates'); withheldCount += recalc.withheld.length;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: recalc.withheld.map((claim) => ({ kind: 'recalculates', claim })) }, actor);
       }
       const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope });
       const missed = guarded.withheld.filter((w) => !w.putRight);
