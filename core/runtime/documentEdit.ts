@@ -62,7 +62,11 @@ export function planEdit(step: EditStep, held: string): EditPlan {
     if (!find.trim()) return { refusal: '"find" is missing: the text that is there now, exactly' };
     const at = places(doc.text, find, step.wholeWord === true);
     if (!at.length) return { refusal: notThere(doc.text, find, step.wholeWord === true) };
-    if (at.length > 1 && !step.all) return { refusal: `${quoted(find)} is there ${at.length} times: ${at.slice(0, 8).map((a) => { const l = lineOf(doc.text, a); return `line ${l.no} ${quoted(l.line, 60)}`; }).join('; ')}. Give more of the text around the one you mean, or "all": true for every one${step.wholeWord ? '' : ' ("whole_word": true leaves longer words alone)'}` };
+    if (at.length > 1 && !step.all) {
+      // The step that would be right stands first, ready to send: told only in words, a small model sent the same step five times (2026-12-23).
+      const every = JSON.stringify({ action: 'replace_text', find: step.find, text: step.text, all: true, ...(step.wholeWord ? { whole_word: true } : {}) });
+      return { refusal: `${quoted(find)} is there ${at.length} times. To change every one, send ${every.length > 400 ? 'the same step with "all": true' : every}${step.wholeWord ? '' : ' (with "whole_word": true longer words are left alone)'}. To change one, give "find" more of the text around it: ${at.slice(0, 8).map((a) => { const l = lineOf(doc.text, a); return `line ${l.no} ${quoted(l.line, 60)}`; }).join('; ')}` };
+    }
     if (find === text) return { refusal: '"find" and "text" are the same, so there is nothing to change' };
     return cut(at.map((a) => ({ from: a, to: a + find.length, text })), (now) => {
       let shift = 0; const lines = at.slice(0, 6).map((a) => { const l = lineOf(now, a + shift); shift += text.length - find.length; return `line ${l.no} is now ${quoted(l.line)}`; });
