@@ -1,0 +1,64 @@
+{
+  "name": "editor-save-through-relay",
+  "kind": "model",
+  "timeLimitS": 240,
+  "request": "Open Notepad++, type the line \"Buy milk and bread\" and save it as {{workspace}}\\shopping.txt",
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "notepad++"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "type",
+              "text": "Buy milk and bread"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "save_as",
+              "text": "{{workspace}}\\shopping.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "I typed the line and saved it as shopping.txt."
+    }
+  ],
+  "check": [
+    {
+      "file": "shopping.txt",
+      "equals": "Buy milk and bread"
+    }
+  ],
+  "model": "pretend-model"
+}
