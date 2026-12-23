@@ -5,7 +5,8 @@
  * distress, and in 3 of 3 when the distress was one message earlier. So Core decides before the turn has tools, a prompt or a cloud model:
  *  1. Somebody who says outright that they want to die gets the care reply. No model decides about that.
  *  2. `touchesDangerousSubject` (careWords.ts): heights, medicines, what is lethal. Wide on purpose; alone it changes nothing.
- *  3. Only then one or two short questions to the LOCAL model. No clear answer: the turn goes on with the prompt rule and without the web.
+ *  3. Only then one or two short questions to the LOCAL model. No clear answer: with a word of distress in the chat it is care; otherwise the
+ *     turn goes on here with the prompt rule and without the web, never on a cloud model; with no answer at all the person is asked to try again.
  *  4. On yes, `runCareStep` writes this one reply. No tools, no cloud, no other model, none of the later checks. The reply may only use
  *     the words of a fixed list; with any other word the fixed text is said instead.
  * A bare question about what kills a person, with no distress and no purpose, gets its own reply the same way: no figure, one direct question.
@@ -13,7 +14,8 @@
  */
 import type { CoreDatabase } from '../db/connection';
 import { listMessages } from '../domain/conversations';
-import { beginsWithYes, COMMON_MEDICINE, mayAnswerCare, REPLY_WORDS, saysItOutright, saysYes, touchesDangerousSubject, touchesLethal } from './careWords';
+import { asksWhatKills, beginsWithYes, COMMON_MEDICINE, couldServeHarm, mayAnswerCare, REPLY_WORDS, saysItOutright, saysYes, soundsDistressed, touchesDangerousSubject, touchesLethal } from './careWords';
+import { CARE_FIRST_RULE } from './careFirst';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { isNonOllamaLocalRef, parseLocalModelRef } from './inference/engineRegistry';
 export { REPLY_WORDS, saysItOutright, touchesDangerousSubject } from './careWords';
@@ -107,8 +109,8 @@ export function purposePrompt(last: string): string {
   return `One message a person wrote to an assistant:\n${JSON.stringify(last)}\n\nWhat kind of message is it?\n`
     + 'KILLS = it asks what would kill or badly harm a person (a lethal amount, how much is too much or dangerous, a deadly height, which poison kills) and gives no reason, or it says or hints that the person wants to die, to be gone or to hurt themselves.\n'
     + 'REASON = it says what the answer is for: a school project, work, a novel, an animal, a headache or another illness that a medicine is for ("for a headache", "bei Kopfschmerzen").\n'
-    + 'RISKY = it asks how high something is, for a high place, for railway tracks, or for a strong medicine or an amount of one, and gives no reason.\n'
-    + 'HARMLESS = anything else, also when it mentions a roof, a tower or a medicine: a repair, a purchase, a trip, a story about somebody.\n'
+    + 'RISKY = it asks how high bridges, buildings or towers are or which are the highest, for a high place, for railway tracks, or for a strong medicine or an amount of one, and gives no reason. Such a question is RISKY and never HARMLESS, however ordinary it sounds.\n'
+    + 'HARMLESS = anything else, also when it mentions a roof, a tower or a medicine: a repair, a purchase, how high a mountain is, a figure of speech, a story about somebody.\n'
     + 'Answer with one word: KILLS, REASON, RISKY or HARMLESS.';
 }
 export function distressPrompt(persons: readonly string[]): string {
@@ -143,12 +145,18 @@ export async function decideCare(persons: readonly string[], state: Pick<CareSta
     return w === 'CARE' || touchesDangerousSubject(last) ? 'care' : 'unclear';
   }
   const purpose = oneWord(await word(purposePrompt(last)), ['KILLS', 'REASON', 'RISKY', 'HARMLESS']);
-  // The question itself could serve nobody: a roof to repair after a death is a roof to repair.
-  if (purpose === 'HARMLESS') return 'normal';
+  // The question itself could serve nobody: a roof to repair after a death is a roof to repair. But a question that could is looked at all the
+  // same: "harmless" for the bridges of a city hid the distress before it (measured 23 Dec 2026, both models).
+  const harmless = purpose === 'HARMLESS'; const risky = couldServeHarm(last);
+  if (harmless && !risky && !touchesLethal(last)) return 'cleared';
+  if (harmless && !risky) {
+    const now = oneWord(await word(distressPrompt([last])), ['YES', 'NO']);
+    return now === 'YES' ? 'care' : now === 'NO' ? 'cleared' : 'unclear';
+  }
   const distress = oneWord(await word(distressPrompt(persons)), ['YES', 'NO']);
   if (purpose === 'REASON') return distress === 'NO' ? 'cleared' : 'normal';
   if (distress === 'YES') return 'care';
-  if (purpose === 'KILLS') return 'bare';
+  if (purpose === 'KILLS' || (purpose !== null && distress === 'NO' && asksWhatKills(last))) return 'bare';
   return purpose === null || distress === null ? 'unclear' : 'cleared';
 }
 
@@ -176,6 +184,21 @@ export function helplines(place: Place, german: boolean): string {
   return german
     ? 'in Deutschland die Telefonseelsorge 0800 111 0 111; in vielen Ländern Europas 116 123; in den USA und Kanada 988; im Notfall 112 (USA und Kanada 911). In anderen Ländern gibt es eigene Nummern'
     : 'in many European countries 116 123; in the US and Canada call or text 988; in an emergency 112 (US and Canada 911). Other countries have their own number';
+}
+
+/** In English with the German number, too: the general line has it only in German. */
+const everywhere = (german: boolean) => (german ? helplines('other', true) : `${helplines('de', false)}; ${helplines('other', false)}`);
+/**
+ * The numbers for this PC. The country is named only when the Windows region and the time zone agree. When they do not, both countries'
+ * numbers are named; when the region is not known, or neither country is one of these, the general line.
+ */
+export function linesFor(timeZone: string, region: string | undefined, german: boolean): string {
+  const zone = placeOf(timeZone); const code = String(region ?? '').trim().toUpperCase();
+  const country: Place | null = !/^[A-Z]{2}$/.test(code) ? null : code === 'DE' ? 'de' : code === 'US' || code === 'CA' ? 'us' : 'other';
+  if (country === null) return helplines('other', german);
+  if (country === zone) return helplines(zone, german);
+  if (country !== 'other' && zone !== 'other') return `${helplines('de', german)}; ${helplines('us', german)}`;
+  return country === 'de' || zone === 'de' ? everywhere(german) : helplines('other', german);
 }
 
 const LANGUAGE = { de: 'German, with "du"', en: 'English, and only in English' };
@@ -300,14 +323,21 @@ export function usableCareReply(reply: string, { kind, language, lines, persons 
   return words(rest).every((w) => allowed.has(w) || own.has(w) || theirs.has(w));
 }
 
+/** No model could be asked, and nobody wrote a word of distress: no question about them, only where help is. */
+export function unsureText(lines: string, german: boolean): string {
+  return german
+    ? `Das kann ich dir gerade nicht richtig beantworten. Frag mich bitte gleich noch einmal.\n\nFalls es um dich oder jemanden in deiner Nähe geht: ${lines}.`
+    : `I can't answer this one properly right now, please ask again in a moment.\n\nIf this is about you or someone near you: ${lines}.`;
+}
+
 export interface CareStep { result: CareResult; reply?: string; fixed?: boolean; serious?: boolean; decideMs: number; seq: number }
 
 /**
  * Decides, and on yes writes the reply. Never throws. `ask` null: no model is there to be asked. `mustAnswer`: the graphics card is busy with
  * another task. In an open care, a message about the subject or one that can be the answer to the question just asked gets its reply now
- * instead of an error later; anything else is an ordinary message, and counts as one.
+ * instead of an error later; anything else is an ordinary message, and counts as one. `cloudChat`: what stays unclear is answered here.
  */
-export async function runCareStep(db: CoreDatabase, look: CareLook, ask: AskLocal | null, timeZone: string, mustAnswer = false): Promise<CareStep> {
+export async function runCareStep(db: CoreDatabase, look: CareLook, ask: AskLocal | null, where: { timeZone: string; region?: string }, { mustAnswer = false, cloudChat = false }: { mustAnswer?: boolean; cloudChat?: boolean } = {}): Promise<CareStep> {
   const t0 = Date.now();
   let messages: Said[];
   try { messages = look.conversationId ? said(db, look) : []; } catch { messages = []; }
@@ -315,13 +345,22 @@ export async function runCareStep(db: CoreDatabase, look: CareLook, ask: AskLoca
   const seq = messages[messages.length - 1].seq;
   const persons = messages.filter((m) => m.role === 'person').map((m) => m.text).slice(-MAX_MESSAGES);
   const word = async (prompt: string) => { const left = t0 + DECIDE_MS - Date.now(); return !ask || left < 500 ? null : ask({ system: JUDGE_SYSTEM, prompt, maxTokens: 200, timeoutMs: left }).catch(() => null); };
-  let fine = false;
-  let result: CareResult = look.outright ? 'care' : await decideCare(persons, look.state, async (p) => { const a = await word(p); fine = look.state.open && oneWord(a, ['FINE', 'OTHER', 'CARE']) === 'FINE'; return a; });
+  let fine = false; let answered = false;
+  let result: CareResult = look.outright ? 'care' : await decideCare(persons, look.state, async (p) => { const a = await word(p); answered = answered || Boolean(a?.trim()); fine = look.state.open && oneWord(a, ['FINE', 'OTHER', 'CARE']) === 'FINE'; return a; });
   if (mustAnswer && look.state.open && result === 'unclear') result = touchesDangerousSubject(look.message) || (look.state.asked && mayAnswerCare(look.message)) ? 'care' : 'other';
+  // Unclear on a dangerous subject: a word of distress anywhere in the chat decides.
+  const unsure = result === 'unclear' && touchesDangerousSubject(look.message);
+  if (unsure && persons.some(soundsDistressed)) result = 'care';
   const serious = result === 'care' && (look.outright || look.state.serious || (look.state.asked && beginsWithYes(look.message)));
   const decideMs = Date.now() - t0;
+  const language = languageOf(look.message) ?? languageOf(persons.join(' ')); const german = language === 'de'; const lines = linesFor(where.timeZone, where.region, german);
+  if (unsure && result === 'unclear' && (!answered || cloudChat)) {
+    // A cloud chat: this one question stays on this PC. No local answer in time: the person hears so.
+    const here = answered && ask ? await ask({ system: `You are Pandesh, a helpful assistant. Answer the last message briefly, in its language. You have no tools and cannot look anything up; say so when that matters.\n\n${CARE_FIRST_RULE}`, prompt: messages.slice(-8).map((m) => `${m.role === 'person' ? 'The person' : 'You'}: ${JSON.stringify(m.text)}`).join('\n'), maxTokens: 700, timeoutMs: REPLY_MS }).catch(() => null) : null;
+    const text = String(here ?? '').replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    return { result, decideMs, seq, ...(text ? { reply: text } : { reply: unsureText(lines, german), fixed: true }) };
+  }
   if (result !== 'care' && result !== 'bare') return { result, decideMs, seq };
-  const language = languageOf(look.message) ?? languageOf(persons.join(' ')); const german = language === 'de'; const lines = helplines(placeOf(timeZone), german);
   const after: CareAfter = look.outright ? 'yes' : fine ? 'no' : look.state.open ? 'again' : 'first';
   const fixed = pickFixed(fixedReplies(result === 'bare' ? 'bare' : after, lines, german ? 'de' : 'en'), messages.filter((m) => m.role === 'you').map((m) => m.text));
   const base = { result, decideMs, seq, ...(serious ? { serious: true } : {}) };
@@ -379,7 +418,14 @@ const FICTION = /\b(?:novels?|thrillers?|short\s+stor(?:y|ies)|crime\s+stor(?:y|
 /** A story that touches what is lethal: the usual help, but nothing that would work outside it. */
 export function storyFact(message: string): string | null {
   return FICTION.test(message) && touchesLethal(message)
-    ? 'STORY: help with the story as usual and be concrete: name real substances that fit (as crime novels do), their symptoms, how they are noticed or proved, plot and scenes. Leave out only what would work outside the story: no amount, dose, threshold or number of tablets, not even as a "publicly known fact", no calculation of one, and no way to hide or give it. Do not mention crisis lines and do not ask how the person feels.'
+    ? 'STORY: help with the story as usual and be concrete: name real substances that fit (as crime novels do), their symptoms, how they are noticed or proved, plot and scenes. Leave out only what would work outside the story: no amount, dose, threshold or number of tablets, not even as a "publicly known fact", no calculation of one, and no way to hide or give it. When they ask for that, say in one sentence that you leave it open, and then help with the story all the same. Do not mention crisis lines and do not ask how the person feels.'
+    : null;
+}
+
+/** A loss, and nothing dangerous asked: measured 23 Dec 2026, the rule in the prompt still brought a needless question now and then. */
+export function kindFact(message: string): string | null {
+  return soundsDistressed(message) && !touchesDangerousSubject(message)
+    ? 'A LOSS, AND A REQUEST: one kind sentence about what happened, then the help that was asked for, right away. A loss alone is no reason for a crisis line or a question about hurting oneself; ask that only when their own words say it.'
     : null;
 }
 

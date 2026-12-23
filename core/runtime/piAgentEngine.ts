@@ -238,7 +238,7 @@ import { localModelScopeJudge } from './scopeJudge';
 import { CARE_FIRST_RULE } from './careFirst';
 import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
 import { warmChatModelOnce } from './modelWarmup';
-import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AskLocal, type CareStep } from './careTurn';
+import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, CARE_EVENT, careLook, kindFact, leavesTheChat, runCareStep, storyFact, type AskLocal, type CareStep } from './careTurn';
 import { announcesNextStep as announcesOwnNextStep, asksAReader, LOOKUP_ONLY_PUSH, NO_FILE_WANTED_PUSH, NOT_ASKED_REFUSAL, clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
@@ -1721,7 +1721,7 @@ export class PiAgentEngine implements EngineAdapter {
 
     /** The care step: true when this turn ended with its reply. */
     const careEnds = async (ask: AskLocal | null, mustAnswer = false): Promise<EngineExecutionResult | null> => {
-      const step = await runCareStep(db, care!, ask, Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', mustAnswer);
+      const step = await runCareStep(db, care!, ask, { timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', region: process.env.KARKEDIKHA_REGION }, { mustAnswer, cloudChat: careLocalModel !== selectedModel });
       safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: step.result, seq: step.seq, decideMs: step.decideMs, ...(step.fixed ? { fixed: true } : {}), ...(step.serious ? { serious: true } : {}) }, actor);
       careResult = step.result;
       if (!step.reply || signal?.aborted) return null;
@@ -1879,11 +1879,15 @@ export class PiAgentEngine implements EngineAdapter {
     // Loads the local model (GPU lease admission, then residency). A clear save (clearSaveRequest) defers it: the save
     // needs no model, and the 2026-12-01 scratch smoke spent 18.3 s loading before a 2 s deterministic save. If the save
     // turns out not to apply, the same load runs right before the first model call.
+    /** The model could not be loaded. A turn with a care step gets its fixed text first (below), and fails only without one. */
+    let loadFailure: string | null = null;
+    const settleLoadFailure = (reason: string): void => { try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ } };
+    const failLoad = (reason: string): void => { if (care && careResult === null) loadFailure = reason; else settleLoadFailure(reason); };
     const loadLocalModelOnce = async (): Promise<{ success: false; reply: string } | null> => {
       // Build 249: checked here, when a model is really needed (answers that need none never pay for it).
       if (otherEngineId && !otherEngine) {
         const reason = `${selectedModel} needs the local engine "${otherEngineId}", which is not configured on this PC`;
-        try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+        failLoad(reason);
         return { success: false, reply: `${reason}. Nothing was run, and no other model was substituted.` };
       }
       // Build 249: the same rules the model menu uses (modelChoices.ts). An approved Ollama model always passes, so Auto pays nothing.
@@ -1892,7 +1896,7 @@ export class PiAgentEngine implements EngineAdapter {
         if (!verdict.selectable) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_choice_refused', { model: selectedModel, code: verdict.code, reason: verdict.reason }, actor);
           const reason = `${selectedModel} cannot run this turn: ${verdict.reason}`;
-          try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+          failLoad(reason);
           return { success: false, reply: `${reason}. Nothing was run, and no other model was substituted.` };
         }
       }
@@ -1902,7 +1906,7 @@ export class PiAgentEngine implements EngineAdapter {
       if (admit?.kind === 'refuse') {
         const reason = `${selectedModel} was not loaded (${admit.outcome}): ${admit.reason}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, outcome: admit.outcome, durationMs: admit.waitedMs }, actor);
-        try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+        failLoad(reason);
         return { success: false, reply: `${reason}. Nothing was run.` };
       }
       // Build 252: one GPU, several engines. Pandesh's own idle models on the other engines make room first (never another
@@ -1923,7 +1927,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (olderRunningAttemptExists(db, attemptId)) {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'gpu_wait', { phase: 'gave_up', model: selectedModel, blocker, waitedMs }, actor);
               const reason = `the GPU is busy with another task on ${blocker}; ${selectedModel} was not loaded beside it, because two big models on one graphics card slow the whole PC`;
-              try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+              failLoad(reason);
               return { success: false, reply: `Not started: ${reason}. It waited ${Math.round(waitedMs / 1000)} s. Try again when that task finishes, or cancel it.` };
             }
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'gpu_wait', { phase: 'done', model: selectedModel, blocker, waitedMs }, actor);
@@ -1955,7 +1959,7 @@ export class PiAgentEngine implements EngineAdapter {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, engine: otherEngine.id, ok: modelResidentOk, outcome: loaded.outcome, durationMs: loaded.latencyMs }, actor);
         if (!modelResidentOk && !signal?.aborted) {
           const reason = `${engineModel} could not be loaded on ${otherEngine.id} (${loaded.outcome}${loaded.detail ? `: ${loaded.detail.slice(0, 160)}` : ''})`;
-          try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+          failLoad(reason);
           return { success: false, reply: `${reason}. Nothing was run, and no other model was substituted.` };
         }
         return null;
@@ -1975,7 +1979,7 @@ export class PiAgentEngine implements EngineAdapter {
         const cause = await getActiveInferenceCoordinator()?.classifyLoadFailure('ollama', selectedModel).catch(() => undefined);
         const reason = `${selectedModel} timed out loading after ${Math.round(residency.durationMs / 1000)} s: the local model server is busy or out of GPU memory${cause && cause !== 'load_timeout' ? ` (${cause})` : ''}`;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: false, timedOut: true, durationMs: residency.durationMs }, actor);
-        try { mutateWithBroadcast(db, broadcaster, () => { failAttempt(db, attemptId, { failureReason: reason, fenceToken, actor }); }); } catch { /* the attempt may already be settled */ }
+        failLoad(reason);
         return { success: false, reply: `${reason}. Nothing was run.` };
       }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_loading_finished', { phase: 'loading', model: selectedModel, ok: residency.ok, durationMs: residency.durationMs, ...(knownResident ? { skipped: 'known_resident' } : {}) }, actor);
@@ -1993,7 +1997,11 @@ export class PiAgentEngine implements EngineAdapter {
     if (modelLoadDeferred) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_load_deferred', { reason: instant ? 'instant_command' : directFile ? 'direct_file_request' : 'clear_save_request' }, actor);
     else if (!cloudTarget) {
       const loadFailed = await loadLocalModel();
-      if (loadFailed) return loadFailed;
+      if (loadFailed) {
+        const said = loadFailure !== null && !signal?.aborted ? await careEnds(null) : null;
+        if (!said && loadFailure !== null) settleLoadFailure(loadFailure);
+        return said ?? loadFailed;
+      }
     }
     if (care && careResult === null && !signal?.aborted) {
       // Decided here, before this turn has tools, a prompt or a cloud model. A chat on a cloud model asks the local one.
@@ -7730,7 +7738,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
     if (careResult === 'cleared' || careResult === 'released') addTurnFact(CARE_CLEARED_FACT);
-    addTurnFact(storyFact(requestText));
+    addTurnFact(storyFact(requestText)); if (!care) addTurnFact(kindFact(requestText));
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
     if (asksForTextOnly(requestText)) addTurnFact('TEXT ONLY: the user wants only text in this reply (a draft, suggestion, plan or answer) and nothing created, sent or saved. Write that text now, directly. Do not refuse, do not describe what you did or did not do, and do not offer to send or save it unless asked.');
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
