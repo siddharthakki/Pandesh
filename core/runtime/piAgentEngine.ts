@@ -167,6 +167,7 @@ import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy,
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
+import { withholdRecalcClaims } from './sheetRecalc';
 import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut, withholdOutwardClaims } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
@@ -209,7 +210,7 @@ import { sharedCloudCredentials } from './cloudCredentials';
 import { declinesToRead, NOT_COVERED_BY_A_READ, observationCoversRequest } from './diskObservation';
 import { announcesWorkStarting, asksAboutConversationTask, asksForDiskObservation, auditPromises, classifyStatusRequest, composeStatusAnswer, describeConversationTask, hasActiveWorker, hasRecentGmailWork, latestConversationTask, type StatusTopic } from './assistantStatus';
 import { notificationCapability } from '../domain/notificationOutbox';
-import { boundConversationContext, isExplicitResumeRequest, isSmallTalk, selectRelevantTask, LATEST_REQUEST_AUTHORITATIVE } from '../domain/conversationRelevance';
+import { boundConversationContext, correctNeverTold, findInConversation, isExplicitResumeRequest, isSmallTalk, selectRelevantTask, LATEST_REQUEST_AUTHORITATIVE } from '../domain/conversationRelevance';
 import type { PowerShellRunner } from './windowsPrinting';
 import { listInstalledPrinters, resolvePrinter, submitTestPage, buildTestDocument, hasPriorPrintSubmission, isShellPrintCommand, PRINT_SUBMITTING_EVENT, PRINT_FAILED_EVENT } from './windowsPrinting';
 import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/connectorTruth';
@@ -240,7 +241,7 @@ import { personsRequest } from './scheduledRequest';
 import { orderedSort, sortFor, sortProof, SortWatch } from './sortRule';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { needsPriceSearch } from './priceSearchNeed';
-import { asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
+import { ordersWork, asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -7887,6 +7888,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const priorMessages: any[] = [];
     let priorTurnsTotal = 0;
     let omittedTurnsCount = 0;
+    /** Messages of this chat the model does not see: searched for it, and by it. */
+    let leftOut: Array<{ role: string; content: string }> = [];
+    let wholeChat: Array<{ role: string; content: string }> = [];
 
     // The capability brief: the honest, current answer to "what can you
     // actually do". It is built from the governed registry, so a capability
@@ -8039,7 +8043,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     let cloudWithheldHistory = 0;
     if (conversationId) {
       try {
-        const dbMsgs = listMessages(db, conversationId);
+        // The newest messages: the default is the first 500, and a longer chat went on without what was said last.
+        const lastSeq = db.get<{ seq: number | null }>('SELECT max(seq) AS seq FROM conversation_messages WHERE conversationId = ?', [conversationId])?.seq ?? 0;
+        const dbMsgs = listMessages(db, conversationId, { limit: 2_000, afterSeq: Math.max(0, lastSeq - 2_000) });
         // D15: Core's own "no answer" notices are not conversation content. Left in the history, the model echoed them
         // on the retry — it read the earlier turn as "I could not answer" and ended its turn with an empty reply. The
         // task-history section already states that the earlier turn failed.
@@ -8073,8 +8079,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           addTurnFact(formatConnectorTruthPrompt(connectorState, { activeTask }));
         }
         priorTurnsTotal = turns.length;
-        const bounded = boundConversationContext(turns.map((m) => ({ role: m.role, content: String(m.content) })), requestText);
-        let keptTurns = bounded.turns;
         // D15: in a long conversation the history plus this turn's tool results pushed the prompt past the 32K window;
         // Core then widened num_ctx to 64K, which spills out of VRAM and returned an empty reply (the same request in a
         // new conversation worked). Keep history within a share of the window so the turn's own work still fits:
@@ -8083,14 +8087,24 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         try { toolChars = JSON.stringify(tools.filter((t) => activeToolNames.has(t.name))).length; } catch { /* estimate only */ }
         // Slice 332: a model on another engine keeps history for the window the turn's calls really use (windowTokens); Ollama keeps the fixed 32K share.
         const historyBudgetChars = historyBudgetCharsFor({ windowTokens: otherEngine && !cloudTarget ? windowTokens : PI_CONTEXT_WINDOW, model: selectedModel, fixedChars: systemPrompt.length + turnStateParts.join('\n\n').length + toolChars });
-        let historyChars = keptTurns.reduce((sum, t) => sum + t.content.length, 0);
-        while (keptTurns.length > 2 && historyChars > historyBudgetChars) {
-          historyChars -= keptTurns[0].content.length;
-          keptTurns = keptTurns.slice(1);
+        wholeChat = turns.map((m) => ({ role: m.role, content: String(m.content) }));
+        const bounded = boundConversationContext(wholeChat, historyBudgetChars);
+        const keptTurns = bounded.turns;
+        omittedTurnsCount = bounded.omitted; leftOut = bounded.left;
+        if (leftOut.length) {
+          if (!simpleInteractive) addTurnFact(earlierMessagesNotShownFact(omittedTurnsCount, findInConversation(leftOut, requestText)));
+          tools.push({
+            name: 'recall_conversation',
+            label: 'recall_conversation',
+            description: 'Search the earlier messages of THIS conversation that are not shown to you. Use it before saying that the user did not tell you something.',
+            parameters: { type: 'object', properties: { query: { type: 'string', description: 'The words to look for, e.g. a name, a thing, a place.' } }, required: ['query'] },
+            execute: async (_id: string, args: any) => {
+              const hits = findInConversation(leftOut, String(args?.query ?? ''), { messages: 6, chars: 4_000 });
+              return { content: [{ type: 'text', text: hits.length ? hits.map((h) => `${h.role === 'user' ? 'The user wrote' : 'You wrote'}: ${h.text}`).join('\n\n') : `Nothing in the ${leftOut.length} earlier messages has these words. Try other words once; then tell the user you did not find it and ask.` }] };
+            },
+          });
+          activeToolNames.add('recall_conversation');
         }
-        // Build 326: priorTurnsTotal - keptTurns.length is the window cut (bounded.omitted) plus the budget cut, i.e. the total.
-        omittedTurnsCount = Math.max(0, priorTurnsTotal - keptTurns.length);
-        if (!simpleInteractive) addTurnFact(earlierMessagesNotShownFact(omittedTurnsCount));
         if (bounded.shortened) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_old_reply_shortened', { priorTurns: priorTurnsTotal, kept: keptTurns.length, shortened: bounded.shortened }, actor);
         for (const m of keptTurns) {
           priorMessages.push({
@@ -10007,9 +10021,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // brief describes someone else's work. Found live: a review brief that named the fix was judged as "nothing was
     // built", escalated to a larger model and ended as NOT DONE, replacing the review.
     const readOnlySpecialist = Boolean(agentScope && agentScope.depth > 0) && !tools.some((t) => /^(?:write_file|edit_file|apply_patch|delegate_to_opencode|delegate_to_coding_agent|media_produce_video|media_create_video|create_\w+|add_task|schedule_task|gmail_create_draft|calendar_draft_event|image_generate|video_generate)$|^propose_(?!skill$)|^revenue_record/.test(t.name));
-    const asksToBuildOutsideChat = asksToMakeOutsideChat(requestText) && !readOnlySpecialist;
+    // "Make it nicer" means the files of the folder, unless the message before asked for a text in the chat.
+    const before = conversationId ? String(db.get<{ content: string }>("SELECT content FROM conversation_messages WHERE conversationId = ? AND role = 'user' ORDER BY seq DESC LIMIT 1 OFFSET 1", [conversationId])?.content ?? '') : '';
+    const aboutFiles = Boolean(selectedWorkspace) && !(before && isChatTextRequest(before) && !ordersWork(before));
+    const asksToBuildOutsideChat = (asksToMakeOutsideChat(requestText) || ordersWork(requestText, { aboutFiles })) && !readOnlySpecialist;
     // Verified completion (Rule J/K): is this a request to DO something, and what does it need done? Unclear → answer.
-    const kindOptions = { memorySave: isMemorySaveIntent(requestText), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null };
+    const kindOptions = { aboutFiles, memorySave: isMemorySaveIntent(requestText), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null };
     const requestKind: 'action' | 'answer' = readOnlySpecialist ? 'answer' : classifyRequestKind(requestText, kindOptions);
     // The page the request asked for is open: that request is carried out, although opening one is otherwise only a lookup.
     const pageOpenedAsAsked = (): boolean => onlyOpensAWebPage(requestText) && toolCallsRecorded.some((t) => OPENS_A_PAGE_TOOL.test(t.tool)
@@ -10476,6 +10493,9 @@ ${screenCorrection}`;
       }
     }
 
+    const neverTold = signal?.aborted ? null : correctNeverTold(finalReply, wholeChat, omittedTurnsCount, requestText, toolCallsRecorded.some((t) => t.tool === 'recall_conversation' && t.status === 'completed'));
+    if (neverTold) { finalReply = neverTold; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'never_told_corrected', { omitted: omittedTurnsCount }, actor); }
+
     // A reply may not promise background work or a notification that nothing is set up to deliver. Judged after every
     // continuation above: appended earlier, this correction became the reply's last paragraph, so the "do the step you
     // announced" check read the correction instead of the model's promise and never fired (widget chat, 2026-11-12).
@@ -10537,7 +10557,8 @@ ${screenCorrection}`;
       // The durable signal for escalation (executor → stronger model): a request to build something that ended with
       // nothing built, or a turn with no reply. A question ("…, possible?"), a stopped turn or work still running in
       // this chat is not an unfinished turn.
-      const isQuestion = /\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText);
+      // An order stays one with "can you" in front and a question mark behind.
+      const isQuestion = requestKind !== 'action' && (/\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText));
       const asksUser = !replyCutOff && replyAsksUser(finalReply);
       const declinesOrWaits = replyDeclinesOrWaits(finalReply);
       replyAsksOrDeclines = asksUser || declinesOrWaits || coreRefusedSecret || nothingToForget;
@@ -10867,6 +10888,13 @@ ${screenCorrection}`;
       if (outward.withheld.length) {
         finalReply = outward.text; withheldKinds.add('outward'); withheldCount += outward.withheld.length;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: outward.withheld }, actor);
+      }
+      // "Change a price and the total follows": tried out in a copy of the workbook this turn made (sheetRecalc.ts).
+      const books = toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f));
+      const recalc = await withholdRecalcClaims(finalReply, books);
+      if (recalc.withheld.length) {
+        finalReply = recalc.text; withheldKinds.add('recalculates'); withheldCount += recalc.withheld.length;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: recalc.withheld.map((claim) => ({ kind: 'recalculates', claim })) }, actor);
       }
       const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope });
       const missed = guarded.withheld.filter((w) => !w.putRight);

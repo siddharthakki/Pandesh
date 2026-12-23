@@ -9,6 +9,7 @@
  * the answer IS the reply text. An explicit "just show me / draft only" or a negated action ("don't send it") puts the destination
  * back in the reply.
  */
+import { changesSomething, thingToMake, type ThingKind } from './makingThing';
 const ACTION_VERB = /\b(?:copy|restore|extract(?!\s+(?:(?:the|all|every|these|those|my|any)\s+)?(?:contacts?|names?|numbers?|dates?|text|data|tables?|key|figures?|items?|rows?|columns?|amounts?|emails?|addresses|entities|information|details|facts|lines?|sentences?|quotes?|values?|keywords?|totals?|prices?|links?|phone)(?![-.\w]))|unzip|synchroni[sz]e|build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open|move|rename|send|schedule|book|convert|export|download|upload|print|publish|post|set up)\b/i;
 
 /** Kinds of artifact: output that exists outside the reply. "Website" tolerates one stray space ("web site", and the owner's
@@ -148,7 +149,35 @@ function requestClauses(text: string): string[] {
   return withoutPastedData(String(text ?? '')).split(/(?<=[.!?])\s+|\n+|;\s*/).map((c) => c.trim()).filter(Boolean);
 }
 
+/** Core's own words for what an order works on: a file by name, a program or its tests, an Office file. A letter or a table may otherwise stand in the chat. */
+const WORKS_ON_A_FILE = /\b[\w-]+\.[a-z][a-z0-9]{1,4}\b|\b[A-Za-z]:[\\/]|--[a-z][\w-]*|\b(?:word|excel|powerpoint|docx|xlsx|pptx|pdf|csv)\b|\brun\s+the\s+tests?\b|\btests?\s+(?:laufen|ausführen)\b/i;
+/** "Can you make the prices show ...", "let the button open ...", "kannst du machen, dass ...": something that is there is to behave differently. */
+const TO_BEHAVE = /(?:^|[.!?\n]\s*|\b(?:please|pls|and|then)\s+|\b(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?)(?:please\s+)?(?:make|let|have|get)\s+(?!sense\b|sure\b|me\b|us\b)(?:(?!\b(?:what|how|why)\b)[^.!?\n]){1,80}?\s(?:show|print|display|accept|support|use|return|work|run|open|close|start|stop|count|sort|move|change|look|say|write|save|load|handle|ignore|skip|convert)\b|(?:^|[.!?\n]\s*|\bbitte\s+|\bdu\s+)(?:machst?|machen|sorge?)\b[^.!?\n]{0,20},?\s*dass\b/i;
+/** The change is to something they both know: "it", "the title", "both". */
+const THAT_ONE = /\b(?:it|this|that|these|those|them|the|both|all|every|my|our|es|sie|ihn|das|die|der|den|dem|beide\w*|alle\w*|diese\w*|mein\w*|unser\w*)\b/i;
+const EXPLAIN_IT = /\b(?:make|making)\s+(?:any\s+|some\s+)?sense\b|\b(?:can|could|would|will)\s+(?:you|u)\s+(?:please\s+)?(?:explain|describe|tell|show\s+me\s+how|help\s+me\s+understand|clarify)\b/i;
+/**
+ * An order to make, change or repair something that is made of files, however politely it is put (2026-12-23: "Can you make me a ..." and "can you
+ * make it nicer" were questions to Core, so a program written into the chat and into no file was recorded as "an answer, not a task").
+ * `aboutFiles`: the chat works on files in a folder, so "make this nicer" means them; without that it can mean the text of the last answer.
+ */
+export function ordersWork(text: string, options: { aboutFiles?: boolean } = {}): boolean {
+  const whole = withoutPastedData(String(text ?? ''));
+  // "Make this nicer: Dear team, ...": the text to work on stands in the message.
+  const all = /^[^:\n]{1,60}:\s+\S/.test(whole) && /^\W*(?:please\s+|bitte\s+)?(?:make|rewrite|improve|polish|shorten|mache?|formulier)\b[^:]{0,40}\b(?:it|this|that|text|es|das|den)\b/i.test(whole) && !WORKS_ON_A_FILE.test(whole) ? '' : whole;
+  // "Use the calculator" orders the way to work, not a calculator; "add these numbers" is arithmetic.
+  const said = all.replace(/(?:^|[.!?\n]\s*|\b(?:and|und|bitte|please)\s+)(?:use|using|with|benutze?|verwende?|nimm|nutze?)\b[^.!?\n]*/gi, ' ').replace(ARITHMETIC_ADD, ' sum ');
+  if (!said.trim() || EXPLAIN_IT.test(said) || REPLY_DESTINATION.test(said)) return false;
+  const file = WORKS_ON_A_FILE.test(said); const making = thingToMake(said, { folderOpen: options.aboutFiles === true });
+  if (['page', 'game', 'app', 'slides', 'video'].some((k) => making.kinds.has(k as ThingKind))) return true;
+  if (making.kinds.size) return making.kinds.has('script') && !file && options.aboutFiles !== true ? false : file || (options.aboutFiles === true && (making.change || making.kinds.has('script')));
+  const sentences = said.split(/[!?\n]+|\.(?=\s|$)/).map((s) => s.trim()).filter(Boolean);
+  return (file || options.aboutFiles === true) && sentences.some((s) => (changesSomething(s) && (file || THAT_ONE.test(s))) || TO_BEHAVE.test(s));
+}
+
 export interface RequestKindOptions {
+  /** The chat works on files in a folder (see ordersWork). */
+  aboutFiles?: boolean;
   /** The request explicitly asks Pandesh to remember something (isMemorySaveIntent). */
   memorySave?: boolean;
   /** A conditional mutation detector ("if the file exists, delete it"): a clause it matches is not an action now. */
@@ -161,7 +190,7 @@ export interface RequestKindOptions {
  * how-to question or a conditional instruction. When unclear, 'answer' (a question is never judged a failed action).
  */
 export function classifyRequestKind(text: string, options: RequestKindOptions = {}): 'action' | 'answer' {
-  if (remindsAtATime(text)) return 'action';
+  if (remindsAtATime(text) || ordersWork(text, options)) return 'action';
   if (options.memorySave) return 'action';
   for (const clause of requestClauses(text)) {
     if (HOW_TO_QUESTION.test(clause) || RECALL_QUESTION.test(clause)) continue;
