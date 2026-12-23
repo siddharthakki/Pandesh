@@ -169,8 +169,9 @@ describe('every everyday task has a check that tells right from wrong', () => {
 describe('the rules for the graphics card', () => {
   /** A clock that moves only when somebody waits, and a card that reads the next temperature each time. */
   const world = (temperatures: Array<number | null>) => { let t = 0; let i = 0; return { now: () => t, wait: async (ms: number) => { t += ms; }, read: () => temperatures[Math.min(i++, temperatures.length - 1)] }; };
-  it('starts at 40 C, or after 15 minutes at the latest', async () => {
-    const cools = world([70, 55, 40]); expect(await coolDown(cools)).toBe(40); expect(cools.now()).toBeLessThan(CARD.startWaitMs);
+  it('starts at once when it is cool, and rests a few minutes at most after heavy work', async () => {
+    const cool = world([44]); expect(await coolDown(cool)).toBe(44); expect(cool.now()).toBe(0);
+    const cools = world([70, 58, 50]); expect(await coolDown(cools)).toBe(50); expect(cools.now()).toBeLessThan(CARD.startWaitMs);
     const stays = world([60]); await coolDown(stays); expect(stays.now()).toBe(CARD.startWaitMs);
   });
   it('lets a call pass below 70 C; from 70 C it waits until 64 C', async () => {

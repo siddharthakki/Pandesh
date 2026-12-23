@@ -4,7 +4,8 @@
  */
 import { spawnSync } from 'node:child_process';
 
-export const CARD = { startAt: 40, startWaitMs: 15 * 60_000, pauseAt: 70, resumeAt: 64 };
+/** A card that is cool enough starts at once; one that comes from heavy work rests a few minutes. pauseAt is the hard limit. */
+export const CARD = { startAt: 52, startWaitMs: 5 * 60_000, pauseAt: 70, resumeAt: 64 };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Degrees Celsius, or null when the card does not answer. */
@@ -18,7 +19,7 @@ export function temperature() {
 export async function coolDown({ read = temperature, wait = sleep, now = Date.now, rules = CARD, log = () => {}, stopped = () => false } = {}) {
   const end = now() + rules.startWaitMs;
   let t = read();
-  log(`cooling to ${rules.startAt} C or ${rules.startWaitMs / 60_000} minutes; now ${t ?? 'unknown'} C`);
+  if (t === null || t > rules.startAt) log(`cooling to ${rules.startAt} C, ${rules.startWaitMs / 60_000} minutes at most; now ${t ?? 'unknown'} C`);
   while ((t === null || t > rules.startAt) && now() < end && !stopped()) { await wait(5000); t = read(); }
   log(`starting at ${t ?? 'unknown'} C`);
   return t;
