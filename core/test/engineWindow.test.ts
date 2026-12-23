@@ -80,7 +80,7 @@ describe('Build 326: the engine\'s real context window', () => {
 
   it('a full window is reported as a full window, not as thinking, and is not retried with a bigger budget', async () => {
     const { reply, events } = await turn('fakeswap#tight', LONG);
-    expect(engine.calls[0].maxTokens).toBeLessThan(piEngine.WINDOW_FULL_MAX_TOKENS);
+    expect(engine.calls).toHaveLength(0); // 20k tokens do not fit in 8,192: the call is never sent to be cut by the engine
     expect(reply).toContain("context window");
     expect(reply).not.toMatch(/thinking/i);
     expect(events.some((e) => e.eventType === 'context_window_full')).toBe(true);

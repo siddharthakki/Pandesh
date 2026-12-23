@@ -620,17 +620,27 @@ export function buildJournalContext(db: CoreDatabase, scope: JournalScope, optio
 }
 
 /** The `recall_execution` tool: complete persisted records, only from this conversation and agent. */
-export function recallJournal(db: CoreDatabase, scope: JournalScope, query: string, options: { localModel: boolean; maxChars?: number }): { ok: boolean; text: string } {
+export function recallJournal(db: CoreDatabase, scope: JournalScope, query: string, options: { localModel: boolean; maxChars?: number; from?: number }): { ok: boolean; text: string } {
   const q = String(query ?? '').trim();
   if (!q) return { ok: false, text: 'Give a record id (tinv_…), an item id, or a file path.' };
   backfillConversationJournal(db, scope.conversationId);
   const entries = listConversationEntries(db, scope);
-  const matches = entries.filter((e) => e.invocationId === q || e.refs.some((r) => r.id === q || (r.kind === 'document' || r.kind === 'file') && path.basename(r.id).toLowerCase() === q.toLowerCase()) || e.artifactIds.includes(q));
+  // The start of a record id is enough: the record of a compacted turn (contextKeeper.ts) shows ids shortened.
+  const matches = entries.filter((e) => e.invocationId === q || (q.length >= 13 && q.startsWith('tinv_') && e.invocationId.startsWith(q)) || e.refs.some((r) => r.id === q || (r.kind === 'document' || r.kind === 'file') && path.basename(r.id).toLowerCase() === q.toLowerCase()) || e.artifactIds.includes(q));
   if (!matches.length) {
     const elsewhere = (() => { try { return db.get('SELECT 1 FROM tool_execution_journal WHERE invocationId = ? OR refsJson LIKE ? LIMIT 1', [q, `%${q}%`]); } catch { return null; } })();
     return { ok: false, text: elsewhere ? `NOT ACCESSIBLE: ${q} belongs to another conversation or agent. It cannot be used here.` : `No record of ${q} in this conversation.` };
   }
   const max = options.maxChars ?? 12_000;
+  const from = Math.max(0, Math.floor(Number(options.from) || 0));
+  if (from > 0) {
+    // The rest of one long result, from the place where the model's view of it was cut.
+    const e = matches[matches.length - 1];
+    if (e.sensitivity === 'private' && !options.localModel) return { ok: true, text: '[private result withheld from a non-local model]' };
+    if (from >= e.resultText.length) return { ok: false, text: `RECORD ${e.invocationId} has ${e.resultText.length} characters; there is nothing from ${from} on.` };
+    const end = Math.min(e.resultText.length, from + max - 200);
+    return { ok: true, text: `RECORD ${e.invocationId}: ${e.toolName}, characters ${from} to ${end} of ${e.resultText.length}${end < e.resultText.length ? ` (go on with "from": ${end})` : ' (the end)'}\n${e.resultText.slice(from, end)}` };
+  }
   const out = matches.slice(-4).map((e) => {
     const body = e.sensitivity === 'private' && !options.localModel ? '[private result withheld from a non-local model]' : e.resultText;
     return `RECORD ${e.invocationId}: ${e.toolName} ${e.status} at ${e.endedAt}\nargs: ${safeJson(e.args).slice(0, 600)}\nrefs: ${e.refs.map((r) => `${r.role} ${r.kind} ${r.id}`).join(', ') || 'none'}\nresult:\n${body}`;
