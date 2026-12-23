@@ -196,7 +196,7 @@ import { findSkills, proposeSkill, readBuiltinSkill } from '../platform/skills/s
 import { assessSkillText, formatAssessment } from '../platform/skills/skillCandidates';
 import { describeProviderReadiness } from './providerReadiness';
 import { sharedCloudCredentials } from './cloudCredentials';
-import { declinesToRead, observationCoversRequest } from './diskObservation';
+import { declinesToRead, NOT_COVERED_BY_A_READ, observationCoversRequest } from './diskObservation';
 import { announcesWorkStarting, asksAboutConversationTask, asksForDiskObservation, auditPromises, classifyStatusRequest, composeStatusAnswer, describeConversationTask, hasActiveWorker, hasRecentGmailWork, latestConversationTask, type StatusTopic } from './assistantStatus';
 import { notificationCapability } from '../domain/notificationOutbox';
 import { boundConversationContext, isExplicitResumeRequest, isSmallTalk, selectRelevantTask, LATEST_REQUEST_AUTHORITATIVE } from '../domain/conversationRelevance';
@@ -272,7 +272,7 @@ import { driveFileIdOf, googleDriveLinkIds } from './connectors/gwsDriveAdapter'
 import { taughtRoutinesFact, extractTaughtRoutine } from '../domain/taughtRoutines';
 import { aMissionIsRunning, buildMissionTools, lastMissionRefusal, LIST_START_REASK, LIST_TURN_FACT, onlyAsksBack, MISSION_START_REASK, missionNotStartedReply, missionOutcome, missionTurnFact, wantsBackgroundWork, wantsListWork } from './missionTools';
 import { asksForIndependentCheck, independentCheckBrief, reviewerReport, reviewerTookPart } from './independentCheck';
-import { drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
+import { asksForMemoryToo, drivesAsked, formatDiskSpace, isDiskSpaceRequest } from './directSystemAnswers';
 import { searchContent, findFiles } from './fastFiles';
 import { parseDirectFileRequest, directFileToolArgs, formatDirectAnswer } from './directFileRequest';
 import { resolveUserFolderAlias, userFolders, userFoldersLine } from '../platform/userFolders';
@@ -1829,7 +1829,7 @@ export class PiAgentEngine implements EngineAdapter {
         const outcome = await ctx.capabilities.dispatch('system_hardware_telemetry', {});
         if (outcome.outcome === 'executed' && outcome.toolInvocation.status === 'succeeded') {
           const evidence = outcome.toolInvocation.evidence as Record<string, unknown>;
-          const answer = formatDiskSpace(typeof evidence.output === 'string' ? evidence.output : JSON.stringify(evidence), drivesAsked(requestText));
+          const answer = formatDiskSpace(typeof evidence.output === 'string' ? evidence.output : JSON.stringify(evidence), drivesAsked(requestText), asksForMemoryToo(requestText));
           if (answer) return finishWithoutModel(answer, 'system_hardware_telemetry', 'Answered directly from a read-only system tool');
         }
       } catch (err: any) {
@@ -4393,7 +4393,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'get_briefing_data',
         label: 'get_briefing_data',
-        description: 'Build the daily briefing: top priorities ranked by importance (deadlines, security, money, replies awaited, promises, reminders), today\'s calendar with the next event, important email grouped by action, pending decisions, what can wait, and a housekeeping summary of old approvals, tasks, reminders and duplicate briefing schedules. Read-only; creates nothing. Pass detail=true when the user asks for more.',
+        description: 'Build the daily briefing ("my daily brief", "what is on today", "Tagesüberblick"): top priorities ranked by importance (deadlines, security, money, replies awaited, promises, reminders), today\'s calendar with the next event, important email grouped by action, pending decisions, what can wait, and a housekeeping summary of old approvals, tasks, reminders and duplicate briefing schedules. Read-only; creates nothing. Pass detail=true when the user asks for more.',
         parameters: { type: 'object', properties: { detail: { type: 'boolean', description: 'Expanded lists instead of the compact briefing.' } } },
         execute: async (_id: string, args: any) => ({ content: [{ type: 'text', text: await collectBriefingData(args?.detail === true) }] }),
       },
@@ -7547,7 +7547,7 @@ ${availableToolNames.has('capability_explain') ? `- "What can you do / can you s
     const hasBriefing = availableToolNames.has('get_briefing_data');
 
     const emailCalendarPromptSection = (hasGmail || hasCalendar || hasReminders || hasBriefing) ? `8. BRIEFINGS, REMINDERS, SCHEDULES, EMAIL & CALENDAR:
-${hasBriefing ? `- Daily briefing: call 'get_briefing_data' once and present what it returns as written (it already ranks by importance; do not re-rank or pad; detail=true for more). Do not dismiss, cancel or reschedule what the housekeeping lines mention unless the user asks.\n` : ''}${hasCalendar ? `- Calendar: say an event was created, changed or deleted only when the result says verified. To change or delete one, find its id with calendar_list_events first. For "when am I free" / "suggest slots" call calendar_check_availability once (suggestedSlots are already in the user's zone) and do not create anything. Reads that name no account cover every connected account; say which account each event is on, and name overlapping events for "conflicts" questions.\n` : ''}${hasGmail ? `- Email: use the gmail_* tools. Resolve relative dates ONLY with 'resolve_time' and pass its 'iso' (the clock is in the state block, not here, to keep the prompt cache stable). Quote 'receivedLocal'; report counts as the tool gives them (matched vs shown).
+${hasBriefing ? `- Daily briefing (also "daily brief", "my brief", "Tagesüberblick"): call 'get_briefing_data' once and present what it returns as written (it already ranks by importance; do not re-rank or pad; detail=true for more). Do not dismiss, cancel or reschedule what the housekeeping lines mention unless the user asks.\n` : ''}${hasCalendar ? `- Calendar: say an event was created, changed or deleted only when the result says verified. To change or delete one, find its id with calendar_list_events first. For "when am I free" / "suggest slots" call calendar_check_availability once (suggestedSlots are already in the user's zone) and do not create anything. Reads that name no account cover every connected account; say which account each event is on, and name overlapping events for "conflicts" questions.\n` : ''}${hasGmail ? `- Email: use the gmail_* tools. Resolve relative dates ONLY with 'resolve_time' and pass its 'iso' (the clock is in the state block, not here, to keep the prompt cache stable). Quote 'receivedLocal'; report counts as the tool gives them (matched vs shown).
 - Finding mail: search for the thing the user named (company, person, subject), as sender (from:name) and as keyword, not by date alone; if results miss, change the query before answering. For "all"/"every", follow nextPageToken and say if you stopped early. For every invoice or document in a set of mails use gmail_collect_documents with has:attachment in the query. There is no delete/trash tool; say so if asked.
 - Classifying mail (contracts, invoices, offers): read the thread ('gmail_read_thread') and attachment ('gmail_read_attachment') before calling anything confirmed; a subject, snippet or filename alone is a candidate. Say how many you read and how many you did not.\n` : ''}${hasReminders ? `- "Remind me..." -> 'create_reminder'. A recurrence or a request to do X at a time -> 'schedule_task' (durable). Set the schedule up ONCE and do not do X now unless the user also asks for it now. Confirm with the stored next run time.
 - "Remind me to follow up if they don't reply" -> 'create_commitment' (condition 'no_reply', thread id in relatedId); 'list_commitments' / 'update_commitment' manage them.\n` : ''}- A message starting with "[Scheduled task" runs unattended: do not call tools that need approval; produce the result directly.
@@ -10277,7 +10277,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (!observed) {
         const note = reads.length === 0
           ? 'nothing was read from the disk in this turn (no successful folder or file read), so the answer above was not observed and must not be trusted'
-          : `no successful read in this turn covered ${coverage.missing.map((m) => `"${m}"`).join(', ')}, so the answer above about it was not observed and must not be trusted`;
+          : `${NOT_COVERED_BY_A_READ} ${coverage.missing.map((m) => `"${m}"`).join(', ')}, so the answer above about it was not observed and must not be trusted`;
         finalReply += `\n\nCorrection: ${note}.`;
         deliverables = deliverables ?? { expected: [], missing: [], present: [] };
         deliverables.expected.push(note); deliverables.missing.push(note);

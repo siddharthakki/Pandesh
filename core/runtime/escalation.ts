@@ -15,6 +15,7 @@
  * Only local picks escalate: a cloud model the user picked is exact (it never silently falls back), and a stopped task
  * or one with a side effect already applied is never re-run.
  */
+import { NOT_COVERED_BY_A_READ } from './diskObservation';
 import type { CoreDatabase } from '../db/connection';
 import type { AttemptRecord } from '../shared/wireTypes';
 import { getAttempt, rerouteAttempt } from '../domain/attempts';
@@ -328,6 +329,9 @@ export function unfinishedTurnOf(db: CoreDatabase, attemptId: string, isMutating
   // went into the Workshop preview instead of the folder) is a model failure a stronger model may fix, when every step
   // that acted was a file in the workspace (nothing else is repeated).
   if (attempt.status === 'failed' && /^Partly done: still missing /.test(attempt.failureReason ?? '')) {
+    // Core's doubt whether the right place was read is no missing file: the answer stands with its note, and no other model is
+    // asked (2026-12-23: a right list of files went to a second model for 30 s and came back with the same doubt).
+    if (attempt.failureReason!.startsWith(`Partly done: still missing ${NOT_COVERED_BY_A_READ}`)) return null;
     const acted = db.all<{ toolName: string; status: string }>('SELECT toolName, status FROM tool_invocations WHERE attemptId = ?', [attemptId])
       .filter((r) => isMutatingTool(r.toolName) && r.status !== 'failed' && r.status !== 'cancelled').map((r) => r.toolName);
     if (!onlyWorkspaceFileSteps(acted)) return null;

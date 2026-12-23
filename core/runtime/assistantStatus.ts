@@ -5,6 +5,7 @@
  * These are the questions where a model's prose used to invent progress ("Batch 2 completed", "I will notify you").
  * Here every sentence comes from a database row, and anything that is not running is said not to be running.
  */
+import { asksAboutTheThing, asksForAnotherThing, wordsNotCovered } from './wholeRequest';
 import type { CoreDatabase } from '../db/connection';
 import { describeNotifications, notificationReport } from '../domain/notificationOutbox';
 import { pathTokens } from './fsMention';
@@ -97,7 +98,18 @@ export function classifyStatusRequest(text: string, hasRecentGmailWork = false):
   return classifyStatusWords(asked, hasRecentGmailWork);
 }
 
+/** What the list of reminders speaks to. Any other word ("friday", "overdue", "about the dentist") asks for a choice the list does not make. */
+const REMINDER_LIST_WORD = /^(?:reminders?|open|upcoming|pending|active|scheduled|set|saved|due|coming|up|next|today|tomorrow|week|soon|notif\w*|tasks?|jobs?|background|running)$/;
+
 function classifyStatusWords(t: string, hasRecentGmailWork: boolean): StatusTopic[] | null {
+  const topics = statusTopicsIn(t, hasRecentGmailWork);
+  // The recorded state is an answer only when it covers the whole request (wholeRequest.ts).
+  if (!topics || asksForAnotherThing(t, topics)) return null;
+  if (topics.includes('reminders') && (asksAboutTheThing(t) || /\bnext\s+week\b/i.test(t) || wordsNotCovered(t, REMINDER_LIST_WORD).length)) return null;
+  return topics.includes('notifications') && /\bdifferen(?:ce|t)\b|\bwhat(?:'s|\s+is)\s+an?\s+(?:\w+\s+)?notification\b/i.test(t) ? null : topics;
+}
+
+function statusTopicsIn(t: string, hasRecentGmailWork: boolean): StatusTopic[] | null {
   const topics: StatusTopic[] = [];
   const asksQuestion = /\?|\b(?:how|why|what|which|show|list|tell|explain|configur\w*|status|enabled|working|didn.?t|did not|never)\b/i.test(t);
   if (/\bnotif\w*\b/i.test(t) && asksQuestion && !/\b(?:send|create|write|draft)\b/i.test(t) && !(OTHER_PRODUCT.test(t) && !ABOUT_PANDESH.test(t))) topics.push('notifications');
@@ -203,9 +215,11 @@ function describeReminders(db: CoreDatabase, nowMs: number, request: string, tim
     `SELECT title, dueAt, status, timezone FROM everyday_reminders WHERE status = 'scheduled' ORDER BY dueAt LIMIT 50`,
   );
   const zoneOf = (r: { timezone: string | null }) => (r.timezone && isTimeZone(r.timezone) ? r.timezone : timeZone);
+  // "this week" is Monday to Sunday of the person's own calendar.
+  const lastDay = /\bthis\s+week\b/i.test(request) ? localDay(nowMs + (7 - (new Date(`${localDay(nowMs, timeZone)}T12:00:00Z`).getUTCDay() || 7)) * 24 * 3600_000, timeZone) : null;
   const day = /\btomorrow\b/i.test(request) ? localDay(nowMs + 24 * 3600_000, timeZone) : /\btoday\b/i.test(request) ? localDay(nowMs, timeZone) : null;
-  const shown = (day ? rows.filter((r) => Number.isFinite(Date.parse(r.dueAt)) && localDay(Date.parse(r.dueAt), timeZone) === day) : rows).slice(0, 10);
-  const when = day === null ? '' : /\btomorrow\b/i.test(request) ? ' due tomorrow' : ' due today';
+  const shown = (day ? rows.filter((r) => Number.isFinite(Date.parse(r.dueAt)) && localDay(Date.parse(r.dueAt), timeZone) === day) : lastDay ? rows.filter((r) => Number.isFinite(Date.parse(r.dueAt)) && localDay(Date.parse(r.dueAt), timeZone) <= lastDay) : rows).slice(0, 10);
+  const when = lastDay && day === null ? ' this week' : day === null ? '' : /\btomorrow\b/i.test(request) ? ' due tomorrow' : ' due today';
   // Reminders that went off in the last 24 h and were not marked done or cancelled are still the person's reminders:
   // "What reminders do I have?" right after one fired answered "none" (live REM1, Build 296). Not for "due tomorrow".
   const firedSince = new Date(nowMs - 24 * 3600_000).toISOString();

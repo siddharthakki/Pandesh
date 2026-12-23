@@ -36,6 +36,17 @@ export const DRAW_IN_APP = /\b(?:(?:open|in|using|with|into)\s+(?:ms\s*|microsof
 /** Volume, mute, brightness, media keys and "play music / a video" (core/runtime/windowsControls.ts). */
 export const CONTROLS_PATTERN = /\b(?:volume|un-?mute|mute|louder|quieter|softer|sound (?:up|down|off|on)|turn (?:it|the sound|the music) (?:up|down)|brightness|brighter|dimmer|dim (?:the|my) (?:screen|monitor|display)|(?:play|put on|start)\s+(?:(?:me|us)\s+)?(?:some|a|an|the|my|that|this)?\s*(?:music|songs?|tracks?|playlists?|albums?|videos?|podcasts?|radio|lo-?fi|mix)|play\b[^.?!]{0,60}\bon youtube|youtube\b[^.?!]{0,60}\bplay|(?:pause|resume|stop)\s+(?:the\s+)?(?:music|song|track|video|playback|podcast)|(?:next|previous|skip(?: this)?)\s+(?:song|track))\b/i;
 
+/**
+ * Every everyday name of the day's briefing, English and German. "My brief for the designer" and the German "Brief" (a letter) are
+ * texts, not the briefing.
+ */
+const BRIEFING_WORDS = new RegExp([
+  String.raw`\b(?:briefing|brief\s+me|(?:morning|evening)\s+(?:summary|update|brief|overview)|(?:daily|today'?s)\s+(?:brief|summary|overview|update)|what'?s\s+on\s+(?:today|my\s+day)|(?:how\s+does\s+my\s+day\s+look|what\s+does\s+my\s+day\s+look\s+like))\b`,
+  String.raw`\bmy\s+brief\b(?!\s+(?:about|on|from|to|by|with|and)\b|\s+for\s+(?!today\b|the\s+day\b|this\s+morning\b))`,
+  String.raw`\b(?:tages|morgen)(?:ü|ue)berblick\b|\btages(?:zusammenfassung|briefing|(?:ü|ue)bersicht)\b|(?:ü|ue)berblick\s+(?:ü|ue)ber\s+(?:den|meinen)\s+(?:heutigen\s+)?tag\b|\bwas\s+(?:steht|liegt)\s+(?:bei\s+mir\s+)?heute\s+(?:bei\s+mir\s+)?(?:alles\s+)?an\b|\bwie\s+sieht\s+mein\s+tag\s+(?:heute\s+)?aus\b`,
+].join('|'), 'i');
+const DAILY_BRIEF_NAME = /\bdaily\s+(?=(?:brief(?:ing)?|summary|overview|update)\b)/gi;
+
 export const TOOL_GROUPS: Record<string, ToolGroup> = {
   files_more: {
     short: 'other drives, duplicates, hashes, PDF merge',
@@ -177,7 +188,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   briefing: {
     short: 'daily briefing',
     purpose: 'the daily briefing: what is on today',
-    pattern: /\b(?:briefing|brief me|morning (?:summary|update)|what'?s on (?:today|my day)|daily summary)\b/i,
+    pattern: BRIEFING_WORDS,
   },
   printing: {
     short: 'printers and test pages',
@@ -415,6 +426,8 @@ export function groupsForText(text: string): Set<string> {
   if (!text) return groups;
   const asked = scrubMentions(text);
   for (const [group, spec] of Object.entries(TOOL_GROUPS)) if (spec.pattern.test(MENTION_SENSITIVE.has(group) ? asked : text)) groups.add(group);
+  // "daily" in "my daily brief" is the brief's name, not a Bot's routine: with the Bots offered the model asked for a Bot that was not there.
+  if (groups.has('briefing')) for (const g of ['bots', 'scheduling']) if (groups.has(g) && !TOOL_GROUPS[g].pattern.test(text.replace(DAILY_BRIEF_NAME, ' '))) groups.delete(g);
   if (asksWhatIsInFront(text)) groups.add('pc');
   // Any app installed here counts as "this PC", not only the ones the wording above names.
   if (appNamedForWork(text)) groups.add('pc');

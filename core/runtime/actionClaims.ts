@@ -500,6 +500,18 @@ export function isInstallCommand(command: unknown): boolean {
 /** The name a completed call supports claims under: run_checks with an install command also counts as an installation. */
 export const RUN_CHECKS_INSTALL = 'run_checks:install';
 
+/**
+ * "I created your packing checklist and saved it as list.pdf" is about a file, not about an entry in the to-do list. It stands when a
+ * tool that makes files succeeded and the reply names a file that is really there, in this sentence or in the next ("You can find it at ..."). A task as such ("the task
+ * 'Pay rent' … and saved notes.txt") is still a claim about the to-do list.
+ */
+function isListSavedAsFile(sentence: string, message: string, kind: string, succeededTools: readonly string[], fileExists: (file: string) => boolean): boolean {
+  const named = [...message.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ').matchAll(OUTPUT_FILE)].map((m) => m[0]);
+  return (kind === 'task' || kind === 'note') && named.some(fileExists)
+    && /\b(?:check-?lists?|(?:to-?dos?|tasks?)[\s-]+(?:check-?)?lists?|notes)\b/i.test(sentence) && !/\btasks?\b(?![\s-]+(?:check-?)?lists?\b)|\b(?:projects?|board|your\s+(?:to-?dos?|notes))\b/i.test(sentence)
+    && succeededTools.some((t) => /^(?:write_file|edit_file|copy_file|move_file|export_document_pdf|create_office_document)$/.test(t));
+}
+
 export const KEPT_IN_CHAT = 'I have this in our conversation; I did not save it to memory.';
 
 export function withholdUnsupportedActionClaims(message: string, succeededTools: readonly string[], options: ActionClaimOptions = {}): ActionClaimResult {
@@ -523,7 +535,7 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
         }
       }
       const category = unsupportedActionClaim(sentence, succeededTools, options);
-      if (!category) return sentence;
+      if (!category || (options.fileExists && isListSavedAsFile(sentence, message, category.kind, succeededTools, options.fileExists))) return sentence;
       changed = true;
       // Nobody asked for a memory change: the wrong claim is put right in a few words ("Keep these details in mind" for a trip,
       // answered "I have updated your preferences", became two notices and nothing else, 22 Dec 2026).

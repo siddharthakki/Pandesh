@@ -96,6 +96,17 @@ export function coversRequest(objective: string, stored: string, extraStop: Read
 }
 
 /**
+ * The request does not say what the reminders should say; it points at where that stands: "a reminder for each action item", "for
+ * the deadlines in notes.txt", "remind me of all of them". Then the person's words cannot be held against the stored title
+ * (2026-12-23: two reminders set right from a file were reported as NOT DONE); the time is still checked.
+ */
+function contentIsElsewhere(sentence: string): boolean {
+  const after = /\b(?:remind(?:er)?s?|remind\s+me)\b([\s\S]*)$/i.exec(sentence)?.[1] ?? '';
+  return /^\s*(?:me\s+)?(?:\w+\s+){0,2}?(?:for|of|about|on|from|to\s+(?:match|cover))\s+(?:(?:each|every|all|both|any)\b|(?:them|these|those|it)\b)/i.test(after)
+    || /^\s*(?:me\s+)?(?:\w+\s+){0,2}?(?:for|of|about|from)\s+(?!to\b)[^.!?]*?\b(?:in|from|listed|mentioned)\s+(?:\S*(?:[\\/]\S|\.[a-z]{2,5}\b)|(?:the|that|this|my)\s+(?:file|list|notes?|e-?mail|mail|document|pdf|page|table|minutes)\b)/i.test(after);
+}
+
+/**
  * What a reminder request asks to be reminded of: its sentence, without the time words. Null when the request names no reminder.
  * Build 257: when the sentence says what to be reminded of with "to <task>" after the reminder words ("Remind me tomorrow at 9
  * to call the dentist", "Check my reminders, then add one for today at 6 pm to water the plants"), the subject is that task,
@@ -104,6 +115,7 @@ export function coversRequest(objective: string, stored: string, extraStop: Read
 export function reminderSubject(requestText: string): string | null {
   const sentence = withoutPastedData(String(requestText ?? '')).split(/(?<=[.!?])\s+|\n+/).find((s) => /\bremind|\breminder/i.test(s));
   if (!sentence) return null;
+  if (contentIsElsewhere(sentence)) return null;
   // A negation right before "to" ("remind me … not to call") stays part of the task, so the polarity check still sees it.
   const m = /\b(?:remind(?:er)?s?|one)\b.*?\b((?:not|never)\s+)?to\s+(.+)$/i.exec(sentence);
   const task = m ? `${m[1] ?? ''}${m[2]}` : '';

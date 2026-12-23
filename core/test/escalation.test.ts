@@ -258,6 +258,12 @@ describe('maybeEscalate', () => {
     expect(await maybeEscalate(outward, sent)).toBeUndefined();
   });
 
+  it('a doubt whether the right folder was read is no missing file: no other model is asked', async () => {
+    const first = submit('Which files are in the bills folder?', 'ollama', 'hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
+    db.run(`UPDATE attempts SET status = 'failed', failureReason = 'Partly done: still missing no successful read in this turn covered "bills", so the answer above about it was not observed and must not be trusted' WHERE id = ?`, [first]);
+    expect(await maybeEscalate(deps(), first)).toBeUndefined();
+  });
+
   it('replays the widget chat: gemma 12B built nothing → gemma 26B → qwen3.8 (approved order) → honest report', async () => {
     const first = submit('Go ahead and build it. I want a working widget please');
     tool(first, 'update_task_outcome'); tool(first, 'navigate_to'); tool(first, 'web_research'); tool(first, 'web_research');

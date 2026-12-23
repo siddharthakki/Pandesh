@@ -15,6 +15,19 @@ import { pathTokens } from './fsMention';
 const norm = (p: string): string => path.posix.normalize(p.replace(/\\/g, '/')).replace(/\/+$/, '').toLowerCase();
 const STOP = /^(?:the|a|an|my|this|that|your|its|any|each|every|same|other|root|sub|parent|current|whole|entire)$/i;
 
+/** How Core's note about a read of another place begins. escalation.ts knows it: a doubt about what was read is no missing file. */
+export const NOT_COVERED_BY_A_READ = 'no successful read in this turn covered';
+
+/** A whole path as written: a drive, a share or the root, up to a space (or its closing quote). */
+const WRITTEN_PATH = String.raw`(?:"(?:[A-Za-z]:[\\/]|\\\\|~?/)[^"\n]+"|(?:[A-Za-z]:[\\/]|\\\\|~?/)[^\s"']+)`;
+/** "that <word> folder D:\\...", "D:\\..., my <word> folder": the word describes the path written next to it and is no second place. */
+function describesWrittenPath(t: string, start: number, end: number, name: string): boolean {
+  if (new RegExp(String.raw`^\s*(?:[,:(–-]\s*)?(?:(?:at|under|which\s+is|unter|bei)\s+)?${WRITTEN_PATH}`).test(t.slice(end))) return true;
+  if (new RegExp(String.raw`${WRITTEN_PATH}\s*[,(–-]\s*(?:(?:the|my|our|that|this|mein|dem|der)\s+)?$`, 'i').test(t.slice(0, start))) return true;
+  // Or it is a word of that path ("the everyday folder in D:\\x\\everyday-box").
+  return [...t.matchAll(new RegExp(WRITTEN_PATH, 'g'))].some((m) => norm(m[0].replace(/^"|"$/g, '')).split('/').some((seg) => seg.split(/[^\p{L}\p{N}]+/u).includes(name.toLowerCase())));
+}
+
 /** Folder or file names the request points at: path tokens, "the X folder", "folder X", "im Ordner X", file names. */
 export function namedDiskTargets(text: string): string[] {
   const t = String(text || '').replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, ' ') // URLs are not local paths
@@ -23,10 +36,10 @@ export function namedDiskTargets(text: string): string[] {
   const found = new Set<string>();
   const add = (s: string | undefined) => { const n = norm(String(s ?? '').replace(/^["'`]+|["'`?.,;:!]+$/g, '')); if (n && n.length > 1 && n !== '.' && !/^[a-z]{1,3}\/[a-z]{1,3}$/.test(n)) found.add(n); }; // "l/h", "km/h", "m/s" are units, not folders
   for (const p of pathTokens(t)) add(p);
-  for (const m of t.matchAll(/\b([\w.-]+)\s+(?:folder|directory|dir)\b/gi)) if (!STOP.test(m[1])) add(m[1]);
+  for (const m of t.matchAll(/\b([\w.-]+)\s+(?:folder|directory|dir|ordner|verzeichnis)\b/gi)) if (!STOP.test(m[1]) && !/^(?:im|in|den|dem|der|das|ein|einen|einem|mein|meinen|meinem|dieser|diesen|diesem|jeder|jeden|jedem|zum|vom|am)$/i.test(m[1]) && !describesWrittenPath(t, m.index ?? 0, (m.index ?? 0) + m[0].length, m[1])) add(m[1]);
   // "folder inbox" names a folder; "this folder mention ..." does not (a determiner before "folder" means the word after it is the sentence going on).
-  for (const m of t.matchAll(/(?<!\b(?:this|that|my|your|each|every|same|other|any|whole|entire)\s)\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(?!(?:and|or|that|which|is|are|with|in|on|of|for|could|would|should|can|may|might|will|does|do|did|has|have|had|contains?|mentions?|holds?|looks?|seems?|exists?|include[sd]?|matches?)\b)([\w.-]+)/gi)) if (!STOP.test(m[1])) add(m[1]);
-  for (const m of t.matchAll(/\b(?:ordner|verzeichnis\w*)\s+([\w.-]+)/gi)) add(m[1]);
+  for (const m of t.matchAll(/(?<!\b(?:this|that|my|your|each|every|same|other|any|whole|entire)\s)\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?(?!(?:and|or|that|which|is|are|with|in|on|at|under|of|for|could|would|should|can|may|might|will|does|do|did|has|have|had|contains?|mentions?|holds?|looks?|seems?|exists?|include[sd]?|matches?)\b)([\w.-]+)/gi)) if (!STOP.test(m[1])) add(m[1]);
+  for (const m of t.matchAll(/\b(?:ordner|verzeichnis\w*)\s+(?:namens\s+)?(?!(?:und|oder|sind|ist|liegt|liegen|drin|dort|hier|mit|von|auf|unter|bei|in|im|an|hat|enthält)\b)([\w.-]+)/gi)) add(m[1]);
   for (const m of t.matchAll(/\b[\w-]+\.(?:txt|csv|tsv|json|md|pdf|docx?|xlsx?|pptx?|log|ts|tsx|js|mjs|py|html?|zip|eml|msg|png|jpe?g|yaml|yml|xml|ini)\b/gi)) { if (/^\s+(?:lts|v?\d+(?:\.\d+)*|versions?|releases?|runtime|framework|library)\b/i.test(t.slice((m.index ?? 0) + m[0].length))) continue; add(m[0]); }
   const all = [...found];
   // A name that is only the tail of a longer named path ("inbox" in "rw/inbox", "b.txt" in "a/b.txt") adds nothing.
