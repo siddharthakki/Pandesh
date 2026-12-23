@@ -117,7 +117,7 @@ interface Admitted { call: PipelineCall; changed: boolean; notes: string[]; runs
 export class ToolPipeline {
   private readonly raw = new Map<string, PipelineTool['execute']>();
   private readonly admitted = new Map<string, Admitted>();
-  private readonly own = new Set<string>();
+  private readonly own = new Map<string, boolean>();
   private serial = 0;
   constructor(private readonly tools: () => readonly PipelineTool[], private readonly host: PipelineHost) {}
 
@@ -177,11 +177,11 @@ export class ToolPipeline {
   settled(id: string): { call: PipelineCall; notes: readonly string[] } | null { return this.admitted.get(id) ?? null; }
 
   /** Core's own call of a tool: the same form and check and the same stop, without the rules about what the model wants. */
-  async core(toolName: string, args: Args, reason: string): Promise<any> {
+  async core(toolName: string, args: Args, reason: string, options: { /** One item of a call that is counted already. */ partOfACall?: boolean } = {}): Promise<any> {
     const tool = this.tools().find((t) => t.name === toolName);
     if (!tool) return failed(`the ${toolName} tool is not available`);
     const id = `core_${reason}_${++this.serial}`;
-    this.own.add(id);
+    this.own.set(id, options.partOfACall === true);
     try {
       const formed = normalizeArguments(tool, args).args as Args;
       const problem = this.check({ tool: toolName, args: formed });
@@ -210,7 +210,7 @@ export class ToolPipeline {
     if (call) call.runs += 1;
     const run = this.raw.get(settled.tool);
     if (!run) return failed(`NOT DONE: ${settled.tool} is not available.`);
-    this.host.started(settled.tool);
+    if (!this.own.get(id)) this.host.started(settled.tool);
     return run(id, settled.args, ...rest);
   }
 }

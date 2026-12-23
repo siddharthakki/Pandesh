@@ -28,7 +28,7 @@ function withStranger(tool: string, schema: Schema): Array<{ at: string; args: R
     if (s.items) visit(s.items, `${at}[]`, (v) => wrap([v]));
     const nested = new Map(Object.entries(s.properties ?? {}));
     // The parts only a shape knows ("slides[].blocks[]").
-    for (const [p] of shapes) { const rest = at ? (p.startsWith(`${at}.`) ? p.slice(at.length + 1) : null) : p; const key = rest?.match(/^[^.[]+/)?.[0]; if (key && !nested.has(key)) nested.set(key, rest!.startsWith(`${key}[]`) ? { type: 'array', items: { type: 'object' } } : { type: 'object' }); }
+    if (at) for (const [p] of shapes) { const rest = at ? (p.startsWith(`${at}.`) ? p.slice(at.length + 1) : null) : p; const key = rest?.match(/^[^.[]+/)?.[0]; if (key && !nested.has(key)) nested.set(key, rest!.startsWith(`${key}[]`) ? { type: 'array', items: { type: 'object' } } : { type: 'object' }); }
     for (const [k, v] of nested) visit(v, at ? `${at}.${k}` : k, (x) => wrap({ [k]: x }));
   };
   visit(schema, '', (v) => v as Record<string, unknown>);
@@ -47,11 +47,11 @@ describe('no argument of any tool is ignored without a word', () => {
     // A part whose fields nobody named would swallow anything: name them in toolShapes.ts.
     expect(tools.flatMap((t) => openParts(t.name, t.parameters).map((at) => `${t.name}: ${at}`))).toEqual([]);
     const silent: string[] = []; let tried = 0;
-    const pipeline = new ToolPipeline(() => tools, { halted: () => null, started: () => undefined, note: () => undefined });
+    // One pipeline each: the workspace capability and the chat both have a read_file.
     for (const tool of tools) for (const { at, args } of withStranger(tool.name, tool.parameters as Schema)) {
       tried += 1;
       const notes: string[] = [];
-      const said = `${pipeline.check({ tool: tool.name, args }, notes) ?? ''} ${notes.join(' ')}`;
+      const said = `${new ToolPipeline(() => [tool], { halted: () => null, started: () => undefined, note: () => undefined }).check({ tool: tool.name, args }, notes) ?? ''} ${notes.join(' ')}`;
       if (!said.includes('stranger_field')) silent.push(`${tool.name}: ${at || 'top'}`);
     }
     expect(silent).toEqual([]);

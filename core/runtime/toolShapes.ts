@@ -44,7 +44,7 @@ export const TOOL_SHAPES: Readonly<Record<string, Readonly<Record<string, Fields
   wish_order: { brief: ['businessName', 'tagline', 'area', 'highlights', 'about', 'services', 'hours', 'address', 'phone', 'email', 'accent', 'language', 'impressum', 'privacyPolicy'], 'brief.impressum': ['name', 'address', 'phone', 'email', 'extra'] },
 };
 
-interface Schema { type?: unknown; properties?: Record<string, Schema>; items?: Schema; anyOf?: Schema[]; oneOf?: Schema[]; allOf?: Schema[]; enum?: unknown[] }
+interface Schema { additionalProperties?: unknown; type?: unknown; properties?: Record<string, Schema>; items?: Schema; anyOf?: Schema[]; oneOf?: Schema[]; allOf?: Schema[]; enum?: unknown[] }
 export interface UnknownField { path: string; field: string; known: string[] }
 
 const isObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -56,6 +56,8 @@ const fold = (s: string): string => s.toLowerCase().replace(/[^a-z0-9]/g, '');
 function knownAt(tool: string, schema: Schema | undefined, at: string): Fields | null {
   const shape = TOOL_SHAPES[tool]?.[at];
   if (typeof shape === 'string') return shape;
+  // A schema that says "and anything else" says nothing about the rest.
+  if (!shape && variants(schema).some((s) => s.additionalProperties === true)) return null;
   const declared = variants(schema).flatMap((s) => Object.keys(s.properties ?? {}));
   return shape || declared.length || at === '' ? [...new Set([...declared, ...(shape ?? [])])] : null;
 }
@@ -89,7 +91,7 @@ export function openParts(tool: string, parameters: unknown): string[] {
     if (!schema) return;
     for (const v of [...(schema.anyOf ?? []), ...(schema.oneOf ?? []), ...(schema.allOf ?? [])]) walk(v, at);
     if (schema.items) walk(schema.items, `${at}[]`);
-    if ((schema.type === 'object' || schema.properties) && at && knownAt(tool, schema, at) === null) open.push(at);
+    if ((schema.type === 'object' || schema.properties) && knownAt(tool, schema, at) === null) open.push(at || 'top');
     for (const [k, v] of Object.entries(schema.properties ?? {})) walk(v, at ? `${at}.${k}` : k);
   };
   walk(parameters as Schema, '');

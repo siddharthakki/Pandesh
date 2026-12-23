@@ -5,6 +5,8 @@
  *
  * First the rule (pure), then the production path (piHarness: real executor and engine, scripted model).
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { argumentsWereTheProblem, expectedParametersHint, repairAssistantToolCalls, repairParameterName } from '../runtime/toolCallRepair';
 import { afterToolResult, createPiHarness, fakeCapability, sequence, OFFER_FAKE_TOOLS, type FakeCapability, type PiHarness, type TurnRecord } from './support/piHarness';
@@ -233,13 +235,13 @@ describe('on the production path', () => {
     h = await createPiHarness({ files: { 'a.txt': 'x' }, script: sequence([{ tool: { name: 'read_file', args: { document: 'a.txt' } } }, { text: 'I could not read it.' }]) });
     const turn = await h.run('Read a.txt in the project folder');
     const [result] = toolResults(turn);
-    expect(result).toMatch(/^Error: filePath is required\nExpected parameters: filePath, startLine, endLine, files\. Not a parameter of this tool: document\.$/);
+    expect(result).toMatch(/^Error: filePath is required\n[\s\S]*"document" was not used: it is no field here; the fields here are filePath, startLine, endLine, files/);
     expect(repairs(turn)).toHaveLength(0);
   }, 60_000);
 
   it('a card the person rejected gets no parameters line, even when the call carried a key the tool does not have', async () => {
     const cap = fileCapability();
-    h = await createPiHarness({ capabilities: [cap], answer: 'reject', script: sequence([OFFER_FAKE_TOOLS, { tool: { name: 'fake_save', args: { filePath: 'notes.txt', content: 'hello', mode: 'append' } } }, { text: 'You declined it.' }]) });
+    h = await createPiHarness({ capabilities: [cap], answer: 'reject', script: sequence([OFFER_FAKE_TOOLS, { tool: { name: 'fake_save', args: { filePath: 'notes.txt', content: 'hello', comment: 'as asked' } } }, { text: 'You declined it.' }]) });
     const turn = await h.run('Save the note hello as notes.txt');
     expect(turn.approvals.map((a) => `${a.toolName}:${a.resolution}`)).toEqual(['fake_save:rejected']);
     expect(cap.calls).toHaveLength(0);
@@ -250,7 +252,7 @@ describe('on the production path', () => {
   }, 60_000);
 
   it('Plan Only gets no parameters line either', async () => {
-    h = await createPiHarness({ script: sequence([{ tool: { name: 'write_file', args: { filePath: 'notes.txt', content: 'hello', mode: 'append' } } }, { text: 'Not in Plan Only.' }]) });
+    h = await createPiHarness({ script: sequence([{ tool: { name: 'write_file', args: { filePath: 'notes.txt', content: 'hello', comment: 'as asked' } } }, { text: 'Not in Plan Only.' }]) });
     const { createConversation } = await import('../domain/conversations');
     const { setConversationPermissionMode } = await import('../domain/permissionModes');
     const conv = createConversation(h.db, { mode: 'baat_kar', actor: 'user' });
@@ -259,6 +261,15 @@ describe('on the production path', () => {
     expect(toolResults(turn)[0]).toMatch(/Plan Only/);
     expect(toolResults(turn)[0]).not.toContain('Expected parameters');
     expect(h.workspaceFiles()).toEqual([]);
+  }, 60_000);
+
+  // It used to be written as a new text over the old one: "append" was dropped without a word.
+  it('"mode: append" on write_file is not dropped: nothing is written, and the model is told', async () => {
+    h = await createPiHarness({ files: { 'notes.txt': 'old' }, script: sequence([{ tool: { name: 'write_file', args: { filePath: 'notes.txt', content: 'hello', mode: 'append' } } }, { text: 'I will read it first.' }]) });
+    const turn = await h.run('Add hello to notes.txt in the project folder');
+    expect(toolResults(turn)[0]).toMatch(/^NOT DONE: "mode": this tool has no such field here/);
+    expect(turn.approvals).toHaveLength(0);
+    expect(fs.readFileSync(path.join(h.workspace, 'notes.txt'), 'utf8')).toBe('old');
   }, 60_000);
 
   it('a call that fails for another reason is left as it was', async () => {

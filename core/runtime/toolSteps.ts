@@ -119,11 +119,14 @@ export class StepSheet {
    * Begins a call, or goes on with the one that broke off. It goes on when the new call begins with every step that is
    * already done and has more to do: that is the same call sent again, also with the step that failed put right.
    */
-  static open(store: StepStore, call: StepCall, steps: readonly StepSpec[]): StepSheet {
+  static open(store: StepStore, call: StepCall, steps: readonly StepSpec[], options: { /** The steps do not build on each other: each one counts by itself, in any order. */ independent?: boolean } = {}): StepSheet {
     const ids = steps.map((s) => digest(s.key));
     const last = steps.length <= MAX_RECORDED_STEPS ? store.unfinished(call) : null;
     const before = new Map<number, RecordedStep>();
-    if (last) {
+    if (last && options.independent) {
+      const known = new Map(last.steps.filter((s) => s.state === 'done' || s.state === 'unknown').map((s) => [s.id, s]));
+      ids.forEach((id, i) => { const s = known.get(id); if (s) before.set(i, s); });
+    } else if (last) {
       let settled = 0;
       while (settled < last.steps.length && (last.steps[settled].state === 'done' || last.steps[settled].state === 'unknown')) settled += 1;
       const open = last.steps.length > settled || last.steps.some((s) => s.state === 'unknown');
@@ -173,6 +176,9 @@ export class StepSheet {
     this.cause = end.why; this.next = end.next;
     this.write(i, state, end.why);
   }
+
+  /** Why the open steps were not begun (a "no" on the card, a stop). */
+  blocked(cause: string, next?: string): void { this.cause = cause; this.next = next; }
 
   /** Ends the call and gives its report. Steps not begun are open. */
   close(): StepReport {

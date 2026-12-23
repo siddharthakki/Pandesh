@@ -254,7 +254,7 @@ export const BASE_TOOLS = new Set([
   'update_plan',
   'list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'open_local_file', 'open_in_my_browser',
   // Everyday tasks 2026-11-24: renaming a file and opening an app had no tool at all. Two small definitions.
-  'move_file', 'copy_file', 'open_app',
+  'move_file', 'copy_file', 'delete_file', 'open_app',
   // Challenge (Project Birch): "When and where is the Project Birch review?" in a new chat searched files and said
   // nothing was known, because recall was only offered when the request said "remember"/"memory". Read-only.
   'memory_recall',
@@ -570,7 +570,7 @@ export function hiddenGroups(allNames: readonly string[], offered: ReadonlySet<s
 }
 
 /** Base tools for files. They are in no group, so once a message was taken for plain talk, request_tools could not bring them back. */
-const BASE_FILE_TOOLS = new Set(['list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'open_local_file', 'move_file', 'copy_file']);
+const BASE_FILE_TOOLS = new Set(['list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'find_files', 'open_local_file', 'move_file', 'copy_file', 'delete_file']);
 
 export function toolsInGroups(allNames: readonly string[], groups: readonly string[], capabilities?: ReadonlyMap<string, CapabilityMark>): string[] {
   const wanted = new Set(groups);

@@ -7,6 +7,7 @@ export const APPROVAL_TOOL_PHRASE: Record<string, string> = {
   write_file: 'write a file',
   move_file: 'rename or move a file',
   copy_file: 'copy a file',
+  delete_file: 'delete a file (to the recycle bin)',
   pdf_merge: 'merge PDFs into a new PDF',
   pdf_extract_pages: 'copy pages of a PDF into a new PDF',
   pdf_annotate: 'highlight or add a note in a copy of a PDF',

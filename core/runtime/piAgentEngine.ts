@@ -91,7 +91,7 @@ import { getMemoryLearningPolicy } from '../domain/memoryLearning';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
-import { describeFileMove, isInvalidWindowsFileName, performFileCopy, performFileMove, planFileMove } from './fileMove';
+import { isInvalidWindowsFileName } from './fileMove';
 import { applyExistingTextStyle, readExistingTextStyle, writeTextFileAtomic } from './fileWriteStyle';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
@@ -162,7 +162,7 @@ import { finalizeTaskOutcome, ensureTaskOutcome, listTaskOutcomes, objectiveFrom
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { freePandeshModelsOnOtherEngines, GPU_WAIT_MS, noteUnloadedByPandesh, olderRunningAttemptExists, otherLiveAttemptExists, otherModelResident, otherRunningAttemptExists, parkedReleaseDecision } from './inference/engineHandover';
 import { isInspectionOrAdvisoryOnly, conditionalMutationDirective } from '../domain/actionIntent';
-import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy, verifyFileMove, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
+import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileWrite, verifyMemoryWrite, verifyNote, verifyReminder } from './callVerifiers';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
@@ -170,6 +170,10 @@ import { withholdRecalcClaims } from './sheetRecalc';
 import { findLeftovers, namePlaces, onlyOneThatFits, replacedValues, type Leftover } from './folderLook';
 import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut, withholdOutwardClaims } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
+import { batchProblem, type BatchTool } from './fileBatch';
+import { FileActions } from './fileActions';
+import { recycleFile } from './recycleBin';
+import { DbStepStore } from './toolSteps';
 import { UNNAMED_CALL } from './unreadableCall';
 import { decide, resultText, ToolPipeline } from './toolPipeline';
 import { CallMemory, resultFingerprint, TOOL_POLICIES, type TurnFacts } from './toolPolicies';
@@ -2179,13 +2183,13 @@ export class PiAgentEngine implements EngineAdapter {
      * Core runs the real read_file tool (same authorization, credential refusal and redaction) on documents the model
      * skipped, recorded as tool invocations, so the completeness check is tool execution, not a model saying it checked.
      */
-    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files' | 'drive_read_file' | InstantTool, args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
+    async function coreRunTool(toolName: 'read_file' | 'list_directory' | 'run_checks' | 'delegate_to_agent' | 'search_content' | 'find_files' | 'drive_read_file' | BatchTool | InstantTool, args: Record<string, unknown>, initiatedBy = 'core_evidence_completeness'): Promise<{ ok: boolean; text: string }> {
       const tool = tools.find((t) => t.name === toolName);
       if (!tool || signal?.aborted) return { ok: false, text: `the ${toolName} tool is not available` };
       let invId: string | undefined;
       try { mutateWithBroadcast(db, broadcaster, () => { invId = startToolInvocation(db, { attemptId, toolName, argsSummary: args, actor })?.id; }); } catch {}
       let result: any;
-      try { result = await pipeline.core(toolName, args, initiatedBy); } catch (err: any) { result = { content: [{ type: 'text', text: `Error: ${err?.message ?? String(err)}` }], isError: true }; }
+      try { result = await pipeline.core(toolName, args, initiatedBy, { partOfACall: initiatedBy === 'list_of_files' }); } catch (err: any) { result = { content: [{ type: 'text', text: `Error: ${err?.message ?? String(err)}` }], isError: true }; }
       const text = String(result?.content?.[0]?.text ?? '');
       const ok = !result?.isError;
       if (invId) {
@@ -2257,6 +2261,24 @@ export class PiAgentEngine implements EngineAdapter {
       // Counted before the tool runs, so parallel calls and Core's own cannot pass the limit.
       started: () => { toolExecutions += 1; },
       note: (event, metadata) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, metadata, actor),
+    });
+    /** move_file, copy_file, delete_file: for one file or a list, with one card (fileActions.ts). */
+    const fileActions = new FileActions({
+      workspace: selectedWorkspace || null, requestText, anywhere: () => fullAccessNow(),
+      planOnly: () => frozenPermissionFor(db, [attemptId]).mode === 'plan', readOnly: () => frozenWorkspaceAccess(db, [attemptId]) === 'read',
+      authorized: (p) => isPathAuthorized(p), fullAccess: (toolName, args) => fullAccessCovers({ toolName, arguments: args }),
+      protectedReason: (p) => protectedWriteReason(p) ?? (isCredentialFilePath(p) ? 'credential files are not authorized' : null),
+      fingerprint: (p) => fileFingerprint(p),
+      covered: (summary) => decidePermission(db, { attemptIds: [attemptId], toolName: String(summary.toolName), arguments: summary, mutating: true, workspaceRoot: selectedWorkspace || null, localModelTurn: turnIsLocal(), publicWeb: null }).decision === 'auto_authorize',
+      approve: async (summary, mustAsk) => {
+        const o = await requestToolApproval(summary, undefined, { mustAsk });
+        return o.outcome === 'approved' || o.outcome === 'rejected' ? o : { outcome: o.outcome, why: o.outcome === 'timed_out' ? unansweredEnding(o.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created' };
+      },
+      note: (event, metadata) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, metadata, actor),
+      receipt: (kind, from, to) => (ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind, from, to })?.id ?? null : null),
+      moved: (to) => { movedThisTurn.push(to); }, verified: (v, plan) => sortWatch.done(v, plan), recycle: (file) => recycleFile(file),
+      steps: () => new DbStepStore(db, [attemptId, ...predecessorChain(db, attemptId)]), stopped: () => cancelRequestedNow(),
+      single: (toolName, item) => coreRunTool(toolName, item as Record<string, unknown>, 'list_of_files'),
     });
     const turnFacts = (): TurnFacts => ({
       db, attemptId, requestText, workspace: selectedWorkspace ?? null, calls: toolCallsRecorded, has: (name) => tools.some((t) => t.name === name),
@@ -2679,7 +2701,7 @@ export class PiAgentEngine implements EngineAdapter {
       const output = args?.outputFolder ? within(args.outputFolder) : source;
       return source && output ? { source, output } : null;
     }
-    async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean } = {}): Promise<ToolApprovalOutcome> {
+    async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean; /** Only the person answers this card (a delete, a list with something no permission covers). */ mustAsk?: boolean } = {}): Promise<ToolApprovalOutcome> {
       // Auto: a standing authorization in force when this turn started may cover this exact action. Core decides from
       // the actual tool and arguments; the approval is recorded as Core's, never as a person's click.
       const toolName = String(summary.toolName ?? '');
@@ -2723,7 +2745,7 @@ export class PiAgentEngine implements EngineAdapter {
       // The second opinion above can take seconds: Full Access switched off meanwhile no longer counts.
       if (permission.category === 'full_access') { const again = decide(); if (!sameAuthority(permission, again)) permission = again; }
       const granted = permission;
-      if (permission.decision === 'auto_authorize' && !escalated) {
+      if (permission.decision === 'auto_authorize' && !escalated && !opts.mustAsk) {
         let autoApprovalId: string | undefined;
         let vetoed = false;
         try {
@@ -5205,107 +5227,48 @@ export class PiAgentEngine implements EngineAdapter {
         // Everyday tasks 2026-11-24: "Rename draft.txt to final.txt" had no tool; the model wrote a junk final.txt instead.
         name: 'move_file',
         label: 'move_file',
-        description: 'Rename a file, or move it to another folder, inside the selected folder. Use it for "rename X to Y" and "move X into Z"; never use write_file for that. It creates the destination folder when it does not exist yet, so no separate "create folder" step is needed. It never overwrites (the new name must be free), the file\'s contents are untouched, and the user approves each one. One file per call; not for folders.',
+        description: 'Rename a file, or move it to another folder, inside the selected folder; several files in ONE call with items. Use it for "rename X to Y" and "move X into Z"; never use write_file for that. It creates the destination folder when it does not exist yet, so no separate "create folder" step is needed. It never overwrites (the new name must be free), the file\'s contents are untouched, and the user approves it. One file per call; not for folders.',
         parameters: {
           type: 'object',
           properties: {
             from: { type: 'string', description: 'The existing file, relative to the selected folder or its absolute path inside it.' },
             to: { type: 'string', description: 'The new name (e.g. final.txt: stays in the same folder), or a place inside the selected folder (e.g. archive/final.txt, or archive/ to keep the name).' },
+            items: { type: 'array', description: 'Several files in ONE call instead of the fields above, e.g. [{"from": "a.txt", "to": "archive/"}, {"from": "b.txt", "to": "archive/"}]. One card for all; each file is checked and reported.', items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
           },
-          required: ['from', 'to'],
         },
-        execute: async (_id: string, args: any) => {
-          const plan = planFileMove({ from: args?.from, to: args?.to, workspaceRoot: selectedWorkspace || null, anywhere: fullAccessNow() });
-          const refuse = (text: string, reason: string) => {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_move_refused', { from: String(args?.from ?? ''), to: String(args?.to ?? ''), reason }, actor);
-            return { content: [{ type: 'text', text }], details: { success: false, error: reason }, isError: true };
-          };
-          if (!plan.ok) return refuse(plan.text, plan.reason);
-          if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return refuse('NOT DONE (Plan Only mode): move_file would change something, so nothing was renamed or moved. Describe this step in the plan instead.', 'Plan Only');
-          if (frozenWorkspaceAccess(db, [attemptId]) === 'read') return refuse('NOT DONE (read-only folder): the user let Pandesh read this folder but not change it, so nothing was renamed or moved. The user can allow changes and ask again.', 'read-only folder');
-          // Where the paths really land (a junction inside the folder that points elsewhere is not the folder).
-          if ((!isPathAuthorized(plan.from) || !isPathAuthorized(path.dirname(plan.to))) && !fullAccessCovers({ toolName: 'move_file', arguments: { from: plan.from, to: plan.to } })) return refuse('NOT MOVED: the file or its new place is outside the authorized folder. Nothing was changed.', 'outside every authorized folder');
-          for (const p of [plan.from, plan.to]) {
-            const protectedReason = protectedWriteReason(p) ?? (isCredentialFilePath(p) ? 'credential files are not authorized' : null);
-            if (protectedReason) return refuse(`NOT MOVED: "${workspaceRelative(p) ?? path.basename(p)}" cannot be renamed or moved: ${protectedReason}. Nothing was changed.`, protectedReason);
-          }
-          const what = describeFileMove(plan);
-          const shownState = fileFingerprint(plan.from);
-          const outcome = await requestToolApproval({
-            toolName: 'move_file',
-            filePath: plan.from,
-            arguments: { from: plan.from, to: plan.to },
-            workspaceRoot: selectedWorkspace || null,
-            cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe file's contents stay as they are and nothing is overwritten (${plan.relTo} does not exist yet).`,
-          });
-          if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
-          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
-          if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT MOVED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
-          const done = performFileMove(plan);
-          if (!done.ok) return refuse(`NOT MOVED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
-          if (fileFingerprint(plan.to) !== shownState) return refuse(`NOT VERIFIED: ${plan.relTo} exists but its contents differ from ${plan.relFrom} before the move. Tell the user plainly.`, 'contents differ after the move');
-          movedThisTurn.push(plan.to);
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_moved', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
-          const title = plan.kind === 'rename' ? `Renamed ${path.basename(plan.from)} to ${path.basename(plan.to)}` : `Moved ${plan.relFrom} to ${plan.relTo}`;
-          const moveReceipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'moved', from: plan.from, to: plan.to }) : null;
-          return {
-            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).${moveReceipt ? ` ${title} — undo available (receipt ${moveReceipt.id}).` : ''}` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: sortWatch.done(verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }, requestText), plan) },
-          };
-        },
+        check: (args: any) => batchProblem('move_file', args),
+        execute: async (_id: string, args: any) => fileActions.run('move_file', args ?? {}),
       },
       {
         // Acceptance 73 (2026-11-30): "copy the missing files into backup" had no tool and was done with move_file, which emptied the source.
         name: 'copy_file',
         label: 'copy_file',
-        description: 'Copy ONE file to a new name or into another folder inside the selected folder ("copy X to Y", "make a backup copy of X", "copy the missing files into backup": one call per file). The original stays where it is, nothing is ever overwritten (the new name must be free), and the user approves each one. Never use move_file for a copy.',
+        description: 'Copy a file, or several in one call (items), to a new name or into another folder inside the selected folder ("copy X to Y", "make a backup copy of X", "copy the missing files into backup"). The original stays where it is, nothing is ever overwritten (the new name must be free), and the user approves each one. Never use move_file for a copy.',
         parameters: {
           type: 'object',
           properties: {
             from: { type: 'string', description: 'The existing file, relative to the selected folder or its absolute path inside it.' },
             to: { type: 'string', description: 'The new name (e.g. final.txt: stays in the same folder), or a place inside the selected folder (e.g. archive/final.txt, or archive/ to keep the name).' },
+            items: { type: 'array', description: 'Several files in ONE call instead of the fields above, e.g. [{"from": "a.txt", "to": "archive/"}, {"from": "b.txt", "to": "archive/"}]. One card for all; each file is checked and reported.', items: { type: 'object', properties: { from: { type: 'string' }, to: { type: 'string' } } } },
           },
-          required: ['from', 'to'],
         },
-        execute: async (_id: string, args: any) => {
-          const plan = planFileMove({ from: args?.from, to: args?.to, workspaceRoot: selectedWorkspace || null, anywhere: fullAccessNow() });
-          const refuse = (text: string, reason: string) => {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copy_refused', { from: String(args?.from ?? ''), to: String(args?.to ?? ''), reason }, actor);
-            return { content: [{ type: 'text', text }], details: { success: false, error: reason }, isError: true };
-          };
-          if (!plan.ok) return refuse(plan.text, plan.reason);
-          if (frozenPermissionFor(db, [attemptId]).mode === 'plan') return refuse('NOT DONE (Plan Only mode): copy_file would change something, so nothing was copied. Describe this step in the plan instead.', 'Plan Only');
-          if (frozenWorkspaceAccess(db, [attemptId]) === 'read') return refuse('NOT DONE (read-only folder): the user let Pandesh read this folder but not change it, so nothing was copied. The user can allow changes and ask again.', 'read-only folder');
-          // Where the paths really land (a junction inside the folder that points elsewhere is not the folder).
-          if ((!isPathAuthorized(plan.from) || !isPathAuthorized(path.dirname(plan.to))) && !fullAccessCovers({ toolName: 'copy_file', arguments: { from: plan.from, to: plan.to } })) return refuse('NOT COPIED: the file or its new place is outside the authorized folder. Nothing was changed.', 'outside every authorized folder');
-          for (const p of [plan.from, plan.to]) {
-            const protectedReason = protectedWriteReason(p) ?? (isCredentialFilePath(p) ? 'credential files are not authorized' : null);
-            if (protectedReason) return refuse(`NOT COPIED: "${workspaceRelative(p) ?? path.basename(p)}" cannot be copied: ${protectedReason}. Nothing was changed.`, protectedReason);
-          }
-          const what = `copy ${plan.relFrom} to ${plan.relTo}${plan.createsFolder ? ' (the folder is created)' : ''}`;
-          const shownState = fileFingerprint(plan.from);
-          const outcome = await requestToolApproval({
-            toolName: 'copy_file',
-            filePath: plan.from,
-            arguments: { from: plan.from, to: plan.to },
-            workspaceRoot: selectedWorkspace || null,
-            cardText: `Pandesh wants to ${what} in ${selectedWorkspace}.\nThe original stays where it is and nothing is overwritten (${plan.relTo} does not exist yet).`,
-          });
-          if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
-          if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
-          if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT COPIED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
-          const done = performFileCopy(plan);
-          if (!done.ok) return refuse(`NOT COPIED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
-          if (fileFingerprint(plan.to) !== shownState) return refuse(`NOT VERIFIED: ${plan.relTo} exists but its contents differ from ${plan.relFrom} before the copy. Tell the user plainly.`, 'contents differ after the move');
-          movedThisTurn.push(plan.to);
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copied', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
-          const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
-          const copyReceipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'copied', from: plan.from, to: plan.to }) : null;
-          return {
-            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).${copyReceipt ? ` ${title} — undo available (receipt ${copyReceipt.id}).` : ''}` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileCopy(plan, requestText) },
-          };
+        check: (args: any) => batchProblem('copy_file', args),
+        execute: async (_id: string, args: any) => fileActions.run('copy_file', args ?? {}),
+      },
+      {
+        // Comparison kit 2026-12-23: "move the old ones away and delete the empty copies" had no tool; only a shell command could delete.
+        name: 'delete_file',
+        label: 'delete_file',
+        description: 'Delete a file, or several, in the selected folder. They go to the recycle bin, never away for good, and the user approves them on one card. Only when the user asked for files to be deleted.',
+        parameters: {
+          type: 'object',
+          properties: {
+            path: { type: 'string', description: 'The file, relative to the selected folder or its absolute path inside it.' },
+            items: { type: 'array', description: 'Several files in ONE call instead of the fields above, e.g. [{"path": "old/a.txt"}, {"path": "old/b.txt"}]. One card for all; each file is checked and reported.', items: { type: 'object', properties: { path: { type: 'string' } } } },
+          },
         },
+        check: (args: any) => batchProblem('delete_file', args),
+        execute: async (_id: string, args: any) => fileActions.run('delete_file', args ?? {}),
       },
       {
         name: 'undo_last_change',
@@ -8545,11 +8508,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }, actor);
 
         const toolStatus = toolFailed || output?.isError || output?.status === 'failed' ? 'failed' : 'completed';
-        if (callMemory.after({ tool: toolName, args: toolArgs }, String(output?.content?.[0]?.text ?? ''), { failed: toolStatus === 'failed', stopped: Boolean(signal?.aborted) })) {
+        // A call of several steps that got further is no failure to remember: sent again it does the rest.
+        const gotNowhere = toolStatus === 'failed' && output?.details?.progressed !== true;
+        if ((gotNowhere || toolStatus === 'completed') && callMemory.after({ tool: toolName, args: toolArgs }, String(output?.content?.[0]?.text ?? ''), { failed: toolStatus === 'failed', stopped: Boolean(signal?.aborted) })) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
-        const afterGuard = progressGuard.after(toolName, toolArgs, { failed: toolStatus === 'failed', fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')) });
+        const afterGuard = progressGuard.after(toolName, toolArgs, { failed: gotNowhere, fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')) });
         if (afterGuard.stop && !stepCeiling) {
           stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: afterGuard.stop };
           recordGuardJudgement(afterGuard.stop);

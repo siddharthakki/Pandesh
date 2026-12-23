@@ -96,7 +96,7 @@ export function fakeCapability(tools: FakeTool[], id: string = FAKE_CAPABILITY_I
     id,
     calls,
     callsTo: (tool) => calls.filter((c) => c.tool === tool),
-    definitions: () => tools.map((t) => ({ name: t.name, description: t.description ?? `Fake tool ${t.name}`, parameters: { type: 'object', properties: { value: { type: 'string' }, path: { type: 'string' }, command: { type: 'string' } }, required: [] } })),
+    definitions: () => tools.map((t) => ({ name: t.name, description: t.description ?? `Fake tool ${t.name}`, parameters: { type: 'object', additionalProperties: true, properties: { value: { type: 'string' }, path: { type: 'string' }, command: { type: 'string' } }, required: [] } })),
     classify: (name) => byName.get(name)?.risk ?? 'consequential',
     health: () => ({ state: 'available', checkedAt: new Date().toISOString() }),
     run: async (call: ModelToolCall, ctx: ToolExecutionContext) => {

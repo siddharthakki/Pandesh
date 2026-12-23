@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { foreignIdsInMessage, type JournalScope } from '../domain/toolJournal';
+import { isBatch, isBatchTool } from './fileBatch';
 import { asksAReader, NOT_ASKED_REFUSAL } from './continuePush';
 import { keptFileRefusal, keptFilesRule, ruleCovers } from './keptFiles';
 import { repeatedCommandRefusal } from './keepGoing';
@@ -220,6 +221,8 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
  */
 function alreadyDone({ tool, args }: PipelineCall, turn: TurnFacts): Verdict | null {
   const { db, attemptId, workspace } = turn;
+  // A list of files is judged file by file while it runs (fileBatch.ts): the disk says what is done.
+  if (isBatchTool(tool) && isBatch(args)) return null;
   const resumed = predecessorChain(db, attemptId).length > 0;
   let twin = findPriorTwin(db, attemptId, tool, args, workspace, ONCE_PER_TURN_TOOLS.has(tool));
   if (resumed && RECONCILABLE_TOOLS.has(tool)) {
