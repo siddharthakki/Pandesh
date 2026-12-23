@@ -10,7 +10,7 @@ import { createPiHarness, type PiHarness } from './support/piHarness';
 
 const now = (over: Partial<TurnNow> = {}): TurnNow => ({
   requestText: 'Write the plan to plan.md', reply: 'All good.', incomplete: false, calls: [], offers: () => true, kind: 'action', actionWanted: true, makes: true, didWork: false,
-  settledOtherwise: false, claimsWithoutTool: false, theOne: null, openFolder: null, evidence: [], deliverables: null, heldWrite: false, steps: [], plan: [], leftovers: [], lost: null, tasks: [], claimedFiles: [], pages: [], ...over,
+  settledOtherwise: false, cannot: null, running: false, cutOff: false, planOpen: [], claimsWithoutTool: false, theOne: null, openFolder: null, evidence: [], deliverables: null, heldWrite: false, steps: [], plan: [], leftovers: [], lost: null, tasks: [], claimedFiles: [], pages: [], ...over,
 });
 const missing = { expected: ['plan.md'], missing: ['plan.md'], present: [] };
 describe('an order is work until it is done', () => {
@@ -66,9 +66,27 @@ describe('the rounds', () => {
     return { ...r, sent, reply };
   };
   it('a new reply without a new fact is no progress: one round', async () => { expect((await run([now({ deliverables: missing })], ['Now it is really done.', 'Yes.'])).sent).toHaveLength(1); });
-  it('a second round when the first one moved something, never a third', async () => {
-    const two = { expected: ['a.md', 'b.md', 'c.md'], missing: ['b.md', 'c.md'], present: ['a.md'] };
-    expect((await run([now({ deliverables: two }), now({ deliverables: { ...two, missing: ['c.md'] }, calls: [wrote('b.md')] }), now({ deliverables: two, calls: [wrote('b.md'), wrote('x.md')] })], ['one', 'two', 'three'])).sent).toHaveLength(2);
+  it('rounds go on while steps get finished, and the same finding is said at most twice', async () => {
+    const states = ['a.md', 'b.md', 'c.md', 'd.md'].map((_, i, all) => now({ deliverables: { expected: all, missing: all.slice(i), present: all.slice(0, i) }, calls: all.slice(0, i).map((f) => wrote(f)) }));
+    expect(await run([...states, now({ calls: [wrote('d.md')] })], ['1', '2', '3', '4', '5'])).toMatchObject({ rounds: 4, end: 'done' });
+    const page = (n: number) => now({ deliverables: missing, calls: Array.from({ length: n }, (_, i) => wrote(`other${i}.md`)) });
+    expect((await run([page(0), page(1), page(2), page(3)], ['1', '2', '3', '4'])).sent).toHaveLength(2);
+  });
+  it('writing the same thing again is no progress', async () => {
+    expect((await run([now({ deliverables: missing, calls: [wrote('x.md')] }), now({ deliverables: missing, calls: [wrote('x.md'), wrote('x.md')] })], ['1', '2', '3'])).sent).toHaveLength(1);
+  });
+  it('an answer cut off at the limit is asked for in parts, twice at most, and nothing else is said with it', async () => {
+    const r = await run([now({ cutOff: true, incomplete: true, deliverables: missing })], ['', '', '']);
+    expect(r.sent).toHaveLength(2); expect(r.sent[0]).toMatch(/first part now with write_file/); expect(r.sent[0]).not.toMatch(/Still missing on the disk/);
+  });
+  it('no round when it cannot be done, or when a job of this turn still runs', async () => {
+    expect(await run([now({ cannot: 'this folder is read-only', deliverables: missing, reply: 'I will write it now.' })], ['x'])).toMatchObject({ rounds: 0, end: 'cannot' });
+    expect(await run([now({ running: true, reply: 'I will write it now.' })], ['x'])).toMatchObject({ rounds: 0, end: 'running' });
+  });
+  it('open steps of the plan count for every tool, and not when the work is proven', () => {
+    const t = { calls: [wrote('a.md')], reply: 'The first file is there.' };
+    expect(ids(now({ ...t, planOpen: ['Write b.md'] }))).toEqual(['steps_open']); expect(ids(now(t))).toEqual([]);
+    expect(ids(now({ ...t, planOpen: ['Write b.md'], reply: 'Shall I use the blue one or the red one for b.md?' }))).toEqual([]);
   });
   it('nothing open: no message', async () => { expect(await run([now({ calls: [wrote('plan.md')] })], [])).toMatchObject({ rounds: 0, sent: [] }); });
   it('a fragment or a written-out call does not replace a full answer', async () => {
@@ -98,6 +116,18 @@ describe('the facts', () => {
     const t = await h.run('Write a note about bees to bees.md and open it');
     expect(t.modelCalls).toHaveLength(2); expect(vi.mocked(fileOpener.open!).mock.calls.map(([f]) => path.basename(f))).toEqual(['bees.md']);
     expect(t.reply).toContain('**Opened by Pandesh:** bees.md');
+  }, 60_000);
+  it('a file that was cut off at the length limit is written in parts', async () => {
+    const seen: string[] = []; let n = 0;
+    h = await createPiHarness({ script: (c) => {
+      seen.push(JSON.stringify(c.messages.at(-1))); n += 1;
+      if (n <= 2) return { text: n === 1 ? 'Here is the page: <html><body><h1>Bees' : '', cutOff: true };
+      if (n === 3) return { tool: { name: 'write_file', args: { filePath: 'bees.md', content: '# Bees\nThey fly.' } } };
+      return { text: 'bees.md is written.' };
+    } });
+    const t = await h.run('Write a long text about bees to bees.md');
+    expect(seen.filter((s) => /first part now with write_file/.test(s))).toHaveLength(2);
+    expect(fs.existsSync(path.join(h.workspace, 'bees.md'))).toBe(true); expect(t.reply).toContain('bees.md is written'); expect(t.modelCalls).toHaveLength(4);
   }, 60_000);
   it('the reply says a gap once', async () => {
     h = await createPiHarness({ script: () => ({ text: 'Done. I have saved it.' }) });

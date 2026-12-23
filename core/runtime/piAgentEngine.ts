@@ -68,7 +68,7 @@ import { fileOpener } from './fileOpener';
 import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { fitReply, turnStatus } from './wordChecks';
 import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
-import { runCompletionGate, type Evidence, type TurnNow } from './turnEndGate';
+import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { claimedButMissing, committedFiles, deliverablesNow, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
@@ -157,7 +157,7 @@ import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingToo
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
 import { namePlaces, onlyOneThatFits, asksWhichFolder } from './folderLook';
-import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut } from './outwardClaims';
+import { aboutSending, actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
@@ -222,7 +222,7 @@ import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
 import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, localEngineReasoningEffort, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
-import { stepFailedTwice, CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
+import { environmentBlockOf, stepFailedTwice, CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
@@ -8111,11 +8111,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // checks must stop re-sending the same prompt. A full context window is never retried: another call would overflow again.
     const MAX_REPROMPTS_PER_TURN = 4;
     let repromptsUsed = 0;
+    let stepsDone = 0;
     const promptWithinBudget = async (text: string): Promise<void> => {
       if (modelCalls[modelCalls.length - 1]?.contextExhausted) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reprompt_skipped_context', { used: repromptsUsed }, actor);
         return;
       }
+      // Only rounds without progress count: a step that is new and finished, by the records, starts the count again.
+      const done = stepsFinished(toolCallsRecorded);
+      if (done > stepsDone) { stepsDone = done; repromptsUsed = 0; }
       if (repromptsUsed >= MAX_REPROMPTS_PER_TURN) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reprompt_budget_exhausted', { limit: MAX_REPROMPTS_PER_TURN }, actor);
         return;
@@ -9607,11 +9611,18 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
       const problems = local ? suggestedCommandProblems(finalReply, local, commandRunDirs(toolCallsRecorded, local)) : [];
       const pages = await pageLooks.look();
+      const lastCall = modelCalls[modelCalls.length - 1];
+      const block = permissionBlockOf(db, attemptId);
+      const lacks = didRealWork() ? null : environmentBlockOf(db, attemptId);
       return {
         requestText, reply: finalReply, incomplete: isIncompleteReply(finalReply, isPublicResearch), calls: toolCallsRecorded,
         offers: (name) => tools.some((t) => t.name === name),
         kind: pageOpenedAsAsked() ? 'answer' : requestKind, actionWanted: actionWanted(), makes: asksToMakeSomething, didWork: didRealWork(),
-        settledOtherwise: coreRefusedSecret || nothingToForget || hasActiveWorker(db, conversationId, attemptId) || Boolean(permissionBlockOf(db, attemptId)) || inputsGone().length > 0 || saidNotThere(requestText, finalReply, selectedWorkspace).files.length > 0,
+        settledOtherwise: coreRefusedSecret || nothingToForget || hasActiveWorker(db, conversationId, attemptId) || Boolean(block) || inputsGone().length > 0 || saidNotThere(requestText, finalReply, selectedWorkspace).files.length > 0,
+        cannot: block ?? (inputsGone().length ? 'what it needs is not there' : lacks && !/ENOENT/.test(lacks) ? lacks : null),
+        running: hasActiveWorker(db, conversationId, attemptId) && (missionStartedThisTurn || toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:delegate_|mission_)/.test(t.tool))),
+        cutOff: lastCall?.finishReason === 'length' && !(lastCall.toolCalls ?? 0) && !lastCall.contextExhausted && !lastCallWindowFull() && (asksToBuildOutsideChat || Boolean(ledger?.missing.length)),
+        planOpen: answeredFromLookups() || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) || (ledger?.expected.length && !ledger.missing.length) || sortProof(sortOrdered, selectedWorkspace) ? [] : turnPlan.filter((p) => p.status !== 'completed').map((p) => p.content),
         claimsWithoutTool: toolCallsRecorded.length === 0 && !chatTextOnlyRequest && claimsWork(ctx.currentMessage ?? prompt, finalReply, learningCheck),
         theOne: local && requestKind === 'action' && !didRealWork() ? onlyOneThatFits(local, requestText, finalReply) : null,
         openFolder: local && requestKind === 'action' && !didRealWork() && asksWhichFolder(finalReply) ? path.basename(local) : null,
@@ -10184,7 +10195,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // The sentences of the reply against these records, one row after the other (wordChecks.ts).
       const fitted = await fitReply(finalReply, {
         requestText, asked: [requestText, ctx.currentMessage ?? '', askedPrompt], calls: toolCallsRecorded, textOnly: chatTextOnlyRequest, files: proof,
-        outward: { proved: leftThisPc, attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
+        outward: { proved: leftThisPc, asked: aboutSending([requestText, ctx.currentMessage ?? '']), attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
         workbooks: toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f)),
         tools: succeeded,
         actions: { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope },

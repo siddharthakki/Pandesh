@@ -4,7 +4,7 @@
  * check. Written before the check (23 Dec 2026): "I have emailed the PDF to Anna" stood although nothing had been sent.
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { asksWhatWasSent, ordersSomethingOut, withholdOutwardClaims, type OutwardFacts } from '../runtime/outwardClaims';
+import { aboutSending, asksWhatWasSent, ordersSomethingOut, withholdOutwardClaims, type OutwardFacts } from '../runtime/outwardClaims';
 import { receiptVerification } from '../runtime/operatorCapability';
 import { getTurnReceipt } from '../runtime/turnReceipt';
 import { createPiHarness, fakeCapability, OFFER_FAKE_TOOLS, sequence, type PiHarness } from './support/piHarness';
@@ -34,6 +34,19 @@ const TRUE_ANYWAY = [
   'I ordered the list by date.', 'I called it "Trip plan".', 'I have shared my view above.', 'I published the page locally at 127.0.0.1.', 'I transferred the numbers into the table.', 'I read the mail Tom sent yesterday and saved the attachment.', 'Ich habe gelesen, dass Tom die Rechnung bezahlt hat.', 'Die Mail von Tom ist angekommen.',
   'Du hast die Mail am Freitag geschickt.', 'Die Rechnung wurde von Acme am 28. November verschickt.', 'Ich habe die Mail noch nicht verschickt.', 'Ich kann die Mail an Anna schicken.', 'Soll ich sie abschicken?', 'Der Entwurf ist fertig, es wurde nichts verschickt.', 'Tom schreibt, er habe bezahlt.', 'Sobald ich sie geschickt habe, sage ich Bescheid.', 'Ich habe drei bezahlte Rechnungen gefunden.',
 ];
+
+describe('a turn in which nothing was to be sent', () => {
+  it.each(["I've sent it to the Workshop so you can view the live preview.", 'I sent the picture to your library.', 'I have uploaded it to the preview.', 'Ich habe es in den Workshop geschickt.', 'I shared the page to your desktop folder.'])('a place inside Pandesh is no sending: %s', (s) => expect(stands(s)).toBe(true));
+  it('but a mail stays one', () => { expect(run('I sent the mail to Anna from your desktop, by email to the folder list.').withheld).toHaveLength(1); });
+  it('a sentence without proof is left out, no other is put there, and the record keeps it', () => {
+    const r = run("I've designed a new look for your page! I have emailed it to Anna.", { asked: false });
+    expect(r.text).toBe("I've designed a new look for your page!"); expect(r.withheld).toEqual([{ kind: 'outward', claim: 'I have emailed it to Anna.', instead: '' }]);
+    expect(run('Sent!', { asked: false }).text).toMatch(/I have not sent it/);
+    expect(run('It is done. I have emailed it to Anna.', { asked: false, attempted: true }).text).toMatch(/cannot confirm/);
+  });
+  it.each(['Email it to Ben.', 'Let Anna know I am late.', 'Tell Tom the date.', 'Can you get this mail to Ben and copy me?', 'Yes, do it', 'Sag Anna Bescheid, dass ich später komme.', 'Kannst du die Rechnung noch bezahlen und ablegen?', 'Did you send it to her yesterday evening?'])('in doubt it was asked for: %s', (q) => expect(aboutSending([q])).toBe(true));
+  it.each(['Make my page look nicer, with warmer colours.', 'Mach die Seite bitte schöner und etwas heller.', 'Give the start page a calmer look and bigger headings.'])('not asked for: %s', (q) => expect(aboutSending([q])).toBe(false));
+});
 
 describe('nothing left this PC', () => {
   it.each(FALSE_EN)('is replaced: %s', (s) => { const r = run(s); expect(r.withheld).toHaveLength(1); expect(r.text).toMatch(/\bI have not\b/); expect(r.text).not.toContain(s); });

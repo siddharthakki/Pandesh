@@ -25,7 +25,7 @@ export interface ScriptedModelCall {
  * then silence until the client gives up or the server closes) or send an arbitrary message frame (`raw`).
  */
 export type ScriptedReply =
-  | { text: string }
+  | { text: string; /** Ended at the length limit, not by itself. */ cutOff?: boolean }
   | { tool: { name: string; args: unknown } }
   | { tools: Array<{ name: string; args: unknown }> }
   | { status: number; body?: string }
@@ -42,8 +42,8 @@ export interface ScriptedOllama {
   close(): Promise<void>;
 }
 
-function frame(res: http.ServerResponse, message: Record<string, unknown>, done: boolean) {
-  res.write(`${JSON.stringify({ model: 'fake', message: { role: 'assistant', content: '', ...message }, done, ...(done ? { done_reason: 'stop', prompt_eval_count: 1, eval_count: 1 } : {}) })}\n`);
+function frame(res: http.ServerResponse, message: Record<string, unknown>, done: boolean, reason = 'stop') {
+  res.write(`${JSON.stringify({ model: 'fake', message: { role: 'assistant', content: '', ...message }, done, ...(done ? { done_reason: reason, prompt_eval_count: 1, eval_count: 1 } : {}) })}\n`);
 }
 
 /** The text of the last user message in a call, lower-cased (what most scripts branch on). */
@@ -97,6 +97,7 @@ export async function startScriptedOllama(script: (call: ScriptedModelCall) => S
       if ('raw' in reply) { frame(res, reply.raw, false); frame(res, {}, true); res.end(); return; }
       if ('tool' in reply) frame(res, { tool_calls: [{ function: { name: reply.tool.name, arguments: reply.tool.args } }] }, false);
       else if ('tools' in reply) frame(res, { tool_calls: reply.tools.map((t) => ({ function: { name: t.name, arguments: t.args } })) }, false);
+      else if (reply.cutOff) { frame(res, { content: reply.text }, false); frame(res, {}, true, 'length'); res.end(); return; }
       else frame(res, { content: reply.text }, false);
       frame(res, {}, true);
       res.end();

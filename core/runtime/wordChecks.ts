@@ -72,7 +72,7 @@ const ROWS: readonly Row[] = [
     return { text: r, event: 'file_content_lost', facts: { file: gone.file, lines: gone.lines.length }, kinds: ['file_unchanged'], note: `[Not right: ${path.basename(gone.file)} no longer holds what was in it before: ${gone.lines.slice(0, 5).map((l) => `"${l.slice(0, 100)}"`).join(', ')}${more > 0 ? ` and ${more} more lines` : ''}. This was not asked for.]` };
   },
   // "I have emailed it": only the proof of the tool that sent it counts.
-  (r, f) => { const x = withholdOutwardClaims(r, f.outward); return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld }, kinds: x.withheld.map(() => 'outward') } : null; },
+  (r, f) => { const x = withholdOutwardClaims(r, f.outward); return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld }, ...(f.outward.asked === false && !f.outward.attempted ? {} : { kinds: x.withheld.map(() => 'outward') }) } : null; },
   // "Change a price and the total follows": tried out in a copy of the workbook.
   async (r, f) => { const x = await withholdRecalcClaims(r, f.workbooks); return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld.map((claim) => ({ kind: 'recalculates', claim })) }, kinds: x.withheld.map(() => 'recalculates') } : null; },
   // Every other "I have done": a tool of that kind has to have succeeded.
