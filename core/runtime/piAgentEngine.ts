@@ -68,6 +68,7 @@ import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { fitReply, turnStatus } from './wordChecks';
 import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
+import { lastChange, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
@@ -9502,7 +9503,21 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         claimedFiles: local ? claimedButMissing(finalReply, toolCallsRecorded, local) : [], pages,
       };
     };
+    // One trial per change of the code; a card that was declined is not shown a second time.
+    let tried: { change: number; found: Trial | null } | null = null; let declinedTrial = false;
     const gate = await runCompletionGate({
+      trial: async () => {
+        if (cloudTarget || !selectedWorkspace || requestKind !== 'action' || !tools.some((t) => t.name === 'run_checks')) return null;
+        const change = lastChange(toolCallsRecorded);
+        if (tried?.change === change) return tried.found;
+        const found = await tryAsked({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, run: async (command) => {
+          if (declinedTrial) return { ok: false, text: 'Not run.' };
+          const r = await coreRunTool('run_checks', { command, timeoutSeconds: 60 }, 'core_trial_run'); if (/^Not run:/.test(r.text)) declinedTrial = true; return r;
+        } });
+        tried = { change, found };
+        if (found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'trial_run', { kind: found.kind, option: found.option }, actor);
+        return found;
+      },
       look: lookNow,
       send: async (message, how) => {
         const floor = agent.state.messages.length;
@@ -9729,6 +9744,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const leftForSure = leftAtTheEnd.filter((l) => l.value.kind !== 'weak');
     if (leftForSure.length) addGap(`the new value in ${namePlaces(leftForSure)}`);
 
+    // The same output can be right for one input, so that is said and not called open.
+    const trialNow = signal?.aborted ? null : gate.now.trial ?? null;
+    if (trialNow && trialNow.kind !== 'same') addGap(trialLeft(trialNow));
     if (!signal?.aborted && gate.now.copied.length) addGap(nameCopied(gate.now.copied));
 
     const neverTold = signal?.aborted ? null : correctNeverTold(finalReply, wholeChat, omittedTurnsCount, requestText, toolCallsRecorded.some((t) => t.tool === 'recall_conversation' && t.status === 'completed'));
@@ -9851,6 +9869,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const statusNotes: string[] = [];
     const coreNotes: string[] = [...buildCheckNotes, ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
     if (leftAtTheEnd.length > leftForSure.length) coreNotes.push(`**Checked by Pandesh:** the old value is also in ${namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak'))}; it may mean something else there.`);
+    if (trialNow?.kind === 'same') coreNotes.push(`**Tried by Pandesh:** ${trialLeft(trialNow)}.`);
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
     // A plan the model never ticked off is not unfinished work when Core verified the work itself (f12-s6).
     // Nor is it when the disk shows the whole result, or when the file to work on is not there and the person said what to do then.

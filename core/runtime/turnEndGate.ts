@@ -20,6 +20,7 @@ import { namePlaces, type Leftover } from './folderLook';
 import { hardToReadIn } from './pageContrast';
 import type { PlanItem } from './turnPlan';
 import { askedToProceed, endsOnAnnouncingColon, extractToolResultText, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAsksUser, replyDeclinesOrWaits, stoppedWithOpenSteps } from './replyReading';
+import { trialFinding, type Trial } from './trialRun';
 import { succeeded, type Call } from './turnFacts';
 import { isConsequentialTool } from './turnOutcome';
 import { pageFinding, passes, type RunPage } from './webCheckRounds';
@@ -74,6 +75,8 @@ export interface TurnNow {
   tasks: readonly string[];
   claimedFiles: readonly string[];
   pages: readonly RunPage[];
+  /** What the command from the request showed, when that is certainly wrong (trialRun.ts). */
+  trial?: Trial | null;
 }
 
 export interface Finding { id: string; /** Tells two findings of one row apart: the same one is said at most twice. */ key?: string; /** Names for the event: what is missing or left. */ facts?: readonly string[]; /** What the model reads. */ say: string; /** Kept in the event, never the person's text. */ reason?: string; /** Tools that have to be on for it. */ tools?: string[] }
@@ -190,6 +193,10 @@ export const CHECKS: readonly Check[] = [
     look: (t) => (t.pages.some((p) => !passes(p)) && t.offers('write_file') ? { say: pageFinding([...t.pages]), tools: ['write_file', 'edit_file', 'read_file', 'verify_web_artifact'] } : null),
   },
   {
+    id: 'trial_run', acts: true,
+    look: (t) => (t.trial ? { say: trialFinding(t.trial), facts: [t.trial.kind], tools: ['write_file', 'edit_file', 'read_file', 'run_checks'] } : null),
+  },
+  {
     // The page works; its colours are worth one word, never a second round.
     id: 'text_unreadable', acts: true, givesWayTo: ['page_fails'],
     look: (t) => {
@@ -262,6 +269,8 @@ export interface GateDeps {
   take: (reply: string) => void;
   record: (event: string, facts: Record<string, unknown>) => void;
   stopped: () => boolean;
+  /** Tries the command the request gives, once nothing else is open. */
+  trial?: (t: TurnNow) => Promise<Trial | null>;
   /** One closed question when nothing else is open: does the reply answer at all? */
   lastLook?: (t: TurnNow) => Promise<Finding | null>;
 }
@@ -272,8 +281,14 @@ const usable = (next: string, now: string): boolean => Boolean(next) && !isDegen
 /** Runs the gate; returns the last snapshot, by which the outcome of the turn is judged. */
 export async function runCompletionGate(deps: GateDeps): Promise<{ now: TurnNow; rounds: number; open: Finding[]; end: 'done' | 'open' | 'cannot' | 'running' }> {
   const told = new Map<string, number>();
-  let now = await deps.look();
-  let open = findings(now);
+  let now!: TurnNow; let open: Finding[] = [];
+  const look = async (): Promise<void> => {
+    now = await deps.look(); open = findings(now);
+    if (open.length || !deps.trial || now.cannot || now.running || !now.actionWanted || now.settledOtherwise || deps.stopped()) return;
+    const trial = await deps.trial(now);
+    if (trial) { now = { ...now, trial }; open = findings(now); }
+  };
+  await look();
   let rounds = 0; let still = 0;
   while (rounds < MAX_ROUNDS && !deps.stopped()) {
     // Colours are said once; what the model read once is not sent again.
@@ -286,8 +301,7 @@ export async function runCompletionGate(deps: GateDeps): Promise<{ now: TurnNow;
     const before = { steps: stepsFinished(now.calls), open: open.length };
     const next = await deps.send(gateMessage(say, now), { lookupsOnly: !now.actionWanted, tools: now.actionWanted ? [...new Set(say.flatMap((f) => f.tools ?? []))] : [] });
     if (usable(next, now.reply)) deps.take(next);
-    now = await deps.look();
-    open = findings(now);
+    await look();
     // Only standing still counts. An answer that was cut off gets one more try at writing in parts.
     still = stepsFinished(now.calls) > before.steps || open.length < before.open ? 0 : still + 1;
     if (still > (now.cutOff ? 1 : 0)) break;
