@@ -1,0 +1,1 @@
+{ "name": "own-chrome-live", "kind": "livetest", "test": "ownChrome", "timeLimitS": 180 }

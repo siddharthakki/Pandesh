@@ -16,7 +16,7 @@ import { HOME } from './lib.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
 const kit = path.join(HOME, 'kit');
-const LIVE_TESTS = ['operatorExplorerFolders', 'operatorCapability', 'operatorBrowserExplorer', 'operatorExplorerMenu', 'operatorTypedLines'];
+const LIVE_TESTS = ['operatorExplorerFolders', 'operatorCapability', 'operatorBrowserExplorer', 'operatorExplorerMenu', 'operatorTypedLines', 'ownChrome'];
 
 function signed(file) {
   const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-AuthenticodeSignature -LiteralPath '${file.replace(/'/g, "''")}').Status`], { encoding: 'utf8', windowsHide: true });
