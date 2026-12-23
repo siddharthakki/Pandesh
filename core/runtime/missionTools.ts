@@ -20,8 +20,7 @@ import {
 import { confinedRunnerFact, missionGrantFolder, NEW_DOCUMENTS_LINE } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
 import { leadModelPicked } from './missionModels';
-import { fileRoleInRequest } from './callVerifiers';
-import { namedInputs } from './turnReceipt';
+import { NOT_COMPLETE, planRefusedText, repairNeeds, whoDoesIt, type PlanProblem, type RepairedStep } from './planRepair';
 import { DEFAULT_LIST_WORK_MS, durationWords, isOpen, listSummary, listViewFile, MAX_LIST_WORK_MS } from './missionList';
 
 /**
@@ -309,11 +308,13 @@ export function missionTurnFact(db: CoreDatabase, conversationId: string | null,
   return parts.length ? parts.join('\n') : null;
 }
 
-/** The item makes a file, and the agent works in no folder: it could only fail (Research was given "save the prices of prices.pdf as prices.md", 2026-12-22). */
-function noFolderRefusal(agent: { workspaceRoots: string[] }, brief: string, doneWhen: string): string | null {
-  if (agent.workspaceRoots.length) return null;
-  const file = namedInputs(`${brief}\n${doneWhen}`).find((f) => fileRoleInRequest(brief, f) === 'output' || namedInputs(doneWhen).includes(f));
-  return file ? `it is to make or check the file ${file}, and this agent works in no folder. Give the item to an agent that works with files, or have it only find something out` : null;
+/** Why this step cannot be done by this agent, for the model and for the person; null = fine. */
+function stepProblem(deps: MissionToolDeps, agent: { id: string; name: string; tools: string[] }, step: { nr: number; title: string; brief: string }, isList: boolean): PlanProblem | null {
+  const job = `${isList ? 'job' : 'step'} ${step.nr}${step.title ? ` ("${step.title.slice(0, 80)}")` : ''}`; const again = isList ? 'and send the list again' : 'and ask again';
+  const mailbox = mailboxSortStepRefusal(`${step.brief} ${step.title}`, agent.tools, deps.workspaceRoot);
+  if (mailbox) return { reason: mailbox, person: `${job} sorts your mailbox, which I can only do here in the chat, with you looking on`, todo: `Send that job on its own as a message, take it out ${again}.` };
+  const blocked = deps.checkStep(agent.id, step.brief);
+  return blocked ? { reason: blocked, person: `${job} is not allowed as it stands: ${blocked}`, todo: `Change that job or leave it out, ${again}.` } : null;
 }
 
 interface ListItemArgs { doneWhen?: string; dependsOn?: number[] }
@@ -355,6 +356,9 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const roster = () => missionRoster(db, deps.knownToolNames?.());
   const available = () => { const ready = new Set(roster().filter((r) => r.ready).map((r) => r.id)); return listAgentDefinitions(db).filter((a) => ready.has(a.id)); };
   const rosterNow = roster();
+  // No enum: a name that is only nearly right would fail before Core can put it right (planRepair).
+  const agentIds = `One of: ${rosterNow.filter((r) => r.ready).map((r) => r.id).join(', ')}.`;
+  const refused = (p: PlanProblem) => text(planRefusedText(p), true, { planProblem: p });
 
   const start = {
     name: 'mission_start',
@@ -369,7 +373,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
           items: {
             type: 'object',
             properties: {
-              agent: { type: 'string', enum: rosterNow.filter((r) => r.ready).map((r) => r.id) },
+              agent: { type: 'string', description: agentIds },
               title: { type: 'string', description: 'Three to six words naming the step.' },
               brief: { type: 'string', description: 'For a specialist that has not seen this chat: what to do, the facts it needs, what to return, what done looks like. Your own words only.' },
               parallel: { type: 'boolean', description: 'true: this step does not need the result of the step before it and may run at the same time (independent work only).' },
@@ -391,21 +395,31 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       const objective = String(args?.objective ?? '').trim();
       const raw: unknown[] = Array.isArray(args?.steps) ? args.steps : [];
       const limits = args?.list === true ? listLimits(args) : null;
-      if (limits && 'problem' in limits) return text(`NOT DONE: ${limits.problem}. Nothing was started.`, true);
+      if (limits && 'problem' in limits) return refused({ reason: limits.problem, person: `its time limit could not be used: ${limits.problem}`, todo: 'Say again until when, or for how many hours, it may work.' });
       const usable = new Map(available().map((a) => [a.id, a]));
       const steps: MissionStepInput[] = [];
       const from = countsFrom(raw);
+      const instead: Array<NonNullable<RepairedStep['instead']> & { idx: number; by: string }> = [];
       for (const [i, r] of raw.entries()) {
         const s = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
-        const agentId = String(s.agent ?? '').trim().toLowerCase();
-        const agent = usable.get(agentId);
-        if (!agent) return text(`NOT DONE: step ${i + 1} names the agent "${agentId}", which does not exist or is turned off. Available: ${[...usable.keys()].join(', ')}. Call mission_start again with a valid plan.`, true);
-        const brief = String(s.brief ?? '').trim();
-        const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? (limits ? noFolderRefusal(agent, brief, String(s.done_when ?? '')) : null) ?? deps.checkStep(agentId, brief);
-        if (refusal) deps.record('mission_plan_refused', { step: i + 1, agentId, reason: `step ${i + 1} for the ${agent.name} agent: ${refusal}`.slice(0, 300) });
-        if (refusal) return text(`NOT DONE (refused by Pandesh Core before anything started): step ${i + 1} for the ${agent.name} agent: ${refusal}. Nothing was started. Tell the user exactly that; fix the plan only if the refusal says how.`, true);
-        steps.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} step`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s, from) : {}) });
+        const planned = String(s.agent ?? '').trim(); const brief = String(s.brief ?? '').trim(); const title = String(s.title ?? '').trim();
+        const does = whoDoesIt({ planned, brief, doneWhen: String(s.done_when ?? ''), title, nr: i + 1, folder: deps.workspaceRoot, isList: Boolean(limits), agents: [...usable.values()] });
+        const agent = 'agent' in does ? usable.get(does.agent.id)! : null;
+        const wrong = agent ? stepProblem(deps, agent, { nr: i + 1, title, brief }, Boolean(limits)) : null;
+        const problem = 'problem' in does ? does.problem : wrong && { ...wrong, reason: `step ${i + 1} for the ${agent!.name} agent: ${wrong.reason}` };
+        if (problem) {
+          // A fixed rule would meet a stronger model too; a plan written wrongly would not.
+          deps.record(wrong ? 'mission_plan_refused' : 'mission_plan_unclear', { step: i + 1, agentId: agent?.id ?? planned.toLowerCase().slice(0, 60), reason: problem.reason.slice(0, 300) });
+          return refused(problem);
+        }
+        if ('instead' in does && does.instead) instead.push({ ...does.instead, idx: i, by: agent!.name });
+        steps.push({ agentId: agent!.id, title: title || `${agent!.name} step`, brief, kind: agent!.id === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s, from) : {}) });
       }
+      const needs = limits ? repairNeeds(steps) : null;
+      if (needs?.dropped.length) steps.forEach((s, i) => { if (needs.items[i].length) s.dependsOn = needs.items[i]; else delete s.dependsOn; });
+      if (instead.length || needs?.dropped.length) deps.record('mission_plan_repaired', { agents: instead.map((x) => ({ step: x.idx + 1, planned: x.planned, by: x.by })), needsDropped: needs?.dropped ?? [] });
+      /** Said on the start card and in the plan: another agent than the planned one does this item. */
+      const doneBy = (i: number) => { const x = instead.find((e) => e.idx === i); return x ? ` (done by ${x.by}: ${x.planned || 'the planned agent'} ${x.why})` : ''; };
       // In a list every item is checked on its own; one review of everything at the end would add nothing Core can use.
       if (!limits && (args?.review === true || deps.forceReview === true) && usable.has('reviewer') && steps.length && steps[steps.length - 1].agentId !== 'reviewer') {
         steps.push({
@@ -414,7 +428,9 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         });
       }
       try { checkMissionPlan(db, { objective, steps, list: limits }); } catch (err) {
-        return text(`NOT DONE (mission refused by Core): ${err instanceof Error ? err.message : String(err)}. Nothing was started and the user was not asked. If the plan can be corrected without changing what the user wants, call mission_start again with it; otherwise tell the user exactly that.`, true);
+        const why = err instanceof Error ? err.message : String(err);
+        if (/already running/.test(why)) return text(`NOT DONE (mission refused by Core): ${why}. Nothing was started and the user was not asked. Tell the user exactly that.`, true);
+        return refused({ reason: why, ...NOT_COMPLETE });
       }
       const online = [...new Set(steps.filter((s) => usable.get(s.agentId)!.egress !== 'none').map((s) => usable.get(s.agentId)!.name))];
       let egressApprovalId: string | null = null;
@@ -432,7 +448,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         ? `Its agents may create and change files inside ${grantFolder}, and run commands there, without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Commands run held inside that folder by Windows: they cannot change or delete anything outside it. To let them write there, Pandesh marks the folder with a Low integrity label; if Windows refuses, Pandesh asks for each command instead. Still asked each time: anything outside this folder, installs and network commands, and commands that throw away uncommitted work.`
         : `Its agents may create and change files inside ${grantFolder} without asking for each one, until the mission ends (${MISSION_FILE_GRANT_HOURS} hours at most). Still asked each time: anything outside this folder, running commands and installs.`} ${NEW_DOCUMENTS_LINE}`;
       let fileApprovalId: string | null = null;
-      const what = limits ? `Pandesh wants to work through a list of ${steps.length} item${steps.length === 1 ? '' : 's'}: "${objective.slice(0, 200)}".\n${steps.slice(0, 30).map((s, i) => `${i + 1}. ${s.title.slice(0, 80)}`).join('\n')}${steps.length > 30 ? `\n… and ${steps.length - 30} more` : ''}\nIt works for at most ${durationWords(limits.maxWorkMs)}${limits.until ? `, and starts no item after ${limits.until.slice(0, 16).replace('T', ' ')} UTC` : ''}, one item at a time, and gives way when you write.${deps.runner.listViewFolder ? ` Pandesh keeps a readable copy of the list in its own folder ${deps.runner.listViewFolder}; it puts nothing of its own into your folder.` : ''}` : `Pandesh wants to start a background mission: "${objective.slice(0, 200)}".`;
+      const what = limits ? `Pandesh wants to work through a list of ${steps.length} item${steps.length === 1 ? '' : 's'}: "${objective.slice(0, 200)}".\n${steps.slice(0, 30).map((s, i) => `${i + 1}. ${s.title.slice(0, 80)}${doneBy(i)}`).join('\n')}${steps.length > 30 ? `\n… and ${steps.length - 30} more` : ''}\nIt works for at most ${durationWords(limits.maxWorkMs)}${limits.until ? `, and starts no item after ${limits.until.slice(0, 16).replace('T', ' ')} UTC` : ''}, one item at a time, and gives way when you write.${deps.runner.listViewFolder ? ` Pandesh keeps a readable copy of the list in its own folder ${deps.runner.listViewFolder}; it puts nothing of its own into your folder.` : ''}` : `Pandesh wants to start a background mission: "${objective.slice(0, 200)}".`;
       if (online.length) {
         const asked = await deps.askInternet(`${what} In it, the ${online.join(' and ')} agent${online.length > 1 ? 's' : ''} may use the internet (public searches and public pages; nothing private is sent).${wantsFiles ? `\n${filesLine}` : ''}`, online, wantsFiles ? grantFolder! : undefined);
         if (!asked.ok) { dropOwnFolder(); return text(asked.text, true); }
@@ -468,7 +484,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       deps.record('mission_created', { missionId: mission.id, cloudGrant: mission.cloudGrantApprovalId ? { approvalId: mission.cloudGrantApprovalId, provider: mission.cloudGrantProvider, model: mission.cloudGrantModel } : null, fileGrant: mission.fileGrantApprovalId ? { approvalId: mission.fileGrantApprovalId, folder: mission.fileGrantFolder, expiresAt: mission.fileGrantExpiresAt } : null, steps: mission.steps.map((s) => ({ agent: s.agentId, title: s.title, kind: s.kind })) });
       deps.runner.start(mission.id);
       if (mission.list) {
-        const items = mission.steps.map((s) => `${s.idx + 1}. ${s.title}`).join('\n');
+        const items = mission.steps.map((s) => `${s.idx + 1}. ${s.title}${doneBy(s.idx)}`).join('\n');
         return text(`LIST STARTED in the background (id ${mission.id}): ${mission.steps.length} items, at most ${durationWords(mission.list.maxWorkMs)} of work.\n${items.slice(0, 4_000)}\n${mission.workspaceRoot ? `Folder: ${mission.workspaceRoot}\n` : ''}${deps.runner.listViewFolder ? `The list with its state (a view only): ${listViewFile(deps.runner.listViewFolder, mission.id)}\n` : ''}\nThe items run on their own, one after another, and wait while the user is being answered. Progress shows on the card in this conversation; Core posts the report here when the list ends or stops. Your turn is finished: say in two sentences that you started and how many items there are. Do not describe any result: none exists yet.`, false,
           { missionId: mission.id, activity: { kind: 'tool', title: `List started: ${mission.steps.length} items`, excerpt: items.slice(0, 1_000) } });
       }
@@ -484,7 +500,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
     description: 'Look at or control a background mission. action "status": progress of each step, the tools that really ran and any failure (use it whenever the user asks how the work is going; never answer that from memory). "cancel": stop it now; finished steps are kept. "continue": pick up a failed, cancelled, paused or interrupted mission from its first unfinished step. "pause": a list only; it finishes the item it is on and then waits to be continued. "add": put more jobs at the end of a list that is running (items: agent, title, brief, done_when, needs). A list that ended with open items can be continued too: only those run again. Leave "mission" empty for the most recent one.',
     parameters: {
       type: 'object',
-      properties: { action: { type: 'string', enum: ['status', 'cancel', 'pause', 'continue', 'add'] }, items: { type: 'array', description: 'action add only.', items: { type: 'object', properties: { agent: { type: 'string', enum: rosterNow.filter((r) => r.ready).map((r) => r.id) }, title: { type: 'string' }, brief: { type: 'string' }, done_when: { type: 'string' }, needs: { type: 'array', items: { type: 'number' } } }, required: ['agent', 'title', 'brief', 'done_when'] } }, mission: { type: 'string', description: 'A mission id (msn_…); empty = the most recent one.' } },
+      properties: { action: { type: 'string', enum: ['status', 'cancel', 'pause', 'continue', 'add'] }, items: { type: 'array', description: 'action add only.', items: { type: 'object', properties: { agent: { type: 'string', description: agentIds }, title: { type: 'string' }, brief: { type: 'string' }, done_when: { type: 'string' }, needs: { type: 'array', items: { type: 'number' } } }, required: ['agent', 'title', 'brief', 'done_when'] } }, mission: { type: 'string', description: 'A mission id (msn_…); empty = the most recent one.' } },
       required: ['action'],
     },
     execute: async (_toolCallId: string, args: any): Promise<ToolResult> => {
@@ -520,16 +536,18 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         const items: MissionStepInput[] = [];
         for (const [i, r] of (Array.isArray(args?.items) ? args.items : []).entries()) {
           const s = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
-          const agentId = String(s.agent ?? '').trim().toLowerCase();
-          const agent = ready.get(agentId);
-          if (!agent) return text(`NOT DONE: new item ${i + 1} names the agent "${agentId}", which does not exist or is turned off. Nothing was added.`, true);
+          const nr = mission.steps.length + i + 1; const brief = String(s.brief ?? '').trim(); const title = String(s.title ?? '').trim();
+          const does = whoDoesIt({ planned: String(s.agent ?? ''), brief, doneWhen: String(s.done_when ?? ''), title, nr, folder: mission.workspaceRoot, isList: true, agents: [...ready.values()] });
+          if ('problem' in does) return text(`NOT DONE (refused by Pandesh Core): new item ${i + 1}: ${does.problem.reason}. Nothing was added.`, true);
+          const agent = ready.get(does.agent.id)!;
           // The person's one yes covered the agents they saw: an item that would go online on a list without that yes needs its own list.
           if (agent.egress !== 'none' && !mission.egressApprovalId) return text(`NOT DONE: new item ${i + 1} needs the internet, and this list was allowed without it. Nothing was added; start it as a list of its own.`, true);
-          const brief = String(s.brief ?? '').trim();
-          const refusal = mailboxSortStepRefusal(`${brief} ${String(s.title ?? '')}`, agent.tools, deps.workspaceRoot) ?? deps.checkStep(agentId, brief);
-          if (refusal) return text(`NOT DONE (refused by Pandesh Core): new item ${i + 1}: ${refusal}. Nothing was added.`, true);
-          items.push({ agentId, title: String(s.title ?? '').trim() || `${agent.name} item`, brief, kind: agentId === 'reviewer' ? 'review' : 'work', ...listItemArgs(s) });
+          const wrong = stepProblem(deps, agent, { nr, title, brief }, true);
+          if (wrong) return text(`NOT DONE (refused by Pandesh Core): new item ${i + 1}: ${wrong.reason}. Nothing was added.`, true);
+          if (does.instead) deps.record('mission_plan_repaired', { agents: [{ step: nr, planned: does.instead.planned, by: agent.name }], needsDropped: [] });
+          items.push({ agentId: agent.id, title: title || `${agent.name} item`, brief, kind: agent.id === 'reviewer' ? 'review' : 'work', ...listItemArgs(s) });
         }
+        repairNeeds(items, mission.steps.length).items.forEach((kept, i) => { if (kept.length) items[i].dependsOn = kept; else delete items[i].dependsOn; });
         try { mission = addListItems(db, mission.id, items); } catch (err) { return text(`NOT DONE: ${err instanceof Error ? err.message : String(err)}. Nothing was added.`, true); }
         deps.record('mission_items_added', { missionId: mission.id, items: items.length });
         return text(`ADDED ${items.length} item${items.length === 1 ? '' : 's'} to the end of the list.\n${describeMission(db, mission, 'line')}`);

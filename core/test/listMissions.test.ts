@@ -399,7 +399,7 @@ describe('the record and the tools', () => {
     expect(getMission(db, m.id).steps[2].dependsOn).toEqual([1]);
     expect((await manage.execute('c', { action: 'add', items: [step('x', { done_when: '' })] })).content[0].text).toMatch(/NOT DONE: item 4 does not say when it is done/);
     expect(describeMission(db, getMission(db, m.id))).toMatch(/0 of 3 done, 3 not started[^]*next: 1\. seeds/);
-    expect((await start.execute('c', { objective: 'Do the jobs of the garden list', list: true, until: 'tomorrow', steps: [step('a')] })).content[0].text).toMatch(/NOT DONE: "until" must be/);
+    expect((await start.execute('c', { objective: 'Do the jobs of the garden list', list: true, until: 'tomorrow', steps: [step('a')] })).content[0].text).toMatch(/NOT DONE \(plan refused[^]*"until" must be/);
   });
 
   it('checks the plan before anybody is asked, and reads one that counts from 0', async () => {
@@ -407,9 +407,9 @@ describe('the record and the tools', () => {
     const [start] = tools(l, started, cards);
     const jobs = (...needs: Array<number[] | undefined>) => ({ objective: 'Do the jobs of the garden list', list: true, steps: needs.map((n, i) => ({ agent: 'coding', title: `job ${i + 1}`, brief: `Create the file ${i + 1}.txt with its content`, done_when: `${i + 1}.txt exists`, ...(n ? { needs: n } : {}) })) });
     const run = async (...needs: Array<number[] | undefined>) => (await start.execute('c', jobs(...needs))).content[0].text;
-    expect(await run(undefined, [2])).toMatch(/item 2 can only need items before it, and it names item 2 \(the first item is number 1\)[^]*the user was not asked/);
-    // 0 on the first item cannot be a count from 0 (it would need itself), so the plan is not guessed at.
-    expect(await run([0], [1])).toMatch(/item 1 can only need items before it/);
+    // Only an order that contradicts the words is refused: item 1 reads what item 2 makes.
+    const turned = jobs([2], undefined); turned.steps[0].brief = 'Read 2.txt and create the file 1.txt from it';
+    expect((await start.execute('c', turned)).content[0].text).toMatch(/item 1 can only need items before it, and it names item 2 \(the first item is number 1\)[^]*nobody was asked/);
     const long = jobs(undefined); long.steps[0].brief = 'x'.repeat(3001);
     expect((await start.execute('c', long)).content[0].text).toMatch(/limited to 3000 characters/);
     expect(cards).toEqual([]);
@@ -417,6 +417,10 @@ describe('the record and the tools', () => {
     expect(await run(undefined, [0], [1], [2], [3])).toMatch(/LIST STARTED/);
     expect(cards).toHaveLength(1);
     expect(getMission(db, started[0]).steps.map((s) => s.dependsOn)).toEqual([[], [0], [1], [2], [3]]);
+    // A need on the item itself, on none ("0") or on a later item it does not use says nothing: dropped, and the order stays.
+    expect(await run(undefined, [2])).toMatch(/LIST STARTED/);
+    expect(await run([0, 3], [1], [9])).toMatch(/LIST STARTED/);
+    expect(started.slice(1).map((id) => getMission(db, id).steps.map((s) => s.dependsOn))).toEqual([[[], []], [[], [0], []]]);
   });
 
   it('a second plan that names no item 0 still counts from 1', async () => {
@@ -427,12 +431,14 @@ describe('the record and the tools', () => {
     expect(getMission(db, started[0]).steps[2].dependsOn).toEqual([0]);
   });
 
-  it('refuses a plan that gives file work to an agent without a folder, before any card', async () => {
+  it('gives file work planned for an agent without a folder to the one that has it, and says so on the card', async () => {
     const l = lead(); const cards: string[] = []; const started: string[] = [];
     const [start] = tools(l, started, cards);
     const plan = (agent: string) => ({ objective: 'Do the jobs of the garden list', list: true, steps: [{ agent, title: 'prices', brief: 'Extract the prices from prices.pdf and save them as prices.md', done_when: 'prices.md exists with a table' }] });
-    expect((await start.execute('c', plan('research'))).content[0].text).toMatch(/prices\.md, and this agent works in no folder/);
-    expect(cards).toEqual([]);
+    expect((await start.execute('c', plan('research'))).content[0].text).toMatch(/LIST STARTED[^]*1\. prices \(done by Operations: Research works in no folder\)/);
+    expect(cards[0]).toMatch(/1\. prices \(done by Operations: Research works in no folder\)/);
+    expect(cards[0]).not.toMatch(/may use the internet/);
+    expect(getMission(db, started[0]).steps[0].agentId).toBe('operations');
     expect((await start.execute('c', plan('operations'))).content[0].text).toMatch(/LIST STARTED/);
   });
 

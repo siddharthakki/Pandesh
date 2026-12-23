@@ -525,7 +525,7 @@ describe('the lead\'s mission tools', () => {
 
   it('offers the specialists that are on, from their definitions, with what each is for', () => {
     const { start } = tools();
-    const agentEnum = (start.parameters as any).properties.steps.items.properties.agent.enum as string[];
+    const agentEnum = String((start.parameters as any).properties.steps.items.properties.agent.description).match(/[a-z]+(?=[,.])/g) as string[];
     expect(agentEnum).toEqual(expect.arrayContaining(['operations', 'coding', 'research', 'studio', 'reviewer']));
     expect(agentEnum).not.toContain('chief');
     expect(agentEnum).not.toContain('voice');
@@ -580,7 +580,7 @@ describe('the lead\'s mission tools', () => {
     const unknown = await start.execute('t2', { objective: 'Do something with a ghost', steps: [{ agent: 'ghost', title: 'x', brief: 'Do the thing and report back.' }] });
     expect(text(unknown)).toMatch(/does not exist or is turned off/);
     // A plan the model wrote wrongly (an agent that does not exist) is its own mistake, not a rule: nothing more is recorded.
-    expect(recorded).toHaveLength(1);
+    expect(recorded.filter(([e]) => e === 'mission_plan_refused')).toHaveLength(1);
   });
 
   it('refuses an inbox-sorting step for a specialist without the Gmail sort tools, and starts nothing', async () => {
