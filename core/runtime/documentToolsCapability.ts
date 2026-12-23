@@ -27,7 +27,7 @@ import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { excelOpLine } from './officeExcelOps';
-import { believedNow, checkCommit, commitFile, diskState, type CommitInput } from './fileCommit';
+import { believedNow, checkCommit, commitFile, diskState, type CommitInput, undoOf } from './fileCommit';
 import { restOfWorkbook } from '../attachments/spreadsheetText';
 import { readFileTextForModel } from './readFileText';
 import { nowIso } from '../domain/ids';
@@ -255,7 +255,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     return tools ?? resolveOcrTools();
   }
 
-  type RunContext = { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string };
+  type RunContext = { signal?: AbortSignal; cwd?: string; correlationId?: string; attemptId?: string; turnAttemptId?: string };
   const REPLACES = 'REPLACE this file (the version before is kept, so it can be undone):';
   const undone = (undoId: string | null | undefined) => (undoId ? ` Undo available (receipt ${undoId}).` : '');
   /**
@@ -263,7 +263,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
    * "overwrite" is the model's word; what may go is the file as it was when the card was shown (replacesSha256, frozen by prepare).
    */
   function placeFor(file: string, args: Record<string, unknown>, ctx?: RunContext): Pick<CommitInput, 'believed' | 'intent' | 'order' | 'undo'> {
-    const undo = { dataDir: options.dataDir, attemptId: ctx?.attemptId, conversationId: ctx?.correlationId };
+    const undo = { ...undoOf(ctx), dataDir: options.dataDir };
     const state = diskState(file);
     if (state.kind === 'file' && madeAndFailed(file)) return { believed: { sha256: state.sha256 }, intent: 'edit', order: { by: 'approval', namedLoss: true }, undo };
     if (state.kind === 'absent' || args.overwrite !== true) return { believed: 'absent', intent: 'create', undo };
@@ -749,7 +749,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const refuse = (why: string, category = 'office_app_failed') => failure(`NOT DONE: ${why}. ${replaced ? `${path.basename(replaced)} was not changed.` : 'Nothing was opened or saved.'}`, category);
     if (replaced) { const bad = replaceProblem(replaced); if (bad) return refuse(bad, 'invalid_arguments'); }
     // The app always saves beside the real place; only a checked result takes it. The state of the file is the one the app is about to read.
-    const undo = { dataDir: options.dataDir, attemptId: ctx?.attemptId, conversationId: ctx?.correlationId };
+    const undo = { ...undoOf(ctx), dataDir: options.dataDir };
     const believed = inPlace ? believedNow(diskState(inPlace)) : null;
     const built = officeJobOf(inPlace ? { ...args, source: inPlace, output: nextVersionOf(inPlace), overwrite: true, replace_source: undefined } : args, ctx?.cwd);
     if ('problem' in built) return refuse(built.problem, 'invalid_arguments');

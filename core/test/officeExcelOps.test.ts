@@ -113,7 +113,7 @@ describe('changing the person\'s own workbook (replace_source)', () => {
     expect(locked.output).toMatch(/write-protected\. sales\.xlsx was not changed/);
     expect(jobs).toHaveLength(2);
     expect(left()).toEqual(['sales.xlsx']);
-    expect(fs.readdirSync(path.join(dir, 'data', 'undo-before'))).toEqual([]);
+    const kept = path.join(dir, 'data', 'undo-before'); expect(fs.existsSync(kept) ? fs.readdirSync(kept) : []).toEqual([]);
   });
   it('a copy that failed its check may be written again under its name; one that was fine may not', async () => {
     let ok = false; const out = path.join(dir, 'copy.xlsx');

@@ -3828,6 +3828,7 @@ export class DesktopSession {
     if (action === 'receiptList') return client.listConversationReceipts(String(args.id ?? ''));
     if (action === 'receiptGet') return client.getAttemptReceipt(String(args.id ?? ''));
     if (action === 'receiptRecheck') return client.recheckAttemptReceipt(String(args.id ?? ''));
+    if (action === 'receiptUndo') return client.undoAttemptFile(String(args.id ?? ''), String(args.undoId ?? ''));
     if (action === 'receiptReport') return client.getAttemptReceiptReport(String(args.id ?? ''));
     const id = encodeURIComponent(String(args.id ?? ''));
     const routes: Record<string, { path: string; method?: 'POST'; body?: Record<string, unknown> }> = {

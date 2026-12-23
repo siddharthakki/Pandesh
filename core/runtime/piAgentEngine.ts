@@ -93,7 +93,7 @@ import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
 import { describeFileMove, planFileMove } from './fileMove';
-import { believedNow, checkCommit, commitFile, decodeText, diskState, dropBeforeImage, moveFile, noteRequest, saveBeforeImage, undoFileChange, type BeforeImage } from './fileCommit';
+import { believedNow, checkCommit, commitFile, decodeText, diskState, dropBeforeImage, moveFile, noteRequest, saveBeforeImage, undoForModel, type BeforeImage, type CommitInput } from './fileCommit';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp } from './appLaunch';
@@ -2252,6 +2252,8 @@ export class PiAgentEngine implements EngineAdapter {
     const MAX_WRITES_PER_FILE = 20;
     /** Where move_file put files in this turn (absolute paths, each checked on disk by the tool). */
     const movedThisTurn: string[] = [];
+    /** The turn undo_last_change went back to: a second call without an id stays in it. */
+    let undoReached: string | null = null;
     /** What the files the request names hold now: "I updated it" is measured against this at the end. */
     const watchedFiles = watchFiles(requestText, selectedWorkspace);
     // "Do not replace the old file" holds for every tool of this turn: the commit path asks for it.
@@ -2821,7 +2823,7 @@ export class PiAgentEngine implements EngineAdapter {
      * human to authorize a write envelope for this task (Core's mission authorization); later in-scope writes within
      * its limits need no further card. Anything else is one human approval for that exact file. Unknown fails closed.
      */
-    async function authorizeFileWrite(full: string, content: string): Promise<WriteGrant> {
+    async function authorizeFileWrite(full: string, content: string, commit: Pick<CommitInput, 'believed' | 'intent'>): Promise<WriteGrant> {
       const notDone = (reason: string, text: string): WriteGrant => ({ ok: false, reason, text });
       if (frozenPermissionFor(db, [attemptId]).mode === 'plan') {
         return notDone('Plan Only', 'NOT DONE (Plan Only mode): write_file would change something, so nothing was written. Describe this step in the plan instead.');
@@ -2909,6 +2911,8 @@ export class PiAgentEngine implements EngineAdapter {
               if (getMissionAuthorization(db, attemptId)?.status !== 'authorized') markMissionAuthorized(db, attemptId, `approval:${outcome.approvalId ?? 'unknown'}`);
             });
           } catch {}
+          // Changed while this card was open: no second card about a write that cannot happen any more.
+          if (checkCommit({ ...commit, path: full, order: { by: 'approval' } })) return notDone('the file changed while the approval card was open', staleWriteText(full));
         }
         const verdict = evaluateAuthorizedDispatch(db, { attemptId, toolName: 'write_file', arguments: writeArgs });
         if (verdict.decision === 'auto_authorize' && verdict.authorization) {
@@ -5032,9 +5036,9 @@ export class PiAgentEngine implements EngineAdapter {
           }
           if (guard) return refuse(guard.text, guard.reason);
           const cannot = checkCommit({ ...commit, order: { by: 'approval' }, text: args.content });
-          if (cannot) return refuse(cannot.message, cannot.code);
+          if (cannot) return refuse(cannot.message, cannot.code === 'bad_name' ? 'invalid file name' : cannot.code);
 
-          const grant = await authorizeFileWrite(full, args.content);
+          const grant = await authorizeFileWrite(full, args.content, commit);
           if (!grant.ok) return refuse(grant.text, grant.reason);
 
           try {
@@ -5239,12 +5243,13 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'undo_last_change',
         label: 'undo_last_change',
-        description: 'Undo a file change Pandesh just made in this chat (a new file it created, a copy, a move or rename, a replaced file whose previous version was saved) using the receipt id from the tool result. Without receiptId it undoes the latest undoable change of this conversation. It never overwrites and refuses (saying why) when the file changed since. Use it when the user says "undo that".',
+        description: 'Undo a file change Pandesh just made in this chat (a new file it created, a copy, a move or rename, a replaced file whose previous version was saved) using the receipt id from the tool result. Without receiptId it undoes the latest change of this turn, or, when the user asks to undo, of the last turn that changed something. It never overwrites and refuses (saying why) when the file changed since. Use it when the user says "undo that".',
         parameters: { type: 'object', properties: { receiptId: { type: 'string', description: 'Optional receipt id (rcpt_...) from an earlier tool result.' } } },
         execute: async (_id: string, args: any) => {
           if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT UNDONE: Pandesh data folder is not available in this run.' }], isError: true };
-          const r = undoFileChange(ctx.dataDir, conversationId || null, args?.receiptId ? String(args.receiptId) : null);
-          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_change_undo', { ok: r.ok, receiptId: r.receipt?.id ?? null, kind: r.receipt?.kind ?? null }, actor);
+          const r = undoForModel({ dataDir: ctx.dataDir, attemptId, conversationId: conversationId || null, requestText, undoId: args?.receiptId ? String(args.receiptId) : null, reached: undoReached });
+          if (r.ok && r.turn) undoReached = r.turn;
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_change_undo', { ok: r.ok, path: r.path, how: r.how ?? null }, actor);
           return { content: [{ type: 'text', text: r.message }], details: { success: r.ok }, ...(r.ok ? {} : { isError: true }) };
         },
       },

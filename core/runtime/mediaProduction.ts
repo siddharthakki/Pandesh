@@ -16,7 +16,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { commitFile, commitUnderFreeName, numbered, type UndoPlace } from './fileCommit';
+import { commitFile, commitUnderFreeName, numbered, type UndoPlace, undoOf } from './fileCommit';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
@@ -483,7 +483,7 @@ export function createMediaProductionAdapter(deps: MediaProductionDeps = {}): Go
       if (fs.existsSync(output)) return { status: 'failed', exitCode: null, output: `${output} already exists; Pandesh never overwrites a file. Choose another output name.`, resultCategory: 'media_output_exists' };
       try {
         const r = await createPromoVideo({
-          undo: { attemptId: ctx?.attemptId, conversationId: ctx?.correlationId },
+          undo: undoOf(ctx),
           images, output, title: typeof a.title === 'string' ? a.title : undefined, brief: typeof a.brief === 'string' ? a.brief : undefined,
           secondsPerImage: Number(a.secondsPerImage) || undefined, captions: Array.isArray(a.captions) ? a.captions.map(String) : a.captions === 'none' ? 'none' : 'auto',
           width: Number(a.width) || undefined, height: Number(a.height) || undefined,

@@ -15,7 +15,7 @@ import * as path from 'node:path';
 import { extractDocument } from '../attachments/documentExtraction';
 import { detectContent } from '../attachments/mime';
 import { keptFilesRule, ruleCovers } from './keptFiles';
-import { dropBeforeImage, isLockError, moveExclusive, recordReceipt, saveBeforeImage, sha256OfFile, strictIo, undoReceipt, writeFileWithUndo, type BeforeImage, type StrictIo, type UndoResult } from './undoReceipts';
+import { dropBeforeImage, getReceipt, isLockError, moveExclusive, receiptsWhere, recordReceipt, saveBeforeImage, sha256OfFile, stillAsLeft, strictIo, undoReceipt, writeFileWithUndo, type BeforeImage, type StrictIo, type UndoReceipt, type UndoResult } from './undoReceipts';
 
 export { dropBeforeImage, moveExclusive, saveBeforeImage, type BeforeImage } from './undoReceipts';
 
@@ -29,6 +29,8 @@ export type CommitRefusal =
   | 'failed' | 'unverified';
 
 export interface UndoPlace { /** Default: the folder configureFileCommits named. */ dataDir?: string | null; attemptId?: string | null; conversationId?: string | null }
+/** The place of a governed call: the turn it belongs to, and its chat. */
+export const undoOf = (ctx?: { attemptId?: string; turnAttemptId?: string; correlationId?: string }): UndoPlace => ({ attemptId: ctx?.turnAttemptId ?? ctx?.attemptId, conversationId: ctx?.correlationId });
 export interface CommitInput {
   path: string;
   /** text: takes over line ends, byte-order mark and encoding of the file it changes. bytes: exactly these. file: a finished file (\`take\`: a temporary one, used up). */
@@ -328,8 +330,8 @@ export function moveFile(input: { from: string; to: string; believed?: { sha256:
   return { ok: true, path: to, before: null, after: state.sha256, bytes: state.size, changed: true, undoId };
 }
 
-/** Undo, on the same record: what was put back does not count as changed any more. */
-export function undoFileChange(dataDir: string, conversationId: string | null, receiptId?: string | null): UndoResult {
+/** Undo of one change, on the same record: what was put back does not count as changed any more. */
+function undoOne(dataDir: string, conversationId: string | null, receiptId?: string | null): UndoResult {
   const r = undoReceipt(dataDir, conversationId, receiptId);
   if (r.ok && r.receipt) for (const p of [r.receipt.to, r.receipt.from]) {
     if (!p) continue;
@@ -337,6 +339,94 @@ export function undoFileChange(dataDir: string, conversationId: string | null, r
     note({ path: p, before: r.receipt.sha256, after: now.kind === 'file' ? now.sha256 : null, undoId: null, how: 'undo' }, { conversationId });
   }
   return r;
+}
+
+// ------------------------------------------------------------------ undo, file by file
+
+/** One file of a turn that can be put back to what it was before the turn. */
+export interface UndoOffer { id: string; path: string }
+const canBePutBack = (r: UndoReceipt): boolean => r.status === 'active' && stillAsLeft(r) && (r.kind !== 'replaced' || Boolean(r.before && fs.existsSync(r.before.file))) && (r.kind !== 'moved' || Boolean(r.from && (sameFile(r.from, r.to) || !fs.existsSync(r.from))));
+/** The files of a turn that can still be undone, the latest change first: one offer per file, named after its last change. */
+export function undoOffers(attemptId: string, dataDir: string | null = defaultDataDir): UndoOffer[] {
+  if (!dataDir || !attemptId) return [];
+  const out: UndoOffer[] = []; const seen = new Set<string>();
+  for (const r of receiptsWhere(dataDir, (o) => o.attemptId === attemptId)) {
+    const key = path.resolve(r.to).toLowerCase();
+    if (seen.has(key) || r.status !== 'active') continue;
+    seen.add(key); // an older change of the same file is never offered over a newer one
+    if (canBePutBack(r)) out.push({ id: r.id, path: r.to });
+  }
+  return out;
+}
+
+export interface TurnUndo { ok: boolean; /** nothing changed on the disk by this call */ already?: boolean; path: string | null; how?: 'removed' | 'put_back' | 'moved_back'; message: string }
+/**
+ * Puts one file of a turn back to what it was before that turn. A file the turn wrote several times goes back through all of those versions,
+ * as long as each one is what the next one replaced; an edit of the person in between ends it there. Nothing is done when the file is not as
+ * the turn left it, and nothing the second time.
+ */
+export function undoTurnFile(attemptId: string, undoId: string, dataDir: string | null = defaultDataDir): TurnUndo {
+  let r = dataDir ? getReceipt(dataDir, undoId) : null;
+  if (!dataDir || !r || r.attemptId !== attemptId) return { ok: false, path: null, message: 'NOT UNDONE: there is no such change in that turn. Nothing was changed.' };
+  if (r.status === 'undone') return { ok: true, already: true, path: r.to, message: `Already undone (receipt ${r.id}); nothing changed this time.` };
+  const of = receiptsWhere(dataDir, (o) => o.attemptId === attemptId).filter((x) => sameFile(x.to, r!.to));
+  let done: UndoResult | null = null; let last = r;
+  while (r) {
+    const step = undoOne(dataDir, r.conversationId, r.id);
+    if (!step.ok) return done ? { ok: true, path: last.to, how: 'put_back', message: `${done.message} It could not go back further: ${step.message}` } : { ok: false, path: r.to, message: step.message };
+    done = step; last = r;
+    const was: string | undefined = r.kind === 'replaced' ? r.before?.sha256 : undefined; const at: string = r.createdAt; const id: string = r.id;
+    r = was ? of.find((x) => x.id !== id && x.createdAt <= at && x.sha256 === was && (x.kind === 'replaced' || x.kind === 'created') && getReceipt(dataDir, x.id)?.status === 'active') ?? null : null;
+  }
+  return { ok: true, path: last.to, how: last.kind === 'moved' ? 'moved_back' : last.kind === 'replaced' ? 'put_back' : 'removed', message: done!.message };
+}
+
+/** The receipt as it is shown: with what can be undone at this moment. */
+export function withUndoOffers<T extends { attemptId: string; evidence: object }>(receipt: T): T {
+  const undo = undoOffers(receipt.attemptId);
+  return undo.length ? { ...receipt, evidence: { ...receipt.evidence, undo } } : receipt;
+}
+/** What happened to the file, for the person who clicked Undo. */
+export function undoInWords(r: TurnUndo, lang: 'en' | 'de' = 'en'): string {
+  const de = lang === 'de'; const name = r.path ? path.basename(r.path) : '';
+  if (!r.path) return de ? 'Diese Änderung gibt es nicht mehr. Es wurde nichts geändert.' : 'There is no such change any more. Nothing was changed.';
+  if (r.already) return de ? `${name}: Das ist schon rückgängig gemacht. Es wurde nichts geändert.` : `${name}: this was undone already. Nothing was changed.`;
+  if (!r.ok) {
+    const now = diskState(r.path);
+    if (now.kind === 'absent') return de ? `${name} ist nicht mehr da. Es wurde nichts geändert.` : `${name} is no longer there. Nothing was changed.`;
+    if (/open in another program/.test(r.message)) return de ? `${name} ist in einem anderen Programm offen. Schließ es dort und versuch es noch einmal.` : `${name} is open in another program. Close it there, then try again.`;
+    if (/changed since/.test(r.message)) return de ? `${name} wurde seitdem geändert und bleibt deshalb, wie es ist.` : `${name} was changed since then, so it stays as it is.`;
+    return de ? `${name} ließ sich nicht zurücksetzen. Es wurde nichts geändert.` : `${name} could not be put back. Nothing was changed.`;
+  }
+  const what = r.how === 'removed' ? (de ? `${name} ist wieder entfernt.` : `${name} was removed again.`) : r.how === 'moved_back' ? (de ? `${name} ist wieder an seinem alten Platz.` : `${name} is back in its old place.`) : de ? `${name} ist wieder wie vorher.` : `${name} is as it was before.`;
+  return r.message.includes('could not go back further') ? (de ? `${name} ist eine Fassung zurückgesetzt; weiter zurück ging es nicht.` : `${name} went back one version; it could not go back further.`) : what;
+}
+
+const ASKS_UNDO = /\b(?:undo|revert|roll(?:ed|ing)?\s?back|restore|put\s+(?:\S+\s+){0,4}back|change\s+(?:\S+\s+){0,3}back|take\s+(?:it|that|this)\s+back)\b|(?<!\p{L})(?:rückgängig|zurücknehmen|zurücksetzen|zurückholen|wiederherstell\p{L}*|nimm\s.{0,40}zurück|mach\p{L}*\s.{0,40}zurück|stell\p{L}*\s.{0,40}wieder\s+her)(?!\p{L})/iu;
+export const asksToUndo = (requestText: string): boolean => ASKS_UNDO.test(requestText);
+/**
+ * The model's undo. With an id: that change, when it is of this chat. Without one: the latest change of this turn; a change of an earlier
+ * turn only when the person asks for an undo, and then only of the latest turn that changed something. `reached` is what an earlier call of
+ * this turn already went back to: a second call without an id never goes on to the turn before that.
+ */
+export function undoForModel(input: { dataDir: string; attemptId: string; conversationId: string | null; requestText: string; undoId?: string | null; reached?: string | null }): TurnUndo & { turn?: string } {
+  const { dataDir, conversationId } = input; const chat = (id: string | null) => (id || null) === (conversationId || null);
+  const run = (turn: string, id: string) => {
+    const r = undoTurnFile(turn, id, dataDir); const more = r.ok ? undoOffers(turn, dataDir) : [];
+    return { ...r, turn, message: `${r.message}${more.length ? ` Of the same turn can also be undone: ${more.slice(0, 5).map((o) => `${path.basename(o.path)} (receipt ${o.id})`).join(', ')}.` : ''}` };
+  };
+  if (input.undoId) {
+    const r = getReceipt(dataDir, input.undoId);
+    if (!r || !chat(r.conversationId)) return { ok: false, path: null, message: r ? `NOT UNDONE: receipt ${input.undoId} belongs to another conversation.` : `NOT UNDONE: there is no receipt ${input.undoId}.` };
+    return run(r.attemptId, r.id);
+  }
+  const own = undoOffers(input.attemptId, dataDir)[0];
+  if (own && !input.reached) return run(input.attemptId, own.id);
+  if (!asksToUndo(input.requestText)) return { ok: false, path: null, message: 'Nothing to undo: this turn changed no file that can be put back. A change of an earlier turn is undone only when the person asks for that. Nothing was changed.' };
+  const active = receiptsWhere(dataDir, (o) => chat(o.conversationId) && (!input.reached || o.attemptId === input.reached)).filter((r) => r.status === 'active');
+  if (!active.length) return { ok: false, path: null, message: input.reached ? 'Nothing more to undo from that turn. Nothing was changed this time.' : 'Nothing to undo: no undoable change is recorded in this conversation.' };
+  const turn = active[0].attemptId;
+  return run(turn, (undoOffers(turn, dataDir)[0] ?? active[0]).id);
 }
 
 // ------------------------------------------------------------------ a save that a real app makes

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { believedNow, commitFile, commitUnderFreeName, diskState, numbered } from './fileCommit';
+import { believedNow, commitFile, commitUnderFreeName, diskState, numbered, undoOf } from './fileCommit';
 import * as crypto from 'node:crypto';
 import type { CoreDatabase } from '../db/connection';
 import { getArtifact, registerArtifact } from '../domain/artifacts';
@@ -295,7 +295,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     const file = path.resolve(ctx.cwd, raw.replace(/(?:\.json)?$/i, '.json'));
     if (!file.toLowerCase().startsWith(path.resolve(ctx.cwd).toLowerCase() + path.sep)) return failure(`${file} is outside the selected folder`, 'invalid_arguments');
     // What is there is replaced only when the person asked for that; its old version is kept for Undo.
-    const undo = { attemptId: ctx.attemptId, conversationId: ctx.correlationId }; const there = diskState(file);
+    const undo = undoOf(ctx); const there = diskState(file);
     const replace = there.kind !== 'absent' && call.arguments?.overwrite === true;
     const saved = commitFile({ path: file, content: { text: JSON.stringify(last.workflow, null, 2) }, within: ctx.cwd, undo, ...(replace ? { believed: believedNow(there), intent: 'replace' as const, order: { by: 'approval' as const } } : { believed: 'absent' as const, intent: 'create' as const }) });
     if (!saved.ok) return failure(saved.code === 'exists' ? `${path.basename(file)} is already there and was left as it is; choose another name, or pass overwrite: true if the user asked to replace it` : saved.message, saved.code === 'exists' ? 'comfyui_workflow_exists' : 'comfyui_workflow_failed');
@@ -345,7 +345,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
         try { artifactIds.push(registerArtifact(options.db, { conversationId: job.conversationId, attemptId: ctx.attemptId ?? null, kind: mime.startsWith('video/') ? 'video' : 'image', title: job.prompt.slice(0, 120), mimeType: mime, absolutePath: saved, source: 'comfyui-direct', metadata: { promptId } } as never).id); } catch { /* the file stays */ }
       }
       if (r.folder) {
-        const copy = commitUnderFreeName(numbered(path.join(r.folder, `${r.baseName}${state.outputs.length > 1 ? `-${index}` : ''}${ext}`)), { content: { file: saved }, undo: { attemptId: ctx.attemptId, conversationId: ctx.correlationId } });
+        const copy = commitUnderFreeName(numbered(path.join(r.folder, `${r.baseName}${state.outputs.length > 1 ? `-${index}` : ''}${ext}`)), { content: { file: saved }, undo: undoOf(ctx) });
         if (!copy.ok) return { ok: false, message: `the picture was made (${saved}) but not saved in ${r.folder}: ${copy.message}`, category: 'comfyui_save_failed' };
         files.push(copy.path);
       } else files.push(saved);
@@ -457,7 +457,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     let savedWorkflow = '';
     if (typeof args.saveWorkflow === 'string' && args.saveWorkflow.trim() && ctx.cwd) {
       const wfPath = path.resolve(ctx.cwd, args.saveWorkflow.trim().replace(/(?:\.json)?$/i, '.json'));
-      if (wfPath.toLowerCase().startsWith(path.resolve(ctx.cwd).toLowerCase() + path.sep)) { const kept = commitUnderFreeName(numbered(wfPath), { content: { text: JSON.stringify(workflow, null, 2) }, within: ctx.cwd, undo: { attemptId: ctx.attemptId, conversationId: ctx.correlationId } }); savedWorkflow = !kept.ok ? `The workflow was NOT saved: ${kept.message}` : `Workflow saved for reuse: ${kept.path} (replay it with comfyui_run_workflow and set, e.g. {"5.text": "a new prompt", "3.seed": 7}).`; }
+      if (wfPath.toLowerCase().startsWith(path.resolve(ctx.cwd).toLowerCase() + path.sep)) { const kept = commitUnderFreeName(numbered(wfPath), { content: { text: JSON.stringify(workflow, null, 2) }, within: ctx.cwd, undo: undoOf(ctx) }); savedWorkflow = !kept.ok ? `The workflow was NOT saved: ${kept.message}` : `Workflow saved for reuse: ${kept.path} (replay it with comfyui_run_workflow and set, e.g. {"5.text": "a new prompt", "3.seed": 7}).`; }
     }
     if (look) r.checks.push({ name: `the local vision model sees what was asked in ${path.basename(r.files[0])}`, ok: look.matches, detail: look.text.slice(0, 240) });
     // Every picture of a batch is looked at, not only the first (creative run cs4 2026-12-14: "check each picture").
@@ -875,7 +875,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
         artifactIds.push(artifact.id); finished.push(absolutePath);
       }
       let saved = '';
-      if (typeof folder === 'string') { try { saved = saveCopies(finished, folder, typeof args.name === 'string' && args.name.trim() ? args.name : 'picture', { attemptId: ctx.attemptId, conversationId: ctx.correlationId }).map((f) => `\nFile: ${f}`).join(''); } catch (error) { saved = `\nNOT SAVED in ${folder}: ${error instanceof Error ? error.message : String(error)}`; } }
+      if (typeof folder === 'string') { try { saved = saveCopies(finished, folder, typeof args.name === 'string' && args.name.trim() ? args.name : 'picture', undoOf(ctx)).map((f) => `\nFile: ${f}`).join(''); } catch (error) { saved = `\nNOT SAVED in ${folder}: ${error instanceof Error ? error.message : String(error)}`; } }
       return {
         status: 'succeeded', exitCode: 0,
         output: JSON.stringify({ artifactIds, message: `Generated ${artifactIds.length} verified image${artifactIds.length === 1 ? '' : 's'}${reference ? ' from your reference image' : ''}${saved}` }),

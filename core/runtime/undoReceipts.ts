@@ -99,6 +99,32 @@ export function dropBeforeImage(image: BeforeImage | null | undefined): void {
   if (image) try { fs.rmSync(image.file, { force: true }); } catch { /* pruned later */ }
 }
 
+/** Whose change each record is, so that the records of one turn are found without opening all of them. */
+const owners = new Map<string, Pick<UndoReceipt, 'attemptId' | 'conversationId' | 'createdAt'>>();
+/** The records of a turn or a chat that are there now, newest first. */
+export function receiptsWhere(dataDir: string, wanted: (owner: Pick<UndoReceipt, 'attemptId' | 'conversationId' | 'createdAt'>) => boolean): UndoReceipt[] {
+  let names: string[] = [];
+  try { names = fs.readdirSync(receiptsDir(dataDir)).filter((n) => /^rcpt_[a-z0-9]+\.json$/.test(n)); } catch { return []; }
+  const out: UndoReceipt[] = [];
+  for (const n of names) {
+    const file = path.join(receiptsDir(dataDir), n); const id = n.slice(0, -5);
+    let owner = owners.get(file);
+    if (!owner) { const r = getReceipt(dataDir, id); if (!r) continue; owner = { attemptId: r.attemptId, conversationId: r.conversationId, createdAt: r.createdAt }; owners.set(file, owner); }
+    if (!wanted(owner)) continue;
+    const r = getReceipt(dataDir, id); if (r) out.push(r);
+  }
+  return out.sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+}
+
+/** The file is as this change left it. Same size and time is taken as that; the undo itself compares the content. */
+export function stillAsLeft(r: UndoReceipt): boolean {
+  try {
+    const st = fs.statSync(r.to);
+    if (!st.isFile() || st.size !== r.size) return false;
+    return st.mtimeMs === r.mtimeMs || sha256OfFile(r.to) === r.sha256;
+  } catch { return false; }
+}
+
 function save(dataDir: string, r: UndoReceipt): void {
   fs.mkdirSync(receiptsDir(dataDir), { recursive: true });
   const file = path.join(receiptsDir(dataDir), `${r.id}.json`);
@@ -112,6 +138,7 @@ function writeThrough(file: string, bytes: Buffer, flag: 'w' | 'wx'): void {
 }
 
 function removeReceipt(dataDir: string, r: UndoReceipt): void {
+  owners.delete(path.join(receiptsDir(dataDir), `${r.id}.json`));
   try { fs.rmSync(path.join(receiptsDir(dataDir), `${r.id}.json`), { force: true }); } catch { /* recovery drops it later */ }
 }
 
@@ -351,11 +378,7 @@ export function recordReceipt(dataDir: string, input: { attemptId: string; conve
 
 export function listReceipts(dataDir: string, conversationId: string | null): UndoReceipt[] {
   recoverPendingWrites(dataDir);
-  let names: string[] = [];
-  try { names = fs.readdirSync(receiptsDir(dataDir)).filter((n) => /^rcpt_[a-z0-9]+\.json$/.test(n)); } catch { return []; }
-  return names.map((n) => getReceipt(dataDir, n.slice(0, -5))).filter((r): r is UndoReceipt => Boolean(r))
-    .filter((r) => (r.conversationId || null) === (conversationId || null))
-    .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0));
+  return receiptsWhere(dataDir, (o) => (o.conversationId || null) === (conversationId || null));
 }
 
 export function receiptLine(r: UndoReceipt, label: string): string {

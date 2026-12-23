@@ -25,7 +25,7 @@ import { buildUnifiedDiff, describeBaseline, readBaselineIdentity, sameBaseline,
 import type { ToolActivity } from '../shared/toolActivity';
 import { resolveAnchoredEdit } from './textEditProposal';
 import { quotedTextNote } from './forgivingAnchor';
-import { believedNow, commitFile, diskState, type Believed } from './fileCommit';
+import { believedNow, commitFile, diskState, type Believed, undoOf } from './fileCommit';
 import {
   defaultCommandPolicyEnvelope,
   evaluateGovernedAction,
@@ -55,6 +55,8 @@ export interface ToolExecutionContext {
    */
   correlationId?: string;
   attemptId?: string;
+  /** The turn this call belongs to (attemptId is the conversation's anchor for governed calls): what the turn changed is put on record under it. */
+  turnAttemptId?: string;
   approvalId?: string;
   invocationId?: string;
   /**
@@ -516,7 +518,7 @@ export class CoreToolRunner implements ToolRunner {
     const was = readFileTextOrNull(file);
     const done = commitFile({
       path: file, content: { bytes: Buffer.from(content, 'utf8') }, believed, intent: believed === 'absent' ? 'create' : 'replace',
-      order: { by: 'approval', namedLoss: true }, within: ctx.cwd, undo: { attemptId: ctx.attemptId, conversationId: ctx.correlationId },
+      order: { by: 'approval', namedLoss: true }, within: ctx.cwd, undo: undoOf(ctx),
     });
     if (!done.ok) return { status: 'failed', exitCode: null, output: done.message, resultCategory: done.code === 'outside' ? 'path_outside_workspace' : 'write_failed', normalizedArguments, pathRecovery: recovery };
     return {

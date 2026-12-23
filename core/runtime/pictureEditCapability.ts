@@ -10,7 +10,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { commitFile } from './fileCommit';
+import { commitFile, undoOf } from './fileCommit';
 import { finalPath } from '../attachments/storage';
 import type { CoreDatabase } from '../db/connection';
 import { getArtifact, registerArtifact } from '../domain/artifacts';
@@ -161,7 +161,7 @@ export function createPictureEditAdapter(options: PictureEditOptions): GovernedC
         fs.writeFileSync(draft, encodePng(result));
         problem = await checkWritten(draft, p, mask, cut, Boolean(text(a.color)), say);
         same = shaOf(fs.readFileSync(file)) === shaOf(loaded.bytes);
-        if (!problem && same) { const saved = commitFile({ path: output, content: { file: draft, take: true }, believed: 'absent', intent: 'create', undo: { attemptId: ctx.attemptId, conversationId: ctx.correlationId } }); if (!saved.ok) problem = saved.message; }
+        if (!problem && same) { const saved = commitFile({ path: output, content: { file: draft, take: true }, believed: 'absent', intent: 'create', undo: undoOf(ctx) }); if (!saved.ok) problem = saved.message; }
       } finally { fs.rmSync(path.dirname(draft), { recursive: true, force: true }); }
       if (problem || !same) { return fail(say(`Not done: ${problem ?? 'the original changed meanwhile'}. I did not keep the result; the picture is unchanged.`, `Nicht erledigt: ${problem ?? 'Das Original hat sich inzwischen geändert'}. Das Ergebnis habe ich nicht behalten, das Bild ist unverändert.`), 'picture_check_failed'); }
     } finally { await freeComfyMemory(options.comfyUrl).catch(() => false); }
