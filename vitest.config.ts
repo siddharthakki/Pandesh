@@ -26,7 +26,9 @@ export default defineConfig({
     // (fs + git + durable-queue round-trips per stage); the previous 5s default
     // left them marginal under full-suite load even before the in-chat
     // proposal/mutation approval gates added a few more durable-queue writes.
-    testTimeout: 15_000,
+    // GitHub's Windows machine stands still for seconds at a time: tests of 0.3 s and 1.8 s reached 15 s there (2026-12-23). A test that
+    // hangs still ends, only later.
+    testTimeout: process.env.CI ? 60_000 : 15_000,
     // Test FILES run in parallel again.
     //
     // The previous configuration forced `fileParallelism: false` because an

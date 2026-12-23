@@ -2,10 +2,7 @@
  * Long work, part 2: a list that pauses, asks for its file permission again, parks an item nobody answers, and goes on after a
  * restart. The real runner, database and approval records, with a stand-in executor. No model runs.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-
-// Every wait below ends by itself; the time is for GitHub's machine, which took 15 s for a test that takes 0.3 s here (2026-12-23).
-vi.setConfig({ testTimeout: 60_000 });
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
