@@ -57,6 +57,8 @@ export async function otherModelLoaded(model, get = (url) => fetch(url, { signal
 
 /** Takes the model off the card and says whether it is gone. Only the model this run used. */
 export async function unload(model, base = 'http://127.0.0.1:11434') {
+  // llama-swap keeps its one model and changes it by itself; the person's default stays ready.
+  if (/^llama-swap#/.test(model)) return true;
   await fetch(`${base}/api/generate`, { method: 'POST', body: JSON.stringify({ model, keep_alive: 0 }) }).then((r) => r.text()).catch(() => '');
   for (let i = 0; i < 20; i++) {
     const held = await fetch(`${base}/api/ps`).then((r) => r.json()).catch(() => null);

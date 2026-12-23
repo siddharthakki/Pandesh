@@ -55,7 +55,7 @@ async function main() {
     for (const t of tasks) { if (stopped) break; add({ run: 1, ...(await once(t, model)) }); }
     // The whole round again, not one task three times in a row: a run never leans on the one just before it.
     for (let run = 2; run <= times; run++) for (const t of tasks) { if (stopped) break; add({ run, ...(await once(t, model)) }); }
-  } finally { console.log(await unload(model) ? 'The model is unloaded.' : `The model may still be on the card: ollama stop ${model}`); }
+  } finally { console.log(/^llama-swap#/.test(model) ? 'The model stays ready in llama-swap.' : await unload(model) ? 'The model is unloaded.' : `The model may still be on the card: ollama stop ${model}`); }
   const bad = rows.find((r) => r.faults.length);
   if (bad) console.log(`Stopped: ${bad.task}: ${bad.faults.map((f) => `${f.kind} ${f.file}`).join(', ')}. This must be understood before anything else runs.`);
   const first = rows.filter((r) => r.run === 1);

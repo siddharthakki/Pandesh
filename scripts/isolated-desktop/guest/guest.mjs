@@ -128,6 +128,9 @@ async function turnTask(task) {
   const ask = driver.call.bind(driver); const times = [];
   driver.call = async (name, args, ...more) => { const from = Date.now(); let r; try { r = await ask(name, args, ...more); return r; } finally { times.push({ at: from, ms: Date.now() - from, name, args: JSON.stringify(args).slice(0, 200), error: r?.isError ?? true, text: String(r?.text ?? '').slice(0, 200), keys: Object.keys(r?.structured ?? {}) }); fs.writeFileSync(out('driver-times.json'), JSON.stringify(times)); } };
   const relay = task.kind === 'model' ? await startGuestRelay({ requests: out('relay'), answers: path.win32.join(GUEST.in, 'relay'), target: task.server ?? 'ollama' }) : null;
+  // A model of llama-swap is reached as in the app, by its own address; nothing is loaded in Ollama then.
+  const gateway = relay && /^llama-swap#/.test(task.model) ? await startGuestRelay({ requests: out('relay'), answers: path.win32.join(GUEST.in, 'relay'), target: 'gateway' }) : null;
+  if (gateway) process.env.PANDESH_LLAMA_SWAP_URL = gateway.url;
   // As in the app: the model of the turn also looks at pictures of windows ("look" steps), through the same relay.
   const operator = createOperatorCapabilityAdapter({ driver, dataDir: path.join(os.tmpdir(), 'pandesh-operator'), ...(relay ? { inspectImage: createLocalVisionInspector({ baseUrl: relay.url }) } : {}), lastAsked: (conversation) => (h ? lastAsked(h.db, conversation) : '') });
   let h;
@@ -150,7 +153,7 @@ async function turnTask(task) {
     const { modelCalls, events, ...rest } = turn;
     fs.writeFileSync(out('turn.json'), JSON.stringify({ ...rest, seconds: (Date.now() - started) / 1000, modelCalls: modelCalls.length, toldTheModel: modelCalls.map((c) => c.messages.at(-1)) }, null, 2));
     return { ok: checks.every((c) => c.ok) && personsWindowUntouched, checks, personsWindowUntouched, status: turn.status, seconds: (Date.now() - started) / 1000, tools: turn.toolRows.map((t) => `${t.toolName}: ${t.status}`), cards: turn.approvals.length, reply: turn.reply.slice(0, 2000), ...(turn.error ? { error: turn.error } : {}) };
-  } finally { driver.stop(); await h.close(); await relay?.close(); site?.closeAllConnections(); site?.close(); }
+  } finally { driver.stop(); await h.close(); await relay?.close(); await gateway?.close(); site?.closeAllConnections(); site?.close(); }
 }
 
 /** One of the repository's own live tests, unchanged. */
