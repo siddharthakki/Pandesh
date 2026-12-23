@@ -182,6 +182,7 @@ import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
+import { frozenInternet, internetOffRefusal, internetPolicyOf, INTERNET_OFF_FACT, OFFLINE_ENVIRONMENT, onlyWorksOnline } from '../domain/internetAccess';
 import { fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
@@ -585,7 +586,7 @@ export function headTailWithNotice(text: string, max = COMMAND_OUTPUT_CHARS): st
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
  * registered with the Stop-all machinery (SafeModeManager), so a stop reaches a command that is still running.
  * `keep` is asked at the time limit: with an id the command goes on (longCommand.ts holds it), and all of the above still ends it. */
-export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false, keep?: (running: RunningProcess) => string | null): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean; runningAs?: string }> {
+export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false, keep?: (running: RunningProcess) => string | null, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean; runningAs?: string }> {
   return new Promise((resolve) => {
     const spawnedAtMs = Date.now();
     // Build 334: an automatic approval that relied on the confined runner runs ONLY through it. No launcher (not ready, compile
@@ -595,7 +596,7 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
       resolve({ code: 1, stdout: '', stderr: 'Not run: the confined runner is not available, so this command was not started (it was approved only to run held inside its folder).', timedOut: false, confined: true });
       return;
     }
-    const childEnv = createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd));
+    const childEnv = createCredentialFreeEnvironment(process.env, { ...projectPythonEnvironment(cwd), ...extraEnv });
     const child = launcher
       ? spawnConfined({ launcherPath: launcher, command, cwd, env: childEnv })
       : cp.spawn(command, { cwd, shell: true, windowsHide: true, env: childEnv });
@@ -1793,6 +1794,8 @@ export class PiAgentEngine implements EngineAdapter {
     const otherEngineId = localRef && localRef.engine !== 'ollama' ? localRef.engine : null;
     const otherEngine = otherEngineId ? getActiveInferenceCoordinator()?.engine(otherEngineId) : undefined;
     const engineModel = otherEngineId && localRef ? localRef.model : selectedModel;
+    const internetOff = frozenInternet(db, [attemptId]) === 'off';
+    if (internetOff && cloudTarget) throw new Error(`The internet is switched off for this message (the globe next to the message box), but this chat runs on ${cloudTarget.label} in the cloud. Nothing was sent. Switch the internet on, or pick a model of this PC.`);
     noteActiveModel(selectedModel, cloudTarget ? cloudTarget.provider : (otherEngineId ?? 'ollama'));
     // Build 247: remembered folder reads ("Always allow reading this folder (90 days)"), local turns only.
     const rememberedReadRoots = new Set<string>();
@@ -4407,7 +4410,7 @@ export class PiAgentEngine implements EngineAdapter {
             const runAt = resolveOneTimeRunAt(args ?? {}, { nowMs: Date.now(), timeZone: localTimeZone, toIso: localWallTimeToIso });
             // M3 (audit S07): the routine freezes the folder and the write access it was created with, so a scheduled run
             // works in that folder instead of running with no folder at all and failing silently.
-            const scope = selectedWorkspace ? { workspaceRoot: selectedWorkspace, workspaceAccess: frozenWorkspaceAccess(db, [attemptId]), createdFromAttempt: attemptId } : null;
+            const scope: { workspaceRoot?: string; workspaceAccess?: 'read' | 'read_write'; createdFromAttempt?: string; internet?: 'off' } | null = selectedWorkspace ? { workspaceRoot: selectedWorkspace, workspaceAccess: frozenWorkspaceAccess(db, [attemptId]), createdFromAttempt: attemptId, ...internetPolicyOf(db, attemptId) } : internetOff ? { internet: 'off' } : null;
             const turnStartedAt = db.get<{ createdAt: string }>('SELECT createdAt FROM attempts WHERE id = ?', [attemptId])?.createdAt;
             const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, ...(turnStartedAt ? { createdSince: turnStartedAt } : {}) });
             if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${existing.repeat === 'daily' ? `every day at ${existing.dailyTime} ${existing.timezone}` : 'once'}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
@@ -5770,7 +5773,7 @@ export class PiAgentEngine implements EngineAdapter {
           const kept = readOnlyCommand ? null : keepFiles(targetDir);
           const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
             // Only where the model has the tools to look at it and to stop it.
-            conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined);
+            conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined, internetOff ? OFFLINE_ENVIRONMENT : {});
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
             kind: 'code', title: `Ran ${String(args.command).slice(0, 120)}`, ...(run.confined ? { confined: true } : {}), excerpt: combined.slice(-1_200),
@@ -6895,6 +6898,25 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       }
     }
 
+    // The internet switch: what works only online is not offered at all, and every other call is looked at when it runs.
+    if (internetOff) {
+      const connectorTools = new Set((ctx.connectors?.definitions ?? []).map((d) => d.name));
+      const stays = tools.filter((t) => !onlyWorksOnline(t.name) && !connectorTools.has(t.name));
+      const withheld = tools.filter((t) => !stays.includes(t)).map((t) => t.name);
+      for (const t of stays) {
+        const run = t.execute;
+        t.execute = async (id: string, args: any, ...rest: any[]) => {
+          const off = internetOffRefusal(t.name, (args ?? {}) as Record<string, unknown>);
+          if (!off) return run(id, args, ...rest);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'internet_off_refused', { tool: t.name }, actor);
+          return { content: [{ type: 'text', text: `NOT DONE: ${off}` }], isError: true };
+        };
+      }
+      tools.length = 0;
+      tools.push(...stays);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'internet_off', { withheld: withheld.slice(0, 80) }, actor);
+    }
+
     if (agentScope) {
       // A delegation the user already OK'd for internet use needs no second card inside the child.
       const preapprovedEgress = egressPreapproved(db, agentScope);
@@ -7967,6 +7989,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     addTurnFact(spokenSection);
     addTurnFact(phoneSection);
+    if (internetOff) addTurnFact(INTERNET_OFF_FACT);
     addTurnFact(personaSection);
 
     let cloudWithheldHistory = 0;

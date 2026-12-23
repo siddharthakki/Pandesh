@@ -955,6 +955,17 @@ export class DesktopSession {
     return readHostPreferences(this.dataDir).voiceStudioVoice;
   }
 
+  /** The globe next to the message box, for the next messages from the PC and the phone. */
+  internetOn(): boolean {
+    return !readHostPreferences(this.dataDir).internetOff;
+  }
+
+  setInternet(on: boolean): DesktopSnapshot {
+    writeHostPreferences(this.dataDir, { internetOff: !on });
+    this.emit({ kind: 'status', at: nowIso(), summary: on ? 'Internet is on for your next messages' : 'Internet is off for your next messages: Pandesh stays on this PC' });
+    return this.snapshot();
+  }
+
   private replyPersona(): ReplyPersona {
     return readHostPreferences(this.dataDir).replyPersona;
   }
@@ -1273,6 +1284,7 @@ export class DesktopSession {
           },
         }
         : null,
+      internetOn: this.internetOn(),
       pendingWeatherApproval: this.pendingWeatherApproval
         ? { approvalId: this.pendingWeatherApproval.approval.id, attemptId: this.activeWeatherAttemptId, presentation: this.pendingWeatherApproval.approval.presentation ?? null }
         : null,
@@ -3084,7 +3096,7 @@ export class DesktopSession {
     // conversation's last one). Without one it no longer stops the turn with "Which location?": master suite v2 showed
     // "plan a picnic … if it rains" and "winter tyres" stuck on that question three turns running. Such a message goes
     // to the model, which sees the whole request and has get_weather when a forecast is really wanted.
-    if (staged.length === 0 && detectWeatherIntent(text, this.lastWeatherLocation)
+    if (staged.length === 0 && this.internetOn() && detectWeatherIntent(text, this.lastWeatherLocation)
       && (extractWeatherLocation(text) || extractWeatherComparison(text) || this.lastWeatherLocation)) {
       return this.handleWeatherIntent(text, clientOrigin);
     }
@@ -3224,6 +3236,7 @@ export class DesktopSession {
     this.voiceConversationId = conversationId;
     this.selectedConversationId = conversationId;
     writeSelectedConversation(this.dataDir, conversationId);
+    const internetOff = !this.internetOn();
     let model = useCloud ? cloudSelection!.modelId : useOpenRouter ? openRouterSelection!.model : isAutoModel ? AUTO_MODEL : this.provider!.model;
     const selectedProvider = useCloud ? cloudSelection!.providerId : useOpenRouter ? 'openrouter' : 'ollama';
 
@@ -3288,9 +3301,10 @@ export class DesktopSession {
       hasWorkspace: hasFolder,
       gitCapable: hasFolder ? fs.existsSync(path.join(this.folder!, '.git')) : false,
       ...(chatWithoutRepo && worker !== 'hermes'
-        ? {}
+        ? (internetOff ? { toolPermissionPolicy: { internet: 'off' as const } } : {})
         : {
             toolPermissionPolicy: {
+              ...(internetOff ? { internet: 'off' as const } : {}),
               profile: resolvedWorker.profile,
               worker,
               // What the person allowed in this folder; Core freezes it with the request and enforces 'read'.
@@ -3665,6 +3679,7 @@ export class DesktopSession {
       conversationId: active.conversationId,
       requestedProvider: 'ollama',
       requestedModel: model,
+      ...(this.internetOn() ? {} : { toolPermissionPolicy: { internet: 'off' as const } }),
       workspaceRoot: undefined,
       hasWorkspace: false,
       gitCapable: false,

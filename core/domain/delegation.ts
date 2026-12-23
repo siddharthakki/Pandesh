@@ -8,6 +8,7 @@ import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
 import { agentScopeForAttempt, assignAgentRun, chiefDelegationScope, getAgentDefinition, getHandoff, markHandoff, proposeHandoff, reconcileHandoffs, type Grant, type HandoffRecord } from './agents';
 import { submitRequest } from './submission';
+import { internetPolicyOf } from './internetAccess';
 import { frozenWorkspaceAccess } from './permissionModes';
 import { createConversation, listMessages } from './conversations';
 
@@ -54,7 +55,8 @@ export function startDelegation(db: CoreDatabase, input: {
       workspaceRoot,
       effectiveAllowedTools: [],
       // A folder the person opened read-only stays read-only for every agent the turn delegates to.
-      toolPermissionPolicy: frozenWorkspaceAccess(db, [input.parentAttemptId]) === 'read' ? { workspaceAccess: 'read' } : {},
+      // The internet switch of the message holds for its helpers too.
+      toolPermissionPolicy: { ...(frozenWorkspaceAccess(db, [input.parentAttemptId]) === 'read' ? { workspaceAccess: 'read' } : {}), ...internetPolicyOf(db, input.parentAttemptId) },
       capability: { hasWorkspace: Boolean(workspaceRoot), gitCapable: false },
       correlationId: `delegation:${handoff.id}`,
       idempotencyKey: `delegation:${handoff.id}`,

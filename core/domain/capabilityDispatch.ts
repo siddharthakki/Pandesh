@@ -53,6 +53,7 @@ import { isCredentialFilePath } from '../platform/credentialStore';
 import { confinedLauncherForUse, prepareConfinedFolder } from '../runtime/confinedRunner';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ExecutionGrant } from '../security/types';
+import { frozenInternet, internetOffRefusal } from './internetAccess';
 import { canonicalPathSpelling, freezeRequestPermission, publicWebReadsOpen, readOnlyWorkspaceRefusal, underPath, decidePermission, recordPermissionDecision, sameAuthority, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
 import { PICTURE_COPY_TOOLS } from './pictureCopies';
 import { agentScopeForAttempt, allowedMemoryScopes, checkEgress, checkMemoryArguments, checkPathArguments, getAgentDefinition, isToolAllowed, recordScopeRefusal } from './agents';
@@ -864,6 +865,11 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   // effective scope (tool allowlist ∩ every delegating parent, path roots).
   // Enforced here, at dispatch, whatever the model was shown.
   const actingAttemptId = input.actingAttemptId ?? input.ownerAttemptId ?? input.permissionScope ?? input.scopeIdentity;
+  // The internet switch of the message: refused here whatever the model was shown.
+  if (frozenInternet(db, [actingAttemptId, input.ownerAttemptId, input.scopeIdentity]) === 'off') {
+    const off = internetOffRefusal(input.toolName, input.arguments ?? {});
+    if (off) return { outcome: 'denied', attemptId: input.correlationId, reason: off };
+  }
   const agentScope = actingAttemptId ? agentScopeForAttempt(db, actingAttemptId) : null;
   if (agentScope) {
     const toolCheck = isToolAllowed(agentScope, input.toolName);

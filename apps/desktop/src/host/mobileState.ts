@@ -19,6 +19,8 @@ export interface PhoneDecision {
 
 export interface PhoneState {
   coreState: 'connected' | 'connecting' | 'offline';
+  /** The globe next to the message box. */
+  internetOn: boolean;
   model: string;
   running: boolean;
   attemptId: string | null;
@@ -117,6 +119,7 @@ export function phoneState(s: DesktopSnapshot): PhoneState {
     lastTurnOutcome: s.lastTurnOutcome ?? null,
     blockedReason: s.blockedReason ?? null,
     workspace: folder,
+    internetOn: s.internetOn !== false,
   };
 }
 

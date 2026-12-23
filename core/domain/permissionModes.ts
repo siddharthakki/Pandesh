@@ -113,7 +113,7 @@ const ASK: FrozenPermission = { mode: 'ask', authorizationIds: [], conversationI
 const UNREADABLE_CONTEXT_PERMISSION: FrozenPermission = { mode: 'plan', authorizationIds: [], conversationId: null, frozenAt: '' };
 
 /** True only for "this identity has no frozen context at all" (a capability anchor, a routine); any other failure is a real fault. */
-function isContextMissing(err: unknown): boolean {
+export function isContextMissing(err: unknown): boolean {
   return err instanceof CoreError && err.code === 'context_missing';
 }
 
@@ -1022,6 +1022,8 @@ export function freezeRequestPermission(db: CoreDatabase, input: {
   if (Object.hasOwn(clientPolicy, 'workspaceAccess')) {
     clientPolicy.workspaceAccess = clientPolicy.workspaceAccess === 'read_write' ? 'read_write' : 'read';
   }
+  // The internet switch can only narrow too: whatever stands there except exactly 'on' is frozen as 'off'.
+  if (Object.hasOwn(clientPolicy, 'internet')) { if (clientPolicy.internet === 'on') delete clientPolicy.internet; else clientPolicy.internet = 'off'; }
   const conversationId = input.conversationId ?? null;
   const mode = conversationId ? getConversationPermissionMode(db, conversationId) : 'ask';
   const authorizationIds = conversationId && mode === 'auto'

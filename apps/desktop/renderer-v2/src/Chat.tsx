@@ -955,6 +955,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
               <div className="composer-controls">
                 {folder.chip}
                 {controls.modeControl}
+                {controls.internetControl}
                 <span className="grow" />
                 {/* Owner 2026-12-22: the picker belongs under the message box, always in sight; the top bar only says what is in use. */}
                 {controls.modelControl}

@@ -331,9 +331,22 @@
   // ------------------------------------------------------------------------------------------------------------
   // Live updates
 
+  // A new build on the PC brings a new page. An app that stayed open meanwhile loads it as soon as nothing would be lost:
+  // no text in the box, no recording, no work running, nothing waiting for an answer.
+  var shell = null;
+  function updateWhenIdle(st) {
+    if (typeof st.shell !== 'string' || !st.shell) return;
+    if (shell === null) { shell = st.shell; return; }
+    if (st.shell === shell || st.running || st.decision || input.value.trim() || S.outbox.length || !$('voice-line').hidden || !$('sheet').hidden) return;
+    shell = st.shell;
+    location.reload();
+  }
+
   function applyState(st) {
     var prev = S.st;
     S.st = st;
+    renderInternet(st.internetOn);
+    updateWhenIdle(st);
     if (st.running) {
       if (S.justConnected && st.attemptId) S.lateAttempts.add(st.attemptId);
       if (!prev || !prev.running || prev.attemptId !== st.attemptId) S.runningSince = S.justConnected ? 0 : Date.now();
@@ -927,6 +940,23 @@
     $('voice-cancel').hidden = Rec.state === 'transcribing';
     if (!listening) $('meter-fill').style.width = '0%';
   }
+
+  // The globe: whether the next messages may use the internet. The same switch as on the PC; Core enforces "off".
+  function renderInternet(on) {
+    var b = $('net-btn');
+    b.hidden = typeof on !== 'boolean';
+    b.setAttribute('aria-pressed', on === false ? 'false' : 'true');
+    b.title = on === false ? 'Internet is off' : 'Internet is on';
+  }
+  $('net-btn').addEventListener('click', function () {
+    var on = $('net-btn').getAttribute('aria-pressed') !== 'true';
+    $('net-btn').disabled = true;
+    api('/api/internet', { method: 'POST', json: { on: on } }).then(function (r) {
+      if (!r.ok || !r.data) { setComposerNote('The internet switch could not be changed.', true); return; }
+      renderInternet(r.data.on);
+      setComposerNote(r.data.on ? 'Internet is on: Pandesh may look things up online.' : 'Internet is off: your next messages stay on your PC.');
+    }).catch(function () { setComposerNote('Could not reach the PC.', true); }).then(function () { $('net-btn').disabled = false; });
+  });
 
   $('mic-btn').addEventListener('click', function () {
     if (Rec.state === 'listening') finishListening();

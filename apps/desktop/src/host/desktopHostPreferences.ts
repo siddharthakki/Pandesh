@@ -21,6 +21,8 @@ export interface DesktopHostPreferences {
   voiceStudioVoice: string | null;
   /** Build 260: how Pandesh words its replies. 'butler' = the Jarvis butler (dry humour, "sir"); off by default. */
   replyPersona: ReplyPersona;
+  /** The globe next to the message box is off: messages are sent with no internet for them, their helpers and their routines (Core enforces it). */
+  internetOff: boolean;
   /** Build 291: the Kokoro voice ("bm_lewis", or a blend "bm_lewis:0.6,bm_george:0.4"). */
   kokoroVoice: string;
   /** Build 291: speaking rate for every engine that supports it (0.8-1.2; 1 = normal). */
@@ -52,6 +54,7 @@ const DEFAULTS: DesktopHostPreferences = {
   ttsEngine: 'piper',
   voiceStudioVoice: null,
   replyPersona: 'standard',
+  internetOff: false,
   kokoroVoice: 'bm_lewis',
   speechRate: 1,
   mobileAccess: 'off',
@@ -122,6 +125,7 @@ export function readHostPreferences(dataDir: string): DesktopHostPreferences {
       ttsEngine: parseTtsEngine(raw.ttsEngine),
       voiceStudioVoice: typeof raw.voiceStudioVoice === 'string' && raw.voiceStudioVoice.trim() ? raw.voiceStudioVoice.trim().slice(0, 80) : null,
       replyPersona: raw.replyPersona === 'butler' ? 'butler' : 'standard',
+      internetOff: raw.internetOff === true,
       kokoroVoice: parseKokoroVoice(raw.kokoroVoice),
       speechRate: raw.speechRate === undefined ? 1 : parseSpeechRate(raw.speechRate),
       mobileAccess: raw.mobileAccess === 'lan' || raw.mobileAccess === 'tailscale' ? raw.mobileAccess : 'off',

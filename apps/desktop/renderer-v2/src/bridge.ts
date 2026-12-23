@@ -67,6 +67,7 @@ export interface Snapshot {
   pendingApproval: ApprovalCard | null;
   pendingImageApproval?: { approvalId: string; presentation: Record<string, unknown> | null; request?: { prompt: string; toolName?: string } } | null;
   pendingWeatherApproval?: { approvalId: string; presentation: Record<string, unknown> | null } | null;
+  internetOn?: boolean;
   workspaceActivities: WorkspaceActivity[];
   lastTurnOutcome: 'completed' | 'failed' | 'cancelled' | null;
   turnOutcomeKind: string | null;
@@ -238,6 +239,8 @@ export interface DesktopApi {
   selectModel(model: string): Promise<Snapshot | null>;
   listModels(): Promise<string[]>;
   setPermissionMode(mode: PermissionMode, grant?: { categories: string[]; expiresInMinutes: number; windowTitle?: string }): Promise<Snapshot>;
+  /** The globe next to the message box. Off: Core refuses everything online for the next messages. */
+  setInternet?(on: boolean): Promise<Snapshot>;
   revokeAuthorization(id: string): Promise<Snapshot>;
   /** Build 262: Auto on the current workspace folder, and read-only "Search this PC". */
   setFolderAuto(on: boolean): Promise<Snapshot>;
