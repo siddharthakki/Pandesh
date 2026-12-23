@@ -15,7 +15,6 @@ import { HOME } from './lib.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '..', '..');
-const kit = path.join(HOME, 'kit');
 const LIVE_TESTS = ['operatorExplorerFolders', 'operatorCapability', 'operatorBrowserExplorer', 'operatorExplorerMenu', 'operatorTypedLines'];
 
 function signed(file) {
@@ -31,7 +30,8 @@ function copyProgram(from, to) {
   fs.copyFileSync(from, to);
 }
 
-export async function buildKit({ log = console.log } = {}) {
+/** `source` is the checkout whose code goes in; the packages it needs are this checkout's. */
+export async function buildKit({ log = console.log, source = repo, kit = path.join(HOME, 'kit'), liveTests = true } = {}) {
   copyProgram(process.execPath, path.join(kit, 'node', 'node.exe'));
   const driver = path.dirname(fs.realpathSync(path.join(process.env.LOCALAPPDATA ?? path.join(os.homedir(), 'AppData', 'Local'), 'Programs', 'Cua', 'cua-driver', 'bin', 'cua-driver.exe')));
   for (const f of fs.readdirSync(driver).filter((n) => n.endsWith('.exe'))) copyProgram(path.join(driver, f), path.join(kit, 'driver', f));
@@ -43,18 +43,18 @@ export async function buildKit({ log = console.log } = {}) {
   } else log('Notepad++ is not installed: tasks that need an editor will fail.');
 
   const esbuild = createRequire(path.join(repo, 'package.json'))('esbuild');
-  const { version } = JSON.parse(fs.readFileSync(path.join(repo, 'apps', 'desktop', 'package.json'), 'utf8'));
+  const { version } = JSON.parse(fs.readFileSync(path.join(source, 'apps', 'desktop', 'package.json'), 'utf8'));
   const common = {
-    bundle: true, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'error', absWorkingDir: repo,
+    bundle: true, platform: 'node', format: 'cjs', target: 'node22', logLevel: 'error', absWorkingDir: source, nodePaths: [path.join(repo, 'node_modules')],
     external: ['@xenova/transformers', 'onnxruntime-web', 'onnxruntime-node', 'sharp', '@aws-sdk/client-s3'],
     define: { __KARKEDIKHA_CORE_VERSION__: JSON.stringify(version) },
   };
   const bundle = path.join(kit, 'bundle');
-  await esbuild.build({ ...common, entryPoints: { guest: path.join(here, 'guest', 'guest.mjs'), deadman: path.join(here, 'guest', 'deadman.mjs') }, outdir: bundle, outExtension: { '.js': '.cjs' } });
-  for (const name of LIVE_TESTS) {
+  await esbuild.build({ ...common, entryPoints: { guest: path.join(source, 'scripts', 'isolated-desktop', 'guest', 'guest.mjs'), deadman: path.join(source, 'scripts', 'isolated-desktop', 'guest', 'deadman.mjs') }, outdir: bundle, outExtension: { '.js': '.cjs' } });
+  for (const name of liveTests ? LIVE_TESTS : []) {
     await esbuild.build({
       ...common, outfile: path.join(bundle, `live-${name}.cjs`), alias: { vitest: path.join(here, 'guest', 'vitest-shim.mjs') },
-      stdin: { resolveDir: repo, loader: 'ts', contents: `import './core/test/${name}.live.test.ts';\nimport { run } from 'vitest';\nimport { writeFileSync } from 'node:fs';\nvoid (run as () => Promise<unknown>)().then((r) => { writeFileSync(process.env.LIVE_RESULT!, JSON.stringify(r, null, 2)); process.exit(0); });\n` },
+      stdin: { resolveDir: source, loader: 'ts', contents: `import './core/test/${name}.live.test.ts';\nimport { run } from 'vitest';\nimport { writeFileSync } from 'node:fs';\nvoid (run as () => Promise<unknown>)().then((r) => { writeFileSync(process.env.LIVE_RESULT!, JSON.stringify(r, null, 2)); process.exit(0); });\n` },
     });
   }
   // The first command after logon: the timer that ends the sandbox from inside, then the task.

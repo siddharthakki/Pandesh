@@ -101,8 +101,8 @@ export function treeOf(root) {
   return out.sort();
 }
 
-const plain = (s) => s.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
-const linesOf = (s) => plain(s).split('\n').map((l) => l.trimEnd()).filter((l) => l !== '');
+export const plain = (s) => s.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+export const linesOf = (s) => plain(s).split('\n').map((l) => l.trimEnd()).filter((l) => l !== '');
 
 async function checkZip(c, root) {
   const full = path.join(root, c.zip);

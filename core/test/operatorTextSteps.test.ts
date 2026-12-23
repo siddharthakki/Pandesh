@@ -49,7 +49,7 @@ describe('a document is not saved over another file (payments.txt, 23 Dec 2026)'
   it('unasked: nothing is saved, nothing is lost, and the way to do it is named', async () => {
     fs.writeFileSync(file('payments.txt'), 'Rent: 900.00 EUR\n'); const e = editor({ asked: 'Add the line at the end of payments.txt.' }); await e.open();
     const r = await e.act({ action: 'type', text: 'Invoice 2217' }, { action: 'save_as', text: file('payments.txt') });
-    expect(r.status).toBe('failed'); expect(r.output).toMatch(/is NOT the document in this window.*throw away what it holds \(17 bytes: "Rent: 900\.00 EUR"\).*open_file/s);
+    expect(r.status).toBe('failed'); expect(r.output).toMatch(/Nothing in this call ran, also not the steps before/); expect(e.now()).toBe(''); expect(r.output).toMatch(/is NOT the document in this window.*throw away what it holds \(17 bytes: "Rent: 900\.00 EUR"\).*open_file/s);
     expect(fs.readFileSync(file('payments.txt'), 'utf8')).toBe('Rent: 900.00 EUR\n');
     const why = e.a.precheck!('operate_send', { app: 'notepad++', steps: [{ action: 'save_as', text: file('payments.txt') }] }, { cwd: dir, correlationId: 'c' });
     expect(why).toMatch(/throw away what it holds/); // before any card

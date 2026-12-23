@@ -43,6 +43,19 @@ Measured on 2026-12-23: about 30 ms per call, streaming works, 4 MB (a screensho
 The card rules are in `card.mjs`: cool to 40 C or 15 minutes first, pause at 70 C until 64 C, unload at the end. A pause
 holds back the next call; a call that is already running is not cut off.
 
+## Comparing two versions
+
+`batch.mjs --pair <old commit>` measures that commit against this checkout, which must be committed. Every task runs three times
+with each version, each time in a new sandbox; which version goes first is drawn by lot for every task and round. Without
+`--start` it only builds both kits and says what would run. The old source comes from `git archive`, not from a second checkout.
+
+- Both kits are built once, before the first run. Every run checks that its kit is unchanged.
+- It stops at once when text of a file is lost, a file that had to stay is overwritten, or the same change is made twice.
+  `--old-may-fail` counts such a fault of the old version and goes on; one of the new version always stops it.
+- Passed: 8 of 10 on average, not worse than the old version, and no such fault in the new one.
+- A run in which the sandbox did not come up (no model call was made) is repeated once.
+- The kits (`pair` in the folder above) are removed at the end. The result is `batch-pair-*.json`, written after every run.
+
 ## Task files
 
 | kind | what runs |

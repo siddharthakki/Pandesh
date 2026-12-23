@@ -1067,6 +1067,9 @@ export function describeStep(s: OperatorStep): string {
   }
 }
 
+/** A refusal before the first step: also the steps in front of the refused one did not happen (2026-12-23: the text of a new document was believed typed). */
+const noneRan = (why: string, steps: number): string => `${why.trim().replace(/[.\s]*$/, '.')}${steps > 1 && !/nothing in this call ran/i.test(why) ? ' Nothing in this call ran, also not the steps before that one.' : ''}`;
+
 export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptions = {}): GovernedCapabilityAdapter {
   const bin = options.driverBin === undefined ? resolveCuaDriverBin() : options.driverBin;
   const driver = options.driver ?? (bin ? new CuaDriverClient(bin) : null);
@@ -1823,7 +1826,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const again = path.join(visionDir, `look-${stamp}-again.png`);
         const cap2 = await driver!.call('get_window_state', { pid: g.pid, window_id: win.window_id, include_accessibility_tree: false, screenshot_out_file: again, max_image_dimension: 0 }, signal, 30_000);
         let same = false;
-        try { same = (changedFraction(decodePng(fs.readFileSync(before)), decodePng(fs.readFileSync(again)), { x: loc.x - 80, y: loc.y - 40, w: 160, h: 80 }) ?? 1) < 0.02; } catch { /* not comparable: not the same */ }
+        try { same = (changedFraction(decodePng(fs.readFileSync(before)), decodePng(fs.readFileSync(again)), { x: loc.x - 30, y: loc.y - 20, w: 60, h: 40 }) ?? 1) < 0.02; } catch { /* not comparable: not the same */ }
         fs.rmSync(again, { force: true });
         if (!same) return fail('the window changed while it was being looked at; nothing was clicked. Try the step again', model);
         if (cap2.structured.capture_id) r = await click({ ...args, capture_id: cap2.structured.capture_id });
@@ -1994,12 +1997,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       if (s.action === 'save_as') {
         const over = overwritten(steps.slice(0, steps.indexOf(s) + 1), g.app, ctx?.correlationId).at(-1);
         const lost = over && over.file === String(s.text ?? '').trim() ? replaceRefusal(g, over.file, asked) : null;
-        if (lost) return failure(lost, 'operator_save_path');
+        if (lost) return failure(noneRan(lost, steps.length), 'operator_save_path');
         const bad = savePathRefusal(String(s.text ?? ''), roots, sending);
-        if (bad) return failure(bad, 'operator_save_path');
+        if (bad) return failure(noneRan(bad, steps.length), 'operator_save_path');
       } else if (s.action === 'open_file' || ((s.action === 'type' || s.action === 'set_value') && ((s.name && FILE_NAME_FIELD.test(s.name)) || (!s.name && SAVE_PATH_TEXT.test(String(s.text ?? '').trim()))))) {
         const bad = savePathRefusal(String(s.text ?? ''), roots, true);
-        if (bad) return failure(bad, 'operator_save_path');
+        if (bad) return failure(noneRan(bad, steps.length), 'operator_save_path');
       }
     }
     const first = await liveWindow(g, ctx?.signal);
@@ -3300,9 +3303,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const steps = repairSteps((args as Record<string, unknown>)?.steps).steps;
       const misplaced = stepFieldRefusal(steps);
       if (misplaced) return `NOT DONE: ${misplaced}. Nothing in this call ran.`;
-      for (const st of stepsOf(steps)) { const why = ownershipRefusal(st) ?? clipboardRefusal(st); if (why) return `NOT DONE: ${why}.`; }
+      for (const st of stepsOf(steps)) { const why = ownershipRefusal(st) ?? clipboardRefusal(st); if (why) return `NOT DONE: ${noneRan(why, steps.length)}`; }
       const g = findGrant(grantsFor(context?.correlationId ?? 'default'), String((args as Record<string, unknown>)?.app ?? ''));
-      for (const { file } of overwritten(stepsOf(steps), String((args as Record<string, unknown>)?.app ?? ''), context?.correlationId)) { const why = replaceRefusal(g!, file, options.lastAsked?.(context?.correlationId) ?? ''); if (why) return `NOT DONE: ${why}.`; }
+      for (const { file } of overwritten(stepsOf(steps), String((args as Record<string, unknown>)?.app ?? ''), context?.correlationId)) { const why = replaceRefusal(g!, file, options.lastAsked?.(context?.correlationId) ?? ''); if (why) return `NOT DONE: ${noneRan(why, steps.length)}`; }
       return null;
     },
     health: () => ({

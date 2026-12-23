@@ -123,8 +123,10 @@ async function main() {
   return evidence.pass ? 0 : 1;
 }
 
-/** Runs one task in a sandbox of its own and returns the evidence. `model` puts a model of this PC in place of the scripted answers. */
-export async function runTask(text, { model, stopped = () => false } = {}) {
+/**
+ * Runs one task in a sandbox of its own and returns the evidence. `model` puts a model of this PC in place of the scripted answers;
+ * `kit` is a kit that is already built and stays as it is. */
+export async function runTask(text, { model, kit: ready, stopped = () => false } = {}) {
   let task = parseTask(text);
   if (model) {
     const { script, ...rest } = task;
@@ -133,7 +135,7 @@ export async function runTask(text, { model, stopped = () => false } = {}) {
   }
   if (running().length) throw new Error('A Windows Sandbox is already open. It may be yours, so nothing was started or closed.');
 
-  const kit = await buildKit({ log: () => {} });
+  const kit = ready ?? await buildKit({ log: () => {} });
   const runs = path.join(HOME, 'runs');
   fs.mkdirSync(runs, { recursive: true });
   for (const old of oldRuns(fs.readdirSync(runs), 59)) fs.rmSync(path.join(runs, old), { recursive: true, force: true });
