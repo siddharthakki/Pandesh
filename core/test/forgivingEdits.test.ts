@@ -125,6 +125,14 @@ describe('forgiving partial edits', () => {
     expect(anchoredWriteContent(file('b.txt', '{\n  a();\nend\n'), '  a();', '  a();\n}', 'b.txt')).toEqual({ ok: true, content: '{\n  a();\n}\nend\n', matched: 'exact' });
   });
 
+  it('a word everywhere is not changed inside longer words, and those are named', () => {
+    const p = file('menu.txt', 'rice soup\nfried rice, no price given\n');
+    expect(anchoredWriteContent(p, 'rice', 'potato', 'menu.txt', true)).toEqual({ ok: true, content: 'potato soup\nfried potato, no price given\n', matched: 'exact', places: 2, spared: ['price'] });
+    expect(anchoredWriteContent(p, 'rice,', 'potato,', 'menu.txt', true)).toMatchObject({ content: 'rice soup\nfried potato, no price given\n', places: 1 });
+    expect(anchoredWriteContent(file('b.txt', 'price\nprices\n'), 'price', 'cost', 'b.txt', true)).toMatchObject({ content: 'cost\nprices\n', spared: ['prices'] });
+    expect(anchoredWriteContent(file('c.txt', 'width widths'), 'idth', 'ide', 'c.txt', true)).toMatchObject({ content: 'wide wides', places: 2 });
+  });
+
   it('says in a few words that the quoted text differed', () => {
     expect(quotedTextNote('exact')).toBe('');
     for (const kind of ['line_ends', 'indentation', 'escapes', 'tag_spaces'] as const) expect(quotedTextNote(kind)).toMatch(/quoted text/i);

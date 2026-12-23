@@ -18,6 +18,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { recoverRepositoryPath } from './repositoryPathRecovery';
 import { buildAnchorContext, type AnchorMissKind } from './anchorContext';
+import { wordsLeftAlone } from './documentEdit';
 import { forgivingAnchoredEdit, type AnchorMatchKind } from './forgivingAnchor';
 import {
   buildUnifiedDiff,
@@ -30,7 +31,7 @@ import {
 const TELLING_CHARS = 20;
 
 export type AnchorResolution =
-  | { ok: true; content: string; matched: AnchorMatchKind; /** How many places were changed, when all were asked for. */ places?: number }
+  | { ok: true; content: string; matched: AnchorMatchKind; /** How many places were changed, when all were asked for. */ places?: number; /** Longer words that hold the text and were left alone. */ spared?: string[] }
   | {
       ok: false;
       reason: string;
@@ -61,7 +62,12 @@ export function resolveAnchoredEdit(
 ): AnchorResolution {
   if (find === '') return { ok: false, reason: 'find must not be empty', code: 'anchor_empty' };
   let occurrences = baselineText.split(find).length - 1;
-  if (options.all && occurrences > 0) return { ok: true, content: baselineText.split(find).join(replace), matched: 'exact', places: occurrences };
+  if (options.all && occurrences > 0) {
+    // "rice" everywhere, and "price" stays: the longer words are named in the result (documentEdit.ts).
+    const spared = wordsLeftAlone(baselineText, find);
+    const parts = spared ? baselineText.split(new RegExp(`(?<![\\p{L}\\p{N}_])${find}(?![\\p{L}\\p{N}_])`, 'u')) : baselineText.split(find);
+    return { ok: true, content: parts.join(replace), matched: 'exact', places: parts.length - 1, ...(spared ? { spared: spared.inside } : {}) };
+  }
   if (occurrences === 0 && !options.all) {
     const forgiven = forgivingAnchoredEdit(baselineText, find, replace);
     if (forgiven.kind === 'found') return { ok: true, content: forgiven.content, matched: forgiven.matched };

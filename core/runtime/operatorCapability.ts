@@ -924,7 +924,7 @@ function isSaveIntent(s: OperatorStep | undefined): boolean {
 
 /** The words on a control, out of what a model copies for its name: `[38] MenuItem "Save As...\tCtrl+Alt+S" [actions=[invoke]]`. */
 function labelOf(s: OperatorStep | undefined): string {
-  const name = String(s?.name ?? '').replace(/\\"/g, '"').trim();
+  const name = String(s?.name ?? s?.look ?? '').replace(/\\"/g, '"').trim();
   return (/"([^"]+)"/.exec(name)?.[1] ?? name).split(/\t|\\t/)[0].trim();
 }
 const clicks = (s: OperatorStep | undefined, label: RegExp): boolean => s?.action === 'click' && label.test(labelOf(s));
@@ -1031,7 +1031,7 @@ export function stepsOf(raw: unknown): OperatorStep[] {
       ...(lookOf(o) ? { look: lookOf(o) } : {}),
       ...(o.nth !== undefined && /^\d{1,3}$/.test(String(o.nth)) ? { nth: Number(o.nth) } : {}),
       ...(isEdit(action) ? Object.fromEntries((['find', 'after', 'before'] as const).filter((k) => o[k] !== undefined && o[k] !== null).map((k) => [k, String(o[k])])) : {}),
-      ...(isEdit(action) && o.all === true ? { all: true } : {}), ...(isEdit(action) && o.whole_word === true ? { wholeWord: true } : {}),
+      ...(isEdit(action) && o.all === true ? { all: true } : {}), ...(isEdit(action) && typeof o.whole_word === 'boolean' ? { wholeWord: o.whole_word } : {}),
       ...(typeof o.expect === 'string' && o.expect.trim() ? { expect: o.expect.trim() } : {}),
     };
   });

@@ -16,7 +16,7 @@ import { withoutRepeatedEnd, type AnchorMatchKind } from './forgivingAnchor';
 
 const MAX_ANCHORED_BYTES = 8 * 1024 * 1024;
 
-export type AnchoredWrite = { ok: true; content: string; matched: AnchorMatchKind; places?: number; leftOut?: string } | { ok: false; reason: string; text: string };
+export type AnchoredWrite = { ok: true; content: string; matched: AnchorMatchKind; places?: number; leftOut?: string; spared?: string[] } | { ok: false; reason: string; text: string };
 
 export function anchoredWriteContent(full: string, find: string, replace: string | undefined, label: string, all = false): AnchoredWrite {
   const name = label;
@@ -37,7 +37,7 @@ export function anchoredWriteContent(full: string, find: string, replace: string
   const r = resolveAnchoredEdit(text, findIn, replaceIn, { relativePath: label, all });
   if (r.ok) {
     if (r.content === text) return { ok: false, reason: 'the file already has this text', text: `UNCHANGED: replace is the same as find, so ${name} would not change. Nothing was written.` };
-    return { ok: true, content: r.content, matched: r.matched, ...(r.places ? { places: r.places } : {}), ...(once ? { leftOut: once.line } : {}) };
+    return { ok: true, content: r.content, matched: r.matched, ...(r.places ? { places: r.places } : {}), ...(once ? { leftOut: once.line } : {}), ...(r.spared ? { spared: r.spared } : {}) };
   }
   const how = r.code === 'anchor_not_found'
     ? r.alreadyThere

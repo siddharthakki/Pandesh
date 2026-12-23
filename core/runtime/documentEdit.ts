@@ -29,6 +29,16 @@ function places(text: string, find: string, wholeWord: boolean): number[] {
   while ((m = re.exec(text)) && out.length < 10_000) { out.push(m.index); if (!m[0].length) break; }
   return out;
 }
+/**
+ * "Replace every rice with potato", and "no price given" became "no ppotato given" (2026-12-23). When a word is to be replaced everywhere
+ * and it stands both by itself and inside longer words, the longer words stay. Null when there is no such doubt.
+ */
+export function wordsLeftAlone(text: string, find: string): { inside: string[] } | null {
+  if (!/^[\p{L}\p{N}_]+$/u.test(find)) return null;
+  const alone = places(text, find, true); if (!alone.length) return null;
+  const inside = places(text, find, false).filter((at) => !alone.includes(at)).map((at) => (/[\p{L}\p{N}_]*$/u.exec(text.slice(0, at))![0]) + (/^[\p{L}\p{N}_]*/u.exec(text.slice(at))![0]));
+  return inside.length ? { inside: [...new Set(inside)] } : null;
+}
 const lineOf = (text: string, at: number) => ({ no: text.slice(0, at).split('\n').length, line: text.slice(text.lastIndexOf('\n', at - 1) + 1, (text.indexOf('\n', at) + 1 || text.length + 1) - 1) });
 
 function notThere(text: string, find: string, wholeWord: boolean): string {
@@ -60,7 +70,8 @@ export function planEdit(step: EditStep, held: string): EditPlan {
   if (step.action === 'replace_text') {
     const find = LF(String(step.find ?? ''));
     if (!find.trim()) return { refusal: '"find" is missing: the text that is there now, exactly' };
-    const at = places(doc.text, find, step.wholeWord === true);
+    const spared = step.all && step.wholeWord === undefined ? wordsLeftAlone(doc.text, find) : null;
+    const at = places(doc.text, find, step.wholeWord === true || spared !== null);
     if (!at.length) return { refusal: notThere(doc.text, find, step.wholeWord === true) };
     if (at.length > 1 && !step.all) {
       // The step that would be right stands first, ready to send: told only in words, a small model sent the same step five times (2026-12-23).
@@ -70,7 +81,7 @@ export function planEdit(step: EditStep, held: string): EditPlan {
     if (find === text) return { refusal: '"find" and "text" are the same, so there is nothing to change' };
     return cut(at.map((a) => ({ from: a, to: a + find.length, text })), (now) => {
       let shift = 0; const lines = at.slice(0, 6).map((a) => { const l = lineOf(now, a + shift); shift += text.length - find.length; return `line ${l.no} is now ${quoted(l.line)}`; });
-      return `${at.length === 1 ? 'replaced' : `replaced ${at.length} times`}: ${[...new Set(lines)].join('; ')}`;
+      return `${at.length === 1 ? 'replaced' : `replaced ${at.length} times`}: ${[...new Set(lines)].join('; ')}${spared ? `. Left alone, because ${quoted(find)} is only a part of the word there: ${spared.inside.slice(0, 5).map((w) => quoted(w)).join(', ')} ("whole_word": false changes these too)` : ''}`;
     });
   }
   const anchor = LF(String(step.after ?? step.before ?? '')); const after = step.after !== undefined;

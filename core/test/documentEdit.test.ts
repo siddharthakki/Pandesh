@@ -25,10 +25,16 @@ describe('replace_text', () => {
   });
   it('is refused when the text is there more than once, with the lines, and does every one when asked', () => {
     expect(text(rep('rice', 'potato'), MENU)).toMatch(/^NO: "rice" is there 4 times\. To change every one, send \{"action":"replace_text","find":"rice","text":"potato","all":true\}.*line 1 "Monday: rice with beans"; line 2 /);
-    expect(text(rep('rice', 'potato', { all: true }), MENU)).toBe(MENU.replace(/rice/g, 'potato'));
+    expect(text(rep('rice', 'potato', { all: true }), MENU)).toBe(MENU.replace(/\brice/g, 'potato'));
+    expect(text(rep('rice', 'potato', { all: true, wholeWord: false }), MENU)).toBe(MENU.replace(/rice/g, 'potato'));
   });
   it('leaves longer words alone when asked, in German too', () => {
     expect(text(rep('rice', 'potato', { all: true, wholeWord: true }), 'rice, price, rice')).toBe('potato, price, potato');
+    // Everywhere, and nobody said "whole words": the longer words stay, and that is said.
+    expect(text(rep('rice', 'potato', { all: true }), 'rice, price, rice')).toBe('potato, price, potato');
+    expect(text(rep('rice', 'potato', { all: true, wholeWord: false }), 'rice, price')).toBe('potato, ppotato');
+    expect(text(rep('rice', 'potato', { all: true }), 'price')).toBe('ppotato');
+    expect((planEdit(rep('rice', 'potato', { all: true }), 'rice, price') as { said: string }).said).toMatch(/Left alone.*"price"/);
     expect(text(rep('Tür', 'Tor', { all: true, wholeWord: true }), 'Tür, Türe, Haustür Tür')).toBe('Tor, Türe, Haustür Tor');
   });
   it('says what is there instead when it does not find it, and takes text out when "text" is empty', () => {
