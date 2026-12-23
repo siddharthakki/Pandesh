@@ -105,7 +105,7 @@ describe('the engine uses what the journal already shows (source pins; proven li
   it('write_file refuses text under an Office extension before anyone is asked', () => {
     const refusal = engine.indexOf("'text under an office extension'");
     expect(refusal).toBeGreaterThan(0);
-    expect(refusal).toBeLessThan(engine.indexOf('const grant = await authorizeFileWrite(full, args.content, commit);'));
+    expect(refusal).toBeLessThan(engine.indexOf('const grant = await authorizeFileWrite(full, args.content, commit'));
   });
 });
 

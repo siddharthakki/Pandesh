@@ -45,6 +45,7 @@ const EXCEPTIONS: Record<string, [number, string]> = {
   'runtime/narratedVideo': [16, 'a package in a folder it has just made under a free name'],
   'runtime/operatorCapability': [4, 'own ledgers, own empty file, and a browser download that gets the first free name (computer-use stream)'],
   'runtime/folderSteps': [3, 'whole folders are renamed, copied and moved as one; single files, ZIP files and what is unpacked go through the commit path'],
+  'runtime/trialRun': [1, 'writes nothing: a pattern that finds write calls in the program it might start'],
   'runtime/blenderCapability': [2, 'the request for Blender; Blender itself saves the project and its renders'],
 };
 
