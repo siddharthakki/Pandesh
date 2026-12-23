@@ -172,7 +172,7 @@ import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isCon
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorChangedFiles, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
-import { canonicalPath, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
+import { canonicalPath, earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { keptFileRefusal } from './keptFiles';
 import { asksToChangeAFile, changesTheFile, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
@@ -8553,7 +8553,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             // Started, never confirmed, and the anchored old text still is there: it did not happen.
             // A file that exists with other content stays refused: it may be the person's own edit after the stop.
             else if (fileWriteNotDone(state) && twin?.kind === 'unknown') twin = null;
-            // A recorded success whose file has changed since stays blocked: rewriting could destroy a later edit.
+          }
+          // "Already done" about a file has to be true on the disk, not only in the record. A write over somebody's change still needs a read first (below).
+          if (resumed && twin && !inPlace) {
+            const onDisk = earlierFileResult(db, attemptId, toolName, args, twin, selectedWorkspace ?? null);
+            if (onDisk === null) twin = null;
+            else if (onDisk !== 'done') {
+              safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: 'read_first' }, actor);
+              return { block: true, reason: onDisk.refusal };
+            }
           }
           // Core's own stores (reminders, notes, promises, routines) settle an unknown outcome by looking: the record is there (done) or it
           // is not (the call never completed, so it may run). Email and calendar live outside Core and stay fail-closed.

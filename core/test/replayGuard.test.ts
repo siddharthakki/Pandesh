@@ -3,7 +3,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, unreadEarlierWrite, completeFromCutOff, fileSha256, notSafeToRepeat, readWhole, shasForRead, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
+import { earlierFileResult, canonicalPath, normalizeArgs, argsHash, fileWriteNotDone, reconcileFileWrite, reconcileOwnAction, findPriorTwin, replayRefusal, unreadEarlierWrite, completeFromCutOff, fileSha256, notSafeToRepeat, readWhole, shasForRead, ONCE_PER_TURN_TOOLS } from '../runtime/replayGuard';
 import { REFUSED_PATTERN } from '../runtime/turnOutcome';
 import { openDatabase } from '../db/connection';
 import { runMigrations } from '../db/migrations';
@@ -274,6 +274,59 @@ describe('reconciling a file write against the disk', () => {
     expect(reconcileFileWrite(edit, ws)).toBe('unverifiable'); // neither: someone else changed it
     fs.writeFileSync(path.join(ws, 'c.py'), 'y = 2\r\ny = 3\r\n');
     expect(reconcileFileWrite(edit, ws)).toBe('unverifiable'); // both: cannot tell
+  });
+});
+
+describe('"already done" about a file is a statement about the disk (2026-12-23)', () => {
+  const at = (name: string) => path.join(dir, name);
+  const put = (name: string, text: string) => { fs.mkdirSync(path.dirname(at(name)), { recursive: true }); fs.writeFileSync(at(name), text); };
+  const call = (attemptId: string, toolName: string, args: Record<string, unknown>, evidence: unknown = {}) => {
+    const inv = startToolInvocation(db, { attemptId, toolName, argsSummary: args, actor: 't' }); completeToolInvocation(db, inv.id, { status: 'succeeded', actor: 't', evidence } as any);
+  };
+  /** The first attempt made this call; what does the second one hear when it makes it again? */
+  const again = (c: ReturnType<typeof chain>, toolName: string, args: Record<string, unknown>) => {
+    const twin = findPriorTwin(db, c.second.id, toolName, args, dir); expect(twin?.kind).toBe('done');
+    return earlierFileResult(db, c.second.id, toolName, args, twin!, dir);
+  };
+
+  it('a write: only while the file holds what it wrote; an edit whose traces are not clear stays done', () => {
+    const c = chain(); const args = { filePath: 'a.txt', content: 'right' }; put('a.txt', 'right'); call(c.first.id, 'write_file', args, { fileSha256: { [canonicalPath('a.txt', dir)]: fileSha256(at('a.txt')) } });
+    expect(again(c, 'write_file', args)).toBe('done');
+    put('a.txt', 'broken'); expect(again(c, 'write_file', args)).toBeNull();
+    // ... and somebody's change is still read before it is written over.
+    expect(unreadEarlierWrite(db, c.second.id, args, dir)).toMatch(/changed since by somebody else/);
+    const edit = { filePath: 'b.txt', find: 'one', replace: 'one two' }; put('b.txt', 'one two, and more'); call(c.first.id, 'write_file', edit);
+    expect(again(c, 'write_file', edit)).toBe('done'); // it would be added a second time
+    put('b.txt', 'one, and more'); expect(again(c, 'write_file', edit)).toBeNull(); // somebody took it out
+  });
+
+  it('a move: only while the file is at its new place and gone from the old one', () => {
+    const c = chain(); const args = { from: 'in/a.txt', to: 'old/' }; put('old/a.txt', 'x'); fs.mkdirSync(at('in')); call(c.first.id, 'move_file', args);
+    expect(again(c, 'move_file', args)).toBe('done');
+    fs.renameSync(at('old/a.txt'), at('in/a.txt')); expect(again(c, 'move_file', args)).toBeNull();
+    const rename = { from: 'in/a.txt', to: 'b.txt' }; fs.renameSync(at('in/a.txt'), at('in/b.txt')); call(c.first.id, 'move_file', rename); expect(again(c, 'move_file', rename)).toBe('done');
+  });
+
+  it('a copy: only while the copy is there and the same', () => {
+    const c = chain(); const args = { from: 'a.txt', to: 'backup/a.txt' }; put('a.txt', 'x'); put('backup/a.txt', 'x'); call(c.first.id, 'copy_file', args);
+    expect(again(c, 'copy_file', args)).toBe('done');
+    put('a.txt', 'newer'); expect(again(c, 'copy_file', args)).toBeNull();
+    fs.rmSync(at('backup/a.txt')); expect(again(c, 'copy_file', args)).toBeNull();
+  });
+
+  it('a document: done while it is as it was made, made again when it is gone, and read first when somebody changed it', () => {
+    const c = chain(); const args = { output: 'costs.xlsx', sheets: [] }; put('costs.xlsx', 'made'); call(c.first.id, 'create_office_document', args);
+    expect(again(c, 'create_office_document', args)).toBe('done');
+    put('costs.xlsx', 'theirs'); fs.utimesSync(at('costs.xlsx'), new Date(), new Date(Date.now() + 60_000));
+    expect(again(c, 'create_office_document', args)).toMatchObject({ refusal: expect.stringMatching(/costs\.xlsx was made by this same task before, and it was changed since\. Call read_file/) });
+    call(c.second.id, 'read_file', { filePath: 'costs.xlsx' }, { fileSha256: { [canonicalPath('costs.xlsx', dir)]: fileSha256(at('costs.xlsx')) } }); expect(again(c, 'create_office_document', args)).toBeNull();
+    fs.rmSync(at('costs.xlsx')); expect(again(c, 'create_office_document', args)).toBeNull();
+    const inPlace = { app: 'excel', source: 'costs.xlsx', replace_source: true, operations: [{ op: 'append_rows' }] }; call(c.first.id, 'office_app_edit', inPlace); expect(again(c, 'office_app_edit', inPlace)).toBe('done'); // rows would be added twice
+  });
+
+  it('what goes out is never repeated, whatever the disk looks like', () => {
+    const c = chain();
+    for (const [tool, args] of [['gmail_send_draft', { draftId: 'd1' }], ['calendar_create_event', { title: 'Visit', start: '2027-01-04T10:00' }], ['browser_submit', { url: 'https://example.org/form' }], ['send_to_phone', { text: 'x', output: 'gone.txt' }]] as Array<[string, Record<string, unknown>]>) { call(c.first.id, tool, args); expect(`${tool}: ${again(c, tool, args)}`).toBe(`${tool}: done`); }
   });
 });
 
