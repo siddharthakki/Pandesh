@@ -3,7 +3,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import JSZip from 'jszip';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
-import { argumentsFrom, joined, markdownBlocks, plainQuestion, slidesAsked, withoutUnreadable } from '../runtime/plainTextContent';
+import { PlainTextContent, argumentsFrom, joined, markdownBlocks, plainQuestion, slidesAsked, withoutUnreadable } from '../runtime/plainTextContent';
 import { afterToolResult, createPiHarness, type PiHarness, type TurnRecord } from './support/piHarness';
 
 const host = (requestText: string) => ({ requestText, workspace: null });
@@ -46,6 +46,23 @@ describe('plain text as the arguments of a call', () => {
     expect(joined('We meet at the old mill', 'at the old mill at nine.')).toBe('We meet at the old mill at nine.');
     const lost = [{ role: 'assistant', content: [{ type: 'toolCall', id: 'u1', name: 'x', arguments: {} }] }, { role: 'toolResult', toolCallId: 'u1', content: [{ type: 'text', text: 'Validation failed for tool "x":\n  - arguments: they could not be read as JSON (y)' }] }];
     expect(withoutUnreadable([{ role: 'user', content: 'q' }, ...lost])).toEqual([{ role: 'user', content: 'q' }]);
+  });
+});
+
+describe('a call that came through without its text', () => {
+  const call = (args: Record<string, unknown>) => ({ role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'create_office_document', arguments: args }] });
+  const answer = async () => ({ text: 'FILE: costs.xlsx\n## Costs\n| Item | Price |\n|---|---|\n| Flat | 118 |\n| Train | 64.5 |', cutOff: false, message: { role: 'assistant' } });
+  it('counts like one that could not be read: the second time the text is asked for', async () => {
+    const p = new PlainTextContent(host('Make an Excel file with the costs.'));
+    expect(await p.mend(call({ output: 'costs.xlsx', title: 'Costs' }), [], [], answer)).toBe(false);
+    const second = call({}); expect(await p.mend(second, ['create_office_document'], [], answer)).toBe(true);
+    expect(second.content[0].arguments).toMatchObject({ sheets: [{ rows: [['Item', 'Price'], ['Flat', 118], ['Train', 64.5]] }] });
+  });
+  it('a call with its text is none, and starts the count again', async () => {
+    const p = new PlainTextContent(host('Make an Excel file with the costs.'));
+    await p.mend(call({ output: 'costs.xlsx' }), [], [], answer);
+    await p.mend(call({ output: 'costs.xlsx', sheets: [] }), [], [], answer);
+    expect(await p.mend(call({}), ['create_office_document'], [], answer)).toBe(false);
   });
 });
 

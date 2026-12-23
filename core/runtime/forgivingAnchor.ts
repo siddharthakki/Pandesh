@@ -259,8 +259,8 @@ function ignoringTypography(text: string, find: string, replace: string): Tried 
  * "</ul\\>", or a text that ends in "</ul|": in some models' call form the sign that ends a text begins with ">" or "|", and the ">" of a
  * closing tag right before it comes out wrong. No page has either.
  */
-const STRAY_TAG_END = /(<\/[A-Za-z][\w:-]*\s*)(?:\\>|[|\\](?=\s*$))/g;
-export const withoutStrayTagEnds = (s: string): string => s.replace(STRAY_TAG_END, '$1>');
+const STRAY_TAG_END = /(<\/?[A-Za-z][\w:-]*\s*)\\>|(<\/[A-Za-z][\w:-]*\s*)[|\\](?=\s*$)/g;
+export const withoutStrayTagEnds = (s: string): string => s.replace(STRAY_TAG_END, (_m, a?: string, b?: string) => `${a ?? b}>`);
 
 const net = (s: string, open: RegExp, close: RegExp): number => (s.match(open)?.length ?? 0) - (s.match(close)?.length ?? 0);
 /**

@@ -75,6 +75,9 @@ describe('what is said', () => {
     const t = await tryAsked({ requestText: text, root, calls: [change], run: async (c) => ok(outs[c]) });
     expect(t).toMatchObject({ kind: 'same', command: both[0].command, option: '--knots' });
     expect(await tryAsked({ requestText: text, root, calls: [change], run: async (c) => ok(c === both[0].command ? 'A 5 kn' : outs[c]) })).toBeNull();
+    // Nothing may be started to compare the example; what the model ran itself is enough for the other one.
+    const own = Object.entries(outs).filter(([c]) => c !== 'node boats.mjs show data/a.json').map(([c, o]) => ran(c, `Check passed with output:\n${o}`));
+    expect(await tryAsked({ requestText: text, root, calls: [change, ...own], run: async () => null })).toMatchObject({ kind: 'same', command: both[0].command });
   });
   it('without a change of code nothing is tried', async () => expect(await go({}, [])).toEqual({ kind: null, started: [] }));
 });

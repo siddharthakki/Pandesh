@@ -116,7 +116,7 @@ export async function tryAsked(q: { requestText: string; root: string; calls: re
   if (!text) return null;
   const off = await show(asked.without, false);
   if (off?.ok && body(off.text) === text) return say('same', text.split('\n').slice(0, 8).join('\n'));
-  if (off?.ok) for (const s of siblingCommands(asked, q.requestText, q.root)) {
+  for (const s of siblingCommands(asked, q.requestText, q.root)) {
     const [with_, plainly] = [await show(s.command, false), await show(s.without, false)];
     const shown = with_?.ok ? body(with_.text) : '';
     if (shown && plainly?.ok && shown === body(plainly.text)) return { ...say('same', shown.split('\n').slice(0, 8).join('\n')), command: s.command };

@@ -171,6 +171,15 @@ export function withoutUnreadable(messages: readonly PlainMessage[]): PlainMessa
   });
 }
 
+/** The fields that carry the text; without any of them the call came through with its name and its file only, and the text was lost. */
+const CARRIES: Record<string, RegExp> = { create_office_document: /^(?:blocks|sheets|slides|markdown|content|text|body|rows|data)$/i, write_file: /^(?:content|find|replace|text|body)$/i, create_note: /^(?:body|content|text)$/i };
+function lostItsText(message: PlainMessage): string | null {
+  const calls = Array.isArray(message.content) ? message.content.filter((b) => b.type === 'toolCall') : [];
+  const [call] = calls; const carries = calls.length === 1 && call.name ? CARRIES[call.name] : undefined;
+  const args = call?.arguments;
+  return carries && args && typeof args === 'object' && Object.keys(args).length > 0 && !Object.keys(args).some((k) => carries.test(k)) ? call.name! : null;
+}
+
 /** One for each turn. */
 export class PlainTextContent {
   private last: string | null = null; private inARow = 0; private times = 0;
@@ -181,7 +190,7 @@ export class PlainTextContent {
    * content is asked for as plain text (`ask` is the same model without tools) and the call gets its arguments. True when it did.
    */
   async mend(message: PlainMessage, unreadable: readonly string[], context: readonly PlainMessage[], ask: (messages: PlainMessage[]) => Promise<PlainAnswer | null>): Promise<boolean> {
-    const tool = unreadable.length === 1 ? unreadable[0] : null;
+    const tool = unreadable.length === 1 ? unreadable[0] : unreadable.length ? null : lostItsText(message);
     this.inARow = tool !== null && tool === this.last ? this.inARow + 1 : tool ? 1 : 0; this.last = tool;
     if (!tool || !TOOLS.has(tool) || this.inARow < AFTER || this.times >= MOST) return false;
     const call = Array.isArray(message.content) ? message.content.filter((b) => b.type === 'toolCall' && b.name === tool).pop() : undefined;

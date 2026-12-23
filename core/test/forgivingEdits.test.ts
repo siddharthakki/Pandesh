@@ -41,6 +41,7 @@ const EDITS: Array<[string, string, string, string, string, AnchorMatchKind]> = 
   ['quoted from the first word, the lines below one space too deep', 'if (hit) {\n      let points = 1;\n      show();\n      return;\n}\n', 'let points = 1;\n       show();\n       return;', 'show();\n       return;', 'if (hit) {\n      show();\n      return;\n}\n', 'indentation'],
   ['quoted from the first word, replaced by one line', 'x:\n    a()\n    b()\n', 'a()\n  b()', 'c()', 'x:\n    c()\n', 'indentation'],
   ['a stray sign in a closing tag, and it does not get into the file', '<footer>Tel. 12</footer>\n', '<footer>Tel. 12</footer\\>', '<footer>Tel. 34</footer\\>', '<footer>Tel. 34</footer>\n', 'escapes'],
+  ['a stray sign in both tags', '<footer>Tel. 12</footer>\n', '<footer\\>Tel. 12</footer\\>', '<footer\\>Tel. 34</footer>', '<footer>Tel. 34</footer>\n', 'escapes'],
   ['the last sign of the last tag came out wrong', '<footer>Tel. 12</footer>\n', '<footer>Tel. 12</footer|', '<footer>Tel. 34</footer|', '<footer>Tel. 34</footer>\n', 'escapes'],
   ['a stray sign in a closing tag and another indentation', '      <li>So</li>\n    </ul>\n', '  <li>So</li>\n</ul\\>', '  <li>Mo</li>\n</ul\\>', '      <li>Mo</li>\n    </ul>\n', 'escapes'],
   ['a space in a closing tag, and it does not get into the file', '<main>\n  <footer>Tel. 12</footer>\n</main>\n', '<footer>Tel. 12</footer >', '<footer>Tel. 34</footer >', '<main>\n  <footer>Tel. 34</footer>\n</main>\n', 'tag_spaces'],
