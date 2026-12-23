@@ -92,7 +92,8 @@ export function splitReply(content: string, lang: Lang = 'en', opts: { lead?: bo
     if (core) notes.push(plainNote(p));
     return !core;
   });
-  const text = kept.join('\n\n').replace(/\[Not done: no [^\]\n]+ was performed — no tool confirmed it\.\]/g, pick(lang, '[This was not done.]', '[Das wurde nicht gemacht.]'));
+  // A check that nothing confirmed is no work that was not done: the files may well be where they belong.
+  const text = kept.join('\n\n').replace(/\[Not done: no (?:verification of the result|passing test run after the last change) was performed — no tool confirmed it\.\]/g, pick(lang, '[Not checked again.]', '[Nicht noch einmal geprüft.]')).replace(/\[Not done: no [^\]\n]+ was performed — no tool confirmed it\.\]/g, pick(lang, '[This was not done.]', '[Das wurde nicht gemacht.]'));
   return notes.length || text !== content ? { text: text.trim(), notes } : { text: content, notes };
 }
 

@@ -10064,7 +10064,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
       for (const [file, c] of outputChecks) if (c.importProblems?.length) outputChecks.set(file, { ...c, importProblems: stillMissingImports(file, c.importProblems) });
       const coreChecksPass = outputChecks.size > 0 && [...outputChecks.entries()].every(([file, c]) => c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length) && fs.existsSync(file));
-      outputsVerified = !webBuildUnverified && !webChecksOpen && (lastWrite < 0 ? lastLook >= 0 : (coreChecksPass || lastLook > lastWrite));
+      // Files that only changed their place are checked by looking at the places: Core does it with each move, a listing afterwards too
+      // (2026-12-23: nine files sorted and listed again, "sorted and verified" was withheld and the person read "This was not done").
+      const lastPlaced = lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:move_file|copy_file|create_folder)$/.test(t.tool));
+      const placesSeen = lastPlaced >= 0 && (lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:list_directory|find_files)$/.test(t.tool)) > lastPlaced
+        || done.filter((t) => t.status === 'completed' && /^(?:move_file|copy_file)$/.test(t.tool)).every((t) => /\(checked on disk\b/.test(extractToolResultText(t.result))));
+      outputsVerified = !webBuildUnverified && !webChecksOpen && (lastWrite < 0 ? lastLook >= 0 || placesSeen : (coreChecksPass || lastLook > lastWrite));
       for (const [file, c] of outputChecks) {
         if (!fs.existsSync(file) || (c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length))) continue;
         const name = workspaceRelative(file) ?? path.basename(file);
