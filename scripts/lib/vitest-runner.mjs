@@ -58,6 +58,14 @@ export function splitForCommandLine(repoRoot, files, limit = COMMAND_LINE_CHARS)
   return parts;
 }
 
+/** Part `i` of `n` ("2/3") of the files, for machines that share the work: every file is in exactly one part, whatever order they came in. */
+export function shardOf(files, shard) {
+  if (!shard) return [...files];
+  const m = /^(\d+)\/(\d+)$/.exec(shard); const [i, n] = m ? [Number(m[1]), Number(m[2])] : [0, 0];
+  if (!(i >= 1 && i <= n)) throw new Error(`--shard needs a part such as 2/3, not "${shard}"`);
+  return [...files].sort().filter((_, at) => at % n === i - 1);
+}
+
 function runVitestOnce(repoRoot, files, options = {}) {
   const {
     maxWorkers = 1,
