@@ -773,7 +773,7 @@ export async function runOfficeJob(job: OfficeJob, opts: { signal?: AbortSignal;
     if (stopped) {
       const ended = killOwnedInstance(statusPath, job.app);
       const kept = job.source && sourceHash && sha256(job.source) !== sourceHash ? ' WARNING: the source file changed.' : '';
-      return { ok: false, output: `NOT DONE: ${stopped}.${ended ? ` ${ended}.` : ''}${fs.existsSync(job.output) ? ` A partial ${path.basename(job.output)} may exist.` : ' Nothing was saved.'}${kept}`, category: stopped.startsWith('stopped') ? 'office_app_cancelled' : 'office_app_timeout', result: null };
+      return { ok: false, output: `NOT DONE: ${stopped}.${ended ? ` ${ended}.` : ''} Nothing was saved.${kept}`, category: stopped.startsWith('stopped') ? 'office_app_cancelled' : 'office_app_timeout', result: null };
     }
     let r: OfficeComResult;
     try { r = JSON.parse(fs.readFileSync(resultPath, 'utf8').replace(/^﻿/, '')) as OfficeComResult; }

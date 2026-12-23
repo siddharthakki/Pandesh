@@ -16,6 +16,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { moveExclusive } from './fileCommit';
 import type { CoreDatabase } from '../db/connection';
 import { CoreError } from '../domain/errors';
 import { nowIso } from '../domain/ids';
@@ -494,7 +495,7 @@ async function moveOne(db: CoreDatabase, m: OrganizationMove, batch: number): Pr
   try {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
     if (sameVolume(m.fromPath, dest)) {
-      fs.renameSync(m.fromPath, dest);
+      if (isUnit) fs.renameSync(m.fromPath, dest); else moveExclusive(m.fromPath, dest);
     } else {
       fs.copyFileSync(m.fromPath, dest, fs.constants.COPYFILE_EXCL);
       const copySha = await sha256File(dest);
@@ -589,7 +590,7 @@ export async function undoOrganizationPlan(db: CoreDatabase, planId: string): Pr
         back = path.join(path.dirname(m.fromPath), `${path.basename(m.fromPath, ext)} (restored)${ext}`);
       }
       fs.mkdirSync(path.dirname(back), { recursive: true });
-      if (sameVolume(at, back)) fs.renameSync(at, back);
+      if (sameVolume(at, back)) { if (m.category === 'unit') fs.renameSync(at, back); else moveExclusive(at, back); }
       else {
         fs.copyFileSync(at, back, fs.constants.COPYFILE_EXCL);
         if (m.sha256 && (await sha256File(back)) !== m.sha256) { fs.unlinkSync(back); throw new Error('the restored copy did not verify; the file was left where it was'); }

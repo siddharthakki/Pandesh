@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileNamesIn } from './deliverableLedger';
+import { provenChange } from './fileCommit';
 
 export interface WatchedFile { path: string; /** null: it was not there. */ hash: string | null }
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -36,6 +37,8 @@ export interface ProofContext {
   watched: readonly WatchedFile[];
   workspace: string | null | undefined;
   turnStartMs: number;
+  /** The chat of the turn: what another chat wrote at the same time proves nothing here. */
+  conversationId?: string | null;
   /** Files a tool of this turn wrote, moved, copied or found to hold the asked text already. */
   confirmed: readonly string[];
   /** Other paths the tools of this turn named: where a bare name in the reply may be. */
@@ -43,6 +46,9 @@ export interface ProofContext {
 }
 
 export function proofFor(file: string, ctx: ProofContext): FileProof {
+  // Pandesh's own record of the write comes first: before and after, both read from the disk.
+  const own = provenChange(file, ctx.turnStartMs, ctx.conversationId);
+  if (own) return own;
   if (ctx.confirmed.some((f) => same(f, file))) return 'changed';
   const was = ctx.watched.find((w) => same(w.path, file));
   let st: fs.Stats;

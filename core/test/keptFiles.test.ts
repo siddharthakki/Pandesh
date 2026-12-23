@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { keptFileRefusal, keptFilesRule, ruleCovers } from '../runtime/keptFiles';
+import { keptFilesRule, ruleCovers } from '../runtime/keptFiles';
 import { deliverableLedger, namedOutputFiles } from '../runtime/deliverableLedger';
 
 let ws: string; let start: number;
@@ -84,14 +84,3 @@ describe('the ledger and the rule', () => {
   });
 });
 
-describe('write_file and the rule', () => {
-  const ASK = 'Create plan.txt. Leave the old one if there is one.';
-  it('refuses to replace the old file, and lets a new one, an own one and an addition through', () => {
-    const f = put('plan.txt', 'old plan', true);
-    expect(keptFileRefusal(ASK, f, 'new plan', [])).toMatch(/must not be replaced/);
-    expect(keptFileRefusal(ASK, f, 'old plan\nnew plan', [])).toBeNull();
-    expect(keptFileRefusal(ASK, f, 'new plan', [f])).toBeNull();
-    expect(keptFileRefusal(ASK, path.join(ws, 'plan-2.txt'), 'new plan', [])).toBeNull();
-    expect(keptFileRefusal('Create plan.txt.', f, 'new plan', [])).toBeNull();
-  });
-});

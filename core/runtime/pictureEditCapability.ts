@@ -8,7 +8,9 @@
  */
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
+import { commitFile, undoOf } from './fileCommit';
 import { finalPath } from '../attachments/storage';
 import type { CoreDatabase } from '../db/connection';
 import { getArtifact, registerArtifact } from '../domain/artifacts';
@@ -153,9 +155,15 @@ export function createPictureEditAdapter(options: PictureEditOptions): GovernedC
       }
       if (ctx.signal?.aborted) return fail(say('Stopped. Nothing was changed.', 'Gestoppt. Es wurde nichts geändert.'), 'cancelled');
       // 3. Write it, read it back, compare it with the original. A picture that fails is taken away again.
-      fs.mkdirSync(path.dirname(output), { recursive: true }); fs.writeFileSync(output, encodePng(result), { flag: 'wx' });
-      const problem = await checkWritten(output, p, mask, cut, Boolean(text(a.color)), say);
-      if (problem || shaOf(fs.readFileSync(file)) !== shaOf(loaded.bytes)) { fs.rmSync(output, { force: true }); return fail(say(`Not done: ${problem ?? 'the original changed meanwhile'}. I did not keep the result; the picture is unchanged.`, `Nicht erledigt: ${problem ?? 'Das Original hat sich inzwischen geändert'}. Das Ergebnis habe ich nicht behalten, das Bild ist unverändert.`), 'picture_check_failed'); }
+      const draft = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-picture-')), 'draft.png');
+      let problem: string | null; let same = false;
+      try {
+        fs.writeFileSync(draft, encodePng(result));
+        problem = await checkWritten(draft, p, mask, cut, Boolean(text(a.color)), say);
+        same = shaOf(fs.readFileSync(file)) === shaOf(loaded.bytes);
+        if (!problem && same) { const saved = commitFile({ path: output, content: { file: draft, take: true }, believed: 'absent', intent: 'create', undo: undoOf(ctx) }); if (!saved.ok) problem = saved.message; }
+      } finally { fs.rmSync(path.dirname(draft), { recursive: true, force: true }); }
+      if (problem || !same) { return fail(say(`Not done: ${problem ?? 'the original changed meanwhile'}. I did not keep the result; the picture is unchanged.`, `Nicht erledigt: ${problem ?? 'Das Original hat sich inzwischen geändert'}. Das Ergebnis habe ich nicht behalten, das Bild ist unverändert.`), 'picture_check_failed'); }
     } finally { await freeComfyMemory(options.comfyUrl).catch(() => false); }
     const shade = (c: string) => (c.startsWith('#') ? colorWord(c, de) : c);
     const done = cut ? (text(a.color) ? say(`The background is now ${shade(text(a.color))}`, `Der Hintergrund ist jetzt einfarbig (${shade(text(a.color))})`) : say('The background is gone and really see-through', 'Der Hintergrund ist weg und wirklich durchsichtig')) : change === 'recolor' ? say(`${thing ? `"${thing}"` : 'The main object'} is now ${shade(to)}`, `${thing ? `„${thing}“` : 'Der Hauptgegenstand'} ist jetzt ${shade(to)}`) : change === 'remove' ? say(`"${thing}" is gone`, `„${thing}“ ist weg`) : say(`"${thing}" is now ${to}`, `Statt „${thing}“ ist jetzt ${to} da`);

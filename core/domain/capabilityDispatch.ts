@@ -769,6 +769,7 @@ async function executeAndRecord(
       // a caller can never fabricate or widen them.
       correlationId: input.correlationId,
       attemptId,
+      ...(input.scopeIdentity ? { turnAttemptId: input.scopeIdentity } : {}),
       approvalId,
       invocationId: started.id,
       // Read out of the FROZEN approval by the caller below, never from the

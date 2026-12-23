@@ -23,6 +23,7 @@ import { resolveDataDir, resolvePaths } from './env/dataDir';
 import { configureConfinedRunner, confinedRunnerAvailable } from './runtime/confinedRunner';
 import { setConfinedRunnerProbe } from './domain/permissionModes';
 import { openCoreDatabase } from './db/openCore';
+import { configureFileCommits } from './runtime/fileCommit';
 import { recoverPendingWrites } from './runtime/undoReceipts';
 import { CoreDatabaseFailedError } from './db/preflight';
 import { pruneOfferPollKeys } from './domain/commandQueue';
@@ -542,7 +543,8 @@ async function main(): Promise<void> {
     return;
   }
 
-  // A Full Access write that a crash interrupted: put its file back or settle its undo record (nothing pending: nothing written).
+  configureFileCommits({ dataDir });
+  // A write to a person's file that a crash interrupted: put its file back or settle its undo record (nothing pending: nothing written).
   try { recoverPendingWrites(dataDir); } catch (err) { console.warn('[karkedikha-core] interrupted writes were not recovered:', err instanceof Error ? err.message : err); }
 
   // Build 334: the confined command runner. The launcher is compiled once into <data dir>\bin in the background; a turn that

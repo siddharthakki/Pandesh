@@ -16,6 +16,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { commitFile } from './fileCommit';
 import { redactSecrets, isCredentialFilePath } from '../platform/credentialStore';
 import { wholePcReadable, type WholePcEnv } from './wholePcRead';
 import { insideChosenFolder, CLOUD_SANDBOX_TOOLS } from './cloudDataBoundary';
@@ -188,10 +189,8 @@ export async function sandboxExport(sb: SandboxRef, rel: string, destination: st
     text: `Copy ${p.rel} from the ${sb.label} to ${dest}. Nothing existing is overwritten. Check the file before you use it; a cloud model wrote it.`,
   });
   if (!approved) return no('NOT EXPORTED: the owner did not approve this copy. Nothing was copied.');
-  try {
-    fs.mkdirSync(path.dirname(dest), { recursive: true });
-    fs.copyFileSync(p.full, dest, fs.constants.COPYFILE_EXCL);
-  } catch { return no('NOT EXPORTED: the file could not be copied there.'); }
+  const saved = commitFile({ path: dest, content: { file: p.full, copyOf: true }, believed: 'absent', intent: 'create' });
+  if (!saved.ok) return no(`NOT EXPORTED: ${saved.message}`);
   return ok(`EXPORTED ${p.rel} to ${dest}. The local copy is the owner's now; a local model can continue from it.`);
 }
 

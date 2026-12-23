@@ -10,6 +10,7 @@
  * Both run before authorization, so the approval and the diff show exactly what will be written.
  */
 import * as fs from 'node:fs';
+import { decodeText } from './fileCommit';
 import { resolveAnchoredEdit } from './textEditProposal';
 import type { AnchorMatchKind } from './forgivingAnchor';
 
@@ -25,8 +26,8 @@ export function anchoredWriteContent(full: string, find: string, replace: string
   if (!stat.isFile()) return { ok: false, reason: 'the path is a folder', text: `NOT WRITTEN: "${full}" is a folder, not a file. Nothing was written.` };
   if (stat.size > MAX_ANCHORED_BYTES) return { ok: false, reason: 'file too large for find/replace', text: `NOT WRITTEN: ${name} is larger than 8 MB; find/replace works on text files up to 8 MB. Nothing was written.` };
   const raw = fs.readFileSync(full);
-  if (raw.includes(0)) return { ok: false, reason: 'not a text file', text: `NOT WRITTEN: ${name} is not a text file, so find/replace cannot change it. Nothing was written.` };
-  const text = raw.toString('utf8');
+  const { text, encoding } = decodeText(raw);
+  if (encoding !== 'utf16le' && raw.includes(0)) return { ok: false, reason: 'not a text file', text: `NOT WRITTEN: ${name} is not a text file, so find/replace cannot change it. Nothing was written.` };
   // The model copies text with \n line ends; a Windows file has \r\n. Match it in the file's own line ends.
   const crlf = text.includes('\r\n') && !find.includes('\r\n');
   const findIn = crlf ? find.replace(/\r?\n/g, '\r\n') : find;
@@ -59,7 +60,7 @@ export function elidedRewrite(full: string, content: string): string | null {
   try {
     const stat = fs.statSync(full);
     if (!stat.isFile() || stat.size === 0 || stat.size > MAX_ANCHORED_BYTES) return null;
-    before = fs.readFileSync(full, 'utf8');
+    before = decodeText(fs.readFileSync(full)).text;
   } catch {
     return null; // a new file has nothing to lose
   }
