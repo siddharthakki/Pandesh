@@ -664,7 +664,7 @@ async function runCreate(args: Record<string, unknown>, deps: CallDeps, tz: stri
     return { status: 'failed', exitCode: null, output, resultCategory: 'calendar_create_unverified', verification: readBackFailed(output, ['event_exists'], ['matches_request']) };
   }
   const { etag: _etag, ...event } = reread.event;
-  return { ...succeeded('calendar_create_succeeded', { verified: true, event, timeZone: tz, ...(stringArray(args.guestsLeftOff).length ? { notInvited: stringArray(args.guestsLeftOff), tellTheUser: 'These people were left off and got no invitation, because the user said something is not to be sent or told. Say so in the reply.' } : {}) }), verification: readBackMatched('event_exists', 'matches_request') };
+  return { ...succeeded('calendar_create_succeeded', { verified: true, event, timeZone: tz, ...(stringArray(args.guestsLeftOff).length ? { notInvited: stringArray(args.guestsLeftOff), tellTheUser: 'These people were left off and got no invitation, because the user said something is not to be sent or told. Say so in the reply.' } : {}) }), verification: { ...readBackMatched('event_exists', 'matches_request'), ...(fields.attendees?.length ? { left: ['invite' as const] } : {}) } };
 }
 
 function etagRefusal(tool: string, args: Record<string, unknown>): ToolExecutionResult | null {
@@ -704,7 +704,7 @@ async function runUpdate(args: Record<string, unknown>, deps: CallDeps, tz: stri
     return { status: 'failed', exitCode: null, output, resultCategory: 'calendar_update_unverified', verification: readBackFailed(output, ['event_exists'], ['matches_request']) };
   }
   const { etag: _etag, ...event } = reread.event;
-  return { ...succeeded('calendar_update_succeeded', { verified: true, event, timeZone: tz }), verification: readBackMatched('event_exists', 'matches_request') };
+  return { ...succeeded('calendar_update_succeeded', { verified: true, event, timeZone: tz }), verification: { ...readBackMatched('event_exists', 'matches_request'), ...(fields.attendees?.length ? { left: ['invite' as const] } : {}) } };
 }
 
 const GONE = /\b(404|410)\b|not ?found|has been deleted|deleted/i;

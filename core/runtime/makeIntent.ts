@@ -128,6 +128,16 @@ const RECALL_QUESTION = /\bremind\s+(?:me|us)\s*[,:]?\s+(?:what|who|where|which|
  * makes a file.
  */
 const FORGET_TO_REMINDER = /\bmake\s+sure\s+(?:i|we)\s+(?:don'?t|do\s+not|never)\s+forget\s+to\b/i;
+/**
+ * "Can you make sure I don't forget to call mum on Sunday at 6pm?", "Don't let me forget the bins tomorrow", "Nicht vergessen: Sonntag 18 Uhr
+ * Mama anrufen": with a time it is a reminder, however it is worded (2026-12-23: only the memory tools were offered, and "don't forget" went
+ * into memory). "Don't forget that my flight is at 6" tells Pandesh a fact and stays one.
+ */
+const NOT_TO_FORGET = /\b(?:(?:make|making)\s+(?:sure|certain)|see\s+to\s+it|ensure)\s+(?:that\s+)?(?:i|we)\s+(?:don'?t|don’t|do\s+not|never|won'?t|won’t)\s+forget\b|\b(?:don'?t|don’t|do\s+not|never)\s+let\s+(?:me|us)\s+forget\b|\b(?:so|that)\s+(?:i|we)\s+(?:don'?t|don’t|do\s+not|won'?t|won’t)\s+forget\b|\b(?:i|we)\s+(?:must\s*n[o']t|must\s+not|can'?t|can’t|cannot|shouldn'?t|shouldn’t)\s+forget\b|(?<![\p{L}])nicht\s+(?:zu\s+)?vergess(?:en|e|t)(?![\p{L}])(?!\s*,?\s+dass(?![\p{L}]))|(?<![\p{L}])lass\s+(?:mich|uns)\b[^.!?\n]{0,80}?(?<![\p{L}])nicht\s+vergessen(?![\p{L}])/iu;
+const A_TIME = /\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)days?|noon|midnight|next\s+(?:week|month)|this\s+(?:morning|afternoon|evening|weekend)|\d{1,2}(?::[0-5]\d)?\s*(?:am|pm|a\.m\.|p\.m\.)|at\s+\d{1,2}(?::[0-5]\d)?|in\s+(?:\d+|an?|one|two|three|four|five|ten|half\s+an?)\s+(?:minutes?|mins?|hours?|days?|weeks?))\b|\b(?:[01]?\d|2[0-3]):[0-5]\d\b|\b\d{1,2}(?:[.:][0-5]\d)?\s*uhr\b|\b\d{1,2}\.\s?\d{1,2}\.|(?<![\p{L}])(?:heute|morgen|übermorgen|(?:mon|diens|donners|frei|sams|sonn)tags?|mittwochs?|mittags?|abends?|nächste\w*\s+(?:woche|monat)|in\s+(?:\d+|eine[rmn]?|zwei|drei|vier|fünf|zehn)\s+(?:minuten?|stunden?|tag(?:en)?|wochen?))(?![\p{L}])/iu;
+/** Something is not to be forgotten at a named time: a reminder. */
+export function remindsAtATime(text: string): boolean { return requestClauses(text).some((c, i, all) => NOT_TO_FORGET.test(c) && A_TIME.test([c, all[i + 1] ?? ''].join(' '))); }
+
 const NOTE_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+)?(?:jot\s+(?:(?:this|it|that)\s+)?down|jot\b|write\s+(?:this|it|that)\s+down|take\s+(?:a\s+)?note\b|add\s+(?:this\s+|it\s+|that\s+)?to\s+(?:my\s+)?notes?\b)/i;
 const FORGET_REQUEST = /^(?:(?:hey\s+)?pandesh[,:]?\s+)?(?:please\s+|bitte\s+)?(?:forget\s+(?:my|that\s+(?:i|my|we)|about\s+my|what\s+(?:i\s+(?:said|told\s+you)|you\s+(?:know|saved|stored|remember)))|vergiss\s*,?\s+(?:bitte\s+)?(?:mein\w*|dass\s+(?:ich|mein\w*|wir)|was\s+(?:ich|du)))\b|\b(?:delete|remove|erase)\b[^.!?\n]{1,80}\bfrom\s+(?:your\s+|the\s+)?memory\b|\b(?:lösch\w*|entfern\w*)\b[^.!?\n]{1,80}\baus\s+(?:deinem\s+|dem\s+)?gedächtnis/i;
 const REPLY_TO_MESSAGE = /\b(?:draft|prepare|write|compose)\s+(?:a\s+|an\s+)?(?:[\w-]+\s+){0,2}?(?:reply|response|answer)\s+to\s+(?:the|my|that|this|her|his|their|latest|last|most\s+recent)\b[^.?!\n]*?\b(?:e-?mails?|mails?|messages?|gmail)\b/i;
@@ -151,6 +161,7 @@ export interface RequestKindOptions {
  * how-to question or a conditional instruction. When unclear, 'answer' (a question is never judged a failed action).
  */
 export function classifyRequestKind(text: string, options: RequestKindOptions = {}): 'action' | 'answer' {
+  if (remindsAtATime(text)) return 'action';
   if (options.memorySave) return 'action';
   for (const clause of requestClauses(text)) {
     if (HOW_TO_QUESTION.test(clause) || RECALL_QUESTION.test(clause)) continue;
@@ -161,6 +172,16 @@ export function classifyRequestKind(text: string, options: RequestKindOptions = 
     if (asksToMakeSomething(clause.replace(DELIVERED_IN_REPLY, ' tell me '))) return 'action';
   }
   return 'answer';
+}
+
+/**
+ * The request asks for something to be told: a question, or "give me the sum", "list them", "wie viel". Together with a look-up that worked
+ * and a reply it is an answer, also when the model kept a task record about it (2026-12-23: the right sum of three invoices was called
+ * "NOT DONE, nothing was built" and given to a second model for 94 s). Never for a request that classifyRequestKind calls an action.
+ */
+const TELL_ME = /\?\s*$|\b(?:give|tell|show|send|get)\s+(?:me|us)\b|\b(?:how\s+(?:much|many|long|often)|what(?:'s|\s+is|\s+are|\s+was|\s+were)|which|who|when|where)\b|\b(?:list|sum\s+up|add\s+up|total|count|compare|summari[sz]e|look\s+up|check|find(?:\s+out)?)\b|(?<![\p{L}])(?:gib|sag|zeig|nenn|schick)e?\s+(?:mir|uns)(?![\p{L}])|(?<![\p{L}])(?:wie\s*viele?|welche[rsnm]?|wer|wann|wo|was|liste|summe|zähle?|vergleiche?|rechne|prüfe?|finde?|such)(?![\p{L}])/iu;
+export function asksToBeTold(text: string, options: RequestKindOptions = {}): boolean {
+  return classifyRequestKind(text, options) === 'answer' && !asksToMakeSomething(text) && requestClauses(text).some((c) => TELL_ME.test(c));
 }
 
 /** Opening a web page: a page, site or address after "open", in the same clause; never a ticket, file, app or account. */
@@ -198,7 +219,7 @@ export function isExplicitNoteRequest(text: string): boolean {
 export function requestNeeds(text: string, options: RequestKindOptions = {}): string[] {
   const needs: string[] = [];
   const clauses = requestClauses(text).filter((c) => !HOW_TO_QUESTION.test(c) && !RECALL_QUESTION.test(c) && !options.isConditional?.(c));
-  if (clauses.some((c) => REMINDER_REQUEST.test(c) || FORGET_TO_REMINDER.test(c))) needs.push('reminder');
+  if (clauses.some((c) => REMINDER_REQUEST.test(c) || FORGET_TO_REMINDER.test(c)) || remindsAtATime(text)) needs.push('reminder');
   if (!options.memorySave && clauses.some((c) => NOTE_REQUEST.test(c))) needs.push('note');
   if (!options.memorySave && clauses.some((c) => FORGET_REQUEST.test(c))) needs.push('forget');
   if (options.memorySave) needs.push(isExplicitNoteRequest(text) ? 'note' : /\b(?:remember|memory|keep\s+in\s+mind|don'?t\s+forget)\b/i.test(String(text ?? '')) ? 'memory' : 'note_or_memory');

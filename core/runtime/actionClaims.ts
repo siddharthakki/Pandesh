@@ -415,17 +415,36 @@ const OPENED_FILE = /\b(?:opened|launched|displayed)\s+(?:up\s+|again\s+)?(?:the
 
 /** Claims about checking, not about work: taken out of the reply, they leave what was done as it is. */
 export const ABOUT_CHECKING: ReadonlySet<string> = new Set(['verified', 'tests_passed']);
-const DONE_TO_A_FILE = /\b(?:converted|moved|renamed|copied|deleted|removed|downloaded|printed|organi[sz]ed|updated|modified|edited|rewritten|rewrote)\b/i;
-/** "The file costs.xlsx has been created": true for a document made in this turn, and only when the sentence speaks of no other file. */
+const DONE_TO_A_FILE = /\b(?:moved|renamed|copied|deleted|removed|printed|organi[sz]ed|updated|modified|edited|rewritten|rewrote)\b/i;
+/** The change an existing file is said to have had. A write that found the same text there already does not back it. */
+const CHANGED_IT = /\b(?:updated|modified|edited|changed|rewritten|rewrote|corrected|fixed)\b/i;
+/** The name a write_file counts under when the file already held exactly this text. */
+export const WROTE_NOTHING_NEW = 'write_file:unchanged';
+/** "into the folder D:\\invoices": where it went, not a folder that was made. */
+const PLACE = /\b(?:in(?:to|side)?|to|under|at)\s+(?:(?:the|your|a|my|this|that)\s+)?(?:[^\s.!?]+\s+){0,3}?folders?\b/gi;
+const HOW_MANY: Readonly<Record<string, number>> = { two: 2, both: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+/** At least how many files the sentence speaks of. */
+function filesSpokenOf(sentence: string): number {
+  const said = /\b(\d{1,3}|two|both|three|four|five|six|seven|eight|nine|ten)\s+(?:[\w-]+\s+){0,2}?(?:files|documents|attachments|pdfs|reports|pictures|images)\b/i.exec(sentence)?.[1]?.toLowerCase();
+  return said ? HOW_MANY[said] ?? Number(said) : /\b(?:files|documents|attachments|pdfs)\b/i.test(sentence) ? 2 : 1;
+}
+/**
+ * "The file costs.xlsx has been created", "I saved the attachment": true for the files Core's own read-backs found in this turn, and only
+ * when the sentence speaks of no other file and of no more files than there are.
+ */
 function saysDocumentWasMade(sentence: string, made: readonly string[] | undefined): boolean {
   if (!made?.length || DONE_TO_A_FILE.test(sentence)) return false;
+  sentence = sentence.replace(PLACE, ' ');
   const names = [...sentence.matchAll(OUTPUT_FILE)].map((m) => (m[0].split(/[\\/]/).pop() ?? '').toLowerCase());
   const have = new Set(made.map((m) => m.toLowerCase()));
-  return names.length ? names.every((n) => have.has(n)) : have.size === 1 && !/\b(?:files|folders?|pdfs)\b/i.test(sentence);
+  if (names.length) return /\bconverted\b/i.test(sentence) ? have.has(names[names.length - 1]) : names.every((n) => have.has(n));
+  return !/\bfolders?\b/i.test(sentence) && filesSpokenOf(sentence) <= have.size;
 }
 
 export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'fileProven' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
   sentence = sentence.replace(NEGATED_DONE, ' ');
+  const nothingNew = succeededTools.includes(WROTE_NOTHING_NEW);
+  const didChange = nothingNew && CHANGED_IT.test(sentence) ? succeededTools.filter((t) => t !== WROTE_NOTHING_NEW) : succeededTools;
   for (const category of COMPILED) {
     if (options.skipKinds?.includes(category.kind)) continue;
     if (category.needsMemoryOperation && options.memoryOperationInScope === false) continue;
@@ -440,7 +459,7 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
       if (options.testsVerified || succeededTools.includes('delegate_to_agent')) continue;
       return category;
     }
-    if (succeededTools.some((tool) => supportsClaim(category, sentence, tool))) continue;
+    if ((category.kind === 'file' ? didChange : succeededTools).some((tool) => supportsClaim(category, sentence, tool))) continue;
     if (category.kind === 'file' && saysDocumentWasMade(sentence, options.madeDocuments)) continue;
     if (category.kind === 'file' && options.fileProven) {
       const named = [...sentence.matchAll(OUTPUT_FILE)].map((m) => m[0]);
@@ -463,7 +482,7 @@ export interface ActionClaimOptions {
    * whatever tools ran: a successful write of report.md is not evidence for report.pdf.
    */
   fileExists?: (reference: string) => boolean;
-  /** Names of the documents create_office_document made in this turn, by Core's record. */
+  /** Names of the files made in this turn that the tools' own read-backs found on disk, whichever tool made them. */
   madeDocuments?: readonly string[];
   /** Whether the disk shows that this file was made or changed in this turn, whichever tool did it (a ZIP file File Explorer packed). */
   fileProven?: (reference: string) => boolean;
@@ -557,7 +576,7 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
   }
   if (withheld.length === 0) return { text: message, withheld };
   if (withheld.every((w) => w.putRight)) return { text: out.join('\n'), withheld };
-  const performed = succeededTools.length > 0 ? `Tools that actually succeeded this turn: ${[...new Set(succeededTools)].join(', ')}.` : 'No tool ran this turn.';
+  const performed = succeededTools.length > 0 ? `Tools that actually succeeded this turn: ${[...new Set(succeededTools.map((t) => t.replace(/:unchanged$/, ' (the file already had this text)')))].join(', ')}.` : 'No tool ran this turn.';
   // Re-run T6c: "so nothing changed" was false when other tools had really changed things.
   const consequence = succeededTools.some((t) => !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate)$|^memory_recall$|^(?:read|list|get|search)_/.test(t))
     ? 'that action did not happen (the tools listed below did run)'

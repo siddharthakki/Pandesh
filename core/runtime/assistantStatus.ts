@@ -280,8 +280,20 @@ export function announcesWorkStarting(reply: string): boolean {
  * append when it promises more than the system can deliver, otherwise null. `nothingMade` is true when the user asked
  * for something to be built and no tool built, wrote or ran anything this turn: then the correction says so first.
  */
+/**
+ * "A reminder needs an alert: it has a time, and I will notify you when that time arrives" explains what a reminder is; it promises nothing
+ * about this turn (2026-12-23). An explanation is a paragraph that opens by saying what a kind of thing is or does. A sentence in it that
+ * speaks of work of this chat ("when the build is done") is still read as a promise.
+ */
+const EXPLAINS = /^\W*(?:(?:in\s+short|basically|by\s+contrast|whereas|while)\W+)?(?:(?:an?|any|every)\s+(?:\W{1,3})?(?:[\w-]+\s+){0,2}?(?:reminder|note|alarm|timer|alert|notification|calendar\s+event|appointment|task|scheduled\s+\w+|mission|bot|routine|automation)|(?:reminders|notes|alarms|timers|alerts|notifications|appointments|tasks|missions|bots|routines|automations|scheduled\s+\w+))\W{0,4}\s+(?:is|are|has|have|runs?|works?|needs?|lets?|gives?|goes|go|tells?|acts?|does|do|can|will|alerts?|notif(?:y|ies)|keeps?|stays?|requires?|stores?)\b/i;
+const OWN_WORK = /\b(?:build|building|download|report|result|results|answer|test|tests|search|render|file|agent|worker|it(?:'s|\s+is)|they(?:'re|\s+are)|done|finished|complete[ds]?|ready|progress|status|soon|shortly)\b/i;
+export function withoutExplanations(reply: string): string {
+  return reply.split(/\n+/).map((paragraph) => (EXPLAINS.test(paragraph) ? paragraph.split(/(?<=[.!?])\s+/).filter((s) => OWN_WORK.test(s) || START_NOW.test(s)).join(' ') : paragraph)).join('\n');
+}
+
 export function auditPromises(reply: string, facts: { activeWorker: boolean; canNotify: boolean; notifyStatement: string; nothingMade?: boolean }): string | null {
   if (facts.activeWorker) return null;
+  reply = withoutExplanations(reply);
   const parts: string[] = [];
   const startsWork = START_NOW.test(reply);
   if (facts.nothingMade && (startsWork || FUTURE_WORK.test(reply))) {

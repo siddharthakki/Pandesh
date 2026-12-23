@@ -26,7 +26,7 @@ export interface ToolGroup {
 }
 
 import { asksAboutThings, changesSomething, thingToMake, toolsForMaking, type Making } from './makingThing';
-import { BUILD_WEB_REQUEST, asksToMakeSomething, suppliesItsOwnData } from './makeIntent';
+import { BUILD_WEB_REQUEST, asksToMakeSomething, remindsAtATime, suppliesItsOwnData } from './makeIntent';
 import { asksWhatIsInFront } from './screenClaims';
 import { appNamedForWork } from './appNames';
 import { asksAboutOfficeFile } from './officeLook';
@@ -478,6 +478,8 @@ export interface ToolSelection {
  */
 export function messageGroups(text: string): Set<string> {
   const groups = groupsForText(text);
+  // "Make sure I don't forget to call mum on Sunday at 6pm": its "forget" and "remember" mean the reminder, not the memory.
+  if (remindsAtATime(text)) { groups.add('reminders'); if (groups.has('memory') && !groupsForText(text.replace(/\bforget\b/gi, ' ')).has('memory')) groups.delete('memory'); }
   if (!groups.has('email_write')) return groups;
   const asked = scrubMentions(text);
   if (groups.has('email') && !TOOL_GROUPS.email.pattern.test(asked.replace(MAIL_NOUN, ' '))) groups.delete('email');

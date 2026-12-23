@@ -179,6 +179,7 @@ export function createGithubCapabilityAdapter(options: GithubCapabilityOptions):
         exitCode: 0,
         output: redact(`comment already posted (idempotent no-op): ${marker}`),
         resultCategory: 'github_write_deduplicated',
+        verification: { ok: true, checks: [{ name: 'comment_on_the_issue', ok: true }], left: ['post'] },
         normalizedArguments: { repository: options.repository, number },
       };
     }
@@ -194,6 +195,8 @@ export function createGithubCapabilityAdapter(options: GithubCapabilityOptions):
       output,
       resultCategory: result.code === 0 ? 'github_write_succeeded' : 'github_write_failed',
       normalizedArguments: { repository: options.repository, number, bodyLength: body.length },
+      // GitHub answers with the address of the new comment; without it nothing shows that it is there.
+      ...(result.code === 0 && /https:\/\/\S+\/issues\/\d+#issuecomment-\d+/.test(result.stdout) ? { verification: { ok: true, checks: [{ name: 'address_of_the_comment', ok: true }], left: ['post' as const] } } : {}),
     };
   }
 

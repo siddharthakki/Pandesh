@@ -93,6 +93,12 @@ function asFieldValues(raw: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(raw as Record<string, unknown>).map(([k, v]) => [k, String(v)]));
 }
 
+/** The page after a form was sent shows every value that was put in: the receipt. Without values, or with one missing, nothing is claimed. */
+function shownAfterSending(values: string[], pageText: string): Pick<ToolExecutionResult, 'verification'> {
+  const flat = (s: string) => s.toLowerCase().replace(/\s+/g, ' ').trim(); const page = flat(pageText); const sent = values.map(flat).filter(Boolean);
+  return sent.length && sent.every((v) => page.includes(v)) ? { verification: { ok: true, checks: [{ name: 'the page after sending shows what was sent', ok: true }], left: ['web'] } } : {};
+}
+
 /**
  * The model-facing view of a page. Page text is framed as untrusted data so
  * that instructions written on a website are never mistaken for the user's.
@@ -363,6 +369,7 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
         resultCategory: 'browser_page_state',
         normalizedArguments: { ...normalizedArguments, pageUrl: state.url },
         activity: await pageActivity(key, state, ctx),
+        ...(call.name === 'browser_submit' ? shownAfterSending(Object.values(asFieldValues(args.fields)), state.text) : {}),
       };
     } catch (err) {
       // A failed action still shows the page as it really is, so the person

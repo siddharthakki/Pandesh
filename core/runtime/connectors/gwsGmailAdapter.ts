@@ -864,7 +864,7 @@ async function runGmailSendDraft(
   if (!check.ok) return unconfirmed('reading the sent message back failed', sent.id, [], ['message_exists']);
   const labels = (check.data as { labelIds?: unknown } | null)?.labelIds;
   if (!Array.isArray(labels) || !labels.includes('SENT')) return unconfirmed('the message does not carry the SENT label', sent.id, ['message_exists'], ['in_sent']);
-  return { ...succeeded('gmail_send_draft_succeeded', { verified: true, messageId: sent.id, threadId: sent.threadId ?? null }), verification: readBackMatched('message_exists', 'in_sent') };
+  return { ...succeeded('gmail_send_draft_succeeded', { verified: true, messageId: sent.id, threadId: sent.threadId ?? null }), verification: { ...readBackMatched('message_exists', 'in_sent'), left: ['email'] } };
 }
 
 export function createGwsGmailProbe(config: GwsGmailAdapterConfig): ConnectorProbe {

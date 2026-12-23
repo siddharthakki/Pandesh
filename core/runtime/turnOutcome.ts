@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { classifyEffect } from '../domain/toolJournal';
 import type { TaskOutcomeState } from '../domain/taskOutcomes';
+import type { LeftThisPc } from './outwardClaims';
 /**
  * What actually happened in a turn — decided from evidence, not from the
  * model's own claim that it finished.
@@ -247,6 +248,44 @@ function classifyFinishedCall(tool: string, call: TurnToolCall): 'refused' | 'fa
 /** Producing steps: a later success of one recovers an earlier failure of one (real-world challenge T13). */
 const PRODUCING_TOOL = /^(?:write_file|propose_file_change|propose_text_edit|delegate_to_opencode|delegate_to_coding_agent|delegate_to_agent|blender_run|create_office_document|download_file)$/;
 
+/** The file a call made or changed, as its own read-back found it on disk ("file_exists"), when that read-back held. */
+export function fileProvenBy(call: TurnToolCall | undefined): string | null {
+  const v = verificationOf(call?.result);
+  if (!v?.ok || v.coversObjective === false || (call!.status !== undefined && call!.status !== 'completed') || (call!.result as ToolResultShape | undefined)?.isError) return null;
+  if (/^UNCHANGED:/i.test(resultText(call!.result).trim())) return null; // it is there, as before: this call made nothing
+  const check = v.checks.find((c) => /^(?:file|destination)_exists$/.test(c.name) && c.ok);
+  if (!check) return null;
+  const said = (call!.result as { details?: { output?: unknown } }).details?.output;
+  return [check.detail, said].find((f): f is string => typeof f === 'string' && path.isAbsolute(f)) ?? null;
+}
+
+const NAMES_IT = ['title', 'name', 'subject', 'label'] as const;
+const nameOf = (call: TurnToolCall | undefined): string => {
+  const a = (call?.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
+  return String(NAMES_IT.map((k) => a[k]).find((v) => typeof v === 'string' && v.trim()) ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+};
+
+/**
+ * The END state decides: a step that was refused or failed is made good when a later call brought about the same thing and that call's own
+ * read-back proves it. For a file: the same file is there now, whichever tool made it. For anything else: the same tool, for the thing of the
+ * same name, and it is what was asked. No list of tool names, so a new tool that checks itself counts from its first day. A "no" from the
+ * person is never made good, and neither is sending or printing a file by making it, nor one failed change to a file by another change.
+ */
+export function madeGoodLater(calls: readonly TurnToolCall[], at: number): boolean {
+  const call = calls[at];
+  if (!call || /declin|did not approve|didn't approve|not approved/i.test(resultText(call.result))) return false;
+  const later = calls.slice(at + 1).filter((c) => c.status !== 'running');
+  const wanted = destinationOf(call);
+  if (wanted && MAKES_A_FILE.test(call.tool)) return later.some((c) => { const f = fileProvenBy(c); return f !== null && destinationOf({ tool: c.tool, args: { path: f } }) === wanted; });
+  const name = nameOf(call);
+  return !wanted && name !== '' && later.some((c) => {
+    const v = verificationOf(c.result);
+    return c.tool === call.tool && nameOf(c) === name && classifyFinishedCall(c.tool, c) === 'performed' && v?.ok === true && v.coversObjective === true;
+  });
+}
+/** Steps that make a whole file. (An edit is only part of one: another edit says nothing about it.) */
+const MAKES_A_FILE = /^(?:write_|create_|export_|generate_|build_|download_|save_)|_(?:save|export|download|merge|create)(?:_|$)/;
+
 export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome {
   const performed: string[] = [];
   const refused: string[] = [];
@@ -299,6 +338,7 @@ export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome
   const appOf = (c: TurnToolCall | undefined) => String((c?.args as { app?: unknown } | undefined)?.app ?? '').trim().toLowerCase();
   const saveAttempt = (c: TurnToolCall | undefined) => /"(?:save_as|save as(?:\.\.\.)?|save|speichern(?: unter)?)"|"\^s"|"f12"|"\{f12\}"|\["ctrl","s"\]/i.test(JSON.stringify((c?.args as { steps?: unknown } | undefined)?.steps ?? []));
   const unrecovered = (list: string[]) => list.filter((tool) => {
+    if (madeGoodLater(calls, lastIndex(tool))) return false;
     if (/^operate_(?:act|send)$/.test(tool)) {
       const at = lastIndex(tool);
       const failedCall = calls[at];
@@ -314,7 +354,7 @@ export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome
   if (recovered.length > 0 && unrecovered(refused).length === 0 && unrecovered(failed).length === 0) {
     return {
       verdict: 'verified',
-      reason: `${recovered.join(', ')} did not work, then ${[...new Set(calls.filter((_, i) => producedAt(i)).map((c) => c.tool))].join(', ')} completed the work (recovered)`,
+      reason: `${recovered.join(', ')} did not work, then ${[...new Set(calls.filter((c, i) => producedAt(i) || fileProvenBy(c)).map((c) => c.tool))].join(', ') || recovered.join(', ')} completed the work (recovered)`,
       performed,
       refused,
       failed,
@@ -322,6 +362,10 @@ export function evaluateTurnOutcome(calls: readonly TurnToolCall[]): TurnOutcome
   }
 
   if (refused.length > 0) {
+    // Something else that was asked for is there, and its own read-back proves it: then "the requested work did not happen" is false.
+    const proven = [...completed].filter(([tool, c]) => performed.includes(tool) && verificationOf(c.result)?.ok && verificationOf(c.result)?.coversObjective === true).map(([tool]) => tool);
+    const open = unrecovered(refused);
+    if (proven.length > 0 && open.length > 0) return { verdict: 'partial', reason: `${proven.join(', ')} did what was asked, but ${open.join(', ')} did not happen`, performed, refused, failed };
     return {
       verdict: 'unverified',
       reason: `the requested work did not happen: ${refused.join(', ')} reported that it could not do it`,
@@ -368,6 +412,8 @@ export interface CallVerification {
   /** The stored thing is what the user asked for (false: stored, but not as asked). Undefined: not checkable. */
   coversObjective?: boolean;
   detail?: string;
+  /** Something left this PC, and this check found that out: the only thing that lets a reply say "sent" (outwardClaims.ts). */
+  left?: readonly LeftThisPc[];
 }
 
 export function verificationOf(result: unknown): CallVerification | undefined {
@@ -400,6 +446,8 @@ export interface JudgeTurnInput {
   /** The model produced no reply (or the model call failed before one). */
   unanswered: boolean;
   requestKind: 'action' | 'answer';
+  /** The request asked for information, something was looked up for it, and the reply gives it (lookedUpAndAnswered). */
+  answeredFromLookups?: boolean;
   /** Needs named by the request (keys of NEED_TOOLS). */
   needs?: readonly string[];
   /** The reply asks the user something, declines on safety grounds or waits for their go-ahead. */
@@ -507,6 +555,7 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
   // (report.txt failed + notes.txt written is not a recovery). A call that names no destination is never recovered.
   const readBackBadOf = (k: { v?: CallVerification }) => Boolean(k.v && (!k.v.ok || k.v.coversObjective === false));
   const recovered = (k: (typeof kinds)[number]) => {
+    if ((k.kind === 'refused' || k.kind === 'failed') && madeGoodLater(calls, k.index)) return true;
     if (!PRODUCING_TOOL.test(k.tool) || !(k.kind === 'refused' || k.kind === 'failed' || (k.kind === 'performed' && readBackBadOf(k)))) return false;
     if (/declin|did not approve|didn't approve|not approved/i.test(resultText(k.call!.result))) return false;
     const dest = destinationOf(k.call);
@@ -588,7 +637,7 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     // was meant: neither can end as "answered". Reuses calls already recorded; nothing is asked of the model.
     const declared = calls.filter((c) => c.tool === 'update_task_outcome' && c.status === 'completed' && !(c.result as ToolResultShape | undefined)?.isError);
     const declaredBlocked = declared.some((c) => (c.args as { status?: unknown } | undefined)?.status === 'blocked');
-    const treatAsAction = input.requestKind === 'action' || declared.length > 0 || (Boolean(input.otherFailed?.length) && !input.otherWork);
+    const treatAsAction = input.requestKind === 'action' || (declared.length > 0 && !input.answeredFromLookups) || (Boolean(input.otherFailed?.length) && !input.otherWork && !input.answeredFromLookups);
     if (treatAsAction && declaredBlocked && !input.otherWork) return out('blocked', 'declared_blocked', 'the work is blocked and the task record says what blocks it');
     if (treatAsAction && input.nothingDone && input.withheldCount > (input.withheldChecking ?? 0)) return out('failed', 'claims_withheld', `the reply claimed ${input.withheldCount} action${input.withheldCount === 1 ? '' : 's'} that no tool carried out`);
     if (treatAsAction && !input.otherWork) {

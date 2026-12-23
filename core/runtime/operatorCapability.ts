@@ -495,14 +495,14 @@ function showsWhole(page: string, value: string): boolean {
  * value means the send did not happen as asked; a chosen file's name the receipt does not repeat is reported, not judged
  * (many receipts never name the file). Exported for tests.
  */
-export function receiptVerification(sent: ReadonlyArray<{ field: string; text: string }>, files: readonly string[], pageText: string): { ok: boolean; coversObjective: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; detail?: string } {
+export function receiptVerification(sent: ReadonlyArray<{ field: string; text: string }>, files: readonly string[], pageText: string): { ok: boolean; left?: readonly ['web']; coversObjective: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; detail?: string } {
   const page = squash(pageText);
   const checks = sent.map((s) => ({ name: `the page after sending shows ${s.field} "${s.text}"`, ok: showsWhole(page, s.text) }));
   for (const f of files) checks.push({ name: `the page after sending names the file ${f}`, ok: showsWhole(page, f) });
   const missing = sent.filter((s) => !showsWhole(page, s.text));
   return missing.length
     ? { ok: true, coversObjective: false, checks, detail: `SENT, BUT NOT AS ASKED: the page after sending does not show ${missing.map((m) => `${m.field} "${m.text}"`).join(', ')}` }
-    : { ok: true, coversObjective: true, checks };
+    : { ok: true, coversObjective: true, checks, left: ['web'] };
 }
 /**
  * The one element of a fresh read that a step names: exact name first, then a name whose words contain the asked words
@@ -2434,7 +2434,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const output = `${[...lines, ...fileChecks, ...open, ...[...savedFiles].map((f) => `${SAVED_LINE}${f}`)].join('\n')}\nWhat the window shows now:\n${untrusted(observed)}${dialog}\nCheck the result (operate_read, or the file on disk) before telling the user it worked.`;
     const models = [...visionModels];
     const visual = visualChecks.length
-      ? { verification: { ok: ok && visualChecks.every((c) => c.ok || /window changed/.test(c.name)), checks: visualChecks, ...(visualExpect !== undefined ? { coversObjective: visualExpect && !unproven.length } : {}), ...(visualExpect === false ? { detail: 'CLICKED, BUT NOT AS EXPECTED: the window after the click does not show what was expected' } : {}) } }
+      ? { verification: { ok: ok && visualChecks.every((c) => c.ok || /window changed/.test(c.name)), checks: visualChecks, ...(visualExpect !== undefined ? { coversObjective: visualExpect && !unproven.length, ...(sending && ok && visualExpect && !unproven.length ? { left: ['web' as const] } : {}) } : {}), ...(visualExpect === false ? { detail: 'CLICKED, BUT NOT AS EXPECTED: the window after the click does not show what was expected' } : {}) } }
       : {};
     const norm = { app: g.app, steps: steps.map(describeStep), ...(models.length ? { visionModel: models.join(', ') } : {}) };
     return ok
