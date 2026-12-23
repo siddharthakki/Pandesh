@@ -17,6 +17,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { renameWithRetrySync } from '../platform/renameRetry';
 import * as path from 'node:path';
+import { believedNow, commitFile, diskState } from './fileCommit';
 import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
 import { createPandeshSecretFreeEnvironment } from '../security/childEnvironment';
 import { createPortProcessManager, type ManagedServiceRecord, type PortProcessManager } from './portManager';
@@ -341,7 +342,11 @@ export function createProjectPortsController(deps: ProjectPortsDeps): ProjectPor
   const listProcesses = deps.listProcesses ?? listLiveProcesses;
   const spawnFn = deps.spawnFn ?? ((command, args, options) => nodeSpawn(command, args, { cwd: options.cwd, env: options.env, windowsHide: true, stdio: 'ignore' }));
   const readFileFn = deps.readFileFn ?? ((f: string) => fs.readFileSync(f, 'utf8'));
-  const writeFileFn = deps.writeFileFn ?? ((f: string, c: string) => fs.writeFileSync(f, c, 'utf8'));
+  const writeFileFn = deps.writeFileFn ?? ((f: string, c: string) => {
+    // The person's own launch file: the version before is kept.
+    const done = commitFile({ path: f, content: { bytes: Buffer.from(c, 'utf8') }, believed: believedNow(diskState(f)), intent: 'edit', order: { by: 'approval', namedLoss: true } });
+    if (!done.ok) throw new Error(done.message);
+  });
   const existsFn = deps.existsFn ?? ((f: string) => fs.existsSync(f));
 
   function load(): ProjectPortsConfig { return readProjectPortsConfig(dataDir, env); }

@@ -14,6 +14,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { runLocalTool } from './documentOcr';
+import { commitFile, type CommitInput } from './fileCommit';
 
 const MAX_SOURCE_BYTES = 2 * 1024 * 1024;
 export const EXPORTABLE_SOURCE_EXTENSIONS = new Set(['.md', '.markdown', '.txt']);
@@ -133,16 +134,17 @@ export interface PdfVerification {
   textChars: number | null;
   /** The text extracted from the saved PDF (pdftotext), when it could be read: compared with the source by the read-back. */
   text?: string | null;
+  undoId?: string | null;
 }
 
 export class PdfExportError extends Error {
   constructor(message: string, readonly reason: string) { super(message); }
 }
 
-/** Prints self-contained HTML to `outputPath` with a headless browser and verifies the file. */
+/** Prints self-contained HTML with a headless browser, checks the PDF, and only then puts it at `outputPath` (fileCommit). */
 export async function printHtmlToPdf(html: string, outputPath: string, options: {
-  /** Fail instead of replacing a file that is there by the time the PDF is ready. */
-  onlyNew?: boolean;
+  /** Default: a new file, never over one that is there by the time the PDF is ready. */
+  save?: Pick<CommitInput, 'believed' | 'intent' | 'order' | 'undo'>;
   browserBin: string;
   pdftotext?: string | null;
   pdfinfo?: string | null;
@@ -186,9 +188,9 @@ export async function printHtmlToPdf(html: string, outputPath: string, options: 
       const m = info && info.code === 0 ? /^Pages:\s+(\d+)/m.exec(info.stdout) : null;
       if (m) pages = Number(m[1]);
     }
-    // A new file never takes the place of one that was made there meanwhile.
-    fs.copyFileSync(tempPdf, outputPath, options.onlyNew ? fs.constants.COPYFILE_EXCL : 0);
-    return { bytes: fs.statSync(outputPath).size, pages, textChars, text: extracted };
+    const saved = commitFile({ believed: 'absent', intent: 'create', ...options.save, path: outputPath, content: { file: tempPdf, take: true } });
+    if (!saved.ok) throw new PdfExportError(saved.message.replace(/^NOT WRITTEN: /, ''), saved.code);
+    return { bytes: saved.bytes, undoId: saved.undoId, pages, textChars, text: extracted };
   } finally {
     try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* temp cleanup is best effort */ }
   }

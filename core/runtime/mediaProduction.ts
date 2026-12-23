@@ -16,6 +16,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { commitFile, commitUnderFreeName, numbered, type UndoPlace } from './fileCommit';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
@@ -110,6 +111,8 @@ async function captionWithVision(model: string, thumbJpeg: Buffer, brief: string
 export interface CreateVideoInput {
   images: string[];
   output: string;
+  /** Where the new files are put on record for Undo; false for a video in Pandesh's own Workshop. */
+  undo?: UndoPlace | false;
   title?: string;
   brief?: string;
   secondsPerImage?: number;
@@ -214,28 +217,30 @@ export async function createPromoVideo(input: CreateVideoInput, deps: InventoryP
       if (r.code === 0) segments.push(`seg${i}.mp4`); else { errors.push(`${path.basename(u.image)}: ${r.stderr.trim().split('\n').pop()}`); skipped.push({ image: u.image, why: 'FFmpeg could not render it' }); }
     }
     fs.writeFileSync(path.join(work, 'list.txt'), segments.map((s) => `file '${s}'`).join('\n'), 'utf8');
-    fs.mkdirSync(path.dirname(input.output), { recursive: true });
     const tmpOut = path.join(work, 'out.mp4');
     const c = segments.length ? await run(inv.ffmpeg!, ['-y', '-v', 'error', '-f', 'concat', '-safe', '0', '-i', 'list.txt', '-c', 'copy', '-movflags', '+faststart', tmpOut], { cwd: work }) : { code: 1, stderr: 'no segments', stdout: '' };
-    if (c.code === 0) fs.copyFileSync(tmpOut, input.output, fs.constants.COPYFILE_EXCL);
+    const saved = c.code === 0 ? commitFile({ path: input.output, content: { file: tmpOut, take: true }, believed: 'absent', intent: 'create', undo: input.undo }) : null;
+    if (saved && !saved.ok) throw new Error(saved.message);
     return { ok: c.code === 0, detail: `${segments.length} segment(s) joined into ${path.basename(input.output)}${errors.length ? `; errors: ${errors.join('; ')}` : ''}`, value: null };
   });
   if (!fs.existsSync(input.output)) throw new Error(`FFmpeg did not produce the video: ${steps[steps.length - 1].detail}`);
 
   const expected = (input.title ? 2.5 : 0) + segments.filter((s) => s !== 'seg_title.mp4').length * seconds;
-  const thumbnail = input.output.replace(/\.mp4$/i, '') + '.preview.png';
+  let thumbnail = input.output.replace(/\.mp4$/i, '') + '.preview.png';
   const verify = await timedStage(steps, 'ffprobe + ffmpeg frame grab', 'verify codec, resolution, duration and a real frame independently', async () => {
     const r = await run(inv.ffprobe!, ['-v', 'error', '-show_entries', 'format=duration:stream=codec_name,width,height,nb_frames', '-select_streams', 'v:0', '-of', 'json', input.output], { timeoutMs: 30_000 });
     const j = (() => { try { return JSON.parse(r.stdout) as { format?: { duration?: string }; streams?: Array<{ codec_name?: string; width?: number; height?: number; nb_frames?: string }> }; } catch { return {}; } })();
     const s = j.streams?.[0];
     const duration = Number(j.format?.duration ?? 0);
     const mid = Math.max(0.5, duration / 2);
-    const g = await run(inv.ffmpeg!, ['-y', '-v', 'error', '-ss', mid.toFixed(2), '-i', input.output, '-frames:v', '1', thumbnail], { timeoutMs: 30_000 });
+    const g = await run(inv.ffmpeg!, ['-y', '-v', 'error', '-ss', mid.toFixed(2), '-i', input.output, '-frames:v', '1', path.join(work, 'preview.png')], { timeoutMs: 30_000 });
+    const preview = g.code === 0 && fs.existsSync(path.join(work, 'preview.png')) ? commitUnderFreeName(numbered(thumbnail), { content: { file: path.join(work, 'preview.png'), take: true }, undo: input.undo }) : null;
+    if (preview?.ok) thumbnail = preview.path;
     const checks = [
       { ok: s?.codec_name === 'h264', text: `codec ${s?.codec_name ?? 'unknown'} (expected h264)` },
       { ok: s?.width === W && s?.height === H, text: `resolution ${s?.width}x${s?.height} (expected ${W}x${H})` },
       { ok: Math.abs(duration - expected) <= 1.0, text: `duration ${duration.toFixed(1)} s (expected ${expected.toFixed(1)} s)` },
-      { ok: g.code === 0 && fs.existsSync(thumbnail) && fs.statSync(thumbnail).size > 1000, text: `frame at ${mid.toFixed(1)} s extracted to ${path.basename(thumbnail)}` },
+      { ok: preview?.ok === true && preview.bytes > 1000, text: `frame at ${mid.toFixed(1)} s extracted to ${path.basename(thumbnail)}` },
     ];
     return { ok: checks.every((c) => c.ok), detail: checks.map((c) => `${c.ok ? '✓' : '✗'} ${c.text}`).join('; '), value: { checks, duration, s } };
   });
@@ -478,6 +483,7 @@ export function createMediaProductionAdapter(deps: MediaProductionDeps = {}): Go
       if (fs.existsSync(output)) return { status: 'failed', exitCode: null, output: `${output} already exists; Pandesh never overwrites a file. Choose another output name.`, resultCategory: 'media_output_exists' };
       try {
         const r = await createPromoVideo({
+          undo: { attemptId: ctx?.attemptId, conversationId: ctx?.correlationId },
           images, output, title: typeof a.title === 'string' ? a.title : undefined, brief: typeof a.brief === 'string' ? a.brief : undefined,
           secondsPerImage: Number(a.secondsPerImage) || undefined, captions: Array.isArray(a.captions) ? a.captions.map(String) : a.captions === 'none' ? 'none' : 'auto',
           width: Number(a.width) || undefined, height: Number(a.height) || undefined,

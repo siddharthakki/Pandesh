@@ -3,6 +3,7 @@ import * as path from 'node:path';
 import { extractDocument } from '../attachments/documentExtraction';
 import { detectContent } from '../attachments/mime';
 import { notAWorkbookReason } from '../attachments/spreadsheetKind';
+import { decodeText } from './fileCommit';
 
 const MAX_READ_DOCUMENT_BYTES = 25 * 1024 * 1024;
 
@@ -19,7 +20,7 @@ export async function readFileTextForModel(full: string, size: number): Promise<
     // An Excel file that is no workbook (damaged, empty, an old format) used to reach the model as unreadable characters.
     const reason = !detected || size === 0 ? notAWorkbookReason(full) : null;
     if (reason) throw new Error(reason);
-    return fs.readFileSync(full, 'utf8');
+    return decodeText(fs.readFileSync(full)).text;
   }
   if (size > MAX_READ_DOCUMENT_BYTES) throw new Error(`the document is ${Math.round(size / 1024 / 1024)} MB; documents over ${MAX_READ_DOCUMENT_BYTES / 1024 / 1024} MB are not extracted`);
   const extraction = await extractDocument(full, detected.mimeType);

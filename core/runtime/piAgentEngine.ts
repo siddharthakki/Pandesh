@@ -92,8 +92,8 @@ import { getMemoryLearningPolicy } from '../domain/memoryLearning';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
-import { describeFileMove, isInvalidWindowsFileName, performFileCopy, performFileMove, planFileMove } from './fileMove';
-import { applyExistingTextStyle, readExistingTextStyle, writeTextFileAtomic } from './fileWriteStyle';
+import { describeFileMove, planFileMove } from './fileMove';
+import { believedNow, checkCommit, commitFile, decodeText, diskState, dropBeforeImage, moveFile, noteRequest, saveBeforeImage, undoFileChange, type BeforeImage } from './fileCommit';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp } from './appLaunch';
@@ -142,7 +142,6 @@ import { acceptWishOrder, addWishOrderEvent, authorizeWishBusiness, createWishOr
 import { completeReminder, createNote, createReminder, listReminders } from '../domain/everydayTools';
 import { createApp } from './personalApps';
 import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
-import { dropBeforeImage, recordReceipt, saveBeforeImage, undoReceipt, writeFileWithUndo, type BeforeImage, type StrictWriteResult } from './undoReceipts';
 import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
 import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
 import { proveClaims, validateClaims } from './proofVision';
@@ -176,7 +175,6 @@ import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, 
 import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorChangedFiles, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
 import { canonicalPath, earlierFileResult, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
-import { keptFileRefusal } from './keptFiles';
 import { asksToChangeAFile, changesTheFile, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
@@ -2256,6 +2254,8 @@ export class PiAgentEngine implements EngineAdapter {
     const movedThisTurn: string[] = [];
     /** What the files the request names hold now: "I updated it" is measured against this at the end. */
     const watchedFiles = watchFiles(requestText, selectedWorkspace);
+    // "Do not replace the old file" holds for every tool of this turn: the commit path asks for it.
+    noteRequest(conversationId, requestText, startTime);
     const sortOrdered = orderedSort(requestText, selectedWorkspace);
     const sortWatch = new SortWatch(sortFor(db, attemptId, requestText), selectedWorkspace);
     /**
@@ -2811,17 +2811,6 @@ export class PiAgentEngine implements EngineAdapter {
       | { ok: true; source: 'mission_envelope' | 'human_approval' | 'standing_grant' | 'full_access'; before?: BeforeImage; reason: string; approvalId?: string; standingGrantId?: string; mission?:{ id: string; digest: string; normalizedPath?: string; contentDigest?: string; contentBytes?: number } }
       | { ok: false; reason: string; text: string };
 
-    /** What a file is right now ("absent", or its size and SHA-256): compared before and after an approval card. */
-    function fileFingerprint(full: string): string {
-      try {
-        const stat = fs.statSync(full);
-        if (!stat.isFile()) return stat.isDirectory() ? 'folder' : 'other';
-        return `${stat.size}:${crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex')}`;
-      } catch {
-        return 'absent';
-      }
-    }
-
     function staleWriteText(full: string): string {
       return `NOT WRITTEN: ${path.basename(full)} changed while the approval card was open (it was edited, created or removed after you were asked), so the approved write would have overwritten that change. Nothing was written. Read the file again and propose the change anew; tell the user why it was not written.`;
     }
@@ -2895,7 +2884,6 @@ export class PiAgentEngine implements EngineAdapter {
           } catch (err: any) {
             return notDone('the write authorization could not be created', `Not written: Pandesh could not create the approval request (${err?.message ?? err}). Nothing was changed.`);
           }
-          const shownState = fileFingerprint(full);
           const limits = mission.envelope.fileChangeLimits;
           const outcome = await requestToolApproval({
             toolName: AUTHORIZE_MISSION_TOOL,
@@ -2921,8 +2909,6 @@ export class PiAgentEngine implements EngineAdapter {
               if (getMissionAuthorization(db, attemptId)?.status !== 'authorized') markMissionAuthorized(db, attemptId, `approval:${outcome.approvalId ?? 'unknown'}`);
             });
           } catch {}
-          // Micro-test PER-019: the file the card named changed while it was open; the approved write would overwrite that.
-          if (fileFingerprint(full) !== shownState) return notDone('the file changed while the approval card was open', staleWriteText(full));
         }
         const verdict = evaluateAuthorizedDispatch(db, { attemptId, toolName: 'write_file', arguments: writeArgs });
         if (verdict.decision === 'auto_authorize' && verdict.authorization) {
@@ -2931,18 +2917,9 @@ export class PiAgentEngine implements EngineAdapter {
           // REPLACE an existing file it has never read or written this task. The recorded defect: asked to rename a file,
           // the model wrote "93" over an unrelated 3-line document under a folder-wide card, and the reply never said so.
           // Creating a new file, or rewriting one the model already read or wrote, stays allowed (the coding flow).
-          let fileExists = false;
-          let statFailed = false;
-          try { const st = fs.statSync(full); fileExists = true; if (st.isDirectory()) { /* treat as existing */ } } catch (e: any) {
-            // Fail closed for both mission envelopes and standing (routine) grants: a metadata lookup failure must not
-            // be treated as "file does not exist", or an unreadable existing file could be silently replaced.
-            if (e?.code !== 'ENOENT') { statFailed = true; }
-          }
-          if (statFailed) {
-            return notDone('the file metadata could not be read', `NOT WRITTEN: Pandesh could not read the metadata of ${path.basename(full)}, so it will not replace it. Nothing was changed. Check the file's permissions and try again.`);
-          }
-          // Standing (routine) grants are owner-approved for the frozen folder and are exempt from the read-before-overwrite
-          // guard, but still fail closed on metadata errors (above). Mission envelopes require created-this-turn.
+          // Only a plain "no such file" counts as free (diskState). Standing (routine) grants are owner-approved for the frozen
+          // folder and are exempt from the read-before-overwrite guard. Mission envelopes require created-this-turn.
+          const fileExists = diskState(full).kind !== 'absent';
           // DRV-010 (final): under a mission envelope, an existing file (any size, including zero-byte) that this turn did
           // not create may not be silently replaced. A filename appearing in the request is NOT authorization ("Do not
           // change report.txt", "Rename report.txt", "Compare report.txt" none authorize replacement). A read is
@@ -2968,7 +2945,6 @@ export class PiAgentEngine implements EngineAdapter {
         const protectedReason = protectedWriteReason(full) ?? (isCredentialFilePath(full) ? 'credential files are not authorized' : null);
         if (protectedReason) return notDone(protectedReason, `Error: "${full}" cannot be written: ${protectedReason}. Nothing was written.`);
       }
-      const shownState = fileFingerprint(full);
       const outcome = await requestToolApproval({
         toolName: 'write_file',
         filePath: full,
@@ -2977,8 +2953,6 @@ export class PiAgentEngine implements EngineAdapter {
         cardText: `Pandesh wants to write ${full} (${bytes} bytes):${reviewNote}\n${fs.existsSync(full) ? 'This replaces the existing contents of ' + path.basename(full) + '.\n' : ''}${redactCredentialShapes(content.slice(0, 600))}`,
       });
       if (outcome.outcome === 'approved') {
-        // Micro-test PER-019: approving a card for a file that changed since it appeared must not overwrite that change.
-        if (fileFingerprint(full) !== shownState) return notDone('the file changed while the approval card was open', staleWriteText(full));
         return { ok: true, source: 'human_approval', reason: `the user approved writing ${full}`, approvalId: outcome.approvalId };
       }
       if (outcome.outcome === 'rejected') return notDone('the user declined this write', `Not written: the user did not approve writing ${full}. Nothing was changed. Ask the user how to proceed.`);
@@ -5005,9 +4979,9 @@ export class PiAgentEngine implements EngineAdapter {
           // Build 305 (scratch pair): write_file("analysis/") saved a 9-byte FILE named "analysis", and every later write
           // into that folder failed with EEXIST. A path that ends in a slash names a folder, never a file.
           if (/[\\/]\s*$/.test(raw)) return refuse(`NOT WRITTEN: "${raw}" is a folder, not a file. A folder is created by itself when a file is written into it: call write_file with the full file path (for example ${raw.trim()}notes.md). Nothing was written.`, 'folder path');
-          // Build 326: the same name rule move_file uses (illegal character, trailing dot or space, reserved device name such as NUL or CON),
-          // checked before any card; Windows would otherwise trim or redirect the name and report the wrong file.
-          if (isInvalidWindowsFileName(path.basename(full))) return refuse(`NOT WRITTEN: "${path.basename(full)}" is not a valid file name on this PC (an illegal character, a name that ends in a dot or space, or a reserved name such as NUL or CON). Choose another name. Nothing was written.`, 'invalid file name');
+          // The state everything below is about: what is changed and what the card shows. The commit compares it with the disk when it writes.
+          const shown = diskState(full);
+          const commit = { path: full, believed: believedNow(shown), intent: shown.kind === 'absent' ? 'create' as const : typeof args.find === 'string' ? 'edit' as const : 'replace' as const, undo: { dataDir: ctx.dataDir, attemptId, conversationId } };
           // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
           // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
           let quotedNote = '';
@@ -5057,44 +5031,33 @@ export class PiAgentEngine implements EngineAdapter {
             return { content: [{ type: 'text', text: `${guard.text} The file is already as requested: ${full}` }] };
           }
           if (guard) return refuse(guard.text, guard.reason);
+          const cannot = checkCommit({ ...commit, order: { by: 'approval' }, text: args.content });
+          if (cannot) return refuse(cannot.message, cannot.code);
 
           const grant = await authorizeFileWrite(full, args.content);
           if (!grant.ok) return refuse(grant.text, grant.reason);
 
           try {
+            const existedBefore = shown.kind === 'file';
             let before = '';
-            let existedBefore = false;
-            try { const st = fs.statSync(full); existedBefore = true; before = st.size <= 512 * 1024 ? fs.readFileSync(full, 'utf8') : ''; } catch { before = ''; existedBefore = false; }
-            // Full Access saved one exact previous version: anything else on disk now is somebody's newer work.
-            if (grant.source === 'full_access' && fileFingerprint(full).split(':')[1] !== grant.before?.sha256) {
-              dropBeforeImage(grant.before);
-              return refuse(staleWriteText(full), 'the file changed before it was written');
+            try { if (existedBefore && shown.size <= 512 * 1024) before = decodeText(fs.readFileSync(full)).text; } catch { /* only the shown difference lacks it */ }
+            // Every card about an existing file says that its contents are replaced; Full Access has no card and saved the old version first.
+            const done = commitFile({ ...commit, content: { text: args.content }, order: { by: 'approval', namedLoss: grant.source !== 'full_access' }, before: grant.before });
+            // A write made under a standing permission is recorded per use, with what reading it back said.
+            if (grant.standingGrantId && (done.ok || done.changed)) {
+              const taskId = scheduledTaskOfAttempt(db, attemptId) ?? '';
+              try { mutateWithBroadcast(db, broadcaster, () => recordGrantUse(db, { grantId: grant.standingGrantId!, taskId, attemptId, path: full, contentDigest: grantContentDigest(String(args.content)), contentBytes: Buffer.byteLength(String(args.content), 'utf8'), readbackMatched: done.ok })); } catch (err) { console.error('[piAgentEngine] Failed to audit a standing-grant write:', err); }
             }
-            fs.mkdirSync(path.dirname(full), { recursive: true });
-            // Build 326: a whole rewrite keeps the existing file's BOM and line endings; the text goes through a sibling temp
-            // file and a rename, so a crash mid-write cannot truncate the file. `writtenText` is what is on disk and what is checked.
-            const writtenText = existedBefore ? applyExistingTextStyle(args.content, readExistingTextStyle(full)) : String(args.content);
-            // Full Access has no card to stand on: the strict, journaled write, with no in-place fallback.
-            let strict: Extract<StrictWriteResult, { ok: true }> | null = null;
-            if (grant.source === 'full_access') {
-              const result = writeFileWithUndo(ctx.dataDir!, { attemptId, conversationId, to: full, text: writtenText, before: grant.before });
-              if (!result.ok) {
-                if (!result.keepBefore) dropBeforeImage(grant.before);
-                return refuse(result.message, result.changed ? 'the write could not be completed or verified' : 'the file was not written');
-              }
-              strict = result;
-            } else writeTextFileAtomic(full, writtenText);
-            callFileShas.set(String(_id), { [canonicalPath(full, null)]: crypto.createHash('sha256').update(writtenText, 'utf8').digest('hex') });
+            if (!done.ok) {
+              if (!done.changed) dropBeforeImage(grant.before);
+              // Micro-test PER-019: it changed since the card appeared; the approved write would have overwritten that change.
+              return ['exists', 'changed', 'gone'].includes(done.code) ? refuse(staleWriteText(full), 'the file changed while the approval card was open') : refuse(done.message, done.code);
+            }
+            if (!done.changed) return { content: [{ type: 'text', text: `UNCHANGED: ${path.basename(full)} already holds exactly this text, so nothing was written. The file is already as requested: ${full}` }] };
+            const writtenText = done.text!;
+            callFileShas.set(String(_id), { [canonicalPath(full, null)]: done.after });
             folderLedger.noteWritten(full);
             if (!existedBefore) folderLedger.noteCreated(full);
-            // A write made under a standing permission is read back and checked by Core itself, and recorded per use.
-            if (grant.standingGrantId) {
-              const taskId = scheduledTaskOfAttempt(db, attemptId) ?? '';
-              let readbackMatched = false;
-              try { readbackMatched = grantContentDigest(fs.readFileSync(full, 'utf8')) === grantContentDigest(writtenText); } catch { readbackMatched = false; }
-              try { mutateWithBroadcast(db, broadcaster, () => recordGrantUse(db, { grantId: grant.standingGrantId!, taskId, attemptId, path: full, contentDigest: grantContentDigest(String(args.content)), contentBytes: Buffer.byteLength(String(args.content), 'utf8'), readbackMatched })); } catch (err) { console.error('[piAgentEngine] Failed to audit a standing-grant write:', err); }
-              if (!readbackMatched) return refuse(`NOT VERIFIED: ${path.basename(full)} was written but reading it back did not return the same text. Do not report it as done.`, 'readback mismatch');
-            }
             const changeView = fileActivity(full, { diff: redactCredentialShapes(unifiedDiff(before, writtenText, workspaceRelative(full) ?? path.basename(full))) });
             try {
               mutateWithBroadcast(db, broadcaster, () => {
@@ -5165,12 +5128,7 @@ export class PiAgentEngine implements EngineAdapter {
             const verification = verifyFileWrite(full, writtenText, outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
-            const newFileReceipt = !strict && !existedBefore && ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'created', to: full }) : null;
-            const replaced = strict?.receipt.kind === 'replaced';
-            const receiptNote = strict ? `${!strict.finalized
-              ? `\nThe file was written, but Pandesh could not finish its undo record ${strict.receipt.id}${grant.before ? ` (the previous version is saved at ${grant.before.file})` : ''}. Tell the user this; Undo completes the record when it next can.`
-              : replaced ? `\nReplaced ${path.basename(full)}; its previous version is saved — undo available (receipt ${strict.receipt.id}).` : `\nCreated ${path.basename(full)} — undo available (receipt ${strict.receipt.id}).`}${strict.note ? `\n${strict.note}` : ''}`
-              : newFileReceipt ? `\nCreated ${path.basename(full)} — undo available (receipt ${newFileReceipt.id}).` : '';
+            const receiptNote = `${done.undoId && !done.note?.includes(done.undoId) ? `\n${existedBefore ? `Replaced ${path.basename(full)}; its previous version is saved` : `Created ${path.basename(full)}`} — undo available (receipt ${done.undoId}).` : ''}${done.note ? `\n${done.note}` : ''}`;
             return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
@@ -5206,7 +5164,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (protectedReason) return refuse(`NOT MOVED: "${workspaceRelative(p) ?? path.basename(p)}" cannot be renamed or moved: ${protectedReason}. Nothing was changed.`, protectedReason);
           }
           const what = describeFileMove(plan);
-          const shownState = fileFingerprint(plan.from);
+          const shown = diskState(plan.from);
           const outcome = await requestToolApproval({
             toolName: 'move_file',
             filePath: plan.from,
@@ -5216,17 +5174,14 @@ export class PiAgentEngine implements EngineAdapter {
           });
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
           if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
-          if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT MOVED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
-          const done = performFileMove(plan);
-          if (!done.ok) return refuse(`NOT MOVED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
-          if (fileFingerprint(plan.to) !== shownState) return refuse(`NOT VERIFIED: ${plan.relTo} exists but its contents differ from ${plan.relFrom} before the move. Tell the user plainly.`, 'contents differ after the move');
+          const done = moveFile({ from: plan.from, to: plan.to, believed: { sha256: shown.kind === 'file' ? shown.sha256 : '' }, undo: { dataDir: ctx.dataDir, attemptId, conversationId } });
+          if (!done.ok) return refuse(done.code === 'changed' ? `NOT MOVED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.` : done.message.replace('NOT WRITTEN', done.code === 'unverified' ? 'NOT VERIFIED' : 'NOT MOVED'), done.code === 'changed' ? 'the file changed while the approval card was open' : done.code);
           movedThisTurn.push(plan.to);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_moved', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
           const title = plan.kind === 'rename' ? `Renamed ${path.basename(plan.from)} to ${path.basename(plan.to)}` : `Moved ${plan.relFrom} to ${plan.relTo}`;
-          const moveReceipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'moved', from: plan.from, to: plan.to }) : null;
           return {
-            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).${moveReceipt ? ` ${title} — undo available (receipt ${moveReceipt.id}).` : ''}` }],
-            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: sortWatch.done(verifyFileMove(plan, { bytes: done.bytes, sha256: shownState.split(':')[1] }, requestText), plan) },
+            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${plan.caseOnly ? '' : `, ${plan.relFrom} is gone`}).${done.undoId ? ` ${title} — undo available (receipt ${done.undoId}).` : ''}` }],
+            details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: sortWatch.done(verifyFileMove(plan, { bytes: done.bytes, sha256: done.after }, requestText), plan) },
           };
         },
       },
@@ -5259,7 +5214,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (protectedReason) return refuse(`NOT COPIED: "${workspaceRelative(p) ?? path.basename(p)}" cannot be copied: ${protectedReason}. Nothing was changed.`, protectedReason);
           }
           const what = `copy ${plan.relFrom} to ${plan.relTo}${plan.createsFolder ? ' (the folder is created)' : ''}`;
-          const shownState = fileFingerprint(plan.from);
+          const shown = diskState(plan.from);
           const outcome = await requestToolApproval({
             toolName: 'copy_file',
             filePath: plan.from,
@@ -5269,16 +5224,14 @@ export class PiAgentEngine implements EngineAdapter {
           });
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
           if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
-          if (fileFingerprint(plan.from) !== shownState) return refuse(`NOT COPIED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
-          const done = performFileCopy(plan);
-          if (!done.ok) return refuse(`NOT COPIED: ${done.error}. Check the folder with list_directory before saying what happened.`, done.error);
-          if (fileFingerprint(plan.to) !== shownState) return refuse(`NOT VERIFIED: ${plan.relTo} exists but its contents differ from ${plan.relFrom} before the copy. Tell the user plainly.`, 'contents differ after the move');
+          if (JSON.stringify(diskState(plan.from)) !== JSON.stringify(shown)) return refuse(`NOT COPIED: ${plan.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
+          const done = commitFile({ path: plan.to, content: { file: plan.from, copyOf: true }, believed: 'absent', intent: 'create', undo: { dataDir: ctx.dataDir, attemptId, conversationId } });
+          if (!done.ok) return refuse(done.message.replace('NOT WRITTEN', done.code === 'unverified' ? 'NOT VERIFIED' : 'NOT COPIED'), done.code);
           movedThisTurn.push(plan.to);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_copied', { from: plan.from, to: plan.to, kind: plan.kind, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
           const title = `Copied ${plan.relFrom} to ${plan.relTo}`;
-          const copyReceipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'copied', from: plan.from, to: plan.to }) : null;
           return {
-            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).${copyReceipt ? ` ${title} — undo available (receipt ${copyReceipt.id}).` : ''}` }],
+            content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes and ${plan.relFrom} is still in place).${done.undoId ? ` ${title} — undo available (receipt ${done.undoId}).` : ''}` }],
             details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: verifyFileCopy(plan, requestText) },
           };
         },
@@ -5290,7 +5243,7 @@ export class PiAgentEngine implements EngineAdapter {
         parameters: { type: 'object', properties: { receiptId: { type: 'string', description: 'Optional receipt id (rcpt_...) from an earlier tool result.' } } },
         execute: async (_id: string, args: any) => {
           if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT UNDONE: Pandesh data folder is not available in this run.' }], isError: true };
-          const r = undoReceipt(ctx.dataDir, conversationId || null, args?.receiptId ? String(args.receiptId) : null);
+          const r = undoFileChange(ctx.dataDir, conversationId || null, args?.receiptId ? String(args.receiptId) : null);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_change_undo', { ok: r.ok, receiptId: r.receipt?.id ?? null, kind: r.receipt?.kind ?? null }, actor);
           return { content: [{ type: 'text', text: r.message }], details: { success: r.ok }, ...(r.ok ? {} : { isError: true }) };
         },
@@ -5329,7 +5282,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (protectedReason) return refuse(`NOT DONE: "${workspaceRelative(p) ?? path.basename(p)}" cannot be used: ${protectedReason}. Nothing was changed.`, protectedReason);
           }
           const what = describePdfPlan(plan);
-          const shown = plan.inputs.map((p) => fileFingerprint(p)).join('|');
+          const shown = JSON.stringify(plan.inputs.map(diskState));
           const outcome = await requestToolApproval({
             toolName,
             filePath: plan.output,
@@ -5339,19 +5292,19 @@ export class PiAgentEngine implements EngineAdapter {
           });
           if (outcome.outcome === 'rejected') return refuse(`Not done: the user did not approve this (${what}). Nothing was changed. Ask the user how to proceed.`, 'the user declined');
           if (outcome.outcome !== 'approved') return refuse(`Not done: ${outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Nothing was changed. The request can be made again.`, `approval ${outcome.outcome}`);
-          if (plan.inputs.map((p) => fileFingerprint(p)).join('|') !== shown) return refuse('NOT DONE: an input PDF changed while the approval card was open, so the approval no longer describes it. Nothing was changed.', 'an input changed while the approval card was open');
+          if (JSON.stringify(plan.inputs.map(diskState)) !== shown) return refuse('NOT DONE: an input PDF changed while the approval card was open, so the approval no longer describes it. Nothing was changed.', 'an input changed while the approval card was open');
           // After the click: the same plan must still be valid on the real paths (no link or junction swapped in, name still free, still authorized).
           const again = makePlan();
           if (!again.ok) return refuse(`NOT DONE: after the approval the plan no longer holds (${again.reason}). Nothing was changed.`, `revalidation: ${again.reason}`);
           if (JSON.stringify([again.inputs, again.output]) !== JSON.stringify([plan.inputs, plan.output]) || ![...again.inputs, path.dirname(again.output)].every((p) => isPathAuthorized(p))) return refuse('NOT DONE: the files or the authorized folder changed while the approval card was open. Nothing was changed.', 'revalidation: paths changed');
-          const done = await performPdfPlan(plan, undefined, { signal: ctx.signal });
+          const done = await performPdfPlan(plan, undefined, { signal: ctx.signal, undo: { dataDir: ctx.dataDir, attemptId, conversationId } });
           if (!done.ok) return refuse(`NOT DONE: ${done.error}. Nothing was left behind. Tell the user why.`, done.error);
           folderLedger.noteWritten(plan.output); folderLedger.noteCreated(plan.output);
           movedThisTurn.push(plan.output);
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'pdf_created', { tool: toolName, inputs: plan.relInputs, output: plan.output, pages: done.pages, bytes: done.bytes, approvalId: outcome.approvalId ?? null }, actor);
           try { registerArtifact(db, { attemptId, requestId, conversationId: conversationId || null, kind: 'file', title: path.basename(plan.output), mimeType: 'application/pdf', absolutePath: plan.output, source: `pi:${toolName}`, metadata: { summary: what }, actor }); } catch { /* the file stands */ }
           const title = `Created ${plan.relOutput} (${done.pages} page${done.pages === 1 ? '' : 's'})`;
-          return { content: [{ type: 'text', text: `${title}: ${what}. Checked with Poppler: the new PDF has ${done.pages} page${done.pages === 1 ? '' : 's'} and ${done.bytes} bytes. The originals were not changed.` }], details: { success: true, output: plan.output, activity: { kind: 'tool', title, path: plan.relOutput } } };
+          return { content: [{ type: 'text', text: `${title}: ${what}. Checked with Poppler: the new PDF has ${done.pages} page${done.pages === 1 ? '' : 's'} and ${done.bytes} bytes. The originals were not changed.${done.undoId ? ` Undo available (receipt ${done.undoId}).` : ''}` }], details: { success: true, output: plan.output, activity: { kind: 'tool', title, path: plan.relOutput } } };
         },
       })),
       {
@@ -6437,16 +6390,15 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (guarded) return refuse(`NOT SAVED: ${guarded}. Nothing was changed.`, guarded);
         const outcome = await requestToolApproval({ toolName: 'gmail_save_attachment', filePath: plan.file, arguments: { file: plan.file, from: about.from, subject: about.subject }, workspaceRoot: selectedWorkspace || null, cardText: attachmentCard(about, plan) });
         if (outcome.outcome !== 'approved') return refuse(`NOT SAVED: ${outcome.outcome === 'rejected' ? 'the user declined it' : outcome.outcome === 'timed_out' ? unansweredEnding(outcome.ended, 'no answer to the approval request was recorded') : 'the approval request could not be created'}. Do not retry it unless they ask again.`, `approval ${outcome.outcome}`);
-        const key = allowOneSave(plan.file);
+        const key = allowOneSave(plan.file, { dataDir: ctx.dataDir, attemptId, conversationId });
         try {
           const got = await bridgeFetch({ messageId, attachmentId: found.args.attachmentId, saveKey: key, ...(args?.account ? { account: args.account } : {}) });
           if (!got.ok) return refuse(`NOT SAVED: ${got.text}.`, 'not delivered');
           const verification = verifySavedAttachment(plan.file, got.text);
           if (!verification.ok) return { ...refuse(`NOT VERIFIED: ${verification.detail}. Tell the user plainly.`, 'read-back differs'), details: { verification } };
-          const facts = JSON.parse(got.text) as { bytes: number; sha256: string; internetMark: boolean };
+          const facts = JSON.parse(got.text) as { bytes: number; sha256: string; internetMark: boolean; undoId?: string | null };
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'attachment_saved', { file: plan.file, bytes: facts.bytes, sha256: facts.sha256, internetMark: facts.internetMark, approvalId: outcome.approvalId ?? null }, actor);
-          const receipt = ctx.dataDir ? recordReceipt(ctx.dataDir, { attemptId, conversationId, kind: 'created', to: plan.file }) : null;
-          return { ...connectorText(`Saved: ${plan.file} (${facts.bytes} bytes, the same as Gmail delivered). It was not opened.${facts.internetMark ? '' : ' Windows\' mark "came from the internet" could not be set on this drive; tell the user.'}${receipt ? ` Undo available (receipt ${receipt.id}).` : ''}`), details: { success: true, output: plan.file, verification } };
+          return { ...connectorText(`Saved: ${plan.file} (${facts.bytes} bytes, the same as Gmail delivered). It was not opened.${facts.internetMark ? '' : ' Windows\' mark "came from the internet" could not be set on this drive; tell the user.'}${facts.undoId ? ` Undo available (receipt ${facts.undoId}).` : ''}`), details: { success: true, output: plan.file, verification } };
         } finally { dropSave(key); }
       },
     });
@@ -8508,13 +8460,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           if (bypass) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'operator_bypass_refused', { toolName }, actor);
             return { block: true, reason: bypass };
-          }
-          const target = String((args as Record<string, unknown>)?.filePath ?? '').trim();
-          const written = toolCallsRecorded.filter((t) => t.tool === 'write_file' && t.status === 'completed').map((t) => path.resolve(selectedWorkspace ?? '.', String((t.args as { filePath?: string } | undefined)?.filePath ?? '')));
-          const kept = target ? keptFileRefusal(requestText, path.resolve(selectedWorkspace ?? '.', target), String((args as Record<string, unknown>)?.content ?? ''), written) : null;
-          if (kept) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'kept_file_not_replaced', { toolName }, actor);
-            return { block: true, reason: kept };
           }
         }
 
@@ -10698,7 +10643,7 @@ ${screenCorrection}`;
       const at = (p: unknown) => (typeof p === 'string' && p.trim() && p.length < 500 && (selectedWorkspace || path.isAbsolute(p)) ? [path.resolve(selectedWorkspace ?? '.', p.trim())] : []);
       const written = toolCallsRecorded.filter((t) => t.tool === 'write_file' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError).flatMap((t) => at((t.args as { filePath?: string } | undefined)?.filePath));
       const touched = toolCallsRecorded.flatMap((t) => Object.entries((t.args ?? {}) as Record<string, unknown>).filter(([k]) => /path|file|output|^to$|dest/i.test(k)).flatMap(([, v]) => at(v)));
-      return { watched: watchedFiles, workspace: selectedWorkspace, turnStartMs: startTime, confirmed: [...written, ...movedThisTurn], touched };
+      return { watched: watchedFiles, workspace: selectedWorkspace, turnStartMs: startTime, conversationId, confirmed: [...written, ...movedThisTurn], touched };
     };
     const filesNotChanged = new Set<string>();
     let testsVerified = false;

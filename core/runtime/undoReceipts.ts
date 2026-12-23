@@ -39,11 +39,19 @@ export interface BeforeImage { file: string; sha256: string; size: number }
 
 export const receiptsDir = (dataDir: string): string => path.join(dataDir, 'undo-receipts');
 
+/** SHA-256 of a file, read in pieces: a long video fits too. Throws when it cannot be read. */
+export function sha256OfFile(p: string): string {
+  const hash = crypto.createHash('sha256');
+  const piece = Buffer.allocUnsafe(1024 * 1024);
+  const fd = fs.openSync(p, 'r');
+  try { for (let n = 0; (n = fs.readSync(fd, piece, 0, piece.length, null)) > 0;) hash.update(piece.subarray(0, n)); } finally { fs.closeSync(fd); }
+  return hash.digest('hex');
+}
+
 function fingerprint(p: string): { sha256: string; size: number; mtimeMs: number } | null {
   try {
     const st = fs.statSync(p);
-    if (!st.isFile()) return null;
-    return { sha256: crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex'), size: st.size, mtimeMs: st.mtimeMs };
+    return st.isFile() ? { sha256: sha256OfFile(p), size: st.size, mtimeMs: st.mtimeMs } : null;
   } catch { return null; }
 }
 
@@ -111,7 +119,8 @@ function removeReceipt(dataDir: string, r: UndoReceipt): void {
 
 /** The file steps a strict write is made of; tests make one of them fail or interrupt the write there. */
 export interface StrictIo {
-  writeNew(file: string, bytes: Buffer): void;
+  /** `like`: the file it will replace, whose attributes and streams (hidden, "came from the internet") it takes over. */
+  writeNew(file: string, bytes: Buffer, like?: string): void;
   rename(from: string, to: string): void;
   /** Puts a file in place only when nothing is there (placeExclusive). */
   link(from: string, to: string): void;
@@ -131,8 +140,43 @@ export function placeExclusive(from: string, to: string, link: (a: string, b: st
   }
 }
 
+/** A copy takes the old file's attributes and named streams along; the new content is then written over inside the copy. */
+function writeLike(file: string, content: Buffer | { path: string }, like: string): void {
+  fs.copyFileSync(like, file, fs.constants.COPYFILE_EXCL);
+  const fd = fs.openSync(file, 'r+');
+  try {
+    fs.ftruncateSync(fd, 0);
+    if (Buffer.isBuffer(content)) fs.writeFileSync(fd, content);
+    else {
+      const from = fs.openSync(content.path, 'r'); const piece = Buffer.allocUnsafe(1024 * 1024);
+      try { for (let n = 0; (n = fs.readSync(from, piece, 0, piece.length, null)) > 0;) fs.writeFileSync(fd, piece.subarray(0, n)); } finally { fs.closeSync(from); }
+    }
+    fs.fsyncSync(fd);
+  } finally { fs.closeSync(fd); }
+}
+
+/**
+ * Moves one file, never over another one. The new name is claimed with an empty file first, so nobody else can take it between the look
+ * and the rename; a real rename keeps the file what it is (its history in OneDrive, its rights). To another drive: copied, compared, and
+ * only then taken away from the old place. Throws with the file where it was; code EEXIST when the name is taken.
+ */
+export function moveExclusive(from: string, to: string): void {
+  fs.closeSync(fs.openSync(to, 'wx'));
+  try {
+    try { renameWithRetrySync(from, to); return; } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'EXDEV') throw err; }
+    const st = fs.statSync(from);
+    fs.copyFileSync(from, to);
+    if (sha256OfFile(to) !== sha256OfFile(from)) throw new Error('the copy on the other drive is not the same; the original was kept');
+    fs.utimesSync(to, st.atime, st.mtime);
+    fs.rmSync(from);
+  } catch (err) {
+    if (fs.existsSync(from)) try { fs.rmSync(to, { force: true }); } catch { /* the original is there; the claim is empty or a copy */ }
+    throw err;
+  }
+}
+
 export const strictIo: StrictIo = {
-  writeNew: (file, bytes) => writeThrough(file, bytes, 'wx'),
+  writeNew: (file, bytes, like) => (like ? writeLike(file, bytes, like) : writeThrough(file, bytes, 'wx')),
   rename: (from, to) => renameWithRetrySync(from, to),
   link: (from, to) => placeExclusive(from, to),
   unlink: (file) => fs.rmSync(file, { force: true }),
@@ -150,7 +194,12 @@ function putIfFree(io: StrictIo, from: string, to: string): boolean {
   return true;
 }
 
-type Placed = { ok: true; kept?: string } | { ok: false; message: string; /** true: the old version is still only at `aside`. */ stranded?: boolean };
+/** Why a file was not put in place: something is there, it changed, a program holds it, it is protected, or the drive said no. */
+export type NotPlaced = 'exists' | 'changed' | 'locked' | 'protected' | 'failed';
+/** What Windows answers while another program (Word, Excel) has the file open. */
+export const isLockError = (err: unknown): boolean => ['EBUSY', 'EPERM', 'EACCES'].includes((err as NodeJS.ErrnoException)?.code ?? '');
+
+type Placed = { ok: true; kept?: string } | { ok: false; code: NotPlaced; message: string; /** true: the old version is still only at `aside`. */ stranded?: boolean };
 
 /**
  * Puts the staged file at `target`, never in place and never over something unexpected. For a replacement, whatever is at the
@@ -163,22 +212,23 @@ function place(io: StrictIo, temp: string, target: string, expected: string | nu
   const stranded = `its previous version is at ${aside}`;
   if (expected !== null) {
     try {
-      if (!(fs.statSync(target).mode & 0o200)) return { ok: false, message: `${name} is read-only.` };
-      if (fs.lstatSync(target).isSymbolicLink()) return { ok: false, message: `${name} is a link to another file.` };
+      if (!(fs.statSync(target).mode & 0o200)) return { ok: false, code: 'protected', message: `${name} is read-only.` };
+      if (fs.lstatSync(target).isSymbolicLink()) return { ok: false, code: 'protected', message: `${name} is a link to another file.` };
       io.rename(target, aside);
-    } catch (err) { return { ok: false, message: `${name} could not be replaced (${why(err)}).` }; }
+    } catch (err) { return { ok: false, code: isLockError(err) ? 'locked' : 'failed', message: isLockError(err) ? `${name} is open in another program or write-protected.` : `${name} could not be replaced (${why(err)}).` }; }
     if (fingerprint(aside)?.sha256 !== expected) {
       return putIfFree(io, aside, target)
-        ? { ok: false, message: `${name} changed just now, so that newer version is kept.` }
-        : { ok: false, stranded: true, message: `${name} changed just now and could not be put back under its name; that newer version is at ${aside}.` };
+        ? { ok: false, code: 'changed', message: `${name} changed just now, so that newer version is kept.` }
+        : { ok: false, code: 'changed', stranded: true, message: `${name} changed just now and could not be put back under its name; that newer version is at ${aside}.` };
     }
   }
   try { io.link(temp, target); } catch (err) {
     const taken = (err as NodeJS.ErrnoException).code === 'EEXIST';
     const problem = taken ? `a file named ${name} appeared just now, and it is kept.` : `${name} could not be put in place (${why(err)}).`;
-    if (expected === null) return { ok: false, message: problem };
-    if (putIfFree(io, aside, target)) return { ok: false, message: problem };
-    return { ok: false, stranded: true, message: `${problem} ${stranded[0].toUpperCase()}${stranded.slice(1)}.` };
+    const code: NotPlaced = !taken ? 'failed' : expected === null ? 'exists' : 'changed';
+    if (expected === null) return { ok: false, code, message: problem };
+    if (putIfFree(io, aside, target)) return { ok: false, code, message: problem };
+    return { ok: false, code, stranded: true, message: `${problem} ${stranded[0].toUpperCase()}${stranded.slice(1)}.` };
   }
   if (expected === null) return { ok: true };
   // Another program may still hold the old file open and write to it: then it is newer work, and it stays.
@@ -189,47 +239,61 @@ function place(io: StrictIo, temp: string, target: string, expected: string | nu
 
 export type StrictWriteResult =
   | { ok: true; receipt: UndoReceipt; /** false: the undo record is still the one written before the change. */ finalized: boolean; note?: string }
-  | { ok: false; changed: boolean; /** The saved previous version is still referenced by a record and must not be dropped. */ keepBefore: boolean; message: string };
+  | { ok: false; code: NotPlaced | 'unverified'; changed: boolean; /** The saved previous version is still referenced by a record and must not be dropped. */ keepBefore: boolean; message: string };
 
 /**
  * Writes a file so that it can always be undone: the record naming the target and the saved previous version is on disk before
  * anything is touched, the text is staged in a new sibling file, there is no in-place fallback, a new file never overwrites, and
- * the record is settled afterwards from what is really on disk.
+ * the record is settled afterwards from what is really on disk. Called by fileCommit.ts alone.
  */
-export function writeFileWithUndo(dataDir: string, input: { attemptId: string; conversationId?: string | null; to: string; text?: string; /** Instead of text: the file's bytes (a workbook). */ bytes?: Buffer; before?: BeforeImage }, io: StrictIo = strictIo): StrictWriteResult {
+export function writeFileWithUndo(dataDir: string | null, input: {
+  attemptId: string; conversationId?: string | null; to: string; text?: string;
+  /** Instead of text: the file's bytes (a workbook). */ bytes?: Buffer;
+  /** Instead of both: a finished file. `take`: it is a temporary one and may be used up. `copyOf`: the result is a copy the person asked for, not a new document. */
+  file?: { path: string; sha256: string; size: number; take?: boolean; copyOf?: boolean };
+  before?: BeforeImage;
+  /** What is there now and is replaced, when no version of it could be saved (no data folder, over the limit). */ replaces?: string;
+}, io: StrictIo = strictIo): StrictWriteResult {
   const bytes = input.bytes ?? Buffer.from(input.text ?? '', 'utf8');
+  const expected = input.before?.sha256 ?? input.replaces ?? null;
   const name = path.basename(input.to);
   const temp = sibling(input.to, 'tmp');
   const aside = sibling(input.to, 'prev');
-  const nothing = (message: string): StrictWriteResult => ({ ok: false, changed: false, keepBefore: false, message: `NOT WRITTEN: ${message} Nothing was changed.` });
+  const nothing = (message: string, code: NotPlaced = 'failed'): StrictWriteResult => ({ ok: false, code, changed: false, keepBefore: false, message: `NOT WRITTEN: ${message} Nothing was changed.` });
   const intent: UndoReceipt = {
     id: `rcpt_${crypto.randomBytes(6).toString('hex')}`, attemptId: input.attemptId, conversationId: input.conversationId || null,
-    kind: input.before ? 'replaced' : 'created', from: null, to: input.to,
-    sha256: crypto.createHash('sha256').update(bytes).digest('hex'), size: bytes.length, mtimeMs: 0, createdAt: new Date().toISOString(),
+    kind: input.before ? 'replaced' : input.file?.copyOf ? 'copied' : 'created', from: input.file?.copyOf ? input.file.path : null, to: input.to,
+    sha256: input.file?.sha256 ?? crypto.createHash('sha256').update(bytes).digest('hex'), size: input.file?.size ?? bytes.length, mtimeMs: 0, createdAt: new Date().toISOString(),
     status: 'pending', temp, ...(input.before ? { before: input.before, aside } : {}),
   };
-  try { io.saveReceipt(dataDir, intent); } catch (err) { return nothing(`the undo record for ${name} could not be saved (${why(err)}).`); }
-  const abandon = (message: string): StrictWriteResult => { tryUnlink(io, temp); removeReceipt(dataDir, intent); return nothing(message); };
-  try { io.writeNew(temp, bytes); } catch (err) { return abandon(`${name} could not be staged next to it (${why(err)}).`); }
+  if (dataDir) try { io.saveReceipt(dataDir, intent); } catch (err) { return nothing(`the undo record for ${name} could not be saved (${why(err)}).`); }
+  const abandon = (message: string, code?: NotPlaced): StrictWriteResult => { tryUnlink(io, temp); if (dataDir) removeReceipt(dataDir, intent); return nothing(message, code); };
+  try {
+    if (!input.file) io.writeNew(temp, bytes, expected === null ? undefined : input.to);
+    else if (expected !== null) writeLike(temp, input.file, input.to);
+    // Only from the same folder: a file made elsewhere would bring the rights of that place along.
+    else if (input.file.take && path.dirname(path.resolve(input.file.path)).toLowerCase() === path.dirname(path.resolve(input.to)).toLowerCase()) io.rename(input.file.path, temp);
+    else fs.copyFileSync(input.file.path, temp, fs.constants.COPYFILE_EXCL);
+  } catch (err) { return abandon(`${name} could not be staged next to it (${why(err)}).`); }
   let placed: Placed;
-  try { placed = place(io, temp, input.to, input.before?.sha256 ?? null, aside); } catch (err) {
-    return { ok: false, changed: true, keepBefore: true, message: `NOT VERIFIED: writing ${name} was interrupted (${why(err)}). Check the file; undo record ${intent.id} holds what is needed to recover.` };
+  try { placed = place(io, temp, input.to, expected, aside); } catch (err) {
+    return { ok: false, code: 'unverified', changed: true, keepBefore: true, message: `NOT VERIFIED: writing ${name} was interrupted (${why(err)}). Check the file; undo record ${intent.id} holds what is needed to recover.` };
   }
   if (!placed.ok) {
-    if (!placed.stranded) return abandon(placed.message);
+    if (!placed.stranded) return abandon(placed.message, placed.code);
     tryUnlink(io, temp);
-    return { ok: false, changed: true, keepBefore: true, message: `NOT WRITTEN: ${placed.message} Tell the user exactly this.` };
+    return { ok: false, code: placed.code, changed: true, keepBefore: true, message: `NOT WRITTEN: ${placed.message} Tell the user exactly this.` };
   }
   tryUnlink(io, temp);
   const note = placed.kept ? `Another program changed the old ${name} while it was being replaced; that version is kept at ${placed.kept}.` : undefined;
   const now = fingerprint(input.to);
   if (!now || now.sha256 !== intent.sha256) {
-    return { ok: false, changed: true, keepBefore: true, message: `NOT VERIFIED: ${name} was changed by another program right after it was written; that content is left alone${input.before ? `, and the previous version is kept at ${input.before.file}` : ''}.` };
+    return { ok: false, code: 'unverified', changed: true, keepBefore: true, message: `NOT VERIFIED: ${name} was changed by another program right after it was written; that content is left alone${input.before ? `, and the previous version is kept at ${input.before.file}` : ''}.` };
   }
   const receipt: UndoReceipt = { ...intent, ...now, status: 'active' };
   delete receipt.temp;
   delete receipt.aside;
-  try { io.saveReceipt(dataDir, receipt); } catch {
+  if (dataDir) try { io.saveReceipt(dataDir, receipt); } catch {
     return { ok: true, receipt: intent, finalized: false, ...(note ? { note } : {}) };
   }
   return { ok: true, receipt, finalized: true, ...(note ? { note } : {}) };
@@ -366,7 +430,7 @@ export function undoReceipt(dataDir: string, conversationId: string | null, rece
   if (!caseOnly && fs.existsSync(r.from)) return refuse(`${path.basename(r.from)} exists again at the original path, and nothing is overwritten.`);
   try {
     fs.mkdirSync(path.dirname(r.from), { recursive: true });
-    fs.renameSync(r.to, r.from);
-  } catch (err: any) { return refuse(`the move back failed (${err?.code === 'EXDEV' ? 'another drive' : String(err?.message ?? err)}).`); }
+    if (caseOnly) fs.renameSync(r.to, r.from); else moveExclusive(r.to, r.from);
+  } catch (err: any) { return refuse(`the move back failed (${isLockError(err) ? `${name} is open in another program` : String(err?.message ?? err)}).`); }
   return done(`Moved ${name} back to ${path.basename(r.from)} at its original place.`);
 }

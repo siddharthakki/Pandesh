@@ -14,6 +14,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { moveFile } from './fileCommit';
 import type { CoreDatabase } from '../db/connection';
 import { CoreError } from '../domain/errors';
 import {
@@ -581,10 +582,9 @@ export class OperatorEngine {
       try {
         if (!fs.existsSync(m.from)) { errors.push(`${path.basename(m.from)}: source is gone`); continue; }
         if (fs.existsSync(m.to)) { errors.push(`${path.basename(m.to)}: destination exists`); continue; }
-        const size = fs.statSync(m.from).size;
-        fs.mkdirSync(path.dirname(m.to), { recursive: true });
-        fs.renameSync(m.from, m.to);
-        done.push({ from: m.from, to: m.to, size });
+        const moved = moveFile({ from: m.from, to: m.to, undo: false }); // the manifest below undoes all of them together
+        if (!moved.ok) { errors.push(moved.message); continue; }
+        done.push({ from: m.from, to: m.to, size: moved.bytes });
       } catch (err) { errors.push(`${path.basename(m.from)}: ${err instanceof Error ? err.message : String(err)}`); }
     }
     const manifest = path.join(this.deps.dataDir, 'operator-undo', `${run.id}.json`);
@@ -601,7 +601,7 @@ export class OperatorEngine {
     // Recovery: put back everything that was moved so the folder is exactly as the user left it.
     let restored = 0;
     for (const m of done) {
-      try { if (fs.existsSync(m.to) && !fs.existsSync(m.from)) { fs.renameSync(m.to, m.from); restored++; } } catch { /* reported below */ }
+      try { if (moveFile({ from: m.to, to: m.from, undo: false }).ok) restored++; } catch { /* reported below */ }
     }
     recordOperatorEvent(this.deps.db, run.id, 'rollback', `verification failed for ${bad.length} file(s); restored ${restored}/${done.length}`);
     return fail(`verification failed for ${bad.length} file(s); the move was rolled back (${restored}/${done.length} restored)`);
