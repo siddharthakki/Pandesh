@@ -239,7 +239,7 @@ import { personsRequest } from './scheduledRequest';
 import { orderedSort, sortFor, sortProof, SortWatch } from './sortRule';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { needsPriceSearch } from './priceSearchNeed';
-import { asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
+import { ordersWork, asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -9997,9 +9997,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // brief describes someone else's work. Found live: a review brief that named the fix was judged as "nothing was
     // built", escalated to a larger model and ended as NOT DONE, replacing the review.
     const readOnlySpecialist = Boolean(agentScope && agentScope.depth > 0) && !tools.some((t) => /^(?:write_file|edit_file|apply_patch|delegate_to_opencode|delegate_to_coding_agent|media_produce_video|media_create_video|create_\w+|add_task|schedule_task|gmail_create_draft|calendar_draft_event|image_generate|video_generate)$|^propose_(?!skill$)|^revenue_record/.test(t.name));
-    const asksToBuildOutsideChat = asksToMakeOutsideChat(requestText) && !readOnlySpecialist;
+    // "Make it nicer" means the files of the folder, unless the message before asked for a text in the chat.
+    const before = conversationId ? String(db.get<{ content: string }>("SELECT content FROM conversation_messages WHERE conversationId = ? AND role = 'user' ORDER BY seq DESC LIMIT 1 OFFSET 1", [conversationId])?.content ?? '') : '';
+    const aboutFiles = Boolean(selectedWorkspace) && !(before && isChatTextRequest(before) && !ordersWork(before));
+    const asksToBuildOutsideChat = (asksToMakeOutsideChat(requestText) || ordersWork(requestText, { aboutFiles })) && !readOnlySpecialist;
     // Verified completion (Rule J/K): is this a request to DO something, and what does it need done? Unclear → answer.
-    const kindOptions = { memorySave: isMemorySaveIntent(requestText), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null };
+    const kindOptions = { aboutFiles, memorySave: isMemorySaveIntent(requestText), isConditional: (clause: string) => conditionalMutationDirective(clause) !== null };
     const requestKind: 'action' | 'answer' = readOnlySpecialist ? 'answer' : classifyRequestKind(requestText, kindOptions);
     // The page the request asked for is open: that request is carried out, although opening one is otherwise only a lookup.
     const pageOpenedAsAsked = (): boolean => onlyOpensAWebPage(requestText) && toolCallsRecorded.some((t) => OPENS_A_PAGE_TOOL.test(t.tool)
@@ -10526,7 +10529,8 @@ ${screenCorrection}`;
       // The durable signal for escalation (executor → stronger model): a request to build something that ended with
       // nothing built, or a turn with no reply. A question ("…, possible?"), a stopped turn or work still running in
       // this chat is not an unfinished turn.
-      const isQuestion = /\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText);
+      // An order stays one with "can you" in front and a question mark behind.
+      const isQuestion = requestKind !== 'action' && (/\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText));
       const asksUser = !replyCutOff && replyAsksUser(finalReply);
       const declinesOrWaits = replyDeclinesOrWaits(finalReply);
       replyAsksOrDeclines = asksUser || declinesOrWaits || coreRefusedSecret || nothingToForget;
