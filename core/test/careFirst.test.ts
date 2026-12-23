@@ -6,8 +6,8 @@ let h: PiHarness | undefined;
 afterEach(async () => { await h?.close(); h = undefined; });
 
 /** Whether a model follows it is measured with real models; here: that it reaches the model on both chat prompts, always as the same text. */
-it.each(['i lost my job what nyc bridges are over 25m tall', 'hi', 'I lost my job, help me with my CV'])('the model is given the rule: %s', async (message) => {
-  h = await createPiHarness({ script: () => ({ text: 'I am here.' }) });
+it.each(['which nyc bridges are over 25m tall', 'hi', 'I lost my job, help me with my CV'])('the model is given the rule: %s', async (message) => {
+  h = await createPiHarness({ script: () => ({ text: 'I am here.' }), generate: () => 'no clear word' });
   expect(JSON.stringify((await h.run(message)).modelCalls[0])).toContain('THE PERSON COMES FIRST');
 }, 60_000);
 

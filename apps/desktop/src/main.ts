@@ -2702,6 +2702,8 @@ if (gotSingleInstanceLock) {
 
   app.whenReady().then(async () => {
     hostLog('Electron ready');
+    // The country set in Windows, for the numbers of crisis lines (core/runtime/careTurn.ts). Core inherits it.
+    process.env.KARKEDIKHA_REGION = app.getLocaleCountryCode();
     watchEventLoopStalls(hostLog, { label: 'host' });
     // Build 277: a GPU or utility process that dies is logged with its reason (the 2026-12-05 freeze left no trace of why).
     app.on('child-process-gone', (_event, details) => hostLog(`child process gone: type=${details.type} reason=${details.reason} exitCode=${details.exitCode}${details.name ? ` name=${details.name}` : ''}`));
