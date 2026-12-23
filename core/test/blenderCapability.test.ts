@@ -33,6 +33,15 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
   const ctx = { cwd: ws, correlationId: 'b1' } as never;
   const run = (name: string, args: Record<string, unknown>, c = ctx) => a.run({ id: name, name, arguments: args } as never, c);
 
+  it('says which parts of a picture the camera cuts off, and says nothing when all of it is seen', async () => {
+    const scene = (away: number) => ({ project: `tower${away}.blend`, ops: [{ op: 'add_object', kind: 'cube', name: 'Tower', size: 2, scale: [1, 1, 3] }, { op: 'add_object', kind: 'cube', name: 'Boat', size: 1, location: [40, 0, 0] }, { op: 'add_object', kind: 'plane', name: 'Sea', size: 400, location: [0, 0, -3] },
+      { op: 'light', kind: 'sun', energy: 3 }, { op: 'camera', location: [0, -away, 0], look_at: 'Tower' }, { op: 'render_settings', engine: 'eevee', width: 160, height: 90 }, { op: 'render_still', output: `tower${away}.png` }] });
+    const near = await run('blender_run', scene(8));
+    expect(near.output).toMatch(/NOT WHOLE IN THE PICTURE: Tower \(cut off at the bottom and top\), Boat \(outside the picture\)\./);
+    expect(near.output).not.toMatch(/PICTURE:[^\n]*Sea/);
+    expect((await run('blender_run', scene(150))).output).not.toMatch(/NOT WHOLE/);
+  }, 240_000);
+
   it('creates a textured object, changes it on a follow-up, animates and renders a preview, exports a GLB that reopens with its texture', async () => {
     // A texture picture in the folder (a 64x64 checker written by Blender itself).
     const tex = path.join(ws, 'checker.png');

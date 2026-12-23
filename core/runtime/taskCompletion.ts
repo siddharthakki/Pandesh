@@ -13,6 +13,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { SyncRunner } from './outputChecks';
+import { findBlenderExecutable } from './setup/toolDetect';
 
 export const WANTS_OPEN = /\bopen\s+(?:it|them|this|that|the\s+(?:file|report|page|dashboard|result|html)|[^.?!]{0,40}\bin\s+(?:my|the)\s+browser)\b|\bshow\s+(?:it|me\s+the\s+(?:page|dashboard|report))\b/i;
 const WANTS_VERIFY = /\b(?:verify|validate|check\s+(?:that\s+)?it\s+works|make\s+sure\s+it\s+works|test\s+it)\b/i;
@@ -205,14 +206,19 @@ for m in sys.argv[1:]:
     if found is None: print(f"{m}: ModuleNotFoundError: No module named '{m}' (not installed)")
 `;
 
+/** What only exists inside Blender's own Python. */
+const IN_BLENDER = new Set(['bpy', 'bmesh', 'mathutils', 'bpy_extras', 'bpy_types', 'bl_ui', 'bl_math', 'gpu', 'gpu_extras', 'blf', 'aud', 'numpy', 'idprop', 'freestyle']);
+
 /**
  * Packages the file imports that are not installed on this PC (stdlib and local modules are skipped). A static check: it runs
  * after every write without a card, so it never imports a package. One that is installed but broken shows when the program is
  * run, which goes through the usual governed command path.
  */
-export function thirdPartyImportProblems(file: string, content: string, run: SyncRunner): string[] {
+export function thirdPartyImportProblems(file: string, content: string, run: SyncRunner, blender: () => string | null = findBlenderExecutable): string[] {
   if (!/\.py$/i.test(file)) return [];
-  const modules = importedTopModules(content, path.dirname(file)).slice(0, 20);
+  const all = importedTopModules(content, path.dirname(file)).slice(0, 20);
+  // A script for Blender runs inside Blender, whose own Python brings these (match 2: a good scene script was called broken).
+  const modules = all.some((m) => /^(?:bpy|bmesh|mathutils)$/.test(m)) && blender() ? all.filter((m) => !IN_BLENDER.has(m)) : all;
   if (!modules.length) return [];
   const r = run('python', ['-I', '-S', '-c', IMPORT_PROBE, ...modules]);
   if (r.error) return [];

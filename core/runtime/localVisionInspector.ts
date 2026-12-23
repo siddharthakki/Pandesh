@@ -23,7 +23,7 @@ export type InspectResult =
   | { ok: false; reason: string };
 
 /** What the picture is; it decides the instruction the model gets and what counts as a relevant answer. */
-export type VisionKind = 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' | 'ui_target' | 'own_work';
+export type VisionKind = 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' | 'ui_target' | 'own_work' | 'own_work_check';
 /** `signal`: the user's Stop. Aborting it ends the request to the local model at once; it is joined with the request's own timeout. */
 /** `not`: models that have looked at it already; another one is asked, or none (`model` of their answers). */
 export interface InspectArgs { path: string; question: string; kind?: VisionKind; signal?: AbortSignal; not?: readonly string[]; /** Only the model that runs the turn: no second model is loaded for this look. */ onlyActive?: boolean }
@@ -41,6 +41,7 @@ export const VISION_INSTRUCTIONS: Record<VisionKind, string> = {
   video_frame: `You look at one frame taken from a video file. Describe what the frame shows (people, objects, setting, any text on screen). ${ONLY_VISIBLE}`,
   image: `You look at a picture file on this PC. Describe what it shows. ${ONLY_VISIBLE}`,
   own_work: `You are the strict eye of a maker. You get an order and a picture of what was made for it. Compare them. Look for: things from the order that cannot be seen; parts that float, are cut off, stick out, overlap or stand in the wrong place; things that do not look like what they should be; a picture that is too dark, empty or plain. Judge the thing that was made, not the viewing angle. What an order asks for beyond this one view (movement, buttons, another time of day) cannot be judged here: leave it out. Name only what you really see. One fault per line, the worst first, at most 6 lines, each written as "- what is wrong -> what it should be". If nothing important is wrong, answer only: GOOD.`,
+  own_work_check: 'You get a picture and numbered remarks about it. For each remark write one line: "<number>. <what is really at that spot, at most 12 words> | <agrees or contradicts>". Write contradicts only when what you see makes the remark impossible.',
   ui_target: `You look at a screenshot of ONE application window (or a part of one) to find a control, an icon, a shape or a message in it, or to check what it shows, for the program that operates that window. Answer only with the JSON asked for. ${ONLY_VISIBLE} When the thing asked for is not visible, say so (found false) instead of pointing somewhere else.`,
 };
 
@@ -49,7 +50,7 @@ const DESKTOP_WORDS = /\b(?:taskbar|start menu|desktop (?:icons?|background|wall
 
 /** A reason the description is not about the picture it was asked about, or null when it fits. */
 export function irrelevantDescription(kind: VisionKind, text: string): string | null {
-  if (kind === 'screenshot' || kind === 'image' || kind === 'ui_target' || kind === 'own_work') return null;
+  if (kind === 'screenshot' || kind === 'image' || kind === 'ui_target' || kind === 'own_work' || kind === 'own_work_check') return null;
   if (DESKTOP_WORDS.test(text)) return `the description talks about a desktop or windows, which does not fit a ${kind === 'video_frame' ? 'video frame' : kind === 'document' ? 'document page' : kind === 'render' ? '3D render' : 'generated picture'}, so it is not used as evidence`;
   return null;
 }

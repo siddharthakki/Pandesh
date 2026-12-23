@@ -75,6 +75,10 @@ describe('gap 5: packages a program needs must load on this PC', () => {
     const dir = tmp();
     const file = path.join(dir, 'app.py');
     expect(thirdPartyImportProblems(file, 'import os\nimport json\n', run)).toEqual([]);
+    // A script for Blender is not broken because Windows' own Python has no bpy; without Blender, or beside another missing package, it is said.
+    expect(thirdPartyImportProblems(file, 'import bpy\nfrom mathutils import Vector\n', run, () => 'C:/blender.exe')).toEqual([]);
+    expect(thirdPartyImportProblems(file, 'import bpy\n', run, () => null).join()).toMatch(/bpy/);
+    expect(thirdPartyImportProblems(file, 'import bpy\nimport pandesh_surely_not_installed_pkg\n', run, () => 'C:/blender.exe')).toHaveLength(1);
     const missing = thirdPartyImportProblems(file, 'import pandesh_surely_not_installed_pkg\n', run);
     expect(missing[0]).toMatch(/pandesh_surely_not_installed_pkg: ModuleNotFoundError/);
     expect(stillMissingImports(file, missing)).toEqual(missing);

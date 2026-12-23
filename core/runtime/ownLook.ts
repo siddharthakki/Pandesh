@@ -45,11 +45,20 @@ export function faultsIn(answer: string): string[] {
   return lines.filter((l) => /^(?:[-*•]|\d+[.)])\s+\S/.test(l)).map((l) => l.replace(/^(?:[-*•]|\d+[.)])\s+/, '').slice(0, 300)).filter((l) => l.length > 8).slice(0, 6);
 }
 
+/**
+ * The faults that a second, closer look does not rule out. Rocket page of 24 December 2026: "the flames are at the top of the rocket" was
+ * said of flames at the bottom, and a good drawing was changed for it. Asked about its own remarks, the same model takes such a one back.
+ */
+export function faultsThatStand(faults: readonly string[], answer: string): string[] {
+  const no = new Set([...answer.matchAll(/^\s*(\d+)[.)].*\|\s*\W*contradicts\W*$/gim)].map((m) => Number(m[1])));
+  return faults.filter((_, i) => !no.has(i + 1));
+}
+
 export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it. What is wrong?`;
 
 export function lookMessage(looks: readonly Look[], again: boolean): string {
   const seen = looks.filter((l) => l.faults.length).map((l) => `${path.basename(l.file)}:\n${l.faults.map((f) => `- ${f}`).join('\n')}`).join('\n\n');
-  return `Pandesh looked at what you made and compared it with the order. What it saw:\n\n${seen}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. In your answer tell the user plainly what is still not as ordered.`;
+  return `Pandesh looked at what you made and compared it with the order. What it saw:\n\n${seen}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has not seen these points: your answer is about the finished work and what it shows, not about this list, and says plainly what is still not as ordered.`;
 }
 
 export interface OwnLookInput {
@@ -68,7 +77,13 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
   for (const s of shown) {
     if (input.signal?.aborted) break;
     const r = await input.inspect({ path: s.picture, kind: 'own_work', onlyActive: true, question: lookQuestion(input.requestText, s.file), signal: input.signal });
-    if (r.ok) looks.push({ ...s, faults: faultsIn(r.text) });
+    if (!r.ok) continue;
+    let faults = faultsIn(r.text);
+    if (faults.length) {
+      const check = await input.inspect({ path: s.picture, kind: 'own_work_check', onlyActive: true, question: faults.map((f, i) => `${i + 1}. ${f.replace(/\s*->.*$/, '')}`).join('\n'), signal: input.signal });
+      if (check.ok) faults = faultsThatStand(faults, check.text);
+    }
+    looks.push({ ...s, faults });
   }
   return looks.length ? looks : null;
 }

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { faultsIn, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
+import { faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
 import type { Call } from '../runtime/turnFacts';
 
 let dir: string; const png = Buffer.alloc(400, 1);
@@ -18,7 +18,7 @@ describe('Pandesh looks at its own work', () => {
     const f = put('cabin.png'); put('old.png', 3_600_000);
     const l = look('- The moon is missing -> there should be a moon.\n- The roof is a cone -> a pitched roof.');
     const seen = await l.run();
-    expect(l.asked).toHaveLength(1); expect(l.asked[0]).toMatchObject({ path: f, kind: 'own_work', onlyActive: true, question: expect.stringContaining('with a moon') });
+    expect(l.asked.map((a) => a.kind)).toEqual(['own_work', 'own_work_check']); expect(l.asked[1].question).toBe('1. The moon is missing\n2. The roof is a cone'); expect(l.asked[0]).toMatchObject({ path: f, kind: 'own_work', onlyActive: true, question: expect.stringContaining('with a moon') });
     expect(seen![0].faults).toEqual(['The moon is missing -> there should be a moon.', 'The roof is a cone -> a pitched roof.']);
     expect(lookMessage(seen!, false)).toMatch(/cabin\.png:\n- The moon is missing[\s\S]*render or save it again under the same name/);
     expect(lookNote(seen)).toBe('**Pandesh looked at it:** in cabin.png it still sees: The moon is missing; The roof is a cone.');
@@ -33,6 +33,13 @@ describe('Pandesh looks at its own work', () => {
     expect(await look('- x is wrong', { requestText: 'sort the inbox into folders' }).run()).toBeNull();
     expect(picturesMade(dir, 0, [call('move_file', { from: 'a/scan.png', to: 'b/' })])).toEqual([]);
     expect(await look('', { inspect: async () => ({ ok: false, reason: 'blind' }) }).run()).toBeNull();
+  });
+  it('a remark that a closer look rules out is taken back; an unclear or missing answer keeps it', async () => {
+    expect(faultsThatStand(['a is wrong', 'b is wrong', 'c is wrong'], '1. a is fine | contradicts\n2. b is off | agrees')).toEqual(['b is wrong', 'c is wrong']);
+    put('cabin.png'); const l = look('', { inspect: async (a) => ({ ok: true, model: 'm', text: a.kind === 'own_work' ? '- The flames are at the top -> below' : '1. The flames are at the bottom | contradicts' }) });
+    expect((await l.run())![0].faults).toEqual([]);
+    const blind = look('', { inspect: async (a) => (a.kind === 'own_work' ? { ok: true, model: 'm', text: '- The moon is missing' } : { ok: false, reason: 'busy' }) });
+    expect((await blind.run())![0].faults).toEqual(['The moon is missing']);
   });
   it('reads lists, not prose', () => { expect(faultsIn('GOOD')).toEqual([]); expect(faultsIn('The picture is nice overall.')).toEqual([]); expect(faultsIn('1. The door floats beside the wall')).toEqual(['The door floats beside the wall']); });
 });
