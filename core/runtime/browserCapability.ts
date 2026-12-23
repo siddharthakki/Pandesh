@@ -449,6 +449,9 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
       }
       return { state: 'available', checkedAt: new Date().toISOString() };
     },
+    // A page is changed and then run again with the same words. The stored answer was "PASSED" for the page as it was before
+    // (found 2026-12-23), so each call opens the page anew.
+    replayable: (toolName) => toolName !== 'verify_web_artifact',
     run: async (call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> => {
       if (SESSION_TOOLS.has(call.name)) return runSession(call, ctx);
       if (call.name === 'verify_web_artifact') {

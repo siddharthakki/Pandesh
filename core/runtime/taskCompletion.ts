@@ -32,10 +32,10 @@ function handsBackFileFix(reply: string): boolean {
   return reply.split(/(?<=[.!?])\s+|\n+/).some((s) => HANDS_BACK_FIX.test(s) && FILE_FIX_CONTEXT.test(s) && !UI_CONTROL.test(s));
 }
 
-export function unfinishedRequestedSteps(request: string, reply: string, succeededTools: readonly string[], canWrite: boolean): string[] {
+export function unfinishedRequestedSteps(request: string, reply: string, succeededTools: readonly string[], canWrite: boolean, coreOpensIt = false): string[] {
   const produced = succeededTools.some((t) => PRODUCED.test(t));
   const steps: string[] = [];
-  if (produced && WANTS_OPEN.test(request) && !succeededTools.includes('open_local_file')) {
+  if (!coreOpensIt && produced && WANTS_OPEN.test(request) && !succeededTools.includes('open_local_file')) {
     steps.push("the user asked you to open the result, and nothing was opened: call open_local_file with the file you wrote");
   }
   if (produced && WANTS_VERIFY.test(request) && !succeededTools.some((t) => /^(?:read_file|run_checks|inspect_page)$/.test(t))) {

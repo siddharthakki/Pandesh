@@ -100,7 +100,7 @@ describe('held write nudge through the real Pi engine', () => {
     let nudged = false;
     script = (call, user, toolResults) => {
       const last = textOf(call.messages[call.messages.length - 1]?.content);
-      if (/Pandesh: your earlier write_file call was held back/.test(last) || /Pandesh: your earlier write_file call was held back/.test(user)) nudged = true;
+      if (/Check by Pandesh: the request is not finished/.test(last) || /Check by Pandesh: the request is not finished/.test(user)) nudged = true;
       if (nudged && !fs.existsSync(path.join(ws, 'reports', 'inbox-count.txt'))) return { tool: { name: 'write_file', args: { filePath: 'reports/inbox-count.txt', content: '6' } } };
       if (nudged) return { text: 'reports/inbox-count.txt now contains 6.' };
       if (toolResults === 0) return { tool: { name: 'list_directory', args: { dirPath: 'inbox' } } };
@@ -110,7 +110,7 @@ describe('held write nudge through the real Pi engine', () => {
     const { att } = await turn(REQ);
     const events = db.all<{ eventType: string }>("SELECT eventType FROM runtime_events WHERE entityId = ?", [att.id]).map((e) => e.eventType);
     expect(events).toContain('write_held_for_source_evidence');
-    expect(events).toContain('held_write_not_repeated');
+    expect(events).toContain('completion_gate_round');
     expect(fs.readFileSync(path.join(ws, 'reports', 'inbox-count.txt'), 'utf8').trim()).toBe('6');
   }, 60_000);
 });

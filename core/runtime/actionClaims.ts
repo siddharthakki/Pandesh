@@ -389,6 +389,8 @@ function claimPattern(verbs: string): RegExp {
 const COMPILED = CATEGORIES.map((category) => ({ ...category, claim: category.claim ?? claimPattern(category.verbs) }));
 
 export interface ActionClaimResult {
+  /** With `noteApart`: that something claimed was not performed, and what did run. */
+  note?: string;
   text: string;
   withheld: Array<{ kind: string; claim: string; /** Corrected in the text; nothing the person asked for is missing. */ putRight?: true }>;
 }
@@ -476,6 +478,8 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
  * names of tool invocations recorded as succeeded for this attempt (never model text).
  */
 export interface ActionClaimOptions {
+  /** The closing note comes back beside the text, for the status of the turn. */
+  noteApart?: boolean;
   /**
    * Resolves an output file the reply names (a bare name, relative or absolute path) and says whether it exists now.
    * When given, a reply that presents a file as created/saved/available is withheld if the file does not exist,
@@ -581,7 +585,9 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
   const consequence = succeededTools.some((t) => !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate)$|^memory_recall$|^(?:read|list|get|search)_/.test(t))
     ? 'that action did not happen (the tools listed below did run)'
     : 'so nothing changed';
-  out.push('', `**Not performed:** the reply above claimed an action that no tool carried out, ${consequence}. ${performed}`);
+  const note = `**Not performed:** the reply above claimed an action that no tool carried out, ${consequence}. ${performed}`;
+  if (options.noteApart) return { text: out.join('\n'), withheld, note };
+  out.push('', note);
   return { text: out.join('\n'), withheld };
 }
 

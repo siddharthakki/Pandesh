@@ -1038,7 +1038,7 @@ export function buildRouter(
     const afterSeq = optionalNumber(ctx.query, 'afterSeq');
     return {
       status: 200,
-      body: { messages: conversations.listMessages(ctx.db, match.params.id, { limit, afterSeq }) },
+      body: { messages: conversations.listMessages(ctx.db, match.params.id, { limit, afterSeq, statusApart: ctx.query.get('status') === 'apart' }) },
     };
   });
 

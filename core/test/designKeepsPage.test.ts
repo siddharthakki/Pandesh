@@ -186,7 +186,7 @@ describe('a new look for a page of the folder, through the tool', () => {
   afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const adapterWith = (...answers: string[]) => {
     const w = writer(...answers);
-    return { asked: w.asked, adapter: createWorkshopCapabilityAdapter({ db, dataDir: path.join(dir, 'data'), commandTimeoutMs: 50, pageWriter: (d, o) => writeDesign(d, { ...o, ...w.options }) }) };
+    return { asked: w.asked, adapter: createWorkshopCapabilityAdapter({ db, dataDir: path.join(dir, 'data'), commandTimeoutMs: 50, pageLook: async () => [], pageWriter: (d, o) => writeDesign(d, { ...o, ...w.options }) }) };
   };
   const go = async (a: ReturnType<typeof adapterWith>['adapter'], args: Record<string, unknown>) => {
     const ready = await a.prepare!('create_design', args, { correlationId: conversationId, cwd: folder });

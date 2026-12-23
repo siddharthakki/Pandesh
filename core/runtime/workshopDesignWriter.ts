@@ -13,6 +13,7 @@ import { engineAwareChat } from './inference/engineChat';
 import { applyDesignEdits, checkDesignHtml, designTitle } from '../shared/workshop/design';
 import { closeQuotes } from '../shared/workshop/htmlQuotes';
 import { addedToPage, missingFromPage } from '../shared/workshop/pageKeeps';
+import { hardToReadLine, type UnreadableText } from './pageContrast';
 import { DEFAULT_OLLAMA_URL } from './modelBackend';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
 
@@ -23,6 +24,8 @@ export interface WriterOptions {
   signal?: AbortSignal;
   numCtx?: number;
   onStage?: (stage: string) => void;
+  /** Opens the page and says which texts cannot be read (pageContrast.ts); null when it could not be looked at. */
+  look?: (html: string) => Promise<UnreadableText[] | null>;
 }
 
 type Turn = { role: string; content: string };
@@ -94,7 +97,8 @@ export async function writeDesign(description: string, options: WriterOptions & 
     if (errors.length ? mayShow-- <= 0 : !lost || mayKeep-- <= 0) {
       if (errors.length) return { ok: false, error: errors.join('; ') };
       if (missing.length) return { ok: false, error: 'the new page lacks parts of the old one', missing };
-      return { ok: true, html, title: designTitle(html), warnings: check.warnings, ...(added.length ? { added } : {}) };
+      const readable = await readableColours(html, source, options);
+      return { ok: true, html: readable.html, title: designTitle(readable.html), warnings: [...check.warnings, ...readable.warnings], ...(added.length ? { added } : {}) };
     }
     if (lost) options.onStage?.('Putting back what the new page lost');
     const correction = errors.length ? `That page cannot be shown: ${errors.join('; ')}.` : [
@@ -105,6 +109,20 @@ export async function writeDesign(description: string, options: WriterOptions & 
   }
 }
 
+/** Colours that cannot be read go back once, as small edits: the page is written, and only its colours are wrong. */
+async function readableColours(html: string, source: string | undefined, options: WriterOptions): Promise<{ html: string; warnings: string[] }> {
+  const dim = await options.look?.(html) ?? [];
+  if (!dim.length || options.signal?.aborted) return { html, warnings: [] };
+  options.onStage?.('Changing colours that cannot be read');
+  const line = hardToReadLine(dim);
+  const revised = await reviseDesign(html, `Change only colours, so that these texts can be read.\n${line}`, options);
+  // A repair that loses a part of the page is worse than a pale button.
+  const kept = revised.ok && !missingFromPage(source ?? html, revised.html).length;
+  const left = kept ? await options.look?.(revised.html) : null;
+  if (kept && left && left.length < dim.length) return { html: revised.html, warnings: left.length ? [hardToReadLine(left).slice(2)] : [] };
+  return { html, warnings: [line.slice(2)] };
+}
+
 export async function reviseDesign(html: string, instruction: string, options: WriterOptions): Promise<{ ok: true; html: string; summary: string } | { ok: false; error: string }> {
   const schema = { type: 'object', properties: { replacements: { type: 'array', items: { type: 'object', properties: { find: { type: 'string' }, replace: { type: 'string' } }, required: ['find', 'replace'] } } }, required: ['replacements'] };
   const system = `${PAGE_RULES}\nYou change an existing page as asked, with the smallest exact edits: each "find" is text copied exactly from the page (unique, a whole line or CSS rule is best) and "replace" is its new text. If what you change is also set inside an @media rule (for example a smaller heading size for phones), change it there too, in proportion, so the change shows at every screen size. Answer only with JSON matching the schema.`;
@@ -112,7 +130,7 @@ export async function reviseDesign(html: string, instruction: string, options: W
   let history: Turn[] = [];
   let last = 'no answer';
   for (let attempt = 1; attempt <= 2; attempt += 1) {
-    const r = await ask(system, `Page:\n${html.slice(0, 60_000)}\n\nChange: ${instruction.slice(0, 500)}`, schema, options, history);
+    const r = await ask(system, `Page:\n${html.slice(0, 60_000)}\n\nChange: ${instruction.slice(0, 1_500)}`, schema, options, history);
     if (!r.ok) return r;
     let replacements: unknown;
     try { replacements = (JSON.parse(r.raw) as Record<string, unknown>).replacements; } catch { return { ok: false, error: 'the answer was not JSON' }; }

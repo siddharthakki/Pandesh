@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { formatWebArtifactReport, parseWebChecks, passesBuildCheck, reactionOf, stubSigns, unreadWebChecks, worksInOwnLook, type WebArtifactReport } from '../runtime/webArtifactCheck';
-import { buildNote, nextRoundPrompt, pageIsAtFault, type RunPage } from '../runtime/webCheckRounds';
+import { buildNote, pageFinding, pageIsAtFault, type RunPage } from '../runtime/webCheckRounds';
 import { BUILD_WEB_REQUEST } from '../runtime/makeIntent';
 import { groupsForText } from '../runtime/chatToolSelection';
 
@@ -75,6 +75,12 @@ describe('a page that answers no input is not a working game (everyday run 2026-
   });
 });
 
+it('a page to read passes when it opens cleanly; one with a dead button or an unread check does not', () => {
+  const read = { ...REPORT, reaction: 'static' as const, controlsTried: 0, checks: [], unreadChecks: 0 };
+  expect(passesBuildCheck(read)).toBe(true); expect(formatWebArtifactReport({ ...read, passed: true })).toMatch(/^PASSED[\s\S]*A page to read/);
+  for (const over of [{ deadControls: ['Save'] }, { unreadChecks: 1 }, { loadErrors: ['x'] }, { stubSigns: ['TODO'] }, { reaction: 'reacts' as const }]) expect(passesBuildCheck({ ...read, ...over })).toBe(false);
+});
+
 describe('a wrong check is repaired or judged; the work is not handed over for it (everyday run 2026-12-23)', () => {
   it('reads a check with one step and one expectation written without lists, and counts what it cannot read', () => {
     const raw = [{ action: 'click', locator: { role: 'button', name: 'New game' }, expect: { visible: true } }, { action: 'click', selector: '#a', expect: { textIncludes: 'X' } }, { steps: { action: 'key', key: 'Enter' }, expect: [{ changes: true }] }, { name: 'nothing expected' }];
@@ -92,10 +98,10 @@ describe('a wrong check is repaired or judged; the work is not handed over for i
   const run = (over: Partial<WebArtifactReport>): RunPage => { const report = { ...REPORT, ...over }; return { report, text: formatWebArtifactReport(report), checks: [{ name: 'X is set' }] }; };
 
   it('asks for better checks when the page works, for a better page when it does not', () => {
-    expect(nextRoundPrompt([run({ checks: [OPEN_CHECK] })])).toMatch(/The page works[\s\S]*Do not rewrite the page for them/);
+    expect(pageFinding([run({ checks: [OPEN_CHECK] })])).toMatch(/The page works[\s\S]*Do not rewrite the page for them/);
     for (const broken of [{ loadErrors: ['uncaught error'] }, { reaction: 'none' as const }, { deadControls: ['Play'] }, { stubSigns: ['TODO'] }]) {
       expect(worksInOwnLook({ ...REPORT, ...broken })).toBe(false);
-      expect(nextRoundPrompt([run({ checks: [OPEN_CHECK] }), run({ ...broken, checks: [OPEN_CHECK] })])).toMatch(/Fix what fails now \(rewrite the file/);
+      expect(pageFinding([run({ checks: [OPEN_CHECK] }), run({ ...broken, checks: [OPEN_CHECK] })])).toMatch(/Fix what fails now \(rewrite the file/);
     }
   });
 

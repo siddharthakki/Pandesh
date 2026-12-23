@@ -38,15 +38,15 @@ describe('whole turns', () => {
   const ASK = 'The phone number on our site is wrong, the new one is 089 654321.';
   it('the second file is named once, and then changed', async () => {
     let step = 0; h = await createPiHarness({ files: SITE, script: (c) => { step += 1; if (step === 1) return write('index.html', '089 123456', '089 654321'); return /team\.html \(line 2: 089 123456\)/.test(said(c)) && fs.readFileSync(path.join(h!.workspace, 'team.html'), 'utf8').includes('123456') ? write('team.html', '089 123456', '089 654321') : { text: 'The number is changed.' }; } });
-    const t = await h.run(ASK); expect(fs.readFileSync(path.join(h.workspace, 'team.html'), 'utf8')).toContain('089 654321'); expect(t.reply).not.toMatch(/Not changed everywhere/); expect(t.events.filter((e) => e.eventType === 'old_value_left')).toHaveLength(1);
+    const t = await h.run(ASK); expect(fs.readFileSync(path.join(h.workspace, 'team.html'), 'utf8')).toContain('089 654321'); expect(t.reply).not.toMatch(/Not changed everywhere/); expect(t.events.filter((e) => e.eventType === 'completion_gate_round')).toHaveLength(1);
   }, 90_000);
   it('when it stays, the reply says where, and it is partly done', async () => {
     let step = 0; h = await createPiHarness({ files: SITE, script: () => (++step === 1 ? write('index.html', '089 123456', '089 654321') : { text: 'The number was changed successfully.' }) });
-    const t = await h.run(ASK); expect(t.reply).toMatch(/still in team\.html \(line 2: 089 123456\)/); expect(t.reply).toMatch(/^\*\*PARTLY DONE\*\*/); expect(getTurnReceipt(h.db, t.attemptId)!.state).toBe('PARTIAL'); expect(t.events.filter((e) => e.eventType === 'old_value_left')).toHaveLength(1);
+    const t = await h.run(ASK); expect(t.reply).toMatch(/still missing the new value in team\.html \(line 2: 089 123456\)/); expect(t.reply).toMatch(/^\*\*PARTLY DONE\*\*/); expect(getTurnReceipt(h.db, t.attemptId)!.state).toBe('PARTIAL'); expect(t.events.filter((e) => e.eventType === 'completion_gate_round')).toHaveLength(1);
   }, 90_000);
   it('one page in the folder: the question goes back with its name, once', async () => {
     let step = 0; h = await createPiHarness({ files: { 'index.html': SITE['index.html'], 'style.css': 'p{}' }, script: (c) => { step += 1; return step === 1 ? { text: 'Happy to! Which page do you mean? Just give me the name of the file.' } : /exactly one page, index\.html/.test(said(c)) && fs.readFileSync(path.join(h!.workspace, 'index.html'), 'utf8').includes('<p>') ? write('index.html', '<p>', '<p style="color:navy">') : { text: 'index.html has navy text now.' }; } });
-    const t = await h.run('My page looks dull, can you make it prettier?'); expect(fs.readFileSync(path.join(h.workspace, 'index.html'), 'utf8')).toContain('navy'); expect(t.reply).toContain('navy text now'); expect(t.events.filter((e) => e.eventType === 'asked_which_file_answered')).toHaveLength(1);
+    const t = await h.run('My page looks dull, can you make it prettier?'); expect(fs.readFileSync(path.join(h.workspace, 'index.html'), 'utf8')).toContain('navy'); expect(t.reply).toContain('navy text now'); expect(t.events.filter((e) => e.eventType === 'completion_gate_round')).toHaveLength(1);
   }, 90_000);
   it('a repair that is only described goes back to be made, although the task record was kept', async () => {
     let step = 0; const CODE = 'export function add(a, b) { return a - b; }\n';

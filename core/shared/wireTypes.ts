@@ -313,6 +313,8 @@ export interface RequestDiagnosticsRecord {
 }
 
 export interface ConversationMessageRecord {
+  /** Only with `status=apart`: what Pandesh says about the turn, for a view that shows the receipt. */
+  status?: { lead: string | null; after: string[] };
   seq: number;
   id: string;
   conversationId: string;

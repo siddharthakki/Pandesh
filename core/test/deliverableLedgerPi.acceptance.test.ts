@@ -99,13 +99,13 @@ describe('deliverable ledger through the real Pi engine', () => {
 
   it('B. the model claims all seven exist but never writes the sixth analysis: PARTIAL, attempt failed, verification not passed', async () => {
     script = (call, user, toolResults) => {
-      if (/Deliverable check by Pandesh/.test(textOf(call.messages[call.messages.length - 1]?.content)) || /Deliverable check by Pandesh/.test(user)) return { text: 'I could not create f.analysis.md.' };
+      if (/Check by Pandesh: the request is not finished/.test(textOf(call.messages[call.messages.length - 1]?.content)) || /Check by Pandesh: the request is not finished/.test(user)) return { text: 'I could not create f.analysis.md.' };
       if (toolResults < 6) return writes(toolResults);
       return { text: 'All six analyses and the index were created in the analysis folder.' };
     };
     const { att, reply } = await turn(S21);
-    const events = db.all<{ eventType: string; metadata: string }>("SELECT eventType, metadata FROM runtime_events WHERE entityId = ? AND eventType IN ('deliverables_missing','deliverable_ledger','final_verification_recorded')", [att.id]);
-    expect(events.some((e) => e.eventType === 'deliverables_missing' && /f\.analysis\.md/.test(e.metadata))).toBe(true);
+    const events = db.all<{ eventType: string; metadata: string }>("SELECT eventType, metadata FROM runtime_events WHERE entityId = ? AND eventType IN ('completion_gate_round','deliverable_ledger','final_verification_recorded')", [att.id]);
+    expect(events.some((e) => e.eventType === 'completion_gate_round' && /f\.analysis\.md/.test(e.metadata))).toBe(true);
     const verification = events.filter((e) => e.eventType === 'final_verification_recorded').map((e) => JSON.parse(e.metadata));
     expect(verification.at(-1)).toMatchObject({ passed: false, verdict: 'partial' });
     expect(reply).toMatch(/PARTLY DONE/);
@@ -119,7 +119,7 @@ describe('deliverable ledger through the real Pi engine', () => {
     let nudged = false;
     script = (call, user, toolResults) => {
       const lastText = textOf(call.messages[call.messages.length - 1]?.content);
-      if (/Deliverable check by Pandesh/.test(lastText) || /Deliverable check by Pandesh/.test(user)) { nudged = true; }
+      if (/Check by Pandesh: the request is not finished/.test(lastText) || /Check by Pandesh: the request is not finished/.test(user)) { nudged = true; }
       if (nudged && !fs.existsSync(path.join(ws, 'analysis', 'f.analysis.md'))) return { tool: { name: 'write_file', args: { filePath: 'analysis/f.analysis.md', content: 'analysis of f' } } };
       if (nudged) return { text: 'Created f.analysis.md. All seven files now exist.' };
       if (toolResults < 6) return writes(toolResults);

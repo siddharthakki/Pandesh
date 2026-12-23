@@ -114,3 +114,7 @@ export function onlyOneThatFits(root: string, requestText: string, reply: string
   const files = filesIn(root); const fits = kind ? files.filter((f) => kind[1].test(f)) : files;
   return fits.length === 1 ? { file: path.relative(root, fits[0]).replace(/\\/g, '/'), what: kind?.[2] ?? 'file' } : null;
 }
+
+const ASKS_WHERE = /\b(?:which|what)\s+(?:\w+\s+){0,2}(?:folder|directory|location)\b[^.!\n]{0,80}\?|\bwhere\s+(?:should|shall|do|would|can|could|is|are)\b[^.!\n]{0,80}\b(?:save|put|store|create|place|write|keep|find|located)\b[^.!\n]{0,40}\?|\b(?:path|name|location)\s+(?:of|to|for)\s+(?:the|your|this|that)\s+(?:\w+\s+)?(?:folder|directory)\b|(?<!\p{L})(?:welche[rsnm]?|in\s+welche[nm]?)\s+(?:\p{L}+\s+)?(?:ordner|verzeichnis)(?!\p{L})[^.!\n]{0,80}\?|(?<!\p{L})wo(?:hin)?\s+(?:soll|möchtest|willst|kann|darf|liegt|liegen|finde)(?!\p{L})[^.!\n]{0,100}\?/iu;
+/** "In which folder?" while one is open: that is the one. */
+export function asksWhichFolder(reply: string): boolean { return ASKS_WHERE.test(reply); }

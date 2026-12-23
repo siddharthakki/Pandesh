@@ -87,7 +87,7 @@ describe('a turn on a configured OpenAI-compatible engine', () => {
     const exhausted = events.filter((e) => e.eventType === 'reasoning_budget_exhausted');
     expect(exhausted).toHaveLength(1);
     expect(JSON.parse(exhausted[0].metadata)).toMatchObject({ provider: 'fakeswap', finishReason: 'length' });
-    expect(events.some((e) => e.eventType === 'empty_reply_retried')).toBe(false);
+    expect(events.some((e) => e.eventType === 'completion_gate_round')).toBe(false);
   });
 
   it('runs with a tool, sends the engine its own model id, and records model x engine', async () => {

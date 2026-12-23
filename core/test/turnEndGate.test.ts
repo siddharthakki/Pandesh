@@ -1,0 +1,149 @@
+/** One look, one message, at most two rounds (turnEndGate.ts). */
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { bansOf, findings, gateMessage, runCompletionGate, type TurnNow } from '../runtime/turnEndGate';
+import { claimedButMissing, filesWritten, type Call } from '../runtime/turnFacts';
+import { fileOpener } from '../runtime/fileOpener';
+import { getTurnReceipt } from '../runtime/turnReceipt';
+import { createPiHarness, type PiHarness } from './support/piHarness';
+
+const now = (over: Partial<TurnNow> = {}): TurnNow => ({
+  requestText: 'Write the plan to plan.md', reply: 'All good.', incomplete: false, calls: [], offers: () => true, kind: 'action', actionWanted: true, makes: true, didWork: false,
+  settledOtherwise: false, cannot: null, running: false, cutOff: false, planOpen: [], claimsWithoutTool: false, theOne: null, openFolder: null, evidence: [], deliverables: null, heldWrite: false, steps: [], plan: [], leftovers: [], lost: null, tasks: [], claimedFiles: [], pages: [], ...over,
+});
+const missing = { expected: ['plan.md'], missing: ['plan.md'], present: [] };
+describe('an order is work until it is done', () => {
+  it.each(['Pack the folder trip into trip.zip.', 'Add the line "Tea" to list.txt.', 'Lösche die Datei alt.txt.'])('"Should I proceed?" with nothing begun is a finding: %s', (requestText) => {
+    expect(findings(now({ requestText, actionWanted: true, reply: 'Here is my plan. Should I proceed with this plan?' })).map((f) => f.reason)).toEqual(['asked_to_proceed']);
+  });
+  it('but not when a rule or the person stopped it, or the message is a question', () => {
+    const reply = 'Here is my plan. Should I proceed with this plan?';
+    expect(findings(now({ requestText: 'Pack the folder trip into trip.zip.', actionWanted: true, settledOtherwise: true, reply }))).toEqual([]);
+    expect(findings(now({ requestText: 'What is a ZIP file?', kind: 'answer', actionWanted: false, reply }))).toEqual([]);
+  });
+  it('lines a file lost are named, so that they can be put back', () => {
+    const [f] = findings(now({ kind: 'answer', requestText: 'Add a line to pay.txt.', actionWanted: true, lost: { file: 'C:/x/pay.txt', lines: ['Rent: 900'] } }));
+    expect(f.id).toBe('lines_lost'); expect(f.say).toContain('"Rent: 900"');
+  });
+});
+
+const ids = (t: TurnNow) => findings(t).map((f) => f.id);
+const wrote = (file: string): Call => ({ tool: 'write_file', args: { filePath: file }, status: 'completed', result: { content: [{ type: 'text', text: 'ok' }] } });
+
+describe('all checks look at one snapshot', () => {
+  it('nothing written, said four ways, is one finding with the file the person named', () => {
+    expect(ids(now({ reply: 'Done. I have saved it to notes.txt.', claimsWithoutTool: true, claimedFiles: ['notes.txt'], deliverables: missing, heldWrite: true }))).toEqual(['output_missing']);
+  });
+  it('a file only the reply names is never ordered beside the one that was asked for', () => {
+    const t = now({ claimedFiles: ['notes.txt'], deliverables: missing, calls: [wrote('x.md')] });
+    expect(gateMessage(findings(t), t)).not.toContain('notes.txt');
+  });
+  it('a question stands before any work; asking whether to go on with what was ordered does not', () => {
+    expect(ids(now({ reply: 'Which plan do you mean, the one for March or for April?', deliverables: missing }))).toEqual([]);
+    expect(ids(now({ reply: 'Shall I go ahead and write it?', deliverables: missing }))).toEqual(['output_missing']);
+  });
+  it('a refusal by the person, a rule or a missing input is no gap to close', () => { expect(ids(now({ settledOtherwise: true, deliverables: missing }))).toEqual([]); });
+  it('after talk nothing that makes something is asked for', () => {
+    const t = now({ kind: 'answer', actionWanted: false, reply: 'I will create the overview now.', deliverables: missing, claimedFiles: ['a.md'] });
+    expect(ids(t)).not.toContain('output_missing'); expect(gateMessage(findings(t), t)).toMatch(/create, change, run, open and send nothing/);
+  });
+  it('several gaps are one message, the most important first, with the words and the "do nots" of the person', () => {
+    const request = `Change the phone number everywhere. ${'It is an old site with many pages. '.repeat(25)}Do not touch the imprint. Schreib es nur auf Deutsch.`;
+    const t = now({ requestText: request, calls: [wrote('a.html')], deliverables: missing, tasks: ['the date of "call Rosa"'], evidence: [{ what: 'the linked file', text: 'ROW 1' }], leftovers: [{ file: 'b.html', line: 3, value: { text: '089 1', kind: 'phone' } } as never] });
+    t.calls; const m = gateMessage(findings({ ...t, calls: [...t.calls, { tool: 'add_task', status: 'completed' }] }), t);
+    expect(m.match(/The request, in the user's words/g)).toHaveLength(1);
+    expect(['1. ', '2. ', '3. ', '4. '].map((n) => m.indexOf(`\n${n}`)).every((x, i, a) => x > (a[i - 1] ?? 0))).toBe(true);
+    expect(m).toContain('ROW 1'); expect(m).toContain('"Do not touch the imprint." "Schreib es nur auf Deutsch."');
+  });
+  it('finds the do-nots in both languages', () => { expect(bansOf('Mach die Seite schöner. Lass das Logo so, und ändere keine Preise. Thanks!')).toEqual(['Lass das Logo so, und ändere keine Preise.']); });
+});
+
+describe('the rounds', () => {
+  const run = async (states: TurnNow[], replies: string[]) => {
+    let i = 0; const sent: string[] = []; let reply = states[0].reply;
+    const r = await runCompletionGate({ look: async () => ({ ...states[Math.min(i, states.length - 1)], reply }), send: async (m) => { sent.push(m); i += 1; return replies[sent.length - 1] ?? ''; }, take: (x) => { reply = x; }, record: () => {}, stopped: () => false });
+    return { ...r, sent, reply };
+  };
+  it('a new reply without a new fact is no progress: one round', async () => { expect((await run([now({ deliverables: missing })], ['Now it is really done.', 'Yes.'])).sent).toHaveLength(1); });
+  it('rounds go on while steps get finished, and the same finding is said at most twice', async () => {
+    const states = ['a.md', 'b.md', 'c.md', 'd.md'].map((_, i, all) => now({ deliverables: { expected: all, missing: all.slice(i), present: all.slice(0, i) }, calls: all.slice(0, i).map((f) => wrote(f)) }));
+    expect(await run([...states, now({ calls: [wrote('d.md')] })], ['1', '2', '3', '4', '5'])).toMatchObject({ rounds: 4, end: 'done' });
+    const page = (n: number) => now({ deliverables: missing, calls: Array.from({ length: n }, (_, i) => wrote(`other${i}.md`)) });
+    expect((await run([page(0), page(1), page(2), page(3)], ['1', '2', '3', '4'])).sent).toHaveLength(2);
+  });
+  it('writing the same thing again is no progress', async () => {
+    expect((await run([now({ deliverables: missing, calls: [wrote('x.md')] }), now({ deliverables: missing, calls: [wrote('x.md'), wrote('x.md')] })], ['1', '2', '3'])).sent).toHaveLength(1);
+  });
+  it('an answer cut off at the limit is asked for in parts, twice at most, and nothing else is said with it', async () => {
+    const r = await run([now({ cutOff: true, incomplete: true, deliverables: missing })], ['', '', '']);
+    expect(r.sent).toHaveLength(2); expect(r.sent[0]).toMatch(/first part now with write_file/); expect(r.sent[0]).not.toMatch(/Still missing on the disk/);
+  });
+  it('no round when it cannot be done, or when a job of this turn still runs', async () => {
+    expect(await run([now({ cannot: 'this folder is read-only', deliverables: missing, reply: 'I will write it now.' })], ['x'])).toMatchObject({ rounds: 0, end: 'cannot' });
+    expect(await run([now({ running: true, reply: 'I will write it now.' })], ['x'])).toMatchObject({ rounds: 0, end: 'running' });
+  });
+  it('open steps of the plan count for every tool, and not when the work is proven', () => {
+    const t = { calls: [wrote('a.md')], reply: 'The first file is there.' };
+    expect(ids(now({ ...t, planOpen: ['Write b.md'] }))).toEqual(['steps_open']); expect(ids(now(t))).toEqual([]);
+    expect(ids(now({ ...t, planOpen: ['Write b.md'], reply: 'Shall I use the blue one or the red one for b.md?' }))).toEqual([]);
+  });
+  it('nothing open: no message', async () => { expect(await run([now({ calls: [wrote('plan.md')] })], [])).toMatchObject({ rounds: 0, sent: [] }); });
+  it('a fragment or a written-out call does not replace a full answer', async () => {
+    const full = `The plan is this. ${'One step after the other. '.repeat(12)}`;
+    expect((await run([now({ reply: full, deliverables: missing })], ['ok'])).reply).toBe(full);
+    expect((await run([now({ reply: full, deliverables: missing })], [`{"path": "plan.md", "content": "${'x'.repeat(300)}"}`])).reply).toBe(full);
+  });
+});
+
+describe('the facts', () => {
+  let h: PiHarness | undefined; afterEach(async () => { await h?.close(); h = undefined; });
+  it('files come from the calls and the disk, never from the reply', () => {
+    expect(filesWritten([wrote('a.md'), { ...wrote('b.md'), status: 'failed' }], 'C:/w').map((f) => path.basename(f))).toEqual(['a.md']);
+    expect(claimedButMissing('I created `nowhere-at-all.md` for you.', [], process.cwd())).toEqual(['nowhere-at-all.md']);
+  });
+  // Before the gate this turn had four messages for the one fact that nothing was written, and the first of them ordered notes.txt.
+  it.each(['Create plan.md with three lines about bees', 'Compare all the files in this folder and write summary.md', 'Leg eine Datei plan.md mit drei Zeilen über Bienen an'])('a model that only says "Done" is asked once: %s', async (ask) => {
+    h = await createPiHarness({ files: { 'a.txt': 'one', 'b.txt': 'two' }, script: () => ({ text: 'Done. I have saved it to notes.txt.' }) });
+    const t = await h.run(ask);
+    expect(t.events.filter((e) => e.eventType === 'completion_gate_round')).toHaveLength(1);
+    expect(fs.existsSync(path.join(h.workspace, 'notes.txt'))).toBe(false);
+    expect(getTurnReceipt(h.db, t.attemptId)!.state).not.toBe('VERIFIED'); expect(t.reply).toMatch(/NOT DONE|PARTLY DONE|Not done/);
+  }, 90_000);
+  it('"and open it": Pandesh opens the finished file itself, without asking the model again', async () => {
+    vi.mocked(fileOpener.open!).mockClear();
+    let step = 0; h = await createPiHarness({ script: () => (++step === 1 ? { tool: { name: 'write_file', args: { filePath: 'bees.md', content: '# Bees\nThey fly.' } } } : { text: 'bees.md is written.' }) });
+    const t = await h.run('Write a note about bees to bees.md and open it');
+    expect(t.modelCalls).toHaveLength(2); expect(vi.mocked(fileOpener.open!).mock.calls.map(([f]) => path.basename(f))).toEqual(['bees.md']);
+    expect(t.reply).toContain('**Opened by Pandesh:** bees.md');
+  }, 60_000);
+  it('a file that was cut off at the length limit is written in parts', async () => {
+    const seen: string[] = []; let n = 0;
+    h = await createPiHarness({ script: (c) => {
+      seen.push(JSON.stringify(c.messages.at(-1))); n += 1;
+      if (n <= 2) return { text: n === 1 ? 'Here is the page: <html><body><h1>Bees' : '', cutOff: true };
+      if (n === 3) return { tool: { name: 'write_file', args: { filePath: 'bees.md', content: '# Bees\nThey fly.' } } };
+      return { text: 'bees.md is written.' };
+    } });
+    const t = await h.run('Write a long text about bees to bees.md');
+    expect(seen.filter((s) => /first part now with write_file/.test(s))).toHaveLength(2);
+    expect(fs.existsSync(path.join(h.workspace, 'bees.md'))).toBe(true); expect(t.reply).toContain('bees.md is written'); expect(t.modelCalls).toHaveLength(4);
+  }, 60_000);
+  it('the reply says a gap once', async () => {
+    h = await createPiHarness({ script: () => ({ text: 'Done. I have saved it.' }) });
+    const t = await h.run('Create plan.md with three lines about bees');
+    expect(t.reply).toMatch(/^\*\*NOT DONE/); expect(t.reply.match(/plan\.md/g)).toHaveLength(1);
+  }, 60_000);
+  it('a folder comparison: Core reads the files and says in the same message what else is missing', async () => {
+    const seen: string[] = [];
+    h = await createPiHarness({ files: { 'a.txt': 'ALPHA 11', 'b.txt': 'BETA 22' }, script: (c) => {
+      const last = JSON.stringify(c.messages.at(-1)); seen.push(last);
+      if (/Check by Pandesh: the request is not finished/.test(last)) return { tool: { name: 'write_file', args: { filePath: 'summary.md', content: 'a.txt says ALPHA 11, b.txt says BETA 22.' } } };
+      return { text: seen.length === 1 ? 'Both files look fine.' : 'I compared a.txt (ALPHA 11) and b.txt (BETA 22) and wrote summary.md.' };
+    } });
+    const t = await h.run('Compare all the files in this folder and write summary.md');
+    const asked = seen.filter((s) => /Check by Pandesh/.test(s));
+    expect(asked).toHaveLength(1); expect(asked[0]).toMatch(/ALPHA 11[\s\S]*BETA 22/); expect(asked[0]).toContain('summary.md');
+    expect(t.reply).toContain('wrote summary.md'); expect(t.modelCalls).toHaveLength(3);
+  }, 90_000);
+});

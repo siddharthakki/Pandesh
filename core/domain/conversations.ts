@@ -1,5 +1,6 @@
 import type { CoreDatabase } from '../db/connection';
 import type { ConversationRecord, ConversationMode, ConversationMessageRecord, MessageRole } from '../shared/wireTypes';
+import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { CoreError } from './errors';
 import { newId, nowIso } from './ids';
 import { recordRuntimeEvent } from './runtimeEvents';
@@ -284,6 +285,19 @@ export function appendMessage(db: CoreDatabase, conversationId: string, rawInput
 export interface ListMessagesFilter {
   limit?: number;
   afterSeq?: number;
+  /** The answers as stored, with what Pandesh says about each turn in `status` beside it: for a view that shows the receipt. */
+  statusApart?: boolean;
+}
+
+/** What Pandesh recorded about the turns of these conversations, by the message that answered. */
+function statusByMessage(db: CoreDatabase, conversationIds: Iterable<string>): Map<string, TurnStatus> {
+  const out = new Map<string, TurnStatus>();
+  for (const id of conversationIds) {
+    try {
+      for (const r of db.all<{ messageId: string; status: string }>("SELECT messageId, json_extract(evidenceJson, '$.status') AS status FROM attempt_receipts WHERE conversationId = ? AND messageId IS NOT NULL AND json_extract(evidenceJson, '$.status') IS NOT NULL", [id])) out.set(r.messageId, JSON.parse(r.status) as TurnStatus);
+    } catch { /* no receipts here: the answers stand as they are */ }
+  }
+  return out;
 }
 
 /**
@@ -357,6 +371,7 @@ export function listMessages(db: CoreDatabase, conversationId: string, filter: L
       [cid],
     )) if (e.messageId) coreAuthored.add(e.messageId);
   }
+  const status = statusByMessage(db, new Set(rows.filter((r) => r.role === 'assistant').map((r) => String(r.conversationId))));
   return rows.map((row) => {
     let diagnostics: any = null;
     if (row.modelUsageMetadata) {
@@ -396,7 +411,8 @@ export function listMessages(db: CoreDatabase, conversationId: string, filter: L
       id: String(row.id),
       conversationId: String(row.conversationId),
       role: row.role as MessageRole,
-      content: String(row.content),
+      content: filter.statusApart ? String(row.content) : withStatus(String(row.content), status.get(String(row.id))),
+      ...(filter.statusApart && status.has(String(row.id)) ? { status: status.get(String(row.id)) } : {}),
       modelInvocationId: (row.modelInvocationId as string) ?? null,
       createdAt: String(row.createdAt),
       model: resolvedModel,

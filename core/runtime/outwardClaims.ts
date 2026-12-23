@@ -13,6 +13,8 @@ export interface OutwardFacts {
   proved: readonly LeftThisPc[];
   /** A step that acts outside this PC ran and nothing shows how it ended: neither "sent" nor "not sent" would be true. */
   attempted: boolean;
+  /** False: nothing in the request is about sending anything. A sentence without proof is then left out; "I have not sent it" would answer a question nobody asked. */
+  asked?: boolean;
   /** The request only asked to be told something and that was looked up: "the bill is paid" is then what a mail says. */
   onlyRead: boolean;
   /** The request, when the reply is a text the person ordered: "... saying that I have sent the documents". */
@@ -73,6 +75,8 @@ const BY_OTHERS = re(String.raw`${B}(?:by|von)\s+(?!mail${E}|e-?mail${E}|(?:the\
 const TO_AN_AGENT = re(String.raw`${B}(?:agents?|specialists?|bots?|helpers?|agenten?|spezialist\p{L}*)${E}`);
 /** Handed over in this chat ("I have sent you the list above") or a word of programming ("called the function"). */
 const HERE = re(String.raw`${B}(?:above|below|here|in\s+this\s+chat|oben|unten|hier)${E}`);
+/** Put somewhere on this PC or inside Pandesh: nothing left ("I've sent it to the Workshop", live 2026-12-23). */
+const INSIDE = re(String.raw`${B}(?:to|into|in|on|zu[mr]?|in[ms]?|an|auf)\s+(?:(?:the|your|my|a|den|die|das|dem|der|deine[nmr]?)\s+)?(?:pandesh\s+)?(?:workshop|preview|vorschau|librar(?:y|ies)|bibliothek|clipboard|zwischenablage|desktop|folder|ordner|recycle\s+bin|trash|papierkorb|activity\s+panel|side\s+panel)${E}`);
 const CODE = re(String.raw`${B}(?:function|method|api|endpoint|tool|script|command|server|request\s+body|console|variable|value|output|terminal|funktion|skript|befehl|konsole|werkzeug)s?${E}`);
 const CHAT_CHANNEL = re(String.raw`${B}(?:e-?mails?|mails?|phone|sms|whats\s?app|telegram|text\s+message|handy|telefon)${E}|${B}(?:e-?)?mailed${E}|${B}gemailt${E}`);
 
@@ -114,6 +118,7 @@ function claimIn(raw: string, facts: OutwardFacts): Claim | null {
     if (/^\W*(?:nothing|nobody|no\s+one|nichts|niemand\w*|kein\w*)\b/i.test(after) || (!mine && /^\s+(?:when|once|if|after|as\s+soon\s+as|wenn|sobald|falls)\b/i.test(after))) continue;
     if (!isTheAct(act, sentence, said + after, mine)) continue;
     if (/^(?:send|share|post|submit)$/.test(act) && mine && HERE.test(sentence) && !CHAT_CHANNEL.test(sentence)) continue;
+    if (/^(?:send|share|post|upload)$/.test(act) && INSIDE.test(sentence) && !CHAT_CHANNEL.test(sentence)) continue;
     if (act === 'call' && !mine) continue;
     // A meeting put into the calendar is judged by the calendar's own rule.
     if (act === 'book' && re(String.raw`${B}(?:meetings?|appointments?|events?|calendar|termine?|kalender|besprechung(?:en)?)${E}`).test(sentence)) continue;
@@ -137,6 +142,12 @@ const ORDERS = re(String.raw`(?:^|[.!?;,:]\s*|${B}(?:and|then|please|to|you|und|
 export function ordersSomethingOut(request: string): boolean { return ORDERS.test(request); }
 /** "Did you send it?": about what already happened. */
 export function asksWhatWasSent(request: string): boolean { return /\?\s*$/.test(request) && !ordersSomethingOut(request.replace(re(String.raw`${B}(?:did|have|has|had|was|were)\s+(?:you|it|the|she|he|they)${E}[^.!?;]*`), ' ')); }
+
+const ABOUT_SENDING = re(String.raw`${B}(?:${ANY_EN}|${ANY_DE}|(?:e-?)?mail\p{L}*|send\p{L}*|forward\p{L}*|repl(?:y|ies)|write\s+to|schreib\p{L}*|answer\s+(?:him|her|them)|messag\p{L}*|text|sms|whats\s?app|telegram|phone|call|share|upload|submit|hand\s+in|book|reserv\p{L}*|order|buy|purchase|pay\p{L}*|transfer|print|invit\p{L}*|post|publish|contact|notify|inform|deliver\p{L}*|let\s+(?!me${E}|us${E})[^.!?,]{1,40}?\s+know|tell\s+(?!me${E}|us${E})|(?:ver|ab|zu|ein)?(?:schick|send)\p{L}*|\p{L}*leiten?|antwort\p{L}*|teil\p{L}*|(?:hoch)?lad\p{L}*|reich\p{L}*|buch\p{L}*|bestell\p{L}*|kauf\p{L}*|(?:be)?zahl\p{L}*|überweis\p{L}*|(?:an)?ruf\p{L}*|(?:aus)?druck\p{L}*|einlad\p{L}*|veröffentlich\p{L}*|bescheid|sag\p{L}*|nachricht\p{L}*)${E}`);
+/** The request is about something leaving this PC, or too short to tell ("Yes, do it"). In doubt it is. */
+export function aboutSending(texts: readonly string[]): boolean {
+  return texts.some((t) => ABOUT_SENDING.test(t)) || /^\s*(?:yes|yep|yeah|sure|ok(?:ay)?|alright|please\s+do|go\s+(?:ahead|on)|do\s+(?:it|that)|ja|klar|gerne)(?!\p{L})/iu.test(texts[0] ?? '') || (texts[0] ?? '').trim().split(/\s+/).length <= 4;
+}
 
 function provedBy(claim: Claim, proved: readonly LeftThisPc[]): boolean {
   const ways = claim.act === 'send' && claim.channel ? [claim.channel] : PROOF[claim.act];
@@ -189,8 +200,8 @@ export function actedOutsideUnproved(call: { tool: string; status?: string; resu
   return !(v?.ok && v.coversObjective !== false && v.left?.length);
 }
 
-export function withholdOutwardClaims(reply: string, facts: OutwardFacts): { text: string; withheld: Array<{ kind: string; claim: string }> } {
-  const withheld: Array<{ kind: string; claim: string }> = [];
+export function withholdOutwardClaims(reply: string, facts: OutwardFacts): { text: string; withheld: Array<{ kind: string; claim: string; /** What stands there now. */ instead: string; /** Names a mail or a phone: a claim of sending beyond doubt. */ plain: boolean }> } {
+  const withheld: Array<{ kind: string; claim: string; instead: string; plain: boolean }> = []; const unasked = facts.asked === false && !facts.attempted;
   const ordered = facts.textAsked !== undefined && re(String.raw`${B}(?:that|dass|saying|telling|have|has|habe|hat|been|wurde)${E}[^.!?]*${B}(?:${ANY_EN}|${ANY_DE})${E}`).test(facts.textAsked);
   if (ordered) return { text: reply, withheld };
   const lines = reply.split('\n'); const letter = letterLines(lines); let fence = false; const told = new Set<string>();
@@ -201,12 +212,15 @@ export function withholdOutwardClaims(reply: string, facts: OutwardFacts): { tex
     const kept = line.split(/(?<!\b(?:e\.g|i\.e|etc|vs|approx|z\.\s?B|Nr|Dr|Mr|Mrs)\.)(?<!\b\d{1,2}\.)(?<=[.!?])\s+/i).map((sentence) => {
       const claim = claimIn(sentence, facts);
       if (!claim || provedBy(claim, facts.proved)) return sentence;
-      changed = true; withheld.push({ kind: 'outward', claim: sentence.replace(/\s+/g, ' ').trim().slice(0, 160) });
+      changed = true;
       const german = re(String.raw`${B}(?:ich|die|der|das|den|deine?|wurden?|ist|sind|hat|und|erledigt)${E}`).test(sentence) && !re(String.raw`${B}(?:the|has|have|is|your|and|been)${E}`).test(sentence);
       const plain = instead(claim.act, german, facts.attempted); const first = stillTrue(sentence, facts);
-      if (told.has(plain)) return first ?? ''; told.add(plain); return first ? `${first} ${plain}` : plain;
+      const said = unasked || told.has(plain) ? first ?? '' : first ? `${first} ${plain}` : plain;
+      told.add(plain); withheld.push({ kind: 'outward', claim: sentence.replace(/\s+/g, ' ').trim().slice(0, 600), instead: said, plain: claim.channel !== null });
+      return said;
     });
     return changed ? kept.filter(Boolean).join(' ') : line;
   });
+  if (unasked && !out.join('').trim()) return withholdOutwardClaims(reply, { ...facts, asked: true }); // nothing else was said: then the truth is said
   return withheld.length ? { text: out.join('\n'), withheld } : { text: reply, withheld };
 }

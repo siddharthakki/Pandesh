@@ -51,6 +51,4 @@ export function announcesNextStep(tail: string): boolean {
 /** Asking these specialists is looking something up: they only read and report. */
 export const asksAReader = (tool: string, args: unknown): boolean => tool === 'delegate_to_agent' && /^(?:research|reviewer)$/.test(String((args as { agent?: unknown } | null)?.agent ?? ''));
 
-export const LOOKUP_ONLY_PUSH = 'Your reply says that you will do something next, and nothing runs after it ends. Their message reads as a question or a remark, not as an order, so create, change, run, open and send nothing. If looking something up completes the answer, do it now. Then give the complete answer to their message in the chat, without announcing further steps; you may offer one as a question.';
-export const NO_FILE_WANTED_PUSH = (files: string) => `File check by Pandesh: your reply says ${files} exists, but it does not, and the person did not ask for a file. Create none. Give the answer to their message in the chat, complete, and without saying that a file was made.`;
 export const NOT_ASKED_REFUSAL = 'NOT DONE (refused by Pandesh Core): the message of the person reads as a question or a remark, not as an order to create, change, run, open or send something. Answer it in the chat; you may offer this as a question.';

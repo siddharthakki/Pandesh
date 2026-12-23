@@ -27,6 +27,7 @@ import { moveFollowsRule, sortFor, type PlainSort } from './sortRule';
 import type { JudgedTurn } from './turnOutcome';
 import { isConsequentialTool } from './turnOutcome';
 import { wordsForScope } from './personsLines';
+import type { TurnStatus } from '../shared/receiptView';
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 
@@ -68,7 +69,12 @@ export interface TurnEvidence {
   deliverables?: { expected: string[]; present: string[]; missing: string[] };
   /** Content fingerprint of each file the turn created or changed, taken when the receipt was built (review R.115). */
   fileHashes?: Record<string, { sha256: string; size: number }>;
+  /** Steps of the turn's plan that are not done. */
   unfinished: string[];
+  /** judgeTurn's short cause; read as `cause` of the receipt. */
+  cause?: string;
+  /** What is said about the turn beside its answer (receiptView withStatus). */
+  status?: TurnStatus;
   model?: string;
   provider?: string;
   durationMs?: number;
@@ -362,6 +368,8 @@ export function stateOf(judgedState: string, dims: ReceiptDimensions): ReceiptSt
 }
 
 export interface BuildReceiptInput {
+  /** The open steps of the turn's plan. */
+  unfinished?: readonly string[];
   db: CoreDatabase;
   attemptId: string;
   requestId: string | null;
@@ -406,6 +414,8 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   const evidence = collectTurnEvidence(input.db, input.attemptId, {
     objective: input.objective ?? input.requestText.slice(0, 500),
     ...(input.deliverables ? { deliverables: input.deliverables } : {}),
+    unfinished: [...(input.unfinished ?? [])],
+    cause: input.judged.cause,
     ...(input.model ? { model: input.model } : {}),
     ...(input.provider ? { provider: input.provider } : {}),
     ...(input.durationMs !== undefined ? { durationMs: input.durationMs } : {}),
@@ -495,9 +505,10 @@ export function getTurnReceipt(db: CoreDatabase, attemptId: string): (TurnReceip
     'SELECT attemptId, requestId, conversationId, messageId, state, dimensionsJson, evidenceJson, schemaVersion, judgedAt FROM attempt_receipts WHERE attemptId = ?', [attemptId]);
   if (!row) return null;
   const dimensions = parseJson<ReceiptDimensions>(row.dimensionsJson, {} as ReceiptDimensions);
+  const evidence = parseJson<TurnEvidence>(row.evidenceJson, {} as TurnEvidence);
   return {
     schemaVersion: row.schemaVersion, attemptId: row.attemptId, requestId: row.requestId, conversationId: row.conversationId, messageId: row.messageId,
-    state: row.state, judgedState: '', cause: '', reason: dimensions.completion?.reason ?? '', dimensions, evidence: parseJson<TurnEvidence>(row.evidenceJson, {} as TurnEvidence), judgedAt: row.judgedAt,
+    state: row.state, judgedState: '', cause: evidence.cause ?? '', reason: dimensions.completion?.reason ?? '', dimensions, evidence, judgedAt: row.judgedAt,
   };
 }
 
