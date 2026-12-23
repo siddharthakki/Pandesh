@@ -40,7 +40,8 @@ describe('a turn in which nothing was to be sent', () => {
   it('but a mail stays one', () => { expect(run('I sent the mail to Anna from your desktop, by email to the folder list.').withheld).toHaveLength(1); });
   it('a sentence without proof is left out, no other is put there, and the record keeps it', () => {
     const r = run("I've designed a new look for your page! I have emailed it to Anna.", { asked: false });
-    expect(r.text).toBe("I've designed a new look for your page!"); expect(r.withheld).toEqual([{ kind: 'outward', claim: 'I have emailed it to Anna.', instead: '' }]);
+    expect(r.text).toBe("I've designed a new look for your page!"); expect(r.withheld).toEqual([{ kind: 'outward', claim: 'I have emailed it to Anna.', instead: '', plain: true }]);
+    expect(run('The page is new. I have shared it with Ben.', { asked: false }).withheld).toMatchObject([{ plain: false }]);
     expect(run('Sent!', { asked: false }).text).toMatch(/I have not sent it/);
     expect(run('It is done. I have emailed it to Anna.', { asked: false, attempted: true }).text).toMatch(/cannot confirm/);
   });

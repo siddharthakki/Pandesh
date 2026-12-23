@@ -200,8 +200,8 @@ export function actedOutsideUnproved(call: { tool: string; status?: string; resu
   return !(v?.ok && v.coversObjective !== false && v.left?.length);
 }
 
-export function withholdOutwardClaims(reply: string, facts: OutwardFacts): { text: string; withheld: Array<{ kind: string; claim: string; /** What stands there now. */ instead: string }> } {
-  const withheld: Array<{ kind: string; claim: string; instead: string }> = []; const unasked = facts.asked === false && !facts.attempted;
+export function withholdOutwardClaims(reply: string, facts: OutwardFacts): { text: string; withheld: Array<{ kind: string; claim: string; /** What stands there now. */ instead: string; /** Names a mail or a phone: a claim of sending beyond doubt. */ plain: boolean }> } {
+  const withheld: Array<{ kind: string; claim: string; instead: string; plain: boolean }> = []; const unasked = facts.asked === false && !facts.attempted;
   const ordered = facts.textAsked !== undefined && re(String.raw`${B}(?:that|dass|saying|telling|have|has|habe|hat|been|wurde)${E}[^.!?]*${B}(?:${ANY_EN}|${ANY_DE})${E}`).test(facts.textAsked);
   if (ordered) return { text: reply, withheld };
   const lines = reply.split('\n'); const letter = letterLines(lines); let fence = false; const told = new Set<string>();
@@ -216,7 +216,7 @@ export function withholdOutwardClaims(reply: string, facts: OutwardFacts): { tex
       const german = re(String.raw`${B}(?:ich|die|der|das|den|deine?|wurden?|ist|sind|hat|und|erledigt)${E}`).test(sentence) && !re(String.raw`${B}(?:the|has|have|is|your|and|been)${E}`).test(sentence);
       const plain = instead(claim.act, german, facts.attempted); const first = stillTrue(sentence, facts);
       const said = unasked || told.has(plain) ? first ?? '' : first ? `${first} ${plain}` : plain;
-      told.add(plain); withheld.push({ kind: 'outward', claim: sentence.replace(/\s+/g, ' ').trim().slice(0, 600), instead: said });
+      told.add(plain); withheld.push({ kind: 'outward', claim: sentence.replace(/\s+/g, ' ').trim().slice(0, 600), instead: said, plain: claim.channel !== null });
       return said;
     });
     return changed ? kept.filter(Boolean).join(' ') : line;
