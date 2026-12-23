@@ -161,7 +161,7 @@ describe('Build 240: "Note:" vs "Remember", and blocked-memory wording', () => {
     expect(notes()).toEqual([]);
     expect(t.meta('memory_secret_refused')).toHaveLength(1);
     expect(t.reply).toMatch(/looks like a secret/);
-    expect(t.meta('announced_step_continued')).toEqual([]); // the refusal is a decline, not advice to be continued
+    expect(t.meta('completion_gate_round')).toEqual([]); // the refusal is a decline, not advice to be continued
     expect(t.reply).not.toMatch(/the reply only describes it/);
   });
 

@@ -60,7 +60,7 @@ describe('a file that must not be replaced', () => {
       { tool: { name: 'write_file', args: { filePath: 'plan.txt', content: 'Plan for March' } } },
     ], (ws) => { fs.writeFileSync(path.join(ws, 'plan-2.txt'), 'Plan for March'); return `done: save as plan-2.txt\nSaved on disk by the app: ${path.join(ws, 'plan-2.txt')}`; });
     const t = await h!.run('Open Notepad++, write "Plan for March" and save it as plan.txt. If that name is taken, do not replace the old file; save it as plan-2.txt instead.');
-    expect(t.events.some((e) => e.eventType === 'deliverables_missing')).toBe(false);
+    expect(t.events.some((e) => e.eventType === 'completion_gate_round')).toBe(false);
     expect(t.reply).not.toMatch(/PARTLY DONE|missing/i);
     expect(fs.readFileSync(path.join(h!.workspace, 'plan.txt'), 'utf8')).toBe('old plan');
   }, 60_000);

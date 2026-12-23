@@ -28,7 +28,7 @@ let previousUrl: string | undefined;
 let Engine: typeof import('../runtime/piAgentEngine').PiAgentEngine;
 let script: (call: ScriptedModelCall) => ScriptedReply = () => ({ text: '' });
 
-const CONTINUE = /the request asks you to do something, and no tool has done it/;
+const CONTINUE = /Check by Pandesh: the request is not finished/;
 const tz = hostTimeZone();
 const tomorrow = () => (resolveTimeExpression('tomorrow', Date.now(), tz) as { date: string }).date;
 
@@ -77,8 +77,8 @@ describe('verified completion: whole turns', () => {
   it('A1: a reminder request answered with Clock-app steps, also after the one continuation, is NOT DONE (failed)', async () => {
     script = () => ({ text: ADVICE });
     const t = await turn('Could you remind me tomorrow at 09:00 to call the dentist?');
-    const continued = t.meta('announced_step_continued');
-    expect(continued.map((m) => m.reason)).toEqual(['advice_instead_of_action']);
+    const continued = t.meta('completion_gate_round');
+    expect(continued.flatMap((m) => m.reasons)).toEqual(['advice_instead_of_action']);
     expect(model.calls.filter((c) => CONTINUE.test(lastUserText(c) + JSON.stringify(c.messages[c.messages.length - 1]?.content ?? ''))).length).toBe(1);
     expect(t.reply.startsWith('**NOT DONE**')).toBe(true);
     expect(t.outcome).toMatchObject({ state: 'failed', cause: 'advice_instead_of_action', passed: false });
@@ -93,7 +93,7 @@ describe('verified completion: whole turns', () => {
       return { text: ADVICE };
     };
     const t = await turn('Could you remind me tomorrow at 09:00 to call the dentist?');
-    expect(t.meta('announced_step_continued').map((m) => m.reason)).toEqual(['advice_instead_of_action']);
+    expect(t.meta('completion_gate_round').flatMap((m) => m.reasons)).toEqual(['advice_instead_of_action']);
     expect(t.outcome).toMatchObject({ state: 'verified', passed: true });
     expect((t.outcome.checks as Array<{ name: string; ok: boolean }>).find((c) => c.name === 'time_as_requested')?.ok).toBe(true);
     expect(t.reply).not.toMatch(/NOT DONE/);
@@ -103,7 +103,7 @@ describe('verified completion: whole turns', () => {
     script = () => ({ text: ADVICE });
     const t = await turn('How do I set a reminder in Windows 11?');
     expect(model.calls.length).toBe(1);
-    expect(t.meta('announced_step_continued')).toEqual([]);
+    expect(t.meta('completion_gate_round')).toEqual([]);
     expect(t.outcome).toMatchObject({ state: 'answered', passed: true });
     expect(t.reply).not.toMatch(/NOT DONE/);
   });
@@ -213,7 +213,7 @@ describe('verified completion: whole turns', () => {
     } };
     const t = await turn(OPEN, undefined, bridge);
     expect(t.meta('capability_card_not_approved')[0]).toMatchObject({ reason: 'declined' });
-    expect(t.meta('announced_step_continued')).toEqual([]);
+    expect(t.meta('completion_gate_round')).toEqual([]);
     expect(permissionBlockOf(db, t.attemptId)).toBe('you declined the approval');
     expect(t.outcome.state).not.toBe('answered');
   });

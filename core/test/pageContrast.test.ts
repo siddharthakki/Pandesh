@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { contrastOf, hardToReadIn, hardToReadLine, seenColours, unreadableTexts, type TextOnPage } from '../runtime/pageContrast';
 import { formatWebArtifactReport, passesBuildCheck, worksInOwnLook, type WebArtifactReport } from '../runtime/webArtifactCheck';
-import { nextRoundPrompt } from '../runtime/webCheckRounds';
+import { pageFinding } from '../runtime/webCheckRounds';
 import { createBrowserCapabilityAdapter } from '../runtime/browserCapability';
 import { writeDesign } from '../runtime/workshopDesignWriter';
 import { createPiHarness, fakeCapability, ok, OFFER_FAKE_TOOLS, sequence, type PiHarness, type ScriptStep } from './support/piHarness';
@@ -40,7 +40,7 @@ describe('the report', () => {
   });
   it('"do not rewrite the page" leaves room for the colours', () => {
     const open = { ...report, passed: false, checks: [{ name: 'starts', passed: false, detail: 'x' }] };
-    const prompt = (r: WebArtifactReport) => nextRoundPrompt([{ text: formatWebArtifactReport(r), report: r, checks: [] }]);
+    const prompt = (r: WebArtifactReport) => pageFinding([{ text: formatWebArtifactReport(r), report: r, checks: [] }]);
     expect(prompt(open)).toMatch(/Do not rewrite the page for them; change in it only the colours/);
     expect(prompt({ ...open, unreadable: [] })).toMatch(/Do not rewrite the page for them\. /);
   });
@@ -85,7 +85,7 @@ describe('a whole turn', () => {
       script: sequence([OFFER_FAKE_TOOLS, { tool: { name: 'write_file', args: { filePath: 'game.html', content: GAME } } }, verify, { text: 'The game is in game.html.' }, ...steps].map(note), note({ text: 'The game is in game.html.' })),
     });
     const t = await h.run('Build me a small game with a start button in game.html');
-    return { t, sent: t.events.filter((e) => e.eventType === 'unreadable_text_sent_back').length, told: seen.filter((s) => s.includes('measured its colours')).length };
+    return { t, sent: t.events.filter((e) => e.eventType === 'completion_gate_round' && (e.metadata as { findings: string[] }).findings.includes('text_unreadable')).length, told: seen.filter((s) => s.includes('Text on the page cannot be read')).length };
   };
   const repair = { tool: { name: 'write_file', args: { filePath: 'game.html', find: 'color:#fff', replace: 'color:#222' } } };
   it('goes back once although the page passed, and nothing is said when it is right then', async () => {

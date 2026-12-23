@@ -84,11 +84,6 @@ export function hardToReadIn(report: string): string {
   return report.split('\n').find((l) => l.startsWith(SAYS)) ?? '';
 }
 
-/** What the model is asked once about pages that otherwise need nothing. */
-export function readablePrompt(pages: Array<{ file: string; line: string }>): string {
-  return `Pandesh opened what you built and measured its colours:\n${pages.map((p) => `${p.file}\n${p.line}`).join('\n')}\n\nChange only these colours in the file (edit_file), so that the text can be read; leave everything else as it is. If the user asked for exactly these colours, or a text is hidden on purpose until it is uncovered, leave it. Then give the final answer again.`;
-}
-
 /** Runs in the page, in one go: it scrolls to what is out of view and back before anything is drawn or told. */
 export const READ_TEXTS = `(() => {
   const pen = new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });

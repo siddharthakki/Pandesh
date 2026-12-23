@@ -113,7 +113,7 @@ describe('a schedule request in one whole turn', () => {
       ], ws);
       expect(again.length).toBeGreaterThan(0);
       expect(String((lastTurn as { reply?: string } | null)?.reply ?? '')).not.toMatch(/PARTLY DONE|Partly done|still missing/i);
-      expect(model.calls.some((c) => /Deliverable check by Pandesh/.test(JSON.stringify(c)))).toBe(false);
+      expect(model.calls.some((c) => /Check by Pandesh: the request is not finished/.test(JSON.stringify(c)))).toBe(false);
       expect(fs.existsSync(path.join(ws, 'notes', 'sched-once-test-v.txt'))).toBe(false);
     } finally { fs.rmSync(ws, { recursive: true, force: true }); }
   });

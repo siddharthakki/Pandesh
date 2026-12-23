@@ -515,7 +515,7 @@ export async function checkWebArtifact(input: {
     } catch { screenshotPath = undefined; }
 
     const reaction = reactionOf({ kinds: listens.kinds.size || (hasKeys ? 1 : 0), outOfSight: listens.outOfSight, controls: order.length, still: still && keyboard !== 'animates', reacted });
-    const passed = passesBuildCheck({ loadErrors, reaction, checks });
+    const passed = passesBuildCheck({ loadErrors, reaction, checks, deadControls, quietControls, stubSigns: signs, unreadChecks: input.unreadChecks ?? 0 });
     return {
       file: relativePath,
       passed,
@@ -581,8 +581,17 @@ export function reactionOf(seen: { /** How many kinds of input it listens for. *
  * behaviour check at all the requested features are not verified. Since 2026-12-23 one thing in Pandesh's own look decides too:
  * a page that listens for input and answers to none.
  */
-export function passesBuildCheck(r: Pick<WebArtifactReport, 'loadErrors' | 'reaction' | 'checks'>): boolean {
+export function passesBuildCheck(r: Pick<WebArtifactReport, 'loadErrors' | 'reaction' | 'checks'> & Partial<WebArtifactReport>): boolean {
+  if (nothingToOperate(r)) return true;
   return r.loadErrors.length === 0 && r.reaction !== 'none' && r.checks.length > 0 && r.checks.every((c) => c.passed);
+}
+
+/**
+ * A page to read: it listens for nothing, has no dead button, and opened without an error. There is no behaviour to check. Until
+ * 2026-12-23 a changed phone number on such a page went back to the model for checks and was then called "not working yet".
+ */
+function nothingToOperate(r: Pick<WebArtifactReport, 'loadErrors' | 'reaction' | 'checks'> & Partial<WebArtifactReport>): boolean {
+  return !r.loadErrors.length && r.reaction === 'static' && !r.checks.length && r.deadControls?.length === 0 && r.quietControls?.length === 0 && r.stubSigns?.length === 0 && !r.unreadChecks;
 }
 
 /** Pandesh's own look found nothing wrong: no error, it answers input, no dead control, no stand-in. Says nothing about features. */
@@ -612,7 +621,8 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
   for (const c of r.checks) lines.push(`- Check "${c.name}": ${c.passed ? 'passed' : `FAILED — ${c.detail}`}`);
   if (r.unreadChecks) lines.push(`- ${r.unreadChecks} check(s) could not be read. A check is {name, steps: [{action, locator}], expect: [{locator, textIncludes}]}.`);
   if (!r.passed && r.elements.length && (r.unreadChecks || r.checks.some((c) => !c.passed))) lines.push(`- What a check can point to on this page (css): ${r.elements.join(' | ')}`);
-  if (!r.checks.length && !r.unreadChecks) lines.push('- No behaviour checks were given: only the floor above was checked, so the requested features themselves are NOT verified.');
+  if (nothingToOperate(r)) lines.push('- A page to read: there is nothing on it to operate, so no behaviour was checked.');
+  else if (!r.checks.length && !r.unreadChecks) lines.push('- No behaviour checks were given: only the floor above was checked, so the requested features themselves are NOT verified.');
   if (r.screenshotPath) lines.push(`- Screenshot: ${r.screenshotPath}`);
   return lines.join('\n');
 }

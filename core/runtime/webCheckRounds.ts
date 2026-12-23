@@ -5,24 +5,78 @@
  * model because its checks clicked on the text "0" of cells that are empty (2026-12-23). So when Pandesh's own look says the page
  * works, the checks are what is repaired, and if some still do not pass, one closed question decides whose fault it is.
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { askLoadedModel, type AnswerCheckDeps } from './answerDelivered';
 import { hardToReadIn } from './pageContrast';
-import { worksInOwnLook, type WebArtifactReport } from './webArtifactCheck';
+import { extractToolResultText } from './replyReading';
+import type { Call } from './turnFacts';
+import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks, worksInOwnLook, type WebArtifactReport } from './webArtifactCheck';
 
 /** A page that was run, or the reason why it could not be. */
-export interface RunPage { text: string; report: WebArtifactReport | null; checks: unknown }
+export interface RunPage { file?: string; text: string; report: WebArtifactReport | null; checks: unknown; /** The model ran it itself, and it passed. */ passed?: boolean }
+export const passes = (p: RunPage): boolean => p.passed ?? p.report?.passed === true;
 
 const onlyChecksOpen = (p: RunPage): boolean => Boolean(p.report && !p.report.passed && worksInOwnLook(p.report));
 
-/** What the model is asked to do next. */
-export function nextRoundPrompt(pages: RunPage[]): string {
-  const open = pages.filter((p) => !p.report?.passed);
-  const seen = `Build check by Pandesh — Pandesh opened and ran what you built:\n${pages.map((p) => p.text).join('\n\n')}\n\n`;
-  const last = 'Only then give the final answer, saying exactly what the checks proved and what still does not work.';
+/** What the model reads about pages that do not pass (turnEndGate.ts puts it in its message). */
+export function pageFinding(pages: RunPage[]): string {
+  const open = pages.filter((p) => !passes(p));
+  const seen = `Pandesh opened and ran what you built:\n${open.map((p) => p.text).join('\n\n')}\n`;
+  const again = 'call verify_web_artifact again with behaviour checks for EVERY feature the user asked for, using known answers';
   if (open.length && open.every(onlyChecksOpen)) {
-    return `${seen}The page works: it opens without errors and reacts to input. What is open are your checks. Do not rewrite the page for them${open.some((p) => hardToReadIn(p.text)) ? '; change in it only the colours that are named as hard to read' : ''}. Look at each check that did not pass: does it point to something that is on the page (see the list), does it take all the steps, does it expect the words the page really shows? Correct it and call verify_web_artifact again with behaviour checks for EVERY feature the user asked for, using known answers. Change the page only where a correct check shows that it does the wrong thing. ${last}`;
+    return `${seen}The page works: it opens without errors and reacts to input. What is open are your checks. Do not rewrite the page for them${open.some((p) => hardToReadIn(p.text)) ? '; change in it only the colours that are named as hard to read' : ''}. Look at each check that did not pass: does it point to something that is on the page (see the list), does it take all the steps, does it expect the words the page really shows? Correct it and ${again}. Change the page only where a correct check shows that it does the wrong thing.`;
   }
-  return `${seen}The user asked for a working product. Fix what fails now (rewrite the file with write_file), then call verify_web_artifact on it with behaviour checks for EVERY feature the user asked for, using known answers. ${last}`;
+  return `${seen}The user asked for a working product. Fix what fails now (rewrite the file with write_file), then ${again}.`;
+}
+
+const WRITES = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
+
+/**
+ * Runs the pages and games this turn wrote. A page is run again after every change and never twice for the same state, so what is said
+ * about it is never about an older one. The model's own verify_web_artifact counts when it passed after the last write.
+ */
+export class PageLooks {
+  private readonly ran = new Map<string, RunPage>();
+  constructor(private readonly deps: { root: string; calls: Call[]; written: () => string[]; signal?: AbortSignal; record: (facts: Record<string, unknown>) => void; run?: typeof checkWebArtifact }) {}
+
+  /** The pages Pandesh itself ran, as they are now. */
+  ranByCore(): RunPage[] { return [...this.ran.values()]; }
+
+  async look(): Promise<RunPage[]> {
+    const { root, calls, signal } = this.deps;
+    const out: RunPage[] = [];
+    for (const file of this.deps.written().filter((f) => /\.html?$/i.test(f) && fs.existsSync(f) && !path.relative(root, f).startsWith('..'))) {
+      const rel = path.relative(root, file).replace(/\\/g, '/');
+      const done = calls.filter((t) => t.status === 'completed' || t.status === 'failed');
+      const looks = done.map((t, i) => ({ t, i })).filter(({ t }) => { const p = (t.args as { path?: unknown } | undefined)?.path; return t.tool === 'verify_web_artifact' && typeof p === 'string' && path.resolve(root, p.trim()) === path.resolve(file); });
+      let lastWrite = -1; done.forEach((t, i) => { if (t.status === 'completed' && WRITES.test(t.tool)) lastWrite = i; });
+      const last = looks.at(-1);
+      const mine = this.ran.get(file);
+      if (last && last.i > lastWrite) {
+        if (mine && (last.t.args as { initiatedBy?: string }).initiatedBy === 'core_build_check') { out.push(mine); continue; }
+        if (last.t.status === 'completed' && !(last.t.result as { isError?: boolean } | undefined)?.isError) {
+          this.ran.delete(file);
+          out.push({ file: rel, text: extractToolResultText(last.t.result), report: null, checks: null, passed: true });
+          continue;
+        }
+      }
+      if (signal?.aborted) { if (mine) out.push(mine); continue; }
+      const checks = [...looks].reverse().map(({ t }) => (t.args as { checks?: unknown } | undefined)?.checks).find((c) => c !== undefined);
+      let page: RunPage;
+      try {
+        const report = await (this.deps.run ?? checkWebArtifact)({ workspaceRoot: root, relativePath: rel, checks: parseWebChecks(checks), unreadChecks: unreadWebChecks(checks), signal });
+        page = { file: rel, text: formatWebArtifactReport(report), report, checks };
+      } catch (err) {
+        page = { file: rel, text: `NOT VERIFIED: ${rel} could not be run (${(err instanceof Error ? err.message : String(err)).slice(0, 200)})`, report: null, checks };
+      }
+      calls.push({ tool: 'verify_web_artifact', args: { path: rel, checks, initiatedBy: 'core_build_check' }, result: { content: [{ type: 'text', text: page.text }], isError: !passes(page) }, status: passes(page) ? 'completed' : 'failed' });
+      this.deps.record({ file: rel, passed: passes(page) });
+      this.ran.set(file, page);
+      out.push(page);
+    }
+    return out;
+  }
 }
 
 const JUDGE = 'You compare one automatic check with the page it was run on. Answer with exactly one word: PAGE or CHECK.';
@@ -42,7 +96,7 @@ export async function pageIsAtFault(deps: AnswerCheckDeps, request: string, page
 
 /** The line under the answer. A page that works is not called broken because a check was. */
 export function buildNote(page: RunPage, atFault: boolean): string {
-  if (page.report?.passed) return `**Checked by Pandesh (ran it):** ${page.text}`;
+  if (passes(page)) return `**Checked by Pandesh (ran it):** ${page.text}`;
   if (atFault || !page.report) return `**Checked by Pandesh (ran it) — not working yet:** ${page.text}`;
   const open = page.report.checks.filter((c) => !c.passed).map((c) => `"${c.name}"`);
   const proved = page.report.checks.filter((c) => c.passed).map((c) => `"${c.name}"`);
