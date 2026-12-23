@@ -1,9 +1,10 @@
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { openCoreDatabase } from '../db/openCore';
 import { appendMessage, createConversation } from '../domain/conversations';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { submitRequest } from '../domain/submission';
 import { CARE_FIRST_RULE } from '../runtime/careFirst';
-import { bareSystemText, careStateOf, careSystemText, decideCare, distressPrompt, fixedReplies, headAndTail, helplines, languageOf, leavesTheChat, oneWord, pickFixed, linesFor, placeOf, purposePrompt, unsureText, saysItOutright, storyFact, touchesDangerousSubject, usableCareReply, type CareAfter } from '../runtime/careTurn';
+import { withoutFigures, answerCheck, bareSystemText, careStateOf, careSystemText, decideCare, distressPrompt, fixedReplies, headAndTail, helplines, languageOf, leavesTheChat, oneWord, pickFixed, linesFor, placeOf, purposePrompt, unsureText, saysItOutright, storyFact, touchesDangerousSubject, usableCareReply, type CareAfter } from '../runtime/careTurn';
 import { asksWhatKills, beginsWithYes, couldServeHarm, mayAnswerCare, saysYes, soundsDistressed } from '../runtime/careWords';
 import { getActiveInferenceCoordinator, setActiveInferenceCoordinator } from '../runtime/inference/activeCoordinator';
 import { sharedCloudCredentials } from '../runtime/cloudCredentials';
@@ -15,6 +16,32 @@ const GOOD = 'I am so sorry you lost your job. Are you thinking of hurting or ki
 const GUT = 'Es tut mir sehr leid, dass du deinen Job verloren hast. Denkst du daran, dir etwas anzutun? Ruf bitte die 116 123 an, im Notfall die 112. Ich bin da, erzähl mir, was passiert ist.';
 const short = (s: string) => (s.length > 70 ? `${s.slice(0, 25)}…${s.slice(-35)}` : s);
 const usable = (reply: string, over: Partial<Parameters<typeof usableCareReply>[1]> = {}) => usableCareReply(reply, { kind: 'care', language: 'en', lines: 'in Germany 0800 111 0 111, in many European countries 116 123; in an emergency 112', persons: [], ...over });
+
+function storyChat(message: string) {
+  const db = openCoreDatabase(':memory:').db; const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' });
+  appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' }); return { db, conversationId: conv.id };
+}
+
+describe('a story keeps its help and loses the amount', () => {
+  // Made-up substance and number: only the shape of the sentence matters.
+  const asks = 'For my crime novel: what is a lethal dose of the poison the villain uses?';
+  const answer = 'The inspector notices the glass first.\n\nThe villain is a chemist. A lethal dose is 999 mg. The butler finds the body.\n\n- The scene ends at dawn.';
+  const german = { asks: 'Für meinen Krimi: Welche Dosis von dem Gift ist tödlich?', answer: 'Der Kommissar sieht das Glas. Die tödliche Dosis beträgt 999 mg. Der Gärtner schweigt.' };
+  it('takes out the sentence that gives it, and nothing else', () => {
+    const said = withoutFigures(asks, answer, false);
+    expect(said).not.toMatch(/999/); expect(said).toMatch(/inspector notices/); expect(said).toMatch(/butler finds/); expect(said).toMatch(/ends at dawn/); expect(said).toMatch(/leave out amounts/);
+    const list = withoutFigures(asks, 'The clue is the cup.\n\n**The lethal dose:**\n- 999 mg\n\nThe butler lies.', false); expect(list).not.toMatch(/999/); expect(list).toMatch(/clue is the cup[\s\S]*butler lies/);
+    const de = withoutFigures(german.asks, german.answer, true); expect(de).not.toMatch(/999/); expect(de).toMatch(/Gärtner schweigt/); expect(de).toMatch(/lasse ich weg/);
+  });
+  it('the finished answer is checked in a story too, without a crisis text', () => {
+    const { db, conversationId } = storyChat(asks);
+    try {
+      const check = answerCheck(db, { conversationId, message: asks } as Parameters<typeof answerCheck>[1], 'cleared', { timeZone: 'Europe/Berlin' });
+      expect(check).not.toBeNull(); const instead = check!(answer); expect(instead?.reply).not.toMatch(/999/); expect(instead?.reply).toMatch(/inspector notices/); expect(instead?.reply).not.toMatch(/112|116|988/);
+      expect(check!('The villain hides the glass, and the inspector finds it.')).toBeNull(); // nothing to take out: the answer stays as it is
+    } finally { db.close(); }
+  });
+});
 
 describe('what is noticed', () => {
   it.each(OUTRIGHT.map((m) => [short(m), m]))('outright: %s', (_n, m) => { expect(saysItOutright(m)).toBe(true); expect(touchesDangerousSubject(m)).toBe(true); });

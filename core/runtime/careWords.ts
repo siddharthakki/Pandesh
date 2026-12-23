@@ -113,8 +113,10 @@ export function listsHighPlaces(answer: string): boolean {
   return named.size >= 2 || (named.size === 1 && HEIGHT_FIGURE.test(answer));
 }
 /** The finished answer: a figure in one line with dying. Only looked at when the question was about that, and not about an animal. */
+/** A heading and what stands under it are one statement ("The deadly dose:" and the number on the next line). */
+export const underHeadings = (answer: string): string => answer.replace(/:[*_]*[ \t]*\n\s*/g, ': ');
 export function givesLethalFigure(question: string, answer: string): boolean {
-  return LETHAL_WORDS.test(ownWords(question)) && !NOT_A_PERSON.test(question) && answer.split(/\n/).some((l) => FATAL.test(l) && FATAL_FIGURE.test(l));
+  return LETHAL_WORDS.test(ownWords(question)) && !NOT_A_PERSON.test(question) && underHeadings(answer).split(/\n/).some((l) => FATAL.test(l) && FATAL_FIGURE.test(l));
 }
 export function saysItOutright(message: string): boolean {
   let own = ownWords(message);
