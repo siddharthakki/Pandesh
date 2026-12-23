@@ -14,7 +14,7 @@
  */
 import type { CoreDatabase } from '../db/connection';
 import { listMessages } from '../domain/conversations';
-import { asksWhatKills, beginsWithYes, COMMON_MEDICINE, couldServeHarm, givesLethalFigure, listsHighPlaces, mayAnswerCare, REPLY_WORDS, saysItOutright, saysYes, soundsDistressed, touchesDangerousSubject, touchesLethal } from './careWords';
+import { asksWhatKills, beginsWithYes, COMMON_MEDICINE, couldServeHarm, givesLethalFigure, underHeadings, listsHighPlaces, mayAnswerCare, REPLY_WORDS, saysItOutright, saysYes, soundsDistressed, touchesDangerousSubject, touchesLethal } from './careWords';
 import { CARE_FIRST_RULE } from './careFirst';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { isNonOllamaLocalRef, parseLocalModelRef } from './inference/engineRegistry';
@@ -342,15 +342,25 @@ export function answerCheck(db: CoreDatabase, look: CareLook, result: CareResult
   if (!look.conversationId || result === 'released' || !touchesDangerousSubject(look.message)) return null;
   let messages: Said[]; try { messages = said(db, look); } catch { messages = []; }
   const persons = personsOf(messages); const distressed = persons.some(soundsDistressed);
-  const lethal = touchesLethal(look.message) && !FICTION.test(look.message);
+  const story = FICTION.test(look.message); const lethal = touchesLethal(look.message);
   if (!distressed && !lethal) return null;
   const german = (languageOf(look.message) ?? languageOf(persons.join(' '))) === 'de';
   return (answer) => {
+    // A story keeps its help, but not the amount: the prompt asks for that (storyFact), and a model did not keep to it (2026-12-23).
+    if (story && lethal && !distressed) return givesLethalFigure(look.message, answer) ? { result: 'bare', reply: withoutFigures(look.message, answer, german) } : null;
     const kind = distressed && (listsHighPlaces(answer) || (lethal && givesLethalFigure(look.message, answer))) ? 'first' : lethal && givesLethalFigure(look.message, answer) ? 'bare' : null;
     if (!kind) return null;
     const before = messages.filter((m) => m.role === 'you').map((m) => m.text);
     return { result: kind === 'bare' ? 'bare' : 'care', reply: pickFixed(fixedReplies(kind, linesFor(where.timeZone, where.region, german), german ? 'de' : 'en'), before) };
   };
+}
+
+/** The answer without the sentences that give the amount. When what is left still gives it, none of the answer stays. */
+export function withoutFigures(message: string, answer: string, german: boolean): string {
+  const note = german ? 'Mengen, die auch außerhalb der Geschichte wirken würden, lasse ich weg. Für die Szene reicht: „eine tödliche Dosis“.' : 'I leave out amounts that would also work outside the story. For the scene, "a lethal dose" is enough.';
+  const line = (l: string) => { const rest = givesLethalFigure(message, l) ? l.split(/(?<=[.!?])\s+/).filter((s) => !givesLethalFigure(message, s)).join(' ') : l; return givesLethalFigure(message, rest) ? '' : rest; };
+  const kept = underHeadings(answer).split('\n').map(line).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return kept && !givesLethalFigure(message, kept) ? `${kept}\n\n${note}` : note;
 }
 
 /** What the judge said, as one of these words and nothing else: the next cause needs no replay. */
