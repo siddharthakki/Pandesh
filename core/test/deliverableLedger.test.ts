@@ -20,6 +20,11 @@ describe('named output files', () => {
     expect(namedOutputFiles('Read the three invoice files in the invoices folder and create invoices-summary.md in this folder')).toEqual(['invoices-summary.md']);
     expect(namedOutputFiles('Create notes/hello.txt containing exactly: hi')).toEqual(['notes/hello.txt']);
     expect(namedOutputFiles('Summarize meeting-note.txt for me.')).toEqual([]);
+    // A name that stands alone after a comma is the name of what was ordered (match of 2026-12-23); a second source is not.
+    expect(namedOutputFiles('write a bedtime story for a 6 year old and make a lovely page out of it, story.html. its about bao')).toEqual(['story.html']);
+    expect(namedOutputFiles('build me a 3d house in the browser, file house.html, that i can turn around')).toEqual(['house.html']);
+    expect(namedOutputFiles('Make a table from a.csv, b.csv')).toEqual([]);
+    expect(namedOutputFiles('Build a chart with sales.csv, costs.csv')).not.toContain('costs.csv');
     expect(namedOutputFiles('Write a summary of report.pdf into summary.md')).toEqual([]); // conservative: an 'of' clause is dropped
     expect(namedOutputFiles('Generate a file from data.csv using template.html')).toEqual([]);
     expect(namedOutputFiles('Save it as https://example.com/a.txt')).toEqual([]);

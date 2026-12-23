@@ -61,7 +61,19 @@ def op_new_scene(a):
         if m.users == 0: bpy.data.meshes.remove(m)
     return "empty scene"
 
+def gable_roof(s):
+    """A house roof: a prism with its ridge along x. Its origin is the middle of its underside, so it is put on the top of the walls."""
+    h = s / 2
+    me = bpy.data.meshes.new("Roof")
+    me.from_pydata([(-h, -h, 0), (h, -h, 0), (h, h, 0), (-h, h, 0), (-h, 0, h), (h, 0, h)], [], [(3, 2, 1, 0), (0, 1, 5, 4), (2, 3, 4, 5), (0, 4, 3), (1, 2, 5)])
+    me.update()
+    o = bpy.data.objects.new("Roof", me)
+    bpy.context.collection.objects.link(o)
+    activate(o)
+
 PRIMS = {
+    "roof": gable_roof,
+    "pyramid": lambda s: bpy.ops.mesh.primitive_cone_add(radius1=s / math.sqrt(2), depth=s, vertices=4, rotation=(0, 0, math.pi / 4)),
     "cube": lambda s: bpy.ops.mesh.primitive_cube_add(size=s),
     "sphere": lambda s: bpy.ops.mesh.primitive_uv_sphere_add(radius=s / 2, segments=48, ring_count=24),
     "uv_sphere": lambda s: bpy.ops.mesh.primitive_uv_sphere_add(radius=s / 2, segments=48, ring_count=24),

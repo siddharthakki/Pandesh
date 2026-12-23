@@ -23,10 +23,10 @@ export type InspectResult =
   | { ok: false; reason: string };
 
 /** What the picture is; it decides the instruction the model gets and what counts as a relevant answer. */
-export type VisionKind = 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' | 'ui_target';
+export type VisionKind = 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' | 'ui_target' | 'own_work';
 /** `signal`: the user's Stop. Aborting it ends the request to the local model at once; it is joined with the request's own timeout. */
 /** `not`: models that have looked at it already; another one is asked, or none (`model` of their answers). */
-export interface InspectArgs { path: string; question: string; kind?: VisionKind; signal?: AbortSignal; not?: readonly string[] }
+export interface InspectArgs { path: string; question: string; kind?: VisionKind; signal?: AbortSignal; not?: readonly string[]; /** Only the model that runs the turn: no second model is loaded for this look. */ onlyActive?: boolean }
 export type ImageInspector = (args: InspectArgs) => Promise<InspectResult>;
 
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -40,6 +40,7 @@ export const VISION_INSTRUCTIONS: Record<VisionKind, string> = {
   document: `You read a page of a document (a scan, a photo or a rendered page). Copy names, numbers, dates and amounts exactly as printed. ${ONLY_VISIBLE}`,
   video_frame: `You look at one frame taken from a video file. Describe what the frame shows (people, objects, setting, any text on screen). ${ONLY_VISIBLE}`,
   image: `You look at a picture file on this PC. Describe what it shows. ${ONLY_VISIBLE}`,
+  own_work: `You are the strict eye of a maker. You get an order and a picture of what was made for it. Compare them. Look for: things from the order that cannot be seen; parts that float, are cut off, stick out, overlap or stand in the wrong place; things that do not look like what they should be; a picture that is too dark, empty or plain. Judge the thing that was made, not the viewing angle. What an order asks for beyond this one view (movement, buttons, another time of day) cannot be judged here: leave it out. Name only what you really see. One fault per line, the worst first, at most 6 lines, each written as "- what is wrong -> what it should be". If nothing important is wrong, answer only: GOOD.`,
   ui_target: `You look at a screenshot of ONE application window (or a part of one) to find a control, an icon, a shape or a message in it, or to check what it shows, for the program that operates that window. Answer only with the JSON asked for. ${ONLY_VISIBLE} When the thing asked for is not visible, say so (found false) instead of pointing somewhere else.`,
 };
 
@@ -48,7 +49,7 @@ const DESKTOP_WORDS = /\b(?:taskbar|start menu|desktop (?:icons?|background|wall
 
 /** A reason the description is not about the picture it was asked about, or null when it fits. */
 export function irrelevantDescription(kind: VisionKind, text: string): string | null {
-  if (kind === 'screenshot' || kind === 'image' || kind === 'ui_target') return null;
+  if (kind === 'screenshot' || kind === 'image' || kind === 'ui_target' || kind === 'own_work') return null;
   if (DESKTOP_WORDS.test(text)) return `the description talks about a desktop or windows, which does not fit a ${kind === 'video_frame' ? 'video frame' : kind === 'document' ? 'document page' : kind === 'render' ? '3D render' : 'generated picture'}, so it is not used as evidence`;
   return null;
 }
@@ -80,7 +81,7 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
   const fetchFn = options.fetchFn ?? fetch;
   const timeout = options.timeoutMs ?? 180_000;
   const engineUrl = options.engineUrl ?? ((id: string) => getActiveEngineConfig().entries.find((e) => e.id === id)?.baseUrl ?? null);
-  return async ({ path: imagePath, question, kind = 'screenshot', signal: stopSignal, not }) => {
+  return async ({ path: imagePath, question, kind = 'screenshot', signal: stopSignal, not, onlyActive }) => {
     if (stopSignal?.aborted) return { ok: false, reason: 'stopped by the user before the picture was sent to the local model' };
     const abortable = (ms: number): AbortSignal => (stopSignal ? AbortSignal.any([AbortSignal.timeout(ms), stopSignal]) : AbortSignal.timeout(ms));
     let bytes: Buffer;
@@ -114,7 +115,8 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
               model, stream: false, max_tokens: 700, temperature: 0.1,
               // Pointing at a control is a quick look: with thinking on, Qwen4 took over a minute per answer and sometimes spent
               // its whole budget thinking (empty answer); without it, 1-2 s and closer points (measured 2026-12-14).
-              reasoning_effort: kind === 'ui_target' ? 'none' : 'low',
+              // The same for every other look (23 December 2026: "low" changes nothing on Strata; 1,300 of 700 allowed tokens were thought).
+              reasoning_effort: 'none',
               messages: [
                 { role: 'system', content: system },
                 { role: 'user', content: [{ type: 'text', text: question }, { type: 'image_url', image_url: { url: `data:${mime};base64,${bytes.toString('base64')}` } }] },
@@ -142,6 +144,7 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
     try { choice = chooseModel(await (options.snapshot ? options.snapshot() : snapshotModels({ baseUrl: root })), { vision: true, ...(not?.length ? { not } : {}) }); } catch (err) { return { ok: false, reason: `${engineNote}the local model server did not answer: ${err instanceof Error ? err.message : String(err)}` }; }
     if (choice.model === null) return { ok: false, reason: `${engineNote}${choice.why}; install or select one that can, for example a vision model in Ollama, to analyze pictures on this PC` };
     const model = choice.model;
+    if (onlyActive && (engineNote || active?.kind !== 'local' || active.name !== model)) return { ok: false, reason: `${engineNote}the model of this turn does not see pictures` };
     try {
       const res = await fetchFn(`${root}/api/chat`, {
         method: 'POST',

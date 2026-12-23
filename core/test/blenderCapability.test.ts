@@ -268,3 +268,21 @@ describe('mesh_edit keeps its action (Qwen4 run q12-s7)', () => {
     expect(r.ops[1].action).toBeUndefined();
   });
 });
+
+describe('orders as Qwen4 wrote them for a lighthouse (2026-12-24: nine refusals before one worked)', () => {
+  it('a lamp added as an object, glow given as a number, and a displaced mesh are what they mean', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([
+      { op: 'add_object', kind: 'point', name: 'LampLight', location: [0, 0, 5], energy: 800 }, { op: 'add_object', kind: 'camera', name: 'Cam', location: [9, -9, 4] },
+      { op: 'add_object', kind: 'roof', name: 'Roof', size: 3, location: [0, 0, 2] }, { op: 'mesh_edit', object: 'Roof', action: 'displace' },
+      { op: 'material', object: 'Roof', name: 'Lamp', color: '#ffcc66', emission: 5 }, { op: 'material', object: 'Roof', name: 'Red', color: 'red', emission: '#ff0000' }, { op: 'material', object: 'Roof', name: 'Dull', color: 'red', emission: 0 },
+    ]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.ops.map((o) => o.op)).toEqual(['light', 'camera', 'add_object', 'modifier', 'material', 'material', 'material']);
+    expect(r.ops[0]).toMatchObject({ kind: 'point', name: 'LampLight', energy: 800 });
+    expect(r.ops[3]).toMatchObject({ object: 'Roof', type: 'displace' });
+    expect(r.ops[4]).toMatchObject({ emission: '#ffcc66', emission_strength: 5 });
+    expect(r.ops[5]).toMatchObject({ emission: '#ff0000' }); expect(r.ops[5].emission_strength).toBeUndefined();
+    expect(r.ops[6].emission).toBeUndefined();
+  });
+});

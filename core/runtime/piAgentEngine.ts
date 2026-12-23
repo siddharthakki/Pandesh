@@ -69,6 +69,9 @@ import { fitReply, turnStatus } from './wordChecks';
 import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
+import { withThinkingLimit } from './thinkingLimit';
+import { lookAtOwnWork, lookMessage, lookNote, type Look } from './ownLook';
+import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
 import { lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
@@ -1493,6 +1496,8 @@ export interface PiRunContext {
   dataDir?: string;
   /** Verified image bytes for a vision-capable model (never a path). */
   images?: Array<{ type: 'image'; data: string; mimeType: string }>;
+  /** Who looks at what was made (default: the model of the turn, on this PC). */
+  inspectImage?: ImageInspector;
   model?: string;
   /**
    * The attempt's provider. `ollama` (default) runs on this PC. A free cloud pool provider runs the whole turn —
@@ -1987,6 +1992,8 @@ export class PiAgentEngine implements EngineAdapter {
       },
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
+      // Thoughts without end are cut and the model acts on what it has, unless the person asked it to think.
+      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
@@ -9628,11 +9635,26 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const newThisTurn = (file: string): boolean => folderLedger.createdThisTurn(file) || changesSince(startTime, conversationId).find((c) => c.path.toLowerCase() === path.resolve(file).toLowerCase())?.before === null;
     // The program is looked at once, and once more when the model corrected it; the source of a document once.
     let looks = 0; let lookedAt = -1; let factsNamed = false;
+    // What was made for the eye is looked at, and once more when it was changed after that.
+    let eyes = 0; let eyesAt = -1; let lastSeen: Look[] | null = null;
+    const seen = async (now: TurnNow) => {
+      const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt || !didRealWork()) return null;
+      eyesAt = change;
+      const pages = now.pages.flatMap((p) => { const shot = p.report?.screenshotPath ?? /^- Screenshot: (.+\.png)\s*$/m.exec(p.text)?.[1]; return p.file && shot ? [{ file: p.file, screenshot: shot }] : []; });
+      const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), signal: signal ?? undefined });
+      if (!found) return null;
+      eyes += 1; lastSeen = found;
+      const faults = found.flatMap((l) => l.faults);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length }, actor);
+      // The third look only says how it ended.
+      return faults.length && eyes < 3 ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2), facts: [String(faults.length)], tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
+    };
     const gate = await runCompletionGate({
       toLookAt: async (now) => {
         if (cloudTarget || !selectedWorkspace || agentScope) return null;
         const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
         if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
+        const eye = await seen(now); if (eye) return eye;
         const change = lastChange(toolCallsRecorded);
         if (looks >= 2 || change < 0 || change === lookedAt || !canTry()) return null;
         lookedAt = change;
@@ -9999,7 +10021,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // the answer carries the real result. Core's notes are appended after the claim guard, which judges model text only.
     /** Said beside the answer, not in it. */
     const statusNotes: string[] = [];
-    const coreNotes: string[] = [...buildCheckNotes, ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
+    const eyeNote = lookNote(lastSeen as Look[] | null);
+    const coreNotes: string[] = [...buildCheckNotes, ...(eyeNote ? [eyeNote] : []), ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
     if (leftAtTheEnd.length > leftForSure.length) coreNotes.push(`**Checked by Pandesh:** the old value is also in ${namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak'))}; it may mean something else there.`);
     const stillOut = factsNamed && !signal?.aborted && selectedWorkspace ? await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn }) : null;
     if (stillOut) coreNotes.push(leftOutNote(stillOut));
