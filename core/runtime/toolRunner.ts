@@ -141,7 +141,7 @@ export interface ToolExecutionResult {
   /** What the contextual workspace shows for this call (see core/shared/toolActivity.ts). */
   activity?: ToolActivity;
   /** Verified completion: the tool's read-back of what it persisted (same shape as turnOutcome's CallVerification). */
-  verification?: { ok: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; coversObjective?: boolean; detail?: string };
+  verification?: { ok: boolean; checks: Array<{ name: string; ok: boolean; detail?: string }>; coversObjective?: boolean; detail?: string; left?: readonly import('./outwardClaims').LeftThisPc[] };
   /**
    * Core-internal structured data from a connector call. `output` stays the
    * model-readable text; this is what a multi-account wrapper must not hide

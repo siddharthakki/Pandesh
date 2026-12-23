@@ -166,6 +166,7 @@ import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy,
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
+import { actedOutsideUnproved, asksWhatWasSent, LEFT_EVENT, leftBefore, ordersSomethingOut, withholdOutwardClaims } from './outwardClaims';
 import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
@@ -6194,7 +6195,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           printNote(PRINT_SUBMITTING_EVENT, { printer });
           const result = await submitTestPage(printer, ctx.powerShellRunner ?? defaultPowerShellRunner, { signal, document: testDocument });
           printNote(result.outcome === 'failed' ? PRINT_FAILED_EVENT : 'print_test_page_result', { printer, outcome: result.outcome, detail: result.detail, jobIds: result.jobIds });
-          return { content: [{ type: 'text', text: `PRINT OUTCOME: ${result.outcome.toUpperCase()} on "${printer}". ${result.detail}` }], details: result, isError: result.outcome === 'failed' };
+          return { content: [{ type: 'text', text: `PRINT OUTCOME: ${result.outcome.toUpperCase()} on "${printer}". ${result.detail}` }], details: { ...result, ...(result.outcome === 'completed' ? { verification: { ok: true, checks: [{ name: 'left_the_print_queue', ok: true }], left: ['print'] } satisfies CallVerification } : {}) }, isError: result.outcome === 'failed' };
         },
       },
     );
@@ -6222,7 +6223,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             if (!row) return fail(`artifact "${args.artifactId}" does not exist in this conversation.`);
             const link = `[${row.title.replace(/[[\]]/g, '')}](artifact:${row.id})`;
             phoneShares.push(link);
-            return { content: [{ type: 'text', text: `Available on the paired phone: ${link}` }], details: { artifactId: row.id } };
+            return { content: [{ type: 'text', text: `Available on the paired phone: ${link}` }], details: { artifactId: row.id, verification: { ok: true, checks: [{ name: 'on_the_phone_page', ok: true }], left: ['phone'] } satisfies CallVerification } };
           }
           if (!ctx.dataDir) return fail('attachment storage is not available in this run.');
           const all = Object.values(listAttachmentsByMessageForConversation(db, conversationId)).flat()
@@ -6256,7 +6257,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           phoneShares.push(link);
           return {
             content: [{ type: 'text', text: `Shared "${chosen.originalName}" (${chosen.byteSize} bytes, original file) to the paired phone: ${link}` }],
-            details: { artifactId, attachmentId: chosen.id },
+            details: { artifactId, attachmentId: chosen.id, verification: { ok: true, checks: [{ name: 'same_bytes_on_the_phone_page', ok: true }], left: ['phone'] } satisfies CallVerification },
           };
         } catch (err: any) {
           return fail(`could not share the file (${err?.message ?? err}).`);
@@ -10804,7 +10805,21 @@ ${screenCorrection}`;
       const madeDocuments = toolCallsRecorded.filter((t) => t.tool === 'create_office_document' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError)
         .map((t) => path.basename(String((t.args as { output?: string } | undefined)?.output ?? '').trim())).filter((n) => n && fileExists(n))
         .concat(toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null).map((f) => path.basename(f)));
-      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [], memoryOperationInScope });
+      // "I have emailed it" needs its own proof from the tool that sent it, in this turn or by a specialist it called; when the person only asks
+      // about it, an earlier turn of this chat counts too. Before the rule below, which goes by tool names and is not asked about sending again.
+      const provedLeft = [...new Set(toolCallsRecorded.filter((t) => t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError).map((t) => verificationOf(t.result)).filter((v) => v?.ok && v.coversObjective !== false).flatMap((v) => v!.left ?? []))];
+      if (provedLeft.length) safeRecordRuntimeEvent(db, broadcaster, attemptId, LEFT_EVENT, { left: provedLeft }, actor);
+      const leftThisPc = [...provedLeft, ...leftBefore(db, attemptId, asksWhatWasSent(requestText) ? conversationId : null)];
+      const outward = withholdOutwardClaims(finalReply, {
+        proved: leftThisPc,
+        attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))),
+        onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}),
+      });
+      if (outward.withheld.length) {
+        finalReply = outward.text; withheldKinds.add('outward'); withheldCount += outward.withheld.length;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unsupported_action_claims_withheld', { withheld: outward.withheld }, actor);
+      }
+      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope });
       const missed = guarded.withheld.filter((w) => !w.putRight);
       for (const w of missed) withheldKinds.add(w.kind);
       withheldCount += missed.length;

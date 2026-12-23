@@ -2,6 +2,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { classifyEffect } from '../domain/toolJournal';
 import type { TaskOutcomeState } from '../domain/taskOutcomes';
+import type { LeftThisPc } from './outwardClaims';
 /**
  * What actually happened in a turn — decided from evidence, not from the
  * model's own claim that it finished.
@@ -410,6 +411,8 @@ export interface CallVerification {
   /** The stored thing is what the user asked for (false: stored, but not as asked). Undefined: not checkable. */
   coversObjective?: boolean;
   detail?: string;
+  /** Something left this PC, and this check found that out: the only thing that lets a reply say "sent" (outwardClaims.ts). */
+  left?: readonly LeftThisPc[];
 }
 
 export function verificationOf(result: unknown): CallVerification | undefined {
