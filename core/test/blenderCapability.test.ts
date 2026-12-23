@@ -33,6 +33,15 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
   const ctx = { cwd: ws, correlationId: 'b1' } as never;
   const run = (name: string, args: Record<string, unknown>, c = ctx) => a.run({ id: name, name, arguments: args } as never, c);
 
+  it('says which parts of a picture the camera cuts off, and says nothing when all of it is seen', async () => {
+    const scene = (away: number) => ({ project: `tower${away}.blend`, ops: [{ op: 'add_object', kind: 'cube', name: 'Tower', size: 2, scale: [1, 1, 3] }, { op: 'add_object', kind: 'cube', name: 'Boat', size: 1, location: [40, 0, 0] }, { op: 'add_object', kind: 'plane', name: 'Sea', size: 400, location: [0, 0, -3] },
+      { op: 'light', kind: 'sun', energy: 3 }, { op: 'camera', location: [0, -away, 0], look_at: 'Tower' }, { op: 'render_settings', engine: 'eevee', width: 160, height: 90 }, { op: 'render_still', output: `tower${away}.png` }] });
+    const near = await run('blender_run', scene(8));
+    expect(near.output).toMatch(/NOT WHOLE IN THE PICTURE: Tower \(cut off at the bottom and top\), Boat \(outside the picture\)\./);
+    expect(near.output).not.toMatch(/PICTURE:[^\n]*Sea/);
+    expect((await run('blender_run', scene(150))).output).not.toMatch(/NOT WHOLE/);
+  }, 240_000);
+
   it('creates a textured object, changes it on a follow-up, animates and renders a preview, exports a GLB that reopens with its texture', async () => {
     // A texture picture in the folder (a 64x64 checker written by Blender itself).
     const tex = path.join(ws, 'checker.png');
@@ -266,5 +275,23 @@ describe('mesh_edit keeps its action (Qwen4 run q12-s7)', () => {
     expect(r.ops[0]).toMatchObject({ op: 'mesh_edit', object: 'ChestBody', action: 'bevel' });
     expect(r.ops[1].op).toBe('turntable');
     expect(r.ops[1].action).toBeUndefined();
+  });
+});
+
+describe('orders as Qwen4 wrote them for a lighthouse (2026-12-24: nine refusals before one worked)', () => {
+  it('a lamp added as an object, glow given as a number, and a displaced mesh are what they mean', async () => {
+    const { normalizeBlenderOps } = await import('../runtime/blenderCapability');
+    const r = normalizeBlenderOps([
+      { op: 'add_object', kind: 'point', name: 'LampLight', location: [0, 0, 5], energy: 800 }, { op: 'add_object', kind: 'camera', name: 'Cam', location: [9, -9, 4] },
+      { op: 'add_object', kind: 'roof', name: 'Roof', size: 3, location: [0, 0, 2] }, { op: 'mesh_edit', object: 'Roof', action: 'displace' },
+      { op: 'material', object: 'Roof', name: 'Lamp', color: '#ffcc66', emission: 5 }, { op: 'material', object: 'Roof', name: 'Red', color: 'red', emission: '#ff0000' }, { op: 'material', object: 'Roof', name: 'Dull', color: 'red', emission: 0 },
+    ]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.ops.map((o) => o.op)).toEqual(['light', 'camera', 'add_object', 'modifier', 'material', 'material', 'material']);
+    expect(r.ops[0]).toMatchObject({ kind: 'point', name: 'LampLight', energy: 800 });
+    expect(r.ops[3]).toMatchObject({ object: 'Roof', type: 'displace' });
+    expect(r.ops[4]).toMatchObject({ emission: '#ffcc66', emission_strength: 5 });
+    expect(r.ops[5]).toMatchObject({ emission: '#ff0000' }); expect(r.ops[5].emission_strength).toBeUndefined();
+    expect(r.ops[6].emission).toBeUndefined();
   });
 });

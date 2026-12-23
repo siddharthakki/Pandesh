@@ -71,6 +71,7 @@ describe('TEXT ONLY is said only when the person wants only text', () => {
     'Create an Excel sheet with my monthly expenses: rent 900, food 350, car 180', 'Make a Word document with the meeting notes below', 'Create a workbook for the 2027 budget', 'Make a chart of the sales figures in Excel',
     'Write a report about the Q3 numbers and put it on my desktop', 'Create a note with the shopping list', 'Rename the photos but do not touch the videos', 'Sort the files into folders by year, never delete anything',
     'Add the dentist appointment on Tuesday at 3 and don\'t change anything else', 'Save the summary as summary.md, don\'t open it',
+    'write a bedtime story for a 6 year old and make a lovely page out of it, story.html. draw at least 3 pictures for it yourself, so no internet needed', 'Write a poem about winter and put it into poem.txt',
   ])('%s', (q) => expect(asksForTextOnly(q)).toBe(false));
 
   it.each([

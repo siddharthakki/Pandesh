@@ -1,0 +1,95 @@
+/**
+ * Pandesh looks at what it made before it says that it is done.
+ *
+ * Match of 23 December 2026: ordered was a cosy cabin in the snow with a moon and snowy fir trees. Pandesh rendered an orange box under a
+ * cone, with no moon, opened the picture on the person's screen and called it finished. The same local model, shown the picture beside the
+ * order, named every one of these faults in two seconds. So a picture, a rendered scene or a page made in this turn is shown to the model
+ * that made it, once, and once more after it was changed. What it sees goes back as something to look at; the turn ends in any case.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { ImageInspector } from './localVisionInspector';
+import { succeeded, type Call } from './turnFacts';
+
+export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[] }
+
+const PICTURE = /\.(?:png|jpe?g|webp)$/i;
+/** Something whose look was ordered, not a file that happens to be a picture. */
+const FOR_THE_EYE = /\.(?:png|jpe?g|webp|svg|html?)\b|(?<!\p{L})(?:blender|draw\w*|paint\w*|render\w*|scenes?|3-?d|pictures?|images?|illustrat\w*|logos?|posters?|icons?|animations?|models?|world|landscape|diagrams?|charts?|cards?|banners?|cover|flyers?|website|web ?pages?|pages?|games?|zeichne\w*|male?|bild\w*|szenen?|plakate?|karten?|seiten?|webseiten?|spiele?|diagramme?)(?!\p{L})/iu;
+/** These bring a picture from somewhere else: nobody made it here. */
+const BROUGHT = /^(?:move_file|copy_file|download_file|gmail_save_attachment|sandbox_export|image_edit|image_generate|operate_|desktop_)/;
+const SKIP = new Set(['.git', '.tmp', 'node_modules']);
+
+/** The pictures this turn made in the open folder, the newest first. */
+export function picturesMade(root: string, since: number, calls: readonly Call[]): string[] {
+  const brought = JSON.stringify(calls.filter((c) => BROUGHT.test(c.tool)).map((c) => [c.args ?? null, c.result ?? null])).toLowerCase();
+  const found: Array<{ file: string; at: number }> = []; let seen = 0;
+  const walk = (dir: string, depth: number): void => {
+    let entries: fs.Dirent[]; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      if (++seen > 4_000) return;
+      const at = path.join(dir, e.name);
+      if (e.isDirectory()) { if (depth < 3 && !SKIP.has(e.name) && !e.name.startsWith('.')) walk(at, depth + 1); continue; }
+      if (!PICTURE.test(e.name) || brought.includes(e.name.toLowerCase())) continue;
+      try { const s = fs.statSync(at); if (s.mtimeMs >= since && s.size > 200) found.push({ file: at, at: s.mtimeMs }); } catch { /* gone */ }
+    }
+  };
+  walk(root, 0);
+  return found.sort((a, b) => b.at - a.at).map((f) => f.file);
+}
+
+/** The faults the model named, one per line; none when it called the work good. */
+export function faultsIn(answer: string): string[] {
+  const lines = answer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (/^\W*good\W*$/i.test(lines[0] ?? '')) return [];
+  return lines.filter((l) => /^(?:[-*•]|\d+[.)])\s+\S/.test(l)).map((l) => l.replace(/^(?:[-*•]|\d+[.)])\s+/, '').slice(0, 300)).filter((l) => l.length > 8).slice(0, 6);
+}
+
+/**
+ * The faults that a second, closer look does not rule out. Rocket page of 24 December 2026: "the flames are at the top of the rocket" was
+ * said of flames at the bottom, and a good drawing was changed for it. Asked about its own remarks, the same model takes such a one back.
+ */
+export function faultsThatStand(faults: readonly string[], answer: string): string[] {
+  const no = new Set([...answer.matchAll(/^\s*(\d+)[.)].*\|\s*\W*contradicts\W*$/gim)].map((m) => Number(m[1])));
+  return faults.filter((_, i) => !no.has(i + 1));
+}
+
+export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it. What is wrong?`;
+
+export function lookMessage(looks: readonly Look[], again: boolean): string {
+  const seen = looks.filter((l) => l.faults.length).map((l) => `${path.basename(l.file)}:\n${l.faults.map((f) => `- ${f}`).join('\n')}`).join('\n\n');
+  return `Pandesh looked at what you made and compared it with the order. What it saw:\n\n${seen}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has not seen these points: your answer is about the finished work and what it shows, not about this list, and says plainly what is still not as ordered.`;
+}
+
+export interface OwnLookInput {
+  requestText: string; root: string; since: number; calls: readonly Call[];
+  /** Pages that ran, with the screenshot of each. */
+  pages: ReadonlyArray<{ file: string; screenshot: string }>;
+  inspect: ImageInspector; signal?: AbortSignal;
+}
+
+/** Looks at the work of this turn. Null when there is nothing for the eye, or nobody here who can see. */
+export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null> {
+  if (!FOR_THE_EYE.test(input.requestText) || !succeeded(input.calls).length) return null;
+  const pages = input.pages.filter((p) => fs.existsSync(p.screenshot)).map((p) => ({ file: path.resolve(input.root, p.file), picture: p.screenshot }));
+  const shown = [...pages, ...picturesMade(input.root, input.since, input.calls).map((f) => ({ file: f, picture: f }))].slice(0, 2);
+  const looks: Look[] = [];
+  for (const s of shown) {
+    if (input.signal?.aborted) break;
+    const r = await input.inspect({ path: s.picture, kind: 'own_work', onlyActive: true, question: lookQuestion(input.requestText, s.file), signal: input.signal });
+    if (!r.ok) continue;
+    let faults = faultsIn(r.text);
+    if (faults.length) {
+      const check = await input.inspect({ path: s.picture, kind: 'own_work_check', onlyActive: true, question: faults.map((f, i) => `${i + 1}. ${f.replace(/\s*->.*$/, '')}`).join('\n'), signal: input.signal });
+      if (check.ok) faults = faultsThatStand(faults, check.text);
+    }
+    looks.push({ ...s, faults });
+  }
+  return looks.length ? looks : null;
+}
+
+/** The line under the answer when the last look still found something; '' when all is well. */
+export function lookNote(looks: readonly Look[] | null): string {
+  const open = (looks ?? []).filter((l) => l.faults.length);
+  return open.length ? `**Pandesh looked at it:** ${open.map((l) => `in ${path.basename(l.file)} it still sees: ${l.faults.slice(0, 4).map((f) => f.replace(/\s*->.*$/, '').replace(/[.\s]+$/, '')).join('; ')}`).join('. ')}.` : '';
+}

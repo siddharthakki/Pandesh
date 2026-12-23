@@ -1,0 +1,45 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
+import type { Call } from '../runtime/turnFacts';
+
+let dir: string; const png = Buffer.alloc(400, 1);
+beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-look-')); });
+afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+const put = (name: string, agoMs = 0) => { const f = path.join(dir, name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, png); const t = new Date(Date.now() - agoMs); fs.utimesSync(f, t, t); return f; };
+const call = (tool: string, args: unknown): Call => ({ tool, args, status: 'completed', result: { content: [{ type: 'text', text: 'ok' }] } } as Call);
+const ORDER = 'use blender to make a cosy cabin in the snow with a moon, as cabin.png';
+const look = (answer: string, more: Partial<Parameters<typeof lookAtOwnWork>[0]> = {}) => { const asked: any[] = []; return { asked, run: () => lookAtOwnWork({ requestText: ORDER, root: dir, since: Date.now() - 60_000, calls: [call('blender_run', {})], pages: [], inspect: async (a) => { asked.push(a); return { ok: true, model: 'm', text: answer }; }, ...more }) }; };
+
+describe('Pandesh looks at its own work', () => {
+  it('the picture of this turn is shown beside the order, and the faults come back', async () => {
+    const f = put('cabin.png'); put('old.png', 3_600_000);
+    const l = look('- The moon is missing -> there should be a moon.\n- The roof is a cone -> a pitched roof.');
+    const seen = await l.run();
+    expect(l.asked.map((a) => a.kind)).toEqual(['own_work', 'own_work_check']); expect(l.asked[1].question).toBe('1. The moon is missing\n2. The roof is a cone'); expect(l.asked[0]).toMatchObject({ path: f, kind: 'own_work', onlyActive: true, question: expect.stringContaining('with a moon') });
+    expect(seen![0].faults).toEqual(['The moon is missing -> there should be a moon.', 'The roof is a cone -> a pitched roof.']);
+    expect(lookMessage(seen!, false)).toMatch(/cabin\.png:\n- The moon is missing[\s\S]*render or save it again under the same name/);
+    expect(lookNote(seen)).toBe('**Pandesh looked at it:** in cabin.png it still sees: The moon is missing; The roof is a cone.');
+  });
+  it('good work is not talked about', async () => { put('cabin.png'); const seen = await look('GOOD.').run(); expect(seen![0].faults).toEqual([]); expect(lookNote(seen)).toBe(''); });
+  it('a page is looked at through its screenshot', async () => {
+    const shot = put('.tmp/shot.png'); const l = look('GOOD', { requestText: 'build a 3d house in the browser, house.html', pages: [{ file: 'house.html', screenshot: shot }] });
+    expect((await l.run())![0].file).toBe(path.join(dir, 'house.html')); expect(l.asked[0].path).toBe(shot);
+  });
+  it('nothing is looked at that was not made for the eye, was only brought here, or that nobody can see', async () => {
+    put('scan.png');
+    expect(await look('- x is wrong', { requestText: 'sort the inbox into folders' }).run()).toBeNull();
+    expect(picturesMade(dir, 0, [call('move_file', { from: 'a/scan.png', to: 'b/' })])).toEqual([]);
+    expect(await look('', { inspect: async () => ({ ok: false, reason: 'blind' }) }).run()).toBeNull();
+  });
+  it('a remark that a closer look rules out is taken back; an unclear or missing answer keeps it', async () => {
+    expect(faultsThatStand(['a is wrong', 'b is wrong', 'c is wrong'], '1. a is fine | contradicts\n2. b is off | agrees')).toEqual(['b is wrong', 'c is wrong']);
+    put('cabin.png'); const l = look('', { inspect: async (a) => ({ ok: true, model: 'm', text: a.kind === 'own_work' ? '- The flames are at the top -> below' : '1. The flames are at the bottom | contradicts' }) });
+    expect((await l.run())![0].faults).toEqual([]);
+    const blind = look('', { inspect: async (a) => (a.kind === 'own_work' ? { ok: true, model: 'm', text: '- The moon is missing' } : { ok: false, reason: 'busy' }) });
+    expect((await blind.run())![0].faults).toEqual(['The moon is missing']);
+  });
+  it('reads lists, not prose', () => { expect(faultsIn('GOOD')).toEqual([]); expect(faultsIn('The picture is nice overall.')).toEqual([]); expect(faultsIn('1. The door floats beside the wall')).toEqual(['The door floats beside the wall']); });
+});

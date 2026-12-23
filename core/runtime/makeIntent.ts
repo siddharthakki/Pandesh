@@ -9,6 +9,7 @@
  * the answer IS the reply text. An explicit "just show me / draft only" or a negated action ("don't send it") puts the destination
  * back in the reply.
  */
+import { namedOutputFiles } from './deliverableLedger';
 import { changesSomething, thingToMake, type ThingKind } from './makingThing';
 const ACTION_VERB = /\b(?:copy|restore|extract(?!\s+(?:(?:the|all|every|these|those|my|any)\s+)?(?:contacts?|names?|numbers?|dates?|text|data|tables?|key|figures?|items?|rows?|columns?|amounts?|emails?|addresses|entities|information|details|facts|lines?|sentences?|quotes?|values?|keywords?|totals?|prices?|links?|phone)(?![-.\w]))|unzip|synchroni[sz]e|build|create|make|write|generate|draft|fix|add|delete|install|organi[sz]e|save|open|move|rename|send|schedule|book|convert|export|download|upload|print|publish|post|set up)\b/i;
 
@@ -286,6 +287,8 @@ const ORDER = new RegExp(VERB_LEAD + '(?:rename|sort|move|copy|organi[sz]e|delet
 export function asksForTextOnly(text: string): boolean {
   const t = String(text ?? '');
   if (REPLY_DESTINATION.test(t)) return true;
+  // "Write a bedtime story and make a lovely page out of it, story.html": a named file is no text in the reply (match of 23 December 2026).
+  if (namedOutputFiles(t.replace(NEGATED_ACTION, ' ')).length) return false;
   // What the person refused is taken out first: "do not send it" is no order to send.
   const wanted = t.replace(NEGATED_ACTION, ' ');
   if (requestNeeds(wanted).length || isExplicitNoteRequest(wanted) || /\b(?:create|make|add|write)\s+(?:me\s+)?an?\s+(?:new\s+|short\s+|quick\s+)?note\b/i.test(wanted) || (OFFICE_OR_FOLDER.test(wanted) && !HOW_TO_QUESTION.test(wanted))) return false;

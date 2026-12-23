@@ -89,9 +89,17 @@ export function blenderWorkerRunner(bin: string): RunWorker {
   });
 }
 
-const PRIM_KINDS = /^(?:cube|box|sphere|uv_sphere|ico_sphere|cylinder|cone|torus|plane|monkey|text)$/i;
+const PRIM_KINDS = /^(?:cube|box|sphere|uv_sphere|ico_sphere|cylinder|cone|pyramid|roof|torus|plane|monkey|text)$/i;
 const LIGHT_KINDS = /^(?:sun|point|area|spot|light|lamp)$/i;
 const OP_ALIASES: Record<string, string> = { add: 'add_object', create: 'add_object', object: 'add_object', add_mesh: 'add_object', mesh: 'add_object', primitive: 'add_object', lamp: 'light', add_light: 'light', add_camera: 'camera', set_material: 'material', assign_material: 'material', move: 'transform', rotate: 'transform', scale: 'transform', animate: 'keyframe', render: 'render_still', render_video: 'render_animation', save: '' };
+
+function glow(m: Record<string, unknown>): void {
+  if (m.emission === undefined && m.emission_color !== undefined) { m.emission = m.emission_color; delete m.emission_color; }
+  const strength = typeof m.emission === 'number' ? m.emission : typeof m.emission === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(m.emission) ? Number(m.emission) : m.emission === true ? 3 : null;
+  if (m.emission === false || strength === 0) { delete m.emission; return; }
+  if (strength === null) return;
+  m.emission = m.color ?? '#ffffff'; if (m.emission_strength === undefined) m.emission_strength = strength;
+}
 
 /**
  * Operations as models write them, made into the worker's form (creative run cs6b 2026-12-14: every op came without "op":
@@ -157,6 +165,11 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
       else return { error: `operation ${JSON.stringify(item).slice(0, 120)} has no "op" (write it as {op: "add_object", kind: "cube", name: "Box"}; ops: ${BLENDER_OPS.join(', ')})` };
     }
     if (op === 'add_object' && /^box$/i.test(kind)) o.kind = 'cube';
+    // A lamp or a camera added as an object is that lamp or camera (24 December 2026: {op: "add_object", kind: "point", energy: 800}).
+    if (op === 'add_object' && kind && LIGHT_KINDS.test(kind)) op = 'light';
+    if (op === 'add_object' && /^camera$/i.test(kind)) op = 'camera';
+    // A mesh action that Blender does with a modifier.
+    if (op === 'mesh_edit' && /^(?:displace|solidify|mirror|array|decimate|wireframe|smooth|subdivision)$/.test(String(o.action ?? ''))) { op = 'modifier'; o.type = o.action; delete o.action; }
     if (op === 'light' && /^(?:light|lamp)$/i.test(kind)) o.kind = 'point';
     if (op === 'material' && !o.object) {
       const targets = Array.isArray(o.objects) ? (o.objects as unknown[]).map(String) : [];
@@ -167,6 +180,8 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
       for (const t of targets) out.push({ ...o, object: t, op } as Op);
       continue;
     }
+    // Glow given as a number is its strength; its colour is the colour of the thing (nine calls in a row failed on {emission: 5}).
+    if (op === 'material') for (const m of [o, o.material].filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object')) glow(m);
     if (op === 'material') {
       const ref = o.material;
       if (typeof ref === 'string') { const d = defs.get(ref); if (!d) return { error: `material "${ref}" for ${String(o.object)} was never defined (give its color, roughness, metallic in the material op itself)` }; Object.assign(o, d); used.add(ref); }
@@ -481,7 +496,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
       carried.set(carryKey, [...ops.filter((o) => CARRIED_OPS.has(o.op) && o !== failedOp), ...before.filter((o) => !present(o))]);
       if (jobId) updateJob(jobId, { status: 'failed', detail: run.error ?? run.ops.find((o) => !o.ok)?.detail });
       const failed = run.ops.find((o) => !o.ok);
-      return failure(`NOT DONE: ${failed ? `${failed.op} failed — ${failed.detail}` : run.error}. ${run.ops.filter((o) => o.ok).length} operation(s) before it ran${run.saved ? `; the project was saved before the failing step at ${run.saved}` : '; nothing was saved'}. Fix that operation and call blender_run again.`, 'blender_op_failed');
+      return failure(`NOT DONE: ${failed ? `${failed.op} failed — ${failed.detail}${failedOp ? ` (in ${JSON.stringify(failedOp).slice(0, 200)})` : ''}` : run.error}. ${run.ops.filter((o) => o.ok).length} operation(s) before it ran${run.saved ? `; the project was saved before the failing step at ${run.saved}` : '; nothing was saved'}. Fix that operation and call blender_run again.`, 'blender_op_failed');
     }
     carried.delete(carryKey);
     const v = await verify(ops, run, ctx?.signal);
@@ -537,7 +552,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     return { status: 'succeeded', exitCode: 0, resultCategory: 'blender_resumed', output: lines.join('\n'), ...(allChecks.length ? { verification: { ok: true, coversObjective: bad.length === 0, checks: allChecks, ...(bad.length ? { detail: `BLENDER, NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) } } : {}) };
   }
 
-  const opDoc = 'Operations, in order (each an object with "op"): new_scene; add_object {kind: cube|sphere|ico_sphere|cylinder|cone|torus|plane|monkey|text|empty, name, size, location [x,y,z], rotation [deg x,y,z], scale, text}; transform {object, location, rotation, scale} (object "all" moves the whole model); duplicate {object, name, location}; delete {object}; parent {object (or "all"), parent}; modifier {object, type: bevel|subdivision|array|decimate|solidify|mirror|wireframe|smooth|displace, width, segments, levels, count, offset, ratio, thickness, apply (default true)}; mesh_edit {object, action: subdivide|bevel|extrude_top|triangulate|merge_by_distance|recalc_normals|shade_smooth|shade_flat, amount, cuts}; material {object, name, color (name, #rrggbb or [r,g,b]), roughness, metallic, emission, image (texture file: a picture in the folder or one Pandesh generated)}; light {kind: sun|point|area|spot, name, location, energy, color, look_at}; camera {location, look_at (object name or [x,y,z]), lens}; world {color, strength}; timeline {fps, seconds | frame_start, frame_end}; keyframe {object (or "all" for the whole model), frame, location, rotation, scale} (to turn a model a full circle: keyframe "all" rotation [0,0,0] at the first frame and [0,0,360] at the last); turntable {object, radius, height, turns} (camera circles the object over the timeline); render_settings {engine: eevee|cycles|workbench, width, height, samples}; render_still {output: "name.png", frame}; render_animation {output_dir: "frames", video: "preview.mp4"} (frame by frame; frames already on disk are kept, so a rerun resumes); export {format: glb|gltf|obj|fbx|stl, path, objects?: [names], each?: true (one file per object into the folder "path")}; import {path}.';
+  const opDoc = 'Operations, in order (each an object with "op"): new_scene; add_object {kind: cube|sphere|ico_sphere|cylinder|cone|pyramid|roof|torus|plane|monkey|text|empty, name, size, location [x,y,z], rotation [deg x,y,z], scale, text} (every shape is placed by its middle; only "roof", a gable roof with its ridge along x, is placed by the middle of its underside, so its z is the top of the walls); transform {object, location, rotation, scale} (object "all" moves the whole model); duplicate {object, name, location}; delete {object}; parent {object (or "all"), parent}; modifier {object, type: bevel|subdivision|array|decimate|solidify|mirror|wireframe|smooth|displace, width, segments, levels, count, offset, ratio, thickness, apply (default true)}; mesh_edit {object, action: subdivide|bevel|extrude_top|triangulate|merge_by_distance|recalc_normals|shade_smooth|shade_flat, amount, cuts}; material {object, name, color (name, #rrggbb or [r,g,b]), roughness, metallic, emission (the colour it glows in), emission_strength, image (texture file: a picture in the folder or one Pandesh generated)}; light {kind: sun|point|area|spot, name, location, energy, color, look_at}; camera {location, look_at (object name or [x,y,z]), lens}; world {color, strength}; timeline {fps, seconds | frame_start, frame_end}; keyframe {object (or "all" for the whole model), frame, location, rotation, scale} (to turn a model a full circle: keyframe "all" rotation [0,0,0] at the first frame and [0,0,360] at the last); turntable {object, radius, height, turns} (camera circles the object over the timeline); render_settings {engine: eevee|cycles|workbench, width, height, samples}; render_still {output: "name.png", frame}; render_animation {output_dir: "frames", video: "preview.mp4"} (frame by frame; frames already on disk are kept, so a rerun resumes); export {format: glb|gltf|obj|fbx|stl, path, objects?: [names], each?: true (one file per object into the folder "path")}; import {path}.';
   return {
     id: 'blender',
     definitions: () => [

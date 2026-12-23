@@ -61,7 +61,19 @@ def op_new_scene(a):
         if m.users == 0: bpy.data.meshes.remove(m)
     return "empty scene"
 
+def gable_roof(s):
+    """A house roof: a prism with its ridge along x. Its origin is the middle of its underside, so it is put on the top of the walls."""
+    h = s / 2
+    me = bpy.data.meshes.new("Roof")
+    me.from_pydata([(-h, -h, 0), (h, -h, 0), (h, h, 0), (-h, h, 0), (-h, 0, h), (h, 0, h)], [], [(3, 2, 1, 0), (0, 1, 5, 4), (2, 3, 4, 5), (0, 4, 3), (1, 2, 5)])
+    me.update()
+    o = bpy.data.objects.new("Roof", me)
+    bpy.context.collection.objects.link(o)
+    activate(o)
+
 PRIMS = {
+    "roof": gable_roof,
+    "pyramid": lambda s: bpy.ops.mesh.primitive_cone_add(radius1=s / math.sqrt(2), depth=s, vertices=4, rotation=(0, 0, math.pi / 4)),
     "cube": lambda s: bpy.ops.mesh.primitive_cube_add(size=s),
     "sphere": lambda s: bpy.ops.mesh.primitive_uv_sphere_add(radius=s / 2, segments=48, ring_count=24),
     "uv_sphere": lambda s: bpy.ops.mesh.primitive_uv_sphere_add(radius=s / 2, segments=48, ring_count=24),
@@ -317,6 +329,23 @@ def image_stats(path):
     std = (sum((x - mean) ** 2 for x in lum) / n) ** 0.5
     return {"mean": round(mean, 4), "std": round(std, 4)}
 
+def cut_off(s):
+    """What the camera does not show whole: "Roof (cut off at the top)". Ground, sea and sky that fill the picture are meant to go on."""
+    from bpy_extras.object_utils import world_to_camera_view
+    bpy.context.view_layer.update()
+    said = []
+    for o in s.objects:
+        if o.type not in ("MESH", "FONT", "CURVE") or o.hide_render: continue
+        pts = [world_to_camera_view(s, s.camera, o.matrix_world @ Vector(c)) for c in o.bound_box]
+        if all(p.z <= 0 for p in pts): said.append(f"{o.name} (behind the camera)"); continue
+        if any(p.z <= 0 for p in pts): continue
+        x0, x1 = min(p.x for p in pts), max(p.x for p in pts); y0, y1 = min(p.y for p in pts), max(p.y for p in pts)
+        if x1 - x0 > 1.2: continue
+        if x1 < 0 or x0 > 1 or y1 < 0 or y0 > 1: said.append(f"{o.name} (outside the picture)"); continue
+        sides = [n for n, out_ in (("left", x0 < -0.02), ("right", x1 > 1.02), ("bottom", y0 < -0.02), ("top", y1 > 1.02)) if out_]
+        if sides: said.append(f"{o.name} (cut off at the {' and '.join(sides)})")
+    return said
+
 def op_render_still(a):
     s = bpy.context.scene
     if s.camera is None: raise ValueError("the scene has no camera: add one with the camera op")
@@ -326,6 +355,9 @@ def op_render_still(a):
     s.render.image_settings.file_format = "PNG"; s.render.filepath = path
     bpy.ops.render.render(write_still=True)
     out["files"][path] = image_stats(path)
+    try: missing = cut_off(s)
+    except Exception: missing = []
+    if missing: return f"{path}. NOT WHOLE IN THE PICTURE: {', '.join(missing[:12])}. Move the camera back or aim it so that what matters is seen"
     return path
 
 def op_render_animation(a):

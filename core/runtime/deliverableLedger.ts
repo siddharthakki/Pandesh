@@ -81,9 +81,14 @@ export function namedOutputFiles(requestText: string): string[] {
     // Clauses joined by "and"/comma: the first is the verb's own object; later ones count only when they have an output
     // verb of their own ("a script that reads data.csv and writes totals.csv" -> totals.csv only).
     const clauses = tail.split(/\s*(?:,|\band\b)\s*/i);
+    // "Make a lovely page out of it, story.html": a name that stands alone after a comma is the name of what was just ordered.
+    let ordered = false;
     clauses.forEach((clause, i) => {
-      if (i > 0 && !new RegExp(`^\\s*(?:then\\s+|also\\s+)?${OUTPUT_VERB.source}`, 'i').test(clause)) return;
+      const nameOnly = ordered && /^\s*(?:(?:the\s+)?file\s+)?["'`„“]?[\p{L}\d_-]+(?:[\\/.][\p{L}\d_-]+)*\.[a-z\d]{1,5}["'`”“]?\s*[.!]?\s*$/iu.test(clause);
+      ordered = false;
+      if (i > 0 && !nameOnly && !new RegExp(`^\\s*(?:then\\s+|also\\s+)?${OUTPUT_VERB.source}`, 'i').test(clause)) return;
       if (/^\s*(?:reads?|uses?|loads?|opens?|parses?|checks?|compares?)\b/i.test(clause)) return;
+      ordered = !/\b(?:from|reads?|using|based on|out of|with)\s+[^\s]+\.[a-z\d]{1,5}\b/i.test(clause);
       const cut = INPUT_CUTOFF.exec(clause);
       const part = cut ? clause.slice(0, cut.index) : clause;
       for (const m of part.matchAll(FILE_TOKEN)) {
