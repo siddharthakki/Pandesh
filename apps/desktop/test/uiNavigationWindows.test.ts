@@ -111,7 +111,7 @@ describe('the desktop host', () => {
       expect(events.length).toBe(before);
 
       expect(internal.uiSurfaceField('desktop')).toEqual({ uiSurface: 'v2' });
-      expect(internal.uiSurfaceField('mobile')).toEqual({});
+      expect(internal.uiSurfaceField('mobile')).toEqual({ clientOrigin: 'mobile' });
       surface = null;
       expect(internal.uiSurfaceField('desktop')).toEqual({});
 

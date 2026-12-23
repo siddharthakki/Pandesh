@@ -189,6 +189,7 @@ import { PUBLIC_WEB_CATEGORY } from '../domain/publicWebRead';
 import { publicWebFacts } from './turnWebFacts';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
+import { FROM_THE_PHONE, buildPromptLine, installedBuildIdentity, pairedPhoneCount } from './ownFacts';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
 import { briefForOfferedTools } from './capabilityBrief';
 import { navigateTo } from '../domain/uiNavigation';
@@ -1469,21 +1470,6 @@ export type { PiMemoryBridge } from './piMemoryBridge';
  * the model is handed it.
  */
 export type { PiCapabilityBridge } from './piCapabilityBridge';
-
-/** Phones that completed pairing in this data directory. The host's own pairing token is also in `sessions` and is not a phone. */
-function pairedPhoneCount(dataDir?: string): number {
-  try {
-    const localAppData = process.env.LOCALAPPDATA || (process.platform === 'win32' ? path.join(os.homedir(), 'AppData', 'Local') : '');
-    const dir = dataDir || (localAppData ? path.join(localAppData, 'KarkeDikha', 'desktop') : '');
-    const pairFile = dir ? path.join(dir, 'mobile-pair.json') : '';
-    if (!pairFile || !fs.existsSync(pairFile)) return 0;
-    const data = JSON.parse(fs.readFileSync(pairFile, 'utf8'));
-    const sessions: unknown[] = Array.isArray(data.sessions) ? data.sessions : [];
-    return new Set(sessions.filter((token) => typeof token === 'string' && token && token !== data.token)).size;
-  } catch {
-    return 0;
-  }
-}
 
 export interface PiRunContext {
   db: CoreDatabase;
@@ -7171,7 +7157,7 @@ ${memoryWriteRulesText}` : '';
     let mobileCompanionState = 'Mobile Companion State: no phone has been paired.';
     const pairedPhones = pairedPhoneCount(ctx.dataDir);
     if (pairedPhones > 0) {
-      mobileCompanionState = `Mobile Companion State: ${pairedPhones} phone session(s) have been paired with KarkeDikha. Pairing does not prove the phone is online right now; to put a file on it use 'send_to_phone'.`;
+      mobileCompanionState = `Mobile Companion State: ${pairedPhones} phone(s) are paired with Pandesh. Pairing does not prove the phone is online right now; to put a file on it use 'send_to_phone'.`;
     }
 
     const priorTaskOutcomes = conversationId ? listTaskOutcomes(db, { conversationId }) : [];
@@ -7574,7 +7560,7 @@ ${memoryWriteRulesText}` : '';
 
     // Build 250: the provider named here is the one this turn really uses (it said "Ollama" for every engine and cloud).
     const runtimeProvider = cloudTarget ? `${cloudTarget.label} (a cloud provider, not this PC)` : otherEngine ? `the local engine ${otherEngine.id} on this PC (not Ollama)` : `Ollama on this PC (${apiBase})`;
-    const modelPromptSection = `MODEL: ${engineModel} via ${runtimeProvider}. When asked which model is running, say exactly that. Ollama's model list is Ollama's only (a model on another engine or a cloud provider is not in it, and that is expected).${modelToolName ? `\n\nMODEL LIST: for installed or running Ollama models call '${modelToolName}' and report its result; never tell the user to run 'ollama list'.` : ''}
+    const modelPromptSection = `MODEL: ${engineModel} via ${runtimeProvider}. When asked which model is running, say exactly that. ${buildPromptLine(installedBuildIdentity())} Ollama's model list is Ollama's only (a model on another engine or a cloud provider is not in it, and that is expected).${modelToolName ? `\n\nMODEL LIST: for installed or running Ollama models call '${modelToolName}' and report its result; never tell the user to run 'ollama list'.` : ''}
 `;
 
     const weatherPromptSection = availableToolNames.has('get_weather') ? `WEATHER & ENVIRONMENT (STRICT RULES):
@@ -7731,7 +7717,7 @@ ${[...authorizedSearchRoots].some((r) => r !== selectedWorkspace) ? `- Task-Auth
 
     let systemPrompt = simpleInteractive ? simpleSystemPrompt : `You are Pandesh, the personal AI assistant for KarkeDikha (KKD).
 Pandesh is your name, not the user's.
-Where you run: ${cloudTarget ? `Pandesh and its tools run on the user's own PC, inside the KarkeDikha desktop app; the model that writes your answers runs at ${cloudTarget.label}, a cloud provider the user picked for this chat.` : "on the user's own PC, inside the KarkeDikha desktop app, with a local model. You are not a cloud or remote service; never say you are."}
+Where you run: ${cloudTarget ? `Pandesh and its tools run on the user's own PC, inside the Pandesh desktop app; the model that writes your answers runs at ${cloudTarget.label}, a cloud provider the user picked for this chat.` : "on the user's own PC, inside the Pandesh desktop app, with a local model. You are not a cloud or remote service; never say you are."}
 Running on: ${process.platform}. TIME: the current local time, time zone and reference days are in the Pandesh state block at the start of the user's newest message. Interpret every time the user mentions in that zone. NEVER calculate dates or weekdays yourself: call 'resolve_time' for any relative expression (tomorrow, next Friday, in 8 days, 3pm on Thursday) and use its date/time/iso verbatim.
 ${toolPointers ? `\nTOOLS ON HAND:${toolPointers}\n` : ''}
 ${TURN_STATE_PROMPT_RULE}
@@ -7969,15 +7955,18 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A spoken message may contain misheard words (Core froze how it was entered): ask about an odd word, never refuse on it.
     let spokenSection = '';
     let personaSection = '';
+    let phoneSection = '';
     try {
       const frozenPolicy = getAttemptContext(db, attemptId).approvalPolicy as Record<string, unknown> | undefined;
       spokenSection = spokenInputPromptSection(inputModalityOf(frozenPolicy));
+      if (frozenPolicy?.clientOrigin === 'mobile') phoneSection = FROM_THE_PHONE;
       // Build 260: the Jarvis butler persona the owner switched on (tone only; facts and outcomes stay exact).
       personaSection = replyPersonaPromptSection(replyPersonaOf(frozenPolicy));
     } catch {
       // No frozen context for this attempt: treated as typed text in the standard voice.
     }
     addTurnFact(spokenSection);
+    addTurnFact(phoneSection);
     addTurnFact(personaSection);
 
     let cloudWithheldHistory = 0;

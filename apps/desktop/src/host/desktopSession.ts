@@ -6721,8 +6721,9 @@ export class DesktopSession {
     });
   }
 
-  /** Which Pandesh window sends this message (never the phone), so Core lets the assistant open places in it. */
-  private uiSurfaceField(clientOrigin: 'desktop' | 'mobile' = 'desktop'): { uiSurface?: 'v2' | 'classic' } {
+  /** Which Pandesh window sends this message, so Core lets the assistant open places in it; or that it came from the phone. */
+  private uiSurfaceField(clientOrigin: 'desktop' | 'mobile' = 'desktop'): { uiSurface?: 'v2' | 'classic'; clientOrigin?: 'mobile' } {
+    if (clientOrigin === 'mobile') return { clientOrigin };
     const surface = clientOrigin === 'desktop' ? (this.options.uiSurface?.() ?? null) : null;
     return surface ? { uiSurface: surface } : {};
   }

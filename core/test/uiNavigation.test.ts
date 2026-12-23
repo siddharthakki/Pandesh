@@ -113,6 +113,13 @@ describe('which window sent the message', () => {
     expect((getAttemptContext(db, smuggled.attempt.id).approvalPolicy as Record<string, unknown>).uiSurface).toBeUndefined();
   });
 
+  it('says that a message came from the phone, again from the explicit field only', () => {
+    const originOf = (extra: Record<string, unknown>) => (getAttemptContext(db, submit(extra).attempt.id).approvalPolicy as Record<string, unknown>).clientOrigin;
+    expect(originOf({ clientOrigin: 'mobile', toolPermissionPolicy: {} })).toBe('mobile');
+    expect(originOf({ toolPermissionPolicy: { clientOrigin: 'mobile' } })).toBeUndefined();
+    expect(originOf({ uiSurface: 'v2' })).toBeUndefined();
+  });
+
   it('decides what the model is told: the real places it may open, or that it can only give the way', () => {
     const v2 = navigationPromptLines('v2');
     expect(v2).toMatch(/You can open places in this Pandesh window \(v2 interface\) with 'navigate_to'\. These are the only places that exist: home = Home and chats/);

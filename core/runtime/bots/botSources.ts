@@ -7,6 +7,7 @@
  * Nothing here installs, sends, deletes, edits or restarts anything.
  */
 import * as cp from 'node:child_process';
+import { installedBuildIdentity } from '../ownFacts';
 import { createSanitizedChildEnvironment } from '../../security/childEnvironment';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -300,20 +301,7 @@ export function logProblems(file: string, max = 12): { lines: string[]; total: n
   return { lines: hits.slice(-max).map((l) => clip(l.trim(), 220)), total: hits.length };
 }
 
-export function installedBuildIdentity(installRoot?: string | null): { buildNumber: number | null; commit: string | null; builtAt: string | null; file: string | null } {
-  const candidates = [
-    installRoot ? path.join(installRoot, 'app', 'build-identity.json') : null,
-    process.env.PANDESH_BUILD_IDENTITY ?? null,
-    process.argv[1] ? path.resolve(path.dirname(process.argv[1]), '..', 'app', 'build-identity.json') : null,
-  ].filter((p): p is string => Boolean(p));
-  for (const file of candidates) {
-    try {
-      const j = JSON.parse(fs.readFileSync(file, 'utf8')) as { buildNumber?: number; commit?: string; builtAt?: string };
-      return { buildNumber: typeof j.buildNumber === 'number' ? j.buildNumber : null, commit: typeof j.commit === 'string' ? j.commit : null, builtAt: typeof j.builtAt === 'string' ? j.builtAt : null, file };
-    } catch { /* try the next place */ }
-  }
-  return { buildNumber: null, commit: null, builtAt: null, file: null };
-}
+export { installedBuildIdentity };
 
 async function engineering(bot: BotRecord, deps: BotSourceDeps, question: string | null): Promise<BotEvidence> {
   const repo = bot.settings.repoPath?.trim() || process.env.PANDESH_REPO_PATH || null;

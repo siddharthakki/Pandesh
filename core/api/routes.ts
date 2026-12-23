@@ -1370,6 +1370,7 @@ export function buildRouter(
           inputModality: parseInputModality(body.inputModality),
           replyPersona: parseReplyPersona(body.replyPersona),
           uiSurface: parseUiSurface(body.uiSurface),
+          clientOrigin: body.clientOrigin === 'mobile' ? 'mobile' : undefined,
           personOrigin: isTrustedHostCaller(ctx),
         });
         if (agentId && !submitted.duplicateOfActiveAttempt && !agentScopeForAttempt(ctx.db, submitted.attempt.id)) {
