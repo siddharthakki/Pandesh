@@ -125,6 +125,15 @@ describe('Core-owned local model routing over the real /v1/submit HTTP path', ()
     expect(ollamaTagsHits).toBe(1);
   });
 
+  // 2026-12-23: Qwen4 was the owner's default; a client that asked for Auto brought Gemma, and both sat on the card at once.
+  it('the default the person chose answers an auto request; Auto as their choice still routes', async () => {
+    ollamaModels = [AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL]; const mine = 'llama-swap#strata-qwen4-35b-a3b-iq3xxs';
+    const choose = (ref: string) => db.run("INSERT OR REPLACE INTO model_selection (scope, scopeId, ref, source, restoreAfterTask, updatedAt) VALUES ('default', '', ?, 'chat', 0, '2026-12-21T00:00:00Z')", [ref]);
+    const send = async () => { const res = await authed('/v1/submit', { method: 'POST', idempotencyKey: nextIdemp(), body: JSON.stringify({ currentMessage: 'What is 17 times 23?', requestedMode: 'baat_kar', toolPermissionPolicy: {}, autoSelectModel: true }) }); expect(res.status).toBe(201); return getAttemptContext(db, (await res.json()).attempt.id).selectedModel; };
+    choose(mine); expect(await send()).toBe(mine); expect(ollamaTagsHits).toBe(0);
+    choose('auto'); expect(await send()).toBe(AUTO_PRIMARY_MODEL);
+  });
+
   it('routes an auto Autonomous Mission submission to the same primary model', async () => {
     ollamaModels = [AUTO_PRIMARY_MODEL, AUTO_RETAINED_MODEL, AUTO_FALLBACK_MODEL];
     const res = await authed('/v1/submit', {

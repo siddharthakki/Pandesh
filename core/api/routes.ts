@@ -1290,7 +1290,11 @@ export function buildRouter(
     )) {
       throw new CoreError('invalid_request', 'autoSelectModel cannot be combined with explicit provider or model selection');
     }
-    const wantsAutoRouting = body.autoSelectModel === true && !body.modelSelection;
+    // The model the person set as their default answers here too. "Auto" is what they pick when they want Pandesh to choose; a client that
+    // merely sends no model must not bring another one, loaded beside the first on the same card (2026-12-23: both held 22 GB, the PC crawled).
+    const setByPerson = body.autoSelectModel === true && !body.modelSelection
+      ? modelSelectionFor(ctx.db, { broadcaster, dataDir: bridge?.dataDir ?? null }).effectiveRef({ conversationId: (body.conversationId as string) ?? null }) : null;
+    const wantsAutoRouting = body.autoSelectModel === true && !body.modelSelection && !setByPerson;
     // A duplicate/retried submit with an already-terminal idempotency key
     // replays its cached response inside withIdempotency without touching
     // routing at all — skip the live catalog round-trip so a retry of a
@@ -1331,7 +1335,7 @@ export function buildRouter(
         const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : null;
         // The model selection service's answer (task > conversation > default) applies only when the request names no model
         // itself: an explicit per-request model, a selection record or Auto routing is never overridden.
-        const serviceModel = !selection && body.requestedModel == null && !wantsAutoRouting && body.autoSelectModel !== true
+        const serviceModel = !selection && body.requestedModel == null && !wantsAutoRouting && (body.autoSelectModel !== true || setByPerson)
           ? modelSelectionFor(ctx.db, { broadcaster, dataDir: bridge?.dataDir ?? null }).effectiveRef({ conversationId: (body.conversationId as string) ?? null })
           : null;
         const result = ctx.db.transaction(() => { const submitted = submitRequest(ctx.db, {

@@ -9,7 +9,7 @@ import * as path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it } from 'vitest';
 import { checkResults, fillWorkspace, makeWrong, oldRuns, parseTask, relayDecision, runName, sandboxConfig, type Check } from '../../scripts/isolated-desktop/lib.mjs';
-import { CARD, coolDown, createGate } from '../../scripts/isolated-desktop/card.mjs';
+import { CARD, coolDown, createGate, otherModelLoaded } from '../../scripts/isolated-desktop/card.mjs';
 import { startRelay } from '../../scripts/isolated-desktop/relay-host.mjs';
 import { startGuestRelay } from '../../scripts/isolated-desktop/relay-guest.mjs';
 
@@ -169,6 +169,12 @@ describe('every everyday task has a check that tells right from wrong', () => {
 describe('the rules for the graphics card', () => {
   /** A clock that moves only when somebody waits, and a card that reads the next temperature each time. */
   const world = (temperatures: Array<number | null>) => { let t = 0; let i = 0; return { now: () => t, wait: async (ms: number) => { t += ms; }, read: () => temperatures[Math.min(i++, temperatures.length - 1)] }; };
+  it('never loads a second big model beside one that is there', async () => {
+    const pc = (ollama: unknown[], swap: string[]) => async (url: string) => (url.includes('11434') ? { models: ollama } : { running: swap.map((model) => ({ model })) });
+    expect(await otherModelLoaded('gemma', pc([{ name: 'gemma', size: 15e9 }], []))).toBeNull(); expect(await otherModelLoaded('gemma', pc([], ['qwen4']))).toBe('qwen4');
+    expect(await otherModelLoaded('llama-swap#qwen4', pc([], ['qwen4']))).toBeNull(); expect(await otherModelLoaded('llama-swap#qwen4', pc([{ name: 'gemma', size: 15e9 }], ['qwen4']))).toBe('gemma');
+    expect(await otherModelLoaded('llama-swap#qwen4', pc([{ name: 'nomic', size: 3e8 }], ['qwen4']))).toBeNull(); expect(await otherModelLoaded('gemma', async () => null)).toBeNull();
+  });
   it('starts at once when it is cool, and rests a few minutes at most after heavy work', async () => {
     const cool = world([44]); expect(await coolDown(cool)).toBe(44); expect(cool.now()).toBe(0);
     const cools = world([70, 58, 50]); expect(await coolDown(cools)).toBe(50); expect(cools.now()).toBeLessThan(CARD.startWaitMs);

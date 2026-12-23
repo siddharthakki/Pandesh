@@ -12,7 +12,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HOME, parseTask } from './lib.mjs';
-import { CARD, coolDown, unload } from './card.mjs';
+import { CARD, coolDown, otherModelLoaded, unload } from './card.mjs';
 import { faultsOf } from './faults.mjs';
 import { runTask } from './run.mjs';
 
@@ -42,6 +42,9 @@ async function main() {
     console.log(`Would run with ${model}: ${tasks.join(', ')}\nevery task ${times} time(s), ${times * tasks.length} run(s).\nCard: cool to ${CARD.startAt} C or ${CARD.startWaitMs / 60_000} minutes first, pause at ${CARD.pauseAt} C until ${CARD.resumeAt} C, unload at the end.\nNothing was loaded. Add --start when the graphics card is free.`);
     return 0;
   }
+  // Two big models on one card fill the PC's memory and slow everything down (2026-12-23).
+  const other = await otherModelLoaded(model);
+  if (other) { console.log(`Not started: ${other} is loaded. Unload it first, or run the tasks with it.`); return 2; }
   const out = path.join(HOME, `batch-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}.json`);
   const rows = [];
   const add = (row) => { rows.push(row); fs.writeFileSync(out, JSON.stringify({ model, rows }, null, 2)); console.log(`${row.pass ? 'PASS' : 'FAIL'} ${row.task} (run ${row.run}) ${row.seconds ?? '-'} s, ${row.modelCalls ?? '-'} model calls, highest ${row.highest ?? '-'} C${row.pass ? '' : ` | ${row.why}`}${row.faults.map((f) => ` | ${f.kind.toUpperCase()} ${f.file}: ${f.what}`).join('')}`); if (row.faults.length) stopped = true; };

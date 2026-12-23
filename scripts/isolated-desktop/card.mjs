@@ -47,6 +47,14 @@ export function createGate({ read = temperature, wait = sleep, now = Date.now, r
   };
 }
 
+/** A big model on one of this PC's two model servers that is not the one of this run; null when there is none. */
+export async function otherModelLoaded(model, get = (url) => fetch(url, { signal: AbortSignal.timeout(4000) }).then((r) => r.json()).catch(() => null)) {
+  const ollama = (await get('http://127.0.0.1:11434/api/ps'))?.models ?? []; const swap = (await get('http://127.0.0.1:18090/running'))?.running ?? [];
+  const mine = ollama.find((m) => m.name === model || m.model === model);
+  // One set of weights under two names (an alias with another context size) is swapped by Ollama itself.
+  return swap.map((m) => m.model).find((m) => `llama-swap#${m}` !== model && m !== model) ?? (/^llama-swap#/.test(model) ? ollama.find((m) => m !== mine && m.size > 6e9)?.name : null) ?? null;
+}
+
 /** Takes the model off the card and says whether it is gone. Only the model this run used. */
 export async function unload(model, base = 'http://127.0.0.1:11434') {
   await fetch(`${base}/api/generate`, { method: 'POST', body: JSON.stringify({ model, keep_alive: 0 }) }).then((r) => r.text()).catch(() => '');
