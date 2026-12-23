@@ -124,6 +124,9 @@ async function website(pages, workspace) {
 /** One whole Pandesh turn with the real engine and the operator tools; the model is scripted, or the host's through the relay. */
 async function turnTask(task) {
   const driver = new CuaDriverClient(DRIVER);
+  // Every call to the driver with its time: a slow step is found here, not guessed.
+  const ask = driver.call.bind(driver); const times = [];
+  driver.call = async (name, args, ...more) => { const from = Date.now(); let r; try { r = await ask(name, args, ...more); return r; } finally { times.push({ at: from, ms: Date.now() - from, name, args: JSON.stringify(args).slice(0, 200), error: r?.isError ?? true, text: String(r?.text ?? '').slice(0, 200), keys: Object.keys(r?.structured ?? {}) }); fs.writeFileSync(out('driver-times.json'), JSON.stringify(times)); } };
   const relay = task.kind === 'model' ? await startGuestRelay({ requests: out('relay'), answers: path.win32.join(GUEST.in, 'relay'), target: task.server ?? 'ollama' }) : null;
   // As in the app: the model of the turn also looks at pictures of windows ("look" steps), through the same relay.
   const operator = createOperatorCapabilityAdapter({ driver, dataDir: path.join(os.tmpdir(), 'pandesh-operator'), ...(relay ? { inspectImage: createLocalVisionInspector({ baseUrl: relay.url }) } : {}), lastAsked: (conversation) => (h ? lastAsked(h.db, conversation) : '') });
