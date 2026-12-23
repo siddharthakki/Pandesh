@@ -201,7 +201,7 @@ describe('fix 5: stop reaches the running command and its children', () => {
     expect(src).toMatch(/LocalAutonomySecurityKernel\.getInstance\(db\);\s+if \(kernel\.isSafeModeActive\(\)\)/);
     // Build 334: the same call, plus the flag that sends an auto-approved command through the confined runner; the plain
     // shell still gets the credential-free environment.
-    expect(src).toContain('runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder))');
+    expect(src).toContain('runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder)');
     expect(src).toContain('const childEnv = createCredentialFreeEnvironment(process.env, projectPythonEnvironment(cwd))');
     expect(src).toContain('cp.spawn(command, { cwd, shell: true, windowsHide: true, env: childEnv })');
   });

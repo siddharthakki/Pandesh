@@ -40,6 +40,8 @@ export interface ContextKeeperOptions {
   recordOf?: (callId: string) => string | undefined;
   /** The steps of the turn's plan that are not done. */
   openSteps?: () => string[];
+  /** A fact that must stay in view when the steps it came from have left (the commands that still run). */
+  alsoTrue?: () => string;
 }
 
 export interface PreparedPrompt<T> {
@@ -291,7 +293,8 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
       const bind = () => {
         const rules = standingRules([options.requestText ?? '', ...earlierWords]);
         const open = options.openSteps?.() ?? [];
-        binding = `${rules.length ? `STILL BINDING, in the user's own words:\n${rules.map((r) => `- ${r}`).join('\n')}\n` : ''}${open.length ? `OPEN STEPS of your plan: ${open.join('; ')}\n` : ''}`;
+        const fact = options.alsoTrue?.() ?? '';
+        binding = `${fact ? `${fact}\n` : ''}${rules.length ? `STILL BINDING, in the user's own words:\n${rules.map((r) => `- ${r}`).join('\n')}\n` : ''}${open.length ? `OPEN STEPS of your plan: ${open.join('; ')}\n` : ''}`;
       };
       bind();
       const measure = (): number => { out = assemble(messages, request); return tokensOf(out); };

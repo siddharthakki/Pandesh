@@ -1533,6 +1533,8 @@ export const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
   // request_tools only widens which tool definitions are offered; open_in_my_browser shows an item the owner asked to see.
   'request_tools', 'open_in_my_browser', 'read_skill', 'find_skill', 'assess_skill_candidate', 'provider_readiness',
   'software_updates', 'listening_ports', 'recall_decisions', 'list_projects',
+  // Only looks at a command this conversation started.
+  'command_status',
 ]);
 /** Pandesh's own record of what this turn did; it changes nothing outside the turn. */
 export const CHAT_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(['update_task_outcome', 'update_plan']);

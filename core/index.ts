@@ -77,6 +77,7 @@ import { createExecutionPlanAdapter } from './runtime/executionPlanCapability';
 import { createWishCapabilityAdapter } from './runtime/wishCapability';
 import { resolveHostBrowserBin } from './runtime/hostBrowserBin';
 import { closeAllBrowserSessions, reapOrphanedBrowsers } from './runtime/browserSession';
+import { stopRunningCommands } from './runtime/longCommand';
 import { buildConnectorAdapters, CONNECTOR_CREDENTIAL_ENV } from './runtime/connectors/connectorDefinitions';
 import type { ConnectorAdapter } from './runtime/connectors/connectorCapability';
 import { createGwsGmailProbe, createGwsGmailExecutor, createGwsGmailPrepare, defaultGwsGmailConfigDir, type GwsGmailAdapterConfig, type GwsGmailDraftBindingStore } from './runtime/connectors/gwsGmailAdapter';
@@ -855,6 +856,9 @@ async function main(): Promise<void> {
     wsHandle.close();
     await companion.close().catch(() => undefined);
     await closeAllBrowserSessions();
+    // Commands that went on in the background end with the app.
+    const commands = await stopRunningCommands();
+    if (commands > 0) redactedLog(`shutdown: ${commands} background command(s) stopped`);
     // This Core's own operation-driver children: only this process can talk to them, so they are ended here when
     // they are idle (work was drained above). A busy or starting one is left and named.
     try {

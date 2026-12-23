@@ -12,7 +12,7 @@ import { CHAT_BOOKKEEPING_TOOLS, CHAT_READ_TOOLS, classifyChatToolCall } from '.
 /** Native tools that change something (a file, a record, a setting, a message, a process) or whose reach is wider than a lookup. */
 const MUTATING_NATIVE_TOOLS: readonly string[] = [
   'add_task', 'advance_wish', 'build_wish_deliverable', 'cancel_scheduled_task', 'cast_spell', 'commit_alternative',
-  'connect_apps', 'copy_file', 'create_commitment', 'create_note', 'create_personal_app', 'create_project', 'create_reminder', 'create_wish_goal',
+  'command_stop', 'connect_apps', 'copy_file', 'create_commitment', 'create_note', 'create_personal_app', 'create_project', 'create_reminder', 'create_wish_goal',
   'gmail_save_attachment', 'delegate_to_agent', 'delegate_to_coding_agent', 'dev_stories_dispatch', 'dev_stories_plan', 'dev_stories_stop_all', 'dev_story_approve_review',
   'dev_story_reassign', 'dev_story_retry', 'dismiss_reminder', 'forge_spell', 'move_file', 'open_app', 'open_local_file', 'preview_alternatives',
   'preview_spell', 'print_test_page', 'propose_skill', 'prove_figures', 'record_decision', 'record_wish_money', 'rollback_alternative', 'run_checks',
@@ -20,11 +20,11 @@ const MUTATING_NATIVE_TOOLS: readonly string[] = [
   'wish_owner_decision', 'write_file',
 ];
 
-/** Native tool names as the engine defines them (name + label/description in piAgentEngine.ts). */
+/** Native tool names as the engine defines them (name + label/description in piAgentEngine.ts and the modules it takes tools from). */
 function registeredNativeTools(): string[] {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'runtime', 'piAgentEngine.ts'), 'utf8');
+  const src = ['piAgentEngine.ts', 'skillTurn.ts', 'longCommand.ts'].map((f) => fs.readFileSync(path.join(__dirname, '..', 'runtime', f), 'utf8')).join('\n');
   const names = new Set<string>();
-  const re = /\n\s*name: '([a-z][a-z0-9_]*)',\r?\n\s*(?:label: [^\n]*\n\s*)?description:/g;
+  const re = /\n\s*name: '([a-z][a-z0-9_]*)',\s*(?:label: [^\n]*\n\s*)?description:/g;
   for (let m = re.exec(src); m; m = re.exec(src)) names.add(m[1]);
   return [...names].sort();
 }
