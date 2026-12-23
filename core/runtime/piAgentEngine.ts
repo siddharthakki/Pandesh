@@ -8529,8 +8529,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // context has forgotten what it ran, so a command with an effect is not run twice (keepGoing.ts).
         if (toolName === 'run_checks') {
           const repeated = repeatedCommandRefusal(db, attemptId, (args ?? {}) as Record<string, unknown>);
-          if (repeated) {
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: repeated.kind }, actor);
+          if (repeated?.kind === 'again') safeRecordRuntimeEvent(db, broadcaster, attemptId, 'interrupted_command_repeated', { toolName, reason: repeated.reason }, actor);
+          else if (repeated) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: repeated.kind, ...(repeated.kind === 'done' ? {} : { command: String((args as { command?: unknown })?.command ?? '').replace(/\s+/g, ' ').trim().slice(0, 300) }) }, actor);
             if (repeated.kind === 'done') toolCallsRecorded.push({ tool: toolName, args, status: 'completed', result: { content: [{ type: 'text', text: repeated.reason }], details: { success: true, replayedFrom: 'earlier_round' } } });
             return { block: true, reason: repeated.reason };
           }

@@ -329,7 +329,7 @@ export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions)
   lines.push(proven.length ? `DONE AND PROVEN (do not do it again):\n${proven.join('\n')}` : 'DONE AND PROVEN: nothing yet. No file was written and no check passed.');
   const open = openLines(f);
   if (open.length) lines.push(`OPEN:\n${open.join('\n')}`);
-  if (f.unknown.length) lines.push(`UNVERIFIED (started, and its end is not on record: it may or may not have happened. Look at the real state; do not simply do it again):\n${unknownLines(f).join('\n')}`);
+  if (f.unknown.length) lines.push(`UNVERIFIED (started, and its end is not on record: it may or may not have happened. Look at the real state first. What is there is done; what is missing you do with a new call that does only that. A command that works only inside this folder may simply be run again):\n${unknownLines(f).join('\n')}`);
   const failed = failureLines(f);
   if (failed.length) lines.push(`FAILED, AND WHY:\n${failed.join('\n')}`);
   if (f.stoppedBy) lines.push(`CORE ENDED THE LAST ROUND EARLY: ${f.stoppedBy}. The same call will fail the same way; choose a different way to reach the goal.`);
