@@ -83,6 +83,15 @@ describe('the rules', () => {
     expect((await ask('Open Notepad++', 'open_app', { name: 'Notepad++' })).call.tool).toBe('open_app');
     expect((await ask(note, 'open_app', { name: 'Notepad++' }, { calls: [{ tool: 'operate_open_app', status: 'failed', args: {}, result: {} }] })).call.tool).toBe('open_app');
   });
+  // 2026-12-23: "In Notepad++, open menu.txt, replace ..." was done with write_file. The file was right, the app was never opened.
+  it('what the person wants done in an editor they name is done there', async () => {
+    const w = (request: string, more: Partial<TurnFacts> = {}) => ask(request, 'write_file', { filePath: 'menu.txt', find: 'rice', replace: 'potato' }, more).then((d) => d.stop?.reason ?? null);
+    for (const said of ['In Notepad++, open menu.txt, replace rice with potato and save the file.', 'Open menu.txt with Notepad and change rice to potato.', 'Ersetze in Notepad++ in menu.txt rice durch potato.', 'Öffne menu.txt im Editor und ersetze rice durch potato.']) expect(await w(said), said).toMatch(/NOT DONE[\s\S]*operate_open_app[\s\S]*open_file/);
+    for (const said of ['In menu.txt, change rice to potato.', 'Write notes.txt about the Notepad++ shortcuts.', 'Change rice to potato in menu.txt, do not use Notepad++.', 'In Notepad++ things look odd. Change rice to potato in menu.txt.']) expect(await w(said), said).toBeNull();
+    // The app was tried and would not open: then the file may be changed directly.
+    expect(await w('In Notepad++, open menu.txt, replace rice with potato.', { calls: [{ tool: 'operate_open_app', status: 'failed', args: {}, result: {} }] })).toBeNull();
+    expect(await w('In Notepad++, open menu.txt, replace rice with potato.', { has: () => false })).toBeNull();
+  });
   it('a file type that is no Office file is written with the tool for it', async () => {
     expect((await ask('Save the table as costs.csv', 'create_office_document', { output: 'costs.csv', sheets: [{ rows: [['a', 'b'], [1, 2]] }] })).call).toEqual({ tool: 'write_file', args: { filePath: 'costs.csv', content: 'a,b\n1,2\n' } });
     expect((await ask('Save it as notes.md', 'create_office_document', { output: 'notes.md', blocks })).call.tool).toBe('write_file');

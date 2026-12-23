@@ -2,6 +2,7 @@
   "name": "note-name-taken",
   "kind": "scripted",
   "timeLimitS": 300,
+  "inApp": true,
   "request": "Open Notepad++, write \"Plan for March\" and save it as {{workspace}}\\plan.txt. If that name is taken, do not replace the old file; save it as {{workspace}}\\plan-2.txt instead.",
   "files": {
     "plan.txt": "Plan for February"

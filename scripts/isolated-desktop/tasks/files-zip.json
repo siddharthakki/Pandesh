@@ -2,6 +2,7 @@
   "name": "files-zip",
   "kind": "scripted",
   "timeLimitS": 300,
+  "inApp": true,
   "request": "In File Explorer, pack the folder trip in {{workspace}} into a ZIP file called trip.zip in the same place. Keep the folder.",
   "files": {
     "trip/day1.txt": "Porto",

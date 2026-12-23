@@ -2,6 +2,7 @@
   "name": "note-write",
   "kind": "scripted",
   "timeLimitS": 300,
+  "inApp": true,
   "request": "Open Notepad++, write a note with two lines, \"Dentist on Thursday at 10:30\" and \"Bring the insurance card\", and save it as {{workspace}}\\dentist.txt",
   "script": [
     {

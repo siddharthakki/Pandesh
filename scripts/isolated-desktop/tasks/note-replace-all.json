@@ -2,6 +2,7 @@
   "name": "note-replace-all",
   "kind": "scripted",
   "timeLimitS": 300,
+  "inApp": true,
   "request": "In Notepad++, open {{workspace}}\\menu.txt, replace every whole word \"rice\" with \"potato\" (not inside other words) and save the file.",
   "files": {
     "menu.txt": "Monday: rice with beans\nTuesday: rice soup\nWednesday: pasta\nThursday: fried rice, no price given\n"

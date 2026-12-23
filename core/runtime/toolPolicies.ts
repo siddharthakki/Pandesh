@@ -119,6 +119,16 @@ function contentAs(ending: string, call: PipelineCall, output: string, turn: Tur
   return content ? { kind: 'use', tool: 'write_file', args: { filePath: output, content }, note: `${base(output)} is no Office file, so the same content was written with write_file` } : null;
 }
 
+/** The text editor the person wants the work done in: "In Notepad++, open a.txt ...", "open a.txt with Notepad". */
+function editorNamed(request: string): string | null {
+  const EDITOR = '(Notepad\\+\\+|Notepad|WordPad|Editor)(?![\\p{L}\\d+])';
+  for (const clause of request.split(/(?<=[.!?])\s+|\n+/)) {
+    const m = new RegExp(`(?<!\\p{L})(?:in|im|with|using|mit)\\s+(?:the\\s+|dem\\s+)?${EDITOR}`, 'iu').exec(clause);
+    if (m && /(?<!\p{L})(?:open|change|replace|add|write|type|insert|edit|save|öffne\p{L}*|änder\p{L}*|ersetz\p{L}*|schreib\p{L}*|füg\p{L}*|speicher\p{L}*|trag\p{L}*)(?!\p{L})/iu.test(clause) && !/\b(?:not|don't|without)\b|(?<!\p{L})(?:nicht|ohne|kein\p{L}*)(?!\p{L})/iu.test(clause.slice(Math.max(0, m.index - 30), m.index + 4))) return /^editor$/i.test(m[1]) ? 'Notepad' : m[1];
+  }
+  return null;
+}
+
 /** The folder a request names by its full path, without the words after it; '' when it names none, null when it is not there. */
 function folderNamed(request: string): string | null {
   const m = /(?<![\p{L}\d])[a-z]:[\\/][^"<>|?*\r\n]*/iu.exec(request); if (!m) return '';
@@ -144,6 +154,12 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
     if (!refusal) return null;
     const app = [...turn.calls].reverse().map((c) => (/^operate_(?:act|send)$/.test(c.tool) && c.status === 'completed' ? text((c.args as Args | undefined)?.app) : '')).find(Boolean);
     return app && turn.has('operate_act') ? { kind: 'use', tool: 'operate_act', args: { app, steps: [{ action: 'open_file', text: full(fileOf(args), turn) }] }, note: 'the file was saved in the app, so it was reopened there and read back' } : refuse(refusal);
+  } },
+  { id: 'in-the-named-editor', event: 'operator_bypass_refused', tools: ['write_file', 'edit_file', 'apply_patch'], decide: ({ args }, turn) => {
+    const app = editorNamed(turn.requestText);
+    if (!app || !turn.has('operate_open_app') || turn.calls.some((c) => /^operate_/.test(c.tool))) return null;
+    const file = fileOf(args);
+    return refuse(`NOT DONE: the user asked for this in ${app}, so it is done there and not on the file behind it. Nothing was changed. First operate_open_app {app: "${app}"}, then operate_act with {action: "open_file", text: "${file ? full(file, turn) : '<full path>'}"} and the change (replace_text, insert_text or append_text), then {action: "hotkey", keys: ["ctrl","s"]}. If ${app} cannot be opened, change the file directly and say so.`);
   } },
   { id: 'saved-in-the-app-not-by-command', event: 'operator_bypass_refused', tools: ['run_checks', 'run_command'], decide: ({ args }, turn) => refuse(operatorShellBypassRefusal(String(args.command ?? ''), [...turn.calls], turn.requestText)) },
   { id: 'work-in-file-explorer', event: 'operator_bypass_refused', tools: ['open_app', 'copy_file', 'move_file'], decide: ({ tool, args }, turn) => {
