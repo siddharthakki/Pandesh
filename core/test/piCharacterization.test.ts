@@ -206,7 +206,9 @@ describe('(d) ceilings and the unknown-tool streak', () => {
     const t = await withExplorationLimit(1000, () => h!.run('Read every file in the project folder and summarize it please'));
     expect(t.modelCalls).toHaveLength(17);
     expect(cap.callsTo('fake_read')).toHaveLength(79);
-    expect(eventTypes(t).has('model_call_refused_step_ceiling')).toBe(true);
+    // The stop of the ceiling is no failed model call: nothing tries another one, so none has to be refused (2026-12-23).
+    expect(eventTypes(t).has('step_ceiling_reached')).toBe(true);
+    expect(eventTypes(t).has('model_call_retried_after_error')).toBe(false);
   }, 120_000);
 
   it('CURRENT: a model that keeps calling a tool that does not exist is stopped by the unknown-tool streak; no tool row is written and the turn fails with no reply', async () => {

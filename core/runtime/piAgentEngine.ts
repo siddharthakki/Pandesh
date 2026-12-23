@@ -225,6 +225,8 @@ import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
 import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, endsMidSentence, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS, toolResultCapChars, windowNeeded } from './contextBudget';
 import { createContextKeeper, NOT_SENT_TOO_LONG } from './contextKeeper';
+import { createCutReplyNotice } from './cutReply';
+import { createModelRetry } from './modelRetry';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -8260,6 +8262,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       recordOf: (callId) => (tools.some((t) => t.name === 'recall_execution') ? invocationMap.get(callId) : undefined), openSteps: () => turnPlan.filter((p) => p.status !== 'completed').map((p) => p.content),
     });
     resultRoom = () => Math.min(resultCapChars, cloudTarget ? resultCapChars : contextKeeper.resultRoomChars());
+    // A failed call is sent again below the loop, so a tool that ran never runs again for it (modelRetry.ts).
+    const modelRetry = createModelRetry({ onRetry: (info) => { liveFilter = createReasoningFilter(); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', { ...info }, actor); } });
     const agent = new Agent({
       initialState: {
         systemPrompt,
@@ -8272,8 +8276,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // A small slip in a call (the name's case or separators, a list sent as JSON text) is put right in the model's finished
       // message, before the loop looks the tool up: the repaired call then meets every check below like any other call.
       streamFn: (model: any, context: any, streamOptions: any) => (conversationId && !agentScope && !cloudTarget ? rememberToolOrder(conversationId, activeToolNames) : undefined, simpleInteractive || modelWithoutTools
-        ? models.streamSimple(model, context, { ...streamOptions, fetch: piFetch })
-        : withRepairedToolCalls(models.streamSimple(model, offerActiveTools(context, activeToolNames, cloudTarget ? Infinity : toolDefinitionBudget(fitWindowTokens)), { ...streamOptions, fetch: piFetch }), {
+        ? modelRetry.stream(piFetch, streamOptions?.signal, (f) => models.streamSimple(model, context, { ...streamOptions, fetch: f }))
+        : withRepairedToolCalls(modelRetry.stream(piFetch, streamOptions?.signal, (f) => models.streamSimple(model, offerActiveTools(context, activeToolNames, cloudTarget ? Infinity : toolDefinitionBudget(fitWindowTokens)), { ...streamOptions, fetch: f })), {
             tools: () => tools,
             offered: () => activeToolNames,
             onRepair: (record) => safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { ...record }, actor),
@@ -8676,8 +8680,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         broadcaster.publishRuntimeToken({ attemptId, invocationId: 'pi', delta });
       }
     };
+    const cutReply = createCutReplyNotice(() => modelCalls[modelCalls.length - 1]);
     agent.subscribe((event: any) => {
       try {
+        if (event.type === 'message_end') cutReply.onReply(event.message);
         if (event.type === 'turn_start') {
           passNo += 1; passPhase = ''; passToolCalls = 0; passTextChars = 0; passReasoned = false; passStartedAt = Date.now();
           liveFilter = createReasoningFilter();
@@ -8713,6 +8719,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             const line = failedTool && first && typeof first === 'object' && typeof first.text === 'string' ? expectedParametersHint(failedTool.parameters, sentArgs, true) : null;
             if (line) first.text = `${first.text}\n${line}`;
           }
+          if (cutReply.onResult(event.toolCallId, event.result)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'cut_reply_told', { toolName: String(event.toolName ?? '') }, actor);
           unknownToolStreak = event.isError && (isUnknownToolResult(resultText) || isInvalidArgumentsResult(resultText)) ? unknownToolStreak + 1 : 0;
           if (unknownToolStreak >= UNKNOWN_TOOL_STREAK_LIMIT) {
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unknown_tool_loop_stopped', { toolName: String(event.toolName ?? ''), streak: unknownToolStreak }, actor);
@@ -8894,29 +8901,6 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'evidence_retry_requested', { agent: agentScope.agentId, toolCalls: toolCallsRecorded.length }, actor);
         await tolerateSupersede(async () => {
           await promptWithinBudget(evidenceRetryPrompt([...activeToolNames]));
-          await agent.waitForIdle();
-        });
-      }
-      // CI flake (PR #75/#76, 2026-11-12): add_task succeeded, then the model call that should have answered failed at
-      // the transport in 1 ms. Nothing re-asked the model, so the turn fell through to Core's fallbacks and showed the raw
-      // tool receipt. A model call that fails right after tool results is sent once more from the same transcript: the
-      // tools are not run again, and the model's own answer stays the reply.
-      const messagesNow: any[] = agent.state.messages;
-      const failedCall: any = messagesNow[messagesNow.length - 1];
-      const beforeFailure: any = messagesNow[messagesNow.length - 2];
-      if (!signal?.aborted && supersedeWith === null
-        && failedCall?.role === 'assistant' && (failedCall.stopReason === 'error' || failedCall.errorMessage)
-        // A call that had begun to write and was then cut off is retried too: its half sentence is not an answer
-        // (2026-11-23: "Now the detailed build ...:" and nothing after it). A call that already issued a tool call is not.
-        && !(failedCall.content || []).some((c: any) => c.type === 'toolCall')
-        && (beforeFailure?.role === 'toolResult' || beforeFailure?.role === 'tool')) {
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', {
-          error: String(failedCall.errorMessage ?? '').slice(0, 300),
-          partialChars: (failedCall.content || []).reduce((n: number, c: any) => n + (c.type === 'text' ? String(c.text ?? '').length : 0), 0),
-        }, actor);
-        agent.state.messages = messagesNow.slice(0, -1);
-        await tolerateSupersede(async () => {
-          await agent.continue();
           await agent.waitForIdle();
         });
       }

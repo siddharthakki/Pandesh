@@ -45,6 +45,8 @@ export interface OllamaCallMetrics {
   contextExhausted?: boolean;
   /** The first attempt produced nothing within the allowance and the call was repeated once. */
   stallRetried?: boolean;
+  /** Calls whose arguments broke off with the reply; they were not run. */
+  incompleteToolCalls?: string[];
   /** Ollama's done_reason: 'stop' (finished), 'length' (cut by the token limit or the window). */
   finishReason?: string;
   /** Set when the response hit the per-response tool-call limit: generation was stopped there. */
@@ -156,6 +158,10 @@ type OpenAiMessage = {
   tool_calls?: Array<{ id?: string; function?: { name?: string; arguments?: string } }>;
   tool_call_id?: string;
 };
+
+function isJsonObject(text: string): boolean {
+  try { const v: unknown = JSON.parse(text); return typeof v === 'object' && v !== null; } catch { return !text.trim(); }
+}
 
 function parseArguments(raw: unknown): Record<string, unknown> {
   if (raw && typeof raw === 'object') return raw as Record<string, unknown>;
@@ -375,6 +381,8 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
         const seenCalls = new Set<string>();
         let capped = false;
         /** Returns false once the response has reached its tool-call limit (the caller then stops reading). */
+        /** Calls that broke off with the reply: their arguments may stop anywhere, so they do not go to the loop as calls to run. */
+        const brokenOff: Array<{ name: string; args: unknown }> = [];
         const emitToolCall = (name: string, args: unknown): boolean => {
           const argText = typeof args === 'string' ? args : JSON.stringify(args ?? {});
           const key = `${name}\u0000${argText}`;
@@ -440,7 +448,10 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
             }
             for (const call of msg?.tool_calls ?? []) {
               firstToken();
-              if (!emitToolCall(call.function?.name ?? '', call.function?.arguments ?? {})) break read;
+              const args = call.function?.arguments ?? {};
+              // Ollama closes a call before it sends it. One that comes with the frame that ends a cut reply was closed by the limit.
+              if ((frame.done && frame.done_reason === 'length') || (typeof args === 'string' && !isJsonObject(args))) { brokenOff.push({ name: call.function?.name ?? '', args }); continue; }
+              if (!emitToolCall(call.function?.name ?? '', args)) break read;
             }
             if (frame.done) {
               if (inline.held) {
@@ -475,7 +486,13 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
               if (typeof frame.prompt_eval_cached_count === 'number') metrics.cachedTokens = frame.prompt_eval_cached_count;
               if (frame.done_reason) metrics.finishReason = frame.done_reason;
               if (contextExhausted(metrics.promptTokens, metrics.outputTokens, numCtx)) metrics.contextExhausted = true;
-              const finish = metrics.toolCalls ? 'tool_calls' : frame.done_reason === 'length' ? 'length' : 'stop';
+              let finish = metrics.toolCalls ? 'tool_calls' : frame.done_reason === 'length' ? 'length' : 'stop';
+              if (brokenOff.length) {
+                metrics.incompleteToolCalls = brokenOff.map((c) => c.name);
+                metrics.finishReason = 'length';
+                // Nothing else in the reply: the loop gets them with "length", which it answers with "not executed" and asks for them again.
+                if (!metrics.toolCalls) { for (const c of brokenOff) emitToolCall(c.name, c.args); finish = 'length'; }
+              }
               push(chunk({}, finish, { prompt_tokens: metrics.promptTokens, completion_tokens: metrics.outputTokens, total_tokens: metrics.promptTokens + metrics.outputTokens }));
             }
           }
