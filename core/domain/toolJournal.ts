@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { redactSecrets } from '../security/securityJournal';
 import { projectEventArguments } from './eventArguments';
+import { cutKeepingBlock } from '../runtime/untrustedBlock';
 
 /**
  * Tool execution journal: Core's durable, structured record of what each tool call actually did, keyed by the tool
@@ -639,11 +640,11 @@ export function recallJournal(db: CoreDatabase, scope: JournalScope, query: stri
     if (e.sensitivity === 'private' && !options.localModel) return { ok: true, text: '[private result withheld from a non-local model]' };
     if (from >= e.resultText.length) return { ok: false, text: `RECORD ${e.invocationId} has ${e.resultText.length} characters; there is nothing from ${from} on.` };
     const end = Math.min(e.resultText.length, from + max - 200);
-    return { ok: true, text: `RECORD ${e.invocationId}: ${e.toolName}, characters ${from} to ${end} of ${e.resultText.length}${end < e.resultText.length ? ` (go on with "from": ${end})` : ' (the end)'}\n${e.resultText.slice(from, end)}` };
+    return { ok: true, text: `RECORD ${e.invocationId}: ${e.toolName}, characters ${from} to ${end} of ${e.resultText.length}${end < e.resultText.length ? ` (go on with "from": ${end})` : ' (the end)'}\n${cutKeepingBlock(e.resultText, from, end)}` };
   }
   const out = matches.slice(-4).map((e) => {
     const body = e.sensitivity === 'private' && !options.localModel ? '[private result withheld from a non-local model]' : e.resultText;
     return `RECORD ${e.invocationId}: ${e.toolName} ${e.status} at ${e.endedAt}\nargs: ${safeJson(e.args).slice(0, 600)}\nrefs: ${e.refs.map((r) => `${r.role} ${r.kind} ${r.id}`).join(', ') || 'none'}\nresult:\n${body}`;
   }).join('\n\n');
-  return { ok: true, text: out.length > max ? `${out.slice(0, max)}\n[…truncated]` : out };
+  return { ok: true, text: out.length > max ? `${cutKeepingBlock(out, 0, max)}\n[…truncated: the first ${max} of ${out.length} characters]` : out };
 }

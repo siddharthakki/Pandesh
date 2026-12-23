@@ -229,6 +229,7 @@ import { boundToolResultText, endsMidSentence, historyBudgetChars as historyBudg
 import { createContextKeeper, NOT_SENT_TOO_LONG } from './contextKeeper';
 import { createCutReplyNotice } from './cutReply';
 import { createModelRetry } from './modelRetry';
+import { alreadyRunning, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -588,8 +589,9 @@ export function headTailWithNotice(text: string, max = COMMAND_OUTPUT_CHARS): st
 /** Runs a shell command without blocking Core's event loop. On timeout, cancel or Stop-all the whole process tree is
  * terminated with the verified primitive (processTree.ts: owned descendants enumerated first, then killed, then re-read),
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
- * registered with the Stop-all machinery (SafeModeManager), so a stop reaches a command that is still running. */
-export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean }> {
+ * registered with the Stop-all machinery (SafeModeManager), so a stop reaches a command that is still running.
+ * `keep` is asked at the time limit: with an id the command goes on (longCommand.ts holds it), and all of the above still ends it. */
+export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false, keep?: (running: RunningProcess) => string | null): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean; runningAs?: string }> {
   return new Promise((resolve) => {
     const spawnedAtMs = Date.now();
     // Build 334: an automatic approval that relied on the confined runner runs ONLY through it. No launcher (not ready, compile
@@ -616,6 +618,8 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
     const tree = child.pid ? createProcessTreeTracker(child.pid) : undefined;
     let termination: ProcessTreeTerminationResult | undefined;
     let killPromise: Promise<void> | undefined;
+    let endNote = '';
+    let tellEnd: (end: CommandEnd) => void = () => undefined;
     const killTree = (): Promise<void> => {
       if (killPromise) return killPromise;
       killPromise = (async () => {
@@ -649,9 +653,21 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
         launcher && launcherFailed(code, stderr) ? '[the command did not run: the confined runner could not start it, so nothing was changed]' : '',
         extra,
       ].filter(Boolean).join('\n');
+      endNote = note;
+      tellEnd({ code: stopped ? null : code, stopped });
       resolve({ code: stopped ? null : code, stdout, stderr: note ? `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}${note}` : stderr, timedOut, ...(launcher ? { confined: true } : {}) });
     };
-    const timer = setTimeout(() => { timedOut = true; void killTree().then(() => finish(null)); }, timeoutMs);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      const runningAs = keep && child.pid !== undefined && !killPromise ? keep({
+        pid: child.pid, command, cwd, startedAt: spawnedAtMs,
+        output: () => [outCapture.text(), errCapture.text(), endNote].filter(Boolean).join('\n'),
+        stop: async () => { stopped = true; await killTree(); finish(null); },
+        ended: new Promise<CommandEnd>((r) => { tellEnd = r; }),
+      }) : null;
+      if (runningAs) resolve({ code: null, stdout: outCapture.text(), stderr: errCapture.text(), timedOut, runningAs, ...(launcher ? { confined: true } : {}) });
+      else void killTree().then(() => finish(null));
+    }, timeoutMs);
     timer.unref?.();
     const onAbort = () => { stopped = true; void killTree().then(() => finish(null)); };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -4535,6 +4551,8 @@ export class PiAgentEngine implements EngineAdapter {
             action: { type: 'string', description: 'read | search | subtitle | hot | node | user' },
             target: { type: 'string', description: 'A short public search query, or a public link to read.' },
             limit: { type: 'number', description: 'Maximum results for a search (1-10, default 5).' },
+            from: { type: 'number', description: 'Reading only: the character to read on from, as the last result named it.' },
+            find: { type: 'string', description: 'Reading only: a word or phrase to look for in the whole page.' },
           },
           required: ['channel', 'action', 'target'],
         },
@@ -4570,7 +4588,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (!judgedOneByOne(decision.category)) agentReachApproved = true;
           }
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'agent_reach_started', { channel: call.channel, action: call.action, targetChars: call.target.length }, actor);
-          const result = await runAgentReach(agentReachConfig, call);
+          const result = await runAgentReach(agentReachConfig, call, { from: args?.from, find: args?.find, roomChars: resultRoom() - 600 });
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'agent_reach_finished', { channel: call.channel, action: call.action, ok: result.ok, items: result.items, backend: result.backend ?? null, errorCode: result.errorCode ?? null }, actor);
           if (!result.ok) return { content: [{ type: 'text', text: result.text }], isError: true };
           return {
@@ -5708,7 +5726,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'run_checks',
         label: 'run_checks',
-        description: `The way to run a command on this PC in an authorized folder: PowerShell, CMD, Python, scripts, tests, builds and other development commands (not only checks), and packing or unpacking a ZIP file (PowerShell Compress-Archive, Expand-Archive). Read the output and act on it. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}. Default time limit 120 s; pass timeoutSeconds for a longer build or test run (up to ${Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 60000)} minutes). A command that exceeds its limit is stopped with its child processes and reported as timed out. Read-only commands run at once; others may need the person's approval unless the folder is set to Auto. Each call is a fresh shell. When the folder has its own Python environment (.venv or venv), python and pip already resolve to it here; to install into it without a question, name it (for example .venv\\Scripts\\python -m pip install <package>).`,
+        description: `The way to run a command on this PC in an authorized folder: PowerShell, CMD, Python, scripts, tests, builds and other development commands (not only checks), and packing or unpacking a ZIP file (PowerShell Compress-Archive, Expand-Archive). Read the output and act on it. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}. Default time limit 120 s; pass timeoutSeconds for a longer build or test run (up to ${Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 60000)} minutes). A command that is still running then goes on in the background under an id where that is possible (the result says so; otherwise it is stopped with its child processes). A server never ends by itself: start it with a short timeoutSeconds, e.g. 10. Read-only commands run at once; others may need the person's approval unless the folder is set to Auto. Each call is a fresh shell. When the folder has its own Python environment (.venv or venv), python and pip already resolve to it here; to install into it without a question, name it (for example .venv\\Scripts\\python -m pip install <package>).`,
         parameters: {
           type: 'object',
           properties: {
@@ -5761,6 +5779,8 @@ export class PiAgentEngine implements EngineAdapter {
               isError: true,
             };
           }
+          const copy = conversationId ? alreadyRunning(conversationId, String(args.command || ''), targetDir) : null;
+          if (copy) return { content: [{ type: 'text', text: copy }], isError: true };
           // Only plain read commands (dir, git status/diff/log/show) run unasked. Anything else runs code in the workspace
           // (tests, scripts, builds), so it needs approval, or in Auto a standing authorization Core matches to the exact
           // command and the pinned package.json scripts. Destructive commands always ask.
@@ -5802,13 +5822,24 @@ export class PiAgentEngine implements EngineAdapter {
           }
           const ranAt = Date.now();
           const timeoutMs = resolveRunChecksTimeoutMs(args.timeoutSeconds);
-          const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder));
+          const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
+            // Only where the model has the tools to look at it and to stop it.
+            conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined);
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
             kind: 'code', title: `Ran ${String(args.command).slice(0, 120)}`, ...(run.confined ? { confined: true } : {}), excerpt: combined.slice(-1_200),
             command: String(args.command).slice(0, 300), exitCode: run.timedOut ? null : run.code, timedOut: Boolean(run.timedOut), durationMs: Date.now() - ranAt,
             tests: parseTestSummary(combined),
           };
+          if (run.runningAs) {
+            for (const name of ['command_status', 'command_stop']) activeToolNames.add(name);
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_goes_on', { id: run.runningAs, afterMs: timeoutMs }, actor);
+            return {
+              content: [{ type: 'text', text: `${stillRunningText(run.runningAs, { seconds: timeoutMs / 1000, maxSeconds: Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 1000), printed: Boolean(combined.trim()) })}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}` }],
+              details: { success: false, error: 'It is still running.', activity: { ...checkView, title: `Still running: ${String(args.command).slice(0, 120)}`, timedOut: false } },
+              isError: true,
+            };
+          }
           if (run.code === 0 && !run.timedOut) {
             return {
               content: [{ type: 'text', text: `Check passed with output:\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}` }],
@@ -5816,10 +5847,10 @@ export class PiAgentEngine implements EngineAdapter {
             };
           }
           const why = run.timedOut
-            ? `Timed out after ${timeoutMs / 1000}s; the command and all of its child processes were stopped.`
+            ? timeLimitText({ seconds: timeoutMs / 1000, maxSeconds: Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 1000), printed: Boolean(combined.trim()) })
             : run.code === null ? 'Stopped before it finished (Stop-all or cancel); the command and its child processes were stopped.' : `Exit code ${run.code}.`;
           return {
-            content: [{ type: 'text', text: `Check failed. ${why}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}` }],
+            content: [{ type: 'text', text: `Check failed. ${why}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}` }],
             details: { success: false, error: why, activity: checkView },
             isError: true,
           };
@@ -6640,7 +6671,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     async function dispatchCapabilityTool(bridge: NonNullable<typeof ctx.capabilities>, toolName: string, args: Record<string, unknown>) {
       let outcome;
       try {
-        outcome = await bridge.dispatch(toolName, args);
+        outcome = await bridge.dispatch(toolName, args, resultRoom() - 300);
       } catch (err: any) {
         // A capability that throws must be reported as a failure, not as a
         // successful tool call with an exception message as its output.
@@ -6655,7 +6686,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             ? `NOT DONE: ${unansweredEnding(decision === 'superseded' || decision === 'stopped' ? decision : undefined, 'no answer to the approval request was recorded')}. Do not claim it happened; tell the user and offer to ask again.`
             : 'NOT DONE: the user declined this action, so nothing was done. Do not claim it happened and do not retry it unless they ask again.', true);
         }
-        outcome = await bridge.dispatch(toolName, args);
+        outcome = await bridge.dispatch(toolName, args, resultRoom() - 300);
       }
       switch (outcome.outcome) {
         case 'executed': {
@@ -7367,6 +7398,12 @@ ${memoryWriteRulesText}` : '';
       }
     } catch (err: any) { console.warn('[piAgentEngine] skills unavailable:', err?.message); }
 
+    // Commands that went on in the background (longCommand.ts); offered once this conversation has one.
+    if (!agentScope && conversationId) {
+      tools.push(...commandTools({ conversationId, signal, show: (output) => headTailWithNotice(redactCredentialShapes(output), resultRoom() - COMMAND_OUTPUT_MARGIN_CHARS) }));
+      if (hasCommands(conversationId)) for (const name of ['command_status', 'command_stop']) activeToolNames.add(name);
+    }
+
     // Provider readiness is a fact, never a key (providerReadiness.ts).
     try {
       tools.push({
@@ -7782,6 +7819,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       else turnStateParts.push(part);
     };
     if (attachmentIsInTheMail) addTurnFact(LOOK_IN_THE_MAIL);
+    if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
@@ -8313,6 +8351,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       largerWindows: otherEngine ? [] : OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, requestText,
       // Only an id the model can use: without recall_execution (a cloud turn, no conversation) none is named.
       recordOf: (callId) => (tools.some((t) => t.name === 'recall_execution') ? invocationMap.get(callId) : undefined), openSteps: () => turnPlan.filter((p) => p.status !== 'completed').map((p) => p.content),
+      alsoTrue: () => (conversationId && !agentScope ? runningCommandsFact(conversationId) : ''),
     });
     resultRoom = () => Math.min(resultCapChars, cloudTarget ? resultCapChars : contextKeeper.resultRoomChars());
     // resultRoomChars is half of what is free; the reads of one reply together stay a little under all of it.

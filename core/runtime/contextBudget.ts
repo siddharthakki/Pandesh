@@ -11,6 +11,8 @@
  *  - a bound for one tool result (what the model sees; the full result stays in the journal).
  */
 
+import { cutKeepingBlock } from './untrustedBlock';
+
 /** Conservative until a model has been measured: JSON-heavy prompts measured 2.9–3.2 chars per token. */
 export const DEFAULT_CHARS_PER_TOKEN = 3.0;
 const MIN_CHARS_PER_TOKEN = 2.0;
@@ -106,7 +108,7 @@ export function boundToolResultText(text: string, maxChars = TOOL_RESULT_MODEL_C
   const omitted = text.length - head - tail;
   const note = `\n[… ${omitted} characters of this result were left out to keep the conversation within the model's window. `
     + `This is NOT the complete result: ${recordId ? `read the rest with recall_execution {"ref":"${recordId}","from":${head}}, or ` : ''}narrow the request (a more specific query, one item, one page) to see the rest, and do not claim coverage you have not seen.]\n`;
-  return { text: `${text.slice(0, head)}${note}${text.slice(text.length - tail)}`, omitted };
+  return { text: `${cutKeepingBlock(text, 0, head)}${note}${cutKeepingBlock(text, text.length - tail, text.length)}`, omitted };
 }
 
 /** Words a finished sentence cannot end on: a reply that stops here was cut off (context full, token limit, crash). */

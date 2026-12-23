@@ -124,6 +124,55 @@ describe('a long turn', () => {
   });
 });
 
+describe('the skill the model opened', () => {
+  const skill = (name: string, lines = 30) => `# ${name}\n${Array.from({ length: lines }, (_, i) => `${i + 1}. Step ${i + 1} of ${name}: check the total against the receipt.`).join('\n')}`;
+  const readSkill = (id: string, name: string, text: string, isError = false): KeeperMessage[] => [assistant(id, 'read_skill', { id: name }), result(id, text, isError)];
+  function after(opened: KeeperMessage[], window = WINDOW, more: KeeperMessage[] = []) {
+    const messages: KeeperMessage[] = [{ role: 'system', content: window < WINDOW ? 'Short rules.' : SYSTEM }, { role: 'user', content: REQUEST }, ...opened];
+    const keeper = createContextKeeper({ windowTokens: window, model: 'm', requestText: REQUEST });
+    const tools = window < WINDOW ? [] : TOOLS;
+    let p = keeper.prepare(messages, { requestIndex: 1, tools });
+    for (let i = 0; i < 60; i += 1) {
+      messages.push(assistant(`f${i}`, 'read_file', { path: `t/${i}.md` }), result(`f${i}`, 'word '.repeat(window / 60)));
+      if (i === 40) messages.push(...more);
+      p = keeper.prepare(messages, { requestIndex: 1, tools });
+      expect(p.fits).toBe(true);
+    }
+    const text = p.messages.map((m) => (Array.isArray(m.content) ? m.content.map((c: any) => c.text ?? JSON.stringify(c)).join('\n') : String(m.content))).join('\n');
+    expect(text).toContain(RECORD_OPEN);
+    return text;
+  }
+
+  it('stays readable when its step has become one line of the record', () => {
+    const text = after(readSkill('s1', 'check-receipts', skill('check-receipts')));
+    expect(text).toContain('30. Step 30 of check-receipts: check the total against the receipt.');
+    expect(text.split('Step 30 of check-receipts')).toHaveLength(2); // once
+  });
+
+  it('only the newest one is kept, and a failed or searched one does not count', () => {
+    const text = after([...readSkill('s1', 'old-one', skill('old-one')), ...readSkill('s2', 'new-one', skill('new-one')), ...readSkill('s3', 'nothing', 'No skill named "nothing" is installed.', true), ...readSkill('s4', 'how to check', 'Best matches: other-one')]);
+    expect(text).toContain('Step 30 of new-one');
+    expect(text).not.toContain('Step 30 of old-one');
+  });
+
+  it('a newer one that is opened later takes its place', () => {
+    const text = after(readSkill('s1', 'old-one', skill('old-one')), WINDOW, readSkill('s2', 'new-one', skill('new-one')));
+    expect(text).toContain('Step 30 of new-one');
+    expect(text).not.toContain('Step 30 of old-one');
+  });
+
+  it('a long one keeps about 1,000 tokens, ends at a line and names the way to the rest; a small window keeps less', () => {
+    const long = after(readSkill('s1', 'long-one', skill('long-one', 400)));
+    const kept = long.slice(long.indexOf('# long-one'), long.indexOf('read_skill {"id":"long-one","offset":'));
+    expect(kept.length).toBeGreaterThan(2_000);
+    expect(kept.length).toBeLessThan(3_200);
+    expect(kept).toMatch(/receipt\.\n/);
+    const small = after(readSkill('s1', 'long-one', skill('long-one', 400)), 8_192);
+    expect(small).toContain('Step 1 of long-one');
+    expect(small).not.toContain('Step 40 of long-one');
+  });
+});
+
 describe('when one step is too much', () => {
   const start = (): KeeperMessage[] => [{ role: 'system', content: SYSTEM }, { role: 'user', content: REQUEST }];
   const keeper = (extra = {}) => createContextKeeper({ windowTokens: WINDOW, model: 'm', requestText: REQUEST, recordOf: (id) => `tinv_${id}-abcdefgh`, ...extra });

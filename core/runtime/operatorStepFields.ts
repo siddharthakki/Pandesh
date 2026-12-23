@@ -109,6 +109,8 @@ export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
       one('find', /^(?:old|old_?text|search|find_?what|from|target|name|original|match)$/); if (o.text === undefined) one('text', /^(?:new|new_?text|replace|replacement|replace_?with|with|to|value|content)$/);
       one('whole_word', /^(?:whole_?words?|words?_?only|match_?whole_?word(?:_?only)?)$/);
       for (const k of ['all', 'whole_word']) if (typeof o[k] === 'string') o[k] = /^(?:true|yes|1)$/i.test(String(o[k]));
+      // "Whole words" is a way to look through a document, as in the app's own Replace all; one place is named by the text around it.
+      if (o.whole_word === true && o.all === undefined) { o.all = true; say('"whole_word" was read as every place'); }
     }
     if ((kind === 'append_text' || kind === 'insert_text') && o.text === undefined) { const v = spelled((k) => /^(?:value|content|line|new_?text|input|string)$/.test(k)); if (v.length === 1) move(v[0], 'text'); }
     if (typeof o.nth === 'string' && /^first$/i.test(o.nth)) o.nth = 0;

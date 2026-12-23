@@ -10,7 +10,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   'read_file', 'read_file_outside_workspace', 'list_directory', 'list_directory_outside_workspace', 'search_files', 'search_content', 'find_files', 'find_duplicate_files', 'file_hash',
   'find_project_roots', 'get_project_context', 'list_projects', 'search_recent_projects', 'document_read', 'document_ocr', 'media_inspect', 'blender_inspect', 'sandbox_list', 'sandbox_read', 'verify_web_artifact',
   // this PC
-  'system_query', 'system_folder_sizes', 'system_hardware_telemetry', 'system_list_models', 'system_list_processes', 'system_list_services', 'system_list_startup_items', 'run_system_diagnostics', 'software_updates',
+  'system_query', 'system_folder_sizes', 'system_hardware_telemetry', 'system_list_models', 'system_list_processes', 'system_list_services', 'system_list_startup_items', 'run_system_diagnostics', 'software_updates', 'command_status',
   'pc_right_now', 'pc_capability_inventory', 'pc_organize_plan', 'find_installed_app', 'listening_ports', 'port_check_setup', 'port_list_services', 'port_service_health', 'list_printers', 'printer_list_devices',
   'list_network_drives', 'list_system_drives', 'desktop_screenshot', 'desktop_windows_list', 'operate_read', 'operate_browser_read', 'browser_read', 'inspect_page',
   'ollama_list_models', 'comfyui_status', 'image_list_checkpoints', 'workshop_status',

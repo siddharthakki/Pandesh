@@ -78,7 +78,7 @@ const ALSO_CHANGES = new Set<string>([
   'bot_ask', 'browser_back', 'browser_click', 'browser_decline_cookies', 'browser_fill', 'browser_goto', 'browser_open_site', 'browser_scroll', 'browser_stop', 'navigate_to', 'open_in_my_browser', 'open_local_file',
   'desktop_act', 'operate_act', 'operate_browser_act', 'operate_browser_open', 'operate_browser_search', 'operate_draw', 'operate_open_app', 'office_app_edit',
   'build_3d_model', 'build_scene', 'media_produce_video', 'workshop_edit', 'workshop_export', 'workshop_view', 'forge_spell', 'preview_alternatives', 'prove_figures', 'record_decision',
-  'disconnect_network_drive', 'pc_install_utility', 'ollama_delete_model', 'ollama_unload_model', 'set_voice_engine', 'household_allow_document_reading', 'run_check',
+  'command_stop', 'disconnect_network_drive', 'pc_install_utility', 'ollama_delete_model', 'ollama_unload_model', 'set_voice_engine', 'household_allow_document_reading', 'run_check',
   'github_comment_on_issue', 'google_tasks_complete', 'google_tasks_create', 'whatsapp_send_message', 'whatsapp_draft_message', 'printer_prepare_job', 'printer_print_document',
   'hermes_invoke_skill', 'mission_start', 'mission_manage', 'dev_stories_stop_all', 'n8n_run_readonly_workflow', 'sandbox_export', 'sandbox_import', 'sandbox_write',
   'scout_research_repo', 'scout_run_all', 'scout_run_watch', 'wish_owner_decision', 'gmail_task_next_batch',

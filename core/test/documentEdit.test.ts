@@ -24,7 +24,7 @@ describe('replace_text', () => {
     expect(after(rep('0170 2222', '0151 9876'), 'Jonas 0170 2222')).toMatchObject({ said: 'replaced: line 1 is now "Jonas 0151 9876"' });
   });
   it('is refused when the text is there more than once, with the lines, and does every one when asked', () => {
-    expect(text(rep('rice', 'potato'), MENU)).toMatch(/^NO: "rice" is there 4 times: line 1 "Monday: rice with beans"; line 2 .*"all": true/);
+    expect(text(rep('rice', 'potato'), MENU)).toMatch(/^NO: "rice" is there 4 times\. To change every one, send \{"action":"replace_text","find":"rice","text":"potato","all":true\}.*line 1 "Monday: rice with beans"; line 2 /);
     expect(text(rep('rice', 'potato', { all: true }), MENU)).toBe(MENU.replace(/rice/g, 'potato'));
   });
   it('leaves longer words alone when asked, in German too', () => {
