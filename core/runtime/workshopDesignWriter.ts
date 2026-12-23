@@ -10,7 +10,7 @@
  * pages, not measured in the model). A page is not JSON, so it is no longer asked for as JSON.
  */
 import { engineAwareChat } from './inference/engineChat';
-import { applyDesignEdits, checkDesignHtml, designTitle } from '../shared/workshop/design';
+import { applyDesignEdits, checkDesignHtml, deadForm, designTitle } from '../shared/workshop/design';
 import { closeQuotes } from '../shared/workshop/htmlQuotes';
 import { addedToPage, missingFromPage } from '../shared/workshop/pageKeeps';
 import { hardToReadLine, type UnreadableText } from './pageContrast';
@@ -47,7 +47,7 @@ async function ask(system: string, user: string, format: unknown, options: Write
   }
 }
 
-const PAGE_RULES = 'You write one self-contained HTML5 page: all CSS inline in a <style> element, no external URLs (no CDN, no web fonts, no remote images; use system fonts and CSS shapes or inline SVG), responsive (a mobile-first layout with a max-width container), accessible (semantic headings, labelled buttons, good contrast). No script unless the request needs behaviour.';
+const PAGE_RULES = 'You write one self-contained HTML5 page: all CSS inline in a <style> element, no external URLs (no CDN, no web fonts, no remote images; use system fonts and CSS shapes or inline SVG), responsive (a mobile-first layout with a max-width container), accessible (semantic headings, labelled buttons, good contrast). No script unless the request needs behaviour. Fields that people fill in are behaviour: a script takes what they enter and shows it on the page.';
 
 /** A guest list or a price list is part of the page; cut at 1,000 characters it was half missing. About 2,000 tokens. */
 export const MAX_PAGE_WORDS = 8_000;
@@ -72,6 +72,8 @@ export type WrittenDesign = { ok: true; html: string; title: string; warnings: s
 
 const KEEP_RULES = `You give a page that exists a new look. Its content is not yours to change: every sentence, name, price and number stays word for word and in the same order; every link, input, button and form stays with the same id, name and values; every script is copied unchanged. Leave nothing out and make nothing up. You may change the CSS, the layout, the elements around the text, and add decoration.`;
 
+const WORKING_FORM = 'The fields of that page do nothing: there is no script that takes what people enter. Add one, so that the page works by itself, without a server: what somebody enters appears at once in the place the page has for it, an empty entry is not taken, and what was entered is still there after the page is loaded again (localStorage, inside try and catch, because it is not there in every place). Take out made-up entries such as example names: the list begins empty and says so.';
+
 /** A new page from a description, or, with `source`, that page in a new look with all it has. */
 export async function writeDesign(description: string, options: WriterOptions & { source?: string }): Promise<WrittenDesign> {
   const source = options.source;
@@ -84,6 +86,7 @@ export async function writeDesign(description: string, options: WriterOptions & 
   // One second try for a page that cannot be shown and one for a page that lost something: the first must not use up the other.
   let mayShow = 1;
   let mayKeep = 1;
+  let mayWork = 1;
   for (;;) {
     const r = await ask(system, user, undefined, options, history);
     if (!r.ok) return r;
@@ -94,14 +97,17 @@ export async function writeDesign(description: string, options: WriterOptions & 
     const missing = source && !errors.length ? missingFromPage(source, html) : [];
     const added = source && !errors.length ? addedToPage(`${source} ${wish}`, html) : [];
     const lost = missing.length > 0 || added.length > 0;
-    if (errors.length ? mayShow-- <= 0 : !lost || mayKeep-- <= 0) {
+    // A form of the old page may be sent by something this page does not know; a new one has to work by itself.
+    const dead = !source && !errors.length && deadForm(html) && mayWork-- > 0;
+    if (!dead && (errors.length ? mayShow-- <= 0 : !lost || mayKeep-- <= 0)) {
       if (errors.length) return { ok: false, error: errors.join('; ') };
       if (missing.length) return { ok: false, error: 'the new page lacks parts of the old one', missing };
       const readable = await readableColours(html, source, options);
       return { ok: true, html: readable.html, title: designTitle(readable.html), warnings: [...check.warnings, ...readable.warnings], ...(added.length ? { added } : {}) };
     }
     if (lost) options.onStage?.('Putting back what the new page lost');
-    const correction = errors.length ? `That page cannot be shown: ${errors.join('; ')}.` : [
+    if (dead) options.onStage?.('Making the form work');
+    const correction = dead ? WORKING_FORM : errors.length ? `That page cannot be shown: ${errors.join('; ')}.` : [
       ...(missing.length ? ['The new page lacks these parts of the old one. Put them in exactly as they are in the old page:', ...missing.slice(0, 40).map((m) => `- ${m}`)] : []),
       ...(added.length ? [`These numbers are not in the old page; take them out: ${added.slice(0, 20).join(', ')}.`] : []),
     ].join('\n');

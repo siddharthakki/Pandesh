@@ -17,7 +17,7 @@ describe('the Design preview server', () => {
     expect(r.status).toBe(200);
     expect(r.headers['Content-Type']).toBe('text/html; charset=utf-8');
     expect(r.headers['Content-Security-Policy']).toBe(DESIGN_PREVIEW_CSP);
-    for (const rule of ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-src 'none'", 'sandbox allow-scripts']) {
+    for (const rule of ["default-src 'none'", "connect-src 'none'", "form-action 'none'", "base-uri 'none'", "frame-src 'none'", 'sandbox allow-scripts allow-forms']) {
       expect(DESIGN_PREVIEW_CSP).toContain(rule);
     }
     expect(DESIGN_PREVIEW_CSP).not.toMatch(/https?:|\*|'self'/);

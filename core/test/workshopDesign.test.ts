@@ -46,7 +46,6 @@ describe('a design page: what it needs, and the only edits that can be made to i
     const online = checkDesignHtml('<html><head><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter"><script src="https://cdn.example.com/x.js"></script></head><body><form><button>Send</button></form></body></html>');
     expect(online.ok).toBe(true);
     expect(online.warnings.join(' ')).toMatch(/2 resource\(s\) come from other addresses/);
-    expect(online.warnings.join(' ')).toMatch(/forms do not submit/);
   });
 
   it('changes only text that occurs exactly once, and says what changed', () => {
