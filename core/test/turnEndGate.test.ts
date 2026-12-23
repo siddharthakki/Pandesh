@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { bansOf, findings, gateMessage, runCompletionGate, type TurnNow } from '../runtime/turnEndGate';
+import { LOOKUP_ONLY_TOOL } from '../runtime/replyReading';
 import { claimedButMissing, filesWritten, type Call } from '../runtime/turnFacts';
 import { fileOpener } from '../runtime/fileOpener';
 import { getTurnReceipt } from '../runtime/turnReceipt';
@@ -23,7 +24,9 @@ describe('an order is work until it is done', () => {
     expect(findings(now({ requestText: 'What is a ZIP file?', kind: 'answer', actionWanted: false, reply }))).toEqual([]);
   });
   it('looked at the files and then said nothing: an order goes on, a question is answered from what was read', () => {
-    const read: Call = { tool: 'read_file', args: { filePath: 'index.html' }, status: 'completed', result: { content: [{ type: 'text', text: '<p>0731</p>' }] } };
+    for (const tool of ['search_content', 'find_files', 'list_reminders']) expect(LOOKUP_ONLY_TOOL.test(tool), tool).toBe(true);
+    for (const tool of ['write_file', 'run_checks', 'open_local_file', 'gmail_send_draft', 'set_voice_engine']) expect(LOOKUP_ONLY_TOOL.test(tool), tool).toBe(false);
+    const read: Call = { tool: 'search_content', args: { pattern: 'tel:' }, status: 'completed', result: { content: [{ type: 'text', text: '<p>0731</p>' }] } };
     expect(findings(now({ requestText: 'Die Nummer stimmt nicht, schreib die neue auf die Seite.', reply: '', incomplete: true, calls: [read] })).map((f) => f.reason)).toEqual(['no_reply']);
     expect(findings(now({ requestText: 'Which number is on the page?', kind: 'answer', actionWanted: false, reply: '', incomplete: true, calls: [read] }))).toEqual([]);
   });
@@ -115,6 +118,19 @@ describe('the facts', () => {
     expect(fs.existsSync(path.join(h.workspace, 'notes.txt'))).toBe(false);
     expect(getTurnReceipt(h.db, t.attemptId)!.state).not.toBe('VERIFIED'); expect(t.reply).toMatch(/NOT DONE|PARTLY DONE|Not done/);
   }, 90_000);
+  it('the model reads the page and then says nothing: the order goes on, it is not turned into advice', async () => {
+    let n = 0;
+    h = await createPiHarness({ files: { 'index.html': '<p>Telefon: 0731 555 0142</p>\n' }, script: (c) => {
+      n += 1;
+      if (n === 1) return { tool: { name: 'read_file', args: { filePath: 'index.html' } } };
+      if (n === 2) return { text: '' };
+      if (/Check by Pandesh/.test(JSON.stringify(c.messages.at(-1)))) return { tool: { name: 'write_file', args: { filePath: 'index.html', find: '0142', replace: '0188' } } };
+      return { text: 'Die neue Nummer steht auf der Seite.' };
+    } });
+    const t = await h.run('Die Telefonnummer auf unserer Seite stimmt nicht mehr, die neue ist 0731 555 0188. Und schreib bitte dazu, dass wir im Januar Urlaub machen.');
+    expect(t.events.filter((e) => e.eventType === 'completion_gate_round').map((e) => JSON.stringify(e.metadata))[0]).toContain('no_reply');
+    expect(fs.readFileSync(path.join(h.workspace, 'index.html'), 'utf8')).toContain('0188');
+  }, 60_000);
   it('"and open it": Pandesh opens the finished file itself, without asking the model again', async () => {
     vi.mocked(fileOpener.open!).mockClear();
     let step = 0; h = await createPiHarness({ script: () => (++step === 1 ? { tool: { name: 'write_file', args: { filePath: 'bees.md', content: '# Bees\nThey fly.' } } } : { text: 'bees.md is written.' }) });

@@ -101,7 +101,8 @@ export async function tryAsked(q: { requestText: string; root: string; calls: re
   let may: boolean | null = null;
   // The comparison never costs the person a card, and nothing does that they already decided about in this turn.
   const show = async (command: string, mayAsk: boolean): Promise<Ran | null> => {
-    const own = q.calls.slice(from + 1).filter((c) => c.tool === 'run_checks' && plain((c.args as { command?: unknown })?.command) === plain(command) && inRoot((c.args as { workspacePath?: unknown })?.workspacePath)).pop();
+    const own = q.calls.slice(from + 1).filter((c) => c.tool === 'run_checks' && plain((c.args as { command?: unknown })?.command) === plain(command) && inRoot((c.args as { workspacePath?: unknown })?.workspacePath)
+      && started({ ok: true, text: extractToolResultText(c.result) })).pop(); // a repeat that was refused showed nothing
     const r = own ? { ok: own.status === 'completed' && !(own.result as { isError?: boolean } | undefined)?.isError, text: extractToolResultText(own.result) } : (may ??= onlyShows(asked, q.root)) ? await q.run(command, { mayAsk: mayAsk && !q.calls.some((c) => c.tool === 'run_checks' && plain((c.args as { command?: unknown })?.command) === plain(command)) }) : null;
     return r && started(r) ? r : null;
   };
