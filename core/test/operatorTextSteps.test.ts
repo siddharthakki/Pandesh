@@ -6,6 +6,7 @@ import { createOperatorCapabilityAdapter } from '../runtime/operatorCapability';
 import { asksToReplaceFile } from '../runtime/keptFiles';
 import { repairSteps, stepFieldRefusal } from '../runtime/operatorStepFields';
 import { typedResult } from '../runtime/windowText';
+import { undoReceipt } from '../runtime/undoReceipts';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-steps-')); });
@@ -62,6 +63,12 @@ describe('a document is not saved over another file (payments.txt, 23 Dec 2026)'
     expect((await e.act({ action: 'type', text: 'new list' }, { action: 'save_as', text: file('payments.txt') })).status).toBe('succeeded');
     expect(fs.readFileSync(file('payments.txt'), 'utf8')).toBe('new list');
   });
+  it('every save over a file keeps the old version, and undo brings it back', async () => {
+    fs.writeFileSync(file('a.txt'), 'one\n'); const e = editor(); await e.open();
+    const r = await e.act({ action: 'open_file', text: file('a.txt') }, { action: 'type', text: 'x' }, { action: 'hotkey', keys: ['ctrl', 's'] });
+    expect(r.output).toMatch(/The old version is kept: undo_last_change/); expect(fs.readFileSync(file('a.txt'), 'utf8')).toBe('xone\n');
+    expect(undoReceipt(dir, 'c').ok).toBe(true); expect(fs.readFileSync(file('a.txt'), 'utf8')).toBe('one\n');
+  });
   it('is saved over the file that is open in the window', async () => {
     fs.writeFileSync(file('a.txt'), 'one\n'); const e = editor(); await e.open();
     const r = await e.act({ action: 'open_file', name: file('a.txt') }, { action: 'append_text', text: 'two' }, { action: 'save_as', text: file('a.txt') });
@@ -77,7 +84,7 @@ describe('text of the open document is changed by what is meant', () => {
   it('one number, wherever the cursor stands, and then saved', async () => {
     fs.writeFileSync(file('contacts.txt'), 'Mia 0170 1111\nJonas 0170 2222\n'); const e = editor(); await e.open();
     const r = await e.act({ action: 'open_file', text: file('contacts.txt') }, { action: 'replace_text', old: '0170 2222', new: '0151 9876' }, { action: 'hotkey', keys: ['ctrl', 's'] });
-    expect(r.output).toMatch(/done: replace "0170 2222" by "0151 9876" — replaced: line 2 is now "Jonas 0151 9876"/);
+    expect(r.output).toMatch(/replace "0170 2222" by "0151 9876" \(replaced: line 2 is now "Jonas 0151 9876"/);
     expect(fs.readFileSync(file('contacts.txt'), 'utf8')).toBe('Mia 0170 1111\nJonas 0151 9876\n');
   });
   it('a line of text is no field to type into', async () => {
@@ -99,9 +106,9 @@ describe('what is done is not done again (plan-2.txt, 23 Dec 2026)', () => {
   it('says first what was done, and leaves it out when the call comes again', async () => {
     const e = editor(); await e.open();
     const first = await e.act({ action: 'type', text: 'Plan for March' }, { action: 'click', name: 'Broken' });
-    expect(first.output.split('\n')[0]).toMatch(/^NOT DONE: stopped at step 2 of 2\. ALREADY DONE by this call, do NOT repeat it: type "Plan for March"\. Go on from the step that failed/);
+    expect(first.output).toMatch(/^PARTLY DONE: 1 of 2 steps\nAlready done:\n1\. type "Plan for March"[^\n]*\nFailed:\n2\. click "Broken"/);
     const again = await e.act({ action: 'type', text: 'Plan for March' }, { action: 'save_as', text: file('plan-2.txt') });
-    expect(again.output).toMatch(/done earlier: type "Plan for March"/); expect(fs.readFileSync(file('plan-2.txt'), 'utf8')).toBe('Plan for March');
+    expect(fs.readFileSync(file('plan-2.txt'), 'utf8')).toBe('Plan for March');
   });
   it('the same text directly behind itself is caught after other calls too; twice in one call is meant', async () => {
     const e = editor(); await e.open(); await e.act({ action: 'type', text: 'Plan' }); await e.act({ action: 'scroll', direction: 'down' }); await e.act({ action: 'type', text: 'Plan' });

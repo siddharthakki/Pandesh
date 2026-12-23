@@ -32,6 +32,8 @@ export interface WindowText {
   read(control: TextControl, pid: number, from: string | null, waitMs: number): Promise<string | null>;
   /** Runs the one item of the window's classic menu bar with this name. False: no such menu, item, or more than one. */
   menuCommand(windowId: number, pid: number, item: string): Promise<boolean>;
+  /** Hands a file to a plain text editor's window, as dragging it there does. False: this window takes none. */
+  openFile?(windowId: number, pid: number, file: string): Promise<boolean>;
   /** Types into this control, character by character and in order. False: not for this kind of control (the driver types there). */
   type?(control: TextControl, pid: number, text: string): Promise<boolean>;
   /**
@@ -59,6 +61,10 @@ public static class PandeshText {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr h, uint m, IntPtr w, StringBuilder l, uint f, uint ms, out IntPtr res);
   [DllImport("user32.dll", EntryPoint="SendMessageTimeoutW")] static extern IntPtr SendLength(IntPtr h, uint m, IntPtr w, IntPtr l, uint f, uint ms, out IntPtr res);
   [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint f, UIntPtr n);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr m);
+  [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr m);
+  [DllImport("kernel32.dll")] static extern IntPtr GlobalFree(IntPtr m);
   [DllImport("user32.dll")] static extern IntPtr GetMenu(IntPtr h);
   [DllImport("user32.dll")] static extern int GetMenuItemCount(IntPtr m);
   [DllImport("user32.dll")] static extern IntPtr GetSubMenu(IntPtr m, int i);
@@ -137,6 +143,13 @@ public static class PandeshText {
     }
     return "ok";
   }
+  // WM_DROPFILES to a window that takes files: what a file dragged onto it does. Windows hands the memory over with the message.
+  public static bool OpenFile(long w, string path) {
+    var h = new IntPtr(w); if ((GetWindowLongW(h, -20) & 0x10) == 0) return false;
+    var name = Encoding.Unicode.GetBytes(path + "\0\0"); var m = GlobalAlloc(0x2042, new UIntPtr((uint)(20 + name.Length))); if (m == IntPtr.Zero) return false;
+    var p = GlobalLock(m); Marshal.WriteInt32(p, 0, 20); Marshal.WriteInt32(p, 16, 1); Marshal.Copy(name, 0, new IntPtr(p.ToInt64() + 20), name.Length); GlobalUnlock(m);
+    if (PostMessageW(h, 0x233, m, IntPtr.Zero)) return true; GlobalFree(m); return false;
+  }
   static string Row(IntPtr h, string c) { return "control|" + h.ToInt64() + "|" + (IsEditor(h, c) ? 1 : 0) + "|" + c; }
   static string Label(IntPtr m, int i) { var b = new StringBuilder(256); GetMenuStringW(m, (uint)i, b, 256, 0x400); return b.ToString().Split((char)9)[0].Replace("&", "").TrimEnd('.', (char)0x2026, ' ').Trim(); }
   static void Walk(IntPtr m, string want, List<uint> hits, int depth) {
@@ -200,6 +213,12 @@ do { $t=[PandeshText]::Text($h); if ($t -eq $null) { exit }; if ($t -cne $from) 
     const out = await powershell(`if ([PandeshText]::Owned(${id(control.hwnd)}, ${id(pid)})) { 'splice|' + [PandeshText]::Splice(${id(control.hwnd)}, '${sum}', '${list}', ${psText(text.replace(/\r\n?/g, '\n'))}) }`, 60_000);
     const said = /^splice\|(ok|moved|no)\b/m.exec(out)?.[1];
     return (said as 'ok' | 'moved' | 'no' | undefined) ?? 'no';
+  },
+  async openFile(windowId, pid, file) {
+    if (process.platform !== 'win32') return false;
+    // Only a plain text editor: an app for formatted documents would put the file into the document.
+    const out = await powershell(`$w=${id(windowId)}; if ([PandeshText]::Owned($w, ${id(pid)}) -and [PandeshText]::Find($w) -match '^control\\|\\d+\\|1\\|(Scintilla|Edit)') { [PandeshText]::OpenFile($w, ${psText(file)}) }`, 20_000);
+    return /^True\b/m.test(out);
   },
   async type(control, pid, text) {
     if (process.platform !== 'win32' || !/^Scintilla/i.test(control.className)) return false;

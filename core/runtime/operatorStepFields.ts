@@ -17,7 +17,7 @@ const POINT = new Set(['x', 'y', 'coordinate', 'coordinates', 'position', 'point
 
 const FIELDS: Record<string, string[]> = {
   append_text: ['text', 'expect'], replace_text: ['find', 'text', 'all', 'whole_word', 'expect'], insert_text: ['after', 'before', 'text', 'expect'],
-  new_folder: [...NAME, 'text', 'expect'],
+  new_folder: [...NAME, 'text', 'expect'], zip: [...NAME, 'text', 'expect'], unzip: [...NAME, 'text', 'expect'],
   click: [...NAME, ...LOOK, 'role', 'nth', 'expect'], right_click: [...NAME, 'role', 'expect'],
   type: [...NAME, 'role', 'nth', 'text', 'expect'], set_value: [...NAME, 'role', 'nth', 'text', 'expect'],
   key: ['key', 'keys', 'expect'], scroll: [...NAME, 'role', 'direction', 'expect'],
@@ -32,6 +32,10 @@ export const actionName = (raw: unknown): string => {
   const a = String(raw ?? '').trim().toLowerCase().replace(/[\s-]+/g, '_');
   if (/^(?:right_?click|context_?menu|open_context_menu|rechtsklick)$/.test(a)) return 'right_click';
   if (/^(?:(?:new|create|make|add)_?(?:folder|directory|dir)|mkdir|neuer_ordner|ordner_anlegen)$/.test(a)) return 'new_folder';
+  if (/^(?:zip|zip_(?:file|files|folder|up)|compress(?:_to_zip)?|pack|create_zip|make_zip|packen|zippen)$/.test(a)) return 'zip';
+  if (/^(?:unzip|extract|extract_(?:all|to|zip|here)|unpack|decompress|entpacken)$/.test(a)) return 'unzip';
+  if (/^(?:copy|move)_(?:file|files|folder|item)(?:_to)?$/.test(a)) return a.startsWith('copy') ? 'copy_to' : 'move_to';
+  if (/^rename_(?:file|folder|item|to)$/.test(a)) return 'rename';
   if (/^(?:append|append_(?:text|lines?)|add_lines?|add_to_end|anhängen)$/.test(a)) return 'append_text';
   if (/^(?:replace|replace_(?:text|all|lines?)|find_(?:and_)?replace|ersetzen)$/.test(a)) return 'replace_text';
   if (/^(?:insert|insert_(?:text|lines?)|einfügen)$/.test(a)) return 'insert_text';
@@ -61,6 +65,11 @@ export function repairSteps(raw: unknown): { steps: unknown; notes: string[] } {
       // The one full path in the step is the path, whatever it is called. For copy_to and move_to "name" is the file that goes.
       const paths = spelled((f) => (PATH_ALIAS.has(f) || TEXT_ALIAS.has(f) || (!/_to$/.test(kind) && NAME.includes(f)))).filter((k) => typeof o[k] === 'string' && FULL_PATH.test(String(o[k]).trim()));
       if (paths.length === 1) move(paths[0], 'text');
+    }
+    // Where a file goes, whatever it is called; a file that goes, under "file" or "source".
+    if (['copy_to', 'move_to', 'zip', 'unzip'].includes(kind)) {
+      if (!has(o, 'text')) { const to = spelled((f) => /^(?:to|dest|destination|destination_?folder|target_?folder|folder|into|output|zip_?name|archive|new_?name)$/.test(f)); if (to.length === 1) move(to[0], 'text'); }
+      if (!filled(NAME).length) { const from = spelled((f) => /^(?:file|source|src|from|path|file_?name|folder|item)$/.test(f)); if (from.length === 1) move(from[0], 'name'); }
     }
     if ((kind === 'open_file' || kind === 'open_folder') && has(o, 'text')) {
       const same = filled(NAME).filter((k) => String(o[k]).trim().toLowerCase() === String(o.text).trim().toLowerCase() || String(o.text).toLowerCase().replace(/\\/g, '/').endsWith(`/${String(o[k]).trim().toLowerCase()}`));

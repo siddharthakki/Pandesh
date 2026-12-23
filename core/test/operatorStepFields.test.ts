@@ -57,7 +57,7 @@ describe('several controls with one name', () => {
   }
   it('clicks the exact one, or runs the menu bar\'s own command', async () => {
     const plain = app(SAVE); const r = await plain.act([{ action: 'click', name: 'Save', role: 'menuitem' }]);
-    expect(r.output).toMatch(/done: click "Save"/); expect(plain.ran.at(-1)).toMatchObject({ name: 'Save', nth: 0 });
+    expect(r.output).toMatch(/Already done:\n1\. click "Save"/); expect(plain.ran.at(-1)).toMatchObject({ name: 'Save', nth: 0 });
     const menu = app(SAVE, true); expect((await menu.act([{ action: 'click', name: 'Save', role: 'menuitem' }])).status).toBe('succeeded'); expect(menu.ran.every((x) => x.nth === undefined)).toBe(true);
   });
   it('names the choices when it cannot tell, takes the counted one, and checks what that one is called', async () => {
