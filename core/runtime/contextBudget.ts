@@ -79,7 +79,7 @@ const TOOL_RESULT_MODEL_CAP_MAX_CHARS = 24_000;
 
 /**
  * The cap for a model whose window is known: about 12 percent of it, so a large window shows more of a file or a test
- * run. Never below the fixed cap, never above twice that; the fit step below still shrinks results when a turn is full.
+ * run. Never below the fixed cap, never above twice that; contextKeeper.ts holds it to the room the turn has left.
  */
 export function toolResultCapChars(windowTokens: number | undefined, model: string | undefined): number {
   if (!windowTokens) return TOOL_RESULT_MODEL_CAP_CHARS;
