@@ -40,6 +40,18 @@ describe('the file is as it was', () => {
   }, 60_000);
 });
 
+describe('a file the app made', () => {
+  it('a ZIP file that File Explorer packed supports "I created trip.zip"', async () => {
+    await start({ 'trip/a.txt': 'a' }, [
+      { tool: { name: 'operate_act', args: { app: 'explorer', steps: [{ action: 'click', name: 'ZIP File', role: 'menuitem' }] } } },
+      { text: 'I have created trip.zip in the same folder.' },
+    ], (ws) => { fs.writeFileSync(path.join(ws, 'trip.zip'), 'PK'); return 'done: click "ZIP File" (menuitem)'; });
+    const t = await h!.run('In File Explorer, pack the folder trip into a ZIP file called trip.zip in the same place. Keep the folder.');
+    expect(t.reply).toContain('I have created trip.zip in the same folder.');
+    expect(t.reply).not.toMatch(/Not done|NOT DONE|PARTLY/);
+  }, 60_000);
+});
+
 describe('a file that must not be replaced', () => {
   it('the other name is the result: nothing is pushed, nothing is "partly done", the old file stays', async () => {
     await start({ 'plan.txt': 'old plan' }, [

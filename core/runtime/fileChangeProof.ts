@@ -151,9 +151,11 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
   return withheld.length ? { text: out.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd(), withheld, files: [...files] } : { text: reply, withheld, files: [] };
 }
 
-const ASKS_CHANGE = /\b(?:change|update|edit|modify|replace|correct|fix|add|append|insert|remove|delete|set|rewrite|save)\b|(?<!\p{L})(?:änder\p{L}*|aktualisier\p{L}*|bearbeit\p{L}*|ersetz\p{L}*|korrigier\p{L}*|füg\p{L}*|ergänz\p{L}*|häng\p{L}*|lösch\p{L}*|entfern\p{L}*|speicher\p{L}*|trag\p{L}*|schreib\p{L}*)(?!\p{L})/iu;
+const ASKS_CHANGE = /\b(?:change|update|edit|modify|replace|correct|fix|add|append|insert|remove|delete|set|rewrite|save|pack|zip)\b|(?<!\p{L})(?:änder\p{L}*|aktualisier\p{L}*|bearbeit\p{L}*|ersetz\p{L}*|korrigier\p{L}*|füg\p{L}*|ergänz\p{L}*|häng\p{L}*|lösch\p{L}*|entfern\p{L}*|speicher\p{L}*|trag\p{L}*|schreib\p{L}*|pack\p{L}*|zippe\p{L}*)(?!\p{L})/iu;
 const DEPENDS = /\b(?:if|unless|in case|where needed|when needed)\b|(?<!\p{L})(?:falls|wenn|sofern|ob)(?!\p{L})/iu;
-export const asksToChangeAFile = (requestText: string): boolean => ASKS_CHANGE.test(requestText);
+/** "Did you save it?", "Wann wurde die Datei geändert?": asks about a change, orders none. "Can you change ...?" orders one. */
+const ASKS_ABOUT = /^\s*(?:and\s+|und\s+)?(?:did|have|has|had|was|were|is|are|does|do|when|what|which|who|why|how|where|hast|habe|hat|wurden?|ist|sind|wann|was|welche\p{L}*|wer|warum|wieso|wie|wo)(?!\p{L})/iu;
+export const asksToChangeAFile = (requestText: string): boolean => requestText.split(/(?<=[.!?])\s+|\n+/).some((c) => ASKS_CHANGE.test(c) && !ASKS_ABOUT.test(c));
 
 /**
  * The one existing file the request orders to be changed, when it still holds exactly what it held before: nothing was achieved,

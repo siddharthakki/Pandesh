@@ -424,7 +424,7 @@ function saysDocumentWasMade(sentence: string, made: readonly string[] | undefin
   return names.length ? names.every((n) => have.has(n)) : have.size === 1 && !/\b(?:files|folders?|pdfs)\b/i.test(sentence);
 }
 
-export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
+export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'fileProven' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
   sentence = sentence.replace(NEGATED_DONE, ' ');
   for (const category of COMPILED) {
     if (options.skipKinds?.includes(category.kind)) continue;
@@ -442,6 +442,10 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
     }
     if (succeededTools.some((tool) => supportsClaim(category, sentence, tool))) continue;
     if (category.kind === 'file' && saysDocumentWasMade(sentence, options.madeDocuments)) continue;
+    if (category.kind === 'file' && options.fileProven) {
+      const named = [...sentence.matchAll(OUTPUT_FILE)].map((m) => m[0]);
+      if (named.length && named.every(options.fileProven)) continue;
+    }
     if (category.kind === 'open' && succeededTools.includes('operate_open_app') && !OPENED_FILE.test(sentence)) continue;
     return category;
   }
@@ -461,6 +465,8 @@ export interface ActionClaimOptions {
   fileExists?: (reference: string) => boolean;
   /** Names of the documents create_office_document made in this turn, by Core's record. */
   madeDocuments?: readonly string[];
+  /** Whether the disk shows that this file was made or changed in this turn, whichever tool did it (a ZIP file File Explorer packed). */
+  fileProven?: (reference: string) => boolean;
   /**
    * Whether a check really passed after the last file change of this turn. When given, a "tests pass / re-run passed"
    * sentence stands only if it is true (a pass before a later edit, or a failed re-run, is not evidence).

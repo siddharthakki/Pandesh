@@ -73,6 +73,7 @@ describe('a sentence that a file was changed', () => {
 });
 
 describe('the file the request orders to be changed', () => {
+  it.each([['Change the number in contacts.txt.', true], ['Can you change the number in contacts.txt?', true], ['Ändere die Nummer in contacts.txt.', true], ['Did you save contacts.txt?', false], ['Wann wurde contacts.txt geändert? Was steht drin?', false], ['How do I replace a word in contacts.txt?', false]])('%s', (ask, orders) => { expect(asksToChangeAFile(ask)).toBe(orders); });
   it('is still as it was, whatever ran', () => {
     expect(targetStillUnchanged(ASK, 'I could not do it.', ctx())).toBe(file());
     const c = ctx(); touch(); expect(targetStillUnchanged(ASK, 'Saved.', c)).toBe(file());

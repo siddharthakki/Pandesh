@@ -283,6 +283,8 @@ const NOT_PLAIN_THING = /\b(?:this|these|those|here|there|files?|folders?|direct
 /** The same in German. A list, not a language check: one that is missing costs the tools of that message, so the common words are here. */
 const GERMAN_THING = /(?<!\p{L})(?:datei(?:en)?|ordner\p{L}*|verzeichnis\p{L}*|unterordner|laufwerk\p{L}*|festplatte\p{L}*|speicherplatz|rechner|computer|bildschirm\p{L}*|fenster|programme?|projekte?|dokumente?|tabelle|rechnungen|fotos?|bilder|downloads?|desktop|kalender|termine?|notiz(?:en)?|aufgaben?|gespeichert\p{L}*|erinnerungen|hier|diese[rnms]?)(?!\p{L})/iu;
 const GERMAN_ACT_START = /^\s*(?:bitte\s+|kannst\s+du\s+|könntest\s+du\s+)?(?:öffne|starte|schließe?|beende|lies|finde|suche?|lösche?|entferne?|benenne?|verschiebe?|kopiere?|sende|schicke?|speicher\p{L}*|drucke?|installiere?|lade|räume?|sortiere?|ordne|erinnere?\s+mich)(?!\p{L})/iu;
+/** "Zip the folder trip", "Entpacke fotos.zip": one command does it, so the terminal is there from the first call. Not "what should I pack for my trip". */
+const PACKS_FILES = /^\s*(?:please\s+|(?:can|could|would) you\s+(?:please\s+)?)?(?:un)?zip\b|\.(?:zip|7z)\b|\bzip[- ]?(?:files?|archives?|folders?)\b|\b(?:(?:un)?zip|compress|pack|extract|unpack|decompress)\b[^.?!\n]{0,80}\b(?:folders?|files?|director(?:y|ies)|archives?)\b|(?<!\p{L})(?:zippe\p{L}*|(?:ent)?pack\p{L}*|komprimier\p{L}*|entzipp\p{L}*)(?!\p{L})[^.?!\n]{0,80}(?:(?<!\p{L})(?:ordner|datei\p{L}*|verzeichnis|archiv)(?!\p{L})|\.(?:zip|7z|tar)\b)/iu;
 const PLAIN_CHAT_MAX_WORDS = 80;
 const POSSESSIVE = /\b(?:my|our|mine)\b/i;
 /** A first-person statement (no question mark anywhere): with automatic learning on it may state a lasting fact, so the memory tools are offered. */
@@ -547,6 +549,8 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // acceptance, 2026-11-11). For a request that plainly asks for a 3D model, the window navigation tool is not offered.
   if (matched.get('workshop') === 'request' && BUILD_3D_REQUEST.test(input.requestText)) offered.delete('navigate_to');
   if (making.kinds.size) for (const name of toolsForMaking(making)) if (allNames.includes(name)) offered.add(name);
+  // In File Explorer when the person says so (the pc group); otherwise the direct way, not clicking.
+  if (!knowledgeOnly && !matched.has('pc') && PACKS_FILES.test(input.requestText) && allNames.includes('run_checks')) offered.add('run_checks');
   if (writeLookup) for (const name of EMAIL_WRITE_LOOKUP) if (allNames.includes(name)) offered.add(name);
   return { offered, groups: [...matched].map(([group, source]) => ({ group, source })), making };
 }

@@ -173,7 +173,7 @@ import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, ope
 import { canonicalPath, fileWriteNotDone, findPriorTwin, ONCE_PER_TURN_TOOLS, predecessorChain, reconcileFileWrite, reconcileOwnAction, RECONCILABLE_TOOLS, readWhole, replayRefusal, shasForRead, unreadEarlierWrite } from './replayGuard';
 import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { keptFileRefusal } from './keptFiles';
-import { asksToChangeAFile, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
+import { asksToChangeAFile, proofFor, targetStillUnchanged, watchFiles, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
@@ -5687,7 +5687,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'run_checks',
         label: 'run_checks',
-        description: `The way to run a command on this PC in an authorized folder: PowerShell, CMD, Python, scripts, tests, builds and other development commands (not only checks). Read the output and act on it. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}. Default time limit 120 s; pass timeoutSeconds for a longer build or test run (up to ${Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 60000)} minutes). A command that exceeds its limit is stopped with its child processes and reported as timed out. Read-only commands run at once; others may need the person's approval unless the folder is set to Auto. Each call is a fresh shell. When the folder has its own Python environment (.venv or venv), python and pip already resolve to it here; to install into it without a question, name it (for example .venv\\Scripts\\python -m pip install <package>).`,
+        description: `The way to run a command on this PC in an authorized folder: PowerShell, CMD, Python, scripts, tests, builds and other development commands (not only checks), and packing or unpacking a ZIP file (PowerShell Compress-Archive, Expand-Archive). Read the output and act on it. Runs under ${process.platform === 'win32' ? 'Windows cmd.exe (use && to chain; no bash syntax; use powershell -NoProfile -Command "..." for PowerShell)' : '/bin/sh'}. Default time limit 120 s; pass timeoutSeconds for a longer build or test run (up to ${Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 60000)} minutes). A command that exceeds its limit is stopped with its child processes and reported as timed out. Read-only commands run at once; others may need the person's approval unless the folder is set to Auto. Each call is a fresh shell. When the folder has its own Python environment (.venv or venv), python and pip already resolve to it here; to install into it without a question, name it (for example .venv\\Scripts\\python -m pip install <package>).`,
         parameters: {
           type: 'object',
           properties: {
@@ -10552,7 +10552,9 @@ ${screenCorrection}`;
     // A plan the model never ticked off is not unfinished work when Core verified the work itself (f12-s6).
     // Nor is it when the disk shows the whole result, or when the file to work on is not there and the person said what to do then.
     const resultProven = sortProof(sortOrdered, selectedWorkspace);
-    const notThere = finalReply ? saidNotThere(requestText, finalReply, selectedWorkspace) : { files: [], told: false };
+    // An item of a list stays open instead: its own rule tells it to say so, and the list has to know that the work is not done.
+    const gone = finalReply ? saidNotThere(requestText, finalReply, selectedWorkspace) : { files: [], told: false };
+    const notThere = { ...gone, told: gone.told && !listItem };
     const planNote = signal?.aborted || resultProven || notThere.told || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) ? null : unfinishedPlanNote(turnPlan);
     if (planNote) {
       coreNotes.push(`**${planNote}**`);
@@ -10598,7 +10600,7 @@ ${screenCorrection}`;
     }
     /** The disk's own word about files, for a request to do something. Not for a continued attempt: its predecessor may have made the change. */
     const fileProof = (): ProofContext | null => {
-      if (requestKind !== 'action' || signal?.aborted || predecessorChain(db, attemptId).length) return null;
+      if ((requestKind !== 'action' && !asksToChangeAFile(requestText)) || signal?.aborted || predecessorChain(db, attemptId).length) return null;
       const at = (p: unknown) => (typeof p === 'string' && p.trim() && p.length < 500 && (selectedWorkspace || path.isAbsolute(p)) ? [path.resolve(selectedWorkspace ?? '.', p.trim())] : []);
       const written = toolCallsRecorded.filter((t) => t.tool === 'write_file' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError).flatMap((t) => at((t.args as { filePath?: string } | undefined)?.filePath));
       const touched = toolCallsRecorded.flatMap((t) => Object.entries((t.args ?? {}) as Record<string, unknown>).filter(([k]) => /path|file|output|^to$|dest/i.test(k)).flatMap(([, v]) => at(v)));
@@ -10810,7 +10812,7 @@ ${screenCorrection}`;
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_change_claims_withheld', { files: wrong.files, withheld: wrong.withheld }, actor);
         }
       }
-      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [], memoryOperationInScope });
+      const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [], memoryOperationInScope });
       const missed = guarded.withheld.filter((w) => !w.putRight);
       for (const w of missed) withheldKinds.add(w.kind);
       withheldCount += missed.length;

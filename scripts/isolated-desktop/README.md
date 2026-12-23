@@ -6,7 +6,7 @@ Live computer-use tests never run on a person's own desktop.
 ```
 node scripts/isolated-desktop/run.mjs scripts/isolated-desktop/tasks/editor-save.json
 node scripts/isolated-desktop/run.mjs --stop     # closes a sandbox an earlier run left open, and only that one
-node scripts/isolated-desktop/batch.mjs          # says which tasks a real model would get; --start runs them
+node scripts/isolated-desktop/batch.mjs          # says which tasks a real model would get; --start runs them, --times 3 runs each three times
 ```
 
 A run takes about 25 seconds plus the task (45 with the switch to English). The last lines say PASS or FAIL and where

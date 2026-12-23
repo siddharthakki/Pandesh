@@ -93,8 +93,10 @@ export function chooseSameNamed(list: readonly SameName[], wanted: string, eleme
     return Boolean(e?.frame && e.frame.w > 0 && e.frame.h > 0);
   };
   const menu = exact.filter((c) => c.role === 'menuitem');
+  const place = (c: SameName, k: number) => JSON.stringify(elements.filter((e) => String(e.role ?? '').toLowerCase() === c.role && String(e.label ?? '') === c.label)[exact.filter((x, j) => j < k && x.role === c.role && x.label === c.label).length]?.frame);
   const open = exact.filter((c, k) => c.role === 'menuitem' && visible(c, k));
-  return open.length === 1 ? open[0] : !open.length && menu.length === 1 ? menu[0] : null;
+  // File Explorer lists its open menu twice, once for each of the menu's two windows: one place on the screen is one item.
+  return open.length && new Set(open.map((c) => place(c, exact.indexOf(c)))).size === 1 ? open[0] : !open.length && menu.length === 1 ? menu[0] : null;
 }
 
 export function choicesText(name: string, list: readonly SameName[]): string {
