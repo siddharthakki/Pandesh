@@ -73,6 +73,7 @@ const OWN_OUTPUT_TOOLS = /^(?:write_file|propose_file_change|propose_text_edit|u
 /** Wall-clock budget for one OpenCode delegation (Core then verifies whatever it changed). */
 const OPENCODE_BUDGET_MS = 6 * 60_000;
 import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
+import { carriedWork, goesOnNote, isJobRound, repeatedCommandRefusal } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
@@ -375,7 +376,7 @@ export function journalStatusForResult(failed: boolean, aborted: boolean): 'succ
 }
 
 /** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
-export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number; guard?: { reason: string } }, toolsRun: string[]): string {
+export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number; guard?: { reason: string } }, toolsRun: string[], goesOn: string | null = null): string {
   const counts = new Map<string, number>();
   for (const t of toolsRun) if (t !== 'progress_guard') counts.set(t, (counts.get(t) ?? 0) + 1);
   const did = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([t, n]) => `${t} ×${n}`).join(', ');
@@ -384,7 +385,8 @@ export function stepCeilingReply(partial: string, ceiling: { modelCalls: number;
     ? `This task is NOT done: Pandesh stopped this turn because ${ceiling.guard.reason}.`
     : `This task is NOT done: it reached the limit for one turn (${ceiling.modelCalls} model steps, ${ceiling.toolCalls} tool calls) before finishing.`;
   const body = did ? ` What I ran: ${did}.` : '';
-  const next = ' Say "continue" to carry on from here, or narrow the request (one folder, one file, one step) so it fits in one turn.';
+  // A long job in an Auto folder goes on by itself (keepGoing.ts): then the reply says that, not "say continue".
+  const next = goesOn ?? ' Say "continue" to carry on from here, or narrow the request (one folder, one file, one step) so it fits in one turn.';
   const kept = partial.trim() ? `${partial.trim()}\n\n` : '';
   return `${kept}${head}${body}${next}`;
 }
@@ -7181,7 +7183,7 @@ ${memoryWriteRulesText}` : '';
     const journalLocalModel = !cloudTarget && !/(?:[:-]cloud)$/i.test(String(selectedModel ?? ''));
     let journalCtx: JournalContext | null = null;
     if (journalScope) {
-      try { journalCtx = buildJournalContext(db, journalScope, { message: requestText, excludeAttemptId: attemptId, localModel: journalLocalModel }); } catch (err: any) { console.warn('[piAgentEngine] journal context unavailable:', err?.message); }
+      try { journalCtx = buildJournalContext(db, journalScope, { message: requestText, excludeAttemptId: attemptId, sameRequestAttemptIds: isJobRound(db, attemptId) ? predecessorChain(db, attemptId) : [], localModel: journalLocalModel }); } catch (err: any) { console.warn('[piAgentEngine] journal context unavailable:', err?.message); }
       if (journalCtx && journalCtx.resolution.status !== 'none') {
         const r = journalCtx.resolution;
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'journal_reference_resolved', {
@@ -7741,6 +7743,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
+    // "continue" after a job that stopped unfinished: what it did, from Core's records (keepGoing.ts). Any other message gets nothing.
+    if (!cloudTarget && journalLocalModel && !simpleInteractive && !(agentScope && agentScope.depth > 0)) {
+      const carried = carriedWork(db, { attemptId, conversationId, message: requestText });
+      if (carried) { addTurnFact(carried.text); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'earlier_work_carried', { chars: carried.chars, tokens: carried.tokens }, actor); }
+    }
     if (careResult === 'cleared' || careResult === 'released') addTurnFact(CARE_CLEARED_FACT);
     addTurnFact(storyFact(requestText));
     // Draft-only / "don't create anything" requests: models answered them with refusals or confessions about what they did not do (about 1 run in 4, 2026-11-29).
@@ -8410,6 +8417,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           }
         }
 
+        // run_checks runs any command, not only checks, and the replay guard below leaves it out. In a further round of a long job the
+        // context has forgotten what it ran, so a command with an effect is not run twice (keepGoing.ts).
+        if (toolName === 'run_checks') {
+          const repeated = repeatedCommandRefusal(db, attemptId, (args ?? {}) as Record<string, unknown>);
+          if (repeated) {
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'replay_prevented', { toolName, kind: repeated.kind }, actor);
+            if (repeated.kind === 'done') toolCallsRecorded.push({ tool: toolName, args, status: 'completed', result: { content: [{ type: 'text', text: repeated.reason }], details: { success: true, replayedFrom: 'earlier_round' } } });
+            return { block: true, reason: repeated.reason };
+          }
+        }
+
         // M2 replay guard: a resumed attempt never repeats a consequential call the interrupted attempt already made.
         // run_checks is verification: after a fix it must run again, never echo an old result (review finding).
         if (isConsequentialTool(toolName) && toolName !== 'run_checks') {
@@ -8951,7 +8969,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const ceilingHit = stepCeiling as { modelCalls: number; toolCalls: number } | null;
     let ceilingReply: string | null = null;
     if (ceilingHit && !signal?.aborted) {
-      finalReply = stepCeilingReply(finalReply, ceilingHit, toolCallsRecorded.map((t) => t.tool));
+      finalReply = stepCeilingReply(finalReply, ceilingHit, toolCallsRecorded.map((t) => t.tool), goesOnNote(db, attemptId, Boolean((ceilingHit as { guard?: unknown }).guard)));
       ceilingReply = finalReply;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: 'step_ceiling', model: selectedModel, toolsRun: toolCallsRecorded.length, modelCalls: ceilingHit.modelCalls, toolCalls: ceilingHit.toolCalls }, actor);
     }
@@ -10219,7 +10237,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // The ceiling is read again here: one reached during a recovery path (after the snapshot above) counts the same.
     const ceilingNow = stepCeiling as { modelCalls: number; toolCalls: number } | null;
     if (ceilingNow && !ceilingReply && !signal?.aborted) {
-      ceilingReply = stepCeilingReply(finalReply, ceilingNow, toolCallsRecorded.map((t) => t.tool));
+      ceilingReply = stepCeilingReply(finalReply, ceilingNow, toolCallsRecorded.map((t) => t.tool), goesOnNote(db, attemptId, Boolean((ceilingNow as { guard?: unknown }).guard)));
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: 'step_ceiling', during: 'recovery', model: selectedModel, toolsRun: toolCallsRecorded.length, modelCalls: ceilingNow.modelCalls, toolCalls: ceilingNow.toolCalls }, actor);
     }
     if (ceilingReply && !/This task is NOT done: (?:it reached the limit for one turn|Pandesh stopped this turn)/.test(finalReply)) {
