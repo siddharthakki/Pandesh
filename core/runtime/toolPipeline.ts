@@ -71,7 +71,7 @@ export async function decide<Turn>(policies: readonly Policy<Turn>[], first: Pip
   }
 }
 
-const SAYS_STATE = /^(?:NOT |DONE\b|PARTLY |STOPPED\b|FAILED\b|Error|Refused|Could not|Validation failed|Check failed|Not run)/;
+const SAYS_STATE = /^(?:NOT |DONE\b|PARTLY |STILL RUNNING\b|STOPPED\b|FAILED\b|Error|Refused|Could not|Validation failed|Check failed|Not run)/;
 /**
  * The one beginning of every result. A failed call says so in its first words, once; what Core changed about the call is told after
  * the result, so that the result itself stays as the tool wrote it.

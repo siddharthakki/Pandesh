@@ -36,7 +36,7 @@ describe('the spawn sites never fall back to a plain shell for a confined comman
     expect(plain).toBeGreaterThan(guard);
     expect(engine.slice(guard, plain)).toContain('return;');
     // The only caller that passes a command approved by wording hands over the flag from the decision, never a literal false.
-    expect(engine).toContain('runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder))');
+    expect(engine).toContain('runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder)');
     // A confined approval that cannot be prepared asks the person instead of running.
     expect(engine).toMatch(/prepareConfinedFolder\(approved\.confinedFolder\)[\s\S]{0,1600}withoutConfinement: true/);
 

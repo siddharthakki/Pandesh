@@ -44,7 +44,7 @@ describe('forms from OpenCode\'s repair', () => {
   it('a local $ref', () => expect(fix({ entry: '{"count": "2", "on": "true", "tags": "[\\"a\\"]"}' })).toEqual({ entry: { count: 2, on: true, tags: ['a'] } }));
   it('one type or null', () => { expect(fix({ limit: '["a"]', one: 3 })).toEqual({ limit: ['a'], one: [3] }); expect(fix({ limit: null, one: null })).toEqual({ limit: null, one: null }); });
   it('a dictionary with typed values', () => expect(fix({ counts: { first: '["a", "b"]' } })).toEqual({ counts: { first: ['a', 'b'] } }));
-  it('null and {} for an optional field mean that it is left out; an object field keeps its {}', () => expect(fix({ size: {}, note: null, meta: {} })).toEqual({ meta: {} }));
+  it('{} for an optional field, and null below a $ref, mean that it is left out; an object field keeps its {}', () => expect(fix({ size: {}, meta: {}, entry: { count: null, on: true } })).toEqual({ meta: {}, entry: { on: true } }));
   it('a required field is not taken away', () => expect(normalizeArguments({ name: 'x', parameters: { ...shape, required: ['size'] } }, { size: {} }).args).toEqual({ size: {} }));
   it('a $ref that leads nowhere or to itself does no harm', () => {
     for (const $defs of [{}, { entry: { $ref: '#/$defs/entry' } }]) expect(normalizeArguments({ name: 'x', parameters: { ...shape, $defs } }, { entry: 'text' }).args).toEqual({ entry: 'text' });

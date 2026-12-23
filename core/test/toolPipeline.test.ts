@@ -56,6 +56,7 @@ describe('one way for every call', () => {
   it('every result begins the same way, once', () => {
     expect(resultText('NOT DONE: NOT DONE: no text. ', true)).toBe('NOT DONE: no text. ');
     expect(resultText('the file is locked', true)).toBe('NOT DONE: the file is locked');
+    expect(resultText('STILL RUNNING after 60 s', true)).toBe('STILL RUNNING after 60 s');
     expect(resultText('PARTLY DONE: 2 of 3 steps', true)).toBe('PARTLY DONE: 2 of 3 steps');
     expect(resultText('Saved.', false, ['a was used'])).toBe('Saved.\n\n[Pandesh about this call: a was used]');
     expect(problemText('a', { field: 'output', wrong: 'must end in .docx', right: 'a full path', example: { output: 'x.docx' } })).toBe('NOT DONE: "output": must end in .docx. Right: a full path. Example: a {"output":"x.docx"}. Nothing was done and no approval was asked.');

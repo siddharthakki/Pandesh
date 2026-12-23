@@ -236,10 +236,10 @@ function oneForm(schema: SchemaNode | undefined, at: SchemaPlace): { schema: Sch
   }
   return { schema: node, at: ref === at.ref ? at : { ...at, ref } };
 }
-/** Null or {} for an optional field that takes neither: the model's way of leaving it out. */
-const leftOut = (field: SchemaNode, value: unknown): boolean => {
+/** {} for an optional field that takes no object, or null below a "$ref" (elsewhere the library does it): the model's way of leaving it out. */
+const leftOut = (field: SchemaNode, value: unknown, ref: boolean): boolean => {
   const type = plainType(field);
-  return type !== null && type !== 'null' && !('nullable' in field) && (value === null || (type !== 'object' && isType('object', value) && Object.keys(value as object).length === 0));
+  return type !== null && type !== 'null' && !('nullable' in field) && ((value === null && ref) || (type !== 'object' && isType('object', value) && Object.keys(value as object).length === 0));
 };
 
 function repairValue(given: SchemaNode | undefined, value: unknown, kinds: ToolArgumentRepairKind[], depth: number, from: SchemaPlace): unknown {
@@ -286,7 +286,7 @@ function repairValue(given: SchemaNode | undefined, value: unknown, kinds: ToolA
     for (const key of Object.keys(obj)) {
       const child = Object.prototype.hasOwnProperty.call(own, key) ? own[key] : others;
       if (!child) continue;
-      if (child !== others && !required.includes(key) && leftOut(child, obj[key])) { copy ??= { ...obj }; delete copy[key]; kinds.push('left_out'); continue; }
+      if (child !== others && !required.includes(key) && leftOut(child, obj[key], at.ref)) { copy ??= { ...obj }; delete copy[key]; kinds.push('left_out'); continue; }
       const repaired = repairValue(child, obj[key], kinds, depth + 1, at);
       if (repaired !== obj[key]) { copy ??= { ...obj }; copy[key] = repaired; }
     }

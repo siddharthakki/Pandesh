@@ -38,14 +38,12 @@ import {
 } from './browserInspection';
 import { resolvePublicWebUrl, siteKey } from './browserHostPolicy';
 import { EGRESS_CANARY_HOST, startEgressProxy, type EgressProxy } from './browserEgressProxy';
+import { PAGE_READ_SCRIPT, SCREEN_READ_SCRIPT, scrollScript } from './pageReading';
 import { PAGE_LOCATOR_RUNTIME, describeLocator as describeLocatorText, parsePageLocator, type PageLocator } from './pageLocator';
 
 export const DEFAULT_MAX_BROWSER_ACTIONS = 15;
 const IDLE_CLOSE_MS = 10 * 60_000;
 const NAV_TIMEOUT_MS = 20_000;
-const MAX_TEXT_CHARS = 3_000;
-const MAX_LINKS = 60;
-const MAX_CONTROLS = 25;
 const CANARY_TIMEOUT_MS = 5_000;
 /** Page text shorter than this is re-read briefly in case it is still rendering. */
 const SETTLED_TEXT_CHARS = 1_500;
@@ -94,7 +92,12 @@ export interface PageControl { kind: string; label: string; name?: string; value
 export interface BrowserPageState {
   url: string;
   title: string;
+  /** The whole text of the page, line by line (pageText.ts shows it in parts). */
   text: string;
+  /** Set when the page is longer than what was read of it. */
+  textTotal?: number;
+  /** After scrolling: what is on screen, and where on the page that is, in pixels. */
+  screen?: { text: string; top: number; bottom: number; height: number; moved: boolean };
   links: PageLink[];
   controls: PageControl[];
   actionsUsed: number;
@@ -841,9 +844,19 @@ class BrowserSession {
     }
   }
 
-  async scroll(direction: 'down' | 'up'): Promise<void> {
-    await evaluate(this.cdp, this.sessionId, `window.scrollBy(0, ${direction === 'up' ? -1 : 1} * window.innerHeight * 0.9)`);
+  /** Whether the page moved. */
+  async scroll(direction: 'down' | 'up'): Promise<boolean> {
+    const moved = await evaluate(this.cdp, this.sessionId, scrollScript(direction));
     await sleep(200);
+    return moved === true;
+  }
+
+  async screen(moved: boolean): Promise<BrowserPageState['screen']> {
+    const read = () => evaluate(this.cdp, this.sessionId, SCREEN_READ_SCRIPT) as Promise<Record<string, unknown> | null>;
+    let s = await read();
+    // A part that is only loaded when it comes on screen gets a moment.
+    if (String(s?.text ?? '').length < 40) { await sleep(700); s = await read(); }
+    return s ? { text: String(s.text ?? ''), top: Number(s.top) || 0, bottom: Number(s.bottom) || 0, height: Number(s.height) || 0, moved } : undefined;
   }
 
   async back(): Promise<void> {
@@ -894,6 +907,7 @@ class BrowserSession {
       url,
       title: String(page.title ?? ''),
       text: String(page.text ?? ''),
+      ...(Number(page.textTotal) > String(page.text ?? '').length ? { textTotal: Number(page.textTotal) } : {}),
       links: page.links ?? [],
       controls: page.controls ?? [],
       actionsUsed: this.actionsUsed,
@@ -904,58 +918,7 @@ class BrowserSession {
 
   /** Reads the main content (not banners/navigation) and numbers its links. */
   private readPage(): Promise<unknown> {
-    return evaluate(this.cdp, this.sessionId, `(function () {
-      const clean = (s) => String(s || '').replace(/\\s+/g, ' ').trim();
-      // In priority order, not document order: a results page whose first <article> is an ad must not become "the page"
-      // (real-site test 2026-12-03, DuckDuckGo: only the sponsored welt.de block reached the model).
-      const root = document.querySelector('main') || document.querySelector('[role=main]') || document.querySelector('#content') || document.body || document.documentElement;
-      // Sponsored results are left out: an ad-tracking link or an "Ad / Sponsored / Anzeige" badge marks its block.
-      const AD_HREF = /\\/y\\.js\\?ad_|[?&]ad_domain=|\\/aclick\\?|\\/aclk\\?|googleadservices\\.|doubleclick\\.net|\\/pagead\\//i;
-      const AD_BADGE = /^(?:ad|ads|sponsored|sponsored links?|anzeige|anzeigen|gesponsert|werbung|annonce|publicit\\u00e9)$/i;
-      const BLOCK = 'article, li, .result, [data-testid="result"], [data-testid="ad"]';
-      const ads = new Set();
-      const markAd = (el) => { const b = el.closest(BLOCK); if (b && b !== root && !b.contains(root)) ads.add(b); };
-      for (const a of Array.from(root.querySelectorAll('a[href]'))) if (AD_HREF.test(a.href)) markAd(a);
-      for (const el of Array.from(root.querySelectorAll('span, small, div, p, b, strong'))) if (el.children.length === 0 && AD_BADGE.test(clean(el.textContent))) markAd(el);
-      const inAd = (n) => { for (const b of ads) if (b.contains(n)) return true; return false; };
-      document.querySelectorAll('[data-kdk-link]').forEach((el) => el.removeAttribute('data-kdk-link'));
-      const seen = new Set();
-      const links = [];
-      for (const a of Array.from(root.querySelectorAll('a[href]'))) {
-        if (links.length >= ${MAX_LINKS}) break;
-        const href = a.href.split('#')[0];
-        const text = clean(a.innerText || a.getAttribute('aria-label') || a.title).slice(0, 80);
-        if (AD_HREF.test(href) || inAd(a)) continue;
-        if (!href.startsWith('http') || !text || href === location.href.split('#')[0] || seen.has(href)) continue;
-        seen.add(href);
-        a.setAttribute('data-kdk-link', String(links.length + 1));
-        links.push({ index: links.length + 1, text, href });
-      }
-      const kindOf = (el) => {
-        const t = String(el.type || '').toLowerCase();
-        if (el.tagName === 'BUTTON' || ['submit', 'button', 'reset', 'image'].includes(t)) return 'button';
-        if (el.tagName === 'TEXTAREA') return 'text area';
-        if (el.tagName === 'SELECT') return 'choice list';
-        if (t === 'checkbox' || t === 'radio') return t;
-        return 'text field';
-      };
-      const controls = Array.from(document.querySelectorAll('input:not([type=hidden]), textarea, select, button'))
-        .map((el) => {
-          const kind = kindOf(el);
-          const t = String(el.type || '').toLowerCase();
-          const value = kind === 'button' || t === 'password' ? '' : (t === 'checkbox' || t === 'radio' ? (el.checked ? 'checked' : '') : String(el.value || ''));
-          return { kind,
-            label: clean(el.getAttribute('aria-label') || (el.labels && el.labels[0] && el.labels[0].innerText) || el.placeholder || el.innerText || el.value || el.name).replace(/[\\s:*]+$/, '').slice(0, 60),
-            name: String(el.name || '').slice(0, 40),
-            value: clean(value).slice(0, 60) };
-        })
-        .filter((c) => c.label)
-        .slice(0, ${MAX_CONTROLS});
-      let text = String(root.innerText || '');
-      for (const b of ads) { const t = String(b.innerText || ''); if (t) text = text.replace(t, ' '); }
-      return { url: location.href, title: document.title,
-        text: clean(text).slice(0, ${MAX_TEXT_CHARS}), links, controls, adsSkipped: ads.size };
-    })()`);
+    return evaluate(this.cdp, this.sessionId, PAGE_READ_SCRIPT);
   }
 
   /**
@@ -1161,8 +1124,10 @@ export class BrowserSessionManager {
     return this.act(key, signal, false, true, (s) => s.click(target));
   }
 
-  scroll(key: string, direction: 'down' | 'up', signal?: AbortSignal): Promise<BrowserPageState> {
-    return this.act(key, signal, false, true, (s) => s.scroll(direction));
+  async scroll(key: string, direction: 'down' | 'up', signal?: AbortSignal): Promise<BrowserPageState> {
+    let at: BrowserPageState['screen'];
+    const state = await this.act(key, signal, false, true, async (s) => { at = await s.screen(await s.scroll(direction)); });
+    return at ? { ...state, screen: at } : state;
   }
 
   back(key: string, signal?: AbortSignal): Promise<BrowserPageState> {

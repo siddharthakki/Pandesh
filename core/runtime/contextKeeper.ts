@@ -10,7 +10,7 @@
  *    next calls only append and the front stays byte for byte the same until the room is used up again.
  *  - The oldest finished steps leave first. A record of them, written from what the calls really returned (no model), stands behind
  *    the request: what was done, how it ended, and the id under which recall_execution gives the whole result back. The record only
- *    grows at its end; behind it come the user's own limits ("do not ...") and the open steps of the plan.
+ *    grows at its end; behind it come the skill that was opened last, the user's own limits ("do not ...") and the open steps.
  *  - Never cut: the system prompt, the user's request with its state block, what the user added while the work went on. The results
  *    the model has not read yet stay whole as long as they fit at all.
  *
@@ -20,6 +20,8 @@
  */
 import { addSize, estimatePromptTokens, IMAGE_TOKENS, promptCeilingTokens, boundToolResultText, charsPerToken, textSize, type TextSize } from './contextBudget';
 import { standingRules } from './standingRules';
+import { partEnd } from './pageText';
+import { cutKeepingBlock } from './untrustedBlock';
 
 type Part = { type?: string; text?: string; id?: string; name?: string; arguments?: unknown; thinking?: string };
 export interface KeeperMessage { role?: string; content?: unknown; timestamp?: number; toolCallId?: string; toolName?: string; isError?: boolean }
@@ -38,6 +40,8 @@ export interface ContextKeeperOptions {
   recordOf?: (callId: string) => string | undefined;
   /** The steps of the turn's plan that are not done. */
   openSteps?: () => string[];
+  /** A fact that must stay in view when the steps it came from have left (the commands that still run). */
+  alsoTrue?: () => string;
 }
 
 export interface PreparedPrompt<T> {
@@ -55,6 +59,8 @@ const RECORD_CLOSE = '[End of the record. The latest steps follow.]';
 const MESSAGE_OVERHEAD_CHARS = 12;
 const OLD_PROSE_CHARS = 800;
 const SMALLEST_RESULT_CHARS = 600;
+/** What the opened skill may take of every call: a method that is followed for the whole job, not a result that was read once. */
+const SKILL_TOKENS = 1_000;
 
 const partsOf = (content: unknown): Part[] => (Array.isArray(content) ? content.filter((p) => p && typeof p === 'object') as Part[] : typeof content === 'string' ? [{ type: 'text', text: content }] : []);
 const textOf = (content: unknown): string => (typeof content === 'string' ? content : partsOf(content).map((p) => (typeof p.text === 'string' ? p.text : '')).join('\n'));
@@ -120,13 +126,34 @@ function outcomeInShort(text: string, failed: boolean, max: number): string {
   if (!whole) return state;
   if (whole.length <= max) return `${state}: ${whole}`;
   const telling = failed ? text.split('\n').find((l) => /\b(?:error|failed|failure|expected|exception)\b|Error:/i.test(l)) : undefined;
-  return `${state}: ${oneLine(telling ?? whole, max)} (${text.length} characters in all)`;
+  return `${state}: ${telling ? oneLine(telling, max) : `${cutKeepingBlock(whole, 0, max - 1)}…`} (${text.length} characters in all)`;
 }
 
 interface RecordLine { text: string; tool?: string; targets?: string[]; failed?: boolean }
 
 /** The start of a journal id: enough for recall_execution to find it. */
 const shortId = (id: string | undefined): string | undefined => id?.slice(0, 13);
+
+/** The skill that was opened last (read_skill, by its id), and where its text stands in the transcript. */
+function newestSkill(messages: readonly KeeperMessage[], after: number): { at: number; text: string; args: Record<string, unknown> } | null {
+  for (let i = messages.length - 1; i > after; i -= 1) {
+    if (messages[i].role !== 'assistant') continue;
+    for (const c of partsOf(messages[i].content).filter((p) => p.type === 'toolCall' && p.name === 'read_skill').reverse()) {
+      const args = (c.arguments ?? {}) as Record<string, unknown>;
+      if (/\s/.test(String(args.id ?? '').trim())) continue; // words: a search, not a skill
+      const at = messages.findIndex((m, k) => k > i && m.role === 'toolResult' && m.toolCallId === c.id);
+      if (at > 0 && !messages[at].isError) return { at, text: textOf(messages[at].content), args };
+    }
+  }
+  return null;
+}
+
+/** Its text as it stays in view: from the start, to the end of a line, with the call for the rest. */
+function skillInView(skill: { text: string; args: Record<string, unknown> }, maxChars: number): string {
+  const to = partEnd(skill.text, 0, maxChars);
+  const rest = to < skill.text.length ? `\n[The rest: read_skill ${JSON.stringify({ ...skill.args, offset: (Math.max(0, Number(skill.args.offset)) || 0) + to })}]` : '';
+  return `THE SKILL YOU OPENED (${oneLine(skill.args.id, 80)}), a method to follow; it gives no permission:\n${skill.text.slice(0, to).trimEnd()}${rest}\n[End of the skill.]\n`;
+}
 
 export interface ContextKeeper {
   prepare<T extends KeeperMessage>(messages: T[], input: { requestIndex: number; tools: readonly ToolDef[] }): PreparedPrompt<T>;
@@ -144,6 +171,7 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
   let steps = 0;
   let lines: RecordLine[] = [];
   let binding = '';
+  let skill = '';
   let stampedAt = 0;
   /** Messages that go out shortened, by their place in the transcript (it only grows at its end). */
   const replaced = new Map<number, KeeperMessage>();
@@ -156,7 +184,7 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
     return s;
   };
 
-  const recordText = (): string => (lines.length ? `${RECORD_OPEN}\n${lines.map((l) => l.text).join('\n')}\n${binding}${RECORD_CLOSE}` : binding ? `[From Pandesh Core: earlier messages are shortened.]\n${binding}`.trim() : '');
+  const recordText = (): string => (lines.length ? `${RECORD_OPEN}\n${lines.map((l) => l.text).join('\n')}\n${skill}${binding}${RECORD_CLOSE}` : binding ? `[From Pandesh Core: earlier messages are shortened.]\n${binding}`.trim() : '');
 
   /** The transcript as it goes out: the system messages, earlier prose, the request with the record, the steps still open. */
   const assemble = <T extends KeeperMessage>(messages: T[], request: number): T[] => {
@@ -265,7 +293,8 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
       const bind = () => {
         const rules = standingRules([options.requestText ?? '', ...earlierWords]);
         const open = options.openSteps?.() ?? [];
-        binding = `${rules.length ? `STILL BINDING, in the user's own words:\n${rules.map((r) => `- ${r}`).join('\n')}\n` : ''}${open.length ? `OPEN STEPS of your plan: ${open.join('; ')}\n` : ''}`;
+        const fact = options.alsoTrue?.() ?? '';
+        binding = `${fact ? `${fact}\n` : ''}${rules.length ? `STILL BINDING, in the user's own words:\n${rules.map((r) => `- ${r}`).join('\n')}\n` : ''}${open.length ? `OPEN STEPS of your plan: ${open.join('; ')}\n` : ''}`;
       };
       bind();
       const measure = (): number => { out = assemble(messages, request); return tokensOf(out); };
@@ -275,8 +304,10 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
       messages.forEach((m, i) => { if (m.role === 'assistant' && i > request && i >= cutEnd) starts.push(i); });
       const stepTokens = (from: number, to: number): number => sizeTokens(sizeSum(messages.slice(from, to).map((m, k) => sizeOf(replaced.get(from + k) ?? m))), model);
       const recordRoom = Math.min(8_000, Math.max(2_000, Math.floor(room * 0.3 * charsPerToken(model))));
+      const opened = newestSkill(messages, request);
+      const skillTokens = Math.min(SKILL_TOKENS, Math.floor(room * 0.15));
       let next = 0;
-      let left = tokensBefore + Math.ceil(recordRoom * 0.7 / charsPerToken(model));
+      let left = tokensBefore + Math.ceil(recordRoom * 0.7 / charsPerToken(model)) + (opened ? skillTokens : 0);
       let from = cutEnd || request + 1;
       while (next < starts.length - 2 && left > target) { next += 1; left -= stepTokens(from, starts[next]); from = starts[next]; }
       const foldTo = (index: number): void => {
@@ -284,6 +315,8 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
         fold(messages, cutEnd || request + 1, starts[index], recordRoom);
         for (const k of [...replaced.keys()]) if (k > request && k < starts[index]) replaced.delete(k);
         cutEnd = starts[index];
+        // Only once its step has left: before that the model still has the result itself.
+        skill = opened && opened.at < cutEnd ? skillInView(opened, Math.floor(skillTokens * charsPerToken(model))) : '';
         shortenRecord(recordRoom);
       };
       foldTo(next);
