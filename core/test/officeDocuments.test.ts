@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { computeSheet, evaluateFormula, writeDocx, writePptx, writeXlsx } from '../runtime/officeDocuments';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
+import { noteRequest } from '../runtime/fileCommit';
 import { groupsForText } from '../runtime/chatToolSelection';
 import type { OfficeJob } from '../runtime/officeCom';
 
@@ -164,4 +165,16 @@ describe('Office files Pandesh writes and reads back (Build 256)', () => {
     expect(r.verified).toBe(true);
     expect(r.facts[0]).toMatch(/2 slide/);
   }, 30_000);
+});
+
+describe('a deck whose slides were all given (2026-12-23)', () => {
+  it('is not called partly done because its title stands on no slide', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'deck-title-'));
+    try {
+      noteRequest('deck-title', 'Make a presentation with two slides.', Date.now());
+      const a = createDocumentToolsAdapter({ browserBin: null });
+      const r = await a.run({ id: 't', name: 'create_office_document', arguments: { output: 'trip.pptx', title: 'Trip of class 6b', slides: [{ title: 'Dates', bullets: ['18 May'] }, { title: 'Costs', bullets: ['245 euros'] }] } } as never, { cwd: dir, correlationId: 'deck-title' } as never);
+      expect([r.status, r.output]).toEqual(['succeeded', expect.stringContaining('trip.pptx')]);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
 });

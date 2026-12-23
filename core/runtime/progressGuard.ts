@@ -156,7 +156,7 @@ export class ProgressGuard {
   }
 
   /** After a call ran (a call refused before it ran does not reach here). */
-  after(tool: string, args: unknown, result: { failed: boolean; fingerprint?: string; heldBack?: boolean }): GuardVerdict {
+  after(tool: string, args: unknown, result: { failed: boolean; fingerprint?: string; heldBack?: boolean; unchanged?: boolean }): GuardVerdict {
     if (this.stopped) return { stop: this.stopped };
     if (NEUTRAL_TOOL.test(tool)) return {};
     if (PROGRESS_RECORD_TOOL.test(tool)) { this.exploration = 0; this.explorationNoted = false; return {}; }
@@ -166,6 +166,8 @@ export class ProgressGuard {
     if (pending > 0) this.pendingRepeats.set(sig, pending - 1); // this attempt ran: it is counted by its result below
     // Core held it back to read something first and asked for the same call again: no failure. Repeats of it still count in before().
     if (result.heldBack) return {};
+    // A write of what is there already moved nothing: what was seen before still holds, and its repeats count in before().
+    if (result.unchanged) return {};
     if (result.failed) {
       const failed = this.remember(this.failures, sig);
       const refused = this.pendingRepeats.get(sig) ?? 0;

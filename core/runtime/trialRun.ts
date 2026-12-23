@@ -164,4 +164,4 @@ export async function printedNow(q: { requestText: string; reply: string; root: 
   }
   return out;
 }
-export const printedMessage = (printed: readonly Printed[]): string => `This is what the program prints now.\n${printed.map((p) => `\`${p.command}\`\n\`\`\`text\n${p.output.length > MAX_OUTPUT ? `${p.output.slice(0, MAX_OUTPUT)}\n(cut here)` : p.output}\n\`\`\``).join('\n')}\nCompare it with the request, point by point. If a line is wrong, put the code right. If all is right, change nothing and give your answer again.`;
+export const printedMessage = (printed: readonly Printed[]): string => `This is what the program prints now.\n${printed.map((p) => `\`${p.command}\`\n\`\`\`text\n${p.output.length > MAX_OUTPUT ? `${p.output.slice(0, MAX_OUTPUT)}\n(cut here)` : p.output}\n\`\`\``).join('\n')}\nCompare it with the request, point by point. Take one figure and work it out yourself with calculate, from the numbers in the project's own files: it must be the printed one, also in its size. If a line is wrong, put the code right. If all is right, change nothing and give your answer again.`;

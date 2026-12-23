@@ -8,7 +8,14 @@ export function askedToProceed(reply: string): boolean {
   const tail = reply.trim().slice(-400);
   // "I will proceed with those steps next." (mission run 2026-12-13) ends the turn as surely as asking.
   if (/\bI(?:'ll| will) (?:now )?(?:proceed|continue|go on|move on|do (?:that|those|the rest))\b[^.?!]{0,80}\b(?:next|now|shortly)?[.!]?\s*(?:\*\*Plan steps[\s\S]*)?$/i.test(tail)) return true;
-  return /\b(?:may|shall|should|can) I (?:proceed|go ahead|continue|start|do (?:it|that|this)|copy|move|rename|submit|send|download|upload|save)\b[^?]*\?|\b(?:would|do) you (?:like|want) me to (?:proceed|go ahead|continue|do (?:it|that|this)|copy|move|rename|submit|download|upload|save)\b[^?]*\?|\bready to [^.?!]{0,80}\. (?:may|shall) I\b/i.test(tail);
+  return /\b(?:may|shall|should|can) I (?:proceed|go ahead|continue|start|do (?:it|that|this)|copy|move|rename|submit|send|download|upload|save)\b[^?]*\?|\b(?:would|do) you (?:like|want) me to (?:proceed|go ahead|continue|do (?:it|that|this)|copy|move|rename|submit|download|upload|save)\b[^?]*\?|\bready to [^.?!]{0,80}\. (?:may|shall) I\b/i.test(tail) || asksForTheGoAhead(tail);
+}
+/** The last question only asks whether to do it. With "or", "which" or "how" in it the person has something to choose. */
+function asksForTheGoAhead(tail: string): boolean {
+  const question = tail.slice(0, tail.lastIndexOf('?') + 1).split(/[.!?:]\s+|\n/).pop() ?? '';
+  if (/\b(?:or|which|what|how|when|where)\b|(?<!\p{L})(?:oder|welche\p{L}*|was|wie|wann|wo|wohin)(?!\p{L})/iu.test(question)) return false;
+  return /\b(?:may|shall|should) I (?:now )?(?:make|apply|update|change|edit|write|create|add|fix|implement|carry out|perform|replace|insert)\b|\b(?:would|do) you (?:like|want) me to (?:make|apply|update|change|edit|write|create|add|fix|implement|carry out|perform|replace|insert)\b/i.test(question)
+    || /(?<!\p{L})(?:soll|darf) ich(?!\p{L}).*(?<!\p{L})(?:vornehmen|durchführen|umsetzen|ausführen|ändern|anpassen|aktualisieren|bearbeiten|ersetzen|ergänzen|einfügen|hinzufügen|eintragen|korrigieren|beheben|schreiben|erstellen|anlegen|speichern|kopieren|verschieben|umbenennen|beginnen|anfangen|starten|loslegen|fortfahren|weitermachen|tun|machen)\s*\?/iu.test(question);
 }
 
 /**

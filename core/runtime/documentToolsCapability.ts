@@ -809,7 +809,10 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const signal = ctx?.signal;
     if (call.name === 'create_office_document') {
       // What was sent, before anything is made of it: the file is compared with this.
-      const sent = textsSent(call.arguments ?? {}, /\.xlsx$/i.test(String(call.arguments?.output ?? '')) ? ['name'] : []);
+      // The title of a deck whose slides were all given stands in the file's properties; a slide of its own for it was not asked for.
+      const given = (call.arguments ?? {}) as Record<string, unknown>;
+      const deck = /\.pptx$/i.test(String(given.output ?? '')) && Array.isArray(given.slides) && given.slides.length > 0;
+      const sent = textsSent(deck ? { ...given, title: undefined } : given, /\.xlsx$/i.test(String(call.arguments?.output ?? '')) ? ['name'] : []);
       const r = await runOffice(call, ctx);
       const raw = String(((call.arguments ?? {}) as Record<string, unknown>).output ?? '').trim();
       if (r.status === 'succeeded' && raw) { const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : ''; if (full && fs.existsSync(full)) ownIn(ctx?.correlationId ?? 'default').set(fileKey(full), { shown: false }); }

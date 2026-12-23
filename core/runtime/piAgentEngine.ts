@@ -216,6 +216,7 @@ import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
 import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
 import { unreadInputsNote } from './unreadInputs';
+import { mentalFigures, mentalFiguresReturn } from './mentalFigures';
 import { withoutStrayTagEnds } from './forgivingAnchor';
 import { quotedTextNote } from './forgivingAnchor';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
@@ -2294,6 +2295,13 @@ export class PiAgentEngine implements EngineAdapter {
      * file, so an empty write erases it), turn an empty write into a "folder", write over a folder, rewrite a file with
      * the text it already holds, or write one file again and again. Null when the write may go on to authorization.
      */
+    function failingCheck(): string | null {
+      const last = toolCallsRecorded.filter((t) => t.tool === 'run_checks').pop();
+      if (last?.status !== 'failed') return null;
+      const lines = extractToolResultText(last.result).split(/\r?\n/).map((l) => l.trim());
+      const at = lines.findIndex((l) => /\b\w*(?:Error|Exception)\b|^(?:✖|✗|×|FAIL|not ok)/.test(l));
+      return `The check ${String((last.args as { command?: unknown } | undefined)?.command ?? '').slice(0, 80)} still fails with this text in place, so its cause is not here${at >= 0 ? `: "${redactCredentialShapes(lines.slice(at, at + 3).join(' / ').slice(0, 300))}"` : ''}. Read the file or the test that this names, and change something else.`;
+    }
     function writeGuard(full: string, content: string): { reason: string; text: string } | null {
       const name = path.basename(full);
       let existing: Buffer | null = null;
@@ -2312,7 +2320,7 @@ export class PiAgentEngine implements EngineAdapter {
         return { reason: 'an empty file named like a folder', text: `NOT WRITTEN: write_file writes a file's text; "${name}" would be an empty file with no extension, not a folder. Pandesh has no tool that makes an empty folder. To put files into a new folder, move them with move_file (it creates the destination folder, e.g. to "Sandbox/a.txt"); for a new file, write_file creates its folder by itself. Never say a folder was created unless one of those succeeded.` };
       }
       if (existing && existing.equals(Buffer.from(content, 'utf8'))) {
-        return { reason: 'the file already has this text', text: `UNCHANGED: ${name} already contains exactly this text, so nothing was written. Do not write it again; tell the user it already says this.` };
+        return { reason: 'the file already has this text', text: `UNCHANGED: ${name} already contains exactly this text, so nothing was written. Do not write it again. ${failingCheck() ?? 'Tell the user it already says this.'}` };
       }
       const key = process.platform === 'win32' ? full.toLowerCase() : full;
       const count = (writesPerFile.get(key) ?? 0) + 1;
@@ -6536,6 +6544,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     // the same governed fabric as the connectors and memory: read-only calls
     // run immediately, consequential calls wait for the operator's decision.
     let placeholdersReturned = false;
+    let figuresReturned = false;
     async function runCapabilityTool(toolName: string, rawArgs: Record<string, unknown>) {
       const bridge = ctx.capabilities;
       if (!bridge) return connectorText('That capability is not available in this build.', true);
@@ -6578,6 +6587,15 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (!placeholdersReturned) { placeholdersReturned = true; return connectorText(placeholderReturn(gaps), true); }
         args.placeholders = placeholderCardLine(gaps);
       } else delete args.placeholders;
+      // A sheet with figures from nowhere goes back once.
+      if (toolName === 'create_office_document' && Array.isArray(args.sheets) && !figuresReturned) {
+        const found = mentalFigures(args, toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && /^(?:read_file|document_read|document_ocr|calculate|run_checks|search_content)$/.test(t.tool)).map((t) => extractToolResultText(t.result)).join('\n'), requestText);
+        if (found.length >= 2) {
+          figuresReturned = true;
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'figures_from_nowhere', { tool: toolName, count: found.length }, actor);
+          return connectorText(mentalFiguresReturn(found), true);
+        }
+      }
       // A PDF written from inline text is a write like any other: its source evidence must have been read (M4).
       if (toolName === 'export_document_pdf' && typeof args.markdown === 'string') {
         const held = await evidenceGate(typeof args.output === 'string' ? args.output : null, 'export_document_pdf');
@@ -8449,7 +8467,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
-        const afterGuard = progressGuard.after(toolName, toolArgs, { failed: gotNowhere, fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')), heldBack: heldBack(String(output?.content?.[0]?.text ?? '')) });
+        const afterGuard = progressGuard.after(toolName, toolArgs, { failed: gotNowhere, fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')), heldBack: heldBack(String(output?.content?.[0]?.text ?? '')), unchanged: /^UNCHANGED:/.test(String(output?.content?.[0]?.text ?? '')) });
         if (afterGuard.stop && !stepCeiling) {
           stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions, guard: afterGuard.stop };
           recordGuardJudgement(afterGuard.stop);

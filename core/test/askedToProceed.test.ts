@@ -10,3 +10,8 @@ describe('a reply that asks whether to go on with work the user asked for (chat 
     expect(askedToProceed('I have downloaded the report, but I have not yet renamed or uploaded it. I will proceed with those steps next.')).toBe(true);
   });
 });
+
+describe('asking for the go-ahead, in English and German', () => {
+  it.each(['Soll ich die Änderungen an der `index.html` vornehmen?', 'Ich habe die Seite gefunden.\n\nDarf ich das so umsetzen?', 'Shall I make these changes?', 'Would you like me to update both pages?'])('%s', (reply) => { expect(askedToProceed(reply)).toBe(true); });
+  it.each(['Soll ich die alte Nummer ersetzen oder beide nennen?', 'Welche Seite soll ich ändern?', 'Should I create it as a PDF or as a Word file?', 'Soll ich die Dateien löschen?', 'What should I write in the subject?'])('a real question stays one: %s', (reply) => { expect(askedToProceed(reply)).toBe(false); });
+});
