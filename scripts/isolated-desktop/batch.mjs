@@ -1,0 +1,55 @@
+/**
+ * The everyday tasks with a real model: each once, then each failed one twice more.
+ *
+ *   node scripts/isolated-desktop/batch.mjs                 says what would run; loads nothing
+ *   node scripts/isolated-desktop/batch.mjs --start         runs it. Only when the graphics card is free.
+ *   options: --model <name>  --only note-write,files-sort
+ *
+ * Card rules are in card.mjs. The model is unloaded at the end, also after an error or Ctrl+C.
+ */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { HOME, parseTask } from './lib.mjs';
+import { CARD, coolDown, unload } from './card.mjs';
+import { runTask } from './run.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const MODEL = 'gemma4:26b-a4b-ud-q4kxl-ctx32k';
+export const EVERYDAY = ['note-write', 'note-change-line', 'note-replace-all', 'files-sort', 'files-rename', 'note-name-taken', 'note-copy-value', 'files-zip', 'note-missing-file', 'browser-form'];
+
+const option = (name) => { const i = process.argv.indexOf(name); return i > 0 ? process.argv[i + 1] : undefined; };
+let stopped = false;
+
+/** One run; its evidence says how it went. */
+async function once(task, model) {
+  let e = null; let file = null; let text = '';
+  try { ({ evidence: e, file } = await runTask(fs.readFileSync(path.join(here, 'tasks', `${task}.json`), 'utf8'), { model, stopped: () => stopped })); } catch (err) { text = err.message; }
+  return { task, pass: e?.pass === true, seconds: e?.result?.seconds ?? null, tools: e?.result?.tools?.length ?? null, modelCalls: e?.relay?.passed ?? null, paused: e?.card?.pausedMs ? Math.round(e.card.pausedMs / 1000) : 0, highest: e?.card?.highest ?? null, why: e ? e.problem ?? (e.checks ?? []).filter((c) => !c.ok).map((c) => `${c.file}: ${c.found}`).join('; ').slice(0, 200) : text.slice(0, 200), evidence: file };
+}
+
+async function main() {
+  const model = option('--model') ?? MODEL;
+  const tasks = (option('--only')?.split(',') ?? EVERYDAY).filter(Boolean);
+  for (const t of tasks) parseTask(fs.readFileSync(path.join(here, 'tasks', `${t}.json`), 'utf8'));
+  if (!process.argv.includes('--start')) {
+    console.log(`Would run with ${model}: ${tasks.join(', ')}\neach once, then each failed one twice more.\nCard: cool to ${CARD.startAt} C or ${CARD.startWaitMs / 60_000} minutes first, pause at ${CARD.pauseAt} C until ${CARD.resumeAt} C, unload at the end.\nNothing was loaded. Add --start when the graphics card is free.`);
+    return 0;
+  }
+  const out = path.join(HOME, `batch-${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}.json`);
+  const rows = [];
+  const add = (row) => { rows.push(row); fs.writeFileSync(out, JSON.stringify({ model, rows }, null, 2)); console.log(`${row.pass ? 'PASS' : 'FAIL'} ${row.task} (run ${row.run}) ${row.seconds ?? '-'} s, ${row.modelCalls ?? '-'} model calls, highest ${row.highest ?? '-'} C${row.pass ? '' : ` | ${row.why}`}`); };
+  const stop = () => { stopped = true; };
+  process.on('SIGINT', stop); process.on('SIGTERM', stop); process.on('SIGBREAK', stop);
+  try {
+    await coolDown({ log: console.log, stopped: () => stopped });
+    for (const t of tasks) { if (stopped) break; add({ run: 1, ...(await once(t, model)) }); }
+    const failed = rows.filter((r) => !r.pass).map((r) => r.task);
+    for (const run of [2, 3]) for (const t of failed) { if (stopped) break; add({ run, ...(await once(t, model)) }); }
+  } finally { console.log(await unload(model) ? 'The model is unloaded.' : `The model may still be on the card: ollama stop ${model}`); }
+  const first = rows.filter((r) => r.run === 1);
+  console.log(`first try: ${first.filter((r) => r.pass).length} of ${first.length}; results: ${out}`);
+  return 0;
+}
+
+process.exitCode = await main().catch((e) => { console.error(e.message); return 1; });

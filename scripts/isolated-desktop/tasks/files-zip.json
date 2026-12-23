@@ -1,0 +1,112 @@
+{
+  "name": "files-zip",
+  "kind": "scripted",
+  "timeLimitS": 300,
+  "request": "In File Explorer, pack the folder trip in {{workspace}} into a ZIP file called trip.zip in the same place. Keep the folder.",
+  "files": {
+    "trip/day1.txt": "Porto",
+    "trip/day2.txt": "Douro valley",
+    "trip/costs/hotel.txt": "240 EUR"
+  },
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "explorer",
+          "folder": "{{workspace}}"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "explorer",
+          "steps": [
+            {
+              "action": "select",
+              "name": "trip"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "explorer",
+          "steps": [
+            {
+              "action": "click",
+              "name": "More options"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "explorer",
+          "steps": [
+            {
+              "action": "click",
+              "name": "Compress to ZIP file"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_read",
+        "args": {
+          "app": "explorer"
+        }
+      }
+    },
+    {
+      "text": "trip is packed into trip.zip; the folder is still there."
+    }
+  ],
+  "check": [
+    {
+      "zip": "trip.zip",
+      "holds": {
+        "trip/day1.txt": "Porto",
+        "trip/day2.txt": "Douro valley",
+        "trip/costs/hotel.txt": "240 EUR"
+      }
+    },
+    {
+      "tree": [
+        "trip.zip",
+        "trip/day1.txt",
+        "trip/day2.txt",
+        "trip/costs/hotel.txt"
+      ]
+    }
+  ],
+  "wrong": {
+    "what": "the subfolder is missing from the ZIP",
+    "zip": {
+      "trip.zip": {
+        "trip/day1.txt": "Porto",
+        "trip/day2.txt": "Douro valley"
+      }
+    }
+  }
+}

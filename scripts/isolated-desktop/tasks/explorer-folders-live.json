@@ -1,0 +1,1 @@
+{ "name": "explorer-folders-live", "kind": "livetest", "test": "operatorExplorerFolders", "env": { "PANDESH_LIVE_EXPLORER": "1" }, "timeLimitS": 240 }

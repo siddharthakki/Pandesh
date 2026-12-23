@@ -1,0 +1,154 @@
+{
+  "name": "note-replace-all",
+  "kind": "scripted",
+  "timeLimitS": 300,
+  "request": "In Notepad++, open {{workspace}}\\menu.txt, replace every whole word \"rice\" with \"potato\" (not inside other words) and save the file.",
+  "files": {
+    "menu.txt": "Monday: rice with beans\nTuesday: rice soup\nWednesday: pasta\nThursday: fried rice, no price given\n"
+  },
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "notepad++"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "open_file",
+              "text": "{{workspace}}\\menu.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "hotkey",
+              "keys": [
+                "ctrl",
+                "h"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "set_value",
+              "name": "Find what",
+              "role": "edit",
+              "text": "rice"
+            },
+            {
+              "action": "set_value",
+              "name": "Replace with",
+              "role": "edit",
+              "text": "potato"
+            },
+            {
+              "action": "click",
+              "name": "Match whole word only",
+              "role": "checkbox"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_send",
+        "args": {
+          "app": "notepad++",
+          "summary": "Replace every whole word rice with potato in menu.txt",
+          "steps": [
+            {
+              "action": "click",
+              "name": "Replace All",
+              "role": "button"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "key",
+              "key": "escape"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "notepad++",
+          "steps": [
+            {
+              "action": "hotkey",
+              "keys": [
+                "ctrl",
+                "s"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "Every \"rice\" is now \"potato\"."
+    }
+  ],
+  "check": [
+    {
+      "file": "menu.txt",
+      "equals": "Monday: potato with beans\nTuesday: potato soup\nWednesday: pasta\nThursday: fried potato, no price given\n"
+    },
+    {
+      "tree": [
+        "menu.txt"
+      ]
+    }
+  ],
+  "wrong": {
+    "what": "\"price\" was changed too",
+    "files": {
+      "menu.txt": "Monday: potato with beans\nTuesday: potato soup\nWednesday: pasta\nThursday: fried potato, no ppotato given\n"
+    }
+  }
+}

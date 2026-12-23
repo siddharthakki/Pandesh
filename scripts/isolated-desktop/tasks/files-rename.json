@@ -1,0 +1,120 @@
+{
+  "name": "files-rename",
+  "kind": "scripted",
+  "timeLimitS": 300,
+  "request": "In File Explorer, rename the five files in {{workspace}}: scan001.txt becomes contract-page-1.txt, scan002.txt becomes contract-page-2.txt, and so on up to 5.",
+  "files": {
+    "scan001.txt": "page 1",
+    "scan002.txt": "page 2",
+    "scan003.txt": "page 3",
+    "scan004.txt": "page 4",
+    "scan005.txt": "page 5"
+  },
+  "script": [
+    {
+      "tool": {
+        "name": "request_tools",
+        "args": {
+          "groups": [
+            "pc"
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_open_app",
+        "args": {
+          "app": "explorer",
+          "folder": "{{workspace}}"
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "explorer",
+          "steps": [
+            {
+              "action": "rename",
+              "name": "scan001.txt",
+              "text": "contract-page-1.txt"
+            },
+            {
+              "action": "rename",
+              "name": "scan002.txt",
+              "text": "contract-page-2.txt"
+            },
+            {
+              "action": "rename",
+              "name": "scan003.txt",
+              "text": "contract-page-3.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "tool": {
+        "name": "operate_act",
+        "args": {
+          "app": "explorer",
+          "steps": [
+            {
+              "action": "rename",
+              "name": "scan004.txt",
+              "text": "contract-page-4.txt"
+            },
+            {
+              "action": "rename",
+              "name": "scan005.txt",
+              "text": "contract-page-5.txt"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "text": "The five files are renamed."
+    }
+  ],
+  "check": [
+    {
+      "tree": [
+        "contract-page-1.txt",
+        "contract-page-2.txt",
+        "contract-page-3.txt",
+        "contract-page-4.txt",
+        "contract-page-5.txt"
+      ]
+    },
+    {
+      "file": "contract-page-1.txt",
+      "equals": "page 1"
+    },
+    {
+      "file": "contract-page-2.txt",
+      "equals": "page 2"
+    },
+    {
+      "file": "contract-page-3.txt",
+      "equals": "page 3"
+    },
+    {
+      "file": "contract-page-4.txt",
+      "equals": "page 4"
+    },
+    {
+      "file": "contract-page-5.txt",
+      "equals": "page 5"
+    }
+  ],
+  "wrong": {
+    "what": "two names are swapped",
+    "files": {
+      "contract-page-2.txt": "page 3",
+      "contract-page-3.txt": "page 2"
+    }
+  }
+}
