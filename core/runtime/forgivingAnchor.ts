@@ -2,18 +2,21 @@
  * Second tries for an anchored edit whose find text is not in the file character for character.
  *
  * A local model often quotes the right place slightly wrong: stray spaces at line ends, another indentation, or \n written
- * as two characters. Each try here forgives only HOW the text was quoted, never which words it has, and is accepted only
- * when exactly one place matches. Only the matched region changes; every other byte of the file stays.
+ * as two characters, a space inside a tag. Each try here forgives only HOW the text was quoted, never which words it has,
+ * and is accepted only when exactly one place matches. Only the matched region changes; every other byte of the file stays.
  */
 
+import { findIgnoringTagSpaces } from '../shared/tagSpaces';
+
 /** How the find text matched: character for character, or with one kind of difference in the quoting. */
-export type AnchorMatchKind = 'exact' | 'line_ends' | 'indentation' | 'escapes';
+export type AnchorMatchKind = 'exact' | 'line_ends' | 'indentation' | 'escapes' | 'tag_spaces';
 
 /** A few words for the model when the file did not say what it quoted; empty for an exact match. */
 export function quotedTextNote(matched: AnchorMatchKind): string {
   if (matched === 'line_ends') return ' (The quoted text differed from the file in spaces at line ends or in line ends.)';
   if (matched === 'indentation') return ' (The quoted text was indented differently from the file; the new text was indented like the file.)';
   if (matched === 'escapes') return ' (The quoted text had \\n, \\t or \\" written out; they were read as the characters.)';
+  if (matched === 'tag_spaces') return ' (The quoted text differed from the file in spaces inside a tag.)';
   return '';
 }
 
@@ -219,6 +222,7 @@ export function forgivingAnchoredEdit(text: string, find: string, replace: strin
     ['line_ends', () => ignoringLineEnds(text, lines, find, replace)],
     ['indentation', () => ignoringIndentation(lines, find, replace)],
     ['escapes', () => ignoringEscapes(text, lines, find, replace)],
+    ['tag_spaces', () => findIgnoringTagSpaces(text, find, replace)],
   ];
   for (const [matched, attempt] of tries) {
     const found = attempt();
