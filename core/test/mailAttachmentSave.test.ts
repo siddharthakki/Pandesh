@@ -84,7 +84,7 @@ describe('whole turns', () => {
       fetched.push(args); return done(deliverAttachment(String(args.saveKey), PDF, PDF.length));
     } };
     let n = 0; const told: string[] = [];
-    script = (c) => { const r = afterToolResult(c); if (r) told.push(r); n += 1; return n === 1 ? { tool: { name: 'gmail_search', args: { query: 'from:garden', includeAttachments: true } } } : n === 2 ? { tool: call } : { text: /Saved: /.test(r ?? '') ? 'It is saved.' : 'It was not saved.' }; };
+    script = (c) => { const r = afterToolResult(c); if (r) told.push(r); n += 1; return n === 1 ? { tool: { name: 'gmail_search', args: { query: 'from:garden', includeAttachments: true } } } : n === 2 ? { tool: call } : { text: /Saved: /.test(r ?? '') ? 'I have saved the PDF attachment from the garden shop mail into the folder orders.' : 'It was not saved.' }; };
     const message = 'Save the PDF of the garden shop mail in the folder orders'; const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' }); appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
     const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: message, requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'turn_' + Math.random() });
     const att = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' }); const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
@@ -99,7 +99,7 @@ describe('whole turns', () => {
     for (const part of ['order.pdf', 'Garden Shop <shop@garden.example>', '"Your order"', path.join(t.box, 'orders'), 'the folder is created', 'not opened or run']) expect(cards[0]).toContain(part);
     expect(t.fetched.map((f) => f.attachmentId)).toEqual(['REAL_ID']);
     expect(fs.readFileSync(path.join(t.box, 'orders', 'order.pdf')).equals(PDF)).toBe(true);
-    expect(t.told).toMatch(/the same as Gmail delivered/); expect(t.reply).toBe('It is saved.');
+    expect(t.told).toMatch(/the same as Gmail delivered/); expect(t.reply).toBe('I have saved the PDF attachment from the garden shop mail into the folder orders.');
   }, 60_000);
   it('Documents was moved: the card and the file are in the real one, and none is made under the home folder', async () => {
     const home = path.join(dir, 'home'); const moved = path.join(dir, 'OneDrive', 'Documents'); fs.mkdirSync(home); fs.mkdirSync(moved, { recursive: true });

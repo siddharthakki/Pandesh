@@ -2,7 +2,7 @@ import { withLaunchLedger, withWindowLedger } from './launchLedger';
 import { officeRebuildRefusal, officeReopenRefusal } from './officeCom';
 import { asksAboutOfficeFile, officeLook, officeQuestionRedirect, onlySaysProtected } from './officeLook';
 import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
-import { ABOUT_CHECKING, claimedOutputFiles, isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from './actionClaims';
+import { ABOUT_CHECKING, claimedOutputFiles, isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, WROTE_NOTHING_NEW, withholdUnsupportedActionClaims } from './actionClaims';
 import { conversationHandleRegistry, gmailScope, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
 import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './selfAssessment';
 import { userFacingToolFailure, withoutEchoedToolDirectives, withoutModelDirectives } from './userFacingToolText';
@@ -166,7 +166,7 @@ import { memoryIdFromOutput, reminderObjective, reminderSubject, verifyFileCopy,
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { readAppWindows } from './appWindows';
 import { asksOnlyToOpen, verifyCapabilityResult, verifySchedule } from './resultVerifiers';
-import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
+import { asksToRunChecks, builtStandIn, evaluateTurnOutcome, fileProvenBy, isConsequentialTool, judgeTurn, verificationOf, type CallVerification, type JudgedTurn, type TurnOutcome } from './turnOutcome';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { explorerRequestRefusal, explorerWorkOrdered, operatorBypassRefusal, operatorReopenRefusal, operatorSavePaths, operatorShellBypassRefusal } from './operatorCapability';
@@ -236,7 +236,7 @@ import { personsRequest } from './scheduledRequest';
 import { sortFor, SortWatch } from './sortRule';
 import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { needsPriceSearch } from './priceSearchNeed';
-import { asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
+import { asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
@@ -9991,6 +9991,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // The page the request asked for is open: that request is carried out, although opening one is otherwise only a lookup.
     const pageOpenedAsAsked = (): boolean => onlyOpensAWebPage(requestText) && toolCallsRecorded.some((t) => OPENS_A_PAGE_TOOL.test(t.tool)
       && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError);
+    // Information was asked for, something was looked up for it, and there is a reply that neither gives up nor only announces the work.
+    const answeredFromLookups = (): boolean => asksToBeTold(requestText, kindOptions) && Boolean(finalReply.trim()) && !replyAdmitsNotDone(finalReply) && !announcesWorkStarting(finalReply)
+      && toolCallsRecorded.some((t) => t.status === 'completed' && LOOKUP_ONLY_TOOL.test(t.tool) && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|navigate_to)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
     const requestNeedList = readOnlySpecialist ? [] : requestNeeds(requestText, kindOptions);
     // After a message that is clearly talk, a push by Core makes, changes and starts nothing; in doubt it is pushed as before. A specialist's brief is
     // an order, and a turn that has already acted may finish what it began.
@@ -10463,7 +10466,7 @@ ${screenCorrection}`;
       const producedSomething = (predecessorChain(db, attemptId).length > 0 && Number(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM tool_invocations WHERE toolName = 'write_file' AND status = 'succeeded' AND attemptId IN (${predecessorChain(db, attemptId).map(() => '?').join(',')})`, predecessorChain(db, attemptId))?.n ?? 0) > 0) /* a resumed task: what the interrupted attempts already wrote counts */ || toolCallsRecorded.some((t) => t.status === 'completed' && !LOOKUP_ONLY.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // Two facts that do not depend on how the request was worded ("Try buuilding agai" names no artifact):
       // the model's own task record still says "in progress" with nothing done after it, and the last model call failed.
-      const stillInProgress = declaredInProgressWithoutAction(toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, args: t.args, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError) })), LOOKUP_ONLY);
+      const stillInProgress = !answeredFromLookups() && declaredInProgressWithoutAction(toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, args: t.args, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError) })), LOOKUP_ONLY);
       const lastModelCall = modelCalls[modelCalls.length - 1];
       const replyCutOff = !signal?.aborted && !isUnanswered && lastModelCall?.status === 'error' && Boolean(finalReply.trim());
       // Build 309 (output contract): when the request asks for text in the reply (a draft, a translation, a message to
@@ -10563,7 +10566,7 @@ ${screenCorrection}`;
     const coreNotes: string[] = [...buildCheckNotes];
     // Harness slice: every step of the visible plan that was not ticked off is named in the reply.
     // A plan the model never ticked off is not unfinished work when Core verified the work itself (f12-s6).
-    const planNote = signal?.aborted || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) ? null : unfinishedPlanNote(turnPlan);
+    const planNote = signal?.aborted || answeredFromLookups() || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) ? null : unfinishedPlanNote(turnPlan);
     if (planNote) {
       coreNotes.push(`**${planNote}**`);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'plan_unfinished', { open: turnPlan.filter((item) => item.status !== 'completed').length, total: turnPlan.length }, actor);
@@ -10649,7 +10652,7 @@ ${screenCorrection}`;
     // file saved stands only if a tool of that kind completed in this turn. Applied after every follow-up prompt, so a
     // second fabricated "I have now executed the commands" is withheld too.
     {
-      const succeeded = toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool);
+      const succeeded = toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => (t.tool === 'write_file' && /^UNCHANGED:/i.test(extractToolResultText(t.result).trim()) && !predecessorChain(db, attemptId).length ? WROTE_NOTHING_NEW : t.tool));
       // The terminal is how chat installs things: a completed run_checks whose command is a package-manager install supports "installed".
       if (toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'run_checks' && isInstallCommand((t.args as { command?: unknown } | undefined)?.command))) succeeded.push(RUN_CHECKS_INSTALL);
       // An app that really reopened a file (operate_act open_file: "reopened in the app") supports "I opened the file" (run
@@ -10796,9 +10799,11 @@ ${screenCorrection}`;
       // (typed intent) or a memory/note tool was attempted (operation record). Plain conversation is not one.
       const memoryOperationInScope = isMemorySaveIntent(requestText) || clearSaveRequest(requestText) !== null
         || toolCallsRecorded.some((t) => isMemoryOperationTool(t.tool));
-      // Files create_office_document made in this turn, by name: they prove that sentence for themselves and for no other file.
+      // Files made in this turn, by name: they prove that sentence for themselves and for no other file. Read from each tool's own
+      // read-back (fileProvenBy), so a new tool that checks itself needs no entry anywhere.
       const madeDocuments = toolCallsRecorded.filter((t) => t.tool === 'create_office_document' && t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError)
-        .map((t) => path.basename(String((t.args as { output?: string } | undefined)?.output ?? '').trim())).filter((n) => n && fileExists(n));
+        .map((t) => path.basename(String((t.args as { output?: string } | undefined)?.output ?? '').trim())).filter((n) => n && fileExists(n))
+        .concat(toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null).map((f) => path.basename(f)));
       const guarded = withholdUnsupportedActionClaims(finalReply, succeeded, { fileExists, madeDocuments, testsVerified, outputsVerified, skipKinds: chatTextOnlyRequest ? ['file'] : [], memoryOperationInScope });
       const missed = guarded.withheld.filter((w) => !w.putRight);
       for (const w of missed) withheldKinds.add(w.kind);
@@ -10965,6 +10970,7 @@ ${screenCorrection}`;
       legacy: turnOutcome,
       unanswered: isUnanswered,
       requestKind: pageOpenedAsAsked() ? 'answer' : requestKind,
+      answeredFromLookups: answeredFromLookups(),
       needs: requestNeedList,
       asksOrDeclines: replyAsksOrDeclines,
       withheldCount, withheldChecking,
