@@ -37,6 +37,16 @@ describe('a photo that is there', () => {
   it('asks Core with a card and says that the original stays', async () => {
     const r = await host.submitTask('make the chair in kitchen.jpg red'); expect(r.model).toBe('image-studio'); expect(dispatch.mock.calls[0][0]).toMatchObject({ toolName: 'picture_change', cwd: folder, arguments: { change: 'recolor', asked: 'make the chair in kitchen.jpg red' } }); expect(host.snapshot().pendingImageApproval).toMatchObject({ approvalId: 'ap' });
   });
+  it('shows the finished picture at once when Core needed no card', async () => {
+    dispatch.mockResolvedValue({ outcome: 'executed', attemptId: 'at', toolInvocation: { status: 'succeeded', evidence: { output: JSON.stringify({ artifactIds: ['artifact_9'], message: '"chair" is now red.' }) } } }); const said: string[] = []; host.onEvent((e) => { if (e.kind === 'result') said.push(e.summary); });
+    await host.submitTask('make the chair in kitchen.jpg red'); expect(said).toHaveLength(1); expect(said[0]).toMatch(/^!\[.*\]\(artifact:artifact_9\)\n\n"chair" is now red\.$/); expect(dispatch).toHaveBeenCalledTimes(1); expect(host.snapshot().pendingImageApproval ?? null).toBeNull();
+  });
+  it('Stop reaches a change that runs without a card, and nothing is said after it', async () => {
+    let end: (v: unknown) => void = () => {}; dispatch.mockReturnValue(new Promise((r) => { end = r; })); const cancel = vi.fn(async () => { end({ outcome: 'executed', attemptId: 'at', toolInvocation: { status: 'cancelled', evidence: { output: 'Stopped.' } } }); }); const said: string[] = []; host.onEvent((e) => { if (e.kind === 'result') said.push(String(e.text)); });
+    Object.assign(inside.client as object, { cancelCapabilityAction: cancel, listCapabilityActions: async () => ({ attemptId: 'at', actions: [{ toolName: 'picture_change', attemptId: 'at', invocation: { status: 'pending' } }] }) });
+    const turn = host.submitTask('make the chair in kitchen.jpg red'); await new Promise((r) => setTimeout(r, 1200)); await host.cancel(); await turn; expect(cancel).toHaveBeenCalledWith('at'); expect(said).toEqual(['Image request stopped — nothing was generated.']);
+  });
+  it('tells Core which open folder may only be read', async () => { inside.workspaceAccess = 'read_only'; fs.writeFileSync(path.join(dir, 'away.jpg'), 'x'); await host.submitTask(`make the chair in ${path.join(dir, 'away.jpg')} red`); expect(dispatch.mock.calls[0][0]).toMatchObject({ toolName: 'picture_change', readOnlyFolder: folder }); });
   it("shows Core's polite no as the answer, without a card", async () => {
     dispatch.mockResolvedValue({ outcome: 'denied', attemptId: 'at', reason: 'I don\'t change clothes. Nothing was done and no approval was asked.' }); const said: string[] = []; host.onEvent((e) => { if (e.kind === 'result') said.push(e.summary); });
     await host.submitTask('make the jacket in kitchen.jpg red'); expect(said).toEqual(["I don't change clothes."]); expect(host.snapshot().pendingImageApproval ?? null).toBeNull();

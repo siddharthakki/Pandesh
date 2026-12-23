@@ -3487,9 +3487,10 @@ export class DesktopSession {
     // capability action), so Stop always ends it.
     if (active.attemptId.startsWith('image_att_')) {
       this.pendingImageApproval = null;
+      // Ended before Core is told: what the stopped call still answers belongs to no turn any more.
+      active.terminal = true;
       try { await this.cancelImageGeneration(); } catch { /* nothing running in Core yet */ }
       this.activeImageAttemptId = null;
-      active.terminal = true;
       this.lastTurnOutcome = 'cancelled';
       this.turnOutcomeKind = null;
       this.emit({ kind: 'result', at: nowIso(), attemptId: active.attemptId, summary: 'Image Generation Studio', text: 'Image request stopped — nothing was generated.' });
@@ -5471,18 +5472,45 @@ export class DesktopSession {
     if (!prompt) return { outcome: 'failed', reason: 'Enter an image prompt first' };
     const correlationId = await this.ensureCapabilityConversation(`Image: ${prompt}`);
     const arguments_ = { ...input, prompt };
-    const result = await this.requireClient().dispatchCapability({
-      correlationId,
-      toolName,
-      arguments: arguments_,
-      cwd: this.pictureFolder(),
-    });
-    this.activeImageAttemptId = result.attemptId;
+    // With Full Access or an Auto folder a changed copy is made at once, inside this one call: Stop has to know what runs.
+    const watching = isPictureEdit(toolName) ? this.watchPictureEdit(correlationId, toolName) : null;
+    let result: CapabilityDispatchResult;
+    try {
+      result = await this.requireClient().dispatchCapability({
+        correlationId,
+        toolName,
+        arguments: arguments_,
+        cwd: this.pictureFolder(),
+        ...this.readOnlyFolder(),
+      });
+    } finally { watching?.(); }
+    this.activeImageAttemptId = result.outcome === 'approval_required' || !isPictureEdit(toolName) ? result.attemptId : null;
     if (result.outcome === 'approval_required') {
       this.pendingImageApproval = { arguments: arguments_, approval: result.approval, correlationId, toolName };
       this.emit({ kind: 'status', at: nowIso(), summary: 'Image ready for your approval', eventType: 'image_generation_needs_input' });
     }
     return toImageGenerationResult(result);
+  }
+
+  private readOnlyFolder(): { readOnlyFolder?: string } { return this.folder && this.workspaceAccess !== 'read_write' ? { readOnlyFolder: this.folder } : {}; }
+
+  /** Until the returned function is called: finds the running picture change in Core, so that Stop reaches it, and says that it runs. */
+  private watchPictureEdit(correlationId: string, toolName: MediaTool): () => void {
+    let over = false; let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async (): Promise<void> => {
+      try {
+        const running = (await this.requireClient().listCapabilityActions(correlationId)).actions.find((a) => a.toolName === toolName && a.invocation?.status === 'pending');
+        if (over) return;
+        if (running) {
+          this.activeImageAttemptId = running.attemptId;
+          this.emit({ kind: 'status', at: nowIso(), summary: 'Changing the picture on this PC…', eventType: 'image_generation_running' });
+          return;
+        }
+      } catch { /* asked again */ }
+      if (!over) { timer = setTimeout(() => { void look(); }, 1000); timer.unref?.(); }
+    };
+    timer = setTimeout(() => { void look(); }, 700); timer.unref?.();
+    return () => { over = true; clearTimeout(timer); };
   }
 
   /** Where a finished picture may be saved: the open folder, unless Pandesh may only read it. */
@@ -5551,6 +5579,7 @@ export class DesktopSession {
         toolName: held.toolName ?? 'image_generate',
         arguments: held.arguments,
         cwd: this.pictureFolder(),
+        ...this.readOnlyFolder(),
       });
       const view = toImageGenerationResult(result);
       this.workspaceActivity.settle(activityId, view.outcome === 'executed' ? 'completed' : 'failed', view.outcome === 'executed'
@@ -6232,7 +6261,9 @@ export class DesktopSession {
       if (isPictureEdit(media.toolName)) {
         // Core refuses what it must not do before any card, and starts ComfyUI itself when the card is approved.
         const planned = await this.generateImage({ prompt: media.prompt, ...media.arguments }, media.toolName);
-        reply = planned.outcome === 'approval_required' ? editReadyText(media.label, media.prompt, text) : planned.outcome === 'executed' ? planned.message : planned.reason.replace(/ Nothing was done and no approval was asked\.$/, '');
+        reply = planned.outcome === 'approval_required' ? editReadyText(media.label, media.prompt, text) : planned.outcome === 'executed' ? [...planned.artifactIds.map((id) => `![${media.prompt.replace(/[[\]]/g, '')}](artifact:${id})`), '', planned.message].join('\n') : planned.reason.replace(/ Nothing was done and no approval was asked\.$/, '');
+        // Stopped meanwhile: Stop has already said so, and another turn may be running.
+        if (!this.active || this.active.attemptId !== attemptId || this.active.terminal) return { requestId, attemptId: planned.attemptId ?? attemptId, model: 'image-studio' };
         await this.recordConversationMessage(conversationId, 'assistant', reply);
         const waiting = planned.outcome === 'approval_required';
         if (!waiting) { this.active.terminal = true; this.lastTurnOutcome = 'completed'; this.turnOutcomeKind = 'answered'; }

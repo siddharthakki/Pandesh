@@ -53,7 +53,8 @@ import { isCredentialFilePath } from '../platform/credentialStore';
 import { confinedLauncherForUse, prepareConfinedFolder } from '../runtime/confinedRunner';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ExecutionGrant } from '../security/types';
-import { publicWebReadsOpen, decidePermission, recordPermissionDecision, sameAuthority, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
+import { canonicalPathSpelling, freezeRequestPermission, publicWebReadsOpen, readOnlyWorkspaceRefusal, underPath, decidePermission, recordPermissionDecision, sameAuthority, STANDING_AUTHORIZATION_ACTOR } from './permissionModes';
+import { PICTURE_COPY_TOOLS } from './pictureCopies';
 import { agentScopeForAttempt, allowedMemoryScopes, checkEgress, checkMemoryArguments, checkPathArguments, getAgentDefinition, isToolAllowed, recordScopeRefusal } from './agents';
 import { MEMORY_SCOPE_FILTER_ARG } from './memory';
 import { webStepsNeedPerson, type PublicWebFacts } from './publicWebRead';
@@ -454,6 +455,11 @@ export interface DispatchCapabilityInput {
   localModelTurn?: boolean;
   /** Core-owned facts for reading the public web without a card (publicWebRead.ts). HTTP callers never supply it. */
   publicWeb?: PublicWebFacts | null;
+  /** Core-owned: a person asked for this in the Pandesh window itself, outside any turn. The API sets it from the verified host transport;
+   * a client cannot. It counts for the picture tools only, which then follow the permissions in force right now. */
+  personAsksNow?: boolean;
+  /** The folder open in the window when Pandesh may only read it. It can only refuse: no picture tool writes into it. */
+  readOnlyFolder?: string;
   /**
    * Core-computed, proposal-time identity for a consequential mutation (today:
    * `write_file` — see `core/runtime/writeProposal.ts`). Set only by Core's own
@@ -971,13 +977,19 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
 
   // Chat permission mode frozen on the real turn: Plan Only refuses every non-read action here; Auto is applied below,
   // only after every explicit denial has had its say.
+  if (input.readOnlyFolder && PICTURE_COPY_TOOLS.has(input.toolName) && typeof input.arguments.output === 'string' && underPath(canonicalPathSpelling(input.arguments.output), canonicalPathSpelling(input.readOnlyFolder))) {
+    return { outcome: 'denied', attemptId, reason: readOnlyWorkspaceRefusal(input.toolName, input.arguments, null) ?? 'Read-only folder: nothing was changed.' };
+  }
+  const personNow = input.personAsksNow === true && !input.permissionScope && !input.scopeIdentity && PICTURE_COPY_TOOLS.has(input.toolName);
   const permissionInput = {
+    ...(personNow ? { permissionNow: freezeRequestPermission(db, { conversationId: db.get('SELECT id FROM conversations WHERE id = ?', [input.correlationId]) ? input.correlationId : null, clientPolicy: undefined, actor: input.actor, personOrigin: true }).permission } : {}),
     attemptIds: [input.permissionScope, input.scopeIdentity, attemptId],
     toolName: input.toolName,
     arguments: input.arguments,
     mutating: risk !== 'read_only',
     workspaceRoot: envelope.workspaceRoot,
-    localModelTurn: input.localModelTurn === true,
+    // These tools look and draw on this PC only, so a request straight from the window counts as local.
+    localModelTurn: input.localModelTurn === true || personNow,
     publicWeb: input.publicWeb ?? null,
   };
   let permission = decidePermission(db, permissionInput);

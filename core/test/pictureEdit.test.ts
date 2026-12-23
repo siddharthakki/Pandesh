@@ -130,6 +130,12 @@ describe('changing one thing', () => {
     const far = (x: number, y: number) => x < 30 || x > 129 || y < 10 || y > 109; for (let y = 0; y < H; y += 3) for (let x = 0; x < W; x += 3) if (far(x, y)) expect(q.data[(y * W + x) * 4]).toBe(p.data[(y * W + x) * 4]);
     expect(q.data[(60 * W + 80) * 4]).not.toBe(p.data[(60 * W + 80) * 4]); const g = comfy.prompts.at(-1); expect(g['6'].inputs.ckpt_name).toMatch(/RealVis/); expect(g['7'].inputs.text).toContain('striped floor');
   });
+  it('says so when a shadow stays, in the language of the person, and only then', async () => {
+    const look = (shadow: unknown) => adapter({ inspectImage: async (a: { question: string }) => (/Is there/.test(a.question) ? { ok: true as const, model: 'm', text: JSON.stringify({ there: false, person: false, shadow }) } : inspectImage(a)) }); const ask = { picture: 'box.png', change: 'remove', thing: 'box' };
+    const r = await call('picture_change', ask, look(true)); expect(r.status).toBe('succeeded'); expect(r.output).toContain('A shadow is still there.'); for (const s of [false, undefined, 'maybe']) expect((await call('picture_change', ask, look(s))).output).not.toMatch(/shadow/i);
+    says('Entferne die Kiste aus box.png'); expect((await call('picture_change', ask, look(true))).output).toContain('Ein Schatten ist noch da.');
+    expect((await call('picture_change', { ...ask, change: 'replace', to: 'a plant' }, look(true))).output).not.toMatch(/Schatten/);
+  });
   it('does not say done when the thing can still be seen, or when nothing changed', async () => {
     const still = async (a: { question: string }) => (/Is there/.test(a.question) ? { ok: true as const, model: 'm', text: '{"there": true, "person": false}' } : inspectImage(a)); const r = await call('picture_change', { picture: 'box.png', change: 'remove', thing: 'box' }, adapter({ inspectImage: still })); expect(r).toMatchObject({ status: 'failed' }); expect(r.output).toMatch(/after two tries/);
     comfy.shown = photo([255, 255, 255]); fs.writeFileSync(path.join(folder, 'box.png'), encodePng(comfy.shown));

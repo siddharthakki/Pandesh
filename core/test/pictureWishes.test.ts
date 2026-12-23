@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { colorOf, colorWord, germanNewPicture, namesAPicture, pictureEdit, pictureFileIn, pictureFormat, pictureName } from '../shared/pictureWishes';
+import { isGerman, colorOf, colorWord, germanNewPicture, namesAPicture, pictureEdit, pictureFileIn, pictureFormat, pictureName } from '../shared/pictureWishes';
 import { isSexual, refusePicture } from '../shared/pictureRules';
 
 describe('a message about a photo that is there is a change of it', () => {
@@ -39,6 +39,7 @@ describe('what is refused', () => {
 });
 
 describe('words around it', () => {
+  it('answers in the language of the message, short ones too', () => { for (const t of ['Entferne die Kiste aus hof.jpg', 'Ersetze den Stuhl in raum.png durch eine Pflanze', 'Hintergrund weg bei foto.jpg']) expect([t, isGerman(t)]).toEqual([t, true]); for (const t of ['Remove the die from box.png', 'Take the bin out of yard.jpg', 'Make the mug in mug.png blue']) expect([t, isGerman(t)]).toEqual([t, false]); });
   it('the wish may stand in any sentence, and a file name may end one', () => {
     expect(pictureEdit('This is for my shop. Could you put the shoe in shoe.jpg on a plain white background?')).toMatchObject({ op: 'cutout', color: '#f4f4f2' });
     expect(pictureEdit('Remove the cable from desk.png.')).toEqual({ op: 'remove', thing: 'cable' }); expect(pictureFileIn('Entferne den Eimer aus hof.jpg.')).toBe('hof.jpg');

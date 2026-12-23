@@ -1307,6 +1307,8 @@ export class CoreClient {
     toolName: string;
     arguments: Record<string, unknown>;
     cwd: string;
+    /** The open folder when Pandesh may only read it: no changed picture is written there. */
+    readOnlyFolder?: string;
   }): Promise<CapabilityDispatchResult> {
     return this.request('/v1/capabilities/dispatch', { method: 'POST', body: input });
   }

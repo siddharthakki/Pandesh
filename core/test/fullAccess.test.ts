@@ -409,7 +409,7 @@ describe('Full Access: everything else', () => {
 
   it('the list says exactly what is covered: a new entry needs a rule here', () => {
     expect([...FULL_ACCESS_TOOLS].sort()).toEqual(['browser_decline_cookies', 'browser_open_site', 'build_3d_model', 'build_scene', 'copy_file', 'create_design', 'create_office_document', 'create_simulation', 'create_video',
-      'desktop_screenshot', 'desktop_windows_list', 'export_document_pdf', 'governed_research', 'image_generate', 'move_file', 'open_app', 'request_search_permission', 'run_checks', 'run_command', 'video_generate', 'web_research', 'write_file'].sort());
+      'desktop_screenshot', 'desktop_windows_list', 'export_document_pdf', 'governed_research', 'image_generate', 'move_file', 'open_app', 'picture_change', 'picture_remove_background', 'request_search_permission', 'run_checks', 'run_command', 'video_generate', 'web_research', 'write_file'].sort());
   });
 
   it('the prompt says it is on only for a turn that may use it', () => {

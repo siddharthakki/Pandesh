@@ -28,6 +28,7 @@ import { classifyPrivacy } from './operatorPlan';
 import { assertPersonDecision, approvalDecidedByPerson } from './personDecision';
 import { isNonMutatingShellCommand } from './mutationPolicy';
 import { fullAccessVerdict, modelLeavesThisPc, type BoundFile } from './fullAccess';
+import { newPictureCopy, PICTURE_COPY_TOOLS } from './pictureCopies';
 import { PUBLIC_WEB_AUTHORIZATION_ID, PUBLIC_WEB_CATEGORY, publicWebVerdict, type PublicWebFacts } from './publicWebRead';
 
 export type PermissionMode = 'ask' | 'auto' | 'plan';
@@ -604,9 +605,9 @@ export function setFullAccess(db: CoreDatabase, input: { on: boolean; actor: str
  * on a model on this PC. The model is read from Core's own record of the attempt; `localModelTurn` is the caller's own fact and
  * must agree (an unknown caller counts as not local).
  */
-export function fullAccessGrantFor(db: CoreDatabase, attemptIds: Array<string | null | undefined>, localModelTurn: boolean | undefined, nowMs = Date.now()): FolderScopedGrant | null {
+export function fullAccessGrantFor(db: CoreDatabase, attemptIds: Array<string | null | undefined>, localModelTurn: boolean | undefined, nowMs = Date.now(), permissionNow?: FrozenPermission): FolderScopedGrant | null {
   if (localModelTurn !== true) return null;
-  const permission = frozenPermissionFor(db, attemptIds);
+  const permission = permissionNow ?? frozenPermissionFor(db, attemptIds);
   if (permission.mode === 'plan' || !(permission.fullAccessIds ?? []).length) return null;
   for (const id of attemptIds) {
     if (!id) continue;
@@ -970,6 +971,13 @@ function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, inpu
       return { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'read_pc', reason: `covered by "Search this PC" (${grant.id}): read-only, nothing is changed` };
     }
     return null;
+  }
+  if (PICTURE_COPY_TOOLS.has(input.toolName)) {
+    // A changed copy of a picture: only where the new file lands counts, not where the chat runs or where the picture came from.
+    const file = (permission.folderAutoIds ?? []).length ? newPictureCopy(args) : null;
+    const real = file ? canonicalPathSpelling(file) : null;
+    const grant = real ? activeFolderAutoGrants(db, nowMs).find((g) => permission.folderAutoIds!.includes(g.id) && Boolean(g.folder) && underPath(real, g.folder!.toLowerCase())) : undefined;
+    return grant ? { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'folder_auto', reason: `a new picture inside the Auto folder ${grant.folder} (${grant.id}), which the person set until they turn it off; the original stays` } : null;
   }
   if ((permission.folderAutoIds ?? []).length === 0 || !FOLDER_AUTO_TOOLS.has(input.toolName)) return null;
   const root = input.workspaceRoot || (typeof args.workspaceRoot === 'string' ? args.workspaceRoot : null);
@@ -1361,8 +1369,10 @@ export function decidePermission(db: CoreDatabase, input: {
   localModelTurn?: boolean;
   /** Core-owned facts for reading the public web without a card (publicWebRead.ts). Absent: the web asks. */
   publicWeb?: PublicWebFacts | null;
+  /** Core-owned: what is in force right now, for an action a person starts in the window without a turn (nothing was frozen for it). */
+  permissionNow?: FrozenPermission;
 }): PermissionDecision {
-  const permission = frozenPermissionFor(db, input.attemptIds);
+  const permission = input.permissionNow ?? frozenPermissionFor(db, input.attemptIds);
   const mode = permission.mode;
   // A read-only folder refuses before any mode is applied: not even an Auto authorization can change it.
   if (input.mutating && frozenWorkspaceAccess(db, input.attemptIds) === 'read') {
@@ -1383,7 +1393,7 @@ export function decidePermission(db: CoreDatabase, input: {
   const missionFiles = decideMissionFiles(db, permission, input, input.nowMs ?? Date.now());
   if (missionFiles) return missionFiles;
   // Full Access: the owner's one switch for ordinary work on this PC. Everything it does not name asks as before.
-  const fullAccess = fullAccessGrantFor(db, input.attemptIds, input.localModelTurn, input.nowMs ?? Date.now());
+  const fullAccess = fullAccessGrantFor(db, input.attemptIds, input.localModelTurn, input.nowMs ?? Date.now(), input.permissionNow);
   if (fullAccess) {
     const verdict = fullAccessVerdict({ toolName: input.toolName, arguments: input.arguments, workspaceRoot: input.workspaceRoot ?? null, confinedReady: permission.confinedRunner === true && input.confinedRunner !== false });
     if (verdict.covered) {

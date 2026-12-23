@@ -30,6 +30,7 @@ import { boxOf, checkEdit, crop, cropMask, cutOut, fillHole, grow, putBack, reco
 import { loadPicture, PICTURE_FILES } from './pictures/loadPicture';
 import { encodePng, type Pixels } from './pictures/png';
 import { lastAsked as askedIn, openFolder } from './pictures/newPicture';
+import { setOwnPictureFolder } from '../domain/pictureCopies';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 
 export const PICTURE_EDIT_TOOLS = ['picture_remove_background', 'picture_change'] as const;
@@ -42,6 +43,7 @@ const shaOf = (b: Buffer): string => crypto.createHash('sha256').update(b).diges
 
 export function createPictureEditAdapter(options: PictureEditOptions): GovernedCapabilityAdapter {
   const { db, dataDir } = options; const own = path.resolve(dataDir);
+  setOwnPictureFolder(path.join(own, 'picture-edits'));
   const inOwnData = (f: string) => path.resolve(f).toLowerCase().startsWith(own.toLowerCase() + path.sep);
 
   /** The newest message of the person: the limits are judged on their words, not on the model's version of them. */
@@ -134,10 +136,10 @@ export function createPictureEditAdapter(options: PictureEditOptions): GovernedC
             const d = await drawIntoGap(deps, { picture: change === 'remove' ? fillHole(src, m) : src, mask: m, checkpoint, seed: crypto.randomInt(2 ** 31), denoise: change === 'remove' ? 0.9 : 1, prompt: change === 'remove' ? `photo of ${look!.behind || 'the plain surface around it'}, empty, nothing there, same light and texture` : `photo of ${into}, natural light, same perspective`, negative: `${change === 'remove' ? `${look!.english || thing}, object, thing, ` : ''}person, people, face, nude, text, watermark, blurry, frame, border` }, ctx.signal);
             if (!d.ok) return fail(say(`Not done: ${d.reason}. The picture is unchanged.`, `Nicht erledigt: ${d.reason}. Das Bild ist unverändert.`), 'picture_edit_failed');
             if (d.picture.width !== part.w || d.picture.height !== part.h) return fail(say('Not done: the drawn part came back in another size.', 'Nicht erledigt: Der gezeichnete Teil kam in einer anderen Größe zurück.'), 'picture_edit_failed');
-            const seen = await askAbout(options.inspectImage, putBack(src, d.picture, m), change === 'remove' ? `Is there ${look!.english || thing} in this picture? Reply with ONLY one JSON object: {"there": true or false, "person": true or false}` : `Is there ${into} in this picture? Reply with ONLY one JSON object: {"there": true or false, "person": true or false}`, ctx.signal);
+            const seen = await askAbout(options.inspectImage, putBack(src, d.picture, m), change === 'remove' ? `Is there ${look!.english || thing} in this picture? Is there a clear shadow on the ground or wall that nothing in the picture casts? Reply with ONLY one JSON object: {"there": true or false, "person": true or false, "shadow": true or false}` : `Is there ${into} in this picture? Reply with ONLY one JSON object: {"there": true or false, "person": true or false}`, ctx.signal);
             // A drawing model may put somebody into the gap; that picture is not used.
             const good = !seen || (String(seen.there) === String(change === 'replace') && !(look!.person === false && String(seen.person) === 'true'));
-            if (good) { drawn = d.picture; if (!seen) notes.push(say('Nobody could look at the result, so please check it yourself.', 'Das Ergebnis konnte niemand ansehen, schau es dir bitte selbst an.')); }
+            if (good) { drawn = d.picture; if (change === 'remove' && seen && String(seen.shadow) === 'true') notes.push(say('A shadow is still there.', 'Ein Schatten ist noch da.')); if (!seen) notes.push(say('Nobody could look at the result, so please check it yourself.', 'Das Ergebnis konnte niemand ansehen, schau es dir bitte selbst an.')); }
           }
           if (!drawn) return fail(say(`Not done: after two tries ${change === 'remove' ? `"${thing}" could still be seen` : `there was no ${to} to be seen`}. The picture is unchanged.`, `Nicht erledigt: Nach zwei Versuchen war ${change === 'remove' ? `„${thing}“ noch zu sehen` : `„${to}“ nicht zu sehen`}. Das Bild ist unverändert.`), 'picture_edit_failed');
           const whole: Pixels = { ...p, data: Buffer.from(p.data) }; for (let y = 0; y < part.h; y++) drawn.data.copy(whole.data, ((part.y + y) * p.width + part.x) * 4, y * part.w * 4, (y + 1) * part.w * 4);

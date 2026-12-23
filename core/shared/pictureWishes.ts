@@ -180,5 +180,6 @@ export function pictureName(prompt: string): string {
 
 /** Whether a message is written in German (for a reply made by code). */
 export function isGerman(text: string): boolean {
-  return /[äöüß]/i.test(text) || (String(text).match(/\b(?:der|die|das|den|dem|ein|eine|und|nicht|ich|du|mir|bitte|mach|kannst|auf|mit|von|im|foto|bild|weg)\b/gi)?.length ?? 0) >= 2;
+  // Some words are German by themselves; the short ones need a second.
+  return /[äöüß]|\b(?:entfern\w*|ersetz\w*|tausch\w*|nimm|mache?|kannst|bitte|meine?[mnrs]?|nicht|hintergrund\w*)\b/i.test(text) || (String(text).match(/\b(?:der|die|das|den|dem|ein|eine|und|nicht|ich|du|mir|bitte|mach|kannst|auf|aus|mit|von|im|foto|bild|weg)\b/gi)?.length ?? 0) >= 2;
 }

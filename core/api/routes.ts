@@ -2269,6 +2269,8 @@ export function buildRouter(
       cwd: requireString(body, 'cwd'),
       actor: ctx.actor,
       clientId: ctx.clientId,
+      ...(isTrustedHostCaller(ctx) ? { personAsksNow: true } : {}),
+      ...(typeof body.readOnlyFolder === 'string' && body.readOnlyFolder ? { readOnlyFolder: body.readOnlyFolder } : {}),
     });
     return { status: 200, body: result };
   });
