@@ -15,7 +15,7 @@ export type AnchorMatchKind = 'exact' | 'line_ends' | 'indentation' | 'escapes' 
 export function quotedTextNote(matched: AnchorMatchKind): string {
   if (matched === 'line_ends') return ' (The quoted text differed from the file in spaces at line ends or in line ends.)';
   if (matched === 'indentation') return ' (The quoted text was indented differently from the file; the new text was indented like the file.)';
-  if (matched === 'escapes') return ' (The quoted text had \\n, \\t, \\" or \\> written out; they were read as the characters.)';
+  if (matched === 'escapes') return ' (The quoted text had \\n, \\t, \\" or \\> written out, or its last sign wrong; they were read as the characters.)';
   if (matched === 'tag_spaces') return ' (The quoted text differed from the file in spaces inside a tag.)';
   if (matched === 'typography') return ' (The file has other quotes, dashes or spaces there than the quoted text, for example „…“ or a no-break space.)';
   return '';
@@ -255,9 +255,32 @@ function ignoringTypography(text: string, find: string, replace: string): Tried 
   });
 }
 
-/** "</ul\\>": a stray sign before the end of a closing tag, which no page has. */
-const STRAY_TAG_END = /(<\/[A-Za-z][\w:-]*\s*)\\>/g;
+/**
+ * "</ul\\>", or a text that ends in "</ul|": in some models' call form the sign that ends a text begins with ">" or "|", and the ">" of a
+ * closing tag right before it comes out wrong. No page has either.
+ */
+const STRAY_TAG_END = /(<\/[A-Za-z][\w:-]*\s*)(?:\\>|[|\\](?=\s*$))/g;
 export const withoutStrayTagEnds = (s: string): string => s.replace(STRAY_TAG_END, '$1>');
+
+const net = (s: string, open: RegExp, close: RegExp): number => (s.match(open)?.length ?? 0) - (s.match(close)?.length ?? 0);
+/**
+ * The new text without its last line, when that line only closes something ("</ul>", "}"), stands in the file right behind the place
+ * already, and the new text closes one more than the quoted one: the model went on into the next line. Null when it is as it should be.
+ */
+export function withoutRepeatedEnd(text: string, find: string, replace: string): { replace: string; line: string } | null {
+  const at = text.indexOf(find);
+  if (at < 0 || text.indexOf(find, at + 1) >= 0) return null;
+  const cut = replace.trimEnd().lastIndexOf('\n');
+  const line = replace.slice(cut + 1).trim();
+  const tag = /^<\/([A-Za-z][\w:-]*)\s*>$/.exec(line)?.[1];
+  const bracket = /^([}\])])[;,]?$/.exec(line)?.[1];
+  if (cut < 0 || (!tag && !bracket) || find.trimEnd().endsWith(line)) return null;
+  const behind = text.slice(at + find.length).split(/\r?\n/).map((l) => l.trim()).find(Boolean);
+  if (behind !== line) return null;
+  const [open, close] = tag ? [new RegExp(`<${tag}(?=[\\s>])`, 'gi'), new RegExp(`</${tag}\\s*>`, 'gi')] : [{ '}': /\{/g, ']': /\[/g, ')': /\(/g }[bracket!]!, new RegExp(`\\${bracket}`, 'g')];
+  if (net(find, open, close) - net(replace, open, close) !== 1) return null;
+  return { replace: replace.slice(0, cut).replace(/\r$/, '') + (/\r?\n$/.exec(find)?.[0] ?? ''), line };
+}
 
 /** The tries in order. The first one that finds any place decides: one place is an edit, more than one is ambiguous. */
 export function forgivingAnchoredEdit(text: string, find: string, replace: string): ForgivingResult {

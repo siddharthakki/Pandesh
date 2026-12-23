@@ -5051,6 +5051,7 @@ export class PiAgentEngine implements EngineAdapter {
             args.content = anchored.content;
             if (anchored.places) placesNote = ` It changes ${anchored.places} place${anchored.places === 1 ? '' : 's'}: every "${args.find.slice(0, 80)}" becomes "${String(args.replace).slice(0, 80)}".`;
             quotedNote = anchored.places ? ` (${anchored.places} place${anchored.places === 1 ? '' : 's'} changed.)` : quotedTextNote(anchored.matched);
+            if (anchored.leftOut) quotedNote += ` (The last line of the new text, "${anchored.leftOut}", stands behind this place already and was not written a second time.)`;
           } else if (typeof args.content !== 'string') {
             return refuse('Error: write_file needs either content (the whole text) or find and replace (a change to part of an existing file). Nothing was written.', 'no text content');
           } else {

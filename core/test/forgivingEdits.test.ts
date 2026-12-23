@@ -41,6 +41,7 @@ const EDITS: Array<[string, string, string, string, string, AnchorMatchKind]> = 
   ['quoted from the first word, the lines below one space too deep', 'if (hit) {\n      let points = 1;\n      show();\n      return;\n}\n', 'let points = 1;\n       show();\n       return;', 'show();\n       return;', 'if (hit) {\n      show();\n      return;\n}\n', 'indentation'],
   ['quoted from the first word, replaced by one line', 'x:\n    a()\n    b()\n', 'a()\n  b()', 'c()', 'x:\n    c()\n', 'indentation'],
   ['a stray sign in a closing tag, and it does not get into the file', '<footer>Tel. 12</footer>\n', '<footer>Tel. 12</footer\\>', '<footer>Tel. 34</footer\\>', '<footer>Tel. 34</footer>\n', 'escapes'],
+  ['the last sign of the last tag came out wrong', '<footer>Tel. 12</footer>\n', '<footer>Tel. 12</footer|', '<footer>Tel. 34</footer|', '<footer>Tel. 34</footer>\n', 'escapes'],
   ['a stray sign in a closing tag and another indentation', '      <li>So</li>\n    </ul>\n', '  <li>So</li>\n</ul\\>', '  <li>Mo</li>\n</ul\\>', '      <li>Mo</li>\n    </ul>\n', 'escapes'],
   ['a space in a closing tag, and it does not get into the file', '<main>\n  <footer>Tel. 12</footer>\n</main>\n', '<footer>Tel. 12</footer >', '<footer>Tel. 34</footer >', '<main>\n  <footer>Tel. 34</footer>\n</main>\n', 'tag_spaces'],
   ['spaces between and around attributes, CRLF', '<a  class="x"\r\n   href="a.html" >Go</a>\r\n', '<a class = "x" href="a.html">Go</a>', '<a class="x" href="b.html">Go</a>', '<a class="x" href="b.html">Go</a>\r\n', 'tag_spaces'],
@@ -108,6 +109,19 @@ describe('forgiving partial edits', () => {
     expect(ok.content).toBe('def f():\r\n    return 2\r\n');
     expect(ok.presentation.diff).toContain('+    return 2');
     expect(fs.readFileSync(p, 'utf8')).toBe('def f():\r\n    return 1\r\n'); // a proposal writes nothing
+  });
+
+  it.each([
+    ['a list', '<ul>\n  <li>So</li>\n</ul>\n', '<li>So</li>', '<li>So</li>\n  <li>24.</li>\n</ul>', '<ul>\n  <li>So</li>\n  <li>24.</li>\n</ul>\n', '</ul>'],
+    ['a function, CRLF', 'f() {\r\n  a();\r\n}\r\n', '  a();\n', '  a();\n  b();\n}\n', 'f() {\r\n  a();\r\n  b();\r\n}\r\n', '}'],
+  ])('does not write the closing line behind the place twice: %s', (_name, before, find, replace, after, leftOut) => {
+    expect(anchoredWriteContent(file('f.txt', before), find, replace, 'f.txt')).toMatchObject({ ok: true, content: after, leftOut });
+  });
+  it('writes a closing line that belongs to the new text', () => {
+    const nested = anchoredWriteContent(file('a.txt', 'if (x) {\n  a();\n}\n'), '  a();', '  if (y) {\n  a();\n}', 'a.txt');
+    expect(nested).toEqual({ ok: true, content: 'if (x) {\n  if (y) {\n  a();\n}\n}\n', matched: 'exact' });
+    // The file lacks it: the edit repairs that.
+    expect(anchoredWriteContent(file('b.txt', '{\n  a();\nend\n'), '  a();', '  a();\n}', 'b.txt')).toEqual({ ok: true, content: '{\n  a();\n}\nend\n', matched: 'exact' });
   });
 
   it('says in a few words that the quoted text differed', () => {

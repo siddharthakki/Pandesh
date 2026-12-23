@@ -12,11 +12,11 @@
 import * as fs from 'node:fs';
 import { decodeText } from './fileCommit';
 import { resolveAnchoredEdit } from './textEditProposal';
-import type { AnchorMatchKind } from './forgivingAnchor';
+import { withoutRepeatedEnd, type AnchorMatchKind } from './forgivingAnchor';
 
 const MAX_ANCHORED_BYTES = 8 * 1024 * 1024;
 
-export type AnchoredWrite = { ok: true; content: string; matched: AnchorMatchKind; places?: number } | { ok: false; reason: string; text: string };
+export type AnchoredWrite = { ok: true; content: string; matched: AnchorMatchKind; places?: number; leftOut?: string } | { ok: false; reason: string; text: string };
 
 export function anchoredWriteContent(full: string, find: string, replace: string | undefined, label: string, all = false): AnchoredWrite {
   const name = label;
@@ -31,11 +31,13 @@ export function anchoredWriteContent(full: string, find: string, replace: string
   // The model copies text with \n line ends; a Windows file has \r\n. Match it in the file's own line ends.
   const crlf = text.includes('\r\n') && !find.includes('\r\n');
   const findIn = crlf ? find.replace(/\r?\n/g, '\r\n') : find;
-  const replaceIn = crlf ? replace.replace(/\r?\n/g, '\r\n') : replace;
+  const asGiven = crlf ? replace.replace(/\r?\n/g, '\r\n') : replace;
+  const once = all ? null : withoutRepeatedEnd(text, findIn, asGiven);
+  const replaceIn = once?.replace ?? asGiven;
   const r = resolveAnchoredEdit(text, findIn, replaceIn, { relativePath: label, all });
   if (r.ok) {
     if (r.content === text) return { ok: false, reason: 'the file already has this text', text: `UNCHANGED: replace is the same as find, so ${name} would not change. Nothing was written.` };
-    return { ok: true, content: r.content, matched: r.matched, ...(r.places ? { places: r.places } : {}) };
+    return { ok: true, content: r.content, matched: r.matched, ...(r.places ? { places: r.places } : {}), ...(once ? { leftOut: once.line } : {}) };
   }
   const how = r.code === 'anchor_not_found'
     ? r.alreadyThere
