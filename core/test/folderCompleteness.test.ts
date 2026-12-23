@@ -105,7 +105,11 @@ describe('FolderReadLedger (C1: task-aware evidence completeness)', () => {
     const ledger = new FolderReadLedger('Summarise all the reports in this folder');
     ledger.noteListed(DIR, Array.from({ length: MAX_DOCUMENTS_PER_FOLDER + 1 }, (_, i) => ({ name: `r${i}.txt`, size: 10 })));
     expect(ledger.unread()).toEqual([]);
-    expect(ledger.oversizedFolders()).toEqual([{ directory: DIR, documents: MAX_DOCUMENTS_PER_FOLDER + 1 }]);
+    expect(ledger.oversizedFolders()).toEqual([{ directory: DIR, documents: MAX_DOCUMENTS_PER_FOLDER + 1, unopened: MAX_DOCUMENTS_PER_FOLDER + 1 }]);
+    ledger.noteRead(path.join(DIR, 'r0.txt'));
+    expect(ledger.oversizedFolders()).toMatchObject([{ unopened: MAX_DOCUMENTS_PER_FOLDER }]);
+    for (let i = 1; i <= MAX_DOCUMENTS_PER_FOLDER; i += 1) ledger.noteRead(path.join(DIR, `r${i}.txt`));
+    expect(ledger.oversizedFolders()).toEqual([]);
   });
 
   it('only folders the turn listed are in scope', () => {

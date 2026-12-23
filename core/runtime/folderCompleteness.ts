@@ -78,7 +78,7 @@ interface FileRead { file: string; total: number; ranges: LineRange[]; sha256?: 
 
 export class FolderReadLedger {
   private readonly listed = new Map<string, string[]>();
-  private readonly skippedFolders = new Map<string, number>();
+  private readonly skippedFolders = new Map<string, string[]>();
   private readonly read = new Map<string, FileRead>();
   private readonly written = new Set<string>();
   private readonly created = new Set<string>();   // files that did not exist before this turn wrote them
@@ -97,7 +97,7 @@ export class FolderReadLedger {
       && !this.outputStems.includes(entry.name.toLowerCase().split('.')[0])
     ));
     if (documents.length > MAX_DOCUMENTS_PER_FOLDER) {
-      this.skippedFolders.set(directory, documents.length);
+      this.skippedFolders.set(directory, documents.map((entry) => path.join(directory, entry.name)));
       this.listed.set(key(directory), []);
       return;
     }
@@ -176,8 +176,9 @@ export class FolderReadLedger {
   }
 
   /** Folders whose documents were too many to require; the answer must say it did not examine them all. */
-  oversizedFolders(): Array<{ directory: string; documents: number }> {
-    return [...this.skippedFolders].map(([directory, documents]) => ({ directory, documents }));
+  /** Large folders of which some documents were not opened in this turn. One that was read from end to end is not among them. */
+  oversizedFolders(): Array<{ directory: string; documents: number; unopened: number }> {
+    return [...this.skippedFolders].map(([directory, files]) => ({ directory, documents: files.length, unopened: files.filter((f) => !this.touched(f)).length })).filter((f) => f.unopened > 0);
   }
 }
 

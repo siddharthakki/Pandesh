@@ -154,11 +154,31 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
     return Number.isFinite(ms) ? resolvedAt(ms, timeZone, `the moment ${expression.trim()} shown in ${timeZone}`) : { error: `${expression.trim()} is not a real date and time` };
   }
 
-  // "14:00 - 35 minutes", "now + 2 hours", "tomorrow + 3 days".
-  const shift = /^(.+?)\s+([+-]|plus|minus)\s*(\d{1,5})\s*(minutes?|mins?|hours?|hrs?|h|days?|weeks?)$/.exec(text.replace(/(\S)\+/g, '$1 +'));
+  // "45 days after 2026-03-03", "2 weeks before Christmas", "3 days from Friday": counted from that day, never that day itself.
+  const counted = /^(?:the\s+)?(?:date\s+)?(?:exactly\s+)?(an?|\d{1,5})\s+(minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\s+(after|before|from|past|prior to)\s+(.+)$/.exec(text);
+  if (counted && !(counted[3] === 'from' && /^(?:now|today)$/.test(counted[4]))) {
+    return again(`${counted[4]} ${/^(?:before|prior to)$/.test(counted[3]) ? 'minus' : 'plus'} ${counted[1].startsWith('a') ? 1 : counted[1]} ${counted[2]}`);
+  }
+
+  // "days between 2026-03-03 and 2026-04-17", "days until Christmas": the last day, and the number of days in `basis`.
+  const between = /^(?:how many\s+)?(?:number of\s+)?days\s+(?:(?:between|from)\s+(.+?)\s+(?:and|to|until|till)\s+(.+)|(?:until|till|to)\s+(.+))$/.exec(text);
+  if (between) {
+    const from = again(between[1] ?? 'today'); const to = again(between[2] ?? between[3]);
+    if ('error' in from) return from; if ('error' in to) return to;
+    const n = Math.round((Date.parse(`${to.date}T00:00:00Z`) - Date.parse(`${from.date}T00:00:00Z`)) / 86_400_000);
+    return because(to, `${n} day(s) from ${from.date} to ${to.date}`);
+  }
+
+  // "14:00 - 35 minutes", "now + 2 hours", "tomorrow + 3 days", "2026-01-31 + 1 month".
+  const shift = /^(.+?)\s+([+-]|plus|minus)\s*(\d{1,5})\s*(minutes?|mins?|hours?|hrs?|h|days?|weeks?|months?|years?)$/.exec(text.replace(/(\S)\+/g, '$1 +'));
   if (shift) {
     const base = again(shift[1]); if ('error' in base) return base;
     const n = Number(shift[3]) * (/^(?:-|minus)$/.test(shift[2]) ? -1 : 1); const how = `${shift[1]} ${n < 0 ? '-' : '+'} ${Math.abs(n)} ${shift[4]}`;
+    if (/^(?:mo|y)/.test(shift[4])) {
+      const [y, m, d] = base.date.split('-').map(Number); const total = y * 12 + m - 1 + n * (shift[4].startsWith('y') ? 12 : 1);
+      const yy = Math.floor(total / 12); const mm = total - yy * 12 + 1; const last = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
+      return because(again(`${pad(yy, 4)}-${pad(mm)}-${pad(Math.min(d, last))}${base.time ? ` ${base.time}` : ''}`), `${how}${d > last ? ` (that month has ${last} days)` : ''}`);
+    }
     if (/^[dw]/.test(shift[4])) return because(again(`${addDaysYmd(base.date, n * (shift[4].startsWith('w') ? 7 : 1))}${base.time ? ` ${base.time}` : ''}`), how);
     if (!base.utc) return { error: `"${shift[1]}" has no time to count from; give one, for example "${shift[1]} 14:00"` };
     return resolvedAt(Date.parse(base.utc) + n * (shift[4].startsWith('h') ? 3_600_000 : 60_000), timeZone, how);
@@ -259,6 +279,9 @@ function resolvePlainTime(expression: string, nowMs: number, timeZone: string): 
   const iso = /\b(\d{4})-(\d{2})-(\d{2})\b/.exec(text);
   if (iso) {
     const ymd = iso[0];
+    // Words that are not understood change what is meant ("45 days after 2026-03-03" was once answered with 2026-03-03).
+    const more = text.replace(ymd, ' ').replace(/\b(?:on|the|date|today|(?:sun|mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?)(?:day)?)\b/g, ' ').replace(/[\s.()]+/g, ' ').trim();
+    if (more) return { error: `"${more}" beside the date ${ymd} is not understood. Say it as a date with a number, for example "${ymd} + 45 days", "${ymd} - 2 weeks" or "days between ${ymd} and 2027-01-15"` };
     if (new Date(`${ymd}T00:00:00Z`).toISOString().slice(0, 10) !== ymd) return { error: `${ymd} is not a real calendar date` };
     date = ymd; basis = `explicit date ${ymd}`;
     return finish();
@@ -341,6 +364,12 @@ function resolvePlainTime(expression: string, nowMs: number, timeZone: string): 
   }
 
   return { error: `could not resolve "${expression}" deterministically. If you know the date, call again with it, for example "2026-12-28 14:00", "28 December 2026", "first Monday of March" or "tomorrow 14:00 + 2 hours"; ask the user only when the date itself is not clear` };
+}
+
+/** The calendar week (ISO 8601, as in Germany) of a date: weeks begin on Monday, week 1 holds the first Thursday. */
+export function calendarWeek(ymd: string): number {
+  const thursday = addDaysYmd(ymd, 3 - ((weekdayOfYmd(ymd) + 6) % 7));
+  return 1 + Math.floor((Date.parse(`${thursday}T00:00:00Z`) - Date.parse(`${thursday.slice(0, 4)}-01-01T00:00:00Z`)) / 86_400_000 / 7);
 }
 
 /** Short deterministic calendar the model can read instead of counting days. */

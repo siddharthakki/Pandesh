@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { resolveTimeExpression, localWallTimeToIso } from '../domain/timeResolution';
+import { calendarWeek, resolveTimeExpression, localWallTimeToIso } from '../domain/timeResolution';
 
 const LA = 'America/Los_Angeles';
 // Mon 2026-10-19 10:00 PDT
@@ -13,6 +13,21 @@ describe('resolveTimeExpression', () => {
     expect(ok('8 days from today').weekday).toBe('tuesday');
     // 23:30 PDT Sunday is already Monday in UTC: "today" must stay Sunday.
     expect(ok('today', Date.parse('2026-10-26T06:30:00Z')).date).toBe('2026-10-25');
+  });
+  it('counts from a named day, and never answers with that day itself (arena, 2026-12-23)', () => {
+    const days: Array<[string, string]> = [
+      ['45 days after 2026-03-03', '2026-04-17'], ['2026-03-03 plus 45 days', '2026-04-17'], ['45 days after 03.03.2026', '2026-04-17'], ['2 weeks before Christmas', '2026-12-11'],
+      ['3 days from friday', '2026-10-26'], ['a week from tomorrow', '2026-10-27'], ['2026-01-31 + 1 month', '2026-02-28'], ['3 months before 2026-02-15', '2025-11-15'], ['1 year after 2028-02-29', '2029-02-28'],
+      ['2 weeks from now', '2026-11-02'], ['10 days after 28 December 2026', '2027-01-07'], ['Tuesday 2026-03-03', '2026-03-03'],
+    ];
+    for (const [e, date] of days) expect(ok(e).date, e).toBe(date);
+    expect(ok('90 minutes after 2026-10-20 14:00').time).toBe('15:30');
+    expect(ok('days between 2026-03-03 and 2026-04-17')).toMatchObject({ date: '2026-04-17', basis: expect.stringMatching(/^45 day\(s\) from 2026-03-03 to 2026-04-17/) });
+    expect(ok('how many days until Christmas').basis).toMatch(/^67 day\(s\)/);
+    for (const e of ['the third workday following 2026-03-03', '2026-03-03 to 2026-03-09', '45 working days after 2026-03-03']) expect(resolveTimeExpression(e, MON, LA), e).toHaveProperty('error');
+  });
+  it('calendar weeks as in Germany', () => {
+    for (const [d, w] of [['2026-03-03', 10], ['2026-03-24', 13], ['2026-01-01', 1], ['2027-01-01', 53], ['2027-01-04', 1], ['2024-12-30', 1], ['2026-12-31', 53]] as const) expect(calendarWeek(d), d).toBe(w);
   });
   it('next/this weekday and clock times', () => {
     expect(ok('friday').date).toBe('2026-10-23');

@@ -27,6 +27,21 @@ describe('one way for every call', () => {
     expect(events).toEqual(['tool_refused_not_admitted', 'started a', 'started a']);
   });
 
+  it('a list of files read in one call is one step, whoever sent it', async () => {
+    // The tool calls itself for each file, through the pipeline, as read_file does.
+    const ran: unknown[] = []; const tools: PipelineTool[] = [];
+    tools.push(tool('a', ran, { execute: async (id, args) => {
+      if (Array.isArray(args.items)) await Promise.all(args.items.map((f) => tools[0].execute(id, { path: f }))); else ran.push(args.path);
+      return { content: [{ type: 'text', text: 'ok' }] };
+    } }));
+    const { p, events } = pipelineOf(tools);
+    p.admit('x', { call: { tool: 'a', args: { items: ['1', '2', '3'] } }, notes: [] }, false);
+    await tools[0].execute('x', { items: ['1', '2', '3'] });
+    await p.core('a', { path: 'list', items: ['4', '5'] }, 'test');
+    expect(ran).toEqual(['1', '2', '3', '4', '5']);
+    expect(events).toEqual(['started a', 'started a']);
+  });
+
   it('a call that became another one runs as that one, and only once in its new form', async () => {
     const ran: unknown[] = []; const tools = [tool('a', ran), tool('b', ran)]; const { p } = pipelineOf(tools);
     p.admit('x', { call: { tool: 'b', args: { path: 'new' } }, notes: ['n'] }, true);

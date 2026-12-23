@@ -177,7 +177,7 @@ import { canonicalPath, predecessorChain, readWhole, shasForRead } from './repla
 import { unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { asksToChangeAFile, lostLines, proofFor, targetStillUnchanged, watchFiles, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
-import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, isValidTimeZone } from '../domain/timeResolution';
+import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, calendarWeek, isValidTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
@@ -3420,13 +3420,13 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'resolve_time',
         label: 'resolve_time',
-        description: 'Deterministically resolve a relative or natural date/time ("tomorrow 3pm", "next Friday", "in 8 days", "now") against the real clock in the user time zone. Returns local date, weekday, ISO 8601 with the correct UTC offset (DST-aware) and how it was derived. Always use this instead of calculating dates yourself.',
+        description: 'Deterministically resolve a relative or natural date/time ("tomorrow 3pm", "next Friday", "in 8 days", "45 days after 2027-03-02", "days until Christmas", "now") against the real clock in the user time zone. Returns local date, weekday, calendar week, ISO 8601 with the correct UTC offset (DST-aware) and how it was derived. Always use this instead of calculating dates yourself.',
         parameters: { type: 'object', properties: { expression: { type: 'string' }, timeZone: { type: 'string', description: 'Optional IANA zone; defaults to the user zone.' } }, required: ['expression'] },
         execute: async (_id: string, args: any) => {
           const tz = args.timeZone && isValidTimeZone(String(args.timeZone)) ? String(args.timeZone) : localTimeZone;
           const r = resolveTimeExpression(String(args.expression ?? ''), Date.now(), tz);
           if ('error' in r) return { content: [{ type: 'text', text: `Could not resolve: ${r.error}` }], isError: true };
-          return { content: [{ type: 'text', text: JSON.stringify(r, null, 2) }], details: r };
+          return { content: [{ type: 'text', text: JSON.stringify({ ...r, calendarWeek: calendarWeek(r.date) }, null, 2) }], details: r };
         },
       },
       {
@@ -9447,7 +9447,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       for (const r of reads.filter((x) => !x.ok)) evidenceLimits.push(`${path.basename(r.file)} could not be read (${r.text.replace(/^Error:\s*/i, '').slice(0, 160)})`);
       if (reads.some((r) => r.ok)) evidence.push({ what: `the documents of the folder you had not opened: ${reads.filter((r) => r.ok).map((r) => path.basename(r.file)).join(', ')}`, text: reads.filter((r) => r.ok).map((r) => r.text).join('\n\n'), use: 'take every document into account, those you read earlier too, show the comparison briefly, and correct a file you wrote if it is now wrong' });
       for (const p of folderLedger.partlyRead()) evidenceLimits.push(`${path.basename(p.file)} was read only in part (${p.seen} of ${p.total} lines)`);
-      for (const folder of folderLedger.oversizedFolders()) evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents, more than Pandesh examines automatically, so the answer may not cover all of them`);
+      for (const folder of folderLedger.oversizedFolders()) evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents and ${folder.unopened === folder.documents ? 'none of them was' : `${folder.unopened} of them were not`} opened one by one, so the answer may not cover all of them`);
     }
 
     finalReply = finalReply.replace(/\[earlier message(?:s)? truncated\]/gi, '').trim();
