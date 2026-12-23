@@ -10173,7 +10173,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
         const endRounds = async () => {
           for (const page of ran) {
-            const atFault = !page.report?.passed && await pageIsAtFault({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, page);
+            const atFault = !page.report?.passed && (signal?.aborted === true || await pageIsAtFault({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, page));
             if (atFault) webBuildUnverified = true; else if (!page.report?.passed) webChecksOpen = true;
             buildCheckNotes.push(buildNote(page, atFault));
           }
