@@ -3303,9 +3303,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       const steps = repairSteps((args as Record<string, unknown>)?.steps).steps;
       const misplaced = stepFieldRefusal(steps);
       if (misplaced) return `NOT DONE: ${misplaced}. Nothing in this call ran.`;
-      for (const st of stepsOf(steps)) { const why = ownershipRefusal(st) ?? clipboardRefusal(st); if (why) return `NOT DONE: ${noneRan(why, steps.length)}`; }
+      for (const st of stepsOf(steps)) { const why = ownershipRefusal(st) ?? clipboardRefusal(st); if (why) return `NOT DONE: ${noneRan(why, stepsOf(steps).length)}`; }
       const g = findGrant(grantsFor(context?.correlationId ?? 'default'), String((args as Record<string, unknown>)?.app ?? ''));
-      for (const { file } of overwritten(stepsOf(steps), String((args as Record<string, unknown>)?.app ?? ''), context?.correlationId)) { const why = replaceRefusal(g!, file, options.lastAsked?.(context?.correlationId) ?? ''); if (why) return `NOT DONE: ${noneRan(why, steps.length)}`; }
+      for (const { file } of overwritten(stepsOf(steps), String((args as Record<string, unknown>)?.app ?? ''), context?.correlationId)) { const why = replaceRefusal(g!, file, options.lastAsked?.(context?.correlationId) ?? ''); if (why) return `NOT DONE: ${noneRan(why, stepsOf(steps).length)}`; }
       return null;
     },
     health: () => ({

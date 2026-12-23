@@ -34,53 +34,12 @@
             {
               "action": "open_file",
               "text": "{{workspace}}\\contacts.txt"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "notepad++",
-          "steps": [
-            {
-              "action": "hotkey",
-              "keys": [
-                "ctrl",
-                "home"
-              ]
             },
             {
-              "action": "key",
-              "key": "down"
+              "action": "replace_text",
+              "find": "0170 2222",
+              "text": "0151 9876"
             },
-            {
-              "action": "key",
-              "key": "home"
-            },
-            {
-              "action": "hotkey",
-              "keys": [
-                "shift",
-                "end"
-              ]
-            },
-            {
-              "action": "type",
-              "text": "Jonas 0151 9876"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "notepad++",
-          "steps": [
             {
               "action": "hotkey",
               "keys": [

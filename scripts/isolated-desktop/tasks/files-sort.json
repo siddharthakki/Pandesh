@@ -38,65 +38,15 @@
           "app": "explorer",
           "steps": [
             {
-              "action": "click",
-              "name": "New"
-            },
-            {
-              "action": "click",
-              "role": "menuitem",
-              "name": "Folder"
-            },
-            {
-              "action": "rename",
-              "name": "New folder",
+              "action": "new_folder",
               "text": "pictures"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "explorer",
-          "steps": [
-            {
-              "action": "click",
-              "name": "New"
             },
             {
-              "action": "click",
-              "role": "menuitem",
-              "name": "Folder"
-            },
-            {
-              "action": "rename",
-              "name": "New folder",
+              "action": "new_folder",
               "text": "documents"
-            }
-          ]
-        }
-      }
-    },
-    {
-      "tool": {
-        "name": "operate_act",
-        "args": {
-          "app": "explorer",
-          "steps": [
-            {
-              "action": "click",
-              "name": "New"
             },
             {
-              "action": "click",
-              "role": "menuitem",
-              "name": "Folder"
-            },
-            {
-              "action": "rename",
-              "name": "New folder",
+              "action": "new_folder",
               "text": "tables"
             }
           ]
