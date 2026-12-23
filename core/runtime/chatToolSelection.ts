@@ -339,6 +339,7 @@ export const NATIVE_GROUP: Record<string, string> = {
 /** Governed capability id → group. */
 export const CAPABILITY_GROUP: Record<string, string> = {
   'image-studio': 'images',
+  'picture-edit': 'images',
   blender: '3d',
   'windows-controls': 'controls',
   filesystem: 'documents',

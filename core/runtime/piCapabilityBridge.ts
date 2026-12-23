@@ -29,6 +29,7 @@ import { BUILD_WEB_REQUEST } from './makeIntent';
 import type { CapabilityInventory } from './capabilityInventory';
 import { appNamedForWork } from './appNames';
 import type { PublicWebFacts } from '../domain/publicWebRead';
+import { pictureEdit } from '../shared/pictureWishes';
 
 export interface PiCapabilityBridge {
   /**
@@ -69,6 +70,7 @@ export const CHAT_CAPABILITY_IDS = [
   // acceptance workflows (documents, ComfyUI, phone, plan, wish, browser,
   // research) plus honest capability reporting.
   'image-studio',
+  'picture-edit',
   'filesystem',
   'document-tools',
   'household',
@@ -172,6 +174,9 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
 
   // The same for any other app that is really installed here ("cut the first minute in Audacity").
   if (appNamedForWork(text)) caps.add('operator');
+
+  // Changing a picture that is there (core/runtime/pictureEditCapability.ts).
+  if (pictureEdit(text)) caps.add('picture-edit');
 
   // Image creation / editing / studio
   if (/\b(?:image|photo|picture|artwork|illustration|drawing|render|generate (?:an? )?image|edit (?:the |this )?image)\b/i.test(text)) {

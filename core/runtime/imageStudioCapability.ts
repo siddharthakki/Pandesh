@@ -36,6 +36,8 @@ import { makeRoomForCreative } from './inference/creativeGpuRoom';
 import type { EngineAdapter } from './inference/engineAdapters';
 import { detectGpuFresh } from './hardwareCapacity';
 import { pandeshModelRefs } from './modelAwareness';
+import type { ImageInspector } from './localVisionInspector';
+import { lastAsked, refuseRedraw, saveCopies, settleNewPicture } from './pictures/newPicture';
 
 export interface ImageStudioCapabilityOptions {
   db: CoreDatabase;
@@ -406,6 +408,8 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     if (folder && typeof folder === 'object') return failure(folder.error, 'invalid_arguments');
     const ref = args.reference !== undefined || args.referenceArtifactId !== undefined ? referencePicture(args.reference ?? args.referenceArtifactId, ctx) : null;
     if (ref && typeof ref === 'object') return failure(ref.error, 'invalid_arguments');
+    const redraw = await redrawRefusal(ref as string | null, ctx);
+    if (redraw) return failure(redraw, 'picture_refused');
     let workflow: Record<string, unknown>;
     let controlNote = '';
     if (ref) {
@@ -756,6 +760,12 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     }
   }
 
+  /** A picture Pandesh drew itself, by its bytes: it may be drawn again without a look at who is on it. */
+  function drawnHere(file: string): boolean {
+    try { const sha = crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); return Boolean(options.db.get("SELECT id FROM artifacts WHERE sha256 = ? AND source IN ('image-generation-studio', 'comfyui-direct')", [sha])); } catch { return false; }
+  }
+  const redrawRefusal = async (file: string | null, ctx: ToolExecutionContext) => (file && !drawnHere(file) ? refuseRedraw(options.inspectImage as ImageInspector | undefined, file, lastAsked(options.db, ctx.correlationId), ctx.signal) : null);
+
   async function run(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
     if (call.name === 'image_list_checkpoints') return listCheckpoints();
     if (call.name === 'comfyui_status') return runComfyStatus();
@@ -800,6 +810,10 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     }
     const checkpoint = typeof args.checkpoint === 'string' ? args.checkpoint.trim() : '';
     if (!checkpoint || checkpoint.length > 255) return failure('a live checkpoint selection is required', 'invalid_arguments');
+    const folder = targetFolder(args, ctx);
+    if (folder && typeof folder === 'object') return failure(folder.error, 'invalid_arguments');
+    const redraw = await redrawRefusal(referenceRecord?.artifact.absolutePath ?? null, ctx);
+    if (redraw) return failure(redraw, 'picture_refused');
     running = true;
     const generationAbort = new AbortController();
     const timeout = setTimeout(() => {
@@ -834,7 +848,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       const conversationExists = ctx.correlationId
         ? options.db.get('SELECT id FROM conversations WHERE id = ?', [ctx.correlationId])
         : undefined;
-      const artifactIds: string[] = [];
+      const artifactIds: string[] = []; const finished: string[] = [];
       // One Workshop line for this generation: the next version(s) of the reference's workshop, or a new one.
       const newWorkshopId = newId('ws');
       for (const image of response.images.slice(0, outputCount)) {
@@ -858,11 +872,13 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
           metadata: { prompt, seed: image.seed ?? seed, checkpoint: usedCheckpoint, width, height, steps, cfg, reference, denoise: reference ? denoise : null, ...(workshop ? { workshop } : {}) },
           actor: 'core:image-studio', clientId: null,
         });
-        artifactIds.push(artifact.id);
+        artifactIds.push(artifact.id); finished.push(absolutePath);
       }
+      let saved = '';
+      if (typeof folder === 'string') { try { saved = saveCopies(finished, folder, typeof args.name === 'string' && args.name.trim() ? args.name : 'picture').map((f) => `\nFile: ${f}`).join(''); } catch (error) { saved = `\nNOT SAVED in ${folder}: ${error instanceof Error ? error.message : String(error)}`; } }
       return {
         status: 'succeeded', exitCode: 0,
-        output: JSON.stringify({ artifactIds, message: `Generated ${artifactIds.length} verified image${artifactIds.length === 1 ? '' : 's'}${reference ? ' from your reference image' : ''}` }),
+        output: JSON.stringify({ artifactIds, message: `Generated ${artifactIds.length} verified image${artifactIds.length === 1 ? '' : 's'}${reference ? ' from your reference image' : ''}${saved}` }),
         resultCategory: 'image_artifact_created',
         normalizedArguments: { prompt, width, height, steps, cfg, seed, checkpoint, outputCount, ...(reference ? { referenceArtifactId: args.referenceArtifactId, denoise } : {}) },
         activity: { kind: 'image', title: prompt.slice(0, 120), artifactIds },
@@ -956,10 +972,12 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     redactArguments: (_toolName, args) => ({ ...args, prompt: typeof args.prompt === 'string' ? args.prompt.slice(0, MAX_PROMPT_CHARS) : '' }),
     /** A change of "it" names the picture on screen on the approval card, so the person sees which one changes. */
     async prepare(toolName, args, context) {
-      if (toolName !== 'image_generate' || (typeof args.referenceArtifactId === 'string' && args.referenceArtifactId.trim())) return args;
+      const settled = (a: Record<string, unknown>) => settleNewPicture(options.db, toolName, a, context, path.dirname(comfyOutputDir));
+      if (toolName !== 'image_generate' || (typeof args.referenceArtifactId === 'string' && args.referenceArtifactId.trim())) return settled(args);
       const shown = imageOnScreen(context?.correlationId ?? null);
-      return shown ? { ...args, referenceArtifactId: shown.artifactId, changes: `the picture open in the Workshop: "${shown.title.slice(0, 80)}", version ${shown.version}` } : args;
+      return shown ? settled({ ...args, referenceArtifactId: shown.artifactId, changes: `the picture open in the Workshop: "${shown.title.slice(0, 80)}", version ${shown.version}` }) : settled(args);
     },
+    precheck: (_tool, args) => (typeof args.refused === 'string' ? args.refused : null),
     run,
   };
 }

@@ -128,6 +128,7 @@ export function pendingDecision(s: Snapshot | null, convId?: string | null): nul
   }
   if (s.pendingImageApproval) {
     const r = s.pendingImageApproval.request;
+    if (/^picture_/.test(r?.toolName ?? '')) return { kind: 'image', approvalId: s.pendingImageApproval.approvalId, title: 'Change a copy of this picture', rows: [['Action', 'Make a new file on this PC; the original stays as it is']], detail: r?.prompt ?? '', allowLabel: 'Change it' };
     return { kind: 'image', approvalId: s.pendingImageApproval.approvalId, title: 'Generate image', rows: [['Action', 'Generate an image locally (ComfyUI)']], detail: r?.prompt ?? '', allowLabel: 'Generate image' };
   }
   if (s.pendingWeatherApproval) {

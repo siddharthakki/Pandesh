@@ -35,7 +35,7 @@ const CODE_TOOLS = new Set([
 export function activityKindForTool(toolName: string, preview?: ToolActivity | null): ToolActivityKind {
   if (preview?.kind) return preview.kind;
   if (toolName.startsWith('browser_') || toolName === 'inspect_page' || toolName === 'web_research') return 'browser';
-  if (toolName === 'image_generate') return 'image';
+  if (toolName === 'image_generate' || toolName === 'picture_remove_background' || toolName === 'picture_change') return 'image';
   if (toolName === 'video_generate') return 'video';
   if (toolName === 'build_3d_model' || toolName === 'build_scene' || toolName === 'create_simulation' || toolName === 'create_design' || toolName === 'create_video' || toolName.startsWith('workshop_')) return 'workshop';
   if (CODE_TOOLS.has(toolName)) return 'code';
@@ -90,6 +90,8 @@ export function activityTitle(toolName: string, args: Record<string, unknown> = 
     case 'workspace_validation': return 'Checking the change';
     case 'run_check': return `Review: ${clip(args.check, 60) || 'check'}`;
     case 'image_generate': return `Generating an image: ${clip(args.prompt, 70)}`;
+    case 'picture_remove_background': return `Removing the background of ${target || 'a picture'}`;
+    case 'picture_change': return `Changing a picture: ${clip(args.prompt ?? args.thing, 70)}`;
     case 'video_generate': return `Generating a video: ${clip(args.prompt, 70)}`;
     case 'create_simulation': return `Running a simulation: ${clip(args.title, 60) || 'customer queue'}`;
     case 'build_3d_model': return `Building a 3D model: ${clip(args.description ?? args.title, 70) || 'from parts'}`;
