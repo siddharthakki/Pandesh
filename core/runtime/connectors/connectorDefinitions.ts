@@ -69,6 +69,13 @@ function connectorConfigs(overrides: ConnectorAdapterOverrides = {}): ConnectorA
           }, ['messageId', 'attachmentId']),
         },
         {
+          // Core's own step of gmail_save_attachment (mailAttachmentSave.ts): without the key of an approved save it writes nothing.
+          name: 'gmail_fetch_attachment',
+          tier: 'read',
+          description: 'Core only: writes one attachment to the place the user approved.',
+          parameters: objectParams({ messageId: { type: 'string' }, attachmentId: { type: 'string' }, saveKey: { type: 'string' } }, ['messageId', 'attachmentId', 'saveKey']),
+        },
+        {
           name: 'gmail_collect_documents',
           tier: 'read',
           description: 'Collect the documents (invoices, bills, receipts, contracts) attached to ALL the mail a Gmail search finds: pages through every result, opens every PDF or text attachment locally and returns, for each, the printed document number, date and total with the lines they were read from, plus the Gmail message id and attachment id as source references and a coverage line saying whether the list is complete. Read-only. Use it for "all the invoices from X since Y" instead of reading messages one by one; put the exact spelling the user wrote in the query (keep after:/before: dates). Report the table as given with the gmail message ids, use the totals.sum figure (never add amounts up yourself), add no columns or statuses of your own, and say what coverage says.',

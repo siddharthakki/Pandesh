@@ -47,7 +47,7 @@ function deniedResult(resultCategory: string, message: string): ToolExecutionRes
 }
 
 /** Connector tools Core still dispatches and governs but never offers to the model. */
-export const MODEL_HIDDEN_CONNECTOR_TOOLS: ReadonlySet<string> = new Set(['calendar_draft_event']);
+export const MODEL_HIDDEN_CONNECTOR_TOOLS: ReadonlySet<string> = new Set(['calendar_draft_event', 'gmail_fetch_attachment']);
 
 export interface ConnectorToolSpec {
   name: string;

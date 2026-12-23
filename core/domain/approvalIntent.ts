@@ -18,6 +18,7 @@ export const APPROVAL_TOOL_PHRASE: Record<string, string> = {
   calendar_update_event: 'change a calendar event',
   calendar_delete_event: 'delete a calendar event',
   gmail_send_draft: 'send an email',
+  gmail_save_attachment: 'save an attachment from your mail',
   gmail_apply_plan: 'organize your Gmail',
   gmail_undo_plan: 'undo a Gmail change',
   memory_remember: 'remember something',

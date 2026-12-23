@@ -11,6 +11,7 @@
  *   KARKEDIKHA_CORE_PORT      - optional fixed port (default: OS-assigned ephemeral)
  *   KARKEDIKHA_OPENROUTER_API_KEY - host-injected OpenRouter key (never logged)
  */
+import { deliverAttachment } from './runtime/mailAttachmentSave';
 import { findRegisteredService, sharedProjectPortsController } from './runtime/projectPorts';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -247,6 +248,12 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
               exitCode: 0,
               output: JSON.stringify(att),
             };
+          }
+          // Saving: the fixture's own bytes, or its text as bytes.
+          if (toolName === 'gmail_fetch_attachment') {
+            const att = fixtureData.attachments?.[String(args.attachmentId || '')] as { base64?: string; extractedText?: string } | undefined;
+            if (!att) return { status: 'failed', exitCode: 1, output: 'Invalid attachment token', resultCategory: 'gmail_save_attachment_failed' } as ToolExecutionResult;
+            return deliverAttachment(String(args.saveKey || ''), Buffer.from(att.base64 ?? att.extractedText ?? '', att.base64 ? 'base64' : 'utf8'), null);
           }
           return { status: 'failed', exitCode: 1, output: `Tool ${toolName} not supported in read-only test fixture` };
         },
