@@ -2318,7 +2318,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
           // What that one is called decides whether it may be clicked, not the shorter name the step gave.
           const why = foundControlRefusal(pick.label) ?? (sending ? null : routineStepRefusal({ action: 'click', name: plainLabel(pick.label) }, String(win.title ?? ''), isExplorerWindow(g)));
           if (why) { lines.push(`FAILED: ${describeStep(steps[i])} — that one is "${pick.label}": ${why}`); observed = 'nothing was clicked'; ok = false; break; }
-          ds = { ...ds, args: { ...ds.args, nth: pick.nth } };
+          ds = { ...ds, args: { ...ds.args, nth: pick.nth } } as typeof ds;
           r = await run(ds);
           stepOk = !r.isError && r.structured.ok !== false;
           message = String(((r.structured.steps ?? []) as Array<{ message?: string }>)[0]?.message ?? r.text);
