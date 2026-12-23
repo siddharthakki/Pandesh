@@ -658,6 +658,28 @@ describe('checked again at every continuation, not only copied', () => {
     return vi.spyOn(attemptContexts, 'getAttemptContext').mockImplementation((d, id) => ({ ...real(d, id), ...(id === attemptId ? change : {}) }));
   }
 
+  it.each([['somebody changed the file in round 2: the right text is written back in round 3', true], ['nobody touched it: it is not written again', false]])('a finished file, word for word the same again; %s', async (_name, touched) => {
+    auto();
+    const file = path.join(ws, 'rule.txt'); const text = 'the right rule\n'; let step = 0; let wrote = 0; let seen = 0;
+    const parts = partsScript(27);
+    script = (call) => {
+      step += 1;
+      if (step === 5) return write('rule.txt', text);
+      if (step === 130) { expect(fs.readFileSync(file, 'utf8')).toBe(text); if (touched) fs.writeFileSync(file, 'broken\n'); wrote = fs.statSync(file).mtimeMs; }
+      if (step === 250) return { tool: { name: 'read_file', args: { filePath: 'rule.txt' } } };
+      if (step === 251) { seen = model.calls.length; return write('rule.txt', text); }
+      return parts(call);
+    };
+    const job = submit('Write rule.txt and the 27 part files part-01.txt to part-27.txt into this folder.');
+    await executor.execute(job.attemptId);
+    const rounds = roundsOf(job.requestId); expect(rounds.length).toBeGreaterThanOrEqual(3);
+    const answer = JSON.stringify(model.calls[seen].messages.at(-1));
+    expect(fs.readFileSync(file, 'utf8')).toBe(text);
+    const writes = db.all<{ attemptId: string }>("SELECT attemptId FROM tool_invocations WHERE toolName = 'write_file' AND status = 'succeeded' AND argsSummary LIKE '%rule.txt%'").map((w) => w.attemptId);
+    if (touched) { expect(answer).toMatch(/Successfully wrote/); expect(writes).toEqual([rounds[0].id, rounds[2].id]); }
+    else { expect(answer).toMatch(/Already in place|Already done/); expect(writes).toEqual([rounds[0].id]); expect(fs.statSync(file).mtimeMs).toBe(wrote); }
+  }, 180_000);
+
   it('another model, another folder or a cloud provider in a later round ends the job, and a round that differs is not made', async () => {
     const job = await endedBetweenRounds();
     const second = nextRound(db, job.attemptId)!;
