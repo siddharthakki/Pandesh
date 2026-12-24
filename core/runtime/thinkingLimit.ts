@@ -39,6 +39,19 @@ export function thinkingLimitFor(body: string): number | null {
 /** What it does with a finished plan: a step that only notes "in progress" was followed by a minute of planning anew (24 December 2026). */
 const BUILD_NOW = 'The plan is finished. Build it NOW, completely, with your next call: the whole file with write_file, or the whole scene. No status note, no list of steps and no new plan before it.';
 
+/** From here on it is a plan and no passing thought. */
+const PLAN_FROM = 8_000;
+/** What may still be thought once the plan is there. */
+const WITH_PLAN_LIMIT = 6_000;
+/**
+ * Thoughts are not part of the next request. Ramen shop of 24 December 2026: 48,000 characters of plan, then a call that only noted the steps,
+ * and with the plan gone 24,000 more to plan the same again: three minutes. So the plan is given along until the first version is there.
+ */
+export function withPlan(body: string, plan: string): string {
+  const b = JSON.parse(body) as Body;
+  return JSON.stringify({ ...b, messages: [...b.messages!, { role: 'user', content: `[Pandesh: this is the plan you made for this work a moment ago:\n${plan.trim().slice(-(PLAN_LIMIT + 2_000))}\n]\n${BUILD_NOW}` }] });
+}
+
 /** The same request, to be answered at once. */
 export function actNow(body: string, thought: string, plan = false): string {
   const b = JSON.parse(body) as Body;
@@ -46,11 +59,15 @@ export function actNow(body: string, thought: string, plan = false): string {
   return JSON.stringify({ ...b, reasoning_effort: 'none', messages: [...b.messages!, { role: 'user', content: `[Pandesh: you have thought about this step long enough. Your thoughts so far:\n${end}\n]\n${plan ? `${BUILD_NOW} ` : ''}Take the next step now, by what you decided there: call the tool, or give the answer. Do not explain that you were thinking.` }] });
 }
 
-export function withThinkingLimit(base: typeof fetch, options: { enabled: () => boolean; /** Characters that may still be thought about a work whose first version is not there yet; 0 for any other step. */ plan?: () => number; /** What this step used of it. */ onPlanned?: (chars: number) => void; onCut?: (facts: { chars: number; limit: number; ms: number }) => void }): typeof fetch {
+export function withThinkingLimit(base: typeof fetch, options: { enabled: () => boolean; /** Characters that may still be thought about a work whose first version is not there yet; 0 for any other step. */ plan?: () => number; /** What this step used of it. */ onPlanned?: (chars: number) => void; /** The first version is still to come. */ building?: () => boolean; onCut?: (facts: { chars: number; limit: number; ms: number }) => void }): typeof fetch {
+  let plan = '';
   return (async (input: any, init?: any) => {
     const usual = options.enabled() && typeof init?.body === 'string' ? thinkingLimitFor(init.body) : null;
     if (usual === null) return base(input, init);
-    const room = options.plan?.() ?? 0; const planning = room > usual; const limit = planning ? room : usual;
+    const planned = Boolean(plan) && options.building?.() === true;
+    if (planned) init = { ...init, body: withPlan(init.body, plan) };
+    const room = planned ? 0 : options.plan?.() ?? 0; const planning = room > usual; const limit = planned ? WITH_PLAN_LIMIT : planning ? room : usual;
+    const settle = (thought: string): void => { if (!planning) return; if (thought.length >= PLAN_FROM) plan = thought; options.onPlanned?.(thought.length); };
     const first = new AbortController(); const started = Date.now();
     const outer: AbortSignal | undefined = init.signal;
     const response = await base(input, { ...init, signal: outer ? AbortSignal.any([outer, first.signal]) : first.signal });
@@ -68,16 +85,17 @@ export function withThinkingLimit(base: typeof fetch, options: { enabled: () => 
           let delta: Record<string, unknown> | undefined; try { delta = JSON.parse(data)?.choices?.[0]?.delta; } catch { continue; }
           if (!delta) continue;
           // Once it says or calls something, it is acting.
-          if ((typeof delta.content === 'string' && delta.content.trim()) || (Array.isArray(delta.tool_calls) && delta.tool_calls.length)) { watching = false; if (planning) options.onPlanned?.(thought.length); break; }
+          if ((typeof delta.content === 'string' && delta.content.trim()) || (Array.isArray(delta.tool_calls) && delta.tool_calls.length)) { watching = false; settle(thought); break; }
           thought += FIELDS.map((f) => delta![f]).find((v): v is string => typeof v === 'string') ?? '';
         }
         controller.enqueue(value);
         // Not at every token.
         const loop = watching && planning && thought.length - checkedAt >= 500 ? (checkedAt = thought.length, loopAtEnd(thought.slice(-LOOP_WATCH_CHARS))) : null;
         if (!watching || (thought.length < limit && !loop && !(planning && Date.now() - started > PLAN_MS))) return;
-        watching = false; if (planning) options.onPlanned?.(thought.length);
+        watching = false; const chars = thought.length;
         // Thoughts that go round in circles are given back up to where they began to.
         if (loop) thought = onceOnly(thought, loop.block);
+        if (planning) { if (thought.length >= PLAN_FROM) plan = thought; options.onPlanned?.(chars); }
         options.onCut?.({ chars: thought.length, limit, ms: Date.now() - started });
         await reader.cancel('thought long enough').catch(() => undefined); first.abort(new Error('thought long enough'));
         const next = await base(input, { ...init, body: actNow(init.body, thought, planning), signal: outer });

@@ -1815,7 +1815,7 @@ export class PiAgentEngine implements EngineAdapter {
     const turnTiming = { fileToolMs: 0, fileToolCalls: 0, permissionWaitMs: 0, modelLoadMs: 0 };
     const fileToolStarts = new Map<string, { at: number; waitBefore: number }>();
     /** When the first version of a drawn work was there, in milliseconds of work; and how much was thought about it before. */
-    let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0;
+    let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0; let drawnBuilding: () => boolean = () => false;
     if (!cloudTarget) {
       try { for (const g of activeFolderReadGrants(db)) rememberedReadRoots.add(g.folder); } catch { /* fail closed: ask as before */ }
     }
@@ -2001,7 +2001,7 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       // Thoughts without end are cut and the model acts on what it has, unless the person asked it to think.
-      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
+      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
@@ -2107,6 +2107,7 @@ export class PiAgentEngine implements EngineAdapter {
 
     const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown; callId?: string }> = [];
     const drawnHere = Boolean(selectedWorkspace) && !cloudTarget && asksToMakeOutsideChat(requestText) && isDrawn(requestText);
+    drawnBuilding = () => drawnHere && firstVersionMs === null;
     planRoom = () => (drawnHere && firstVersionMs === null && fitWindowTokens >= 100_000 ? Math.max(0, PLAN_LIMIT - planned) : 0);
     // Audit C1: which files this turn listed, read and wrote, for questions about a folder's files as a set.
     const folderLedger = new FolderReadLedger(requestText);

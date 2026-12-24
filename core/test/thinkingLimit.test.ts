@@ -37,6 +37,24 @@ describe('thinking that does not end', () => {
     expect(await (await withThinkingLimit(s.fetchFn, { enabled: () => true })('u', { body: later })).text()).toBe(parts.join(''));
     expect(s.asked).toHaveLength(1);
   });
+  it('a plan stays on the table until the first version is there, and is not made a second time', async () => {
+    const act = chunk({ tool_calls: [{ index: 0, id: 'c', function: { name: 'update_plan', arguments: '{}' } }] });
+    const s = server([[...long(9_000), act], [...long(9_000), chunk({ content: 'never' })], [act], [...long(9_000), act], [act]]);
+    let building = true; const used: number[] = [];
+    const f = withThinkingLimit(s.fetchFn, { enabled: () => true, plan: () => PLAN_LIMIT, building: () => building, onPlanned: (n) => used.push(n) });
+    await (await f('u', { body: first })).text(); expect(s.asked[0].messages).toHaveLength(2);
+    // It only noted its steps: the next request carries the plan and leaves little room to plan again.
+    await (await f('u', { body: later })).text();
+    expect(s.asked[1].messages.slice(0, 3)).toEqual(JSON.parse(later).messages); expect(s.asked[1].messages[3].content).toMatch(/plan you made[\s\S]*0 hm hm[\s\S]*Build it NOW/);
+    expect(s.cancelled[1]).toBe(true); expect(s.asked[2].messages).toHaveLength(5); expect(used).toEqual([9_000]);
+    // Once the first version is there, steps are as they always were.
+    building = false; await (await f('u', { body: later })).text(); expect(s.asked[3].messages).toHaveLength(3); expect(s.cancelled[3]).toBe(false);
+  });
+  it('a short thought is no plan', async () => {
+    const s = server([[...long(3_000), chunk({ content: 'x' })], [chunk({ content: 'y' })]]);
+    const f = withThinkingLimit(s.fetchFn, { enabled: () => true, plan: () => PLAN_LIMIT, building: () => true });
+    await (await f('u', { body: first })).text(); await (await f('u', { body: later })).text(); expect(s.asked[1].messages).toHaveLength(3);
+  });
   it('is left alone when the person asked for thinking', async () => {
     const s = server([long(LATER_STEP_LIMIT * 2)]);
     await (await withThinkingLimit(s.fetchFn, { enabled: () => false })('u', { body: later })).text();
