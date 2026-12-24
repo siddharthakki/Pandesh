@@ -42,5 +42,8 @@ describe('thinking that does not end', () => {
     await (await withThinkingLimit(s.fetchFn, { enabled: () => false })('u', { body: later })).text();
     expect(s.asked).toHaveLength(1);
   });
-  it('keeps only the end of very long thoughts', () => expect(actNow(later, `BEGIN${'x'.repeat(9000)}END`)).toMatch(/x{3900,3999}END/));
+  it('gives the whole plan back, not only its end', () => {
+    expect(actNow(later, `BEGIN${'x'.repeat(FIRST_STEP_LIMIT)}END`)).toMatch(/BEGINx{24000}END/);
+    expect(actNow(later, `BEGIN${'x'.repeat(90_000)}END`).length).toBeLessThan(30_000);
+  });
 });

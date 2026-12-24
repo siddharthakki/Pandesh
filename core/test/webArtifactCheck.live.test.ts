@@ -134,4 +134,17 @@ describe.skipIf(!live)('build checks in a real browser', () => {
     expect(await look('links.html', wrap('<a id="a" href="#end">Down</a><div style="height:3000px"></div><p id="end">End</p>', "a.addEventListener('click', (e) => { e.preventDefault(); document.getElementById('end').scrollIntoView(); });"))).toMatchObject({ reaction: 'reacts', passed: true });
     expect(await look('dead.html', wrap('<button id="a">Go</button>', 'a.onclick = () => {};'))).toMatchObject({ reaction: 'none', passed: false });
   }, 120_000);
+
+  it('sees a 3D picture move, and one that only turns when it is dragged', async () => {
+    const scene = (loop: string) => `<!doctype html><html><body style="margin:0"><canvas id="c" width="800" height="500"></canvas><script>
+      const c = document.getElementById('c'), gl = c.getContext('webgl'); let a = 0;
+      const draw = () => { gl.enable(gl.SCISSOR_TEST); gl.scissor(0, 0, 800, 500); gl.clearColor(0, 0, .3, 1); gl.clear(gl.COLOR_BUFFER_BIT); gl.scissor(a % 700, 200, 90, 90); gl.clearColor(1, .5, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); };
+      ${loop}</script></body></html>`;
+    const moving = await checkWebArtifact({ workspaceRoot: ws, relativePath: page('train.html', scene("const go = () => { a += 3; draw(); requestAnimationFrame(go); }; go(); c.addEventListener('wheel', () => {}); addEventListener('keydown', () => {});")), checks: parseWebChecks([{ name: 'it moves', steps: [{ action: 'wait', ms: 500 }], expect: [{ changes: true }] }]) });
+    expect(moving.checks[0]).toMatchObject({ passed: true }); expect(moving.passed).toBe(true); expect(moving.keyboard).toBe('animates');
+    const turned = await checkWebArtifact({ workspaceRoot: ws, relativePath: page('turn.html', scene("draw(); let d = false; c.onpointerdown = () => { d = true; }; c.onpointerup = () => { d = false; }; c.onpointermove = (e) => { if (d) { a += Math.abs(e.movementX) + 1; draw(); } };")), checks: [] });
+    expect(turned.loadErrors).toEqual([]); expect(turned.reaction).toBe('reacts');
+    const dead = await checkWebArtifact({ workspaceRoot: ws, relativePath: page('still.html', scene('draw(); c.onpointerdown = () => {}; c.onpointermove = () => {};')), checks: [] });
+    expect(dead).toMatchObject({ reaction: 'none', passed: false });
+  }, 120_000);
 });

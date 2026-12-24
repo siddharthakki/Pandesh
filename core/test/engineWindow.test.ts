@@ -30,9 +30,9 @@ let db: CoreDatabase;
 let dir: string;
 
 beforeAll(async () => {
-  engine = await startScriptedOpenAI(['roomy', 'tight'], (call) => (call.model === 'tight'
+  engine = await startScriptedOpenAI(['roomy', 'tight', 'huge'], (call) => (call.model === 'tight'
     ? { thoughtOnly: 'I' }
-    : { text: 'Here is the summary.' }), { nCtx: { roomy: 65_536, tight: 8_192 } });
+    : { text: 'Here is the summary.' }), { nCtx: { roomy: 65_536, tight: 8_192, huge: 131_072 } });
   previousUrl = process.env.KARKEDIKHA_OLLAMA_URL;
   process.env.KARKEDIKHA_OLLAMA_URL = 'http://127.0.0.1:9';
   piEngine = await import('../runtime/piAgentEngine');
@@ -76,6 +76,11 @@ describe('Build 326: the engine\'s real context window', () => {
     expect(reply).toContain('Here is the summary.');
     expect(engine.calls.length).toBeGreaterThan(0);
     expect(engine.calls[0].maxTokens).toBe(12_288);
+  }, 60_000);
+
+  it('a window of 131,072 gives a whole big page room in one answer', async () => {
+    await turn('fakeswap#huge', LONG);
+    expect(engine.calls[0].maxTokens).toBe(32_768);
   }, 60_000);
 
   it('a full window is reported as a full window, not as thinking, and is not retried with a bigger budget', async () => {

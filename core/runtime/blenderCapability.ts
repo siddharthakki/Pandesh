@@ -25,9 +25,9 @@ import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 import { findBlenderExecutable } from './setup/toolDetect';
 
 type Op = Record<string, unknown> & { op: string };
-export interface WorkerRequest { open?: string | null; ops: Op[]; save?: string | null; inspect?: boolean }
+export interface WorkerRequest { open?: string | null; ops: Op[]; save?: string | null; inspect?: boolean; /** Also say what the camera does not show whole and what touches nothing. */ measure?: boolean }
 export interface SceneObject { name: string; type: string; location?: number[]; dimensions?: number[]; vertices?: number; faces?: number; materials?: Array<{ name: string; base_color?: number[]; textures?: Array<{ name: string; size: number[]; packed: boolean }> }>; uv?: boolean; keyframes?: number[]; constraints?: string[]; parent?: string }
-export interface SceneInfo { objects: SceneObject[]; camera: string | null; frame_start: number; frame_end: number; fps: number; engine: string; resolution: number[]; file: string | null }
+export interface SceneInfo { objects: SceneObject[]; camera: string | null; frame_start: number; frame_end: number; fps: number; engine: string; resolution: number[]; file: string | null; not_whole?: string[]; loose?: string[] }
 export interface WorkerResult {
   ok: boolean;
   ops: Array<{ op: string; ok: boolean; detail: string }>;
@@ -319,6 +319,23 @@ export function checkRun(ops: Op[], run: WorkerResult, saved: SceneInfo | null, 
   return checks;
 }
 
+/** What Blender measured in a scene: parts the camera does not show, parts that touch nothing. */
+export function sceneFaults(s: SceneInfo | null): string[] {
+  return [
+    ...(s?.not_whole?.length ? [`NOT WHOLE IN THE PICTURE: ${s.not_whole.join(', ')}`] : []),
+    ...(s?.loose?.length ? [`HANGS IN THE AIR, touches nothing: ${s.loose.join('; ')}`] : []),
+  ];
+}
+
+/**
+ * Measures a .blend that was made without blender_run. Match of 24 December 2026: Pandesh wrote its own Blender script, the ordered
+ * Earth stood beside the picture, and the answer said "the Earth is big in the sky". blender_run would have told it. Null when it cannot be read.
+ */
+export async function measureBlend(file: string, signal?: AbortSignal, bin: string | null = findBlender()): Promise<SceneInfo | null> {
+  if (!bin) return null;
+  try { return (await blenderWorkerRunner(bin)({ open: file, ops: [], inspect: true, measure: true }, signal, 90_000)).scene; } catch { return null; }
+}
+
 function describeScene(s: SceneInfo | null): string {
   if (!s) return 'the scene could not be read';
   const objs = s.objects.map((o) => `${o.name} (${o.type.toLowerCase()}${o.vertices !== undefined ? `, ${o.vertices} vertices` : ''}${o.materials?.length ? `, material ${o.materials.map((m) => m.name + (m.textures?.length ? ' + texture' : '')).join('/')}` : ''}${o.keyframes?.length ? `, keyframes ${o.keyframes.slice(0, 6).join(',')}` : ''})`);
@@ -515,9 +532,9 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     const ext = path.extname(file).toLowerCase();
     if (!['.blend', '.glb', '.gltf', '.obj', '.fbx', '.stl'].includes(ext)) return failure(`cannot inspect ${ext} files`, 'invalid_arguments');
     try {
-      const r = await runWorker!(ext === '.blend' ? { open: file, ops: [], inspect: true } : { ops: [{ op: 'new_scene' }, { op: 'import', path: file }], inspect: true }, ctx?.signal, 5 * 60_000);
+      const r = await runWorker!(ext === '.blend' ? { open: file, ops: [], inspect: true, measure: true } : { ops: [{ op: 'new_scene' }, { op: 'import', path: file }], inspect: true }, ctx?.signal, 5 * 60_000);
       if (!r.ok || !r.scene) return failure(`could not read ${file}: ${r.ops.find((o) => !o.ok)?.detail ?? r.error}`, 'blender_failed');
-      return { status: 'succeeded', exitCode: 0, resultCategory: 'blender_inspected', output: `${path.basename(file)} (${fs.statSync(file).size} bytes), read by Blender: ${describeScene(r.scene)}\n${JSON.stringify(r.scene.objects).slice(0, 3000)}` };
+      return { status: 'succeeded', exitCode: 0, resultCategory: 'blender_inspected', output: `${path.basename(file)} (${fs.statSync(file).size} bytes), read by Blender: ${sceneFaults(r.scene).map((f) => `${f}. `).join('')}${describeScene(r.scene)}\n${JSON.stringify(r.scene.objects).slice(0, 3000)}` };
     } catch (e) { return failure(`Blender failed: ${e instanceof Error ? e.message : String(e)}`, 'blender_failed'); }
   }
 

@@ -25,6 +25,7 @@ export interface ToolGroup {
   pattern: RegExp;
 }
 
+import { onWorkbench, workbenchFor } from './drawnWork';
 import { asksAboutThings, changesSomething, thingToMake, toolsForMaking, type Making } from './makingThing';
 import { BUILD_WEB_REQUEST, asksToMakeSomething, remindsAtATime, suppliesItsOwnData } from './makeIntent';
 import { asksWhatIsInFront } from './screenClaims';
@@ -555,6 +556,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // In File Explorer when the person says so (the pc group); otherwise the direct way, not clicking.
   if (!knowledgeOnly && !matched.has('pc') && PACKS_FILES.test(input.requestText) && allNames.includes('run_checks')) offered.add('run_checks');
   if (writeLookup) for (const name of EMAIL_WRITE_LOOKUP) if (allNames.includes(name)) offered.add(name);
+  // Something to be drawn into a file: its words describe the picture and choose no tools (drawnWork.ts).
+  const bench = input.folderOpen && !(input.alsoNeeded ?? []).length ? workbenchFor(input.requestText) : null;
+  if (bench) return { offered: new Set(allNames.filter((name) => onWorkbench(name, bench))), groups: [...(bench.solid ? ['3d'] : []), 'coding'].map((group) => ({ group, source: 'request' as const })), making };
   return { offered, groups: [...matched].map(([group, source]) => ({ group, source })), making };
 }
 

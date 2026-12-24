@@ -87,6 +87,16 @@ const NAMED: Record<string, (values: string[]) => string> = {
   sum: (v) => evaluateNumeric(v.map((x) => `(${x})`).join('+')), abs: (v) => v[0].replace(/^-/, ''),
   round: (v) => { const n = Number(v[1] ?? 0); if (!Number.isInteger(n) || n < 0 || n > 10) throw new Error('round() takes 0 to 10 decimals'); return toDecimal(readDecimal(v[0]), n); },
 };
+/** Geometry has no exact decimal value: twelve decimals of what the machine works out. Angles in radians, as in every program. */
+const inexact = (fn: (...n: number[]) => number) => (v: string[]): string => {
+  const r = fn(...v.map(Number)); if (!Number.isFinite(r) || Math.abs(r) >= 1e21) throw new Error('this has no value');
+  return r.toFixed(12).replace(/\.?0+$/, '').replace(/^-0$/, '0');
+};
+Object.assign(NAMED, {
+  sqrt: inexact(Math.sqrt), sin: inexact(Math.sin), cos: inexact(Math.cos), tan: inexact(Math.tan), asin: inexact(Math.asin), acos: inexact(Math.acos), atan: inexact(Math.atan),
+  atan2: inexact(Math.atan2), hypot: inexact(Math.hypot), pow: inexact(Math.pow), radians: inexact((d) => d * Math.PI / 180), degrees: inexact((r) => r * 180 / Math.PI),
+});
+const CALLED = /\b(?:math\.)?(min|max|sum|abs|round|sqrt|sin|cos|tan|asin|acos|atan2|atan|hypot|pow|radians|degrees)\s*\(/i;
 const readDecimal = (text: string): Rational => { const r = fromDecimal(text.replace(/^-/, '')); return text.startsWith('-') ? norm(-r.n, r.d) : r; };
 const sign = (a: string, b: string): number => { const d = sub(readDecimal(a), readDecimal(b)); return d.n < 0n ? -1 : d.n > 0n ? 1 : 0; };
 
@@ -109,9 +119,9 @@ export function evaluateExpression(expression: string): string {
 }
 
 function plainExpression(expression: string): string {
-  let text = expression;
+  let text = expression.replace(/\b(?:math\.)?pi\b|π/gi, '3.14159265358979');
   for (let i = 0; i < 40; i += 1) {
-    const call = /\b(min|max|sum|abs|round)\s*\(/i.exec(text);
+    const call = CALLED.exec(text);
     if (!call) break;
     let depth = 1; let end = call.index + call[0].length;
     while (end < text.length && depth > 0) { if (text[end] === '(') depth += 1; if (text[end] === ')') depth -= 1; end += 1; }
@@ -122,8 +132,8 @@ function plainExpression(expression: string): string {
 }
 
 function evaluateNumeric(expression: string): string {
-  const src = expression.replace(/[×x]/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/\s+/g, '');
-  if (!src || /[^0-9.+\-*/%()]/.test(src)) throw new Error('only numbers, + - * / %, parentheses, min, max, sum, abs, round and < > = are allowed, for example "(1250 + 340.50) * 2"');
+  const src = expression.replace(/[×x]/g, '*').replace(/÷/g, '/').replace(/−/g, '-').replace(/\s+/g, '').replace(/\*\*/g, '^');
+  if (!src || /[^0-9.+\-*/%()^]/.test(src)) throw new Error('only numbers, + - * / % ^, parentheses, min, max, sum, abs, round, sqrt, sin, cos, tan (radians), radians, pi and < > = are allowed, for example "(1250 + 340.50) * 2"');
   let i = 0;
   const peek = () => src[i];
   function number(): Rational {
@@ -135,6 +145,12 @@ function evaluateNumeric(expression: string): string {
   function factor(): Rational {
     if (peek() === '-') { i += 1; const f = factor(); return norm(-f.n, f.d); }
     if (peek() === '+') { i += 1; return factor(); }
+    const base = atom(); if (peek() !== '^') return base;
+    i += 1; const to = factor(); const n = Number(to.n) / Number(to.d);
+    if (!Number.isInteger(n) || n < 0 || n > 64) return readDecimal(NAMED.pow([toDecimal(base), toDecimal(to)]));
+    let v: Rational = { n: 1n, d: 1n }; for (let k = 0; k < n; k += 1) v = mul(v, base); return v;
+  }
+  function atom(): Rational {
     if (peek() === '(') { i += 1; const v = expr(); if (peek() !== ')') throw new Error('missing )'); i += 1; return v; }
     return number();
   }

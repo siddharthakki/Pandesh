@@ -105,6 +105,43 @@ describe('a Bot is a Hermes profile, pinned to this PC', () => {
   });
 });
 
+describe('a Bot works with the model set in Pandesh', () => {
+  const choose = (ref: string) => { db.run("DELETE FROM model_selection WHERE scope = 'default'", []); db.run("INSERT INTO model_selection (scope, scopeId, ref, source, restoreAfterTask, updatedAt) VALUES ('default', '', ?, 'chat', 0, '2026-12-24T00:00:00Z')", [ref]); };
+  const routing = (profile: string) => readProfileRouting(fs.readFileSync(path.join(home, 'profiles', profile, 'config.yaml'), 'utf8'));
+
+  it('follows a changed model at the next run, on the engine that serves it', async () => {
+    const { bot, hermes, service } = await makeBot();
+    expect(service.view(service.require(bot.id)).model).toBe('gemma4:12b');
+    choose('llama-swap#some-qwen');
+    expect(service.view(service.require(bot.id)).model).toBe('llama-swap#some-qwen');
+    const run = await runBot(deps(hermes, [UPDATE_A]), { botId: bot.id, trigger: 'manual' });
+    expect(run.status).toBe('completed');
+    expect(routing(bot.profile)).toMatchObject({ model: 'some-qwen', baseUrl: 'http://127.0.0.1:18090/v1', localOnly: true, fallbacks: false });
+    choose('gemma4:26b');
+    await runBot(deps(hermes, [UPDATE_A]), { botId: bot.id, trigger: 'manual' });
+    expect(routing(bot.profile)).toMatchObject({ model: 'gemma4:26b', baseUrl: expect.stringMatching(/:11434\/v1$|^http:\/\/127/), localOnly: true });
+  });
+
+  it('never follows a cloud model, and keeps a model the Bot was given on purpose', async () => {
+    const { bot, hermes, service } = await makeBot();
+    choose('openrouter::some/cloud-model');
+    await runBot(deps(hermes, [UPDATE_A]), { botId: bot.id, trigger: 'manual' });
+    expect(routing(bot.profile)).toMatchObject({ model: 'gemma4:12b', localOnly: true });
+    service.update(bot.id, { model: 'lfm:24b' });
+    choose('llama-swap#some-qwen');
+    await runBot(deps(hermes, [UPDATE_A]), { botId: bot.id, trigger: 'manual' });
+    expect(routing(bot.profile)).toMatchObject({ model: 'lfm:24b', localOnly: true });
+  });
+
+  it('leaves a profile alone that Pandesh did not make, and an address that is not this PC', async () => {
+    const { bot, hermes } = await makeBot();
+    expect(hermes.useModel(bot.profile, { model: 'x', baseUrl: 'https://api.example.com/v1' })).toBe(false);
+    fs.rmSync(path.join(home, 'profiles', bot.profile, 'pandesh-bot.json'));
+    expect(hermes.useModel(bot.profile, { model: 'x', baseUrl: 'http://127.0.0.1:18090/v1' })).toBe(false);
+    expect(routing(bot.profile).model).toBe('gemma4:12b');
+  });
+});
+
 describe('a Bot run reads, reports and records; it never acts', () => {
   it('runs Hermes with the memory toolset only and delivers a cited report with proposals', async () => {
     const { bot, hermes, service } = await makeBot();

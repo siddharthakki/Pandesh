@@ -613,11 +613,11 @@ export async function withInspectedPage<T>(
 
   // A live page needs no workspace file server; a workspace file does.
   const server = request.absoluteUrl ? null : await startWorkspaceFileServer(request.workspaceRoot);
-  const debugPort = await freePort();
-  const profileDir = createBrowserProfileDir();
   const pageUrl = request.absoluteUrl
     ?? new URL(request.relativePath.replace(/^\/+/, ''), server!.url).toString();
-  const child = spawn(request.browserBin, [
+  let debugPort = await freePort();
+  let profileDir = createBrowserProfileDir();
+  const launch = () => spawn(request.browserBin, [
     '--headless=new',
     '--disable-gpu',
     '--no-first-run',
@@ -632,11 +632,18 @@ export async function withInspectedPage<T>(
     stdio: 'ignore',
     env: createSanitizedChildEnvironment(),
   });
+  let child = launch();
 
   let cdp: CdpSession | undefined;
   try {
     if (signal?.aborted) throw new Error('browser inspection cancelled');
-    const wsUrl = await waitForDebugEndpoint(debugPort, signal);
+    // A browser that does not come up is started once more, on another port with another profile (seen twice in the matches of 2026-12-24).
+    const wsUrl = await waitForDebugEndpoint(debugPort, signal).catch(async (err) => {
+      if (signal?.aborted) throw err;
+      await closeManagedBrowser(undefined, child, profileDir, undefined); removeBrowserProfileDir(profileDir);
+      debugPort = await freePort(); profileDir = createBrowserProfileDir(); child = launch();
+      return waitForDebugEndpoint(debugPort, signal);
+    });
     cdp = await connectCdp(wsUrl);
     const created = await cdp.send('Target.createTarget', { url: 'about:blank' });
     const targetId = String(created.targetId ?? '');

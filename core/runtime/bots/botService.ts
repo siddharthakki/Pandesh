@@ -14,6 +14,7 @@ import {
 } from '../../domain/scheduledTasks';
 import { BOT_SOURCES, BotStore, type BotRecord, type BotRunRecord, type BotSourceId } from './botStore';
 import { BOT_ROUTINE, botIsRunning } from './botRunner';
+import { botModelTarget } from './botModel';
 import { DEFAULT_BOT_MODEL, HermesBotRuntime, botProfileName, sharedHermesBots, type HermesStatus } from './hermesBotRuntime';
 
 export interface StandardBot { kind: BotRecord['kind']; name: string; responsibility: string; sources: BotSourceId[]; instructions: string; routine: { title: string; dailyTime: string; everyDays?: number } }
@@ -86,6 +87,7 @@ export class BotService {
     const local = this.hermes.profileIsLocalOnly(bot.profile);
     return {
       ...bot,
+      model: botModelTarget(this.db, bot.model, this.dataDir)?.ref ?? bot.model,
       sourcesDetail: bot.sources.map((id) => ({ id, ...BOT_SOURCES[id] })),
       routines: this.routinesOf(bot.id),
       lastRun: this.store.runs(bot.id, 1)[0] ?? null,

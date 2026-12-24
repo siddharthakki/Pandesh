@@ -21,7 +21,7 @@ import { hardToReadIn } from './pageContrast';
 import type { PlanItem } from './turnPlan';
 import { askedToProceed, asksForApprovalInWords, endsOnAnnouncingColon, extractToolResultText, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAsksUser, replyDeclinesOrWaits, stoppedWithOpenSteps } from './replyReading';
 import type { SheetGap } from './sheetRecalc';
-import { trialFinding, type Trial } from './trialRun';
+import { ALL_RIGHT, trialFinding, type Trial } from './trialRun';
 import { succeeded, type Call } from './turnFacts';
 import { isConsequentialTool } from './turnOutcome';
 import { pageFinding, passes, type RunPage } from './webCheckRounds';
@@ -276,7 +276,9 @@ export function gateMessage(open: readonly Finding[], t: TurnNow): string {
   if (open.every((f) => f.toLookAt)) return [
     open.map((f) => f.say).join('\n\n'),
     `The request, in the user's words: "${asked.length > 1_500 ? `${asked.slice(0, 1_500)}…` : asked}"`,
-    'Then write the complete final answer for the user, with what is really so. Do not mention this look.',
+    open.every((f) => f.id === 'printed')
+      ? `If all is right and your last answer is true as it stands, change nothing and reply only: ${ALL_RIGHT}. Pandesh then shows the user that answer. Otherwise put it right and write the complete final answer for the user, without a word about this look.`
+      : 'Then write the complete final answer for the user, with what is really so. Do not mention this look.',
   ].join('\n\n');
   const list = open.length === 1 ? open[0].say : open.map((f, i) => `${i + 1}. ${f.say}`).join('\n');
   const how = t.actionWanted
@@ -318,7 +320,7 @@ export interface GateDeps {
 }
 
 /** A text that may replace the reply: not a fragment, and not a tool call written out (live 2026-12-03). */
-const usable = (next: string, now: string): boolean => Boolean(next) && !isDegenerateReplacement(next, now) && !/^\s*\{\s*"(?:content|filePath|path|name|arguments)"\s*:/.test(next);
+const usable = (next: string, now: string): boolean => Boolean(next) && !new RegExp(`^\\W*${ALL_RIGHT}\\W*$`, 'i').test(next) && !isDegenerateReplacement(next, now) && !/^\s*\{\s*"(?:content|filePath|path|name|arguments)"\s*:/.test(next);
 
 /** Runs the gate; returns the last snapshot, by which the outcome of the turn is judged. */
 export async function runCompletionGate(deps: GateDeps): Promise<{ now: TurnNow; rounds: number; open: Finding[]; end: 'done' | 'open' | 'cannot' | 'running' }> {

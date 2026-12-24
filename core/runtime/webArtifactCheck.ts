@@ -115,6 +115,22 @@ const COUNT_EFFECTS = `(() => {
   if (window.AudioContext) count(AudioContext.prototype, 'createOscillator');
 })()`;
 
+/**
+ * A 3D picture (WebGL) is thrown away once it is shown, so reading the canvas gave the same empty picture every time. A model railway whose
+ * train ran was told "the page did not change, this fails the build", and the model built counters into the picture to please the check
+ * (match of 2026-12-24). In the check the picture is kept.
+ */
+const KEEP_3D = `(() => {
+  for (const type of [window.HTMLCanvasElement, window.OffscreenCanvas]) {
+    if (!type) continue;
+    const real = type.prototype.getContext;
+    type.prototype.getContext = function (kind, how) { return real.call(this, kind, /webgl/i.test(String(kind)) ? Object.assign({}, how, { preserveDrawingBuffer: true }) : how); };
+  }
+})()`;
+
+/** Runs before the page's own scripts: no box that waits for a click, and 3D pictures that can be read. */
+export const PAGE_GUARD = `${COUNT_EFFECTS};${KEEP_3D}`;
+
 /** Hash of what the user can see change: DOM, text, input values, title, canvases, and the effects above. Runs in the page. */
 const FINGERPRINT = `(() => {
   const h = (s) => { let x = 0; for (let i = 0; i < s.length; i++) x = (x * 31 + s.charCodeAt(i)) | 0; return x; };
@@ -244,6 +260,18 @@ async function clickAnswers(cdp: CdpSession, sessionId: string, selector: string
   for (const type of ['mousePressed', 'mouseReleased']) await cdp.send('Input.dispatchMouseEvent', { type, x: at.x, y: at.y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount: 1 }, sessionId);
   await settle(cdp, sessionId, 300);
   return await look() !== before;
+}
+
+/** Drags across the largest canvas and turns the wheel over it; true when the picture changed. */
+async function dragAnswers(cdp: CdpSession, sessionId: string): Promise<boolean> {
+  const at = await evaluate(cdp, sessionId, `(() => { const c = [...document.querySelectorAll('canvas')].map((e) => e.getBoundingClientRect()).sort((a, b) => b.width * b.height - a.width * a.height)[0]; return c && c.width > 50 && c.height > 50 ? { x: c.x + Math.min(c.width, innerWidth) / 2, y: c.y + Math.min(c.height, innerHeight) / 2 } : null; })()`) as { x: number; y: number } | null;
+  if (!at) return false;
+  const before = await fingerprint(cdp, sessionId);
+  const mouse = (type: string, dx: number, buttons: number, more: Record<string, unknown> = {}) => cdp.send('Input.dispatchMouseEvent', { type, x: at.x + dx, y: at.y + dx / 3, button: buttons || type === 'mouseReleased' ? 'left' : 'none', buttons, clickCount: type === 'mouseMoved' ? 0 : 1, ...more }, sessionId);
+  await mouse('mousePressed', 0, 1); for (const dx of [10, 25, 45]) await mouse('mouseMoved', dx, 1); await mouse('mouseReleased', 45, 0);
+  if (await settle(cdp, sessionId, 300) !== before) return true;
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: at.x, y: at.y, deltaX: 0, deltaY: 240 }, sessionId);
+  return await settle(cdp, sessionId, 300) !== before;
 }
 
 /** The fingerprint without the values of the fields: what the page showed in answer, not what was typed into it. */
@@ -467,6 +495,8 @@ export async function checkWebArtifact(input: {
       reacted = true;
       break;
     }
+    // A 3D view is turned by dragging and zoomed with the wheel; a click does nothing there.
+    if (!reacted && still && await dragAnswers(cdp, sessionId).catch(() => false)) { answered = true; reacted = true; }
     // Nothing answered yet: perhaps the fields have to be filled in first.
     if (!reacted && await evaluate(cdp, sessionId, "document.querySelectorAll('input, select, textarea').length > 0").catch(() => false)) {
       phase = 'after filling in the fields';
@@ -570,7 +600,7 @@ export async function checkWebArtifact(input: {
       if (local) void cdp.send('Fetch.continueRequest', { requestId: p.requestId }, sessionId).catch(() => undefined);
       else { note(externalBlocked, url.slice(0, 200)); void cdp.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' }, sessionId).catch(() => undefined); }
     });
-    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: COUNT_EFFECTS }, sessionId);
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_GUARD }, sessionId);
     await cdp.send('Network.enable', {}, sessionId);
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
   });
@@ -624,7 +654,7 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
       : `- All ${r.controlsTried - r.quietControls.length} controls tried changed the page.`);
     if (r.quietControls.length) lines.push(`- Did nothing on a fresh page (may be fine): ${r.quietControls.map((n) => `"${n}"`).join(', ')}`);
   } else lines.push('- No buttons found.');
-  if (r.reaction === 'none') lines.push('- The page listens for input, but nothing Pandesh tried (clicks, typing, arrow keys, WASD, space, Enter) changed anything. This fails the build: it does not react.');
+  if (r.reaction === 'none') lines.push('- The page listens for input, but nothing Pandesh tried (clicks, dragging, typing, arrow keys, WASD, space, Enter) changed anything. This fails the build: it does not react.');
   else if (r.reaction === 'reacts') lines.push('- The page reacts to input.');
   if (r.keyboard === 'no_reaction' && r.reaction !== 'none') lines.push('- Warning — the page listens for keys, but arrows/space/Enter changed nothing.');
   if (r.keyboard === 'reacts') lines.push('- Keyboard input changes the page.');

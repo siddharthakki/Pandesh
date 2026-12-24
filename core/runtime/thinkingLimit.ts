@@ -4,7 +4,7 @@
  * Measured on 23 December 2026 (Qwen4 on Strata, match and test calls): "low" for the amount of thinking changes nothing there, only "none"
  * switches it off. In a list of twelve small file jobs three steps were thought about for fifty seconds each; every other step took
  * one to five. Switched off for good, planning gets worse. So the model thinks freely up to a limit. Then the answer is stopped and the
- * same request sent once more, without thinking and with the end of its own thoughts. The program that reads the answer sees one stream.
+ * same request sent once more, without thinking and with its own thoughts. The program that reads the answer sees one stream.
  *
  * The first step of a turn, where the plan is made, may think longer than the later ones. Not used when the person asked for thinking.
  */
@@ -12,7 +12,8 @@ const FIELDS = ['reasoning_content', 'reasoning', 'reasoning_text'] as const;
 /** Characters of thought, about four to a token; Qwen4 writes some 900 in a second. */
 export const FIRST_STEP_LIMIT = 24_000;
 export const LATER_STEP_LIMIT = 12_000;
-const KEPT = 4_000;
+/** All of it: of a page planned in 24,000 characters only the last 4,000 came back, and the page was built from those (2026-12-24). Reading it costs some two seconds. */
+const KEPT = FIRST_STEP_LIMIT + 2_000;
 
 interface Body { stream?: boolean; messages?: Array<{ role?: string; content?: unknown }>; reasoning_effort?: string; [k: string]: unknown }
 
@@ -28,7 +29,7 @@ export function thinkingLimitFor(body: string): number | null {
 export function actNow(body: string, thought: string): string {
   const b = JSON.parse(body) as Body;
   const end = thought.trim().slice(-KEPT);
-  return JSON.stringify({ ...b, reasoning_effort: 'none', messages: [...b.messages!, { role: 'user', content: `[Pandesh: you have thought about this step long enough. The end of your thoughts:\n${end}\n]\nTake the next step now: call the tool, or give the answer. Do not explain that you were thinking.` }] });
+  return JSON.stringify({ ...b, reasoning_effort: 'none', messages: [...b.messages!, { role: 'user', content: `[Pandesh: you have thought about this step long enough. Your thoughts so far:\n${end}\n]\nTake the next step now, by what you decided there: call the tool, or give the answer. Do not explain that you were thinking.` }] });
 }
 
 export function withThinkingLimit(base: typeof fetch, options: { enabled: () => boolean; onCut?: (facts: { chars: number; limit: number; ms: number }) => void }): typeof fetch {

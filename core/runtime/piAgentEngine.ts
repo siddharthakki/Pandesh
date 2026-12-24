@@ -70,10 +70,13 @@ import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
 import { withThinkingLimit } from './thinkingLimit';
-import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look } from './ownLook';
+import { measureBlend } from './blenderCapability';
+import { shownInBrowser } from './shownInBrowser';
+import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, LOOKS_RULE } from './ownLook';
+import { momentsOf, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
-import { lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
+import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
@@ -2080,7 +2083,9 @@ export class PiAgentEngine implements EngineAdapter {
       // Final run F13c: a write_file call carrying a full dashboard hit the old 4096-token cap twice, was cut off mid-
       // content, and no tool ran ("Now I'll build the dashboard…"). 12288 still leaves the prompt ~20k of the 32k window.
       // Build 246: a cloud model already seen thinking starts with the reasoning budget (Pi clamps it to the window).
-      maxTokens: cloudTarget && cloudModelsThatThink.has(cloudModelKey) ? PI_REASONING_MAX_OUTPUT_TOKENS : PI_MAX_OUTPUT_TOKENS,
+      // The 12288 were made for a 32k window, and thoughts count in them: after a long plan a page of 20 KB was all that fitted, where the
+      // same model wrote 60 KB elsewhere (match of 2026-12-24). A local window of 100k and more has the room.
+      maxTokens: (cloudTarget ? cloudModelsThatThink.has(cloudModelKey) : windowTokens >= 100_000) ? PI_REASONING_MAX_OUTPUT_TOKENS : PI_MAX_OUTPUT_TOKENS,
       compat: { ...PI_OPENAI_COMPAT },
     };
 
@@ -5634,12 +5639,13 @@ export class PiAgentEngine implements EngineAdapter {
             if (target.scope) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'app_open_refused', { name: path.basename(String(args?.path ?? '')).slice(0, 80), reason: `outside the authorized folders: ${target.reason}` }, actor);
             return { content: [{ type: 'text', text: `NOT OPENED: ${target.reason}. Nothing was opened; tell the user so.${blocked}` }], details: { success: false, error: target.reason, ...(target.scope ? { blocked: 'scope' } : {}) }, isError: true };
           }
+          const way = fileOpener.open ? { open: target.file, browser: false } : await shownInBrowser(target.file);
           try {
             // A test run records a new window that shows the file, so its stop closes it (nothing is recorded otherwise).
             await withWindowLedger(path.basename(target.file), () => {
               if (fileOpener.open) { fileOpener.open(target.file); return; }
               // The OS's own file association, detached: explorer (Windows) / open (macOS) / xdg-open return at once.
-              const child = cp.spawn(process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open', [target.file], { detached: true, stdio: 'ignore', windowsHide: false });
+              const child = cp.spawn(process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open', [way.open], { detached: true, stdio: 'ignore', windowsHide: false });
               child.on('error', () => { /* reported below only if spawn throws synchronously */ });
               child.unref();
             });
@@ -5648,7 +5654,7 @@ export class PiAgentEngine implements EngineAdapter {
           }
           const shown = target.outsideFolder || !selectedWorkspace ? path.basename(target.file) : path.relative(selectedWorkspace, target.file);
           return {
-            content: [{ type: 'text', text: `Opened ${shown} in the default app for ${path.extname(target.file)} files on the user's screen (${target.file}).` }],
+            content: [{ type: 'text', text: `Opened ${shown} in ${way.browser ? 'the browser' : `the default app for ${path.extname(target.file)} files`} on the user's screen (${target.file}).` }],
             details: { success: true, output: target.file, activity: { kind: 'tool', title: `Opened ${shown}`, path: target.file } },
           };
         },
@@ -6139,7 +6145,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     tools.push({
       name: 'calculate',
       label: 'calculate',
-      description: 'Exact arithmetic: evaluate an expression with numbers, + - * / and parentheses (e.g. "1250 + 2040 + 23.45", "34 * 2 + 6", "310 / 730 * 100"). Clock times and durations go in as H:MM and come back as H:MM ("16:25 + 2:35" = 19:00, "17:10 - 9:45" = 7:25). A span between two clock times ("20:30 to 22:00", "from 9:45 until 13:00") is end - start ("22:00 - 20:30"); two clock times are never added to each other. Use it for EVERY total, sum, difference, price for a quantity or percentage you report; never add numbers yourself. Read-only.',
+      description: 'Exact arithmetic: evaluate an expression with numbers, + - * / and parentheses (e.g. "1250 + 2040 + 23.45", "34 * 2 + 6", "310 / 730 * 100"), also ^, sqrt, sin, cos, tan (angles in radians; radians(36) turns degrees into them) and pi. Clock times and durations go in as H:MM and come back as H:MM ("16:25 + 2:35" = 19:00, "17:10 - 9:45" = 7:25). A span between two clock times ("20:30 to 22:00", "from 9:45 until 13:00") is end - start ("22:00 - 20:30"); two clock times are never added to each other. Use it for EVERY total, sum, difference, price for a quantity or percentage you report; never add numbers yourself. Read-only.',
       parameters: { type: 'object', properties: { expression: { type: 'string', description: 'The arithmetic expression, numbers written with a dot as decimal separator.' } }, required: ['expression'] },
       execute: async (_id: string, args: any) => {
         try {
@@ -7832,6 +7838,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Acceptance 330/331 (2026-11-30): "click Press Me in the window titled X" was answered with open_app ("X is not an installed app").
     if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Pandesh can READ it with desktop_act {action: "read", window: "<part of its title>"} (request_tools with group pc if it is not offered), but it never clicks, types or presses keys in a window it did not open itself (owner rule). Tell the user that plainly and leave the action in their window to them; do not use open_app for a window title.');
     // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
+    if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText) && isDrawn(requestText)) addTurnFact(LOOKS_RULE);
     if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
     // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
@@ -9640,18 +9647,20 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     let eyes = 0; let eyesAt = -1; let lastSeen: Look[] | null = null;
     const seen = async (now: TurnNow) => {
       const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt || !didRealWork()) return null;
-      eyesAt = change;
+      eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime);
       const pages = now.pages.flatMap((p) => { const shot = p.report?.screenshotPath ?? /^- Screenshot: (.+\.png)\s*$/m.exec(p.text)?.[1]; return p.file && shot ? [{ file: p.file, screenshot: shot }] : []; });
       // A drawing is opened in the isolated browser to be seen; one that belongs to a page is seen on the page.
       const drawing = pages.length ? undefined : picturesMade(selectedWorkspace!, startTime, toolCallsRecorded, DRAWING)[0];
       if (drawing) try { pages.push({ file: path.relative(selectedWorkspace!, drawing), screenshot: (await runWorkspacePageInspection({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, drawing), timeoutMs: 20_000, signal: signal ?? undefined })).screenshotPath }); } catch { /* no browser here: the drawing is not looked at */ }
-      const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), signal: signal ?? undefined });
+      const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), measure: (f, s) => measureBlend(f, s),
+        // The last look only says how it ended; one picture is enough for that.
+        ...(!last ? { moments: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, f), signal: s })) } : {}), signal: signal ?? undefined });
       if (!found) return null;
       eyes += 1; lastSeen = found;
-      const faults = found.flatMap((l) => l.faults);
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length }, actor);
-      // The third look only says how it ended.
-      return faults.length && eyes < 3 ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2), facts: [String(faults.length)], tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
+      const faults = found.flatMap((l) => [...l.faults, ...(l.measured ?? [])]);
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length, ...(last ? { last: true } : {}) }, actor);
+      // The last look only says how it ended.
+      return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
     };
     const gate = await runCompletionGate({
       toLookAt: async (now) => {
@@ -9665,7 +9674,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const printed = await printedNow({ requestText, reply: now.reply, root: selectedWorkspace, calls: toolCallsRecorded, run: (command) => tryCommand(command, { mayAsk: false }) });
         if (!printed) return null;
         looks += 1;
-        return { id: 'printed', key: String(looks), toLookAt: true, say: printedMessage(printed), facts: [String(printed.length)], tools: ['write_file', 'edit_file', 'read_file', 'run_checks'] };
+        return { id: 'printed', key: String(looks), toLookAt: true, say: printedMessage(printed, hasOwnNumbers(selectedWorkspace, madeNow())), facts: [String(printed.length)], tools: ['write_file', 'edit_file', 'read_file', 'run_checks'] };
       },
       trial: async () => {
         if (!canTry() || !selectedWorkspace) return null;

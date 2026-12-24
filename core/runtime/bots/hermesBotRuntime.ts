@@ -250,6 +250,20 @@ export class HermesBotRuntime {
     if (patch.model !== undefined) fs.writeFileSync(path.join(dir, 'config.yaml'), botProfileConfig({ model: patch.model.trim() || DEFAULT_BOT_MODEL, ollamaUrl: this.ollamaUrl }), 'utf8');
   }
 
+  /** Points a managed Bot's profile at a model on this PC; everything else in its config stays. True when something changed. */
+  useModel(name: string, target: { model: string; baseUrl: string }): boolean {
+    const dir = profileDir(name, this.env);
+    if (!dir || !fs.existsSync(path.join(dir, 'pandesh-bot.json')) || !isLocalUrl(target.baseUrl)) return false;
+    const file = path.join(dir, 'config.yaml');
+    const text = fs.readFileSync(file, 'utf8'), now = readProfileRouting(text);
+    if (!now.localOnly || (now.model === target.model && now.baseUrl === target.baseUrl)) return false;
+    const next = text.replace(/^( {2}base_url:).*$/m, (_l, k: string) => `${k} ${target.baseUrl}`).replace(/^( {2}default:).*$/m, (_l, k: string) => `${k} ${target.model}`);
+    const after = readProfileRouting(next);
+    if (!after.localOnly || after.model !== target.model || after.baseUrl !== target.baseUrl) return false;
+    fs.writeFileSync(file, next, 'utf8');
+    return true;
+  }
+
   /** Deletes a managed Bot's Hermes profile (its memory goes with it). Explicit user action only. */
   async deleteProfile(name: string): Promise<void> {
     const dir = profileDir(name, this.env);
