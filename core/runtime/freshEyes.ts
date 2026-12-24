@@ -88,4 +88,4 @@ export async function lookWithFreshEyes(c: FreshCase, deps: FreshDeps): Promise<
   } catch { return null; }
 }
 
-export const freshMessage = (fault: string): string => `Somebody who saw only the request, the files and your result has worked it out again and says it is wrong:\n<<<\n${fault}\n>>>\nThey can be mistaken too. Read the lines they name once more, with every mark and footnote on them, and decide. If they are right, correct the file with write_file and everything in your answer that hangs on it. If they are not, leave the file as it is.`;
+export const freshMessage = (fault: string): string => `Somebody who saw only the request, the files and your result has worked it out again and says it is wrong:\n<<<\n${fault}\n>>>\nThey can be mistaken too. Read the lines they name once more, with every mark and footnote on them, and decide. If they are right, correct the file with write_file and everything in your answer that hangs on it. If they are not, leave the file as it is. The user knows nothing of this and has seen no earlier answer: write the final answer as if it were your first one, without "corrected", "good catch" or "on re-reading".`;

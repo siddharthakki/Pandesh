@@ -7,6 +7,8 @@
  * much on the table the model did not even see write_file and wrote a page line by line through PowerShell.
  */
 
+import { asksToMakeSomething } from './makeIntent';
+
 /**
  * A scene, a drawing, an animation, a comic, a game, a show. Not a report or a form that happens to be a page. "A night city at a river and above
  * it a fireworks show" has none of the first words (match of 24 December 2026): it was looked at once, in its second second, and never again.
@@ -37,6 +39,19 @@ export function workbenchFor(request: string): Workbench | null {
   const page = PAGE.test(request) && isDrawn(request); const solid = SOLID.test(request);
   if (page || solid) return { page, solid };
   return NAMED_FILE.test(request) && !NEEDS_MORE.test(request) ? { page: PAGE.test(request), solid: false, files: true } : null;
+}
+
+/**
+ * Something is to be drawn or built for the eye, here and now: the rules for the looks and the long plan are for that. "Make a 3d scene
+ * sushi.html" names its file and is an order, but the word rule for orders does not know "scene": with it alone 14 of 28 drawn works of the
+ * matches were made without those rules (found on 25 December 2026).
+ */
+const MAKES = /(?<!\p{L})(?:make|build|draw|create|design|write|paint|animate|render|code|program|generate|want|need|mach\p{L}*|bau\p{L}*|zeichne\p{L}*|erstell\p{L}*|mal(?:e|en)?|schreib\p{L}*|gestalt\p{L}*|möchte|brauche)(?!\p{L})/iu;
+export function makesDrawing(request: string): boolean {
+  if (!isDrawn(request)) return false;
+  if (asksToMakeSomething(request)) return true;
+  const bench = workbenchFor(request);
+  return Boolean(bench?.page || bench?.solid) && MAKES.test(request) && !/^\s*(?:what|why|how|which|who|when|where|is|are|does|did|was|wie|warum|wieso|welche\p{L}*|wer|wann|wo)(?!\p{L})/iu.test(request);
 }
 
 const ALWAYS = new Set(['request_tools', 'calculate', 'update_task_outcome', 'update_plan', 'list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'open_local_file', 'move_file', 'copy_file', 'delete_file', 'run_checks', 'command_status', 'command_stop']);

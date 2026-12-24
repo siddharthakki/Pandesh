@@ -74,6 +74,7 @@ import { PLAN_LIMIT, withThinkingLimit } from './thinkingLimit';
 import { measureBlend } from './blenderCapability';
 import { misfitsIn } from './pageFit';
 import { shownInBrowser } from './shownInBrowser';
+import { makesDrawing } from './drawnWork';
 import { DRAWING, lookAtOwnWork, lookMessage, picturesToShow, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
 import { momentsOf, timesFor, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
@@ -2106,7 +2107,7 @@ export class PiAgentEngine implements EngineAdapter {
     models.setProvider(provider);
 
     const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown; callId?: string }> = [];
-    const drawnHere = Boolean(selectedWorkspace) && !cloudTarget && asksToMakeOutsideChat(requestText) && isDrawn(requestText);
+    const drawnHere = Boolean(selectedWorkspace) && !cloudTarget && makesDrawing(requestText);
     drawnBuilding = () => drawnHere && firstVersionMs === null;
     planRoom = () => (drawnHere && firstVersionMs === null && fitWindowTokens >= 100_000 ? Math.max(0, PLAN_LIMIT - planned) : 0);
     // Audit C1: which files this turn listed, read and wrote, for questions about a folder's files as a set.
@@ -7852,7 +7853,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Acceptance 330/331 (2026-11-30): "click Press Me in the window titled X" was answered with open_app ("X is not an installed app").
     if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Pandesh can READ it with desktop_act {action: "read", window: "<part of its title>"} (request_tools with group pc if it is not offered), but it never clicks, types or presses keys in a window it did not open itself (owner rule). Tell the user that plainly and leave the action in their window to them; do not use open_app for a window title.');
     // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
-    if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText) && isDrawn(requestText)) addTurnFact(LOOKS_RULE);
+    if (selectedWorkspace && !cloudTarget && makesDrawing(requestText)) addTurnFact(LOOKS_RULE);
     if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
     // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
