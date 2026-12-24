@@ -10,11 +10,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ImageInspector } from './localVisionInspector';
 import { succeeded, type Call } from './turnFacts';
+import { isDrawn } from './drawnWork';
 import { sheetQuestion, type Sheet } from './pageMoments';
 import { decodePng } from './visualTarget';
 
 export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[] }
 
+export { isDrawn };
 const PICTURE = /\.(?:png|jpe?g|webp)$/i;
 export const DRAWING = /\.svg$/i;
 const SCENE = /\.blend$/i;
@@ -23,14 +25,11 @@ const AIRBORNE = /^\W*(?:earth|moon|sun|stars?|planet|saturn|mars|galaxy|comet|m
 const UNSEEN = /\((?:outside the picture|behind the camera)\)$/;
 /** Something whose look was ordered, not a file that happens to be a picture. */
 const FOR_THE_EYE = /\.(?:png|jpe?g|webp|svg|html?)\b|(?<!\p{L})(?:blender|draw\w*|paint\w*|render\w*|scenes?|3-?d|pictures?|images?|illustrat\w*|logos?|posters?|icons?|animations?|models?|world|landscape|diagrams?|charts?|cards?|banners?|cover|flyers?|website|web ?pages?|pages?|games?|zeichne\w*|male?|bild\w*|szenen?|plakate?|karten?|seiten?|webseiten?|spiele?|diagramme?)(?!\p{L})/iu;
-/** Drawn or built to be looked at: a scene, a drawing, an animation, a comic, a game. Not a report or a form that happens to be a page. */
-const DRAWN = /\.(?:svg|blend)\b|(?<!\p{L})(?:blender|draw\w*|scenes?|3-?d|animat\w*|illustrat\w*|comics?|cartoons?|storybooks?|picture books?|posters?|games?|zeichn\w*|szenen?|animier\w*|bilderb\w*|plakate?|spiele?)(?!\p{L})/iu;
 /**
  * Four works of 24 December 2026, same local model: Pandesh's were a third to a half as large as those of another program, with parts that
  * hung in the air, figures of three shapes and murky light. Its rules said "be concise" and nothing about how a work should look.
  */
 export const LOOKS_RULE = 'THIS IS MADE TO BE LOOKED AT: being concise is for the chat, not for the work. Before you write it, decide where everything stands, how large it is and what touches what, and use the whole picture. Everything the user named is there, large enough and recognisable at once: a figure or an object has its typical parts, colours, light and shade, not three plain shapes. What stands, stands on something; what drives something, touches it. Night has light too: the main things are lit. No counters, state or other technical text in the picture. Write it complete in one go; there is room for a long file.';
-export const isDrawn = (request: string): boolean => DRAWN.test(request);
 
 /** These bring a picture from somewhere else: nobody made it here. */
 const BROUGHT = /^(?:move_file|copy_file|download_file|gmail_save_attachment|sandbox_export|image_edit|image_generate|operate_|desktop_)/;
