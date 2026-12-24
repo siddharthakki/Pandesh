@@ -26,6 +26,9 @@ export function enforceDeclineWording(reply: string, declinedResults: string[], 
   // nothing was changed" — false. When other actions did happen, only the declined step is named.
   const statement = options.otherActionsDone ? 'You declined that step, so it was not done.' : `You declined this, so ${nothingChanged.toLowerCase()}.`;
   const rest = kept.join(' ').trim();
+  // A command beside the finished work (a look at the page once more): the work is what the reply is about, and the "no" is told after it.
+  // "You declined that step, so it was not done. fireworks.html is ready" read as if the fireworks had not been made (24 December 2026).
+  if (options.otherActionsDone && rest && /^Not run: the user did not approve this command/.test(declined.trim())) return { text: `${rest}\n\nYou declined one command, so that one did not run.`, corrected: true };
   return { text: rest ? `${statement} ${rest}` : statement, corrected: true };
 }
 
