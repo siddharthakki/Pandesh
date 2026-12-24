@@ -124,6 +124,15 @@ Claude Code, OpenCode and ChatGPT working with you in one chat.
 </tr>
 </table>
 
+### It makes things, and looks at them before it says "done"
+
+<img src="docs/media/screenshots/b351-made-by-pandesh.jpg" width="840" alt="Four works made by Pandesh with a local model: a teapot house for a mouse, a pirate ship in a bottle, New Year fireworks over a city and a scene of a silent film about a little robot">
+
+Scenes in Blender, animated pages, films, picture stories and parts for the 3D printer, made from a description in plain words by a model that runs on your PC. These four come from a 35B model on one graphics card, in six to seven minutes each, and nothing was touched up by hand.
+
+- **It looks at its own work.** Pictures and pages are compared with what you asked for, films from the first second to the end, and once more without knowing the order, because fresh eyes see more.
+- **It says what is not right.** What it could not put right stands under the answer in plain words.
+
 **Also included**
 
 | Area | What you get |
