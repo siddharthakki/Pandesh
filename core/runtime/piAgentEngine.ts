@@ -67,6 +67,7 @@ import { fileOpener } from './fileOpener';
 import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { fitReply, turnStatus } from './wordChecks';
 import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
+import { freshCase, freshMessage, lookWithFreshEyes } from './freshEyes';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
 import { PLAN_LIMIT, withThinkingLimit } from './thinkingLimit';
@@ -9660,6 +9661,17 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     let looks = 0; let lookedAt = -1; let factsNamed = false;
     // What was made for the eye is looked at, and once more when it was changed after that.
     let eyes = 0; let eyesAt = -1; let lastSeen: Look[] | null = null;
+    // What had to be worked out is worked out once more by somebody who did not see how (freshEyes.ts). Once in a turn, and not late in it.
+    let reworked = false;
+    const secondOpinion = async () => {
+      if (reworked || requestKind !== 'action' || isDrawn(requestText) || Date.now() - startTime > 300_000) return null;
+      const c = freshCase({ requestText, root: selectedWorkspace!, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn, thought: modelCalls.reduce((n, m) => n + (m.reasoningChars ?? 0), 0) });
+      if (!c) return null;
+      reworked = true; const from = Date.now(); let cut = false;
+      const fault = await lookWithFreshEyes(c, { model: selectedModel, signal: signal ?? undefined, onCut: () => { cut = true; } });
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'worked_out_again', { verdict: fault === null ? 'none' : fault ? 'wrong' : 'right', ms: Date.now() - from, cut }, actor);
+      return fault ? { id: 'worked_out_again', toLookAt: true, say: freshMessage(fault), facts: ['1'], tools: ['read_file', 'write_file', 'edit_file', 'calculate'] } : null;
+    };
     const seen = async (now: TurnNow) => {
       const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt || !didRealWork()) return null;
       eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime, improveUntil(firstVersionMs));
@@ -9683,6 +9695,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
         if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
         const eye = await seen(now); if (eye) return eye;
+        const second = await secondOpinion(); if (second) return second;
         const change = lastChange(toolCallsRecorded);
         if (looks >= 2 || change < 0 || change === lookedAt || !canTry()) return null;
         lookedAt = change;
