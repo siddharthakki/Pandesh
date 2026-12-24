@@ -14,7 +14,8 @@ import { isDrawn } from './drawnWork';
 import { sheetQuestion, type Sheet } from './pageMoments';
 import { decodePng } from './visualTarget';
 
-export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[] }
+export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[]; /** What somebody saw who was not told the order. */ stranger?: Stranger[] }
+export interface Stranger { when?: string; sees: string; odd: string[] }
 
 export { isDrawn };
 /** After this long in a turn nothing is improved any more: a story was still being polished after nine minutes, a machine after ten was not handed over at all. */
@@ -57,6 +58,28 @@ export function picturesMade(root: string, since: number, calls: readonly Call[]
   return found.sort((a, b) => b.at - a.at).map((f) => f.file);
 }
 
+/**
+ * Told the order, the eye sees what it expects. Fireworks of 24 December 2026: a second city hung upside down from the sky, and in a film the
+ * head of the robot never touched its body; asked twice with the order beside it, the model named neither. The same model, shown the same
+ * pictures and told nothing, named both in three seconds. So the work is also shown once without a word about what it should be.
+ */
+const BLIND_QUESTION = 'What do you see, and what is odd?';
+export function strangerIn(answer: string, when?: string): Stranger | null {
+  const lines = answer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const sees = lines.filter((l) => !/^[-*•]\s/.test(l)).map((l) => l.replace(/^I see:\s*/i, '')).join(' ').slice(0, 700);
+  const odd = lines.filter((l) => /^[-*•]\s+\S/.test(l)).map((l) => l.replace(/^[-*•]\s+/, '').slice(0, 220)).filter((l) => !/^nothing\b/i.test(l)).slice(0, 5);
+  return sees || odd.length ? { ...(when ? { when } : {}), sees, odd } : null;
+}
+/** Oddities that are worth another round by themselves; a matter of taste is only told along. */
+const PLAINLY_ODD = /\b(?:upside[- ]down|hang(?:s|ing)? from|float(?:s|ing)?|detached|mid-?air|in the air|not (?:touch|connect|attach)\w*|without (?:touching|any (?:visible )?support)|cut off|duplicat\w+|two (?:identical|moons|suns)|twice|mirrored|backwards)\b/i;
+
+/**
+ * An animation can be polished for ever: a silent film was still being checked scene by scene after ten minutes and never handed over
+ * (24 December 2026). From here on every result says that it is time.
+ */
+const HAND_OVER_AFTER_MS = 330_000;
+export const handOverNote = (turnMs: number, made: boolean): string => (made && turnMs > HAND_OVER_AFTER_MS ? `TIME: ${Math.round(turnMs / 60_000)} minutes on this already. No more checks, probes or small improvements now. Only if something that was ordered is missing or broken, put that right with one change; then write the final answer.` : '');
+
 /** The faults the model named, one per line; none when it called the work good. */
 export function faultsIn(answer: string): string[] {
   const lines = answer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
@@ -91,8 +114,10 @@ export function dimPicture(file: string): string | null {
 export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it. What is wrong?`;
 
 export function lookMessage(looks: readonly Look[], again: boolean): string {
+  const strangers = looks.flatMap((l) => (l.stranger ?? []).map((s) => `${path.basename(l.file)}${s.when ? `, ${s.when}` : ''}: "${s.sees}"${s.odd.length ? `\nOdd to them:\n${s.odd.map((o) => `- ${o}`).join('\n')}` : ''}`));
+  const stranger = strangers.length ? `\n\nSomebody who was NOT told the order looked at it too:\n\n${strangers.join('\n\n')}\n\nA main thing of the order that this description does not name cannot be recognised in the work: make it larger, clearer or bring it into view. What is odd to somebody without the order is mostly really wrong (a part apart from its body, something upside down or twice); what was ordered that way is fine.` : '';
   const seen = looks.filter((l) => l.faults.length || l.measured?.length).map((l) => `${path.basename(l.file)}:\n${[...l.faults, ...(l.measured ?? []).map((m) => `measured: ${m}`)].map((f) => `- ${f}`).join('\n')}`).join('\n\n');
-  return `Pandesh looked at what you made and compared it with the order. What it saw:\n\n${seen}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has seen neither these points nor an earlier version: write the final answer as if it were your first one, about what was made, what it shows and where it is. No "fixed", "changed", "now" or "in this pass". Say plainly what is still not as ordered.`;
+  return `Pandesh looked at what you made and compared it with the order. What it saw:\n\n${seen || 'Nothing wrong at first sight.'}${stranger}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has seen neither these points nor an earlier version: write the final answer as if it were your first one, about what was made, what it shows and where it is. No "fixed", "changed", "now" or "in this pass". Say plainly what is still not as ordered.`;
 }
 
 export interface OwnLookInput {
@@ -102,6 +127,8 @@ export interface OwnLookInput {
   inspect: ImageInspector; signal?: AbortSignal;
   /** Measures a Blender scene; left out where no Blender is. */
   measure?: (file: string, signal?: AbortSignal) => Promise<{ not_whole?: string[]; loose?: string[]; sunk?: string[]; covered?: string[] } | null>;
+  /** Also show it without the order (not on the last look, whose words go to the person). */
+  blind?: boolean;
   /** Drawn pages at several moments and behind their buttons (pageMoments.ts); left out where no browser is. */
   moments?: (file: string, signal?: AbortSignal) => Promise<Sheet[]>;
 }
@@ -122,6 +149,8 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
       const r = await input.inspect({ path: v.picture, kind: 'own_work', onlyActive: true, question: v.question, signal: input.signal });
       if (!r.ok) continue;
       answered = true; let found = faultsIn(r.text);
+      // On a sheet it now and then just tells what is there ("2: the countdown number 2 is displayed"). A fault says what it should be instead.
+      if (v.sheet) found = found.filter((f) => /->/.test(f) && !/->\s*(?:this is |it is )?(?:correct|fine|right|good|as (?:it should|ordered))\b/i.test(f));
       if (found.length) {
         const check = await input.inspect({ path: v.picture, kind: 'own_work_check', onlyActive: true, question: found.map((f, i) => `${i + 1}. ${v.sheet ? f.replace(/^(\d+)\s*[:.)]\s*/, 'In the picture with the yellow number $1: ') : f}`.replace(/\s*->.*$/, '')).join('\n'), signal: input.signal });
         if (check.ok) found = faultsThatStand(found, check.text);
@@ -130,9 +159,14 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
       faults.push(...found.map((f) => { const m = /^(\d+)\s*[:.)]\s*(.+)$/s.exec(f); const at = m && v.sheet?.moments[Number(m[1]) - 1]; return at ? `${at.when}: ${m[2]}` : f; }));
     }
     if (!answered) continue;
+    const stranger: Stranger[] = [];
+    if (input.blind && isDrawn(input.requestText)) for (const b of sheets.length ? sheets.flatMap((x) => (x.close ? [{ picture: x.close.file, when: x.close.when as string | undefined }] : [])) : [{ picture: s.picture, when: undefined }]) {
+      const r = await input.inspect({ path: b.picture, kind: 'own_work_blind', onlyActive: true, question: BLIND_QUESTION, signal: input.signal });
+      const t = r.ok ? strangerIn(r.text, b.when) : null; if (t) stranger.push(t);
+    }
     faults = faults.slice(0, MOST_FAULTS);
     const dim = dimPicture(s.picture); const measured = [...(dim ? [dim] : []), ...s.misfits];
-    looks.push({ file: s.file, picture: s.picture, faults, ...(measured.length ? { measured } : {}) });
+    looks.push({ file: s.file, picture: s.picture, faults, ...(measured.length ? { measured } : {}), ...(stranger.length ? { stranger } : {}) });
   }
   // Only what is wholly out of the picture or hangs loose starts another round; a cut edge is told along with it.
   const scene = looks.length && input.measure ? picturesMade(input.root, input.since, input.calls, SCENE)[0] : undefined;
@@ -144,8 +178,14 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
   return looks.length ? looks : null;
 }
 
+/** What is reason enough for another round. */
+export const toPutRight = (looks: readonly Look[]): string[] => looks.flatMap((l) => [...l.faults, ...(l.measured ?? []), ...(l.stranger ?? []).flatMap((s) => s.odd.filter((o) => PLAINLY_ODD.test(o)))]);
+
 /** The line under the answer when the last look still found something; '' when all is well. */
-export function lookNote(looks: readonly Look[] | null): string {
-  const open = (looks ?? []).map((l) => ({ ...l, faults: [...(l.measured ?? []).filter((x) => UNSEEN.test(x)).slice(0, 2), ...l.faults] })).filter((l) => l.faults.length);
-  return open.length ? `**Pandesh looked at it:** ${open.map((l) => `in ${path.basename(l.file)} it still sees: ${l.faults.slice(0, 4).map((f) => f.replace(/\s*->.*$/, '').replace(/[.\s]+$/, '')).join('; ')}`).join('. ')}.` : '';
+export function lookNote(looks: readonly Look[] | null, order?: string): string {
+  // Of what the camera misses, only what was asked for: the front legs of a table are nobody's loss.
+  const words = order === undefined ? null : new Set((order.toLowerCase().match(/\p{L}{3,}/gu) ?? []).map((w) => w.replace(/s$/, '')));
+  const wanted = (measured: string) => !words || (measured.split(' (')[0].toLowerCase().match(/\p{L}{3,}/gu) ?? []).some((w) => words.has(w.replace(/s$/, '')));
+  const open = (looks ?? []).map((l) => ({ ...l, faults: [...(l.measured ?? []).filter((x) => UNSEEN.test(x) && wanted(x)).slice(0, 2), ...l.faults] })).filter((l) => l.faults.length);
+  return open.length ? `**Pandesh looked at it:** ${open.map((l) => `in ${path.basename(l.file)} it still sees: ${l.faults.slice(0, 3).map((f) => f.replace(/\s*->.*$/, '').replace(/[.\s]+$/, '')).join('; ')}`).join('. ')}.` : '';
 }

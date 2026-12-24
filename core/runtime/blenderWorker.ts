@@ -71,6 +71,94 @@ def gable_roof(s):
     bpy.context.collection.objects.link(o)
     activate(o)
 
+def built(name, verts, faces):
+    me = bpy.data.meshes.new(name); me.from_pydata([tuple(v) for v in verts], [], faces); me.validate(); me.update()
+    bm = bmesh.new(); bm.from_mesh(me); bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:]); bm.to_mesh(me); bm.free()
+    o = bpy.data.objects.new(name, me); bpy.context.collection.objects.link(o); activate(o); return o
+
+def pairs(v, n, what):
+    p = [[float(x) for x in q][:n] for q in (v or [])]
+    if len(p) < 2 or any(len(q) < n for q in p): raise ValueError(f"{what}")
+    return p
+
+def turned(a):
+    """A shape turned on a lathe: bottle, vase, glass, bell, plate, chess piece. Pirate ship in a bottle of 24 December 2026: put together from a cylinder, a cone and another cylinder, the neck hung over a black point."""
+    p = pairs(a.get("profile"), 2, 'lathe needs "profile": [[radius, z], ...] from the bottom to the top')
+    p = [[max(0.0, r), z] for r, z in p]; n = 64; wall = float(a.get("wall", 0) or 0)
+    if a.get("smooth", True) and len(p) > 2:
+        # A soft line through the points; a point given twice, or a sharp turn, stays a corner.
+        soft = [p[0]]
+        for i in range(len(p) - 1):
+            p0, p1, p2, p3 = p[max(0, i - 1)], p[i], p[i + 1], p[min(len(p) - 1, i + 2)]
+            def bend(u, v, w):
+                """The way the line goes through v; it never swings out over its points, so a straight wall stays straight."""
+                s, t = Vector((v[0] - u[0], v[1] - u[1])), Vector((w[0] - v[0], w[1] - v[1]))
+                if s.length < 1e-9 or t.length < 1e-9 or s.angle(t) > 1.2: return None
+                return [0.0 if s[k] * t[k] <= 0 else 2 * s[k] * t[k] / (s[k] + t[k]) for k in (0, 1)]
+            m1, m2 = bend(p0, p1, p2), bend(p1, p2, p3); straight = m1 is None and m2 is None
+            way = [p2[k] - p1[k] for k in (0, 1)]; m1 = m1 or way; m2 = m2 or way
+            for j in ([8] if straight else range(1, 9)):
+                t = j / 8; h = (2*t**3 - 3*t**2 + 1, t**3 - 2*t**2 + t, -2*t**3 + 3*t**2, t**3 - t**2)
+                soft.append([max(0.0, h[0]*p1[0] + h[1]*m1[0] + h[2]*p2[0] + h[3]*m2[0]) if j < 8 else p2[0], h[0]*p1[1] + h[1]*m1[1] + h[2]*p2[1] + h[3]*m2[1] if j < 8 else p2[1]])
+        p = soft
+    if wall > 0:
+        # Hollow: the same line again, further in, and back down. Where the bottom is closed the inside has a floor.
+        q = []
+        for i, (r, z) in enumerate(p):
+            u, v = p[max(0, i - 1)], p[min(len(p) - 1, i + 1)]; d = Vector((v[0] - u[0], v[1] - u[1]))
+            if d.length < 1e-9: continue
+            d.normalize(); q.append([max(0.0, r - d.y * wall) if r > 1e-6 else 0.0, z + d.x * wall])
+        p = p + q[::-1]
+    verts, faces, rows = [], [], []
+    for r, z in p:
+        if r < 1e-6: rows.append([len(verts)]); verts.append((0, 0, z))
+        else: rows.append(list(range(len(verts), len(verts) + n))); verts += [(r * math.cos(2 * math.pi * k / n), r * math.sin(2 * math.pi * k / n), z) for k in range(n)]
+    for u, v in zip(rows, rows[1:] + ([rows[0]] if wall > 0 else [])):
+        for k in range(n):
+            f = [u[k % len(u)], u[(k + 1) % len(u)], v[(k + 1) % len(v)], v[k % len(v)]]; f = list(dict.fromkeys(f))
+            if len(f) > 2: faces.append(f)
+    if wall <= 0:
+        for u in (rows[0], rows[-1]):
+            if len(u) > 1: faces.append(u)
+    return built("Lathe", verts, faces)
+
+def flat_shape(a):
+    """An outline with a thickness: sail, star, heart, leaf, sign, the side of a boat."""
+    p = pairs(a.get("outline"), 2, 'shape needs "outline": [[x, y], ...] around the shape')
+    if p[0] == p[-1]: p = p[:-1]
+    if len(p) < 3: raise ValueError('shape needs at least three points in "outline"')
+    from mathutils.geometry import tessellate_polygon
+    h = float(a.get("thickness", 0.1) or 0.1) / 2; n = len(p)
+    tri = tessellate_polygon([[Vector((x, y, 0)) for x, y in p]])
+    faces = [[i for i in t] for t in tri] + [[i + n for i in t][::-1] for t in tri] + [[k, (k + 1) % n, (k + 1) % n + n, k + n] for k in range(n)]
+    return built("Shape", [(x, y, h) for x, y in p] + [(x, y, -h) for x, y in p], faces)
+
+def tube(a):
+    """A round rod along points: rope, handle, branch, tail, pipe, cable."""
+    p = pairs(a.get("points"), 3, 'tube needs "points": [[x, y, z], ...] along its middle')
+    c = bpy.data.curves.new("Tube", "CURVE"); c.dimensions = "3D"; c.bevel_depth = float(a.get("radius", 0.03)); c.bevel_resolution = 6; c.use_fill_caps = True
+    if a.get("smooth", True) and len(p) > 2:
+        s = c.splines.new("BEZIER"); s.bezier_points.add(len(p) - 1)
+        for b, q in zip(s.bezier_points, p): b.co = q; b.handle_left_type = b.handle_right_type = "AUTO"
+    else:
+        s = c.splines.new("POLY"); s.points.add(len(p) - 1)
+        for b, q in zip(s.points, p): b.co = (*q, 1)
+    end = float(a.get("end_radius", 0) or 0)
+    if end > 0 and c.bevel_depth > 0:
+        pts = s.bezier_points if s.type == "BEZIER" else s.points
+        for i, b in enumerate(pts): b.radius = 1 + (end / c.bevel_depth - 1) * i / (len(pts) - 1)
+    o = bpy.data.objects.new("Tube", c); bpy.context.collection.objects.link(o); activate(o)
+    bpy.ops.object.convert(target="MESH"); return bpy.context.active_object
+
+MADE = {"lathe": turned, "shape": flat_shape, "tube": tube}
+
+def smooth_by_angle(o, deg=40):
+    """Curves smooth, corners sharp."""
+    bm = bmesh.new(); bm.from_mesh(o.data)
+    for f in bm.faces: f.smooth = True
+    for e in bm.edges: e.smooth = len(e.link_faces) == 2 and e.calc_face_angle(0) < math.radians(deg)
+    bm.to_mesh(o.data); bm.free()
+
 PRIMS = {
     "roof": gable_roof,
     "pyramid": lambda s: bpy.ops.mesh.primitive_cone_add(radius1=s / math.sqrt(2), depth=s, vertices=4, rotation=(0, 0, math.pi / 4)),
@@ -145,13 +233,16 @@ def op_add_object(a):
         PRIMS[kind](size)
         o = bpy.context.active_object
         if kind in ROUND: smooth_round(o)
+    elif kind in MADE:
+        o = MADE[kind](a); smooth_by_angle(o)
     elif kind in ("empty", "pivot", "null"):
         o = bpy.data.objects.new(str(a.get("name") or "Empty"), None); bpy.context.collection.objects.link(o)
     else:
-        raise ValueError(f"unknown kind {kind!r} (use {', '.join(sorted(PRIMS))}, text or empty)")
+        raise ValueError(f"unknown kind {kind!r} (use {', '.join(sorted(PRIMS) + sorted(MADE))}, text or empty)")
     if a.get("name"):
         o.name = str(a["name"])
         if o.data is not None: o.data.name = str(a["name"])
+    o["made_as"] = kind
     o.location = vec(a.get("location"))
     if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
     if a.get("scale") is not None:
@@ -257,6 +348,18 @@ def op_mesh_edit(a):
     bm.to_mesh(o.data); bm.free(); o.data.update()
     return f"{action} {o.name}: {len(o.data.vertices)} vertices"
 
+def light_through(nt, bsdf):
+    """Lamps shine through glass. Without this a ship in a bottle, or a candle in a lantern, stands in the dark: the glass throws a full shadow on it."""
+    if nt.nodes.get("PandeshLightThrough"): return
+    end = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+    if end is None: return
+    mix = nt.nodes.new("ShaderNodeMixShader"); mix.name = "PandeshLightThrough"
+    ray = nt.nodes.new("ShaderNodeLightPath"); clear = nt.nodes.new("ShaderNodeBsdfTransparent")
+    either = nt.nodes.new("ShaderNodeMath"); either.operation = "MAXIMUM"
+    nt.links.new(ray.outputs["Is Shadow Ray"], either.inputs[0]); nt.links.new(ray.outputs["Is Diffuse Ray"], either.inputs[1])
+    nt.links.new(either.outputs[0], mix.inputs[0]); nt.links.new(bsdf.outputs[0], mix.inputs[1]); nt.links.new(clear.outputs[0], mix.inputs[2])
+    nt.links.new(mix.outputs[0], end.inputs["Surface"])
+
 def op_material(a):
     o = obj(a["object"])
     name = str(a.get("name") or f"{o.name}_material")
@@ -268,6 +371,15 @@ def op_material(a):
     if a.get("color") is not None or not known: bsdf.inputs["Base Color"].default_value = (*color(a.get("color")), 1.0)
     if a.get("roughness") is not None: bsdf.inputs["Roughness"].default_value = float(a["roughness"])
     if a.get("metallic") is not None: bsdf.inputs["Metallic"].default_value = float(a["metallic"])
+    if a.get("glass") is not None or a.get("transmission") is not None:
+        clear = 0.0 if a.get("glass") is False else float(a.get("transmission", 1.0))
+        bsdf.inputs["Transmission Weight"].default_value = clear
+        if clear > 0:
+            if a.get("roughness") is None: bsdf.inputs["Roughness"].default_value = 0.0
+            if a.get("color") is None: bsdf.inputs["Base Color"].default_value = (1, 1, 1, 1)
+            light_through(nt, bsdf)
+    if a.get("ior") is not None: bsdf.inputs["IOR"].default_value = float(a["ior"])
+    if a.get("alpha") is not None: bsdf.inputs["Alpha"].default_value = float(a["alpha"])
     if a.get("emission") is not None:
         bsdf.inputs["Emission Color"].default_value = (*color(a["emission"]), 1.0)
         bsdf.inputs["Emission Strength"].default_value = float(a.get("emission_strength", 2.0))
@@ -368,7 +480,8 @@ def op_render_settings(a):
     s.render.engine = {"eevee": "BLENDER_EEVEE", "cycles": "CYCLES", "workbench": "BLENDER_WORKBENCH"}.get(eng, "BLENDER_EEVEE")
     s.render.resolution_x = int(a.get("width", 1280)); s.render.resolution_y = int(a.get("height", 720))
     s.render.resolution_percentage = 100
-    if s.render.engine == "CYCLES": s.cycles.samples = int(a.get("samples", 32))
+    s["engine_asked"] = 1 if a.get("engine") else 0
+    if s.render.engine == "CYCLES": s.cycles.samples = int(a.get("samples", 64)); fine_light(s)
     elif s.render.engine == "BLENDER_EEVEE" and a.get("samples"): s.eevee.taa_render_samples = int(a["samples"])
     return f"{s.render.engine} {s.render.resolution_x}x{s.render.resolution_y}"
 
@@ -402,18 +515,19 @@ def cut_off(s):
     out_ = of([t.split(" (")[0] for t in said]); all_ = of([o.name for o in s.objects if not o.hide_render])
     return [t for t in said if all_.get(kind(t.split(" (")[0]), 0) < 4 or out_[kind(t.split(" (")[0])] == all_[kind(t.split(" (")[0])]]
 
+def see_through(o):
+    for m in o.data.materials:
+        b = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if m and m.use_nodes else None
+        if b and (b.inputs["Alpha"].default_value < 0.95 or b.inputs["Transmission Weight"].default_value > 0.3): return True
+    return False
+
 def covered(s):
     """What stands in the picture and yet cannot be seen, because something else is before it: "Window (behind Cap)"."""
     from bpy_extras.object_utils import world_to_camera_view
     bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get(); cam = s.camera.matrix_world.translation.copy()
     things = [o for o in s.objects if o.type == "MESH" and not o.hide_render and len(o.data.polygons)]
     if s.camera.data.type != "PERSP" or len(things) > 250: return []
-    def glass(o):
-        for m in o.data.materials:
-            b = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if m and m.use_nodes else None
-            if b and (b.inputs["Alpha"].default_value < 0.95 or b.inputs["Transmission Weight"].default_value > 0.3): return True
-        return False
-    clear = {o.name for o in things if glass(o)}
+    clear = {o.name for o in things if see_through(o)}
     kind = lambda n: n.rstrip("0123456789._- "); hid = {}; all_ = {}
     for o in things:
         e = o.evaluated_get(dg); me = e.to_mesh(); pts = [e.matrix_world @ p.center for p in me.polygons]; e.to_mesh_clear()
@@ -444,6 +558,8 @@ def sunk(s):
     if len(things) > 250: return []
     boxes = {o.name: box(o) for o in things}; trees = {}; said = []
     size = lambda o: max(boxes[o.name][1][k] - boxes[o.name][0][k] for k in range(3))
+    # A handle goes into the pot on purpose, and a pane sits in its frame.
+    meant = lambda o: o.get("made_as") in ("torus", "tube") or see_through(o)
     def tree(o):
         if o.name not in trees:
             e = o.evaluated_get(dg); me = e.to_mesh()
@@ -451,7 +567,7 @@ def sunk(s):
         return trees[o.name]
     for o in things:
         ext = sorted((max(c[i] for c in o.bound_box) - min(c[i] for c in o.bound_box)) * abs(o.scale[i]) for i in range(3))
-        if ext[0] < 1e-4 or ext[0] > 0.5 * ext[1]: continue
+        if ext[0] < 1e-4 or ext[0] > 0.5 * ext[1] or meant(o): continue
         a = boxes[o.name]; mid = Vector([(a[0][k] + a[1][k]) / 2 for k in range(3)])
         for t in things:
             b = boxes[t.name]
@@ -534,6 +650,21 @@ def seen_by_camera(s):
     except Exception: pass
     return missing, loose, hid
 
+def fine_light(s):
+    """Real light and glass on the graphics card where there is one, without grain. False when only the processor is there."""
+    s.cycles.use_denoising = True; s.cycles.use_adaptive_sampling = True; s.cycles.transmission_bounces = 12; s.cycles.transparent_max_bounces = 16
+    s.cycles.caustics_refractive = s.cycles.caustics_reflective = False
+    try:
+        c = bpy.context.preferences.addons["cycles"].preferences
+        for t in ("OPTIX", "CUDA", "HIP", "ONEAPI", "METAL"):
+            try: c.compute_device_type = t; c.get_devices()
+            except Exception: continue
+            if any(d.type == t for d in c.devices):
+                for d in c.devices: d.use = d.type == t
+                s.cycles.device = "GPU"; return True
+    except Exception: pass
+    s.cycles.device = "CPU"; return False
+
 def op_render_still(a):
     s = bpy.context.scene
     if s.camera is None: raise ValueError("the scene has no camera: add one with the camera op")
@@ -541,10 +672,23 @@ def op_render_still(a):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     s.frame_set(int(a.get("frame", s.frame_start)))
     s.render.image_settings.file_format = "PNG"; s.render.filepath = path
-    bpy.ops.render.render(write_still=True)
+    glass = any(o.type == "MESH" and not o.hide_render and see_through(o) for o in s.objects)
+    # A single picture is worth the better light: Cycles, when the graphics card does it in seconds or when glass has to be seen through.
+    # EEVEE shows nothing of what stands behind or in glass: a ship in its bottle was simply not there (24 December 2026).
+    if s.render.engine == "BLENDER_EEVEE" and (glass or not s.get("engine_asked")):
+        s.render.engine = "CYCLES"
+        if fine_light(s): s.cycles.samples = 96
+        elif glass: s.cycles.samples = 48
+        else: s.render.engine = "BLENDER_EEVEE"
+    elif s.render.engine == "CYCLES": fine_light(s)
+    try: bpy.ops.render.render(write_still=True)
+    except RuntimeError as e:
+        # The local model may fill the card: then the processor draws it.
+        if s.render.engine != "CYCLES" or s.cycles.device != "GPU": raise
+        s.cycles.device = "CPU"; s.cycles.samples = min(s.cycles.samples, 48); bpy.ops.render.render(write_still=True)
     out["files"][path] = image_stats(path)
     missing, loose, hid = seen_by_camera(s)
-    said = path
+    said = path + (f" ({'Cycles, so that one sees through the glass' if glass else 'Cycles'})" if s.render.engine == "CYCLES" else "")
     if missing: said += f". NOT WHOLE IN THE PICTURE: {', '.join(missing[:12])}. Move the camera back or aim it so that what matters is seen"
     deep = [t[:-6] for t in loose if t.endswith(", SUNK")]; loose = [t for t in loose if not t.endswith(", SUNK")]
     if deep: said += f". SUNK, partly inside what it should sit on: {', '.join(deep[:12])}. {{op: transform, object, on}} lays each of them on the surface"

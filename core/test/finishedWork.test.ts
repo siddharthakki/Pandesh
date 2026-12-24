@@ -42,6 +42,15 @@ describe('the end state decides', () => {
     const calls = [no('create_reminder', { title: 'Call mum' }, 'NOT DONE: the time is in the past'), done('create_reminder', { title: 'call mum' }, row(true))];
     expect(judge(calls)).toMatchObject({ state: 'verified', refused: [] }); expect(lead(calls, 'Done, I set the reminder.')).toBeNull();
   });
+  it('a small change that found nothing, in a page this turn wrote and that ran and passed after it', () => {
+    const page = { filePath: at('fw.html') }; const lost = no('write_file', { ...page, find: 'a', replace: 'b' }, 'NOT WRITTEN: the find text is not in the file. edit_anchor_not_found in fw.html');
+    const whole = done('write_file', { ...page, content: '<p>x</p>' }, file('fw.html', true)); const passed = (t: string) => done('verify_web_artifact', { path: 'fw.html' }, undefined, t);
+    expect(madeGoodLater([whole, lost, passed('PASSED: fw.html (opened and run)')], 1)).toBe(true);
+    expect(madeGoodLater([whole, lost, passed('FAILED: fw.html (opened and run)')], 1)).toBe(false);
+    expect(madeGoodLater([whole, lost], 1)).toBe(false);
+    // The change was the order itself: the page was there before.
+    expect(madeGoodLater([lost, passed('PASSED: fw.html')], 0)).toBe(false);
+  });
   it('one of two things is there: partly done, never "the requested work did not happen"', () => {
     const calls = [done('export_document_pdf', pdf, file('packing.pdf', true)), no('gmail_create_draft', { to: 'x' }, 'NOT DONE: the draft permission is not granted')];
     expect(lead(calls, 'I created the PDF and the draft.')).toMatch(/^\*\*PARTLY DONE\*\*.*gmail_create_draft did not happen/); expect(judge(calls).state).toBe('partial');
@@ -113,4 +122,11 @@ describe('whole turns', () => {
   it('nothing was looked at: the record still says it is unfinished', async () => {
     await setup([record('in_progress')]); const t = await h!.run('Look up the bills and give me the sum.'); expect(unfinished(t)).toBe(1);
   }, 90_000);
+});
+
+describe('a Blender project is read back by the tool itself (ship in a bottle, 2026-12-24)', () => {
+  it('"verified after saving" stands after blender_run, and not after a tool that reads nothing back', () => {
+    const said = 'Both files were verified after saving: all objects are present.';
+    expect(withholdUnsupportedActionClaims(said, ['blender_run']).withheld).toEqual([]); expect(withholdUnsupportedActionClaims(said, ['open_local_file']).withheld).toHaveLength(1);
+  });
 });

@@ -10,26 +10,50 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { browserOutputDir, evaluate, sleep, withInspectedPage, type CdpSession } from './browserInspection';
 import { resolveHostBrowserBin } from './hostBrowserBin';
+import { letPass } from './pageClock';
 import { PAGE_GUARD } from './webArtifactCheck';
 import { changedFraction, decodePng, encodePng, shrinkImage, type Rgba } from './visualTarget';
 
 export interface Moment { /** "after 4 s", "after clicking "Ring the bell"" */ when: string; /** What the page says there. */ text: string; picture: Rgba }
-export interface Sheet { file: string; moments: Array<{ when: string; text: string }> }
+export interface Sheet { file: string; moments: Array<{ when: string; text: string }>; /** The moment with the most in it, alone and in full size. */ close?: { file: string; when: string } }
 
 const TIMES = [1_200, 3_000, 6_000, 9_000, 13_000, 18_000];
 export const PER_SHEET = 6;
 const MAX_MOMENTS = 12;
+
+const NUMBER: Record<string, number> = { 'half a': 0.5, a: 1, one: 1, two: 2, three: 3, ein: 1, eine: 1, zwei: 2, drei: 3 };
+const HOW_LONG = /(?<!\b(?:every|each|alle|jede|after|within|than|als|nach)\s+(?:about\s+|etwa\s+)?)\b(\d+(?:[.,]\d+)?|half a|a|one|two|three|eine?|zwei|drei)[ -]?(seconds?|secs?|s|sekunden?|minutes?|mins?|minuten?)\b/giu;
+/**
+ * When to look. A film has a length, and its end matters as much as its start: "about one minute long" is looked at from the title to THE END.
+ * Silent film of 24 December 2026: the robot's head hung loose in every scene, and Pandesh had seen the first 18 of 68 seconds.
+ */
+export function timesFor(order: string): number[] {
+  // "about every 10 seconds many rockets write 2027": two rounds of it are looked at closely.
+  const round = /(?<!\p{L})(?:every|each|alle)\s+(?:about\s+|etwa\s+)?(\d+|ten|zehn)\s*(?:seconds?|secs?|s|sekunden)\b/iu.exec(order);
+  const every = round ? Number(round[1]) || 10 : 0;
+  const evenly = (whole: number) => Array.from({ length: MAX_MOMENTS }, (_, i) => Math.round(1_500 + ((whole - 1_500) * i) / (MAX_MOMENTS - 1)));
+  if (every >= 5 && every <= 40) return evenly(Math.max(18_000, every * 2_000 + 4_000));
+  if (!/(?<!\p{L})(?:films?|movies?|animations?|animated|animiert\w*|cartoons?|trailers?|long|lasts?|lang)(?!\p{L})/iu.test(order)) return TIMES;
+  const lengths = [...order.matchAll(HOW_LONG)].map((m) => (NUMBER[m[1].toLowerCase()] ?? Number(m[1].replace(',', '.'))) * (/^m/i.test(m[2]) ? 60_000 : 1_000)).filter((ms) => ms >= 20_000 && ms <= 170_000);
+  if (!lengths.length) return TIMES;
+  // It mostly turns out a little longer than ordered; the last look is after the end.
+  return evenly(Math.max(...lengths) * 1.2);
+}
 const MAX_CLICKS = 40;
 const WALK_MS = 25_000;
 const GAP = 8;
-/** Below this share of changed points two pictures show the same. */
+/** Below this share of changed points two pictures show the same page. */
 const SAME = 0.015;
+/** Later on the same page: thin sparks before a night sky change few points and are yet the whole show (fireworks of 24 December 2026). */
+const STILL = 0.001;
 
 /** What can be pressed now, and what the page says. The buttons are kept in the page under their number. */
 const SCREEN = `(() => {
-  const seen = (e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e); return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none' && !e.disabled; };
+  const seen = (e) => { const r = e.getBoundingClientRect(); return r.width > 2 && r.height > 2 && e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !e.disabled; };
   window.__pdBtn = [...document.querySelectorAll('button, [role=button], input[type=button], [onclick], a[href^="#"]')].filter(seen).slice(0, 12);
-  return { text: (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ').trim().slice(0, 1200), buttons: window.__pdBtn.map((b) => (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 60)) };
+  // A button that is there and yet cannot be seen (opacity 0 until the end of the film) was named as a fault in every scene.
+  const shown = []; if (document.body) { const w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT); while (w.nextNode()) { const p = w.currentNode.parentElement; if (p && !/^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(p.tagName) && w.currentNode.data.trim() && p.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) shown.push(w.currentNode.data); } }
+  return { text: shown.join(' ').replace(/\\s+/g, ' ').trim().slice(0, 1200), buttons: window.__pdBtn.map((b) => (b.innerText || b.value || b.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 60)) };
 })()`;
 interface Screen { text: string; buttons: string[] }
 /** The same page with another score or clock is the same page. */
@@ -51,17 +75,20 @@ export async function momentsOf(input: { workspaceRoot: string; relativePath: st
   const browserBin = input.browserBin ?? resolveHostBrowserBin(); if (!browserBin) return [];
   const root = path.resolve(input.workspaceRoot);
   return withInspectedPage({ workspaceRoot: root, relativePath: input.relativePath, outputDir: browserOutputDir(root), browserBin, viewportWidth: 1280, viewportHeight: 800 } as never, input.signal, async (cdp, sessionId) => {
-    const moments: Moment[] = []; const started = Date.now();
+    const moments: Moment[] = []; let passed = 0; let slow = false;
     const look = async (): Promise<Screen> => (await evaluate(cdp, sessionId, SCREEN).catch(() => null) as Screen | null) ?? { text: '', buttons: [] };
-    const keep = async (when: string, text: string): Promise<void> => {
+    const keep = async (when: string, text: string, same = SAME): Promise<void> => {
       const picture = decodePng(await shot(cdp, sessionId)); const last = moments.at(-1);
       // Falling snow alone makes no new moment.
-      if (last && last.text === text && (changedFraction(last.picture, picture) ?? 1) < SAME) return;
+      if (last && last.text === text && (changedFraction(last.picture, picture) ?? 1) < same) return;
       moments.push({ when, text, picture });
     };
     for (const t of input.times ?? TIMES) {
-      await sleep(Math.max(0, started + t - Date.now())); if (input.signal?.aborted) return moments;
-      const now = await look(); await keep(`${Math.round(t / 1000)} s after opening`, now.text);
+      // The pictures take time too, but not from the page's point of view: the long gaps run faster than real (pageClock.ts).
+      const from = Date.now(); passed += await letPass(cdp, sessionId, Math.max(0, t - passed)); if (input.signal?.aborted) return moments;
+      if (Date.now() - from > 20_000) slow = true;
+      const now = await look(); await keep(`${Math.round(passed / 1000)} s after opening`, now.text, STILL);
+      if (slow) break; // it draws so slowly that waiting for the rest would eat the time of the work
       if (t > 4_000 && now.buttons.length > 1) break; // pages to go through: what lies behind the buttons is worth more than waiting
     }
     const known = new Set<string>(); const pressed = new Map<string, number>(); const until = Date.now() + WALK_MS;
@@ -116,7 +143,10 @@ export function writeSheets(root: string, name: string, moments: readonly Moment
   const sheets: Sheet[] = [];
   for (let i = 0; i < moments.length; i += PER_SHEET) {
     const part = moments.slice(i, i + PER_SHEET); const file = path.join(dir, `moments-${path.basename(name).replace(/[^\w.-]/g, '_')}-${Date.now()}-${i / PER_SHEET + 1}.png`);
-    fs.writeFileSync(file, encodePng(sheetOf(part.map((m) => m.picture)))); sheets.push({ file, moments: part.map((m) => ({ when: m.when, text: m.text })) });
+    fs.writeFileSync(file, encodePng(sheetOf(part.map((m) => m.picture))));
+    // The fuller a picture, the longer its file: a title card is a short one.
+    const full = part.map((m) => ({ when: m.when, png: encodePng(m.picture) })).sort((a, b) => b.png.length - a.png.length)[0]; const close = file.replace(/\.png$/, '-close.png'); fs.writeFileSync(close, full.png);
+    sheets.push({ file, moments: part.map((m) => ({ when: m.when, text: m.text })), close: { file: close, when: full.when } });
   }
   return sheets;
 }

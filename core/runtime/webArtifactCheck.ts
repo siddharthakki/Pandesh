@@ -668,7 +668,7 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
   else if (r.reaction === 'reacts') lines.push('- The page reacts to input.');
   if (r.keyboard === 'no_reaction' && r.reaction !== 'none') lines.push('- Warning — the page listens for keys, but arrows/space/Enter changed nothing.');
   if (r.keyboard === 'reacts') lines.push('- Keyboard input changes the page.');
-  if (r.keyboard === 'animates') lines.push('- The page animates on its own (keyboard not judged).');
+  if (r.keyboard === 'animates') lines.push('- The page animates on its own (keyboard not judged). When you say it is done, Pandesh looks at it at many moments from start to end and tells you what is not right: no need to look scene by scene.');
   if (r.externalBlocked.length) lines.push(`- Blocked requests to other sites (the page must work without them): ${r.externalBlocked.slice(0, 5).join(', ')}`);
   if (r.stubSigns.length) lines.push(`- Warning — stand-in signs in the code (prove the feature works with a check): ${r.stubSigns.join('; ')}`);
   for (const c of r.checks) lines.push(`- Check "${c.name}": ${c.passed ? 'passed' : `FAILED — ${c.detail}`}`);

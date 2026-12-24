@@ -7,8 +7,11 @@
  * much on the table the model did not even see write_file and wrote a page line by line through PowerShell.
  */
 
-/** A scene, a drawing, an animation, a comic, a game. Not a report or a form that happens to be a page. */
-const DRAWN = /\.(?:svg|blend)\b|(?<!\p{L})(?:blender|draw\w*|scenes?|3-?d|animat\w*|illustrat\w*|comics?|cartoons?|storybooks?|picture books?|posters?|games?|zeichn\w*|szenen?|animier\w*|bilderb\w*|plakate?|spiele?)(?!\p{L})/iu;
+/**
+ * A scene, a drawing, an animation, a comic, a game, a show. Not a report or a form that happens to be a page. "A night city at a river and above
+ * it a fireworks show" has none of the first words (match of 24 December 2026): it was looked at once, in its second second, and never again.
+ */
+const DRAWN = /\.(?:svg|blend)\b|(?<!\p{L})(?:blender|draw\w*|scenes?|3-?d|animat\w*|illustrat\w*|comics?|cartoons?|storybooks?|picture books?|posters?|games?|zeichn\w*|szenen?|animier\w*|bilderb\w*|plakate?|spiele?|(?:silent|short|little|mini|animated) (?:films?|movies?)|stummfilm|kurzfilm|fireworks?|feuerwerk\w*|skylines?|landscapes?|landschaft\w*|aquariums?|snow ?globes?|kaleidoscopes?|solar system|hourglass(?:es)?|sanduhr|screen ?savers?|particles?|breathtaking|mesmeri[sz]ing|atemberaubend\w*)(?!\p{L})/iu;
 export const isDrawn = (request: string): boolean => DRAWN.test(request);
 
 const PAGE = /\.(?:html?|svg)\b/i;

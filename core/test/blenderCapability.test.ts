@@ -80,6 +80,23 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
     expect(r.status).toBe('succeeded');
   }, 240_000);
 
+  it('turns a bottle in one piece that one sees through, cuts a sail, and lays a rope (pirate ship in a bottle, 2026-12-24)', async () => {
+    const r = await run('blender_run', { project: 'bottle.blend', ops: [
+      { op: 'add_object', kind: 'cube', name: 'Table', size: 1, scale: [3, 2, 0.1], location: [0, 0, -0.05], material: { color: '#5a3a20', roughness: 0.6 } },
+      { op: 'add_object', kind: 'cube', name: 'StandL', size: 1, scale: [0.1, 0.5, 0.16], location: [-0.45, 0, 0.08], color: '#2b1a10' }, { op: 'add_object', kind: 'cube', name: 'StandR', size: 1, scale: [0.1, 0.5, 0.16], location: [0.35, 0, 0.08], color: '#2b1a10' },
+      { op: 'add_object', kind: 'lathe', name: 'Bottle', profile: [[0, 0], [0.3, 0], [0.32, 0.04], [0.32, 0.95], [0.12, 1.25], [0.11, 1.5]], wall: 0.015, rotation: [0, 90, 0], location: [-0.7, 0, 0.45], glass: true },
+      { op: 'add_object', kind: 'cylinder', name: 'Cork', size: 0.2, location: [0.78, 0, 0.45], rotation: [0, 90, 0], color: '#b98a5a' },
+      { op: 'add_object', kind: 'lathe', name: 'Hull', profile: [[0, -0.3], [0.07, -0.1], [0.08, 0.1], [0.05, 0.28], [0, 0.3]], rotation: [0, 90, 0], location: [-0.2, 0, 0.22], color: '#6b3d1c' },
+      { op: 'add_object', kind: 'cylinder', name: 'Mast', size: 1, scale: [0.012, 0.012, 0.36], location: [-0.2, 0, 0.44], color: '#3a2412' },
+      { op: 'add_object', kind: 'shape', name: 'Sail', outline: [[-0.13, -0.1], [0.13, -0.1], [0.1, 0.1], [-0.1, 0.1]], thickness: 0.01, rotation: [90, 0, 0], location: [-0.2, -0.01, 0.5], color: '#f4efe2' },
+      { op: 'add_object', kind: 'tube', name: 'Rope', points: [[-0.2, 0, 0.6], [0, 0, 0.42], [0.08, 0, 0.3]], radius: 0.004, color: '#d8c8a0' },
+      { op: 'light', kind: 'area', location: [-1, -2, 2.5], energy: 90, size: 1.5, look_at: 'Bottle' }, { op: 'world', color: '#3a2a20', strength: 0.6 },
+      { op: 'camera', location: [0.1, -2.7, 1.0], look_at: [0, 0, 0.4], lens: 45 }, { op: 'render_settings', width: 640, height: 360 }, { op: 'render_still', output: 'bottle.png' }] });
+    if (process.env.KEEP_BOTTLE) fs.copyFileSync(path.join(ws, 'bottle.png'), process.env.KEEP_BOTTLE);
+    expect(r.output, r.output).toMatch(/lathe Bottle: 1\.50 x 0\.64 x 0\.64/); expect(r.output).toMatch(/shape Sail: 0\.26 x 0\.01 x 0\.20/);
+    expect(r.output).not.toMatch(/HANGS|SUNK|NOT USED|NOT AS ASKED|CANNOT BE SEEN/);
+    const bad = await run('blender_run', { project: 'bad.blend', ops: [{ op: 'add_object', kind: 'lathe', name: 'V' }] }); expect(bad.output).toMatch(/lathe needs "profile"/);
+  }, 240_000);
   it('names a window that is partly inside its wall, and "on" puts it right; sixty coloured parts in one call are not too many (mouse teapot, 2026-12-24)', async () => {
     const parts = Array.from({ length: 60 }, (_, i) => ({ op: 'add_object', kind: 'cube', name: `Stone_${i}`, size: 0.3, location: [i % 10, 4 + Math.floor(i / 10), 0.1], material: { name: 'Grey', color: 'grey' } }));
     const sunk = await run('blender_run', { project: 'pot.blend', ops: [{ op: 'add_object', kind: 'plane', name: 'Ground', size: 60 }, { op: 'add_object', kind: 'sphere', name: 'Pot', size: 4, location: [0, 0, 2], color: 'blue' },

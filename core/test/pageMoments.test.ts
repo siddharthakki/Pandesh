@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { resolveHostBrowserBin } from '../runtime/hostBrowserBin';
-import { momentsOf, nextButton, screenKey, sheetOf, sheetQuestion, writeSheets, type Moment } from '../runtime/pageMoments';
+import { momentsOf, timesFor, nextButton, screenKey, sheetOf, sheetQuestion, writeSheets, type Moment } from '../runtime/pageMoments';
 import { decodePng, type Rgba } from '../runtime/visualTarget';
 
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-moments-'));
@@ -25,8 +25,14 @@ describe('the moments of a page', () => {
     expect([...s.data.subarray(0, 3)]).toEqual([255, 220, 0]); // the field of the number
     expect(writeSheets(ws, 'a.html', [moment('start')])).toEqual([]);
     const sheets = writeSheets(ws, 'a.html', Array.from({ length: 8 }, (_, i) => moment(`m${i}`)));
-    expect(sheets.map((x) => x.moments.length)).toEqual([6, 2]); expect(decodePng(fs.readFileSync(sheets[0].file)).width).toBe(136);
+    expect(sheets.map((x) => x.moments.length)).toEqual([6, 2]); expect(decodePng(fs.readFileSync(sheets[0].file)).width).toBe(136); expect(decodePng(fs.readFileSync(sheets[0].close!.file)).width).toBe(128);
     expect(sheetQuestion('a story', 'a.html', sheets[1])).toMatch(/2 numbered moments of a\.html[\s\S]*1: m6\. The page says: "m6"\n2: m7/);
+  });
+  it('a film is looked at from its title to after its end, and what comes every ten seconds twice', () => {
+    const film = timesFor('a little silent film, about one minute long, text cards between the scenes'); expect(film).toHaveLength(12); expect(film[0]).toBe(1_500); expect(film.at(-1)).toBe(72_000);
+    expect(timesFor('an animation of 45 seconds').at(-1)).toBe(54_000);
+    const show = timesFor('fireworks, about every 10 seconds many rockets write 2027'); expect(show).toHaveLength(12); expect(show.at(-1)).toBe(24_000);
+    for (const t of ['a 3d scene of a village', 'an animation that starts after 30 seconds', 'an animated card, no longer than a minute to load', 'a clock that ticks every second']) expect(timesFor(t), t).toHaveLength(6);
   });
   it.skipIf(process.env.PANDESH_LIVE_BROWSER !== '1' || !resolveHostBrowserBin())('walks through a story in a real browser, past a box that waits, without the internet', async () => {
     fs.writeFileSync(path.join(ws, 'story.html'), `<!doctype html><html><body><h1 id="t"></h1><div id="b"></div><img src="https://example.com/x.png"><script>
@@ -36,5 +42,10 @@ describe('the moments of a page', () => {
     const m = await momentsOf({ workspaceRoot: ws, relativePath: 'story.html', times: [300] });
     expect(m.map((x) => x.when)).toEqual(['0 s after opening', 'after pressing "Ring"', 'after pressing "Go"', 'after pressing "Climb"', 'after pressing "Jump"']);
     expect(m[4].text).toContain('THE END two'); expect(m[0].picture.width).toBe(1280);
+  }, 60_000);
+  it.skipIf(process.env.PANDESH_LIVE_BROWSER !== '1' || !resolveHostBrowserBin())('a button that cannot be seen yet is not read out and not pressed', async () => {
+    fs.writeFileSync(path.join(ws, 'end.html'), '<!doctype html><h1>The film</h1><button style="opacity:0">SEE IT AGAIN</button><script>setTimeout(()=>{document.querySelector("button").style.opacity=1},9000)</script>');
+    const m = await momentsOf({ workspaceRoot: ws, relativePath: 'end.html', times: [1_000, 12_000] });
+    expect(m[0].text).toBe('The film'); expect(m[1].text).toBe('The film SEE IT AGAIN');
   }, 60_000);
 });
