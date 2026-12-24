@@ -75,7 +75,7 @@ import { shownInBrowser } from './shownInBrowser';
 import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look } from './ownLook';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
-import { lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
+import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
@@ -2082,7 +2082,9 @@ export class PiAgentEngine implements EngineAdapter {
       // Final run F13c: a write_file call carrying a full dashboard hit the old 4096-token cap twice, was cut off mid-
       // content, and no tool ran ("Now I'll build the dashboard…"). 12288 still leaves the prompt ~20k of the 32k window.
       // Build 246: a cloud model already seen thinking starts with the reasoning budget (Pi clamps it to the window).
-      maxTokens: cloudTarget && cloudModelsThatThink.has(cloudModelKey) ? PI_REASONING_MAX_OUTPUT_TOKENS : PI_MAX_OUTPUT_TOKENS,
+      // The 12288 were made for a 32k window, and thoughts count in them: after a long plan a page of 20 KB was all that fitted, where the
+      // same model wrote 60 KB elsewhere (match of 2026-12-24). A local window of 100k and more has the room.
+      maxTokens: (cloudTarget ? cloudModelsThatThink.has(cloudModelKey) : windowTokens >= 100_000) ? PI_REASONING_MAX_OUTPUT_TOKENS : PI_MAX_OUTPUT_TOKENS,
       compat: { ...PI_OPENAI_COMPAT },
     };
 
@@ -6142,7 +6144,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     tools.push({
       name: 'calculate',
       label: 'calculate',
-      description: 'Exact arithmetic: evaluate an expression with numbers, + - * / and parentheses (e.g. "1250 + 2040 + 23.45", "34 * 2 + 6", "310 / 730 * 100"). Clock times and durations go in as H:MM and come back as H:MM ("16:25 + 2:35" = 19:00, "17:10 - 9:45" = 7:25). A span between two clock times ("20:30 to 22:00", "from 9:45 until 13:00") is end - start ("22:00 - 20:30"); two clock times are never added to each other. Use it for EVERY total, sum, difference, price for a quantity or percentage you report; never add numbers yourself. Read-only.',
+      description: 'Exact arithmetic: evaluate an expression with numbers, + - * / and parentheses (e.g. "1250 + 2040 + 23.45", "34 * 2 + 6", "310 / 730 * 100"), also ^, sqrt, sin, cos, tan (angles in radians; radians(36) turns degrees into them) and pi. Clock times and durations go in as H:MM and come back as H:MM ("16:25 + 2:35" = 19:00, "17:10 - 9:45" = 7:25). A span between two clock times ("20:30 to 22:00", "from 9:45 until 13:00") is end - start ("22:00 - 20:30"); two clock times are never added to each other. Use it for EVERY total, sum, difference, price for a quantity or percentage you report; never add numbers yourself. Read-only.',
       parameters: { type: 'object', properties: { expression: { type: 'string', description: 'The arithmetic expression, numbers written with a dot as decimal separator.' } }, required: ['expression'] },
       execute: async (_id: string, args: any) => {
         try {
@@ -9668,7 +9670,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const printed = await printedNow({ requestText, reply: now.reply, root: selectedWorkspace, calls: toolCallsRecorded, run: (command) => tryCommand(command, { mayAsk: false }) });
         if (!printed) return null;
         looks += 1;
-        return { id: 'printed', key: String(looks), toLookAt: true, say: printedMessage(printed), facts: [String(printed.length)], tools: ['write_file', 'edit_file', 'read_file', 'run_checks'] };
+        return { id: 'printed', key: String(looks), toLookAt: true, say: printedMessage(printed, hasOwnNumbers(selectedWorkspace, madeNow())), facts: [String(printed.length)], tools: ['write_file', 'edit_file', 'read_file', 'run_checks'] };
       },
       trial: async () => {
         if (!canTry() || !selectedWorkspace) return null;

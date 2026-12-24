@@ -24,6 +24,17 @@ describe('evaluateExpression (the calculate tool)', () => {
     expect(evaluateExpression('-(3 - 5) * 2')).toBe('4');
   });
 
+  it('works out geometry: roots, powers, angles in radians and pi', () => {
+    expect(evaluateExpression('sqrt(3^2 + 4^2)')).toBe('5');
+    expect(evaluateExpression('2 ** 10 - (-2)^2')).toBe('1020');
+    expect(evaluateExpression('-2^2')).toBe('-4');
+    expect(Number(evaluateExpression('40 * sin(radians(72))'))).toBeCloseTo(38.0423, 3);
+    expect(Number(evaluateExpression('Math.cos(pi / 5) * 40'))).toBeCloseTo(32.3607, 3);
+    expect(Number(evaluateExpression('2 * π * 40'))).toBeCloseTo(251.3274, 3);
+    expect(evaluateExpression('round(hypot(1, 1), 3)')).toBe('1.414');
+    for (const bad of ['sqrt(-1)', 'alert(1)', 'sin()x']) expect(() => evaluateExpression(bad), bad).toThrow();
+  });
+
   it('refuses anything that is not arithmetic', () => {
     expect(() => evaluateExpression('process.exit(1)')).toThrow();
     expect(() => evaluateExpression('1 / 0')).toThrow(/division by zero/);

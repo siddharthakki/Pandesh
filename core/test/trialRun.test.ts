@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { askedCommand, siblingCommands, commandsIn, onlyShows, printedMessage, printedNow, tryAsked, type Ran } from '../runtime/trialRun';
+import { hasOwnNumbers, askedCommand, siblingCommands, commandsIn, onlyShows, printedMessage, printedNow, tryAsked, type Ran } from '../runtime/trialRun';
 import type { Call } from '../runtime/turnFacts';
 import { listApprovalsForAttempt } from '../domain/approvals';
 import { createPiHarness, type PiHarness } from './support/piHarness';
@@ -97,6 +97,14 @@ describe('what it prints, to look at', () => {
     for (const calls of [[ran(ON, 'Speed 5')], [change], [change, ran('npm test', '3 passed')], [change, ran('node --test', '3 passed')], [change, ran('node test/a.test.mjs', 'ok 1')], [ran(ON, 'Speed 5'), change]]) expect((await look(calls)).shown).toBeNull();
     expect((await look([change, ran(ON, 'Boat A   Speed 5 kn\nBoat B   Speed 7 kn')], 'It prints:\n```text\nBoat A Speed 5 kn\nBoat B Speed 7 kn\n```')).shown).toBeNull();
     expect((await look([change, ran(ON, 'Boat A   Speed 5 kn')], 'It correctly shows knots.')).shown).toEqual([ON]);
+  });
+  it('a figure to work out is only asked for when the folder holds numbers of its own', () => {
+    const root = folder(); for (const n of fs.readdirSync(root)) fs.rmSync(path.join(root, n), { recursive: true, force: true });
+    for (const n of ['star.py', 'star.stl', 'notes.txt']) fs.writeFileSync(path.join(root, n), 'x');
+    expect(hasOwnNumbers(root, ['star.py', 'star.stl', 'notes.txt'])).toBe(false);
+    expect(hasOwnNumbers(root, ['star.py'])).toBe(true);
+    const p = [{ command: ON, output: 'Speed 5' }];
+    expect(printedMessage(p, true)).toMatch(/one call of calculate/); expect(printedMessage(p, false)).not.toMatch(/calculate/);
   });
   it('long output is cut', () => expect(printedMessage([{ command: ON, output: 'x'.repeat(5_000) }]).length).toBeLessThan(1_500));
 });

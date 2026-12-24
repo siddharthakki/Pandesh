@@ -188,4 +188,15 @@ export async function printedNow(q: { requestText: string; reply: string; root: 
   }
   return out;
 }
-export const printedMessage = (printed: readonly Printed[]): string => `This is what the program prints now.\n${printed.map((p) => `\`${p.command}\`\n\`\`\`text\n${p.output.length > MAX_OUTPUT ? `${p.output.slice(0, MAX_OUTPUT)}\n(cut here)` : p.output}\n\`\`\``).join('\n')}\nCompare it with the request, point by point. Take one figure and work it out yourself with calculate, from the numbers in the project's own files: it must be the printed one, also in its size. If a line is wrong, put the code right. If all is right, change nothing and give your answer again.`;
+/** Whether the folder holds anything but code that was there before: only then there are numbers to work a figure out from. */
+export function hasOwnNumbers(root: string, made: readonly string[]): boolean {
+  const own = new Set(made.map((f) => path.resolve(root, f).toLowerCase()));
+  return [...snapshotFiles(root).keys()].some((f) => !CODE.test(f) && !/\.(?:md|png|jpe?g|gif|svg|blend1?|stl|glb|html?|css)$/i.test(f) && !own.has(path.resolve(root, f).toLowerCase()));
+}
+/** What the model says when the look changed nothing; the answer it gave before then stays. */
+export const ALL_RIGHT = 'ALL RIGHT';
+/**
+ * 2026-12-24, a cookie cutter that was finished after 170 s: "take one figure and work it out" from no data at all became seven rounds of thinking
+ * and an answer that began with "nothing to fix". So a figure is only asked for when there is something to work it out from, and once.
+ */
+export const printedMessage = (printed: readonly Printed[], ownNumbers = true): string => `This is what the program prints now.\n${printed.map((p) => `\`${p.command}\`\n\`\`\`text\n${p.output.length > MAX_OUTPUT ? `${p.output.slice(0, MAX_OUTPUT)}\n(cut here)` : p.output}\n\`\`\``).join('\n')}\nCompare it with the request, point by point.${ownNumbers ? " Take one figure and work it out yourself with one call of calculate, from the numbers in the project's own files: it must be the printed one, also in its size." : ''} If a line is wrong, put the code right.`;

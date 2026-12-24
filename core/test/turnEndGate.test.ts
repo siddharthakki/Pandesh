@@ -192,3 +192,12 @@ describe('the facts', () => {
     expect(t.reply).toContain('wrote summary.md'); expect(t.modelCalls).toHaveLength(3);
   }, 90_000);
 });
+
+describe('a look at what the program prints', () => {
+  const look = { id: 'printed', toLookAt: true, say: 'This is what the program prints now.' };
+  const run = async (next: string) => { let taken: string | null = null; let n = 0; const sent: string[] = [];
+    await runCompletionGate({ look: async () => now({ didWork: true, reply: 'Your star is ready: star.stl.', calls: [wrote('plan.md')] }), send: async (m) => { sent.push(m); return next; }, take: (r) => { taken = r; }, record: () => undefined, stopped: () => false, toLookAt: async () => (n++ ? null : look) });
+    return { taken, sent }; };
+  it('found nothing: the answer from before stays', async () => { const r = await run('**ALL RIGHT.**'); expect(r.sent).toHaveLength(1); expect(r.sent[0]).toContain('reply only: ALL RIGHT'); expect(r.taken).toBeNull(); });
+  it('found something: the new answer counts', async () => expect((await run('The wall was too thin; it is 1.2 mm now.')).taken).toBe('The wall was too thin; it is 1.2 mm now.'));
+});
