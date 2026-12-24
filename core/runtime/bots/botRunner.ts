@@ -24,6 +24,7 @@ import { newId } from '../../domain/ids';
 import { SCHEDULER_CLIENT_ID } from '../../domain/processTerminationPolicy';
 import type { ScheduledTaskRecord } from '../../domain/scheduledTasks';
 import { BOT_SOURCES, BotStore, sha256, type BotEvidenceSummary, type BotRecord, type BotRunRecord, type BotRunTrigger } from './botStore';
+import { botModelTarget } from './botModel';
 import { gatherBotEvidence, type BotEvidence, type BotSourceDeps } from './botSources';
 import { HermesBotRuntime, MAX_BOT_PROMPT_CHARS, sharedHermesBots } from './hermesBotRuntime';
 
@@ -213,9 +214,13 @@ async function runBotOnce(deps: BotRunnerDeps, input: { botId: string; trigger: 
     await sleep(Math.min(BUSY_POLL_MS, Math.max(50, waitUntil - Date.now())));
   }
 
+  // Read now, not when the Bot was made: it works with the model set in Pandesh, so no second model goes onto the card.
+  const target = botModelTarget(deps.db, bot.model, deps.dataDir);
+  if (target) { try { hermes.useModel(bot.profile, target); } catch { /* the profile keeps its model */ } }
+
   const prompt = buildBotPrompt(bot, evidence, { question, newIds, trigger: input.trigger, now: nowDate() });
   const turn = await hermes.runTurn({ profile: bot.profile, prompt, signal: input.signal, timeoutMs: 420_000 });
-  const hermesInfo = { profile: bot.profile, model: turn.usage?.model ?? local.model, provider: turn.usage?.provider ?? null, inputTokens: turn.usage?.inputTokens ?? null, outputTokens: turn.usage?.outputTokens ?? null, durationMs: turn.durationMs };
+  const hermesInfo = { profile: bot.profile, model: turn.usage?.model ?? target?.model ?? local.model, provider: turn.usage?.provider ?? null, inputTokens: turn.usage?.inputTokens ?? null, outputTokens: turn.usage?.outputTokens ?? null, durationMs: turn.durationMs };
   if (!turn.ok) {
     const reason = turn.error ?? 'Hermes did not return a report.';
     return finish(input.signal?.aborted ? 'interrupted' : 'failed', reason, { hermes: hermesInfo, notified: failNotify(bot, reason) });
