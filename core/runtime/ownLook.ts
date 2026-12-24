@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ImageInspector } from './localVisionInspector';
 import { succeeded, type Call } from './turnFacts';
+import { decodePng } from './visualTarget';
 
 export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[] }
 
@@ -21,6 +22,15 @@ const AIRBORNE = /^\W*(?:earth|moon|sun|stars?|planet|saturn|mars|galaxy|comet|m
 const UNSEEN = /\((?:outside the picture|behind the camera)\)$/;
 /** Something whose look was ordered, not a file that happens to be a picture. */
 const FOR_THE_EYE = /\.(?:png|jpe?g|webp|svg|html?)\b|(?<!\p{L})(?:blender|draw\w*|paint\w*|render\w*|scenes?|3-?d|pictures?|images?|illustrat\w*|logos?|posters?|icons?|animations?|models?|world|landscape|diagrams?|charts?|cards?|banners?|cover|flyers?|website|web ?pages?|pages?|games?|zeichne\w*|male?|bild\w*|szenen?|plakate?|karten?|seiten?|webseiten?|spiele?|diagramme?)(?!\p{L})/iu;
+/** Drawn or built to be looked at: a scene, a drawing, an animation, a comic, a game. Not a report or a form that happens to be a page. */
+const DRAWN = /\.(?:svg|blend)\b|(?<!\p{L})(?:blender|draw\w*|scenes?|3-?d|animat\w*|illustrat\w*|comics?|cartoons?|storybooks?|picture books?|posters?|games?|zeichn\w*|szenen?|animier\w*|bilderb\w*|plakate?|spiele?)(?!\p{L})/iu;
+/**
+ * Four works of 24 December 2026, same local model: Pandesh's were a third to a half as large as those of another program, with parts that
+ * hung in the air, figures of three shapes and murky light. Its rules said "be concise" and nothing about how a work should look.
+ */
+export const LOOKS_RULE = 'THIS IS MADE TO BE LOOKED AT: being concise is for the chat, not for the work. Before you write it, decide where everything stands, how large it is and what touches what, and use the whole picture. Everything the user named is there, large enough and recognisable at once: a figure or an object has its typical parts, colours, light and shade, not three plain shapes. What stands, stands on something; what drives something, touches it. Night has light too: the main things are lit. No counters, state or other technical text in the picture. Write it complete in one go; there is room for a long file.';
+export const isDrawn = (request: string): boolean => DRAWN.test(request);
+
 /** These bring a picture from somewhere else: nobody made it here. */
 const BROUGHT = /^(?:move_file|copy_file|download_file|gmail_save_attachment|sandbox_export|image_edit|image_generate|operate_|desktop_)/;
 const SKIP = new Set(['.git', '.tmp', 'node_modules']);
@@ -59,10 +69,25 @@ export function faultsThatStand(faults: readonly string[], answer: string): stri
   return faults.filter((_, i) => !no.has(i + 1));
 }
 
+/**
+ * A night scene is dark, but what matters in it is lit. Of fifteen pictures of the matches (24 December 2026) the ones called murky had
+ * hardly a point brighter than 107 of 255, the good night scenes reached 119 to 200. The eye called a carousel good whose horses nobody could see.
+ */
+const DIM = 112;
+export function dimPicture(file: string): string | null {
+  try {
+    const { width, height, data } = decodePng(fs.readFileSync(file)); const count = new Array<number>(256).fill(0); let all = 0;
+    const step = Math.max(1, Math.floor(Math.sqrt((width * height) / 60_000)));
+    for (let y = 0; y < height; y += step) for (let x = 0; x < width; x += step) { const i = (y * width + x) * 4; count[Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2])]++; all++; }
+    let left = all * 0.02; let level = 255; while (level > 0 && (left -= count[level]) > 0) level--;
+    return level < DIM ? `the picture is murky: hardly a point in it is brighter than ${level} of 255. Also at night the main things have to be lit well enough to see their shapes and colours` : null;
+  } catch { return null; }
+}
+
 export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it. What is wrong?`;
 
 export function lookMessage(looks: readonly Look[], again: boolean): string {
-  const seen = looks.filter((l) => l.faults.length || l.measured?.length).map((l) => `${path.basename(l.file)}:\n${[...l.faults, ...(l.measured ?? []).map((m) => `measured in the scene: ${m}`)].map((f) => `- ${f}`).join('\n')}`).join('\n\n');
+  const seen = looks.filter((l) => l.faults.length || l.measured?.length).map((l) => `${path.basename(l.file)}:\n${[...l.faults, ...(l.measured ?? []).map((m) => `measured: ${m}`)].map((f) => `- ${f}`).join('\n')}`).join('\n\n');
   return `Pandesh looked at what you made and compared it with the order. What it saw:\n\n${seen}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has seen neither these points nor an earlier version: write the final answer as if it were your first one, about what was made, what it shows and where it is. No "fixed", "changed", "now" or "in this pass". Say plainly what is still not as ordered.`;
 }
 
@@ -90,14 +115,15 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
       const check = await input.inspect({ path: s.picture, kind: 'own_work_check', onlyActive: true, question: faults.map((f, i) => `${i + 1}. ${f.replace(/\s*->.*$/, '')}`).join('\n'), signal: input.signal });
       if (check.ok) faults = faultsThatStand(faults, check.text);
     }
-    looks.push({ ...s, faults });
+    const dim = dimPicture(s.picture);
+    looks.push({ ...s, faults, ...(dim ? { measured: [dim] } : {}) });
   }
   // Only what is wholly out of the picture or hangs loose starts another round; a cut edge is told along with it.
   const scene = looks.length && input.measure ? picturesMade(input.root, input.since, input.calls, SCENE)[0] : undefined;
   const m = scene ? await input.measure!(scene, input.signal) : null;
   const loose = (m?.loose ?? []).filter((l) => !AIRBORNE.test(l));
   const measured = m ? [...(m.not_whole ?? []), ...loose.map((l) => `${l}, touches nothing`)] : [];
-  if (measured.some((x) => UNSEEN.test(x)) || loose.length || (measured.length && looks[0].faults.length)) looks[0].measured = measured.sort((a, b) => Number(UNSEEN.test(b)) - Number(UNSEEN.test(a))).slice(0, 8);
+  if (measured.some((x) => UNSEEN.test(x)) || loose.length || (measured.length && looks[0].faults.length)) looks[0].measured = [...measured.sort((a, b) => Number(UNSEEN.test(b)) - Number(UNSEEN.test(a))).slice(0, 8), ...(looks[0].measured ?? [])];
   return looks.length ? looks : null;
 }
 

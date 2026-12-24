@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
+import { isDrawn, DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
 import type { Call } from '../runtime/turnFacts';
+import { encodePng } from '../runtime/visualTarget';
 
 let dir: string; const png = Buffer.alloc(400, 1);
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-look-')); });
@@ -49,13 +50,23 @@ describe('Pandesh looks at its own work', () => {
     const seen = await run('GOOD', { not_whole: ['Fin (cut off at the right)', 'Earth (outside the picture)'], loose: ['Hat (0.40 away from Head)'] });
     expect(asked).toEqual([scene]);
     expect(seen![0]).toMatchObject({ faults: [], measured: ['Earth (outside the picture)', 'Fin (cut off at the right)', 'Hat (0.40 away from Head), touches nothing'] });
-    expect(lookMessage(seen!, false)).toMatch(/moon\.png:\n- measured in the scene: Earth \(outside the picture\)/);
+    expect(lookMessage(seen!, false)).toMatch(/moon\.png:\n- measured: Earth \(outside the picture\)/);
     expect(lookNote(seen)).toBe('**Pandesh looked at it:** in moon.png it still sees: Earth (outside the picture).');
     // An edge that is cut off is often wanted: alone it is no reason for another round.
     expect((await run('GOOD', { not_whole: ['Fin (cut off at the right)'] }))![0].measured).toBeUndefined();
     expect((await run('- The panda has no ears', { not_whole: ['Fin (cut off at the right)'] }))![0].measured).toEqual(['Fin (cut off at the right)']);
     expect((await run('GOOD', { loose: ['Earth + Atmosphere (1.23 away from Ground)', 'Star_42 (0.65 away from Star_37)'] }))![0].measured).toBeUndefined();
     expect((await run('GOOD', null))![0].measured).toBeUndefined();
+  });
+  it('knows work that is drawn from a report or a form', () => {
+    for (const t of ['make me storm.html: an animated picture of a lighthouse', 'use blender to make a panda on the moon', 'zeichne mir eine Schnecke als snail.svg', 'build a 3d scene of a village', 'a comic with six panels']) expect(isDrawn(t), t).toBe(true);
+    for (const t of ['write report.html with the sales per month', 'change the phone number on contact.html', 'put these prices into a table', 'write a letter to the landlord']) expect(isDrawn(t), t).toBe(false);
+  });
+  it('a murky picture is told as measured, also when the look called it good; a night scene with light in it is not', async () => {
+    const paint = (lit: number) => { const data = Buffer.alloc(200 * 100 * 4, 255); for (let i = 0; i < 20_000; i++) data.fill(i < 1_000 ? lit : 15, i * 4, i * 4 + 3); fs.writeFileSync(path.join(dir, 'cabin.png'), encodePng({ width: 200, height: 100, data })); };
+    paint(80); const seen = await look('GOOD').run();
+    expect(seen![0].measured![0]).toMatch(/murky: hardly a point in it is brighter than 80 of 255/); expect(lookMessage(seen!, false)).toMatch(/- measured: the picture is murky/);
+    paint(200); expect((await look('GOOD').run())![0].measured).toBeUndefined();
   });
   it('without a scene of this turn nothing is measured', async () => { put('moon.png'); put('old.blend', 3_600_000); let n = 0; await look('GOOD', { measure: async () => { n++; return null; } }).run(); expect(n).toBe(0); });
   it('reads lists, not prose', () => { expect(faultsIn('GOOD')).toEqual([]); expect(faultsIn('The picture is nice overall.')).toEqual([]); expect(faultsIn('1. The door floats beside the wall')).toEqual(['The door floats beside the wall']); });
