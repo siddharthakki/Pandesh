@@ -8352,7 +8352,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // resultRoomChars is half of what is free; the reads of one reply together stay a little under all of it.
     if (!cloudTarget) stepReadRoom = () => Math.floor(contextKeeper.resultRoomChars() * 1.8);
     // A failed call is sent again below the loop, so a tool that ran never runs again for it (modelRetry.ts).
-    const modelRetry = createModelRetry({ onRetry: (info) => { liveFilter = createReasoningFilter(); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', { ...info }, actor); } });
+    const modelRetry = createModelRetry({ onRetry: (info) => { liveFilter = createReasoningFilter(); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', { ...info }, actor); }, onLoop: (info) => { liveFilter = createReasoningFilter(); streamedSoFar = ''; streamLooping = false; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'looping_answer_stopped', { ...info }, actor); } });
     const plainContent = new PlainTextContent({
       requestText, workspace: selectedWorkspace || null, built: (args, lines) => remark(args, lines),
       note: (metadata) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'long_text_asked_as_text', metadata, actor),

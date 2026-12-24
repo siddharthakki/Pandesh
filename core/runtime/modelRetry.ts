@@ -15,6 +15,7 @@
 
 import { ModelSilenceError } from './piCloudTarget';
 import { ModelStalledError } from './piOllamaNativeFetch';
+import { loopAtEnd, loopNote, LOOP_WATCH_CHARS } from './replyRepetition';
 import { rejectedCall } from './unreadableCall';
 
 interface ReplyLike { stopReason?: string; errorMessage?: string; content?: Array<{ type?: string; text?: string }> }
@@ -48,8 +49,19 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
   });
 }
 
+/** The same request with one more word to the model at its end. */
+function withNote(body: string, note: string): string {
+  try { const b = JSON.parse(body) as { messages?: unknown[] }; return Array.isArray(b.messages) ? JSON.stringify({ ...b, messages: [...b.messages, { role: 'user', content: note }] }) : body; } catch { return body; }
+}
+
+/** The text up to the end of the first copy of the block it ends with. */
+function onceOnly(text: string, block: string): string {
+  let end = text.length; while (end >= 2 * block.length && text.slice(end - 2 * block.length, end - block.length) === text.slice(end - block.length, end)) end -= block.length;
+  return text.slice(0, end);
+}
+
 /** For one turn: failures in a row are counted over its calls, and a reply that came through sets the count back to zero. */
-export function createModelRetry(options: { onRetry?: (info: ModelRetryInfo) => void } = {}): ModelRetry {
+export function createModelRetry(options: { onRetry?: (info: ModelRetryInfo) => void; /** The model wrote the same block over and over and was stopped; `again`: it is asked once more. */ onLoop?: (info: { block: string; copies: number; again: boolean }) => void } = {}): ModelRetry {
   let failures = 0;
   let lostMs = 0;
   return {
@@ -59,13 +71,14 @@ export function createModelRetry(options: { onRetry?: (info: ModelRetryInfo) => 
       const final = new Promise<ReplyLike>((resolve, reject) => { settle = resolve; fail = reject; });
       final.catch(() => undefined); // the loop reads the failure from the iteration
       const run = async function* (): AsyncGenerator<{ type: string }> {
-        let begun = false;
+        let begun = false; let looped: string | null = null;
         for (;;) {
-          let mayPass = false;
+          let mayPass = false; const stop = new AbortController();
           const startedAt = Date.now();
           const watched = (async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
             try {
-              const response = await fetchFn(input, init);
+              const signals = init?.signal ? AbortSignal.any([init.signal, stop.signal]) : stop.signal;
+              const response = await fetchFn(input, { ...init, signal: signals, ...(looped !== null && typeof init?.body === 'string' ? { body: withNote(init.body, loopNote(looped)) } : {}) });
               mayPass = response.ok || response.status >= 500 || PASSING_REFUSALS.has(response.status);
               return response;
             } catch (err) {
@@ -74,13 +87,31 @@ export function createModelRetry(options: { onRetry?: (info: ModelRetryInfo) => 
             }
           }) as typeof fetch;
           const stream = start(watched) as StreamLike;
-          let last: { type: string } | undefined;
+          let last: { type: string } | undefined; let tail = ''; let part = -1; let seen = 0; let loop: ReturnType<typeof loopAtEnd> = null; let partial: ReplyLike | undefined;
           for await (const event of stream) {
             if (event.type === 'done' || event.type === 'error') { last = event; break; }
             // The loop has the message of this call already; what follows fills it anew.
             if (event.type === 'start' && begun) continue;
             begun = true;
             yield event;
+            const e = event as { type: string; delta?: unknown; contentIndex?: number; partial?: ReplyLike }; partial = e.partial ?? partial;
+            if ((e.type !== 'text_delta' && e.type !== 'toolcall_delta') || typeof e.delta !== 'string') continue;
+            if (e.contentIndex !== part) { part = e.contentIndex ?? -1; tail = ''; seen = 0; }
+            tail = (tail + e.delta).slice(-LOOP_WATCH_CHARS); seen += e.delta.length;
+            if (seen < 500) continue; // not at every token
+            seen = 0; loop = loopAtEnd(tail); if (loop) break;
+          }
+          if (loop && !signal?.aborted) {
+            // The server is stopped too: a local model would write on to the end of its room.
+            stop.abort(new Error('the answer repeats itself')); void stream.result().catch(() => undefined);
+            const again = looped === null; options.onLoop?.({ block: loop.block.slice(0, 200), copies: loop.copies, again });
+            if (again) { looped = loop.block; continue; }
+            // Twice in a row: a text is taken as far as it made sense, a call that was never finished cannot be.
+            const held = (partial?.content ?? []).some((p) => p.type === 'toolCall');
+            const cut = { ...partial, ...(held ? { stopReason: 'error', errorMessage: 'the model began to repeat itself twice in a row while it was writing, so its answer was stopped' } : { stopReason: 'stop', content: (partial?.content ?? []).map((p) => (p.type === 'text' ? { ...p, text: onceOnly(String(p.text ?? ''), loop!.block) } : p)) }) };
+            const end: { type: string; [k: string]: unknown } = held ? { type: 'error', reason: 'error', error: cut } : { type: 'done', reason: 'stop', message: cut };
+            settle(cut); yield end;
+            return;
           }
           let reply = await stream.result();
           // A call the server could not read is the model's mistake: the model is told (unreadableCall.ts), the request is not sent again.
