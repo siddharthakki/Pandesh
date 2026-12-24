@@ -21,14 +21,25 @@ const OTHER_WAY = /\b(?:comfy\s?ui|image studio|ai[- ](?:generated|image|picture
 /** The person's own things or something to look up belong to it: then the words choose the tools as always. */
 const FROM_ELSEWHERE = /https?:\/\/|\b(?:look(?:ing)? up|search(?:ing)? (?:for|the)|google|download|from the (?:web|internet)|my (?:e-?mails?|inbox|calendar|contacts|tasks|notes|reminders|weather)|today'?s weather|weather (?:in|for|forecast)|send (?:it|this|them)|e-?mail (?:it|this|them) to|remind me|every (?:day|morning|week))\b/i;
 
-export interface Workbench { page: boolean; solid: boolean }
+/**
+ * Work on files the person names, in the folder that is open. What such a request tells about its files is no wish for a tool: "bank.csv is my
+ * bank statement and notes.txt are my slips and mails, find what was booked twice" brought the mailbox, the calendar and the web, 59 tools and
+ * 78,000 characters in every call, where another program has ten (match of 24 December 2026).
+ */
+const NAMED_FILE = /(?<![\w@/\\.-])[\p{L}\w][\p{L}\w-]*\.(?:csv|tsv|txt|md|json|jsonl|ya?ml|xml|log|ini|toml|sql|js|mjs|cjs|ts|tsx|jsx|py|rb|go|rs|java|cs|php|css|html?|sh|ps1|bat)(?![\w.])/iu;
+/** Said of the work itself, not of what stands in the files: another place, another program, a time to come. Then the words choose the tools as always. */
+const NEEDS_MORE = /\b(?:(?:in(?:to)?|on|from) (?:my|the|our) (?:calendar|inbox|mailbox|browser|printer|phone|second brain)|to my (?:phone|printer|browser|calendar)|(?:add|put) (?:it|this|that|them) (?:in|on|to) my\b|remember (?:that|this|it) for|remind (?:me|us)|notepad|ms paint|in paint|vs ?code|excel|powerpoint|(?:in|with|as an?) word|word (?:document|file)|outlook|pdfs?|docx?|xlsx?|pptx?|screenshots?|ports?|install\w*|schedul(?:e|ed task)s? (?:it|this|a|to)|(?:send|mail) (?:an? |the )?(?:e-?mail|mail|message) to|(?:draft|write|answer|reply to) (?:an? |the |my )?(?:e-?mail|mail)|ask (?:the )?(?:coding|research) agent|delegate|(?:find|check|look|search|read|compare)\b[^.?!]{0,40}\b(?:online|web|internet)|website|(?:current|latest) (?:price|rate|version|news)s?|news|skills?|bots?|n8n|ollama|(?:generate|make|draw|edit|crop|resize)\b[^.?!]{0,30}\b(?:picture|image|photo|video|logo|icon)s?)\b/i;
+
+export interface Workbench { page: boolean; solid: boolean; files?: boolean }
 /** What is needed on the table for this request; null when it is not such a work, or needs more than that. */
 export function workbenchFor(request: string): Workbench | null {
+  if (OTHER_WAY.test(request) || FROM_ELSEWHERE.test(request)) return null;
   const page = PAGE.test(request) && isDrawn(request); const solid = SOLID.test(request);
-  return (page || solid) && !OTHER_WAY.test(request) && !FROM_ELSEWHERE.test(request) ? { page, solid } : null;
+  if (page || solid) return { page, solid };
+  return NAMED_FILE.test(request) && !NEEDS_MORE.test(request) ? { page: PAGE.test(request), solid: false, files: true } : null;
 }
 
 const ALWAYS = new Set(['request_tools', 'calculate', 'update_task_outcome', 'update_plan', 'list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'open_local_file', 'move_file', 'copy_file', 'delete_file', 'run_checks', 'command_status', 'command_stop']);
 const FOR_PAGES = new Set(['verify_web_artifact', 'inspect_page']);
 /** Everything else can still be asked for with request_tools. */
-export const onWorkbench = (tool: string, bench: Workbench): boolean => ALWAYS.has(tool) || (bench.page && FOR_PAGES.has(tool)) || (bench.solid && tool.startsWith('blender_'));
+export const onWorkbench = (tool: string, bench: Workbench): boolean => ALWAYS.has(tool) || (bench.page && FOR_PAGES.has(tool)) || (bench.files === true && tool === 'request_search_permission') || (bench.solid && tool.startsWith('blender_'));
