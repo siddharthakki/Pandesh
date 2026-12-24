@@ -73,6 +73,7 @@ import { withThinkingLimit } from './thinkingLimit';
 import { measureBlend } from './blenderCapability';
 import { shownInBrowser } from './shownInBrowser';
 import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look, isDrawn, LOOKS_RULE } from './ownLook';
+import { momentsOf, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
 import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
@@ -9651,7 +9652,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // A drawing is opened in the isolated browser to be seen; one that belongs to a page is seen on the page.
       const drawing = pages.length ? undefined : picturesMade(selectedWorkspace!, startTime, toolCallsRecorded, DRAWING)[0];
       if (drawing) try { pages.push({ file: path.relative(selectedWorkspace!, drawing), screenshot: (await runWorkspacePageInspection({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, drawing), timeoutMs: 20_000, signal: signal ?? undefined })).screenshotPath }); } catch { /* no browser here: the drawing is not looked at */ }
-      const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), measure: (f, s) => measureBlend(f, s), signal: signal ?? undefined });
+      const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), measure: (f, s) => measureBlend(f, s),
+        // The last look only says how it ended; one picture is enough for that.
+        ...(eyes < 2 ? { moments: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, f), signal: s })) } : {}), signal: signal ?? undefined });
       if (!found) return null;
       eyes += 1; lastSeen = found;
       const faults = found.flatMap((l) => [...l.faults, ...(l.measured ?? [])]);

@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ImageInspector } from './localVisionInspector';
 import { succeeded, type Call } from './turnFacts';
+import { sheetQuestion, type Sheet } from './pageMoments';
 import { decodePng } from './visualTarget';
 
 export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[] }
@@ -98,7 +99,10 @@ export interface OwnLookInput {
   inspect: ImageInspector; signal?: AbortSignal;
   /** Measures a Blender scene; left out where no Blender is. */
   measure?: (file: string, signal?: AbortSignal) => Promise<{ not_whole?: string[]; loose?: string[] } | null>;
+  /** Drawn pages at several moments and behind their buttons (pageMoments.ts); left out where no browser is. */
+  moments?: (file: string, signal?: AbortSignal) => Promise<Sheet[]>;
 }
+const MOST_FAULTS = 9;
 
 /** Looks at the work of this turn. Null when there is nothing for the eye, or nobody here who can see. */
 export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null> {
@@ -108,13 +112,22 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
   const looks: Look[] = [];
   for (const s of shown) {
     if (input.signal?.aborted) break;
-    const r = await input.inspect({ path: s.picture, kind: 'own_work', onlyActive: true, question: lookQuestion(input.requestText, s.file), signal: input.signal });
-    if (!r.ok) continue;
-    let faults = faultsIn(r.text);
-    if (faults.length) {
-      const check = await input.inspect({ path: s.picture, kind: 'own_work_check', onlyActive: true, question: faults.map((f, i) => `${i + 1}. ${f.replace(/\s*->.*$/, '')}`).join('\n'), signal: input.signal });
-      if (check.ok) faults = faultsThatStand(faults, check.text);
+    const sheets = /\.html?$/i.test(s.file) && input.moments && isDrawn(input.requestText) ? await input.moments(s.file, input.signal).catch(() => []) : [];
+    const views = sheets.length ? sheets.map((sheet) => ({ picture: sheet.file, question: sheetQuestion(input.requestText, s.file, sheet), sheet })) : [{ picture: s.picture, question: lookQuestion(input.requestText, s.file), sheet: null }];
+    let faults: string[] = []; let answered = false;
+    for (const v of views) {
+      const r = await input.inspect({ path: v.picture, kind: 'own_work', onlyActive: true, question: v.question, signal: input.signal });
+      if (!r.ok) continue;
+      answered = true; let found = faultsIn(r.text);
+      if (found.length) {
+        const check = await input.inspect({ path: v.picture, kind: 'own_work_check', onlyActive: true, question: found.map((f, i) => `${i + 1}. ${v.sheet ? f.replace(/^(\d+)\s*[:.)]\s*/, 'In the picture with the yellow number $1: ') : f}`.replace(/\s*->.*$/, '')).join('\n'), signal: input.signal });
+        if (check.ok) found = faultsThatStand(found, check.text);
+      }
+      // The number of a sheet means nothing to the maker: the moment is named.
+      faults.push(...found.map((f) => { const m = /^(\d+)\s*[:.)]\s*(.+)$/s.exec(f); const at = m && v.sheet?.moments[Number(m[1]) - 1]; return at ? `${at.when}: ${m[2]}` : f; }));
     }
+    if (!answered) continue;
+    faults = faults.slice(0, MOST_FAULTS);
     const dim = dimPicture(s.picture);
     looks.push({ ...s, faults, ...(dim ? { measured: [dim] } : {}) });
   }

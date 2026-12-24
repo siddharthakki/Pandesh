@@ -128,6 +128,9 @@ const KEEP_3D = `(() => {
   }
 })()`;
 
+/** Runs before the page's own scripts: no box that waits for a click, and 3D pictures that can be read. */
+export const PAGE_GUARD = `${COUNT_EFFECTS};${KEEP_3D}`;
+
 /** Hash of what the user can see change: DOM, text, input values, title, canvases, and the effects above. Runs in the page. */
 const FINGERPRINT = `(() => {
   const h = (s) => { let x = 0; for (let i = 0; i < s.length; i++) x = (x * 31 + s.charCodeAt(i)) | 0; return x; };
@@ -597,7 +600,7 @@ export async function checkWebArtifact(input: {
       if (local) void cdp.send('Fetch.continueRequest', { requestId: p.requestId }, sessionId).catch(() => undefined);
       else { note(externalBlocked, url.slice(0, 200)); void cdp.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' }, sessionId).catch(() => undefined); }
     });
-    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `${COUNT_EFFECTS};${KEEP_3D}` }, sessionId);
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_GUARD }, sessionId);
     await cdp.send('Network.enable', {}, sessionId);
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
   });

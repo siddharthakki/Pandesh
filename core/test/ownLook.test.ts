@@ -62,6 +62,18 @@ describe('Pandesh looks at its own work', () => {
     for (const t of ['make me storm.html: an animated picture of a lighthouse', 'use blender to make a panda on the moon', 'zeichne mir eine Schnecke als snail.svg', 'build a 3d scene of a village', 'a comic with six panels']) expect(isDrawn(t), t).toBe(true);
     for (const t of ['write report.html with the sales per month', 'change the phone number on contact.html', 'put these prices into a table', 'write a letter to the landlord']) expect(isDrawn(t), t).toBe(false);
   });
+  it('a drawn page is looked at in its moments: the fault is told with the moment it belongs to', async () => {
+    const page = path.join(dir, 'pip.html'); fs.writeFileSync(page, '<p>x</p>'); const shot = put('.tmp/shot.png'); const sheet = put('.tmp/sheet.png');
+    const asked: any[] = []; const requestText = 'make me pip.html, a story with a drawn picture on every page';
+    const run = (text: string) => lookAtOwnWork({ requestText: text, root: dir, since: Date.now() - 60_000, calls: [call('write_file', {})], pages: [{ file: 'pip.html', screenshot: shot }],
+      moments: async () => [{ file: sheet, moments: [{ when: '1 s after opening', text: 'Hello' }, { when: 'after pressing "Fly"', text: 'The sleigh flies!' }] }],
+      inspect: (async (q: any) => { asked.push(q); return { ok: true, model: 'm', text: q.kind === 'own_work' ? '- 1: The moon is square -> a round moon\n- 2: The sleigh is cut off at the top -> show all of it' : '1. a round moon | contradicts\n2. a sleigh at the edge | agrees' }; }) as never });
+    const seen = await run(requestText);
+    expect(asked[0]).toMatchObject({ path: sheet, kind: 'own_work' }); expect(asked[0].question).toContain('2: after pressing "Fly". The page says: "The sleigh flies!"');
+    expect(asked[1].question).toBe('1. In the picture with the yellow number 1: The moon is square\n2. In the picture with the yellow number 2: The sleigh is cut off at the top');
+    expect(seen![0].faults).toEqual(['after pressing "Fly": The sleigh is cut off at the top -> show all of it']);
+    asked.length = 0; await run('make me pip.html, a page with our opening hours'); expect(asked[0].path).toBe(shot);
+  });
   it('a murky picture is told as measured, also when the look called it good; a night scene with light in it is not', async () => {
     const paint = (lit: number) => { const data = Buffer.alloc(200 * 100 * 4, 255); for (let i = 0; i < 20_000; i++) data.fill(i < 1_000 ? lit : 15, i * 4, i * 4 + 3); fs.writeFileSync(path.join(dir, 'cabin.png'), encodePng({ width: 200, height: 100, data })); };
     paint(80); const seen = await look('GOOD').run();
