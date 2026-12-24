@@ -101,7 +101,7 @@ export interface OwnLookInput {
   pages: ReadonlyArray<{ file: string; screenshot: string; /** What was measured on it (pageFit.ts). */ misfits?: readonly string[] }>;
   inspect: ImageInspector; signal?: AbortSignal;
   /** Measures a Blender scene; left out where no Blender is. */
-  measure?: (file: string, signal?: AbortSignal) => Promise<{ not_whole?: string[]; loose?: string[]; covered?: string[] } | null>;
+  measure?: (file: string, signal?: AbortSignal) => Promise<{ not_whole?: string[]; loose?: string[]; sunk?: string[]; covered?: string[] } | null>;
   /** Drawn pages at several moments and behind their buttons (pageMoments.ts); left out where no browser is. */
   moments?: (file: string, signal?: AbortSignal) => Promise<Sheet[]>;
 }
@@ -139,8 +139,8 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
   const m = scene ? await input.measure!(scene, input.signal) : null;
   const loose = (m?.loose ?? []).filter((l) => !AIRBORNE.test(l));
   // What is covered may belong inside another thing: it is told, and starts no round by itself.
-  const measured = m ? [...(m.not_whole ?? []), ...loose.map((l) => `${l}, touches nothing`), ...(m.covered ?? []).map((c) => `${c}, cannot be seen`)] : [];
-  if (measured.some((x) => UNSEEN.test(x)) || loose.length || (measured.length && looks[0].faults.length)) looks[0].measured = [...measured.sort((a, b) => Number(UNSEEN.test(b)) - Number(UNSEEN.test(a))).slice(0, 8), ...(looks[0].measured ?? [])];
+  const measured = m ? [...(m.not_whole ?? []), ...loose.map((l) => `${l}, touches nothing`), ...(m.sunk ?? []).map((x) => `${x}, partly inside it: transform with "on" lays it on the surface`), ...(m.covered ?? []).map((c) => `${c}, cannot be seen`)] : [];
+  if (measured.some((x) => UNSEEN.test(x)) || loose.length || m?.sunk?.length || (measured.length && looks[0].faults.length)) looks[0].measured = [...measured.sort((a, b) => Number(UNSEEN.test(b)) - Number(UNSEEN.test(a))).slice(0, 8), ...(looks[0].measured ?? [])];
   return looks.length ? looks : null;
 }
 

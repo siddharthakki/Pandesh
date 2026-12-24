@@ -436,6 +436,42 @@ def covered(s):
     # One tree behind another is a forest: a kind is named when none of it is seen.
     return [f"{n} (behind {b})" for k, v in hid.items() if len(v) == all_[k] for n, b in v[:2]]
 
+def sunk(s):
+    """Flat things, like a window, a door or a dot, that go partly into what they sit on: "Window (into Teapot)". Only the side that should be seen counts, so a stone lying in the ground is fine."""
+    from mathutils.bvhtree import BVHTree
+    bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get()
+    things = [o for o in s.objects if o.type == "MESH" and not o.hide_render and len(o.data.polygons)]
+    if len(things) > 250: return []
+    boxes = {o.name: box(o) for o in things}; trees = {}; said = []
+    size = lambda o: max(boxes[o.name][1][k] - boxes[o.name][0][k] for k in range(3))
+    def tree(o):
+        if o.name not in trees:
+            e = o.evaluated_get(dg); me = e.to_mesh()
+            trees[o.name] = BVHTree.FromPolygons([e.matrix_world @ v.co for v in me.vertices], [tuple(p.vertices) for p in me.polygons]); e.to_mesh_clear()
+        return trees[o.name]
+    for o in things:
+        ext = sorted((max(c[i] for c in o.bound_box) - min(c[i] for c in o.bound_box)) * abs(o.scale[i]) for i in range(3))
+        if ext[0] < 1e-4 or ext[0] > 0.5 * ext[1]: continue
+        a = boxes[o.name]; mid = Vector([(a[0][k] + a[1][k]) / 2 for k in range(3)])
+        for t in things:
+            b = boxes[t.name]
+            if t is o or size(t) < 1.5 * size(o) or min(b[1][k] - b[0][k] for k in range(3)) < 1e-3 or any(a[0][k] > b[1][k] or b[0][k] > a[1][k] for k in range(3)): continue
+            at, out_, _, _ = tree(t).find_nearest(mid)
+            if at is None: continue
+            if out_.dot(at - Vector([(b[0][k] + b[1][k]) / 2 for k in range(3)])) < 0: out_ = -out_
+            e = o.evaluated_get(dg); me = e.to_mesh(); rot = e.matrix_world.to_3x3().inverted_safe().transposed()
+            front = [e.matrix_world @ p.center for p in me.polygons if (rot @ p.normal).normalized().dot(out_) > 0.3]; e.to_mesh_clear()
+            # Few faces say little: the corners between a face and the middle are asked too.
+            if len(front) < 8: front = [mid + (c - mid) * f + out_ * ext[0] * 0.5 for c in [o.matrix_world @ Vector(c) for c in o.bound_box] for f in (0.3, 0.6, 0.9) if (c - mid).dot(out_) > 0]
+            if not front: continue
+            n = 0
+            for p in front[:: max(1, len(front) // 200)]:
+                near, way, _, _ = tree(t).find_nearest(p)
+                if near is not None and (p - near).dot(way) < -0.02 * ext[1]: n += 1
+            part = n / len(front[:: max(1, len(front) // 200)])
+            if part > 0.12: said.append(f"{o.name} (into {t.name})"); break
+    return said
+
 def loose_parts(s):
     """Groups of things that touch nothing else: "Lamp (0.40 away from Body)", the widest gap first. What stands on the ground touches the ground; what is far from everything, like a moon or a star, is meant to be there."""
     from mathutils.bvhtree import BVHTree
@@ -494,6 +530,8 @@ def seen_by_camera(s):
     except Exception: loose = []
     try: hid = covered(s) if s.camera else []
     except Exception: hid = []
+    try: loose = loose + [f"{t}, SUNK" for t in sunk(s)]
+    except Exception: pass
     return missing, loose, hid
 
 def op_render_still(a):
@@ -508,6 +546,8 @@ def op_render_still(a):
     missing, loose, hid = seen_by_camera(s)
     said = path
     if missing: said += f". NOT WHOLE IN THE PICTURE: {', '.join(missing[:12])}. Move the camera back or aim it so that what matters is seen"
+    deep = [t[:-6] for t in loose if t.endswith(", SUNK")]; loose = [t for t in loose if not t.endswith(", SUNK")]
+    if deep: said += f". SUNK, partly inside what it should sit on: {', '.join(deep[:12])}. {{op: transform, object, on}} lays each of them on the surface"
     if loose: said += f". HANGS IN THE AIR, touches nothing: {'; '.join(loose[:12])}. Right for smoke or a cloud; a part of something has to be moved or made bigger until it touches"
     if hid: said += f". CANNOT BE SEEN, something else is before it: {', '.join(hid[:12])}. Right for a part inside another; what was ordered has to be moved until it shows"
     return said
@@ -603,7 +643,7 @@ def inspect_scene():
         if o.parent: e["parent"] = o.parent.name
         objs.append(e)
     missing, loose, hid = seen_by_camera(s) if req.get("measure") else ([], [], [])
-    return {"objects": objs, "not_whole": missing[:12], "loose": loose[:12], "covered": hid[:12], "camera": s.camera.name if s.camera else None, "frame_start": s.frame_start, "frame_end": s.frame_end,
+    return {"objects": objs, "not_whole": missing[:12], "loose": [t for t in loose if not t.endswith(", SUNK")][:12], "sunk": [t[:-6] for t in loose if t.endswith(", SUNK")][:12], "covered": hid[:12], "camera": s.camera.name if s.camera else None, "frame_start": s.frame_start, "frame_end": s.frame_end,
             "fps": s.render.fps, "engine": s.render.engine, "resolution": [s.render.resolution_x, s.render.resolution_y],
             "file": bpy.data.filepath or None}
 
