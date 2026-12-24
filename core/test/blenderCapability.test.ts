@@ -53,6 +53,19 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
     expect((await run('blender_run', van(2))).output).not.toMatch(/HANGS IN THE AIR/);
   }, 240_000);
 
+  it('puts things on a surface, shades round things smooth, and says what is hidden (mushroom house, 2026-12-24)', async () => {
+    const r = await run('blender_run', { project: 'house.blend', ops: [{ op: 'add_object', kind: 'plane', name: 'Ground', size: 60 }, { op: 'add_object', kind: 'cylinder', name: 'Stem', size: 3, scale: [1, 1, 1.2], location: [0, 0, 1.8] }, { op: 'add_object', kind: 'sphere', name: 'Cap', size: 6, scale: [1, 1, 0.6], location: [0, 0, 4.4] },
+      ...[[-2, -2, 6], [0, -3, 6], [2, -2, 6], [1, -3, 4.6], [-1.6, -3, 4.8]].map((location, i) => ({ op: 'add_object', kind: 'sphere', name: `Dot_${i}`, size: 0.8, scale: [1, 1, 0.25], location, on: 'Cap' })),
+      { op: 'add_object', kind: 'cylinder', name: 'Window_L', size: 0.7, scale: [1, 1, 0.3], location: [-0.8, -3, 2.3], on: 'Stem' }, { op: 'add_object', kind: 'cube', name: 'Door', size: 1, scale: [0.9, 1.5, 0.2], location: [0.3, -3, 0.75], on: 'Stem' },
+      { op: 'add_object', kind: 'cube', name: 'Chest', size: 0.6, location: [0, 6, 0.3] },
+      { op: 'material', objects: ['Dot_0', 'Dot_1', 'Dot_2', 'Dot_3', 'Dot_4'], name: 'White', color: 'white' }, { op: 'material', object: 'Cap', color: 'red' }, { op: 'material', object: 'Window_L', color: 'orange', emission: 'orange' }, { op: 'material', object: 'Door', color: 'brown' },
+      { op: 'light', kind: 'sun', energy: 3, location: [-6, -8, 10], look_at: 'Cap' }, { op: 'camera', location: [0, -16, 3.6], look_at: [0, 0, 3] }, { op: 'render_settings', engine: 'eevee', width: 640, height: 360 }, { op: 'render_still', output: 'house.png' }] });
+    if (process.env.KEEP_HOUSE) fs.copyFileSync(path.join(ws, 'house.png'), process.env.KEEP_HOUSE);
+    expect(r.output).toMatch(/sphere Dot_3: [^\n]*, on Cap at \(/);
+    expect(r.output).not.toMatch(/HANGS IN THE AIR/); expect(r.output).toMatch(/CANNOT BE SEEN[^\n]*Chest \(behind (?:Stem|Door)\)/); expect(r.output).not.toMatch(/CANNOT BE SEEN[^\n]*(?:Dot|Window|Door \()/);
+    expect(r.status).toBe('succeeded');
+  }, 240_000);
+
   it('creates a textured object, changes it on a follow-up, animates and renders a preview, exports a GLB that reopens with its texture', async () => {
     // A texture picture in the folder (a 64x64 checker written by Blender itself).
     const tex = path.join(ws, 'checker.png');

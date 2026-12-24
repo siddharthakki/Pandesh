@@ -193,6 +193,10 @@ describe('the rules', () => {
     apps.after({ tool: 'operate_read', args: { app: 'notepad++' } }, 'window', { failed: false, stopped: false }); expect(apps.before(step)).not.toBeNull();
     const other = { tool: 'read_file', args: { filePath: 'x' } }; apps.after(other, 'not there', { failed: true, stopped: false });
     apps.after({ tool: 'operate_open_app', args: { app: 'notepad++' } }, 'Opened', { failed: false, stopped: false }); expect(apps.before(step)).toBeNull(); expect(apps.before(other)).not.toBeNull();
+    const tests = new CallMemory(); const check = { tool: 'run_checks', args: { command: 'node t.js' } };
+    for (let i = 0; i < 3; i++) tests.after(check, 'line 4 is wrong', { failed: false, stopped: false });
+    expect(tests.before(check)?.event).toBe('repeated_same_result_refused');
+    tests.after({ tool: 'write_file', args: { filePath: 't.js' } }, 'written', { failed: false, stopped: false }); expect(tests.before(check)).toBeNull();
     const memory = new CallMemory(); const call = { tool: 'a', args: { b: 1 } };
     memory.after(call, 'broken', { failed: true, stopped: false });
     expect([memory.before(call), memory.before(call), memory.before(call)].map((r) => r?.terminate)).toEqual([false, false, true]);

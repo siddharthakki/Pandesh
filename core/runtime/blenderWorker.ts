@@ -85,6 +85,29 @@ PRIMS = {
     "monkey": lambda s: bpy.ops.mesh.primitive_monkey_add(size=s),
 }
 
+ROUND = ("sphere", "uv_sphere", "ico_sphere", "torus", "monkey", "cylinder", "cone")
+
+def smooth_round(o):
+    """Round things look round: their curved faces are shaded smooth, the flat ends of a cylinder or a cone stay flat. Mushroom house of 24 December 2026: the big cap showed every one of its 1,000 faces."""
+    for p in o.data.polygons: p.use_smooth = len(p.vertices) <= 4
+
+def put_on(o, a):
+    """Puts a thing on the surface of another: the point of that surface nearest to its location, its z axis pointing straight out. Dots on a mushroom cap stood off in the air and windows sank into the wall when each place was worked out by hand."""
+    from mathutils.bvhtree import BVHTree
+    t = obj(a["on"])
+    if t is o or t.type != "MESH": raise ValueError(f"\"on\" needs another mesh object, not {t.name}")
+    bpy.context.view_layer.update()
+    e = t.evaluated_get(bpy.context.evaluated_depsgraph_get()); me = e.to_mesh()
+    tree = BVHTree.FromPolygons([e.matrix_world @ v.co for v in me.vertices], [tuple(p.vertices) for p in me.polygons]); e.to_mesh_clear()
+    at, out_, _, _ = tree.find_nearest(o.location)
+    if at is None: raise ValueError(f"{t.name} has no surface to put {o.name} on")
+    # The faces of a scaled or mirrored thing may be wound the other way round: out is away from its middle.
+    lo, hi = box(t); mid = Vector([(lo[i] + hi[i]) / 2 for i in range(3)])
+    if out_.dot(at - mid) < 0: out_ = -out_
+    o.location = at + out_ * float(a.get("lift", 0) or 0)
+    if a.get("rotation") is None: o.rotation_euler = out_.to_track_quat("Z", "Y").to_euler()
+    return f", on {t.name} at ({at.x:.2f}, {at.y:.2f}, {at.z:.2f})"
+
 def box(o):
     """The space an object takes in the world: (lowest corner, highest corner)."""
     pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
@@ -108,6 +131,7 @@ def op_add_object(a):
     elif kind in PRIMS:
         PRIMS[kind](size)
         o = bpy.context.active_object
+        if kind in ROUND: smooth_round(o)
     elif kind in ("empty", "pivot", "null"):
         o = bpy.data.objects.new(str(a.get("name") or "Empty"), None); bpy.context.collection.objects.link(o)
     else:
@@ -119,7 +143,8 @@ def op_add_object(a):
     if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
     if a.get("scale") is not None:
         sc = a["scale"]; o.scale = vec([sc, sc, sc] if isinstance(sc, (int, float)) else sc, (1, 1, 1))
-    return f"{kind} {o.name}{measured(o)}"
+    where = put_on(o, a) if a.get("on") else ""
+    return f"{kind} {o.name}{measured(o)}{where}"
 
 def model_pivot():
     """One empty at the base centre of all meshes, every mesh parented to it (world positions kept): "the whole model"."""
@@ -146,7 +171,8 @@ def op_transform(a):
     if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
     if a.get("scale") is not None:
         sc = a["scale"]; o.scale = vec([sc, sc, sc] if isinstance(sc, (int, float)) else sc, (1, 1, 1))
-    return f"{o.name}{measured(o)}"
+    where = put_on(o, a) if a.get("on") else ""
+    return f"{o.name}{measured(o)}{where}"
 
 def op_delete(a):
     n = a.get("object") or a.get("name")
@@ -168,7 +194,7 @@ def op_duplicate(a):
     bpy.context.collection.objects.link(o)
     o.name = str(a.get("name") or src.name + ".copy")
     if a.get("location") is not None: o.location = vec(a["location"])
-    return o.name
+    return f"{o.name}{put_on(o, a)}" if a.get("on") else o.name
 
 MODS = {"bevel": "BEVEL", "subdivision": "SUBSURF", "subdivide": "SUBSURF", "array": "ARRAY", "decimate": "DECIMATE",
         "solidify": "SOLIDIFY", "mirror": "MIRROR", "wireframe": "WIREFRAME", "smooth": "SMOOTH", "displace": "DISPLACE"}
@@ -362,6 +388,40 @@ def cut_off(s):
     out_ = of([t.split(" (")[0] for t in said]); all_ = of([o.name for o in s.objects if not o.hide_render])
     return [t for t in said if all_.get(kind(t.split(" (")[0]), 0) < 4 or out_[kind(t.split(" (")[0])] == all_[kind(t.split(" (")[0])]]
 
+def covered(s):
+    """What stands in the picture and yet cannot be seen, because something else is before it: "Window (behind Cap)"."""
+    from bpy_extras.object_utils import world_to_camera_view
+    bpy.context.view_layer.update(); dg = bpy.context.evaluated_depsgraph_get(); cam = s.camera.matrix_world.translation.copy()
+    things = [o for o in s.objects if o.type == "MESH" and not o.hide_render and len(o.data.polygons)]
+    if s.camera.data.type != "PERSP" or len(things) > 250: return []
+    def glass(o):
+        for m in o.data.materials:
+            b = next((n for n in m.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if m and m.use_nodes else None
+            if b and (b.inputs["Alpha"].default_value < 0.95 or b.inputs["Transmission Weight"].default_value > 0.3): return True
+        return False
+    clear = {o.name for o in things if glass(o)}
+    kind = lambda n: n.rstrip("0123456789._- "); hid = {}; all_ = {}
+    for o in things:
+        e = o.evaluated_get(dg); me = e.to_mesh(); pts = [e.matrix_world @ p.center for p in me.polygons]; e.to_mesh_clear()
+        pts = pts[:: max(1, len(pts) // 60)]; by = {}; seen = tried = 0
+        for p in pts:
+            v = world_to_camera_view(s, s.camera, p)
+            if v.z <= 0 or not (0 <= v.x <= 1 and 0 <= v.y <= 1): continue
+            tried += 1; way = p - cam; far = way.length; way.normalize(); start = cam; left = far; first = None
+            for _ in range(8):
+                hit, at, _n, _i, who, _m = s.ray_cast(dg, start, way, distance=left)
+                if not hit or who.name == o.name or (at - cam).length >= far * 0.999: break
+                if who.name not in clear: first = who.name; break
+                start = at + way * 1e-3; left = far - (start - cam).length
+                if left <= 0: break
+            if first is None: seen += 1; break
+            by[first] = by.get(first, 0) + 1
+        if tried < 3: continue
+        all_[kind(o.name)] = all_.get(kind(o.name), 0) + 1
+        if not seen and by: hid.setdefault(kind(o.name), []).append((o.name, max(by, key=by.get)))
+    # One tree behind another is a forest: a kind is named when none of it is seen.
+    return [f"{n} (behind {b})" for k, v in hid.items() if len(v) == all_[k] for n, b in v[:2]]
+
 def loose_parts(s):
     """Groups of things that touch nothing else: "Lamp (0.40 away from Body)", the widest gap first. What stands on the ground touches the ground; what is far from everything, like a moon or a star, is meant to be there."""
     from mathutils.bvhtree import BVHTree
@@ -418,7 +478,9 @@ def seen_by_camera(s):
     except Exception: missing = []
     try: loose = loose_parts(s)
     except Exception: loose = []
-    return missing, loose
+    try: hid = covered(s) if s.camera else []
+    except Exception: hid = []
+    return missing, loose, hid
 
 def op_render_still(a):
     s = bpy.context.scene
@@ -429,10 +491,11 @@ def op_render_still(a):
     s.render.image_settings.file_format = "PNG"; s.render.filepath = path
     bpy.ops.render.render(write_still=True)
     out["files"][path] = image_stats(path)
-    missing, loose = seen_by_camera(s)
+    missing, loose, hid = seen_by_camera(s)
     said = path
     if missing: said += f". NOT WHOLE IN THE PICTURE: {', '.join(missing[:12])}. Move the camera back or aim it so that what matters is seen"
     if loose: said += f". HANGS IN THE AIR, touches nothing: {'; '.join(loose[:12])}. Right for smoke or a cloud; a part of something has to be moved or made bigger until it touches"
+    if hid: said += f". CANNOT BE SEEN, something else is before it: {', '.join(hid[:12])}. Right for a part inside another; what was ordered has to be moved until it shows"
     return said
 
 def op_render_animation(a):
@@ -518,8 +581,8 @@ def inspect_scene():
         if o.constraints: e["constraints"] = [c.type for c in o.constraints]
         if o.parent: e["parent"] = o.parent.name
         objs.append(e)
-    missing, loose = seen_by_camera(s) if req.get("measure") else ([], [])
-    return {"objects": objs, "not_whole": missing[:12], "loose": loose[:12], "camera": s.camera.name if s.camera else None, "frame_start": s.frame_start, "frame_end": s.frame_end,
+    missing, loose, hid = seen_by_camera(s) if req.get("measure") else ([], [], [])
+    return {"objects": objs, "not_whole": missing[:12], "loose": loose[:12], "covered": hid[:12], "camera": s.camera.name if s.camera else None, "frame_start": s.frame_start, "frame_end": s.frame_end,
             "fps": s.render.fps, "engine": s.render.engine, "resolution": [s.render.resolution_x, s.render.resolution_y],
             "file": bpy.data.filepath or None}
 

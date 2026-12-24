@@ -16,6 +16,7 @@
  */
 import * as fs from 'node:fs';
 import { brokenValues, READ_VALUES, type BrokenValue } from './pageValues';
+import { fitLine, READ_FIT } from './pageFit';
 import { hardToReadLine, READ_TEXTS, unreadableTexts, type TextOnPage, type UnreadableText } from './pageContrast';
 import * as path from 'node:path';
 import {
@@ -82,6 +83,9 @@ export interface WebArtifactReport {
   unreadable?: UnreadableText[];
   /** NaN, undefined and the like where a value belongs (pageValues.ts). The page does not do what it is for. */
   brokenValues?: BrokenValue[];
+  /** What does not fit in the window (pageFit.ts). Named, but no reason to call a working page broken. */
+  misfits?: string[];
+  window?: { width: number; height: number };
   screenshotPath?: string;
   pageTextSample: string;
 }
@@ -458,6 +462,8 @@ export async function checkWebArtifact(input: {
     // Once as it opens and once after everything was tried: a game shows its end screen only then.
     const texts = async () => (await evaluate(cdp, sessionId, READ_TEXTS).catch(() => [])) as TextOnPage[];
     const textsSeen = await texts();
+    const fit = async () => { const m = await evaluate(cdp, sessionId, READ_FIT).catch(() => []); return Array.isArray(m) ? m.map(String) : []; };
+    const misfits = await fit();
     const values = async () => (await evaluate(cdp, sessionId, READ_VALUES).catch(() => [])) as BrokenValue[];
     const valuesSeen = await values();
     const listens = await inputListeners(cdp, sessionId);
@@ -515,6 +521,7 @@ export async function checkWebArtifact(input: {
     const quietControls = idle.filter((c) => QUIET_OK.test(c.name)).map((c) => c.name);
 
     textsSeen.push(...await texts());
+    misfits.push(...(await fit()).filter((m) => !misfits.includes(m)));
 
     // Keyboard: only judged when the page has key handlers and is otherwise still.
     phase = 'while reloading';
@@ -571,6 +578,8 @@ export async function checkWebArtifact(input: {
       elements,
       checks,
       unreadable: unreadableTexts(textsSeen),
+      misfits: misfits.slice(0, 8),
+      window: { width: Math.min(Math.max(Number(input.viewportWidth) || 1280, 320), 1920), height: Math.min(Math.max(Number(input.viewportHeight) || 800, 480), 1200) },
       brokenValues: brokenValues(valuesSeen),
       ...(screenshotPath ? { screenshotPath } : {}),
       pageTextSample,
@@ -648,6 +657,7 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
   lines.push(r.loadErrors.length ? `- Errors (each one fails the build): ${r.loadErrors.join(' | ')}` : '- No errors while loading or using it.');
   if (r.brokenValues?.length) lines.push(`- Shows a value that could not be worked out (this fails the build): ${r.brokenValues.map((v) => `${v.selector} shows "${v.text}"`).join('; ')}`);
   if (r.unreadable?.length) lines.push(hardToReadLine(r.unreadable));
+  if (r.misfits?.length) lines.push(fitLine(r.misfits, r.window?.width ?? 1280, r.window?.height ?? 800));
   if (r.controlsTried) {
     lines.push(r.deadControls.length
       ? `- Warning — controls that changed nothing visible when clicked: ${r.deadControls.map((n) => `"${n}"`).join(', ')} (${r.controlsTried - r.deadControls.length - r.quietControls.length}/${r.controlsTried} did). Fine only if they act elsewhere (download, clipboard).`

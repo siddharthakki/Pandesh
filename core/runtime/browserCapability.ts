@@ -181,7 +181,7 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
                   description: 'Semantic locator: role/name, label, visible text, or css.',
                 },
                 value: { type: 'string' },
-                ms: { type: 'number' },
+                ms: { type: 'number', description: 'How long to wait, in milliseconds, 30000 at most.' },
               },
             },
           },

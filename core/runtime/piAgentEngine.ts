@@ -71,6 +71,7 @@ import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from '.
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
 import { withThinkingLimit } from './thinkingLimit';
 import { measureBlend } from './blenderCapability';
+import { misfitsIn } from './pageFit';
 import { shownInBrowser } from './shownInBrowser';
 import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, LOOKS_RULE } from './ownLook';
 import { momentsOf, writeSheets } from './pageMoments';
@@ -131,7 +132,7 @@ import { registerArtifact } from '../domain/artifacts';
 import { listAttachmentsByMessageForConversation } from '../domain/attachments';
 import { finalPath as attachmentFinalPath } from '../attachments/storage';
 import { restOfWorkbook } from '../attachments/spreadsheetText';
-import { readFileTextForModel } from './readFileText';
+import { isPictureFile, readFileTextForModel } from './readFileText';
 import { isCredentialFilePath, redactSecrets as redactCredentialShapes } from '../platform/credentialStore';
 import { createResearchEvidenceRunner } from './researchCapability';
 import { isBlockedPage, linksFromToolError, pickPricePage } from './priceLookup';
@@ -4959,6 +4960,12 @@ export class PiAgentEngine implements EngineAdapter {
               };
             }
 
+            // A picture has no lines to read. Arena, 2026-12-24: the screenshot of its own page came back as "\u2030PNG" and 2,089 lines of noise.
+            if (isPictureFile(full)) {
+              const eye = cloudTarget ? null : await (ctx.inspectImage ?? createLocalVisionInspector())({ path: full, kind: 'image', onlyActive: true, signal: signal ?? undefined, question: `What does this picture show? It is needed for: ${(ctx.currentMessage ?? requestText).trim().slice(0, 1_000)}\nName what is there, where it stands, texts and numbers, and anything that looks wrong or cut off.` });
+              return { content: [{ type: 'text', text: eye?.ok ? `${path.basename(full)} is a picture (${stat.size} bytes). Looked at by the local model, it shows:\n${eye.text}` : `${path.basename(full)} is a picture (${stat.size} bytes), not a text, and no local model here could look at it${eye && !eye.ok ? ` (${eye.reason})` : ''}. Do not describe it as if you had seen it.` }], ...(eye?.ok ? {} : { isError: true }) };
+            }
+
             const onDisk = diskState(full);
             const text = await readFileTextForModel(full, stat.size);
             const lines = text.split(/\r?\n/);
@@ -9648,10 +9655,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const seen = async (now: TurnNow) => {
       const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt || !didRealWork()) return null;
       eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime);
-      const pages = now.pages.flatMap((p) => { const shot = p.report?.screenshotPath ?? /^- Screenshot: (.+\.png)\s*$/m.exec(p.text)?.[1]; return p.file && shot ? [{ file: p.file, screenshot: shot }] : []; });
+      const pages = now.pages.flatMap((p) => { const shot = p.report?.screenshotPath ?? /^- Screenshot: (.+\.png)\s*$/m.exec(p.text)?.[1]; return p.file && shot ? [{ file: p.file, screenshot: shot, misfits: p.report?.misfits ?? misfitsIn(p.text) }] : []; });
       // A drawing is opened in the isolated browser to be seen; one that belongs to a page is seen on the page.
       const drawing = pages.length ? undefined : picturesMade(selectedWorkspace!, startTime, toolCallsRecorded, DRAWING)[0];
-      if (drawing) try { pages.push({ file: path.relative(selectedWorkspace!, drawing), screenshot: (await runWorkspacePageInspection({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, drawing), timeoutMs: 20_000, signal: signal ?? undefined })).screenshotPath }); } catch { /* no browser here: the drawing is not looked at */ }
+      if (drawing) try { pages.push({ file: path.relative(selectedWorkspace!, drawing), screenshot: (await runWorkspacePageInspection({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, drawing), timeoutMs: 20_000, signal: signal ?? undefined })).screenshotPath, misfits: [] }); } catch { /* no browser here: the drawing is not looked at */ }
       const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), measure: (f, s) => measureBlend(f, s),
         // The last look only says how it ended; one picture is enough for that.
         ...(!last ? { moments: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, f), signal: s })) } : {}), signal: signal ?? undefined });
@@ -10261,7 +10268,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // The sentences of the reply against these records, one row after the other (wordChecks.ts).
       const fitted = await fitReply(finalReply, {
         requestText, asked: [requestText, ctx.currentMessage ?? '', askedPrompt], calls: toolCallsRecorded, textOnly: chatTextOnlyRequest, files: proof,
-        outward: { proved: leftThisPc, asked: aboutSending([requestText, ctx.currentMessage ?? '']), attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
+        outward: { proved: leftThisPc, asked: aboutSending([requestText, ctx.currentMessage ?? '']), attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), commands: toolCallsRecorded.filter((t) => t.tool === 'run_checks' && t.status === 'completed').map((t) => String((t.args as { command?: unknown } | undefined)?.command ?? '')), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
         workbooks: workbooksMade(),
         tools: succeeded,
         actions: { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope },

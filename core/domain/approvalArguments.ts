@@ -7,6 +7,8 @@ import * as crypto from 'node:crypto';
  * the full arguments, never the projected summary text. */
 
 export const APPROVAL_INLINE_ARGUMENT_MAX_BYTES = 512;
+/** All arguments of a call together in the summary (its whole is held under 8 KiB, with the names, the policy and the digest beside them). */
+export const APPROVAL_INLINE_TOTAL_MAX_BYTES = 5 * 1024;
 export const MAX_APPROVAL_ACTION_ARGUMENTS_BYTES = 3 * 1024 * 1024;
 export const BULK_ARGUMENT_FIELDS = {
   propose_file_change: ['content'],
@@ -55,7 +57,6 @@ export function projectApprovalArguments(
   args: Record<string, unknown>,
 ): { projected: Record<string, unknown>; projectedAny: boolean } {
   const fields = bulkFieldsFor(toolName);
-  if (fields.length === 0) return { projected: args, projectedAny: false };
   let projected: Record<string, unknown> | undefined;
   for (const field of fields) {
     const raw = args[field];
@@ -69,12 +70,21 @@ export function projectApprovalArguments(
       $sha256: crypto.createHash('sha256').update(value, 'utf8').digest('hex'),
     } satisfies ProjectedBulkValue;
   }
+  // Any tool can be given a long list or text (24 December 2026: 79 parts of a Blender scene in one call, refused with "approval summary
+  // exceeds 8192 bytes" before a card was shown). The longest go first, until the rest fits.
+  while (Buffer.byteLength(JSON.stringify(projected ?? args) ?? '', 'utf8') > APPROVAL_INLINE_TOTAL_MAX_BYTES) {
+    const sizes = Object.entries(projected ?? args).filter(([, v]) => v !== undefined && !isProjectedBulkValue(v)).map(([k, v]) => ({ k, value: typeof v === 'string' ? v : canonicalJson(v) }))
+      .map((x) => ({ ...x, bytes: Buffer.byteLength(x.value, 'utf8') })).filter((x) => x.bytes > APPROVAL_INLINE_ARGUMENT_MAX_BYTES).sort((a, b) => b.bytes - a.bytes);
+    if (!sizes.length) break;
+    projected ??= { ...args };
+    projected[sizes[0].k] = { $bytes: sizes[0].bytes, $sha256: crypto.createHash('sha256').update(sizes[0].value, 'utf8').digest('hex') } satisfies ProjectedBulkValue;
+  }
   return projected
     ? { projected, projectedAny: true }
     : { projected: args, projectedAny: false };
 }
 
-/** True when any bulk field already holds a projected value. */
-export function hasProjectedBulkValue(toolName: string, args: Record<string, unknown>): boolean {
-  return bulkFieldsFor(toolName).some((field) => isProjectedBulkValue(args[field]));
+/** True when any field already holds a projected value. */
+export function hasProjectedBulkValue(_toolName: string, args: Record<string, unknown>): boolean {
+  return Object.values(args).some(isProjectedBulkValue);
 }
