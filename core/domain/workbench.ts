@@ -221,16 +221,25 @@ function hasPendingCapabilityApproval(db: CoreDatabase, conversationId: string):
   return Boolean(row);
 }
 
+/** The last thing said in a conversation. Only that one message is read: the rail read every message of 200 conversations for it and held
+ * the whole Core for 2 to 3 seconds each time (log of 23 December 2026). */
+function lastSpoken(db: CoreDatabase, conversationId: string): ConversationMessageRecord | null {
+  const own = db.get<{ seq: number }>("SELECT seq FROM conversation_messages WHERE conversationId = ? AND role IN ('user','assistant') ORDER BY seq DESC LIMIT 1", [conversationId]);
+  if (own) return listMessages(db, conversationId, { afterSeq: Number(own.seq) - 1, limit: 1 })[0] ?? null;
+  // A new branch has no message of its own yet: the last one it took over.
+  if (!db.get('SELECT 1 FROM conversation_branches WHERE conversationId = ? LIMIT 1', [conversationId])) return null;
+  return listMessages(db, conversationId, { limit: 2000 }).reverse().find((message) => message.role === 'user' || message.role === 'assistant') ?? null;
+}
+
 /** Bounded by `listConversations`'s own MAX_PAGE_SIZE (200) — one extra
- * messages+attempt lookup per row is acceptable at rail scale. Not a pattern
+ * message+attempt lookup per row is acceptable at rail scale. Not a pattern
  * to reuse for anything unbounded. */
 export function listConversationRail(
   db: CoreDatabase,
   filter: ListConversationsFilter & { mode?: ConversationMode } = {},
 ): ConversationRailEntry[] {
   return listConversations(db, filter).map((conversation): ConversationRailEntry => {
-    const messages = listMessages(db, conversation.id, { limit: 2000 });
-    const last = [...messages].reverse().find(message => message.role === 'user' || message.role === 'assistant') ?? null;
+    const last = lastSpoken(db, conversation.id);
     const repository = conversation.repositoryId
       ? db.get<{ name: string }>('SELECT name FROM repositories WHERE id = ?', [conversation.repositoryId])
       : null;

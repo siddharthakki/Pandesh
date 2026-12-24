@@ -14,7 +14,7 @@ import {
   unarchiveConversation,
   unpinConversation,
 } from '../domain/conversations';
-import { listConversationRail } from '../domain/workbench';
+import { branchConversation, listConversationRail } from '../domain/workbench';
 import { submitRequest } from '../domain/submission';
 import { transitionAttempt } from '../domain/attempts';
 import { createProject } from '../domain/projects';
@@ -159,6 +159,19 @@ describe('Jarvis Conversations rail Checkpoint 1 — pin/rename/archive mutation
     const rail = listConversationRail(db);
     expect(rail.map((entry) => entry.id)).toContain(conversation.id);
     expect(rail.find((entry) => entry.id === conversation.id)?.archivedAt).toBeNull();
+  });
+
+  it('previews the last thing said, and in a new branch the last one it took over', () => {
+    const parent = createConversation(db, { mode: 'baat_kar', actor: 'test' });
+    const first = appendMessage(db, parent.id, { role: 'user', content: 'the first words', actor: 'test' });
+    appendMessage(db, parent.id, { role: 'assistant', content: 'the last words', actor: 'test' });
+    appendMessage(db, parent.id, { role: 'system', content: 'not spoken', actor: 'test' });
+    const branch = branchConversation(db, { parentConversationId: parent.id, branchPointMessageId: first.id, actor: 'test' });
+    const empty = createConversation(db, { mode: 'baat_kar', actor: 'test' });
+    const preview = (id: string) => listConversationRail(db).find((entry) => entry.id === id)?.preview;
+    expect([preview(parent.id), preview(branch.id), preview(empty.id)]).toEqual(['the last words', 'the first words', null]);
+    appendMessage(db, branch.id, { role: 'user', content: 'its own words', actor: 'test' });
+    expect(preview(branch.id)).toBe('its own words');
   });
 
   it('unarchiving a conversation that is not archived throws invalid_transition', () => {

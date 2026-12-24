@@ -90,10 +90,21 @@ export class MailIndex {
     if (!enabled) this.forget(storeId);
     this.activity(enabled ? 'authorize' : 'revoke', storeId, true, enabled ? 'read-only access granted' : 'access revoked, index removed');
   }
+  /**
+   * Where the search index holds these mails. Its msgId column has no index, so each DELETE by msgId read all of it: 25 ms for one mail,
+   * five to seven seconds of a frozen Core for a page of 200 (log of 23 December 2026). Now it is read once per page.
+   */
+  private ftsRows(ids: Iterable<string>): Map<string, number[]> {
+    const wanted = new Map([...ids].map((id) => [id, [] as number[]])); if (!wanted.size) return wanted;
+    for (const r of this.db.all<{ rowid: number; msgId: string }>('SELECT rowid, msgId FROM mail_fts')) wanted.get(r.msgId)?.push(r.rowid);
+    return wanted;
+  }
+  private dropFts(rows: number[] | undefined): void { for (const rowid of rows ?? []) this.db.run('DELETE FROM mail_fts WHERE rowid = ?', [rowid]); }
+
   forget(storeId?: string): number {
     const ids = this.db.all<{ id: string }>(storeId ? 'SELECT id FROM mail_messages WHERE storeId = ?' : 'SELECT id FROM mail_messages', storeId ? [storeId] : []);
     this.db.transaction(() => {
-      for (const { id } of ids) this.db.run('DELETE FROM mail_fts WHERE msgId = ?', [id]);
+      for (const rows of this.ftsRows(ids.map((i) => i.id)).values()) this.dropFts(rows);
       this.db.run(storeId ? 'DELETE FROM mail_messages WHERE storeId = ?' : 'DELETE FROM mail_messages', storeId ? [storeId] : []);
       this.db.run(storeId ? 'UPDATE mail_accounts SET watermark = NULL, lastReconcileAt = NULL WHERE storeId = ?' : 'UPDATE mail_accounts SET watermark = NULL, lastReconcileAt = NULL', storeId ? [storeId] : []);
       this.db.run(storeId ? 'DELETE FROM mail_coverage WHERE storeId = ?' : 'DELETE FROM mail_coverage', storeId ? [storeId] : []);
@@ -104,21 +115,26 @@ export class MailIndex {
 
   // ── sync ────────────────────────────────────────────────────────────────────────────────────
 
-  private upsert(storeId: string, folder: string, m: OutlookMessage, gen: number, bodyChars: number): void {
+  private keyOf(storeId: string, m: OutlookMessage): { id: string; dedupeKey: string } {
     const dedupeKey = m.internetMessageId ? m.internetMessageId.toLowerCase() : `h:${sha(`${m.fromAddress}|${m.subject}|${m.received}`)}`;
-    const id = `mail_${sha(`${storeId}|${dedupeKey}`).slice(0, 24)}`;
+    return { id: `mail_${sha(`${storeId}|${dedupeKey}`).slice(0, 24)}`, dedupeKey };
+  }
+
+  private upsert(storeId: string, folder: string, m: OutlookMessage, gen: number, bodyChars: number, fts: Map<string, number[]>): void {
+    const { id, dedupeKey } = this.keyOf(storeId, m);
     const received = new Date(m.received).toISOString();
     const body = (m.body ?? '').slice(0, bodyChars);
     const reading = readMessage({ subject: m.subject, fromName: m.fromName, fromAddress: m.fromAddress, body, received, bulkHint: m.bulkHint });
-    const had = this.db.get<{ id: string }>('SELECT id FROM mail_messages WHERE id = ?', [id]);
     this.db.run(
       `INSERT INTO mail_messages (id, storeId, folder, entryId, dedupeKey, conversationId, subject, fromName, fromAddress, toText, received, unread, attachments, body, category, facts, seenGen, indexedAt)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET folder = excluded.folder, entryId = excluded.entryId, unread = excluded.unread, attachments = excluded.attachments, seenGen = excluded.seenGen,
          body = CASE WHEN length(excluded.body) > 0 THEN excluded.body ELSE mail_messages.body END, category = excluded.category, facts = excluded.facts`,
       [id, storeId, folder, m.entryId, dedupeKey, m.conversationId || null, m.subject, m.fromName, m.fromAddress, m.to, received, m.unread ? 1 : 0, m.attachments, body, reading.category, JSON.stringify(reading.facts), gen, this.now().toISOString()]);
-    if (had) this.db.run('DELETE FROM mail_fts WHERE msgId = ?', [id]);
-    this.db.run('INSERT INTO mail_fts (subject, sender, body, msgId) VALUES (?, ?, ?, ?)', [m.subject, `${m.fromName} ${m.fromAddress}`, body, id]);
+    this.dropFts(fts.get(id));
+    const added = this.db.run('INSERT INTO mail_fts (subject, sender, body, msgId) VALUES (?, ?, ?, ?)', [m.subject, `${m.fromName} ${m.fromAddress}`, body, id]);
+    // The same mail twice on one page replaces its own entry.
+    fts.set(id, [Number(added.lastInsertRowid)]);
   }
 
   // ── coverage ────────────────────────────────────────────────────────────────────────────────
@@ -142,7 +158,7 @@ export class MailIndex {
   }
 
   private dropIds(ids: Array<{ id: string }>): number {
-    this.db.transaction(() => { for (const { id } of ids) { this.db.run('DELETE FROM mail_fts WHERE msgId = ?', [id]); this.db.run('DELETE FROM mail_messages WHERE id = ?', [id]); } });
+    if (ids.length) this.db.transaction(() => { const fts = this.ftsRows(ids.map((i) => i.id)); for (const { id } of ids) { this.dropFts(fts.get(id)); this.db.run('DELETE FROM mail_messages WHERE id = ?', [id]); } });
     return ids.length;
   }
 
@@ -155,7 +171,7 @@ export class MailIndex {
     let read = 0; let offset = 0; let oldest: string | null = null; let newest: string | null = null; let complete = true;
     while (read < p.budget) {
       const page = await this.connector.list({ storeId, folder: '@inbox', sinceIso: p.sinceIso, beforeIso: p.beforeIso, limit: Math.min(200, p.budget - read), offset, bodyChars: s.bodyChars }, signal);
-      this.db.transaction(() => { for (const m of page.messages) this.upsert(storeId, '@inbox', m, gen, s.bodyChars); });
+      if (page.messages.length) this.db.transaction(() => { const fts = this.ftsRows(page.messages.map((m) => this.keyOf(storeId, m).id)); for (const m of page.messages) this.upsert(storeId, '@inbox', m, gen, s.bodyChars, fts); });
       for (const m of page.messages) { const iso = new Date(m.received).toISOString(); if (!oldest || iso < oldest) oldest = iso; if (!newest || iso > newest) newest = iso; }
       read += page.messages.length; offset += page.messages.length;
       if (!page.hasMore || page.messages.length === 0) return { read, oldest, newest, complete };

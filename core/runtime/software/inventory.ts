@@ -363,18 +363,18 @@ async function collectOllama(c: Ctx): Promise<Collected> {
   return { items: (d.models ?? []).map((m) => ({ id: `ollama:${m.name}`, kind: 'model' as const, name: m.name, version: m.digest ? m.digest.slice(0, 12) : null, installMethod: 'ollama' as const, installPath: null, packageId: m.name, upstream: null, source: 'Ollama (local)', details: { size: m.size ?? null, parameters: m.details?.parameter_size ?? null, quantization: m.details?.quantization_level ?? null, modified: m.modified_at ?? null } })) };
 }
 
-/** Git repositories under the scan roots (depth ≤ 3, skipping dependency folders). */
-export function findRepositories(roots: string[], maxDepth = 3): string[] {
+/** Git repositories under the scan roots (depth ≤ 3, skipping dependency folders). Never all at once: read in one go, big folders held the Core for three seconds. */
+export async function findRepositories(roots: string[], maxDepth = 3): Promise<string[]> {
   const out: string[] = [];
   const skip = new Set(['node_modules', '.git', 'dist', 'out', 'build', '.venv', 'venv', '__pycache__', 'target', '.tmp']);
-  const walk = (dir: string, depth: number) => {
+  const walk = async (dir: string, depth: number): Promise<void> => {
     let entries: fs.Dirent[];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { entries = await fs.promises.readdir(dir, { withFileTypes: true }); } catch { return; }
     if (entries.some((e) => e.name === '.git')) { out.push(dir); }
     if (depth >= maxDepth) return;
-    for (const e of entries) if (e.isDirectory() && !skip.has(e.name) && !e.name.startsWith('.')) walk(path.join(dir, e.name), depth + 1);
+    for (const e of entries) if (e.isDirectory() && !skip.has(e.name) && !e.name.startsWith('.')) await walk(path.join(dir, e.name), depth + 1);
   };
-  for (const r of roots) walk(r, 0);
+  for (const r of roots) await walk(r, 0);
   return [...new Set(out)];
 }
 
@@ -403,7 +403,7 @@ async function collectRepositories(c: Ctx): Promise<Collected> {
   if (c.roots.length === 0) throw new Error('no scan folders are configured');
   const which = await c.exec('git', ['--version'], 10_000);
   if (which.code !== 0) throw new Error('git is not installed');
-  const repos = findRepositories(c.roots);
+  const repos = await findRepositories(c.roots);
   const repositories: GitRepoState[] = [];
   const items: SoftwareItem[] = [];
   for (const repo of repos.slice(0, 200)) {
