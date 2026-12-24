@@ -21,6 +21,7 @@ describe('Pandesh looks at its own work', () => {
     expect(l.asked.map((a) => a.kind)).toEqual(['own_work', 'own_work_check']); expect(l.asked[1].question).toBe('1. The moon is missing\n2. The roof is a cone'); expect(l.asked[0]).toMatchObject({ path: f, kind: 'own_work', onlyActive: true, question: expect.stringContaining('with a moon') });
     expect(seen![0].faults).toEqual(['The moon is missing -> there should be a moon.', 'The roof is a cone -> a pitched roof.']);
     expect(lookMessage(seen!, false)).toMatch(/cabin\.png:\n- The moon is missing[\s\S]*render or save it again under the same name/);
+    expect(lookMessage(seen!, false)).toMatch(/as if it were your first one/);
     expect(lookNote(seen)).toBe('**Pandesh looked at it:** in cabin.png it still sees: The moon is missing; The roof is a cone.');
   });
   it('drawings are found apart from pictures', () => { put('cabin.png'); const s = put('pelican.svg'); expect(picturesMade(dir, 0, [], DRAWING)).toEqual([s]); expect(picturesMade(dir, 0, [])).not.toContain(s); });

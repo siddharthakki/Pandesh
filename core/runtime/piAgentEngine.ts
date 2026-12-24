@@ -10091,7 +10091,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const done = finishedCalls();
       const lastWrite = lastIndexWhere(done, (t) => t.status === 'completed' && WRITE_TOOL.test(t.tool));
       // A page that Pandesh opened, used and passed is tested as well (2026-12-23: four named checks passed, and "tested" was withheld).
-      const lastCheck = lastIndexWhere(done, (t) => isRealCheck(t) || (t.tool === 'verify_web_artifact' && /^PASSED\b/.test(extractToolResultText(t.result))));
+      const lastCheck = lastIndexWhere(done, (t) => isRealCheck(t) || (t.tool === 'verify_web_artifact' && /^PASSED\b/.test(extractToolResultText(t.result)))
+        // Blender opens the saved project again and checks every part that was asked for (24 Dec 2026: "the framing check passed" of a render was answered with "no passing test run").
+        || (t.tool === 'blender_run' && t.status === 'completed' && /^OK: /m.test(extractToolResultText(t.result)) && !/^(?:NOT AS ASKED|FAILED)\b/m.test(extractToolResultText(t.result))));
       testsVerified = lastCheck >= 0 && lastCheck > lastWrite && done[lastCheck].status === 'completed';
     }
     // "Verified" about a written file stands when Core's own check of every file written this turn passed (it parses

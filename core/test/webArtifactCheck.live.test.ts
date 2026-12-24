@@ -7,6 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { resolveHostBrowserBin } from '../runtime/hostBrowserBin';
+import { runWorkspacePageInspection } from '../runtime/browserInspection';
 import { checkWebArtifact, parseWebChecks, worksInOwnLook } from '../runtime/webArtifactCheck';
 
 const live = process.env.PANDESH_LIVE_BROWSER === '1' && resolveHostBrowserBin() !== null;
@@ -36,6 +37,17 @@ describe.skipIf(!live)('build checks in a real browser', () => {
     expect(r.passed).toBe(true);
     expect(r.controlsTried).toBe(6);
   }, 60_000);
+
+  it('the picture shows all of a long page, a short page as the window, and a drawing without the empty window', async () => {
+    const size = (file: string) => { const b = fs.readFileSync(file); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
+    const long = page('long.html', '<!doctype html><html><body style="margin:0"><div style="height:1600px">comic</div></body></html>');
+    const r = await checkWebArtifact({ workspaceRoot: ws, relativePath: long, checks: [] });
+    expect(size(r.screenshotPath!)).toEqual([1280, 1600]);
+    const seen = async (name: string, text: string) => size((await runWorkspacePageInspection({ workspaceRoot: ws, relativePath: page(name, text) })).screenshotPath);
+    expect(await seen('short.html', '<!doctype html><html><body>hello</body></html>')).toEqual([1280, 800]);
+    expect(await seen('endless.html', '<!doctype html><html><body style="margin:0"><div style="height:9000px">list</div></body></html>')).toEqual([1280, 2400]);
+    expect(await seen('snail.svg', '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="600" viewBox="0 0 900 600"><rect width="900" height="600" fill="red"/></svg>')).toEqual([900, 600]);
+  }, 90_000);
 
   it('catches a page that throws, a missing script and a dead button', async () => {
     const file = page('broken.html', `<!doctype html><html><body>

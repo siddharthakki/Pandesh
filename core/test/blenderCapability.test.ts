@@ -38,8 +38,19 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
       { op: 'light', kind: 'sun', energy: 3 }, { op: 'camera', location: [0, -away, 0], look_at: 'Tower' }, { op: 'render_settings', engine: 'eevee', width: 160, height: 90 }, { op: 'render_still', output: `tower${away}.png` }] });
     const near = await run('blender_run', scene(8));
     expect(near.output).toMatch(/NOT WHOLE IN THE PICTURE: Tower \(cut off at the bottom and top\), Boat \(outside the picture\)\./);
-    expect(near.output).not.toMatch(/PICTURE:[^\n]*Sea/);
+    expect(near.output).not.toMatch(/PICTURE:[^\n.]*Sea/);
     expect((await run('blender_run', scene(150))).output).not.toMatch(/NOT WHOLE/);
+  }, 240_000);
+
+  it('says how big a thing became, and which parts hang in the air; what stands, touches or lies inside is not named', async () => {
+    const van = (body: number) => ({ project: `van${body}.blend`, ops: [{ op: 'add_object', kind: 'plane', name: 'Ground', size: 60 }, { op: 'add_object', kind: 'sphere', name: 'Body', size: body, location: [0, 0, 1], scale: [1, 2, 1] },
+      { op: 'add_object', kind: 'cube', name: 'Window', size: 0.4, location: [0.95, 0, 1], scale: [0.2, 1, 1] }, { op: 'add_object', kind: 'cube', name: 'Engine', size: 0.2, location: [0, 0, 1] }, { op: 'add_object', kind: 'cube', name: 'Box', size: 1, location: [6, 0, 0.5] },
+      { op: 'light', kind: 'sun', energy: 3 }, { op: 'camera', location: [0, -20, 4], look_at: 'Body' }, { op: 'render_settings', engine: 'workbench', width: 160, height: 90 }, { op: 'render_still', output: `van${body}.png` }] });
+    const small = await run('blender_run', van(1));
+    expect(small.output).toMatch(/sphere Body: 1\.00 x 2\.00 x 1\.00 \(x y z\), from z 0\.50 to 1\.50/);
+    const said = /HANGS IN THE AIR, touches nothing: ([^\n]*?)\. Right for/.exec(small.output)![1];
+    expect(said).toMatch(/Window \(0\.\d\d away from Body\)/); expect(said).toMatch(/Body \+ Engine|Engine \+ Body/); expect(said).not.toMatch(/Box|Ground \(/);
+    expect((await run('blender_run', van(2))).output).not.toMatch(/HANGS IN THE AIR/);
   }, 240_000);
 
   it('creates a textured object, changes it on a follow-up, animates and renders a preview, exports a GLB that reopens with its texture', async () => {

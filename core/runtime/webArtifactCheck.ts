@@ -23,6 +23,7 @@ import {
   browserOutputDir,
   evaluate,
   isInsideWorkspace,
+  pictureOfPage,
   resolveWorkspacePage,
   sleep,
   waitForPageReady,
@@ -518,9 +519,9 @@ export async function checkWebArtifact(input: {
 
     let screenshotPath: string | undefined;
     try {
-      const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
+      const shot = await pictureOfPage(cdp, sessionId, Math.min(Math.max(Number(input.viewportWidth) || 1280, 320), 1920), Math.min(Math.max(Number(input.viewportHeight) || 800, 480), 1200));
       screenshotPath = path.join(outputDir, screenshotName);
-      fs.writeFileSync(screenshotPath, Buffer.from(String(shot.data ?? ''), 'base64'));
+      fs.writeFileSync(screenshotPath, shot);
     } catch { screenshotPath = undefined; }
 
     const reaction = reactionOf({ kinds: listens.kinds.size || (hasKeys ? 1 : 0), outOfSight: listens.outOfSight, controls: order.length, still: still && keyboard !== 'animates', reacted });
