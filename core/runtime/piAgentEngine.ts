@@ -73,8 +73,8 @@ import { withThinkingLimit } from './thinkingLimit';
 import { measureBlend } from './blenderCapability';
 import { misfitsIn } from './pageFit';
 import { shownInBrowser } from './shownInBrowser';
-import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, LOOKS_RULE } from './ownLook';
-import { momentsOf, writeSheets } from './pageMoments';
+import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
+import { momentsOf, timesFor, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
 import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
@@ -8545,7 +8545,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (recordId) offerRecall();
         const bounded = modelText.length > resultRoom() ? boundToolResultText(modelText, resultRoom(), recordId) : null;
         if (bounded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
-        const shown = bounded?.text ?? (afterGuard.note ? `${modelText}\n\n${afterGuard.note}` : modelText);
+        const late = selectedWorkspace && !cloudTarget && !agentScope && isDrawn(requestText) ? handOverNote(Date.now() - startTime - turnTiming.permissionWaitMs, toolCallsRecorded.some((c) => c.status === 'completed' && /^(?:write_file|blender_run)$/.test(c.tool))) : '';
+        const notes = [afterGuard.note, late].filter(Boolean).join('\n\n');
+        const shown = bounded ? `${bounded.text}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
         // A picture in the result stays with it.
         return shown === written ? undefined : { content: [{ type: 'text', text: shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text')] };
       },
@@ -9660,11 +9662,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const drawing = pages.length ? undefined : picturesMade(selectedWorkspace!, startTime, toolCallsRecorded, DRAWING)[0];
       if (drawing) try { pages.push({ file: path.relative(selectedWorkspace!, drawing), screenshot: (await runWorkspacePageInspection({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, drawing), timeoutMs: 20_000, signal: signal ?? undefined })).screenshotPath, misfits: [] }); } catch { /* no browser here: the drawing is not looked at */ }
       const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), measure: (f, s) => measureBlend(f, s),
-        // The last look only says how it ended; one picture is enough for that.
-        ...(!last ? { moments: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, f), signal: s })) } : {}), signal: signal ?? undefined });
+        // The last look only says how it ended. Late in the turn one picture has to do for that.
+        blind: !last, ...(!last || Date.now() - startTime < 420_000 ? { moments: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, f), signal: s, times: timesFor(requestText) })) } : {}), signal: signal ?? undefined });
       if (!found) return null;
       eyes += 1; lastSeen = found;
-      const faults = found.flatMap((l) => [...l.faults, ...(l.measured ?? [])]);
+      const faults = toPutRight(found);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length, ...(last ? { last: true } : {}) }, actor);
       // The last look only says how it ended.
       return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
@@ -10041,7 +10043,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // the answer carries the real result. Core's notes are appended after the claim guard, which judges model text only.
     /** Said beside the answer, not in it. */
     const statusNotes: string[] = [];
-    const eyeNote = lookNote(lastSeen as Look[] | null);
+    const eyeNote = lookNote(lastSeen as Look[] | null, requestText);
     const coreNotes: string[] = [...buildCheckNotes, ...(eyeNote ? [eyeNote] : []), ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
     if (leftAtTheEnd.length > leftForSure.length) coreNotes.push(`**Checked by Pandesh:** the old value is also in ${namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak'))}; it may mean something else there.`);
     const stillOut = factsNamed && !signal?.aborted && selectedWorkspace ? await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn }) : null;

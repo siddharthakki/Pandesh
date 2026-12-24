@@ -266,7 +266,8 @@ export const CATEGORIES: ActionClaimCategory[] = [
     verbs: '',
     claim: /\b(?:(?:has|have|was|were|been|is|are)\s+(?:now\s+|also\s+|successfully\s+|fully\s+|\w+ed\s+and\s+)*(?:verified|validated|double-checked)|i\s+(?:have\s+|also\s+|successfully\s+|\w+ed\s+and\s+)*(?:verified|validated|double-checked))\b/i,
     exclude: /\b(?:not|never|cannot|unable|could(?:n't| not)|would|should|will|please|if|before)\b|n't\b/i,
-    tools: /^(?:run_checks|read_file|inspect_page|file_hash|download_file)$/,
+    // blender_run reopens what it saved in a second Blender and reads every part back.
+    tools: /^(?:run_checks|read_file|inspect_page|file_hash|download_file|blender_run|blender_inspect)$/,
     label: 'verification of the result',
   },
   {

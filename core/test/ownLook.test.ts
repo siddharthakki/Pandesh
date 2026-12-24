@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { isDrawn, isLastLook, DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
+import { handOverNote, strangerIn, toPutRight, isDrawn, isLastLook, DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
 import type { Call } from '../runtime/turnFacts';
 import { encodePng } from '../runtime/visualTarget';
 
@@ -52,6 +52,7 @@ describe('Pandesh looks at its own work', () => {
     expect(seen![0]).toMatchObject({ faults: [], measured: ['Earth (outside the picture)', 'Fin (cut off at the right)', 'Hat (0.40 away from Head), touches nothing'] });
     expect(lookMessage(seen!, false)).toMatch(/moon\.png:\n- measured: Earth \(outside the picture\)/);
     expect(lookNote(seen)).toBe('**Pandesh looked at it:** in moon.png it still sees: Earth (outside the picture).');
+    expect(lookNote(seen, 'a panda on the moon, with the earth in the sky')).toContain('Earth (outside the picture)'); expect(lookNote(seen, 'a panda on the moon')).toBe('');
     // An edge that is cut off is often wanted: alone it is no reason for another round.
     expect((await run('GOOD', { not_whole: ['Fin (cut off at the right)'] }))![0].measured).toBeUndefined();
     expect((await run('- The panda has no ears', { not_whole: ['Fin (cut off at the right)'] }))![0].measured).toEqual(['Fin (cut off at the right)']);
@@ -63,8 +64,8 @@ describe('Pandesh looks at its own work', () => {
     expect([isLastLook(2, 60_000), isLastLook(0, 301_000)]).toEqual([true, true]);
   });
   it('knows work that is drawn from a report or a form', () => {
-    for (const t of ['make me storm.html: an animated picture of a lighthouse', 'use blender to make a panda on the moon', 'zeichne mir eine Schnecke als snail.svg', 'build a 3d scene of a village', 'a comic with six panels']) expect(isDrawn(t), t).toBe(true);
-    for (const t of ['write report.html with the sales per month', 'change the phone number on contact.html', 'put these prices into a table', 'write a letter to the landlord']) expect(isDrawn(t), t).toBe(false);
+    for (const t of ['make me storm.html: an animated picture of a lighthouse', 'use blender to make a panda on the moon', 'zeichne mir eine Schnecke als snail.svg', 'build a 3d scene of a village', 'a comic with six panels', 'make me fireworks.html for new year: a night city at a river, and above it a big colourful fireworks show', 'a little silent film as film.html, about one minute long']) expect(isDrawn(t), t).toBe(true);
+    for (const t of ['write report.html with the sales per month', 'change the phone number on contact.html', 'put these prices into a table', 'write a letter to the landlord', 'make films.html, a list of the films I have seen with a rating']) expect(isDrawn(t), t).toBe(false);
   });
   it('a drawn page is looked at in its moments: the fault is told with the moment it belongs to', async () => {
     const page = path.join(dir, 'pip.html'); fs.writeFileSync(page, '<p>x</p>'); const shot = put('.tmp/shot.png'); const sheet = put('.tmp/sheet.png');
@@ -76,6 +77,8 @@ describe('Pandesh looks at its own work', () => {
     expect(asked[0]).toMatchObject({ path: sheet, kind: 'own_work' }); expect(asked[0].question).toContain('2: after pressing "Fly". The page says: "The sleigh flies!"');
     expect(asked[1].question).toBe('1. In the picture with the yellow number 1: The moon is square\n2. In the picture with the yellow number 2: The sleigh is cut off at the top');
     expect(seen![0].faults).toEqual(['after pressing "Fly": The sleigh is cut off at the top -> show all of it']);
+    const tells = await lookAtOwnWork({ requestText, root: dir, since: 0, calls: [call('write_file', {})], pages: [{ file: 'pip.html', screenshot: shot }], moments: async () => [{ file: sheet, moments: [{ when: '1 s', text: '' }, { when: '2 s', text: '' }] }], inspect: (async (q: any) => ({ ok: true, model: 'm', text: q.kind === 'own_work' ? '- 1: A round moon is displayed\n- 2: The button is there -> This is correct' : '' })) as never });
+    expect(tells![0].faults).toEqual([]);
     asked.length = 0; await run('make me pip.html, a page with our opening hours'); expect(asked[0].path).toBe(shot);
   });
   it('a murky picture is told as measured, also when the look called it good; a night scene with light in it is not', async () => {
@@ -85,5 +88,17 @@ describe('Pandesh looks at its own work', () => {
     paint(200); expect((await look('GOOD').run())![0].measured).toBeUndefined();
   });
   it('without a scene of this turn nothing is measured', async () => { put('moon.png'); put('old.blend', 3_600_000); let n = 0; await look('GOOD', { measure: async () => { n++; return null; } }).run(); expect(n).toBe(0); });
+  it('somebody who does not know the order looks too, and what is plainly odd to them is reason for another round', async () => {
+    put('cabin.png'); const said = 'I see: a city at night, and above it the same city.\nI see: a panda below.\n- The city hangs upside down from the top.\n- The panda is small.'; const asked: any[] = [];
+    const run = (blind: boolean, text = said) => look('', { blind, inspect: async (a) => { asked.push(a); return { ok: true, model: 'm', text: a.kind === 'own_work_blind' ? text : 'GOOD' }; } }).run();
+    const seen = await run(true); expect(asked[1]).toMatchObject({ kind: 'own_work_blind' }); expect(asked[1].question).not.toMatch(/cabin|moon/);
+    expect(seen![0].stranger).toEqual([{ sees: 'a city at night, and above it the same city. a panda below.', odd: ['The city hangs upside down from the top.', 'The panda is small.'] }]);
+    expect(toPutRight(seen!)).toEqual(['The city hangs upside down from the top.']);
+    expect(lookMessage(seen!, false)).toMatch(/NOT told the order[\s\S]*cabin\.png: "a city at night[\s\S]*- The city hangs upside down[\s\S]*cannot be recognised/);
+    expect(lookNote(seen)).toBe(''); // it goes to the maker, not to the person
+    expect(toPutRight((await run(true, 'I see: a cabin.\n- nothing'))!)).toEqual([]); expect(strangerIn('')).toBeNull();
+    asked.length = 0; expect((await run(false))![0].stranger).toBeUndefined(); expect(asked.map((a) => a.kind)).toEqual(['own_work']);
+  });
+  it('after five and a half minutes it is time to hand over', () => { expect(handOverNote(200_000, true)).toBe(''); expect(handOverNote(400_000, false)).toBe(''); expect(handOverNote(400_000, true)).toMatch(/^TIME: 7 minutes/); });
   it('reads lists, not prose', () => { expect(faultsIn('GOOD')).toEqual([]); expect(faultsIn('The picture is nice overall.')).toEqual([]); expect(faultsIn('1. The door floats beside the wall')).toEqual(['The door floats beside the wall']); });
 });

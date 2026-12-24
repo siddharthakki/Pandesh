@@ -277,6 +277,12 @@ export function madeGoodLater(calls: readonly TurnToolCall[], at: number): boole
   if (!call || /declin|did not approve|didn't approve|not approved/i.test(resultText(call.result))) return false;
   const later = calls.slice(at + 1).filter((c) => c.status !== 'running');
   const wanted = destinationOf(call);
+  // A small change that found nothing to change, in a page this very turn wrote and that was run and passed after it (fireworks of
+  // 24 December 2026: the page was whole, and a tint that was not applied made it "NOT COMPLETE").
+  const has = (c: TurnToolCall, k: string) => (c.args as Record<string, unknown> | undefined)?.[k] !== undefined;
+  if (wanted && call.tool === 'write_file' && has(call, 'find') && /edit_anchor_not_found/.test(resultText(call.result))
+    && calls.slice(0, at).some((c) => c.tool === 'write_file' && has(c, 'content') && !has(c, 'find') && destinationOf(c) === wanted && classifyFinishedCall(c.tool, c) === 'performed')
+    && later.some((c) => c.tool === 'verify_web_artifact' && path.basename(String((c.args as { path?: unknown } | undefined)?.path ?? '')).toLowerCase() === path.basename(wanted).toLowerCase() && /^PASSED:/.test(resultText(c.result).trim()))) return true;
   if (wanted && MAKES_A_FILE.test(call.tool)) return later.some((c) => { const f = fileProvenBy(c); return f !== null && destinationOf({ tool: c.tool, args: { path: f } }) === wanted; });
   const name = nameOf(call);
   return !wanted && name !== '' && later.some((c) => {

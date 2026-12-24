@@ -33,6 +33,7 @@ export const TOOL_SHAPES: Readonly<Record<string, Readonly<Record<string, Fields
   operate_browser_act: { 'steps[]': BROWSER_STEP }, operate_browser_send: { 'steps[]': BROWSER_STEP },
   n8n_run_workflow: { data: FREE }, n8n_run_readonly_workflow: { data: FREE }, comfyui_run_workflow: { set: FREE },
   blender_run: { 'ops[]': ['op', 'kind', 'name', 'size', 'location', 'rotation', 'scale', 'text', 'object', 'objects', 'parent', 'type', 'width', 'segments', 'levels', 'count', 'offset', 'ratio', 'thickness', 'apply', 'action', 'amount', 'cuts', 'color', 'roughness', 'metallic', 'emission', 'image', 'energy', 'look_at', 'lens', 'strength', 'fps', 'seconds', 'frame_start', 'frame_end', 'frame', 'radius', 'height', 'turns', 'engine', 'samples', 'output', 'output_dir', 'video', 'format', 'path', 'each',
+    'profile', 'wall', 'smooth', 'outline', 'points', 'end_radius', 'glass', 'transmission', 'ior', 'alpha',
     'on', 'lift', 'emission_strength', 'extrude', 'pack', 'replace', 'center', 'camera',
     // Other names that the tool takes for them (normalizeBlenderOps).
     'position', 'target', 'obj', 'object_name', 'objectName', 'material', 'transform', 'modifier', 'render_settings', 'emission_color', 'new', 'start_frame', 'start_frames', 'end_frame', 'end_frames', 'start', 'end', 'duration', 'length', 'frame_rate'] },
