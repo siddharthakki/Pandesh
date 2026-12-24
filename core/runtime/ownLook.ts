@@ -20,8 +20,16 @@ export interface Stranger { when?: string; sees: string; odd: string[] }
 export { isDrawn };
 /** After this long in a turn nothing is improved any more: a story was still being polished after nine minutes, a machine after ten was not handed over at all. */
 export const IMPROVE_UNTIL_MS = 300_000;
+/** A long plan comes before the first version (thinkingLimit.ts): then the time to improve is counted from there, and all of it ends in time. */
+export const improveUntil = (firstVersionMs: number | null): number => (firstVersionMs === null ? IMPROVE_UNTIL_MS : Math.min(450_000, Math.max(IMPROVE_UNTIL_MS, firstVersionMs + 170_000)));
+/** A page, a drawing, a program that draws, or a scene: what the plan was for. A note or a small try is none. */
+export function isFirstVersion(tool: string, args: unknown): boolean {
+  const a = (args ?? {}) as { filePath?: unknown; content?: unknown; ops?: unknown };
+  if (tool === 'blender_run') return !Array.isArray(a.ops) || a.ops.length >= 8;
+  return tool === 'write_file' && /\.(?:html?|svg|py|m?js)$/i.test(String(a.filePath ?? '')) && typeof a.content === 'string' && a.content.length >= 2_000;
+}
 /** The look that only says how it ended: the third one, or any once the time is up. */
-export const isLastLook = (looksBefore: number, turnMs: number): boolean => looksBefore >= 2 || turnMs > IMPROVE_UNTIL_MS;
+export const isLastLook = (looksBefore: number, turnMs: number, until = IMPROVE_UNTIL_MS): boolean => looksBefore >= 2 || turnMs > until;
 const PICTURE = /\.(?:png|jpe?g|webp)$/i;
 export const DRAWING = /\.svg$/i;
 const SCENE = /\.blend$/i;
@@ -34,7 +42,7 @@ const FOR_THE_EYE = /\.(?:png|jpe?g|webp|svg|html?)\b|(?<!\p{L})(?:blender|draw\
  * Four works of 24 December 2026, same local model: Pandesh's were a third to a half as large as those of another program, with parts that
  * hung in the air, figures of three shapes and murky light. Its rules said "be concise" and nothing about how a work should look.
  */
-export const LOOKS_RULE = 'THIS IS MADE TO BE LOOKED AT: being concise is for the chat, not for the work. Before you write it, decide where everything stands, how large it is and what touches what, and use the whole picture. Everything the user named is there, large enough and recognisable at once: a figure or an object has its typical parts, colours, light and shade, not three plain shapes. What stands, stands on something; what drives something, touches it. Night has light too: the main things are lit. No counters, state or other technical text in the picture. Write it complete in one go; there is room for a long file.';
+export const LOOKS_RULE = 'THIS IS MADE TO BE LOOKED AT: being concise is for the chat, not for the work. Before you write it, decide where everything stands, how large it is and what touches what, and use the whole picture. Everything the user named is there, large enough and recognisable at once: a figure or an object has its typical parts, colours, light and shade, not three plain shapes. What stands, stands on something; what drives something, touches it. Night has light too: the main things are lit. A 3D scene has soft shadows, a warm main light and a cooler second one, tone mapping where the library offers it, and surfaces that differ: rough wood, smooth glass, more than one shade of a colour on what is large. No counters, state or other technical text in the picture. Write it complete in one go; there is room for a long file.';
 
 /** These bring a picture from somewhere else: nobody made it here. */
 const BROUGHT = /^(?:move_file|copy_file|download_file|gmail_save_attachment|sandbox_export|image_edit|image_generate|operate_|desktop_)/;
@@ -77,8 +85,7 @@ const PLAINLY_ODD = /\b(?:upside[- ]down|hang(?:s|ing)? from|float(?:s|ing)?|det
  * An animation can be polished for ever: a silent film was still being checked scene by scene after ten minutes and never handed over
  * (24 December 2026). From here on every result says that it is time.
  */
-const HAND_OVER_AFTER_MS = 330_000;
-export const handOverNote = (turnMs: number, made: boolean): string => (made && turnMs > HAND_OVER_AFTER_MS ? `TIME: ${Math.round(turnMs / 60_000)} minutes on this already. No more checks, probes or small improvements now. Only if something that was ordered is missing or broken, put that right with one change; then write the final answer.` : '');
+export const handOverNote = (turnMs: number, made: boolean, until = IMPROVE_UNTIL_MS): string => (made && turnMs > until + 30_000 ? `TIME: ${Math.round(turnMs / 60_000)} minutes on this already. No more checks, probes or small improvements now. Only if something that was ordered is missing or broken, put that right with one change; then write the final answer.` : '');
 
 /** The faults the model named, one per line; none when it called the work good. */
 export function faultsIn(answer: string): string[] {

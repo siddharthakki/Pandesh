@@ -15,7 +15,7 @@
 
 import { ModelSilenceError } from './piCloudTarget';
 import { ModelStalledError } from './piOllamaNativeFetch';
-import { loopAtEnd, loopNote, LOOP_WATCH_CHARS } from './replyRepetition';
+import { loopAtEnd, loopNote, LOOP_WATCH_CHARS, onceOnly } from './replyRepetition';
 import { rejectedCall } from './unreadableCall';
 
 interface ReplyLike { stopReason?: string; errorMessage?: string; content?: Array<{ type?: string; text?: string }> }
@@ -52,12 +52,6 @@ function pause(ms: number, signal: AbortSignal | undefined): Promise<void> {
 /** The same request with one more word to the model at its end. */
 function withNote(body: string, note: string): string {
   try { const b = JSON.parse(body) as { messages?: unknown[] }; return Array.isArray(b.messages) ? JSON.stringify({ ...b, messages: [...b.messages, { role: 'user', content: note }] }) : body; } catch { return body; }
-}
-
-/** The text up to the end of the first copy of the block it ends with. */
-function onceOnly(text: string, block: string): string {
-  let end = text.length; while (end >= 2 * block.length && text.slice(end - 2 * block.length, end - block.length) === text.slice(end - block.length, end)) end -= block.length;
-  return text.slice(0, end);
 }
 
 /** For one turn: failures in a row are counted over its calls, and a reply that came through sets the count back to zero. */

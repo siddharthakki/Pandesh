@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { actNow, FIRST_STEP_LIMIT, LATER_STEP_LIMIT, thinkingLimitFor, withThinkingLimit } from '../runtime/thinkingLimit';
+import { actNow, FIRST_STEP_LIMIT, LATER_STEP_LIMIT, PLAN_LIMIT, thinkingLimitFor, withThinkingLimit } from '../runtime/thinkingLimit';
 
 const enc = new TextEncoder();
 const chunk = (delta: unknown) => `data: ${JSON.stringify({ choices: [{ delta }] })}\n\n`;
@@ -41,6 +41,29 @@ describe('thinking that does not end', () => {
     const s = server([long(LATER_STEP_LIMIT * 2)]);
     await (await withThinkingLimit(s.fetchFn, { enabled: () => false })('u', { body: later })).text();
     expect(s.asked).toHaveLength(1);
+  });
+  const varied = (n: number) => Array.from({ length: Math.ceil(n / 1000) }, (_, i) => chunk({ reasoning_content: `${i} `.padEnd(1000, `a${i * 7919}b${i * 104729} `) }));
+  it('a work to be looked at is planned at length, also when the folder was listed first', async () => {
+    const parts = [...varied(PLAN_LIMIT - 10_000), chunk({ tool_calls: [{ index: 0 }] }), 'data: [DONE]\n\n']; const s = server([parts]); const used: number[] = [];
+    expect(await (await withThinkingLimit(s.fetchFn, { enabled: () => true, plan: () => PLAN_LIMIT, onPlanned: (n) => used.push(n) })('u', { body: later })).text()).toBe(parts.join(''));
+    expect(s.asked).toHaveLength(1); expect(used).toEqual([PLAN_LIMIT - 10_000]);
+  });
+  it('past that the plan is given back whole and the next call has to build', async () => {
+    const s = server([varied(PLAN_LIMIT + 9000), [chunk({ content: 'ok' })]]); const used: number[] = [];
+    await (await withThinkingLimit(s.fetchFn, { enabled: () => true, plan: () => PLAN_LIMIT, onPlanned: (n) => used.push(n) })('u', { body: later })).text();
+    const said = s.asked[1].messages[3].content; expect(used).toEqual([PLAN_LIMIT]);
+    expect(said).toContain('0 a0b0'); expect(said).toMatch(/Build it NOW, completely, with your next call/);
+  });
+  it('a used-up plan leaves the usual limit; other steps are not told to build', async () => {
+    const s = server([varied(LATER_STEP_LIMIT + 9000), [chunk({ content: 'ok' })]]);
+    await (await withThinkingLimit(s.fetchFn, { enabled: () => true, plan: () => 500 })('u', { body: later })).text();
+    expect(s.asked).toHaveLength(2); expect(s.asked[1].messages[3].content).not.toContain('Build it NOW');
+  });
+  it('a plan that goes round in circles is stopped early and given back once', async () => {
+    const line = 'Wait, the moon should be larger, and the sea below it darker. ';
+    const s = server([[...varied(5000), ...Array.from({ length: 600 }, () => chunk({ reasoning_content: line }))], [chunk({ content: 'ok' })]]); const cuts: Array<{ chars: number }> = [];
+    await (await withThinkingLimit(s.fetchFn, { enabled: () => true, plan: () => PLAN_LIMIT, onCut: (f) => cuts.push(f) })('u', { body: first })).text();
+    expect(cuts).toHaveLength(1); expect(cuts[0].chars).toBeLessThan(5200); expect(s.asked[1].messages.at(-1).content.split('the moon should be larger')).toHaveLength(2);
   });
   it('gives the whole plan back, not only its end', () => {
     expect(actNow(later, `BEGIN${'x'.repeat(FIRST_STEP_LIMIT)}END`)).toMatch(/BEGINx{24000}END/);

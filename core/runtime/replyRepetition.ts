@@ -49,6 +49,12 @@ export function loopAtEnd(text: string): { block: string; copies: number } | nul
   return { block: text.slice(-period), copies: Math.floor(need / period) };
 }
 
+/** The text up to the end of the first copy of the block it ends with. */
+export function onceOnly(text: string, block: string): string {
+  let end = text.length; while (end >= 2 * block.length && text.slice(end - 2 * block.length, end - block.length) === text.slice(end - block.length, end)) end -= block.length;
+  return text.slice(0, end);
+}
+
 /** Said to the model when it is asked once more. */
 export const loopNote = (block: string): string => `[Pandesh stopped your last answer: it had begun to repeat "${block.replace(/\s+/g, ' ').trim().slice(0, 120)}" over and over. Nothing of it was used. Give the answer again from its start without that; what has to come many times in a file is made by a loop in the code, not written out.]`;
 

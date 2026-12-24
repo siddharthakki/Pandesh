@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { handOverNote, strangerIn, toPutRight, isDrawn, isLastLook, DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
+import { handOverNote, improveUntil, isFirstVersion, strangerIn, toPutRight, isDrawn, isLastLook, DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
 import type { Call } from '../runtime/turnFacts';
 import { encodePng } from '../runtime/visualTarget';
 
@@ -98,6 +98,16 @@ describe('Pandesh looks at its own work', () => {
     expect(lookNote(seen)).toBe(''); // it goes to the maker, not to the person
     expect(toPutRight((await run(true, 'I see: a cabin.\n- nothing'))!)).toEqual([]); expect(strangerIn('')).toBeNull();
     asked.length = 0; expect((await run(false))![0].stranger).toBeUndefined(); expect(asked.map((a) => a.kind)).toEqual(['own_work']);
+  });
+  it('after a long plan the time to improve is counted from the first version, but it ends', () => {
+    expect([improveUntil(null), improveUntil(60_000), improveUntil(200_000), improveUntil(900_000)]).toEqual([300_000, 300_000, 370_000, 450_000]);
+    expect([isLastLook(0, 360_000, improveUntil(200_000)), isLastLook(0, 380_000, improveUntil(200_000))]).toEqual([false, true]);
+    expect([handOverNote(390_000, true, improveUntil(200_000)), handOverNote(410_000, true, improveUntil(200_000)).slice(0, 5)]).toEqual(['', 'TIME:']);
+  });
+  it('knows the first version of a work from a note and a small try', () => {
+    const page = 'x'.repeat(3000);
+    expect([isFirstVersion('write_file', { filePath: 'moon.html', content: page }), isFirstVersion('write_file', { filePath: 'scene.py', content: page }), isFirstVersion('blender_run', { ops: Array(20).fill({}) })]).toEqual([true, true, true]);
+    expect([isFirstVersion('write_file', { filePath: 'moon.html', content: '<html>' }), isFirstVersion('write_file', { filePath: 'plan.md', content: page }), isFirstVersion('blender_run', { ops: [{}] }), isFirstVersion('read_file', { filePath: 'moon.html' })]).toEqual([false, false, false, false]);
   });
   it('after five and a half minutes it is time to hand over', () => { expect(handOverNote(200_000, true)).toBe(''); expect(handOverNote(400_000, false)).toBe(''); expect(handOverNote(400_000, true)).toMatch(/^TIME: 7 minutes/); });
   it('reads lists, not prose', () => { expect(faultsIn('GOOD')).toEqual([]); expect(faultsIn('The picture is nice overall.')).toEqual([]); expect(faultsIn('1. The door floats beside the wall')).toEqual(['The door floats beside the wall']); });
