@@ -15,8 +15,8 @@ import { isLoopbackUrl } from './localVisionInspector';
 import { withThinkingLimit } from './thinkingLimit';
 import { succeeded, type Call } from './turnFacts';
 
-/** Characters of thought in the whole turn. The timetable took 9,900, a bank statement that came out right 1,800. */
-export const HARD_FROM = 6_000;
+/** Characters of thought in the whole turn. The timetable took 4,400 to 9,900 and was wrong each time, a bank statement that came out right 1,800. */
+export const HARD_FROM = 2_500;
 /** So much may be handed over: beyond it a second working-out takes longer than anybody waits. */
 const MOST = 40_000;
 const TIME_MS = 130_000;

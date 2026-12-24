@@ -82,7 +82,7 @@ export interface TurnNow {
   trial?: Trial | null;
 }
 
-export interface Finding { id: string; /** Something to look at, not something open: read once, and the turn is no less done for it. */ toLookAt?: boolean; /** Tells two findings of one row apart: the same one is said at most twice. */ key?: string; /** Names for the event: what is missing or left. */ facts?: readonly string[]; /** What the model reads. */ say: string; /** Kept in the event, never the person's text. */ reason?: string; /** Tools that have to be on for it. */ tools?: string[] }
+export interface Finding { id: string; /** Something to look at, not something open: read once, and the turn is no less done for it. */ toLookAt?: boolean; /** Tells two findings of one row apart: the same one is said at most twice. */ key?: string; /** Picture files the model gets to see with it. */ pictures?: readonly string[]; /** Names for the event: what is missing or left. */ facts?: readonly string[]; /** What the model reads. */ say: string; /** Kept in the event, never the person's text. */ reason?: string; /** Tools that have to be on for it. */ tools?: string[] }
 interface Check {
   id: string;
   /** Needs something made, changed or started: not after talk, not against a question or a refusal. */
@@ -306,7 +306,7 @@ export interface GateDeps {
   /** Does and reads what Pandesh can itself, then takes the snapshot. */
   look: () => Promise<TurnNow>;
   /** Sends one message and waits; the new last text of the model, or '' when there is none (or no message could be sent). */
-  send: (message: string, how: { lookupsOnly: boolean; tools: string[] }) => Promise<string>;
+  send: (message: string, how: { lookupsOnly: boolean; tools: string[]; pictures: string[] }) => Promise<string>;
   /** Takes the new reply. */
   take: (reply: string) => void;
   record: (event: string, facts: Record<string, unknown>) => void;
@@ -344,7 +344,7 @@ export async function runCompletionGate(deps: GateDeps): Promise<{ now: TurnNow;
     for (const f of say) told.set(keyOf(f), (told.get(keyOf(f)) ?? 0) + 1);
     deps.record('completion_gate_round', { round: rounds, findings: say.map((f) => f.id), reasons: say.flatMap((f) => (f.reason ? [f.reason] : [])), facts: say.flatMap((f) => f.facts ?? []), ...(now.actionWanted ? {} : { lookupsOnly: true }) });
     const before = { steps: stepsFinished(now.calls), open: open.length };
-    const next = await deps.send(gateMessage(say, now), { lookupsOnly: !now.actionWanted, tools: now.actionWanted ? [...new Set(say.flatMap((f) => f.tools ?? []))] : [] });
+    const next = await deps.send(gateMessage(say, now), { lookupsOnly: !now.actionWanted, tools: now.actionWanted ? [...new Set(say.flatMap((f) => f.tools ?? []))] : [], pictures: say.flatMap((f) => f.pictures ?? []) });
     if (usable(next, now.reply)) deps.take(next);
     await look();
     // Only standing still counts. An answer that was cut off gets one more try at writing in parts.

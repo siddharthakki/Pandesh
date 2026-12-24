@@ -74,7 +74,7 @@ import { PLAN_LIMIT, withThinkingLimit } from './thinkingLimit';
 import { measureBlend } from './blenderCapability';
 import { misfitsIn } from './pageFit';
 import { shownInBrowser } from './shownInBrowser';
-import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
+import { DRAWING, lookAtOwnWork, lookMessage, picturesToShow, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
 import { momentsOf, timesFor, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
@@ -8315,7 +8315,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const MAX_REPROMPTS_PER_TURN = 4;
     let repromptsUsed = 0;
     let stepsDone = 0;
-    const promptWithinBudget = async (text: string): Promise<void> => {
+    const promptWithinBudget = async (text: string, pictures: readonly string[] = []): Promise<void> => {
       if (modelCalls[modelCalls.length - 1]?.contextExhausted) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reprompt_skipped_context', { used: repromptsUsed }, actor);
         return;
@@ -8333,7 +8333,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         return;
       }
       repromptsUsed++;
-      await agent.prompt(text);
+      // Only pictures the model of this turn has just looked at (ownLook.ts), so it is known to take them.
+      const shown = cloudTarget ? [] : pictures.flatMap((f) => { try { return [{ type: 'image' as const, data: fs.readFileSync(f).toString('base64'), mimeType: /\.jpe?g$/i.test(f) ? 'image/jpeg' : /\.webp$/i.test(f) ? 'image/webp' : 'image/png' }]; } catch { return []; } });
+      if (!shown.length) { await agent.prompt(text); return; }
+      modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image'];
+      await agent.prompt(text, shown);
     };
     // Build 248 review: after the step ceiling no tool runs, whoever calls it (the model loop, Core's own completeness
     // reads, the recovery paths after the loop).
@@ -9673,7 +9677,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       return fault ? { id: 'worked_out_again', toLookAt: true, say: freshMessage(fault), facts: ['1'], tools: ['read_file', 'write_file', 'edit_file', 'calculate'] } : null;
     };
     const seen = async (now: TurnNow) => {
-      const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt || !didRealWork()) return null;
+      const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt) return null;
       eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime, improveUntil(firstVersionMs));
       const pages = now.pages.flatMap((p) => { const shot = p.report?.screenshotPath ?? /^- Screenshot: (.+\.png)\s*$/m.exec(p.text)?.[1]; return p.file && shot ? [{ file: p.file, screenshot: shot, misfits: p.report?.misfits ?? misfitsIn(p.text) }] : []; });
       // A drawing is opened in the isolated browser to be seen; one that belongs to a page is seen on the page.
@@ -9687,7 +9691,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const faults = toPutRight(found);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length, ...(last ? { last: true } : {}) }, actor);
       // The last look only says how it ended.
-      return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > improveUntil(firstVersionMs) - IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
+      return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > improveUntil(firstVersionMs) - IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], pictures: picturesToShow(found), tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
     };
     const gate = await runCompletionGate({
       toLookAt: async (now) => {
@@ -9718,7 +9722,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const floor = agent.state.messages.length;
         for (const name of how.tools) activeToolNames.add(name);
         lookupsOnly = how.lookupsOnly;
-        try { await promptWithinBudget(message); await agent.waitForIdle(); } catch (err: any) {
+        try { await promptWithinBudget(message, how.pictures); await agent.waitForIdle(); } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'completion_gate_failed', { error: err?.message ?? String(err) }, actor);
         } finally { lookupsOnly = false; }
         return lastAssistantTextFrom(floor);
