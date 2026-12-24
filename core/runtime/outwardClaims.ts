@@ -17,6 +17,8 @@ export interface OutwardFacts {
   asked?: boolean;
   /** The request only asked to be told something and that was looked up: "the bill is paid" is then what a mail says. */
   onlyRead: boolean;
+  /** The commands that ran in this turn: "node week.js buy lemon 9" is a purchase in that program, and saying so claims nothing outside. */
+  commands?: readonly string[];
   /** The request, when the reply is a text the person ordered: "... saying that I have sent the documents". */
   textAsked?: string;
 }
@@ -97,6 +99,9 @@ function isTheAct(act: Act, sentence: string, from: string, mine: boolean): bool
 }
 
 interface Claim { act: Act; channel: LeftThisPc | null }
+/** A trade as a word of its own in a command, not a part of a file name ("node order.js"). */
+const IN_A_PROGRAM: Partial<Record<Act, RegExp>> = { order: /\s(?:buy|sell|order|purchase|kaufe?n?|bestellen?)(?:\s|$)/im, book: /\s(?:book|reserve|buchen?)(?:\s|$)/im, pay: /\s(?:pay|bezahlen?|zahlen?)(?:\s|$)/im };
+
 function claimIn(raw: string, facts: OutwardFacts): Claim | null {
   const sentence = raw.replace(/[“„«"][^“”„»"]*[”“»"]/g, ' … ').replace(/[*_`]/g, '').replace(/[.:](?=\S)/g, '·'); // the dot in "letter.txt" and "10:30" ends no clause
   if (/^\s*(?:>|(?:subject|betreff|sent|gesendet|from|to|date|von|an|datum)\s*:)/i.test(sentence) || /\?\s*$/.test(sentence)) return null;
@@ -113,6 +118,9 @@ function claimIn(raw: string, facts: OutwardFacts): Claim | null {
     if (NOT_DONE.test(said) || HANGS_ON.test(before) || (!mine && /(?:not|nicht|nothing|nichts)\W*$/i.test(before))) continue;
     if (BY_OTHERS.test(mine ? before : sentence)) continue;
     const act = actOf(said) ?? 'send';
+    // "Had I bought ten umbrellas on day 4": it did not happen, and the sentence says so.
+    if (mine && /(?:^|[^\p{L}])(?:had|hätte)\s*$/iu.test(before)) continue;
+    if (IN_A_PROGRAM[act]?.test((facts.commands ?? []).join('\n'))) continue;
     if (TO_AN_AGENT.test(sentence) || (CODE.test(sentence) && !CHAT_CHANNEL.test(sentence))) continue;
     const after = sentence.slice(m.index + said.length);
     if (/^\W*(?:nothing|nobody|no\s+one|nichts|niemand\w*|kein\w*)\b/i.test(after) || (!mine && /^\s+(?:when|once|if|after|as\s+soon\s+as|wenn|sobald|falls)\b/i.test(after))) continue;

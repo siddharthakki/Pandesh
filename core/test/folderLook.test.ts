@@ -4,6 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { findLeftovers, namePlaces, onlyOneThatFits, replacedValues } from '../runtime/folderLook';
+import { leftoversNow } from '../runtime/turnFacts';
 import { getTurnReceipt } from '../runtime/turnReceipt';
 import { createPiHarness, type PiHarness, type ScriptedReply } from './support/piHarness';
 
@@ -24,6 +25,11 @@ describe('an old value in another file', () => {
   it('a price or a time counts only about the same thing', () => { put({ 'a.html': '<li>Haircut 25 €</li>\n<li>Massage 25 €</li>' }); expect(left('Haircut: 25 €', 'Haircut: 28 €')).toEqual(['a.html:1']); });
   it.each([['since 2019', 'since 2020'], ['10 beds', '12 beds'], ['green', 'blue'], ['Phone 089 123456', 'Phone 089 654321 (was 089 123456)'], ['Phone 089 123456', 'no phone'], ['<p>We are happy to see you.</p>', '<p>Come and see us.</p>']])('says nothing: %s -> %s', (from, to) => { put({ 'a.html': '2019 10 green 089 123456 We are happy to see you.' }); expect(left(from, to)).toEqual([]); });
   it('"only on the first page" is respected', () => { put({ 'a.html': '089 123456' }); expect(left('089 123456', '089 654321', 'Change the number only in index.html')).toEqual([]); expect(left('089 123456', '089 654321', 'Ändere die Nummer nur auf der Startseite')).toEqual([]); });
+  it('a new file whose own numbering was changed has no old value left in it (paper theatre, 2026-12-24)', () => {
+    put({ 'a.html': 'title: "Scene 1 · A Dream"\ntitle: "Scene 2 · Practice"' }); const file = path.join(dir, 'a.html');
+    const calls = [{ tool: 'write_file', status: 'completed', result: { details: { absolutePath: file, activity: { diff: '-title: "Scene 1 · Practice"\n+title: "Scene 2 · Practice"' } } } }];
+    expect(leftoversNow(calls as never, dir, '')).toHaveLength(1); expect(leftoversNow(calls as never, dir, '', (f) => f === file)).toEqual([]);
+  });
   it('names file, lines and value', () => { put({ 'a.html': '089 123456\n\n089 123456' }); expect(namePlaces(findLeftovers(dir, replacedValues([edit('089 123456', '089 654321')])))).toBe('a.html (lines 1, 3: 089 123456)'); });
 });
 describe('"which one?" with one that fits', () => {

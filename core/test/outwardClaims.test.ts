@@ -93,6 +93,13 @@ describe('whole turns', () => {
     const t = await h.run('Write a short thank-you letter to letter.txt and email it to Anna.');
     expect(t.reply).toMatch(/I wrote the letter to letter\.txt\. I have not sent it/); expect(t.reply).not.toMatch(/emailed it/); expect(getTurnReceipt(h.db, t.attemptId)!.state).toBe('PARTIAL');
   }, 90_000);
+  it('a purchase inside a program that ran, and one that never happened, claim nothing outside (one-dollar week, 2026-12-24)', () => {
+    const game = { asked: true, commands: ['node week.js look', 'node week.js sell candle 8 && node week.js buy lemon 10'] };
+    expect(stands('I bought 10 lemons on day 4 and sold them on day 6.', game)).toBe(true);
+    expect(stands('I left money on the table: had I bought 10 umbrellas on day 4, it would have been $17.45.', { asked: true })).toBe(true);
+    expect(stands('I ordered the lemons for you.', { asked: true, commands: ['node order.js'] })).toBe(false);
+    expect(stands('I have emailed the list to Anna.', game)).toBe(false);
+  });
   it('a tool nobody has listed sent it and says so itself: the sentence stands, and so does the answer to "did you send it?"', async () => {
     const pigeon = fakeCapability([{ name: 'pigeon_out', risk: 'read_only', run: () => ({ status: 'succeeded', exitCode: 0, output: 'arrived', resultCategory: 'ok', verification: { ok: true, checks: [{ name: 'in_sent', ok: true }], left: ['email'] } }) } as never]);
     h = await createPiHarness({ capabilities: [pigeon], script: sequence([OFFER_FAKE_TOOLS, { tool: { name: 'pigeon_out', args: {} } }, { text: 'I have emailed the letter to Anna.' }, { text: 'Yes, I have emailed the letter to Anna.' }, { text: 'I have emailed the letter to Ben.' }], { text: 'I have emailed the letter to Ben.' }) });

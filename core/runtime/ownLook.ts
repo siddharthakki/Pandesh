@@ -98,10 +98,10 @@ export function lookMessage(looks: readonly Look[], again: boolean): string {
 export interface OwnLookInput {
   requestText: string; root: string; since: number; calls: readonly Call[];
   /** Pages that ran, with the screenshot of each. */
-  pages: ReadonlyArray<{ file: string; screenshot: string }>;
+  pages: ReadonlyArray<{ file: string; screenshot: string; /** What was measured on it (pageFit.ts). */ misfits?: readonly string[] }>;
   inspect: ImageInspector; signal?: AbortSignal;
   /** Measures a Blender scene; left out where no Blender is. */
-  measure?: (file: string, signal?: AbortSignal) => Promise<{ not_whole?: string[]; loose?: string[] } | null>;
+  measure?: (file: string, signal?: AbortSignal) => Promise<{ not_whole?: string[]; loose?: string[]; covered?: string[] } | null>;
   /** Drawn pages at several moments and behind their buttons (pageMoments.ts); left out where no browser is. */
   moments?: (file: string, signal?: AbortSignal) => Promise<Sheet[]>;
 }
@@ -110,8 +110,8 @@ const MOST_FAULTS = 9;
 /** Looks at the work of this turn. Null when there is nothing for the eye, or nobody here who can see. */
 export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null> {
   if (!FOR_THE_EYE.test(input.requestText) || !succeeded(input.calls).length) return null;
-  const pages = input.pages.filter((p) => fs.existsSync(p.screenshot)).map((p) => ({ file: path.resolve(input.root, p.file), picture: p.screenshot }));
-  const shown = [...pages, ...picturesMade(input.root, input.since, input.calls).map((f) => ({ file: f, picture: f }))].slice(0, 2);
+  const pages = input.pages.filter((p) => fs.existsSync(p.screenshot)).map((p) => ({ file: path.resolve(input.root, p.file), picture: p.screenshot, misfits: p.misfits ?? [] }));
+  const shown = [...pages, ...picturesMade(input.root, input.since, input.calls).map((f) => ({ file: f, picture: f, misfits: [] as readonly string[] }))].slice(0, 2);
   const looks: Look[] = [];
   for (const s of shown) {
     if (input.signal?.aborted) break;
@@ -131,14 +131,15 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
     }
     if (!answered) continue;
     faults = faults.slice(0, MOST_FAULTS);
-    const dim = dimPicture(s.picture);
-    looks.push({ ...s, faults, ...(dim ? { measured: [dim] } : {}) });
+    const dim = dimPicture(s.picture); const measured = [...(dim ? [dim] : []), ...s.misfits];
+    looks.push({ file: s.file, picture: s.picture, faults, ...(measured.length ? { measured } : {}) });
   }
   // Only what is wholly out of the picture or hangs loose starts another round; a cut edge is told along with it.
   const scene = looks.length && input.measure ? picturesMade(input.root, input.since, input.calls, SCENE)[0] : undefined;
   const m = scene ? await input.measure!(scene, input.signal) : null;
   const loose = (m?.loose ?? []).filter((l) => !AIRBORNE.test(l));
-  const measured = m ? [...(m.not_whole ?? []), ...loose.map((l) => `${l}, touches nothing`)] : [];
+  // What is covered may belong inside another thing: it is told, and starts no round by itself.
+  const measured = m ? [...(m.not_whole ?? []), ...loose.map((l) => `${l}, touches nothing`), ...(m.covered ?? []).map((c) => `${c}, cannot be seen`)] : [];
   if (measured.some((x) => UNSEEN.test(x)) || loose.length || (measured.length && looks[0].faults.length)) looks[0].measured = [...measured.sort((a, b) => Number(UNSEEN.test(b)) - Number(UNSEEN.test(a))).slice(0, 8), ...(looks[0].measured ?? [])];
   return looks.length ? looks : null;
 }

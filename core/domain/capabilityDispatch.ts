@@ -49,6 +49,8 @@ import type {
 } from '../shared/wireTypes';
 import type { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import { wholePcReadable } from '../runtime/wholePcRead';
+import { READ_TOOLS } from '../runtime/readTools';
+import { isBookkeepingTool } from '../runtime/bookkeepingTools';
 import { isCredentialFilePath } from '../platform/credentialStore';
 import { confinedLauncherForUse, prepareConfinedFolder } from '../runtime/confinedRunner';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
@@ -103,6 +105,20 @@ function approvalActionSummary(summary: Record<string, unknown>): Record<string,
     String(summary.toolName ?? ''),
     (summary.arguments ?? {}) as Record<string, unknown>,
   );
+}
+
+/**
+ * Tools whose result comes out of files on this PC: looking at a page, a render, a PDF from a source. Match of 24 December 2026: a page
+ * was edited twice and looked at again in the same words, and the picture of the page before the edits came back. The model saw that
+ * nothing had changed and from then on asked for a window one pixel higher each time. Sending, booking and calendar tools are not here:
+ * for them the same words again are the same act, whatever happened in between.
+ */
+const MADE_FROM_FILES = /^(?:inspect_page|create_office_document|export_document_pdf|build_3d_model|build_scene)$|^(?:blender|document|pdf|media|image|workshop|comfyui)_/;
+
+/** Whether anything that may change a file was finished on this PC after this call. */
+function changedSince(db: CoreDatabase, call: ToolInvocationRecord): boolean {
+  const later = db.all<{ toolName: string }>("SELECT DISTINCT toolName FROM tool_invocations WHERE status = 'succeeded' AND id <> ? AND startedAt >= ?", [call.id, call.endedAt ?? call.startedAt]);
+  return later.some((t) => !READ_TOOLS.has(t.toolName) && !isBookkeepingTool(t.toolName));
 }
 
 /** Finds the durable invocation belonging to one exact approved action. Before
@@ -960,7 +976,8 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     if (consumed?.status === 'failed') existing = undefined;
     // A call that reads or drives a live surface authorized one execution too: once it has finished, an identical call is a
     // new call that runs again under its own approval, not a replay of the first result (audit F-26).
-    else if (consumed && consumed.status !== 'pending' && !registry.replayable(input.toolName)) existing = undefined;
+    // So does one that shows or makes something out of files, once anything was changed after it: the stored result is of the old files.
+    else if (consumed && consumed.status !== 'pending' && (!registry.replayable(input.toolName) || (MADE_FROM_FILES.test(input.toolName) && changedSince(db, consumed)))) existing = undefined;
   }
 
   if (policy.decision === 'deny') {

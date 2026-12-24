@@ -16,7 +16,7 @@ import { newId } from '../domain/ids';
 import { ensureTaskOutcome, finalizeTaskOutcome, getTaskOutcome, listTaskOutcomes } from '../domain/taskOutcomes';
 import { evaluateTurnOutcome, judgeTurn, type TurnToolCall } from '../runtime/turnOutcome';
 import { dispatchCapability, resolveCapabilityApproval } from '../domain/capabilityDispatch';
-import { listToolInvocationsForAttempt } from '../domain/toolInvocations';
+import { completeToolInvocation, listToolInvocationsForAttempt, startToolInvocation } from '../domain/toolInvocations';
 import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import type { ApprovalRecord } from '../shared/wireTypes';
@@ -197,6 +197,29 @@ describe('an identical read or act call runs again; it is not answered with the 
     const again = await dispatchCapability(db, registry, input('test_write'));
     expect(again.outcome).toBe('executed');
     expect(runs).toHaveLength(1);
+  });
+
+  it('a page looked at again after an edit is really looked at again; without an edit the first look stands (arena, 2026-12-24)', async () => {
+    const runs: Array<Record<string, unknown>> = []; const registry = registryFor('blender_run', runs);
+    const requested = await dispatchCapability(db, registry, input('blender_run')); if (requested.outcome !== 'approval_required') throw new Error('expected approval_required');
+    resolveCapabilityApproval(db, decisionFrom(requested.approval));
+    const first = await dispatchCapability(db, registry, input('blender_run')) as { attemptId: string };
+    await dispatchCapability(db, registry, input('blender_run')); expect(runs).toHaveLength(1);
+    const edit = startToolInvocation(db, { attemptId: first.attemptId, toolName: 'write_file', argsSummary: { filePath: 'page.html' }, actor: 'core' });
+    completeToolInvocation(db, edit.id, { status: 'succeeded', exitCode: 0, evidence: { output: 'written' }, actor: 'core' });
+    const again = await dispatchCapability(db, registry, input('blender_run')); if (again.outcome !== 'approval_required') throw new Error(`expected a new look, got ${again.outcome}`);
+    resolveCapabilityApproval(db, decisionFrom(again.approval)); await dispatchCapability(db, registry, input('blender_run'));
+    expect(runs).toHaveLength(2);
+  });
+
+  it('the same mail in the same words stays one mail, whatever was written in between', async () => {
+    const runs: Array<Record<string, unknown>> = []; const registry = registryFor('gmail_send', runs);
+    const requested = await dispatchCapability(db, registry, input('gmail_send')); if (requested.outcome !== 'approval_required') throw new Error('expected approval_required');
+    resolveCapabilityApproval(db, decisionFrom(requested.approval));
+    const first = await dispatchCapability(db, registry, input('gmail_send')) as { attemptId: string };
+    const edit = startToolInvocation(db, { attemptId: first.attemptId, toolName: 'write_file', argsSummary: { filePath: 'page.html' }, actor: 'core' });
+    completeToolInvocation(db, edit.id, { status: 'succeeded', exitCode: 0, evidence: { output: 'written' }, actor: 'core' });
+    expect((await dispatchCapability(db, registry, input('gmail_send'))).outcome).toBe('executed'); expect(runs).toHaveLength(1);
   });
 
   it('judging never runs a tool: it reads the recorded ledger and leaves it unchanged', () => {

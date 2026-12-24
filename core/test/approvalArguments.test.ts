@@ -211,6 +211,13 @@ describe('M45 approval argument split', () => {
     expect(executed[0].arguments.content).toBe(content);
   });
 
+  it('a long list in any tool is shortened in the summary, short fields stay readable (Blender scene of 79 parts, 2026-12-24)', () => {
+    const ops = Array.from({ length: 90 }, (_, i) => ({ op: 'add_object', kind: 'sphere', name: `Spot_${i}`, size: 0.7, location: [i, 0.36, 5.16] }));
+    const { projected, projectedAny } = projectApprovalArguments('blender_run', { project: 'mushroom.blend', new: true, ops });
+    expect(projectedAny).toBe(true); expect(projected.project).toBe('mushroom.blend'); expect(projected.new).toBe(true); expect((projected.ops as { $bytes: number }).$bytes).toBeGreaterThan(5_000);
+    expect(projectApprovalArguments('blender_run', { project: 'a.blend', ops: ops.slice(0, 3) }).projectedAny).toBe(false);
+  });
+
   it('mission authorization at resolve time judges the full bytes, not the projected summary', async () => {
     const registry = recordingRegistry();
     const missionAttemptId = ensureCapabilityAttempt(db, { correlationId: 'mission-owner', actor: 'core', clientId: 'client-1' });

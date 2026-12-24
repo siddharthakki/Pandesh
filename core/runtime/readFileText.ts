@@ -7,6 +7,13 @@ import { decodeText } from './fileCommit';
 
 const MAX_READ_DOCUMENT_BYTES = 25 * 1024 * 1024;
 
+/** Whether a file is a picture, decided from its first bytes. */
+export function isPictureFile(full: string): boolean {
+  const head = Buffer.alloc(16);
+  try { const fd = fs.openSync(full, 'r'); try { fs.readSync(fd, head, 0, 16, 0); } finally { fs.closeSync(fd); } } catch { return false; }
+  return head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) || (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) || /^GIF8/.test(head.toString('latin1')) || (head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP');
+}
+
 /**
  * The text read_file hands the model. A PDF or DOCX (decided from its bytes, not its name) is extracted locally with
  * the same extractor attachments use, page by page; decoding it as UTF-8 only ever produced binary noise.

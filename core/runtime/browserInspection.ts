@@ -381,7 +381,8 @@ function keyEventParams(key: string): { key: string; code: string; text: string;
 
 export async function applyStep(cdp: CdpSession, sessionId: string, step: BrowserInspectStep): Promise<void> {
   if (step.action === 'wait') {
-    await sleep(Math.min(Math.max(Number(step.ms) || 250, 0), 5_000));
+    // A wait is as long as it says, up to 30 s: "wait 26000" ended after 5 s without a word, and the page was judged by the wrong moment.
+    await sleep(Math.min(Math.max(Number(step.ms) || 250, 0), 30_000));
     return;
   }
   if (step.action === 'key') {
