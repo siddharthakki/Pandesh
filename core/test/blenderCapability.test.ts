@@ -73,11 +73,21 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
       { op: 'material', objects: ['Dot_0', 'Dot_1', 'Dot_2', 'Dot_3', 'Dot_4'], name: 'White', color: 'white' }, { op: 'material', object: 'Cap', color: 'red' }, { op: 'material', object: 'Window_L', color: 'orange', emission: 'orange' }, { op: 'material', object: 'Door', color: 'brown' },
       { op: 'light', kind: 'sun', energy: 3, location: [-6, -8, 10], look_at: 'Cap', roughness: 1 }, { op: 'camera', location: [0, -16, 3.6], look_at: [0, 0, 3] }, { op: 'render_settings', engine: 'eevee', width: 640, height: 360 }, { op: 'render_still', output: 'house.png' }] });
     if (process.env.KEEP_HOUSE) fs.copyFileSync(path.join(ws, 'house.png'), process.env.KEEP_HOUSE);
-    expect(r.output).toMatch(/sphere Dot_3: [^\n]*, on Cap at \(/); expect(r.output).toMatch(/done: light[^\n]*NOT USED, light has no such field here: roughness/); expect((r.output.match(/NOT USED/g) ?? []).length).toBe(1);
+    expect(r.output).not.toMatch(/SUNK/); expect(r.output).toMatch(/sphere Dot_3: [^\n]*, on Cap at \(/); expect(r.output).toMatch(/done: light[^\n]*NOT USED, light has no such field here: roughness/); expect((r.output.match(/NOT USED/g) ?? []).length).toBe(1);
     expect(r.output).not.toMatch(/HANGS IN THE AIR/); expect(r.output).toMatch(/CANNOT BE SEEN[^\n]*Chest \(behind (?:Stem|Door)\)/); expect(r.output).not.toMatch(/CANNOT BE SEEN[^\n]*(?:Dot|Window|Door \()/);
     // Half of the wall is a circle of 1.5: a shutter that lies flat on it reaches 1.5 + half of its thickness, and stands 0.7 high.
     const box = /cube Shutter: ([\d.]+) x ([\d.]+) x ([\d.]+)/.exec(r.output)!; expect(Number(box[3])).toBeCloseTo(0.7, 1); expect(Math.min(Number(box[1]), Number(box[2]))).toBeLessThan(0.3);
     expect(r.status).toBe('succeeded');
+  }, 240_000);
+
+  it('names a window that is partly inside its wall, and "on" puts it right; sixty coloured parts in one call are not too many (mouse teapot, 2026-12-24)', async () => {
+    const parts = Array.from({ length: 60 }, (_, i) => ({ op: 'add_object', kind: 'cube', name: `Stone_${i}`, size: 0.3, location: [i % 10, 4 + Math.floor(i / 10), 0.1], material: { name: 'Grey', color: 'grey' } }));
+    const sunk = await run('blender_run', { project: 'pot.blend', ops: [{ op: 'add_object', kind: 'plane', name: 'Ground', size: 60 }, { op: 'add_object', kind: 'sphere', name: 'Pot', size: 4, location: [0, 0, 2], color: 'blue' },
+      { op: 'add_object', kind: 'sphere', name: 'Window', size: 0.8, scale: [1, 0.18, 1], location: [1.2, -1.5, 2.4], color: 'yellow' }, { op: 'add_object', kind: 'cube', name: 'Door', size: 1, scale: [0.8, 0.15, 1.2], location: [-0.4, -1.75, 1.2], color: 'brown' }, { op: 'add_object', kind: 'cylinder', name: 'Slab', size: 1, scale: [1, 1, 0.1], location: [0, -3, 0] }, ...parts,
+      { op: 'light', kind: 'sun', energy: 3 }, { op: 'camera', location: [0, -12, 3], look_at: 'Pot' }, { op: 'render_settings', engine: 'workbench', width: 160, height: 90 }, { op: 'render_still', output: 'pot.png' }] });
+    expect(sunk.status).toBe('succeeded'); expect(sunk.output).toMatch(/SUNK, partly inside what it should sit on: Window \(into Pot\)(?:, Door \(into Pot\))?\./);
+    const right = await run('blender_run', { project: 'pot.blend', ops: [{ op: 'transform', object: 'Window', on: 'Pot' }, { op: 'transform', object: 'Door', on: 'Pot' }, { op: 'render_still', output: 'pot.png' }] });
+    expect(right.output).not.toMatch(/SUNK/);
   }, 240_000);
 
   it('creates a textured object, changes it on a follow-up, animates and renders a preview, exports a GLB that reopens with its texture', async () => {

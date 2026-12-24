@@ -27,7 +27,7 @@ import { findBlenderExecutable } from './setup/toolDetect';
 type Op = Record<string, unknown> & { op: string };
 export interface WorkerRequest { open?: string | null; ops: Op[]; save?: string | null; inspect?: boolean; /** Also say what the camera does not show whole and what touches nothing. */ measure?: boolean }
 export interface SceneObject { name: string; type: string; location?: number[]; dimensions?: number[]; vertices?: number; faces?: number; materials?: Array<{ name: string; base_color?: number[]; textures?: Array<{ name: string; size: number[]; packed: boolean }> }>; uv?: boolean; keyframes?: number[]; constraints?: string[]; parent?: string }
-export interface SceneInfo { objects: SceneObject[]; camera: string | null; frame_start: number; frame_end: number; fps: number; engine: string; resolution: number[]; file: string | null; not_whole?: string[]; loose?: string[]; covered?: string[] }
+export interface SceneInfo { objects: SceneObject[]; camera: string | null; frame_start: number; frame_end: number; fps: number; engine: string; resolution: number[]; file: string | null; not_whole?: string[]; loose?: string[]; sunk?: string[]; covered?: string[] }
 export interface WorkerResult {
   ok: boolean;
   ops: Array<{ op: string; ok: boolean; detail: string }>;
@@ -44,7 +44,8 @@ export const BLENDER_OPS = ['new_scene', 'add_object', 'transform', 'delete', 'd
 const PATH_FIELDS: Record<string, string[]> = { render_still: ['output'], render_animation: ['output_dir', 'video'], export: ['path'], import: ['path'], material: ['image'] };
 /** Read-only inputs (a texture, a model to import) may also come from Pandesh's own generated images. */
 const INPUT_FIELDS = new Set(['import.path', 'material.image']);
-const MAX_OPS = 80;
+/** A part with its look counts as two (24 December 2026: 56 parts became 84 and the whole call, a minute of writing, was refused at 80). */
+const MAX_OPS = 500;
 const RUN_TIMEOUT_MS = 30 * 60_000;
 
 /** The Blender executable: KARKEDIKHA_BLENDER_BIN (the configured path), PATH, or Program Files\\Blender Foundation\\* (newest). Detection lives in setup/toolDetect. */
@@ -350,6 +351,7 @@ export function sceneFaults(s: SceneInfo | null): string[] {
   return [
     ...(s?.not_whole?.length ? [`NOT WHOLE IN THE PICTURE: ${s.not_whole.join(', ')}`] : []),
     ...(s?.loose?.length ? [`HANGS IN THE AIR, touches nothing: ${s.loose.join('; ')}`] : []),
+    ...(s?.sunk?.length ? [`SUNK, partly inside what it should sit on: ${s.sunk.join(', ')}`] : []),
     ...(s?.covered?.length ? [`CANNOT BE SEEN, something else is before it: ${s.covered.join(', ')}`] : []),
   ];
 }
