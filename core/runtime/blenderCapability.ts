@@ -94,6 +94,7 @@ const LIGHT_KINDS = /^(?:sun|point|area|spot|light|lamp)$/i;
 const OP_ALIASES: Record<string, string> = { add: 'add_object', create: 'add_object', object: 'add_object', add_mesh: 'add_object', mesh: 'add_object', primitive: 'add_object', lamp: 'light', add_light: 'light', add_camera: 'camera', set_material: 'material', assign_material: 'material', move: 'transform', rotate: 'transform', scale: 'transform', animate: 'keyframe', render: 'render_still', render_video: 'render_animation', save: '' };
 
 function glow(m: Record<string, unknown>): void {
+  if (m.strength !== undefined && m.emission_strength === undefined) { m.emission_strength = m.strength; delete m.strength; }
   if (m.emission === undefined && m.emission_color !== undefined) { m.emission = m.emission_color; delete m.emission_color; }
   const strength = typeof m.emission === 'number' ? m.emission : typeof m.emission === 'string' && /^\s*\d+(?:\.\d+)?\s*$/.test(m.emission) ? Number(m.emission) : m.emission === true ? 3 : null;
   if (m.emission === false || strength === 0) { delete m.emission; return; }
@@ -109,6 +110,8 @@ function glow(m: Record<string, unknown>): void {
 export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean } | { error: string } {
   const out: Op[] = []; let fresh = false;
   const defs = new Map<string, Record<string, unknown>>();
+  /** Materials written inside the things that carry them, by name: a later thing may name one of them. */
+  const inline = new Map<string, Record<string, unknown>>();
   const used = new Set<string>();
   for (const item of raw) {
     if (!item || typeof item !== 'object') return { error: `an operation is not an object: ${JSON.stringify(item).slice(0, 80)}` };
@@ -122,6 +125,7 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     else if (typeof o.action === 'string') o.action = o.action.trim().toLowerCase();
     // The object an op acts on, under other names (creative run cs8b: {op: "transform", target: "all"}).
     if (o.object === undefined) for (const k of ['target', 'obj', 'object_name', 'objectName']) if (typeof o[k] === 'string' && o[k]) { o.object = o[k]; delete o[k]; break; }
+    if (o.location === undefined && o.position !== undefined) { o.location = o.position; delete o.position; }
     // Vectors and colours written as a string ("[0.4, 0.25, 0.15]", creative run cs6e) are the list they spell.
     for (const k of ['color', 'emission', 'location', 'rotation', 'scale', 'look_at', 'offset', 'center']) {
       const v = o[k];
@@ -184,9 +188,23 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     if (op === 'material') for (const m of [o, o.material].filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object')) glow(m);
     if (op === 'material') {
       const ref = o.material;
-      if (typeof ref === 'string') { const d = defs.get(ref); if (!d) return { error: `material "${ref}" for ${String(o.object)} was never defined (give its color, roughness, metallic in the material op itself)` }; Object.assign(o, d); used.add(ref); }
+      if (typeof ref === 'string') { const d = defs.get(ref) ?? inline.get(ref); if (!d) return { error: `material "${ref}" for ${String(o.object)} was never defined (give its color, roughness, metallic in the material op itself)` }; Object.assign(o, d); used.add(ref); }
       else if (ref && typeof ref === 'object') Object.assign(o, ref as Record<string, unknown>);
       delete o.material;
+    }
+    // The colour written into the thing itself. Pumpkin carriage of 24 December 2026: 60 parts came with "material: {color}" inside
+    // add_object, the worker read none of it, and the whole scene was grey while every check said OK.
+    if (op === 'add_object' && !/^(?:empty|pivot|null)$/i.test(kind)) {
+      const ref = o.material; const own: Record<string, unknown> = ref && typeof ref === 'object' && !Array.isArray(ref) ? { ...(ref as Record<string, unknown>) } : typeof ref === 'string' && ref.trim() ? { ...(defs.get(ref) ?? inline.get(ref) ?? {}), name: ref } : {};
+      if (typeof ref === 'string' && defs.has(ref)) used.add(ref);
+      delete o.material;
+      for (const k of ['color', 'roughness', 'metallic', 'emission', 'emission_color', 'emission_strength', 'strength', 'image'] as const) if (o[k] !== undefined) { if (own[k] === undefined) own[k] = o[k]; delete o[k]; }
+      if (Object.keys(own).length) {
+        if (typeof o.name !== 'string' || !o.name.trim()) o.name = `${kind || 'cube'}_${out.length + 1}`;
+        glow(own); if (typeof own.name === 'string' && own.color !== undefined) inline.set(own.name, own);
+        out.push({ ...o, op } as Op, { ...own, op: 'material', object: String(o.name) } as Op);
+        continue;
+      }
     }
     // Outputs named by the op's name when no file was given (creative run cs6f: {op: "render_still", name: "chest_preview"}).
     const stem = String(o.name ?? '').replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_');
@@ -198,6 +216,14 @@ export function normalizeBlenderOps(raw: unknown[]): { ops: Op[]; fresh: boolean
     if (op === 'render_animation' && !o.video) { o.video = `${stem || 'preview'}.mp4`; o.videoDefaulted = true; }
     if (op === 'export' && !o.path) o.path = `${stem || 'export'}.${String(o.format ?? 'glb').toLowerCase()}`;
     out.push({ ...o, op } as Op);
+  }
+  // Written before the thing it is about ("give the window glass this colour", then the window glass): it comes right after it. The whole
+  // call failed on that, twice on 24 December 2026.
+  const nameOf = (x: Op): string => ((x.op === 'add_object' || x.op === 'duplicate') && typeof x.name === 'string' ? x.name : '');
+  for (const x of [...out]) {
+    if (!/^(?:material|modifier|mesh_edit)$/.test(x.op) || typeof x.object !== 'string' || out.some((y) => y.op === 'delete' && (y.object ?? y.name) === x.object)) continue;
+    const at = out.indexOf(x); const made = out.findIndex((y) => nameOf(y) === x.object);
+    if (made > at) { out.splice(at, 1); let to = made; while (to < out.length && !nameOf(out[to]) && out[to].object === x.object) to += 1; out.splice(to, 0, x); }
   }
   // Settings apply to the renders after them: timeline and render_settings written after a render (cs11b) move before it.
   const firstRender = out.findIndex((x) => x.op === 'render_still' || x.op === 'render_animation');
@@ -570,7 +596,7 @@ export function createBlenderCapabilityAdapter(options: BlenderCapabilityOptions
     return { status: 'succeeded', exitCode: 0, resultCategory: 'blender_resumed', output: lines.join('\n'), ...(allChecks.length ? { verification: { ok: true, coversObjective: bad.length === 0, checks: allChecks, ...(bad.length ? { detail: `BLENDER, NOT AS ASKED: ${bad.map((c) => c.name).join('; ')}` } : {}) } } : {}) };
   }
 
-  const opDoc = 'Operations, in order (each an object with "op"): new_scene; add_object {kind: cube|sphere|ico_sphere|cylinder|cone|pyramid|roof|torus|plane|monkey|text|empty, name, size, location [x,y,z], rotation [deg x,y,z], scale, text} (every shape is placed by its middle; only "roof", a gable roof with its ridge along x, is placed by the middle of its underside, so its z is the top of the walls; size is the whole width, so a sphere of size 1 is 1 across and not 2, and scale multiplies it; the result says how big each thing became and from which height to which; round shapes are shaded smooth; add on: "<object>" to put it exactly on the surface of that object, at the point nearest to location, its z axis pointing straight out: dots on a cap, windows and doors on a round wall, eyes on a head, trees on a hill; give such a flat thing its thickness in z); transform {object, location, rotation, scale, on} (object "all" moves the whole model); duplicate {object, name, location, on}; delete {object}; parent {object (or "all"), parent}; modifier {object, type: bevel|subdivision|array|decimate|solidify|mirror|wireframe|smooth|displace, width, segments, levels, count, offset, ratio, thickness, apply (default true)}; mesh_edit {object, action: subdivide|bevel|extrude_top|triangulate|merge_by_distance|recalc_normals|shade_smooth|shade_flat, amount, cuts}; material {object, or objects: [names] to give several things the same one in one op, name, color (name, #rrggbb or [r,g,b]), roughness, metallic, emission (the colour it glows in), emission_strength, image (texture file: a picture in the folder or one Pandesh generated)}; light {kind: sun|point|area|spot, name, location, energy, color, look_at}; camera {location, look_at (object name or [x,y,z]), lens}; world {color, strength}; timeline {fps, seconds | frame_start, frame_end}; keyframe {object (or "all" for the whole model), frame, location, rotation, scale} (to turn a model a full circle: keyframe "all" rotation [0,0,0] at the first frame and [0,0,360] at the last); turntable {object, radius, height, turns} (camera circles the object over the timeline); render_settings {engine: eevee|cycles|workbench, width, height, samples}; render_still {output: "name.png", frame}; render_animation {output_dir: "frames", video: "preview.mp4"} (frame by frame; frames already on disk are kept, so a rerun resumes); export {format: glb|gltf|obj|fbx|stl, path, objects?: [names], each?: true (one file per object into the folder "path")}; import {path}.';
+  const opDoc = 'Operations, in order (each an object with "op"): new_scene; add_object {kind: cube|sphere|ico_sphere|cylinder|cone|pyramid|roof|torus|plane|monkey|text|empty, name, size, location [x,y,z], rotation [deg x,y,z], scale, text, material: {name, color, roughness, metallic, emission, emission_strength} (its look, given here in the same op)} (every shape is placed by its middle; only "roof", a gable roof with its ridge along x, is placed by the middle of its underside, so its z is the top of the walls; size is the whole width, so a sphere of size 1 is 1 across and not 2, and scale multiplies it; the result says how big each thing became and from which height to which; round shapes are shaded smooth; add on: "<object>" to put it exactly on the surface of that object, at the point nearest to location: a flat thing lies flat on it, anything else points straight out with its z axis unless you give a rotation. Use it for dots on a cap, windows and doors on a round wall, eyes on a head, trees on a hill); transform {object, location, rotation, scale, on} (object "all" moves the whole model); duplicate {object, name, location, on}; delete {object}; parent {object (or "all"), parent}; modifier {object, type: bevel|subdivision|array|decimate|solidify|mirror|wireframe|smooth|displace, width, segments, levels, count, offset, ratio, thickness, apply (default true)}; mesh_edit {object, action: subdivide|bevel|extrude_top|triangulate|merge_by_distance|recalc_normals|shade_smooth|shade_flat, amount, cuts}; material {object, or objects: [names] to give several things the same one in one op, name, color (name, #rrggbb or [r,g,b]), roughness, metallic, emission (the colour it glows in), emission_strength, image (texture file: a picture in the folder or one Pandesh generated)}; light {kind: sun|point|area|spot, name, location, energy, color, look_at}; camera {location, look_at (object name or [x,y,z]), lens}; world {color, strength}; timeline {fps, seconds | frame_start, frame_end}; keyframe {object (or "all" for the whole model), frame, location, rotation, scale} (to turn a model a full circle: keyframe "all" rotation [0,0,0] at the first frame and [0,0,360] at the last); turntable {object, radius, height, turns} (camera circles the object over the timeline); render_settings {engine: eevee|cycles|workbench, width, height, samples}; render_still {output: "name.png", frame}; render_animation {output_dir: "frames", video: "preview.mp4"} (frame by frame; frames already on disk are kept, so a rerun resumes); export {format: glb|gltf|obj|fbx|stl, path, objects?: [names], each?: true (one file per object into the folder "path")}; import {path}.';
   return {
     id: 'blender',
     definitions: () => [

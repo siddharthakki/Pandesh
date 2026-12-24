@@ -78,9 +78,11 @@ export const diffsOf = (calls: readonly Call[]): Array<{ file: string; diff: str
 });
 
 /** A value that was replaced in one file and still stands in another. */
-export function leftoversNow(calls: readonly Call[], workspace: string | null, requestText: string): Leftover[] {
+export function leftoversNow(calls: readonly Call[], workspace: string | null, requestText: string, isNew: (file: string) => boolean = () => false): Leftover[] {
   if (!workspace) return [];
-  return findLeftovers(workspace, replacedValues(diffsOf(calls)), requestText);
+  // In a file made in this turn the maker changes its own draft: nobody's value was replaced there. (A paper theatre whose scenes were
+  // numbered anew was called PARTLY DONE because "Scene 2" still stood in it, 24 December 2026.)
+  return findLeftovers(workspace, replacedValues(diffsOf(calls).filter((d) => !isNew(d.file))), requestText);
 }
 
 /** Dates, order and priorities the person gave that the stored tasks do not have. */

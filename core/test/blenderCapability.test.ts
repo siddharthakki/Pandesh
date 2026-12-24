@@ -3,9 +3,20 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
-import { checkRun, createBlenderCapabilityAdapter, findBlender, resolveOpPaths, sameIntent, type WorkerResult } from '../runtime/blenderCapability';
+import { checkRun, createBlenderCapabilityAdapter, findBlender, normalizeBlenderOps, resolveOpPaths, sameIntent, type WorkerResult } from '../runtime/blenderCapability';
 
 describe('Blender operations as data', () => {
+  it('a colour given before its thing comes after it; position is location, and the strength of a glow is its strength', () => {
+    const r = normalizeBlenderOps([{ op: 'material', object: 'Glass', color: 'orange', emission: 'orange', strength: 4 }, { op: 'material', object: 'Old', color: 'red' }, { op: 'add_object', kind: 'cylinder', name: 'Glass', position: [1, 2, 3] }, { op: 'transform', object: 'Glass', scale: 2 }]);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.ops.map((o) => `${o.op} ${o.object ?? o.name}`)).toEqual(['material Old', 'add_object Glass', 'transform Glass', 'material Glass']);
+    expect(r.ops[1].location).toEqual([1, 2, 3]); expect(r.ops[3].emission_strength).toBe(4);
+    const inside = normalizeBlenderOps([{ op: 'add_object', kind: 'sphere', name: 'Pumpkin', material: { name: 'Skin', color: '#e8701a' } }, { op: 'add_object', kind: 'cone', material: 'Skin' }, { op: 'add_object', kind: 'cube', name: 'Plain' }]);
+    expect('ops' in inside && inside.ops.map((o) => [o.op, o.object ?? o.name, o.color])).toEqual([['add_object', 'Pumpkin', undefined], ['material', 'Pumpkin', '#e8701a'], ['add_object', 'cone_3', undefined], ['material', 'cone_3', '#e8701a'], ['add_object', 'Plain', undefined]]);
+    const again = normalizeBlenderOps([{ op: 'material', object: 'Dot', color: 'red' }, { op: 'delete', object: 'Dot' }, { op: 'add_object', kind: 'sphere', name: 'Dot' }]);
+    expect('ops' in again && again.ops.map((o) => o.op)).toEqual(['material', 'delete', 'add_object']);
+  });
+
   it('keeps every output inside the selected folder; textures may also come from Pandesh\'s generated images', () => {
     const ws = path.resolve('D:/ws'); const gen = path.resolve('D:/data/comfyui-output');
     const ops = [{ op: 'render_still', output: 'out/still.png' }, { op: 'material', object: 'A', image: path.join(gen, 'tex.png') }];
@@ -57,12 +68,15 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
     const r = await run('blender_run', { project: 'house.blend', ops: [{ op: 'add_object', kind: 'plane', name: 'Ground', size: 60 }, { op: 'add_object', kind: 'cylinder', name: 'Stem', size: 3, scale: [1, 1, 1.2], location: [0, 0, 1.8] }, { op: 'add_object', kind: 'sphere', name: 'Cap', size: 6, scale: [1, 1, 0.6], location: [0, 0, 4.4] },
       ...[[-2, -2, 6], [0, -3, 6], [2, -2, 6], [1, -3, 4.6], [-1.6, -3, 4.8]].map((location, i) => ({ op: 'add_object', kind: 'sphere', name: `Dot_${i}`, size: 0.8, scale: [1, 1, 0.25], location, on: 'Cap' })),
       { op: 'add_object', kind: 'cylinder', name: 'Window_L', size: 0.7, scale: [1, 1, 0.3], location: [-0.8, -3, 2.3], on: 'Stem' }, { op: 'add_object', kind: 'cube', name: 'Door', size: 1, scale: [0.9, 1.5, 0.2], location: [0.3, -3, 0.75], on: 'Stem' },
+      { op: 'add_object', kind: 'cylinder', name: 'Window_R', size: 0.7, scale: [1, 1, 0.3], location: [1.1, -3, 2.3], rotation: [90, 0, 0], on: 'Stem', material: { name: 'Glow', color: 'orange', emission: 'orange' } }, { op: 'add_object', kind: 'cube', name: 'Shutter', size: 1, scale: [0.3, 0.1, 0.7], location: [-1.5, -1, 1.2], on: 'Stem', color: 'blue' },
       { op: 'add_object', kind: 'cube', name: 'Chest', size: 0.6, location: [0, 6, 0.3] },
       { op: 'material', objects: ['Dot_0', 'Dot_1', 'Dot_2', 'Dot_3', 'Dot_4'], name: 'White', color: 'white' }, { op: 'material', object: 'Cap', color: 'red' }, { op: 'material', object: 'Window_L', color: 'orange', emission: 'orange' }, { op: 'material', object: 'Door', color: 'brown' },
-      { op: 'light', kind: 'sun', energy: 3, location: [-6, -8, 10], look_at: 'Cap' }, { op: 'camera', location: [0, -16, 3.6], look_at: [0, 0, 3] }, { op: 'render_settings', engine: 'eevee', width: 640, height: 360 }, { op: 'render_still', output: 'house.png' }] });
+      { op: 'light', kind: 'sun', energy: 3, location: [-6, -8, 10], look_at: 'Cap', roughness: 1 }, { op: 'camera', location: [0, -16, 3.6], look_at: [0, 0, 3] }, { op: 'render_settings', engine: 'eevee', width: 640, height: 360 }, { op: 'render_still', output: 'house.png' }] });
     if (process.env.KEEP_HOUSE) fs.copyFileSync(path.join(ws, 'house.png'), process.env.KEEP_HOUSE);
-    expect(r.output).toMatch(/sphere Dot_3: [^\n]*, on Cap at \(/);
+    expect(r.output).toMatch(/sphere Dot_3: [^\n]*, on Cap at \(/); expect(r.output).toMatch(/done: light[^\n]*NOT USED, light has no such field here: roughness/); expect((r.output.match(/NOT USED/g) ?? []).length).toBe(1);
     expect(r.output).not.toMatch(/HANGS IN THE AIR/); expect(r.output).toMatch(/CANNOT BE SEEN[^\n]*Chest \(behind (?:Stem|Door)\)/); expect(r.output).not.toMatch(/CANNOT BE SEEN[^\n]*(?:Dot|Window|Door \()/);
+    // Half of the wall is a circle of 1.5: a shutter that lies flat on it reaches 1.5 + half of its thickness, and stands 0.7 high.
+    const box = /cube Shutter: ([\d.]+) x ([\d.]+) x ([\d.]+)/.exec(r.output)!; expect(Number(box[3])).toBeCloseTo(0.7, 1); expect(Math.min(Number(box[1]), Number(box[2]))).toBeLessThan(0.3);
     expect(r.status).toBe('succeeded');
   }, 240_000);
 

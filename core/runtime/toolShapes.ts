@@ -32,7 +32,10 @@ export const TOOL_SHAPES: Readonly<Record<string, Readonly<Record<string, Fields
   operate_act: { 'steps[]': CHECKED_BY_TOOL }, operate_send: { 'steps[]': CHECKED_BY_TOOL },
   operate_browser_act: { 'steps[]': BROWSER_STEP }, operate_browser_send: { 'steps[]': BROWSER_STEP },
   n8n_run_workflow: { data: FREE }, n8n_run_readonly_workflow: { data: FREE }, comfyui_run_workflow: { set: FREE },
-  blender_run: { 'ops[]': ['op', 'kind', 'name', 'size', 'location', 'rotation', 'scale', 'text', 'object', 'objects', 'parent', 'type', 'width', 'segments', 'levels', 'count', 'offset', 'ratio', 'thickness', 'apply', 'action', 'amount', 'cuts', 'color', 'roughness', 'metallic', 'emission', 'image', 'energy', 'look_at', 'lens', 'strength', 'fps', 'seconds', 'frame_start', 'frame_end', 'frame', 'radius', 'height', 'turns', 'engine', 'samples', 'output', 'output_dir', 'video', 'format', 'path', 'each'] },
+  blender_run: { 'ops[]': ['op', 'kind', 'name', 'size', 'location', 'rotation', 'scale', 'text', 'object', 'objects', 'parent', 'type', 'width', 'segments', 'levels', 'count', 'offset', 'ratio', 'thickness', 'apply', 'action', 'amount', 'cuts', 'color', 'roughness', 'metallic', 'emission', 'image', 'energy', 'look_at', 'lens', 'strength', 'fps', 'seconds', 'frame_start', 'frame_end', 'frame', 'radius', 'height', 'turns', 'engine', 'samples', 'output', 'output_dir', 'video', 'format', 'path', 'each',
+    'on', 'lift', 'emission_strength', 'extrude', 'pack', 'replace', 'center', 'camera',
+    // Other names that the tool takes for them (normalizeBlenderOps).
+    'position', 'target', 'obj', 'object_name', 'objectName', 'material', 'transform', 'modifier', 'render_settings', 'emission_color', 'new', 'start_frame', 'start_frames', 'end_frame', 'end_frames', 'start', 'end', 'duration', 'length', 'frame_rate'] },
   build_3d_model: { 'components[].params': CHECKED_BY_TOOL },
   workshop_edit: { 'edits[]': ['op', 'target', 'part', 'material', 'color', 'position', 'by', 'rotation', 'params', 'parameters', 'name', 'label', 'component', 'title'], 'edits[].params': FREE, 'edits[].parameters': FREE, 'edits[].component': CHECKED_BY_TOOL, set: FREE, adjust: ['arrivalRateTimes', 'serviceTimeTimes', 'addCounters', 'durationTimes'], 'replacements[]': ['find', 'replace'] },
   dev_stories_plan: { 'stories[].acceptanceChecks[]': CHECKED_BY_TOOL },

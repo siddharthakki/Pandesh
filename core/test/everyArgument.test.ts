@@ -14,6 +14,12 @@ let dir: string; let db: CoreDatabase;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'every-argument-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; });
 afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }); });
 
+it('every field the Blender worker reads is one the field check lets through ("on" was refused before Blender saw it, 2026-12-24)', () => {
+  const worker = fs.readFileSync(path.join(__dirname, '../runtime/blenderWorker.ts'), 'utf8'); const known = TOOL_SHAPES.blender_run['ops[]'] as readonly string[];
+  const read = [...new Set([...worker.matchAll(/\ba(?:\.get\(|\[)"([a-z_]+)"/g)].map((m) => m[1]))]; expect(read.length).toBeGreaterThan(40);
+  expect(read.filter((f) => !known.includes(f))).toEqual([]);
+});
+
 interface Schema { type?: string; properties?: Record<string, Schema>; items?: Schema; enum?: unknown[]; anyOf?: Schema[]; oneOf?: Schema[] }
 /** The same arguments with one stranger, once for each object in them: at the top, in every nested object, in every list entry. */
 function withStranger(tool: string, schema: Schema): Array<{ at: string; args: Record<string, unknown> }> {

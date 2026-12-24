@@ -9628,7 +9628,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           ...unfinishedRequestedSteps(requestText, finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool), tools.some((t) => t.name === 'write_file'), toOpen() !== null),
           ...(problems.length ? [`your reply suggests commands that cannot work as written (${problems.join('; ')}); give commands that do work, checked against the files`] : []),
         ] : [],
-        plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText) : [], copied: local ? copiedValues(local, requestText, diffsOf(toolCallsRecorded)) : [], lost: local && didRealWork() ? filesLost() : null, tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
+        plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText, (f) => folderLedger.createdThisTurn(f)) : [], copied: local ? copiedValues(local, requestText, diffsOf(toolCallsRecorded)) : [], lost: local && didRealWork() ? filesLost() : null, tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
         claimedFiles: local ? claimedButMissing(finalReply, toolCallsRecorded, local) : [], pages, sheetGap,
       };
     };
