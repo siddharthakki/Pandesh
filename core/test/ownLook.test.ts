@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { isDrawn, DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
+import { isDrawn, isLastLook, DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
 import type { Call } from '../runtime/turnFacts';
 import { encodePng } from '../runtime/visualTarget';
 
@@ -57,6 +57,10 @@ describe('Pandesh looks at its own work', () => {
     expect((await run('- The panda has no ears', { not_whole: ['Fin (cut off at the right)'] }))![0].measured).toEqual(['Fin (cut off at the right)']);
     expect((await run('GOOD', { loose: ['Earth + Atmosphere (1.23 away from Ground)', 'Star_42 (0.65 away from Star_37)'] }))![0].measured).toBeUndefined();
     expect((await run('GOOD', null))![0].measured).toBeUndefined();
+  });
+  it('two rounds at most, and none once five minutes are over', () => {
+    expect([isLastLook(0, 60_000), isLastLook(1, 200_000)]).toEqual([false, false]);
+    expect([isLastLook(2, 60_000), isLastLook(0, 301_000)]).toEqual([true, true]);
   });
   it('knows work that is drawn from a report or a form', () => {
     for (const t of ['make me storm.html: an animated picture of a lighthouse', 'use blender to make a panda on the moon', 'zeichne mir eine Schnecke als snail.svg', 'build a 3d scene of a village', 'a comic with six panels']) expect(isDrawn(t), t).toBe(true);

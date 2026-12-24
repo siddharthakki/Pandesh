@@ -72,7 +72,7 @@ import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
 import { withThinkingLimit } from './thinkingLimit';
 import { measureBlend } from './blenderCapability';
 import { shownInBrowser } from './shownInBrowser';
-import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look, isDrawn, LOOKS_RULE } from './ownLook';
+import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, LOOKS_RULE } from './ownLook';
 import { momentsOf, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
@@ -9647,20 +9647,20 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     let eyes = 0; let eyesAt = -1; let lastSeen: Look[] | null = null;
     const seen = async (now: TurnNow) => {
       const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt || !didRealWork()) return null;
-      eyesAt = change;
+      eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime);
       const pages = now.pages.flatMap((p) => { const shot = p.report?.screenshotPath ?? /^- Screenshot: (.+\.png)\s*$/m.exec(p.text)?.[1]; return p.file && shot ? [{ file: p.file, screenshot: shot }] : []; });
       // A drawing is opened in the isolated browser to be seen; one that belongs to a page is seen on the page.
       const drawing = pages.length ? undefined : picturesMade(selectedWorkspace!, startTime, toolCallsRecorded, DRAWING)[0];
       if (drawing) try { pages.push({ file: path.relative(selectedWorkspace!, drawing), screenshot: (await runWorkspacePageInspection({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, drawing), timeoutMs: 20_000, signal: signal ?? undefined })).screenshotPath }); } catch { /* no browser here: the drawing is not looked at */ }
       const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), measure: (f, s) => measureBlend(f, s),
         // The last look only says how it ended; one picture is enough for that.
-        ...(eyes < 2 ? { moments: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, f), signal: s })) } : {}), signal: signal ?? undefined });
+        ...(!last ? { moments: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, f), signal: s })) } : {}), signal: signal ?? undefined });
       if (!found) return null;
       eyes += 1; lastSeen = found;
       const faults = found.flatMap((l) => [...l.faults, ...(l.measured ?? [])]);
-      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length }, actor);
-      // The third look only says how it ended.
-      return faults.length && eyes < 3 ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2), facts: [String(faults.length)], tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length, ...(last ? { last: true } : {}) }, actor);
+      // The last look only says how it ended.
+      return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
     };
     const gate = await runCompletionGate({
       toLookAt: async (now) => {

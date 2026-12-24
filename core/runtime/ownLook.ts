@@ -17,6 +17,10 @@ import { decodePng } from './visualTarget';
 export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[] }
 
 export { isDrawn };
+/** After this long in a turn nothing is improved any more: a story was still being polished after nine minutes, a machine after ten was not handed over at all. */
+export const IMPROVE_UNTIL_MS = 300_000;
+/** The look that only says how it ended: the third one, or any once the time is up. */
+export const isLastLook = (looksBefore: number, turnMs: number): boolean => looksBefore >= 2 || turnMs > IMPROVE_UNTIL_MS;
 const PICTURE = /\.(?:png|jpe?g|webp)$/i;
 export const DRAWING = /\.svg$/i;
 const SCENE = /\.blend$/i;
