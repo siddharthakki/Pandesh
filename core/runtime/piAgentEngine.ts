@@ -5639,7 +5639,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (target.scope) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'app_open_refused', { name: path.basename(String(args?.path ?? '')).slice(0, 80), reason: `outside the authorized folders: ${target.reason}` }, actor);
             return { content: [{ type: 'text', text: `NOT OPENED: ${target.reason}. Nothing was opened; tell the user so.${blocked}` }], details: { success: false, error: target.reason, ...(target.scope ? { blocked: 'scope' } : {}) }, isError: true };
           }
-          const way = fileOpener.open ? { open: target.file, browser: false } : shownInBrowser(target.file);
+          const way = fileOpener.open ? { open: target.file, browser: false } : await shownInBrowser(target.file);
           try {
             // A test run records a new window that shows the file, so its stop closes it (nothing is recorded otherwise).
             await withWindowLedger(path.basename(target.file), () => {

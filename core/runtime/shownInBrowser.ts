@@ -3,23 +3,24 @@
  * 24 December 2026: the window stayed open behind the answer "opened on your screen"). Every browser shows drawings, so a small page that
  * leads to the drawing is opened instead, the same way as any page. No Windows setting is read into Pandesh or changed.
  */
-import { spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { runPowerShellScript } from './windowsShellExec';
 
-function appChosenFor(ext: string): boolean {
-  const r = spawnSync('reg.exe', ['query', `HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\${ext}\\UserChoice`, '/v', 'ProgId'], { windowsHide: true, encoding: 'utf8', timeout: 5_000 });
-  return r.status === 0 && /ProgId/i.test(r.stdout ?? '');
+/** Only read, through the one runner for such looks. When it cannot be told, Windows opens the file as it did before. */
+async function appChosenFor(): Promise<boolean> {
+  const r = await runPowerShellScript("if (Test-Path 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.svg\\UserChoice') { 'chosen' } else { 'none' }", { timeoutMs: 10_000 });
+  return !(r.succeeded && /\bnone\b/.test(r.output));
 }
 
 /** What to hand to Windows for `file`: the file itself, or the page that leads to it. */
-export function shownInBrowser(file: string, deps: { platform?: NodeJS.Platform; chosen?: (ext: string) => boolean; dir?: string } = {}): { open: string; browser: boolean } {
+export async function shownInBrowser(file: string, deps: { platform?: NodeJS.Platform; chosen?: () => boolean | Promise<boolean>; dir?: string } = {}): Promise<{ open: string; browser: boolean }> {
   if ((deps.platform ?? process.platform) !== 'win32' || path.extname(file).toLowerCase() !== '.svg') return { open: file, browser: false };
   try {
-    if ((deps.chosen ?? appChosenFor)('.svg')) return { open: file, browser: false };
+    if (await (deps.chosen ?? appChosenFor)()) return { open: file, browser: false };
     const dir = deps.dir ?? path.join(os.tmpdir(), 'pandesh-open');
     fs.mkdirSync(dir, { recursive: true });
     // One page per drawing, written over the next time.
