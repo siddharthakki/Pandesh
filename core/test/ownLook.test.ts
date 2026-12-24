@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
+import { DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
 import type { Call } from '../runtime/turnFacts';
 
 let dir: string; const png = Buffer.alloc(400, 1);
@@ -21,8 +21,10 @@ describe('Pandesh looks at its own work', () => {
     expect(l.asked.map((a) => a.kind)).toEqual(['own_work', 'own_work_check']); expect(l.asked[1].question).toBe('1. The moon is missing\n2. The roof is a cone'); expect(l.asked[0]).toMatchObject({ path: f, kind: 'own_work', onlyActive: true, question: expect.stringContaining('with a moon') });
     expect(seen![0].faults).toEqual(['The moon is missing -> there should be a moon.', 'The roof is a cone -> a pitched roof.']);
     expect(lookMessage(seen!, false)).toMatch(/cabin\.png:\n- The moon is missing[\s\S]*render or save it again under the same name/);
+    expect(lookMessage(seen!, false)).toMatch(/as if it were your first one/);
     expect(lookNote(seen)).toBe('**Pandesh looked at it:** in cabin.png it still sees: The moon is missing; The roof is a cone.');
   });
+  it('drawings are found apart from pictures', () => { put('cabin.png'); const s = put('pelican.svg'); expect(picturesMade(dir, 0, [], DRAWING)).toEqual([s]); expect(picturesMade(dir, 0, [])).not.toContain(s); });
   it('good work is not talked about', async () => { put('cabin.png'); const seen = await look('GOOD.').run(); expect(seen![0].faults).toEqual([]); expect(lookNote(seen)).toBe(''); });
   it('a page is looked at through its screenshot', async () => {
     const shot = put('.tmp/shot.png'); const l = look('GOOD', { requestText: 'build a 3d house in the browser, house.html', pages: [{ file: 'house.html', screenshot: shot }] });

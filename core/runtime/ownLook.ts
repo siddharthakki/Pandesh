@@ -14,14 +14,15 @@ import { succeeded, type Call } from './turnFacts';
 export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[] }
 
 const PICTURE = /\.(?:png|jpe?g|webp)$/i;
+export const DRAWING = /\.svg$/i;
 /** Something whose look was ordered, not a file that happens to be a picture. */
 const FOR_THE_EYE = /\.(?:png|jpe?g|webp|svg|html?)\b|(?<!\p{L})(?:blender|draw\w*|paint\w*|render\w*|scenes?|3-?d|pictures?|images?|illustrat\w*|logos?|posters?|icons?|animations?|models?|world|landscape|diagrams?|charts?|cards?|banners?|cover|flyers?|website|web ?pages?|pages?|games?|zeichne\w*|male?|bild\w*|szenen?|plakate?|karten?|seiten?|webseiten?|spiele?|diagramme?)(?!\p{L})/iu;
 /** These bring a picture from somewhere else: nobody made it here. */
 const BROUGHT = /^(?:move_file|copy_file|download_file|gmail_save_attachment|sandbox_export|image_edit|image_generate|operate_|desktop_)/;
 const SKIP = new Set(['.git', '.tmp', 'node_modules']);
 
-/** The pictures this turn made in the open folder, the newest first. */
-export function picturesMade(root: string, since: number, calls: readonly Call[]): string[] {
+/** The pictures this turn made in the open folder, the newest first. `kind`: DRAWING for drawings (.svg), which have to be opened in a browser first. */
+export function picturesMade(root: string, since: number, calls: readonly Call[], kind = PICTURE): string[] {
   const brought = JSON.stringify(calls.filter((c) => BROUGHT.test(c.tool)).map((c) => [c.args ?? null, c.result ?? null])).toLowerCase();
   const found: Array<{ file: string; at: number }> = []; let seen = 0;
   const walk = (dir: string, depth: number): void => {
@@ -30,7 +31,7 @@ export function picturesMade(root: string, since: number, calls: readonly Call[]
       if (++seen > 4_000) return;
       const at = path.join(dir, e.name);
       if (e.isDirectory()) { if (depth < 3 && !SKIP.has(e.name) && !e.name.startsWith('.')) walk(at, depth + 1); continue; }
-      if (!PICTURE.test(e.name) || brought.includes(e.name.toLowerCase())) continue;
+      if (!kind.test(e.name) || brought.includes(e.name.toLowerCase())) continue;
       try { const s = fs.statSync(at); if (s.mtimeMs >= since && s.size > 200) found.push({ file: at, at: s.mtimeMs }); } catch { /* gone */ }
     }
   };
@@ -58,7 +59,7 @@ export const lookQuestion = (order: string, file: string): string => `The order:
 
 export function lookMessage(looks: readonly Look[], again: boolean): string {
   const seen = looks.filter((l) => l.faults.length).map((l) => `${path.basename(l.file)}:\n${l.faults.map((f) => `- ${f}`).join('\n')}`).join('\n\n');
-  return `Pandesh looked at what you made and compared it with the order. What it saw:\n\n${seen}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has not seen these points: your answer is about the finished work and what it shows, not about this list, and says plainly what is still not as ordered.`;
+  return `Pandesh looked at what you made and compared it with the order. What it saw:\n\n${seen}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has seen neither these points nor an earlier version: write the final answer as if it were your first one, about what was made, what it shows and where it is. No "fixed", "changed", "now" or "in this pass". Say plainly what is still not as ordered.`;
 }
 
 export interface OwnLookInput {

@@ -662,6 +662,18 @@ export async function withInspectedPage<T>(
   }
 }
 
+/**
+ * A picture of the whole page, not only of what fits into the window: a comic of six panels (24 December 2026) was 1570 pixels high, the
+ * look at it ended at 800, and nobody saw the speech bubbles over the faces below. A drawing (.svg) is shown without the empty window around it.
+ */
+export async function pictureOfPage(cdp: CdpSession, sessionId: string, width: number, height: number): Promise<Buffer> {
+  const at = await evaluate(cdp, sessionId, `(() => { const d = document.documentElement, b = document.body; if (d.localName === 'svg') { const r = d.getBoundingClientRect(); return [r.width, r.height, 1]; } return [0, Math.max(d.scrollHeight, b ? b.scrollHeight : 0), 0]; })()`).catch(() => null);
+  const [w, h, drawing] = Array.isArray(at) ? at.map((n) => Math.ceil(Number(n) || 0)) : [0, 0, 0];
+  const clip = drawing && w >= 50 && h >= 50 ? { width: Math.min(w, 2000), height: Math.min(h, 2400) } : h > height + 20 ? { width, height: Math.min(h, 2400) } : null;
+  const shot = await cdp.send('Page.captureScreenshot', { format: 'png', ...(clip ? { captureBeyondViewport: true, clip: { x: 0, y: 0, ...clip, scale: 1 } } : {}) }, sessionId);
+  return Buffer.from(String(shot.data ?? ''), 'base64');
+}
+
 export const defaultBrowserInspectionRunner: BrowserInspectionRunner = async (request, signal) => {
   const screenshotPath = path.join(request.outputDir, request.screenshotName);
   if (!isInsideWorkspace(request.workspaceRoot, screenshotPath)) {
@@ -676,8 +688,7 @@ export const defaultBrowserInspectionRunner: BrowserInspectionRunner = async (re
       url: location.href,
       text: (document.body && document.body.innerText || '').slice(0, 4000),
     })`);
-    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
-    fs.writeFileSync(screenshotPath, Buffer.from(String(shot.data ?? ''), 'base64'));
+    fs.writeFileSync(screenshotPath, await pictureOfPage(cdp, sessionId, request.viewportWidth, request.viewportHeight));
     const snapshot = snapshotValue && typeof snapshotValue === 'object'
       ? snapshotValue as { title?: string; url?: string; text?: string }
       : {};

@@ -85,6 +85,18 @@ PRIMS = {
     "monkey": lambda s: bpy.ops.mesh.primitive_monkey_add(size=s),
 }
 
+def box(o):
+    """The space an object takes in the world: (lowest corner, highest corner)."""
+    pts = [o.matrix_world @ Vector(c) for c in o.bound_box]
+    return [min(p[i] for p in pts) for i in range(3)], [max(p[i] for p in pts) for i in range(3)]
+
+def measured(o):
+    """How big it became and where it stands. Camper van of 24 December 2026: a sphere of size 1 was taken for 2 across, so the body came out half as big as its wheels and windows were placed for."""
+    if o.type not in ("MESH", "FONT", "CURVE"): return ""
+    bpy.context.view_layer.update()
+    lo, hi = box(o)
+    return f": {hi[0] - lo[0]:.2f} x {hi[1] - lo[1]:.2f} x {hi[2] - lo[2]:.2f} (x y z), from z {lo[2]:.2f} to {hi[2]:.2f}"
+
 def op_add_object(a):
     kind = str(a.get("kind", "cube")).lower()
     size = float(a.get("size", 2.0))
@@ -107,7 +119,7 @@ def op_add_object(a):
     if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
     if a.get("scale") is not None:
         sc = a["scale"]; o.scale = vec([sc, sc, sc] if isinstance(sc, (int, float)) else sc, (1, 1, 1))
-    return f"{kind} {o.name}"
+    return f"{kind} {o.name}{measured(o)}"
 
 def model_pivot():
     """One empty at the base centre of all meshes, every mesh parented to it (world positions kept): "the whole model"."""
@@ -134,7 +146,7 @@ def op_transform(a):
     if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
     if a.get("scale") is not None:
         sc = a["scale"]; o.scale = vec([sc, sc, sc] if isinstance(sc, (int, float)) else sc, (1, 1, 1))
-    return o.name
+    return f"{o.name}{measured(o)}"
 
 def op_delete(a):
     n = a.get("object") or a.get("name")
@@ -346,6 +358,57 @@ def cut_off(s):
         if sides: said.append(f"{o.name} (cut off at the {' and '.join(sides)})")
     return said
 
+def loose_parts(s):
+    """Groups of things that touch nothing else: "Lamp (0.40 away from Body)", the widest gap first. What stands on the ground touches the ground; what is far from everything, like a moon or a star, is meant to be there."""
+    from mathutils.bvhtree import BVHTree
+    bpy.context.view_layer.update()
+    dg = bpy.context.evaluated_depsgraph_get()
+    things = [o for o in s.objects if o.type == "MESH" and not o.hide_render and len(o.data.polygons)]
+    if len(things) < 2 or len(things) > 250: return []
+    boxes = [box(o) for o in things]; trees = {}
+    def tree(i):
+        if i not in trees:
+            e = things[i].evaluated_get(dg); me = e.to_mesh()
+            pts = [e.matrix_world @ v.co for v in me.vertices]
+            trees[i] = (BVHTree.FromPolygons(pts, [tuple(p.vertices) for p in me.polygons]), pts[:: max(1, len(pts) // 1500)]); e.to_mesh_clear()
+        return trees[i]
+    def size(i): return max(boxes[i][1][k] - boxes[i][0][k] for k in range(3))
+    def box_gap(i, j): return math.sqrt(sum(max(0.0, boxes[i][0][k] - boxes[j][1][k], boxes[j][0][k] - boxes[i][1][k]) ** 2 for k in range(3)))
+    def gap(i, j):
+        if inside(i, j) or inside(j, i): return 0.0
+        (ti, pi), (tj, pj) = tree(i), tree(j)
+        if ti.overlap(tj): return 0.0
+        near = [t.find_nearest(p)[3] for t, pts in ((tj, pi), (ti, pj)) for p in pts]
+        return min([d for d in near if d is not None] or [1e9])
+    def inside(p, q):
+        """A thing in the middle of a closed one: a ray from it meets the outer one an odd number of times."""
+        if not all(boxes[p][0][k] >= boxes[q][0][k] and boxes[p][1][k] <= boxes[q][1][k] for k in range(3)): return False
+        t = tree(q)[0]; at = Vector([(boxes[p][0][k] + boxes[p][1][k]) / 2 for k in range(3)]); way = Vector((0.31, 0.47, 0.83)).normalized(); n = 0
+        while n < 50:
+            hit = t.ray_cast(at, way)
+            if hit[0] is None: break
+            n += 1; at = hit[0] + way * 1e-4
+        return n % 2 == 1
+    group = list(range(len(things)))
+    def root(i):
+        while group[i] != i: i = group[i]
+        return i
+    for i in range(len(things)):
+        for j in range(i):
+            if root(i) == root(j): continue
+            tol = max(0.02, 0.08 * min(size(i), size(j)))
+            if box_gap(i, j) <= tol and gap(i, j) <= tol: group[root(i)] = root(j)
+    groups = {}
+    for i in range(len(things)): groups.setdefault(root(i), []).append(i)
+    # The rest is measured from the group that holds the ground, or the biggest thing where there is none.
+    main = root(max(range(len(things)), key=size)); said = []
+    for r, members in groups.items():
+        if r == main: continue
+        others = [j for j in range(len(things)) if j not in members]
+        d, j = min((min(gap(i, k) for i in members[:6]), k) for k in sorted(others, key=lambda k: min(box_gap(i, k) for i in members))[:3])
+        if d <= 5 * max(size(i) for i in members): said.append((d, f"{' + '.join(things[i].name for i in members[:4])}{' and more' if len(members) > 4 else ''} ({d:.2f} away from {things[j].name})"))
+    return [t for _, t in sorted(said, reverse=True)]
+
 def op_render_still(a):
     s = bpy.context.scene
     if s.camera is None: raise ValueError("the scene has no camera: add one with the camera op")
@@ -357,8 +420,12 @@ def op_render_still(a):
     out["files"][path] = image_stats(path)
     try: missing = cut_off(s)
     except Exception: missing = []
-    if missing: return f"{path}. NOT WHOLE IN THE PICTURE: {', '.join(missing[:12])}. Move the camera back or aim it so that what matters is seen"
-    return path
+    try: loose = loose_parts(s)
+    except Exception: loose = []
+    said = path
+    if missing: said += f". NOT WHOLE IN THE PICTURE: {', '.join(missing[:12])}. Move the camera back or aim it so that what matters is seen"
+    if loose: said += f". HANGS IN THE AIR, touches nothing: {'; '.join(loose[:12])}. Right for smoke or a cloud; a part of something has to be moved or made bigger until it touches"
+    return said
 
 def op_render_animation(a):
     """Frame by frame into a folder; a frame already on disk is kept, so a rerun after an interruption resumes."""
