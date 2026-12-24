@@ -16,7 +16,7 @@ import { changedFraction, decodePng, encodePng, shrinkImage, type Rgba } from '.
 export interface Moment { /** "after 4 s", "after clicking "Ring the bell"" */ when: string; /** What the page says there. */ text: string; picture: Rgba }
 export interface Sheet { file: string; moments: Array<{ when: string; text: string }> }
 
-const TIMES = [1_200, 5_000, 11_000];
+const TIMES = [1_200, 3_000, 6_000, 9_000, 13_000, 18_000];
 export const PER_SHEET = 6;
 const MAX_MOMENTS = 12;
 const MAX_CLICKS = 40;
@@ -122,4 +122,4 @@ export function writeSheets(root: string, name: string, moments: readonly Moment
 }
 
 /** What the eye is told about a sheet. */
-export const sheetQuestion = (order: string, name: string, sheet: Sheet): string => `The order:\n<<<\n${order.trim().slice(0, 2_000)}\n>>>\n\nThe picture is a sheet with ${sheet.moments.length} numbered moments of ${path.basename(name)}, made for it:\n${sheet.moments.map((m, i) => `${i + 1}: ${m.when}${m.text ? `. The page says: "${m.text.slice(0, 260)}"` : ''}`).join('\n')}\n\nGo through the numbers one by one. In each, what is drawn wrong: cut off, floating, in the wrong place, missing although the text of that moment speaks of it, stuck where it should have moved on? Begin each line with the number, like "- 3: ... -> ...". The buttons and the lower end of a long page may lie outside the picture; that is no fault.`;
+export const sheetQuestion = (order: string, name: string, sheet: Sheet): string => `The order:\n<<<\n${order.trim().slice(0, 2_000)}\n>>>\n\nThe picture is a sheet with ${sheet.moments.length} numbered moments of ${path.basename(name)}, made for it:\n${sheet.moments.map((m, i) => `${i + 1}: ${m.when}${m.text ? `. The page says: "${m.text.slice(0, 260)}"` : ''}`).join('\n')}\n\nGo through the numbers one by one. Look for three things. (1) Drawn wrong: cut off, floating, in the wrong place, twice in one picture. (2) Picture against text: something the text of that moment speaks of is not there, or something is there that must not be there yet or any more (lost glasses on a nose, a sleeping one awake, an empty plate after "done"). (3) One moment against the next: what moves goes the right way with its front ahead, stays where it belongs (a boat on the water, not over rock or a house) and gets where it should; what was done stays done. Begin each line with the number, like "- 3: ... -> ...". The buttons and the lower end of a long page may lie outside the picture; that is no fault.`;
