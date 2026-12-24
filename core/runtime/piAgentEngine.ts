@@ -70,6 +70,8 @@ import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
 import { withThinkingLimit } from './thinkingLimit';
+import { measureBlend } from './blenderCapability';
+import { shownInBrowser } from './shownInBrowser';
 import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look } from './ownLook';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
@@ -5634,12 +5636,13 @@ export class PiAgentEngine implements EngineAdapter {
             if (target.scope) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'app_open_refused', { name: path.basename(String(args?.path ?? '')).slice(0, 80), reason: `outside the authorized folders: ${target.reason}` }, actor);
             return { content: [{ type: 'text', text: `NOT OPENED: ${target.reason}. Nothing was opened; tell the user so.${blocked}` }], details: { success: false, error: target.reason, ...(target.scope ? { blocked: 'scope' } : {}) }, isError: true };
           }
+          const way = fileOpener.open ? { open: target.file, browser: false } : shownInBrowser(target.file);
           try {
             // A test run records a new window that shows the file, so its stop closes it (nothing is recorded otherwise).
             await withWindowLedger(path.basename(target.file), () => {
               if (fileOpener.open) { fileOpener.open(target.file); return; }
               // The OS's own file association, detached: explorer (Windows) / open (macOS) / xdg-open return at once.
-              const child = cp.spawn(process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open', [target.file], { detached: true, stdio: 'ignore', windowsHide: false });
+              const child = cp.spawn(process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open', [way.open], { detached: true, stdio: 'ignore', windowsHide: false });
               child.on('error', () => { /* reported below only if spawn throws synchronously */ });
               child.unref();
             });
@@ -5648,7 +5651,7 @@ export class PiAgentEngine implements EngineAdapter {
           }
           const shown = target.outsideFolder || !selectedWorkspace ? path.basename(target.file) : path.relative(selectedWorkspace, target.file);
           return {
-            content: [{ type: 'text', text: `Opened ${shown} in the default app for ${path.extname(target.file)} files on the user's screen (${target.file}).` }],
+            content: [{ type: 'text', text: `Opened ${shown} in ${way.browser ? 'the browser' : `the default app for ${path.extname(target.file)} files`} on the user's screen (${target.file}).` }],
             details: { success: true, output: target.file, activity: { kind: 'tool', title: `Opened ${shown}`, path: target.file } },
           };
         },
@@ -9645,10 +9648,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // A drawing is opened in the isolated browser to be seen; one that belongs to a page is seen on the page.
       const drawing = pages.length ? undefined : picturesMade(selectedWorkspace!, startTime, toolCallsRecorded, DRAWING)[0];
       if (drawing) try { pages.push({ file: path.relative(selectedWorkspace!, drawing), screenshot: (await runWorkspacePageInspection({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, drawing), timeoutMs: 20_000, signal: signal ?? undefined })).screenshotPath }); } catch { /* no browser here: the drawing is not looked at */ }
-      const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), signal: signal ?? undefined });
+      const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), measure: (f, s) => measureBlend(f, s), signal: signal ?? undefined });
       if (!found) return null;
       eyes += 1; lastSeen = found;
-      const faults = found.flatMap((l) => l.faults);
+      const faults = found.flatMap((l) => [...l.faults, ...(l.measured ?? [])]);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length }, actor);
       // The third look only says how it ended.
       return faults.length && eyes < 3 ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2), facts: [String(faults.length)], tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;

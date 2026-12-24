@@ -11,10 +11,14 @@ import * as path from 'node:path';
 import type { ImageInspector } from './localVisionInspector';
 import { succeeded, type Call } from './turnFacts';
 
-export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[] }
+export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[] }
 
 const PICTURE = /\.(?:png|jpe?g|webp)$/i;
 export const DRAWING = /\.svg$/i;
+const SCENE = /\.blend$/i;
+/** These are meant to hang in the air. */
+const AIRBORNE = /^\W*(?:earth|moon|sun|stars?|planet|saturn|mars|galaxy|comet|meteor|clouds?|smoke|steam|puff|snow|flakes?|rain|birds?|bat|bee|butterfl|balloon|kite|plane\d|aircraft|drone|ufo|bubble|spark|fire|flame|dust|particle)/i;
+const UNSEEN = /\((?:outside the picture|behind the camera)\)$/;
 /** Something whose look was ordered, not a file that happens to be a picture. */
 const FOR_THE_EYE = /\.(?:png|jpe?g|webp|svg|html?)\b|(?<!\p{L})(?:blender|draw\w*|paint\w*|render\w*|scenes?|3-?d|pictures?|images?|illustrat\w*|logos?|posters?|icons?|animations?|models?|world|landscape|diagrams?|charts?|cards?|banners?|cover|flyers?|website|web ?pages?|pages?|games?|zeichne\w*|male?|bild\w*|szenen?|plakate?|karten?|seiten?|webseiten?|spiele?|diagramme?)(?!\p{L})/iu;
 /** These bring a picture from somewhere else: nobody made it here. */
@@ -58,7 +62,7 @@ export function faultsThatStand(faults: readonly string[], answer: string): stri
 export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it. What is wrong?`;
 
 export function lookMessage(looks: readonly Look[], again: boolean): string {
-  const seen = looks.filter((l) => l.faults.length).map((l) => `${path.basename(l.file)}:\n${l.faults.map((f) => `- ${f}`).join('\n')}`).join('\n\n');
+  const seen = looks.filter((l) => l.faults.length || l.measured?.length).map((l) => `${path.basename(l.file)}:\n${[...l.faults, ...(l.measured ?? []).map((m) => `measured in the scene: ${m}`)].map((f) => `- ${f}`).join('\n')}`).join('\n\n');
   return `Pandesh looked at what you made and compared it with the order. What it saw:\n\n${seen}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has seen neither these points nor an earlier version: write the final answer as if it were your first one, about what was made, what it shows and where it is. No "fixed", "changed", "now" or "in this pass". Say plainly what is still not as ordered.`;
 }
 
@@ -67,6 +71,8 @@ export interface OwnLookInput {
   /** Pages that ran, with the screenshot of each. */
   pages: ReadonlyArray<{ file: string; screenshot: string }>;
   inspect: ImageInspector; signal?: AbortSignal;
+  /** Measures a Blender scene; left out where no Blender is. */
+  measure?: (file: string, signal?: AbortSignal) => Promise<{ not_whole?: string[]; loose?: string[] } | null>;
 }
 
 /** Looks at the work of this turn. Null when there is nothing for the eye, or nobody here who can see. */
@@ -86,11 +92,17 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
     }
     looks.push({ ...s, faults });
   }
+  // Only what is wholly out of the picture or hangs loose starts another round; a cut edge is told along with it.
+  const scene = looks.length && input.measure ? picturesMade(input.root, input.since, input.calls, SCENE)[0] : undefined;
+  const m = scene ? await input.measure!(scene, input.signal) : null;
+  const loose = (m?.loose ?? []).filter((l) => !AIRBORNE.test(l));
+  const measured = m ? [...(m.not_whole ?? []), ...loose.map((l) => `${l}, touches nothing`)] : [];
+  if (measured.some((x) => UNSEEN.test(x)) || loose.length || (measured.length && looks[0].faults.length)) looks[0].measured = measured.sort((a, b) => Number(UNSEEN.test(b)) - Number(UNSEEN.test(a))).slice(0, 8);
   return looks.length ? looks : null;
 }
 
 /** The line under the answer when the last look still found something; '' when all is well. */
 export function lookNote(looks: readonly Look[] | null): string {
-  const open = (looks ?? []).filter((l) => l.faults.length);
+  const open = (looks ?? []).map((l) => ({ ...l, faults: [...(l.measured ?? []).filter((x) => UNSEEN.test(x)).slice(0, 2), ...l.faults] })).filter((l) => l.faults.length);
   return open.length ? `**Pandesh looked at it:** ${open.map((l) => `in ${path.basename(l.file)} it still sees: ${l.faults.slice(0, 4).map((f) => f.replace(/\s*->.*$/, '').replace(/[.\s]+$/, '')).join('; ')}`).join('. ')}.` : '';
 }

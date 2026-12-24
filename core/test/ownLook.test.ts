@@ -43,5 +43,20 @@ describe('Pandesh looks at its own work', () => {
     const blind = look('', { inspect: async (a) => (a.kind === 'own_work' ? { ok: true, model: 'm', text: '- The moon is missing' } : { ok: false, reason: 'busy' }) });
     expect((await blind.run())![0].faults).toEqual(['The moon is missing']);
   });
+  it('a Blender scene is measured too: what the camera does not show is told, even when the look called it good', async () => {
+    put('moon.png'); const scene = put('moon.blend'); const asked: string[] = [];
+    const run = (answer: string, m: { not_whole?: string[]; loose?: string[] } | null) => look(answer, { measure: async (f) => { asked.push(f); return m; } }).run();
+    const seen = await run('GOOD', { not_whole: ['Fin (cut off at the right)', 'Earth (outside the picture)'], loose: ['Hat (0.40 away from Head)'] });
+    expect(asked).toEqual([scene]);
+    expect(seen![0]).toMatchObject({ faults: [], measured: ['Earth (outside the picture)', 'Fin (cut off at the right)', 'Hat (0.40 away from Head), touches nothing'] });
+    expect(lookMessage(seen!, false)).toMatch(/moon\.png:\n- measured in the scene: Earth \(outside the picture\)/);
+    expect(lookNote(seen)).toBe('**Pandesh looked at it:** in moon.png it still sees: Earth (outside the picture).');
+    // An edge that is cut off is often wanted: alone it is no reason for another round.
+    expect((await run('GOOD', { not_whole: ['Fin (cut off at the right)'] }))![0].measured).toBeUndefined();
+    expect((await run('- The panda has no ears', { not_whole: ['Fin (cut off at the right)'] }))![0].measured).toEqual(['Fin (cut off at the right)']);
+    expect((await run('GOOD', { loose: ['Earth + Atmosphere (1.23 away from Ground)', 'Star_42 (0.65 away from Star_37)'] }))![0].measured).toBeUndefined();
+    expect((await run('GOOD', null))![0].measured).toBeUndefined();
+  });
+  it('without a scene of this turn nothing is measured', async () => { put('moon.png'); put('old.blend', 3_600_000); let n = 0; await look('GOOD', { measure: async () => { n++; return null; } }).run(); expect(n).toBe(0); });
   it('reads lists, not prose', () => { expect(faultsIn('GOOD')).toEqual([]); expect(faultsIn('The picture is nice overall.')).toEqual([]); expect(faultsIn('1. The door floats beside the wall')).toEqual(['The door floats beside the wall']); });
 });

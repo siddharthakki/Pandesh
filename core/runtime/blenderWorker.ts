@@ -356,7 +356,11 @@ def cut_off(s):
         if x1 < 0 or x0 > 1 or y1 < 0 or y0 > 1: said.append(f"{o.name} (outside the picture)"); continue
         sides = [n for n, out_ in (("left", x0 < -0.02), ("right", x1 > 1.02), ("bottom", y0 < -0.02), ("top", y1 > 1.02)) if out_]
         if sides: said.append(f"{o.name} (cut off at the {' and '.join(sides)})")
-    return said
+    # Stars, trees or flakes made in a loop: some of them lie outside on purpose. They are named only when none of their kind is seen whole.
+    kind = lambda n: n.rstrip("0123456789._- ")
+    of = lambda names: {k: sum(1 for n in names if kind(n) == k) for k in {kind(n) for n in names}}
+    out_ = of([t.split(" (")[0] for t in said]); all_ = of([o.name for o in s.objects if not o.hide_render])
+    return [t for t in said if all_.get(kind(t.split(" (")[0]), 0) < 4 or out_[kind(t.split(" (")[0])] == all_[kind(t.split(" (")[0])]]
 
 def loose_parts(s):
     """Groups of things that touch nothing else: "Lamp (0.40 away from Body)", the widest gap first. What stands on the ground touches the ground; what is far from everything, like a moon or a star, is meant to be there."""
@@ -409,6 +413,13 @@ def loose_parts(s):
         if d <= 5 * max(size(i) for i in members): said.append((d, f"{' + '.join(things[i].name for i in members[:4])}{' and more' if len(members) > 4 else ''} ({d:.2f} away from {things[j].name})"))
     return [t for _, t in sorted(said, reverse=True)]
 
+def seen_by_camera(s):
+    try: missing = cut_off(s) if s.camera else []
+    except Exception: missing = []
+    try: loose = loose_parts(s)
+    except Exception: loose = []
+    return missing, loose
+
 def op_render_still(a):
     s = bpy.context.scene
     if s.camera is None: raise ValueError("the scene has no camera: add one with the camera op")
@@ -418,10 +429,7 @@ def op_render_still(a):
     s.render.image_settings.file_format = "PNG"; s.render.filepath = path
     bpy.ops.render.render(write_still=True)
     out["files"][path] = image_stats(path)
-    try: missing = cut_off(s)
-    except Exception: missing = []
-    try: loose = loose_parts(s)
-    except Exception: loose = []
+    missing, loose = seen_by_camera(s)
     said = path
     if missing: said += f". NOT WHOLE IN THE PICTURE: {', '.join(missing[:12])}. Move the camera back or aim it so that what matters is seen"
     if loose: said += f". HANGS IN THE AIR, touches nothing: {'; '.join(loose[:12])}. Right for smoke or a cloud; a part of something has to be moved or made bigger until it touches"
@@ -510,7 +518,8 @@ def inspect_scene():
         if o.constraints: e["constraints"] = [c.type for c in o.constraints]
         if o.parent: e["parent"] = o.parent.name
         objs.append(e)
-    return {"objects": objs, "camera": s.camera.name if s.camera else None, "frame_start": s.frame_start, "frame_end": s.frame_end,
+    missing, loose = seen_by_camera(s) if req.get("measure") else ([], [])
+    return {"objects": objs, "not_whole": missing[:12], "loose": loose[:12], "camera": s.camera.name if s.camera else None, "frame_start": s.frame_start, "frame_end": s.frame_end,
             "fps": s.render.fps, "engine": s.render.engine, "resolution": [s.render.resolution_x, s.render.resolution_y],
             "file": bpy.data.filepath or None}
 
