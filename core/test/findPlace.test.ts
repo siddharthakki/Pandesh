@@ -4,9 +4,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { readsAnywhereLocally } from '../domain/capabilityDispatch';
 import { findPlaces, nameLikeness } from '../runtime/findPlace';
-import { insideNamedPlace, namedNetworkPlaces, networkDrives, parseNetUse } from '../runtime/networkPlaces';
+import { insideNamedPlace, namedNetworkPlaces, networkDrives, parseDrives } from '../runtime/networkPlaces';
 
-const NET = `New connections will be remembered.\r\n\r\nStatus       Local     Remote                    Network\r\n\r\n-------------------------------\r\nOK           Y:        \\\\BOX\\homes              Microsoft Windows Network\r\nOK           Z:        \\\\BOX\\my files           Microsoft Windows Network\r\n                       \\\\OTHER\\ipc             Microsoft Windows Network\r\nThe command completed successfully.\r\n`;
+const NET = 'Y:|\\\\BOX\\homes\r\nZ:|\\\\BOX\\my files\r\n|\\\\OTHER\\ipc\r\nGet-SmbMapping : not there\r\n';
 const DRIVES = [{ letter: 'Y:', share: '\\\\BOX\\homes' }, { letter: 'Z:', share: '\\\\BOX\\my files' }];
 const no = () => false;
 
@@ -41,7 +41,7 @@ describe('a folder found from a vague name', () => {
 
 describe('network drives the person names', () => {
   it('reads the list of Windows, also names with a space; an entry without a letter is no drive', async () => {
-    expect(parseNetUse(NET)).toEqual(DRIVES);
+    expect(parseDrives(NET)).toEqual(DRIVES);
     expect(await networkDrives(async () => { throw new Error('no'); })).toEqual([]);
   });
   it.each([

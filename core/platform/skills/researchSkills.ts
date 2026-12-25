@@ -24,9 +24,9 @@ export const RESEARCH_SKILLS: readonly ResearchSkill[] = [
   {
     id: 'look-into-project', name: 'Look into a project',
     description: 'Find a project or bot from a vague hint, read it, prove what works and what does not, and say risks and next steps in plain words.',
-    tags: ['project', 'bot', 'folder', 'audit', 'faults', 'review'],
-    intents: ['folder somewhere', 'project somewhere', 'look into project', 'look into folder', 'look into bot', 'check project', 'check bot', 'audit project', 'review bot', 'review project', 'what wrong project', 'what wrong bot', 'understand project', 'find problems project'],
-    taskClasses: ['explain', 'review', 'general'],
+    tags: ['project', 'bot', 'folder', 'faults'],
+    intents: ['folder somewhere', 'project somewhere', 'look into project', 'look into folder', 'look into bot', 'check project', 'check bot', 'what wrong project', 'what wrong bot', 'understand project', 'find problems project'],
+    taskClasses: ['explain'],
     body: '1. Find it: find_project_roots with the name as the person said it; it knows similar names and the network drives. Several hits: the newest with real code. Give the full path.\n'
       + '2. Only read. .env, key and password files stay closed; say that they did. Start and change nothing.\n'
       + '3. README, start file, settings. Then first the parts that can hurt: money, deleting, sending, access.\n'

@@ -5,14 +5,14 @@
  * for permission to look at Z:. The rule for this PC stays as it is (wholePcRead.ts: no network shares). New: a network place the person NAMES in the
  * message of this turn may be read by a model on this PC. Never the share that holds everybody's home folders, never a credential file.
  */
-import { execFile } from 'node:child_process';
 import * as path from 'node:path';
+import { runPowerShellScript } from './windowsShellExec';
 
 export interface NetworkDrive { letter: string; share: string }
 
-/** "OK  Z:  \\SERVER\share  Microsoft Windows Network", in any language of Windows. */
-export function parseNetUse(text: string): NetworkDrive[] {
-  return [...text.matchAll(/(?:^|\s)([A-Z]:)\s+(\\\\[^\\\s]+\\\S+(?: \S+)*?)(?=\s{2,}|\r?$)/gim)].map((m) => ({ letter: m[1].toUpperCase(), share: m[2].trim() }));
+/** One drive a line, "Z:|\\SERVER\share". */
+export function parseDrives(text: string): NetworkDrive[] {
+  return [...text.matchAll(/^([A-Z]:)\|(\\\\[^\\|]+\\[^|\r\n]+?)\s*$/gim)].map((m) => ({ letter: m[1].toUpperCase(), share: m[2] }));
 }
 
 let kept: { at: number; drives: NetworkDrive[] } | null = null;
@@ -21,13 +21,13 @@ export const knownNetworkDrives = (): readonly NetworkDrive[] => kept?.drives ??
 /** The connected drives, asked at most once a minute. Empty when Windows does not answer in time. */
 export async function networkDrives(ask: () => Promise<string> = askWindows): Promise<NetworkDrive[]> {
   if (kept && Date.now() - kept.at < 60_000 && ask === askWindows) return kept.drives;
-  const drives = parseNetUse(await ask().catch(() => ''));
+  const drives = parseDrives(await ask().catch(() => ''));
   if (ask === askWindows) kept = { at: Date.now(), drives };
   return drives;
 }
-function askWindows(): Promise<string> {
-  if (process.platform !== 'win32') return Promise.resolve('');
-  return new Promise((resolve) => execFile('net', ['use'], { windowsHide: true, timeout: 5_000 }, (_err, out) => resolve(String(out ?? ''))));
+async function askWindows(): Promise<string> {
+  if (process.platform !== 'win32') return '';
+  return (await runPowerShellScript('Get-SmbMapping | ForEach-Object { "$($_.LocalPath)|$($_.RemotePath)" }', { timeoutMs: 8_000 })).output;
 }
 
 const NETWORK_WORDS = /(?<!\p{L})(?:nas|synology|qnap|truenas|network (?:drives?|shares?|folders?|storage)|file ?server|netzlaufwerke?|netzwerk(?:laufwerke?|ordner|freigaben?)|netzfreigaben?)(?!\p{L})/iu;
