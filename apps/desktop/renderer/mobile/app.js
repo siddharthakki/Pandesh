@@ -1066,10 +1066,51 @@
   // ------------------------------------------------------------------------------------------------------------
   // Tasks (Kandev development stories: their status and the decisions only a person can make)
 
+  var allTasks = false;
   var tasksTimer = 0;
   var openTaskId = null;
 
+  // Reminders and promises: what is late or due within two weeks; the rest on request.
+  var openLater = false;
+  function dueText(i) {
+    var t = Date.parse(i.dueAt || '');
+    if (!isFinite(t)) return 'no date';
+    var d = new Date(t);
+    return (i.overdue ? 'was due ' : '') + (d.toDateString() === new Date().toDateString() ? 'today' : d.toLocaleDateString([], { day: 'numeric', month: 'short', year: d.getFullYear() === new Date().getFullYear() ? undefined : 'numeric' })) + ', ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  }
+  function closeOpenItem(i, how, button) {
+    button.disabled = true;
+    postTask('/api/open-items/close', { id: i.id, how: how }).then(function (r) {
+      if (r && r.ok) { toast(how === 'done' ? 'Done.' : 'Cancelled.'); renderOpenItems(r.data.items || []); } else button.disabled = false;
+    });
+  }
+  function openItemEl(i) {
+    var word = i.kind === 'reminder' ? 'reminder' : 'promise';
+    return h('li', { class: 'task' },
+      h('h3', { class: 'task-title', text: i.title }),
+      h('p', { class: 'task-meta', text: (i.kind === 'reminder' ? 'Reminder' : 'Promise') + ' · ' + dueText(i) }),
+      i.detail && i.detail !== i.title ? h('p', { class: 'task-note', text: i.detail }) : null,
+      h('div', { class: 'task-row' },
+        h('button', { type: 'button', class: 'btn small primary', text: 'Done', onclick: function (e) { closeOpenItem(i, 'done', e.currentTarget); } }),
+        h('button', { type: 'button', class: 'btn small', text: 'Cancel ' + word, onclick: function (e) { closeOpenItem(i, 'cancel', e.currentTarget); } })));
+  }
+  function renderOpenItems(items) {
+    var later = items.filter(function (i) { var t = Date.parse(i.dueAt || ''); return isFinite(t) && t - Date.now() > 14 * 86400000; });
+    var shown = openLater ? items : items.filter(function (i) { return later.indexOf(i) < 0; });
+    $('open-items').hidden = items.length === 0;
+    var more = $('open-later');
+    more.hidden = later.length === 0;
+    more.textContent = openLater ? 'Hide later ones' : later.length + ' later';
+    more.onclick = function () { openLater = !openLater; renderOpenItems(items); };
+    var list = $('open-list');
+    list.replaceChildren.apply(list, shown.map(openItemEl));
+  }
+  function loadOpenItems() {
+    return api('/api/open-items').then(function (r) { if (r.ok) renderOpenItems((r.data && r.data.items) || []); }).catch(function () { /* next time */ });
+  }
+
   function startTasks() {
+    loadOpenItems();
     loadTasks();
     clearInterval(tasksTimer);
     tasksTimer = setInterval(function () { if (document.visibilityState === 'visible') loadTasks(); }, 5000);
@@ -1089,7 +1130,7 @@
   }
 
   function loadTasks() {
-    return api('/api/dev-stories').then(function (r) {
+    return api('/api/dev-stories' + (allTasks ? '?all=1' : '')).then(function (r) {
       if (r.status === 401) { lostPairing(); return; }
       if (r.ok) renderTasks(r.data || {});
     }).catch(function () { /* next poll */ });
@@ -1101,12 +1142,14 @@
 
   function renderTasks(data) {
     var stories = Array.isArray(data.stories) ? data.stories : [];
-    var counts = data.counts || {};
-    var parts = [];
-    ['running', 'waiting', 'review', 'approval', 'verifying', 'blocked', 'ready', 'completed'].forEach(function (k) { if (counts[k]) parts.push(counts[k] + ' ' + k); });
+    var running = (data.counts || {}).running || 0;
     $('tasks-counts').textContent = data.available === false
       ? 'Kandev, which runs development tasks, is not running on your PC.'
-      : parts.join(' · ') || (stories.length ? '' : 'Nothing running.');
+      : running ? running + ' running' : 'Nothing running.';
+    var older = $('tasks-older');
+    older.hidden = !data.older;
+    older.textContent = allTasks ? 'Hide older ones' : data.older + ' older';
+    older.onclick = function () { allTasks = !allTasks; loadTasks(); };
     $('tasks-empty').hidden = stories.length > 0;
     $('tasks-stop-all').hidden = !stories.some(function (s) { return s.status !== 'done'; });
     S.tasksNeedYou = stories.filter(needsYou).length;
@@ -1133,7 +1176,8 @@
       li.append(h('div', { class: 'task-row' }, h('button', { type: 'button', class: 'btn small primary', text: 'Approve after review', onclick: function (e) { e.currentTarget.disabled = true; postTask('/api/dev-stories/' + id + '/approve-review').then(loadTasks); } })));
     }
     if (s.status === 'blocked' || s.status === 'delivery_approval') {
-      li.append(h('div', { class: 'task-row' }, h('button', { type: 'button', class: 'btn small', text: s.phase === 'stopped' ? 'Resume' : 'Retry', onclick: function (e) { e.currentTarget.disabled = true; postTask('/api/dev-stories/' + id + '/retry').then(loadTasks); } })));
+      li.append(h('div', { class: 'task-row' }, h('button', { type: 'button', class: 'btn small', text: s.phase === 'stopped' ? 'Resume' : 'Retry', onclick: function (e) { e.currentTarget.disabled = true; postTask('/api/dev-stories/' + id + '/retry').then(loadTasks); } }),
+        s.status === 'blocked' && s.phase !== 'stopped' ? h('button', { type: 'button', class: 'btn small', text: 'Close', onclick: function (e) { e.currentTarget.disabled = true; postTask('/api/dev-stories/' + id + '/close').then(loadTasks); } }) : null));
     }
     if (s.deviceVerification && s.deviceVerification.state === 'awaiting') {
       li.append(h('p', { class: 'task-note', text: 'Check this on this phone: ' + (s.deviceVerification.instructions || []).join('; ') }));

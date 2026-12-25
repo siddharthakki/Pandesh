@@ -270,6 +270,8 @@ export interface DesktopApi {
   confirmNavigation(navigationId: string, ok: boolean, detail?: string, surface?: 'v2' | 'classic'): Promise<{ recorded: boolean }>;
   cancel(): Promise<void>;
   cancelTask(attemptId: string): Promise<{ requested: boolean }>;
+  /** Takes a waiting command out of the queue. */
+  skipCommand(id: string): Promise<unknown>;
   /** Stop-all (B-06): Core's persisted "stopped by the owner" state, the owner's stop, and the owner's resume. */
   getStopState(): Promise<StopStateView>;
   /** The user's global Stop / Pause keys for PC operation: whether each is registered, and why not. Null before the host is ready. */

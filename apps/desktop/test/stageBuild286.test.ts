@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { finishedSince, matrixNodes, runningMatrix, trackerCards } from '../renderer-v2/src/stage/live/liveModel';
+import { activeRows, finishedSince, matrixNodes, plannedLine, runningMatrix, trackerCards } from '../renderer-v2/src/stage/live/liveModel';
 
 const NOW = Date.parse('2026-12-06T10:00:00Z');
 const automations = [
@@ -25,6 +25,19 @@ describe('Build 286: the running matrix', () => {
     expect(rows[0]!.detail).toBe('step 2 of 3 · using drive_read_file');
     expect(rows[1]!.detail).toMatch(/^OpenCode/);
     expect(matrixNodes(rows).every((n) => n.kind === 'task')).toBe(true);
+  });
+
+  it('"Running" shows no planned jobs and nothing old, and what is over can be closed', () => {
+    const old = { id: 'm3', objective: 'Interrupted in November', status: 'interrupted', steps: [{ status: 'failed' }], createdAt: '2026-11-18T09:00:00Z', updatedAt: '2026-11-18T09:00:00Z' };
+    const rows = activeRows(runningMatrix({ automations, missions: [...missions, old], workers, now: NOW }));
+    expect(rows.map((r) => [r.id, Boolean(r.closeId)])).toEqual([['mission:m1', false], ['worker:w1', false], ['routine:a2', true]]);
+    const away = [rows[2]!.closeId!];
+    expect(runningMatrix({ automations, missions, workers, now: NOW, away }).find((r) => r.id === 'routine:a2')?.state).toBe('scheduled');
+    // The next failure of the same job shows again.
+    const failedAgain = automations.map((a) => (a.id === 'a2' ? { ...a, lastRunAt: '2026-12-06T09:00:00Z' } : a));
+    expect(runningMatrix({ automations: failedAgain, now: NOW, away }).find((r) => r.id === 'routine:a2')?.state).toBe('failed');
+    expect(plannedLine(automations, NOW)).toMatchObject({ nextId: 'a2', text: expect.stringMatching(/^2 planned · next .*Inbox cleanup$/) });
+    expect(plannedLine([], NOW)).toBeNull();
   });
 
   it('a card comes out only when something finishes or a routine runs again; nothing on the first look or when nothing changed', () => {

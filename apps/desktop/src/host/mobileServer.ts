@@ -58,6 +58,14 @@ export interface MobilePairingInfo {
 }
 
 /** The phone never sees Kandev's own identifiers or addresses. */
+/** What the phone lists: at work or waiting for the person, stuck within a week, ended within a day. The rest is "older" (2026-12-25: 71 stood there, back to November). */
+export function isCurrentStory(s: { status?: string; phase?: string; updatedAt?: string; pendingApprovals?: unknown[] }, now: number): boolean {
+  if (['implementing', 'review', 'validation', 'merge_queue'].includes(String(s.status)) || s.pendingApprovals?.length) return true;
+  if (s.phase === 'stopped') return false; // closed by the person; Resume waits under "older"
+  const age = now - Date.parse(s.updatedAt ?? '');
+  return !Number.isFinite(age) || age < (s.status === 'done' ? 1 : 7) * 86_400_000;
+}
+
 function stripKandevInternals(story: any): any {
   if (!story || typeof story !== 'object') return story;
   const { kandevTaskId: _omit, ...rest } = story;
@@ -930,11 +938,27 @@ export class MobileServer {
       return;
     }
 
+    // Reminders and promises, with the same Done and Cancel as on the PC.
+    if (pathname === '/api/open-items' && req.method === 'GET') {
+      const r = await this.session.household('openItems') as { items?: unknown };
+      this.json(res, 200, { items: Array.isArray(r?.items) ? r.items : [] });
+      return;
+    }
+    if (pathname === '/api/open-items/close' && req.method === 'POST') {
+      const body = await this.readJson(req);
+      const id = typeof body.id === 'string' ? body.id : '';
+      if (!/^(?:reminder|commitment)_[\w-]{3,80}$/.test(id) || !['done', 'cancel'].includes(String(body.how))) { this.json(res, 400, { error: 'Pandesh does not know this item.' }); return; }
+      const r = await this.session.household('itemsClose', { ids: [id], how: body.how }) as { closed?: string[]; refused?: Array<{ reason: string }>; items?: unknown[] };
+      if (!r?.closed?.includes(id)) { this.json(res, 409, { error: r?.refused?.[0]?.reason ?? 'That did not work.' }); return; }
+      this.json(res, 200, { ok: true, items: r.items ?? [] });
+      return;
+    }
+
     // Development stories (Kandev-run tasks): list + the decisions only a person can make.
     if (pathname === '/api/dev-stories' && req.method === 'GET') {
       const devStories = await this.session.getDevStories();
       const body = devStories && Array.isArray((devStories as any).stories)
-        ? { ...(devStories as any), stories: (devStories as any).stories.map(stripKandevInternals) }
+        ? { ...(devStories as any), ...((all: any[]) => { const current = all.filter((s) => isCurrentStory(s, this.now())); return { stories: (new URL(req.url ?? '/', 'http://phone').searchParams.get('all') === '1' ? all : current).map(stripKandevInternals), older: all.length - current.length }; })((devStories as any).stories) }
         : devStories;
       this.json(res, 200, body);
       return;
@@ -976,7 +1000,7 @@ export class MobileServer {
       return;
     }
 
-    const devStoryActionMatch = pathname.match(/^\/api\/dev-stories\/([^/]+)\/(approve-review|retry|device-verified)$/);
+    const devStoryActionMatch = pathname.match(/^\/api\/dev-stories\/([^/]+)\/(approve-review|retry|close|device-verified)$/);
     if (devStoryActionMatch && req.method === 'POST') {
       const storyId = decodeURIComponent(devStoryActionMatch[1]);
       const action = devStoryActionMatch[2];
@@ -986,6 +1010,9 @@ export class MobileServer {
         result = await this.session.approveDevStoryReview(storyId);
       } else if (action === 'retry') {
         result = await this.session.retryDevStory(storyId);
+      } else if (action === 'close') {
+        await this.session.household('devStoryClose', { storyId });
+        result = { ok: true };
       } else {
         result = await this.session.confirmDeviceVerification(storyId, body.ok !== false, typeof body.note === 'string' ? body.note : undefined);
       }

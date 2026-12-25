@@ -234,6 +234,13 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 @keyframes pstage-mpulse{50%{opacity:.35}}
 .pstage.has-matrix .pstage-cards{left:300px}
 .pstage-matrix h3 button{all:unset;cursor:pointer;color:inherit}
+.pstage-matrix h3 .m-clear{color:rgba(190,230,210,.75)}
+.pstage-matrix h3 .m-clear:hover,.pstage-matrix .m-close:hover,.pstage-matrix .m-planned:hover{color:#eafff4;text-decoration:underline;text-underline-offset:2px}
+.pstage-matrix li.can-close{display:grid;grid-template-columns:minmax(0,1fr) 24px;gap:4px}
+.pstage-matrix .m-close{all:unset;box-sizing:border-box;width:24px;height:24px;text-align:center;font-size:16px;line-height:24px;color:rgba(190,230,210,.75);cursor:pointer;border-radius:4px}
+.pstage-matrix .m-planned{all:unset;box-sizing:border-box;display:block;width:100%;margin-top:8px;padding-top:6px;border-top:1px solid rgba(125,255,176,.16);color:rgba(190,230,210,.75);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pstage-matrix button:focus-visible{outline:2px solid var(--teal);outline-offset:2px}
+.pstage.narrow .pstage-matrix .mx:not(.open) .m-planned{display:none}
 .pstage.narrow .pstage-matrix{left:16px;top:96px;width:auto;max-width:240px;padding:6px 9px}
 .pstage.narrow .pstage-matrix .mx:not(.open) ol{display:none}
 .pstage.narrow .pstage-matrix .mx:not(.open) h3{margin:0}

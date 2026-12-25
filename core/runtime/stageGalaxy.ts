@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { commonProjectRoots } from '../shared/localIntegrations';
+import { unwrapGoogleAccountText } from './connectors/googleAccountScope';
 
 export type GalaxyKind = 'person' | 'mail' | 'file' | 'event' | 'folder' | 'app';
 export interface GalaxyItem { id: string; kind: GalaxyKind; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string; /** Build 287: the local folder or app shortcut it opens. Kept in Core; never sent to the window. */ openPath?: string }
@@ -38,7 +39,8 @@ const SAFE_ID = /^[A-Za-z0-9_@.:-]{1,200}$/;
 const safeId = (s: string): string | null => (SAFE_ID.test(s) ? s : null);
 const GOOGLE_LINK = /^https:\/\/(docs|drive|mail|calendar)\.google\.com\/|^https:\/\/www\.google\.com\/calendar\//;
 const googleLink = (s: string): string | undefined => (GOOGLE_LINK.test(s) ? s : undefined);
-const parse = (text: string): Record<string, unknown> | null => { try { const v = JSON.parse(text); return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; } };
+/** The answer names its account in a first line; without taking that off, every good read stood there as "not read" (2026-12-25). */
+const parse = (text: string): Record<string, unknown> | null => { try { const v = unwrapGoogleAccountText(text) as Record<string, unknown>; return v && typeof v === 'object' && !Array.isArray(v) ? v : null; } catch { return null; } };
 const accountName = (a: GalaxyAccount) => a.label?.trim() || a.accountEmail;
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -73,7 +75,7 @@ export async function buildGalaxy(deps: GalaxyDeps): Promise<Galaxy> {
       for (const e of events) {
         const id = safeId(str(e.id)); if (!id) continue;
         const nid = `gevent:${id}`;
-        if (add({ id: nid, kind: 'event', label: str(e.summary) || '(no title)', summary: [str(e.when), accountName(a)].filter(Boolean).join(' · '), at: str(e.start) || undefined, link: googleLink(str(e.htmlLink)), weight: 0.45, group: a.accountEmail })) { link(acct, nid); n++; }
+        if (add({ id: nid, kind: 'event', label: str(e.title) || str(e.summary) || '(no title)', summary: [str(e.when), accountName(a)].filter(Boolean).join(' · '), at: str(e.start) || undefined, link: googleLink(str(e.htmlLink)), weight: 0.45, group: a.accountEmail })) { link(acct, nid); n++; }
       }
       sources.push({ source: `Calendar · ${accountName(a)}`, ok: Boolean(o), count: n, ...(o ? {} : { detail: r.output.slice(0, 160) }) });
     })());

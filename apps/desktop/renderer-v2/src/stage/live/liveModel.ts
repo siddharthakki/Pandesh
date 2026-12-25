@@ -483,7 +483,7 @@ export interface AutomationInput { id: string; title: string; purpose?: string |
 export interface MissionInput { id: string; objective: string; status: string; steps?: Array<{ status: string }>; liveActivity?: { tool: string } | null; createdAt?: string; updatedAt?: string }
 export interface WorkerItemInput { id: string; executor: string | null; state: string; stateLabel?: string; instruction: string; progress?: string | null; createdAt: string; origin?: { title: string | null } }
 export type MatrixState = 'running' | 'waiting' | 'scheduled' | 'paused' | 'failed' | 'done';
-export interface MatrixRow { id: string; source: 'routine' | 'mission' | 'worker'; label: string; state: MatrixState; detail: string; at?: string; nodeId: string }
+export interface MatrixRow { id: string; source: 'routine' | 'mission' | 'worker'; label: string; state: MatrixState; detail: string; at?: string; nodeId: string; /** What Core is told when the person closes the row; absent while it runs or is only planned. */ closeId?: string }
 
 const WORKER_NAME: Record<string, string> = { claude: 'Claude Code', opencode: 'OpenCode', antigravity: 'Antigravity', hermes: 'Hermes' };
 const ORDER: Record<MatrixState, number> = { running: 0, waiting: 1, failed: 2, scheduled: 3, paused: 4, done: 5 };
@@ -494,33 +494,47 @@ const hhmm = (iso: string | null | undefined) => { const t = iso ? Date.parse(is
  * n of m, what it is using) and worker agents (Claude Code, OpenCode…). Only what Core reports; finished things stay for a
  * day so the owner sees what completed. Running first, then waiting for the owner, failed, next due.
  */
-export function runningMatrix(input: { automations?: AutomationInput[]; missions?: MissionInput[]; workers?: WorkerItemInput[]; now?: number; max?: number }): MatrixRow[] {
+export function runningMatrix(input: { automations?: AutomationInput[]; missions?: MissionInput[]; workers?: WorkerItemInput[]; now?: number; max?: number; /** Closed by the person (Core's list). */ away?: readonly string[] }): MatrixRow[] {
   const now = input.now ?? Date.now();
   const recent = (iso?: string | null) => { const t = iso ? Date.parse(iso) : NaN; return Number.isFinite(t) && now - t < 86_400_000; };
   const rows: MatrixRow[] = [];
+  const away = new Set(input.away ?? []);
   for (const a of input.automations ?? []) {
-    const failed = a.lastResult && /fail|error/i.test(a.lastResult.status);
+    // One failed run: closed or a day old, the job is simply planned again.
+    const closeId = `run:${a.id}:${a.lastRunAt ?? ''}`;
+    const failed = Boolean(a.lastResult && /fail|error/i.test(a.lastResult.status) && recent(a.lastRunAt) && !away.has(closeId));
     const state: MatrixState = !a.enabled ? 'paused' : failed ? 'failed' : 'scheduled';
     const detail = [a.enabled && a.nextRunAt ? `next ${shortDate(a.nextRunAt, now) === 'today' ? hhmm(a.nextRunAt) : `${shortDate(a.nextRunAt, now)} ${hhmm(a.nextRunAt)}`}` : 'paused',
       a.lastRunAt ? `last ${hhmm(a.lastRunAt)}${a.lastResult ? ` ${failed ? 'failed' : a.lastResult.status}` : ''}` : ''].filter(Boolean).join(' · ');
-    rows.push({ id: `routine:${a.id}`, source: 'routine', label: a.title, state, detail, at: a.lastRunAt ?? undefined, nodeId: `routine:${a.id}` });
+    rows.push({ id: `routine:${a.id}`, source: 'routine', label: a.title, state, detail, at: a.lastRunAt ?? undefined, nodeId: `routine:${a.id}`, ...(state === 'failed' ? { closeId } : {}) });
   }
   for (const m of input.missions ?? []) {
-    const done = m.status !== 'running' && m.status !== 'interrupted';
-    if (done && !recent(m.updatedAt ?? m.createdAt)) continue;
+    // An interrupted one is over too after a day (2026-12-25: one from November still stood here).
+    if (m.status !== 'running' && (away.has(m.id) || !recent(m.updatedAt ?? m.createdAt))) continue;
     const steps = m.steps ?? [];
     const finished = steps.filter((s) => s.status !== 'pending' && s.status !== 'running').length;
     const state: MatrixState = m.status === 'running' ? 'running' : m.status === 'failed' || m.status === 'interrupted' ? 'failed' : 'done';
     const detail = [steps.length ? `step ${Math.min(steps.length, finished + (state === 'running' ? 1 : 0))} of ${steps.length}` : '', m.liveActivity ? `using ${m.liveActivity.tool}` : '', state === 'done' ? m.status.replace(/_/g, ' ') : ''].filter(Boolean).join(' · ');
-    rows.push({ id: `mission:${m.id}`, source: 'mission', label: clip(m.objective, 70), state, detail, at: m.updatedAt ?? m.createdAt, nodeId: `mission:${m.id}` });
+    rows.push({ id: `mission:${m.id}`, source: 'mission', label: clip(m.objective, 70), state, detail, at: m.updatedAt ?? m.createdAt, nodeId: `mission:${m.id}`, ...(state === 'running' ? {} : { closeId: m.id }) });
   }
   for (const w of input.workers ?? []) {
     const done = ['completed', 'failed', 'cancelled'].includes(w.state);
-    if (done && !recent(w.createdAt)) continue;
+    if (done && (away.has(w.id) || !recent(w.createdAt))) continue;
     const state: MatrixState = w.state === 'completed' ? 'done' : w.state === 'failed' || w.state === 'cancelled' ? 'failed' : w.state === 'awaiting_approval' || w.state === 'needs_attention' ? 'waiting' : 'running';
-    rows.push({ id: `worker:${w.id}`, source: 'worker', label: clip(w.origin?.title || w.instruction, 70), state, detail: [WORKER_NAME[w.executor ?? ''] ?? w.executor ?? 'Worker', w.progress || w.stateLabel || w.state].filter(Boolean).join(' · '), at: w.createdAt, nodeId: `worker:${w.id}` });
+    rows.push({ id: `worker:${w.id}`, source: 'worker', label: clip(w.origin?.title || w.instruction, 70), state, detail: [WORKER_NAME[w.executor ?? ''] ?? w.executor ?? 'Worker', w.progress || w.stateLabel || w.state].filter(Boolean).join(' · '), at: w.createdAt, nodeId: `worker:${w.id}`, ...(done ? { closeId: w.id } : {}) });
   }
   return rows.sort((a, b) => ORDER[a.state] - ORDER[b.state] || (b.at ?? '').localeCompare(a.at ?? '')).slice(0, input.max ?? 12);
+}
+
+/** The rows worth a line under "Running": what runs, waits or just ended. Planned jobs are one line of their own (plannedLine). */
+export function activeRows(rows: MatrixRow[]): MatrixRow[] { return rows.filter((r) => r.state !== 'scheduled' && r.state !== 'paused'); }
+
+/** "11 planned · next 00:00 Deal check"; null when nothing is planned. */
+export function plannedLine(automations: readonly AutomationInput[], now = Date.now()): { text: string; nextId: string } | null {
+  const on = automations.filter((a) => a.enabled && a.nextRunAt && Date.parse(a.nextRunAt) > now).sort((a, b) => a.nextRunAt!.localeCompare(b.nextRunAt!));
+  if (!on.length) return null;
+  const at = shortDate(on[0]!.nextRunAt!, now);
+  return { nextId: on[0]!.id, text: `${on.length} planned · next ${at === 'today' ? '' : `${at} `}${hhmm(on[0]!.nextRunAt)} ${clip(on[0]!.title, 40)}` };
 }
 
 /** The matrix rows as stars (kind task), so a card can fly out of the routine or mission that produced it. */

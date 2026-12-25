@@ -14,7 +14,8 @@ function deps(over: Partial<GalaxyDeps> = {}, calls: string[] = []): GalaxyDeps 
     ],
     runGoogle: async (tool, args) => {
       calls.push(`${tool}:${String(args.account)}:${String(args.type ?? args.query ?? '')}`);
-      if (tool === 'calendar_list_events') return { ok: true, output: JSON.stringify({ events: [{ id: 'ev1', summary: 'Dentist', when: 'Mon 09:00', htmlLink: 'https://www.google.com/calendar/event?eid=ev1' }, { id: '../bad', summary: 'x' }] }) };
+      // As the connector really answers: the account in a first line, the event's name as "title".
+      if (tool === 'calendar_list_events') return { ok: true, output: 'Google account: Personal (me@gmail.com)\n' + JSON.stringify({ events: [{ id: 'ev1', title: 'Dentist', when: 'Mon 09:00', htmlLink: 'https://www.google.com/calendar/event?eid=ev1' }, { id: '../bad', summary: 'x' }] }) };
       if (tool === 'gmail_search') return args.account === 'work@firm.com'
         ? { ok: false, output: 'Error: token expired' }
         : { ok: true, output: JSON.stringify({ results: [{ id: 'm1', threadId: 't1', subject: 'Heating repair', from: 'Ravi Verma <ravi@x.com>', date: '2026-12-04' }, { id: 'm2', threadId: 't2', subject: 'Invoice', from: 'ravi@x.com' }] }) };

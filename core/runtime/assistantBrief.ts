@@ -29,6 +29,7 @@ import { hasConnectorPermission, listConnectorStatuses } from '../domain/connect
 import { CONNECTOR_LABELS } from './connectors/connectorDefinitions';
 import type { ConnectorAdapter } from './connectors/connectorCapability';
 import { listGoogleAccounts } from './connectors/gmailAccessTokenStore';
+import { unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import type { ToolExecutionResult } from './toolRunner';
 
 const EXTERNAL_TIMEOUT_MS = 8_000;
@@ -219,7 +220,7 @@ export async function readConnector(
       return { ok: false, reason: String(result.output ?? '').split('\n')[0].slice(0, 200) };
     }
     try {
-      const parsed = JSON.parse(String(result.output));
+      const parsed = unwrapGoogleAccountText(String(result.output));
       return { ok: true, data: parsed as Record<string, unknown> };
     } catch {
       return { ok: false, reason: 'the service returned a result this build cannot read' };

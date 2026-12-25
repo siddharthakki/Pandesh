@@ -130,13 +130,19 @@
 
       <section id="view-tasks" class="view view-page" aria-labelledby="tasks-title" hidden>
         <div class="page">
+          <section id="open-items" aria-labelledby="open-title" hidden>
+            <h2 id="open-title">Reminders and promises</h2>
+            <ul class="task-list" id="open-list"></ul>
+            <button type="button" class="btn small ghost" id="open-later" hidden></button>
+          </section>
           <div class="page-head">
             <h2 id="tasks-title">Development tasks</h2>
             <button type="button" class="btn small danger" id="tasks-stop-all">Stop all</button>
           </div>
           <p class="muted" id="tasks-counts">Loading…</p>
           <ul class="task-list" id="tasks-list"></ul>
-          <p class="empty" id="tasks-empty" hidden>No development tasks yet.</p>
+          <button type="button" class="btn small ghost" id="tasks-older" hidden></button>
+          <p class="empty" id="tasks-empty" hidden>No development task is open.</p>
           <section class="task-detail" id="task-detail" hidden></section>
         </div>
       </section>
