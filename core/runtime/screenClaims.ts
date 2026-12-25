@@ -40,15 +40,17 @@ function claimed(re: RegExp, reply: string): boolean {
 }
 
 /** The correction to append, or null when every claim in the reply is backed by a receipt from this turn. */
-export function unbackedScreenClaims(reply: string, calls: readonly ScreenCall[], requestText = ''): string | null {
+export function unbackedScreenClaims(reply: string, calls: readonly ScreenCall[], requestText = '', /** The model that wrote the reply was shown pictures of its work in this turn. */ sawItself = false): string | null {
   const shots = calls.filter((c) => c.tool === 'desktop_screenshot' && c.status === 'completed' && !c.isError);
-  const captured = shots.length > 0;
-  const inspected = shots.some((c) => /Read on this PC by the local vision model/.test(c.text));
+  // A page that was opened here leaves a picture as well.
+  const captured = shots.length > 0 || calls.some((c) => c.status !== 'running' && /^- Screenshot: \S/m.test(c.text));
+  const readTheScreen = shots.some((c) => /Read on this PC by the local vision model/.test(c.text));
+  const inspected = readTheScreen || sawItself || calls.some((c) => c.tool === 'media_inspect' && c.status === 'completed' && !c.isError);
   const problems: string[] = [];
   if (!captured && claimed(TOOK, reply)) problems.push('no screenshot was captured in this turn (there is no successful capture receipt), so the statement that one was taken is not backed');
   if (!inspected && claimed(ANALYZED, reply)) problems.push('no vision model read a screenshot in this turn, so what the reply says the screenshot shows was not observed and must not be trusted');
   // A "right now" claim needs a read from this turn: an inspected screenshot, or a window list / window read that succeeded now.
   const windowRead = calls.some((c) => (c.tool === 'desktop_windows_list' || c.tool === 'desktop_act') && c.status === 'completed' && !c.isError);
-  if (!inspected && !windowRead && (claimed(SCREEN_NOW, reply) || (asksWhatIsInFront(requestText) && claimed(YOU_LOOK_AT, reply)))) problems.push('the reply says what is on the screen or in front right now, but nothing read the screen in this turn (no vision-read screenshot and no window list), so that is from an earlier moment and may be out of date');
+  if (!readTheScreen && !windowRead && (claimed(SCREEN_NOW, reply) || (asksWhatIsInFront(requestText) && claimed(YOU_LOOK_AT, reply)))) problems.push('the reply says what is on the screen or in front right now, but nothing read the screen in this turn (no vision-read screenshot and no window list), so that is from an earlier moment and may be out of date');
   return problems.length ? `Correction: ${problems.join('. Also, ')}.` : null;
 }

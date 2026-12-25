@@ -24,7 +24,7 @@ import type { SheetGap } from './sheetRecalc';
 import { ALL_RIGHT, trialFinding, type Trial } from './trialRun';
 import { succeeded, type Call } from './turnFacts';
 import { isConsequentialTool } from './turnOutcome';
-import { pageFinding, passes, type RunPage } from './webCheckRounds';
+import { needsWork, pageFinding, type RunPage } from './webCheckRounds';
 import { announcesWorkStarting } from './assistantStatus';
 
 /** Something Pandesh read for the answer after the model had stopped. */
@@ -215,7 +215,7 @@ export const CHECKS: readonly Check[] = [
   },
   {
     id: 'page_fails', acts: true,
-    look: (t) => (t.pages.some((p) => !passes(p)) && t.offers('write_file') ? { say: pageFinding([...t.pages]), tools: ['write_file', 'edit_file', 'read_file', 'verify_web_artifact'] } : null),
+    look: (t) => (t.pages.some(needsWork) && t.offers('write_file') ? { say: pageFinding([...t.pages]), tools: ['write_file', 'edit_file', 'read_file', 'verify_web_artifact'] } : null),
   },
   {
     // 2026-12-23: a party budget with a cell "Guests 12" and 12 typed into every line. The promise was only struck out; the sheet can be made to keep it.

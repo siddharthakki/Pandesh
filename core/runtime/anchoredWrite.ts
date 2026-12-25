@@ -77,10 +77,3 @@ export function elidedRewrite(full: string, content: string): string | null {
   return null;
 }
 
-/** Most of the text is as it was: between the first and the last changed character lies less than a fifth of it. */
-export function smallChange(before: string, after: string): boolean {
-  const least = Math.min(before.length, after.length); if (least < 1_000) return false;
-  let start = 0; while (start < least && before[start] === after[start]) start++;
-  let end = 0; while (end < least - start && before[before.length - 1 - end] === after[after.length - 1 - end]) end++;
-  return Math.max(before.length, after.length) - start - end < 0.2 * least;
-}

@@ -670,9 +670,19 @@ export function worksInOwnLook(r: WebArtifactReport): boolean {
   return !r.loadErrors.length && r.reaction === 'reacts' && !r.brokenValues?.length && !r.deadControls.length && !r.stubSigns.length;
 }
 
+/** Whether something is shown to be wrong with the page. That a feature was not tried is no failure (match 8: finished work was called "NOT DONE"). */
+export function pageFailed(r: WebArtifactReport): boolean {
+  return !r.passed && !(!r.loadErrors.length && !r.brokenValues?.length && r.reaction !== 'none' && (!r.checks.length || worksInOwnLook(r)));
+}
+
+/** Why Pandesh could not look at a page, when that says nothing about the page: its own browser did not come up. */
+export function browserDidNotStart(err: unknown): boolean {
+  return /debug port did not become ready|no host browser is available|\bspawn\b|ECONNREFUSED|EADDRINUSE/i.test(err instanceof Error ? err.message : String(err));
+}
+
 /** The report as the model and the user read it. */
 export function formatWebArtifactReport(r: WebArtifactReport): string {
-  const verdict = r.passed ? 'PASSED' : !r.loadErrors.length && !r.brokenValues?.length && r.reaction !== 'none' && (!r.checks.length || worksInOwnLook(r)) ? 'NOT VERIFIED' : 'FAILED';
+  const verdict = r.passed ? 'PASSED' : pageFailed(r) ? 'FAILED' : 'OPENS WITHOUT ERRORS';
   const lines: string[] = [`${verdict}: ${r.file} (opened and run in an isolated browser by Pandesh)`];
   lines.push(r.loadErrors.length ? `- Errors (each one fails the build): ${r.loadErrors.join(' | ')}` : '- No errors while loading or using it.');
   if (r.brokenValues?.length) lines.push(`- Shows a value that could not be worked out (this fails the build): ${r.brokenValues.map((v) => `${v.selector} shows "${v.text}"`).join('; ')}`);
@@ -697,7 +707,7 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
   if (r.unreadChecks) lines.push(`- ${r.unreadChecks} check(s) could not be read. A check is {name, steps: [{action, locator}], expect: [{locator, textIncludes}]}.`);
   if (!r.passed && r.elements.length && (r.unreadChecks || r.checks.some((c) => !c.passed))) lines.push(`- What a check can point to on this page (css): ${r.elements.join(' | ')}`);
   if (nothingToOperate(r)) lines.push('- A page to read: there is nothing on it to operate, so no behaviour was checked.');
-  else if (!r.checks.length && !r.unreadChecks) lines.push('- No behaviour checks were given: only the floor above was checked, so the requested features themselves are NOT verified.');
+  else if (!r.checks.length && !r.unreadChecks) lines.push('- No behaviour checks were given, so whether every requested feature works was not tried.');
   if (r.screenshotPath) lines.push(`- Screenshot: ${r.screenshotPath}`);
   return lines.join('\n');
 }
