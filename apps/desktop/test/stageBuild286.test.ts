@@ -59,13 +59,15 @@ describe('Build 286: the running matrix', () => {
 describe('Build 286: tracker cards from real data only', () => {
   it('mail per account from the galaxy, deals from the revenue tracks, the Room today; nothing without data', () => {
     const graph = { nodes: [
-      { id: 'thread:t1', kind: 'mail' as const, label: 'Heating repair', summary: 'Ravi · Personal' },
-      { id: 'thread:t2', kind: 'mail' as const, label: 'Invoice', summary: 'Acme · Work' },
+      { id: 'thread:t1', kind: 'mail' as const, label: 'Heating repair', summary: 'Ravi · Personal', unread: true, at: new Date().toISOString() },
+      { id: 'thread:t2', kind: 'mail' as const, label: 'Invoice', summary: 'Acme · Work', unread: true },
+      { id: 'thread:t3', kind: 'mail' as const, label: 'Read already', summary: 'Acme · Work' },
+      { id: 'thread:t4', kind: 'mail' as const, label: 'Old test invitation', summary: 'Acme · Work', unread: true, at: '2026-01-05T10:00:00Z' },
       { id: 'mail:x', kind: 'mail' as const, label: 'local mail is not counted' },
     ], edges: [] };
     const cards = trackerCards({ graph, revenue: [{ id: 'catering', name: 'Catering', summary: { qualifiedLeads: 4, offersPrepared: 2, draftsAwaitingApproval: 1, approvedOutreach: 3 } }], room: { today: 5, forYou: 2, newest: 'hi' } });
     expect(cards.map((c) => c.id)).toEqual(['tracker:mail', 'tracker:deals', 'tracker:room']);
-    expect(cards[0]).toMatchObject({ title: '2 important mails', body: 'Personal: 1 · Work: 1\nNewest: Heating repair' });
+    expect(cards[0]).toMatchObject({ title: '2 important mails to read', body: 'Personal: 1 · Work: 1\nNewest: Heating repair' });
     expect(cards[1]!.title).toBe('4 qualified leads · 1 draft waits for you');
     expect(cards[2]!.title).toBe('5 messages · 2 for you');
     expect(trackerCards({ graph: { nodes: [], edges: [] }, revenue: [], room: { today: 0, forYou: 0 } })).toEqual([]);

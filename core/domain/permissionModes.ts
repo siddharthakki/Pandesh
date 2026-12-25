@@ -1526,7 +1526,7 @@ export const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
   'get_system_info', 'list_system_drives', 'request_search_permission', 'find_project_roots', 'search_files', 'search_content', 'find_files', 'resolve_time',
   'dev_stories_status', 'list_reminders', 'list_commitments', 'list_scheduled_tasks', 'get_briefing_data', 'web_research', 'agent_reach',
   'find_duplicate_files', 'file_hash', 'list_directory', 'get_project_context', 'read_file', 'search_recent_projects', 'list_printers',
-  'wish_status', 'calculate',
+  'wish_status', 'calculate', 'money_calculator',
   // Reads what Windows lists as installed; opens a place in the Pandesh window (changes nothing, stops nothing).
   'find_installed_app', 'navigate_to',
   // Reads Core's own task and tool records.

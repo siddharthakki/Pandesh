@@ -56,7 +56,7 @@ export interface AgentDefinition {
 }
 
 /** Harmless helpers every agent keeps: time, arithmetic, its own task record, asking for more tools (still gated). */
-export const ALWAYS_ALLOWED = new Set(['request_tools', 'get_system_info', 'resolve_time', 'calculate', 'update_task_outcome', 'update_plan', 'declare_execution_plan', 'execution_plan_status',
+export const ALWAYS_ALLOWED = new Set(['request_tools', 'get_system_info', 'resolve_time', 'calculate', 'money_calculator', 'update_task_outcome', 'update_plan', 'declare_execution_plan', 'execution_plan_status',
   // Read-only and grant nothing: finding and reading a skill (advice text), and whether a provider is configured (never its key).
   // find_skill/read_skill return the owner's own skills only on a local-model turn (piAgentEngine skillsLocal); on a cloud turn Core removes them.
   'find_skill', 'read_skill', 'assess_skill_candidate', 'provider_readiness']);
@@ -507,7 +507,7 @@ export function recordScopeRefusal(db: CoreDatabase, attemptId: string, agentId:
 
 // ---------- delegation ----------
 
-const UNTRUSTED_TOOLS = ['web_research', 'governed_research', 'browser_read', 'inspect_page', 'gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_collect_documents', 'document_read', 'document_ocr', 'read_file', 'read_file_outside_workspace'];
+const UNTRUSTED_TOOLS = ['web_research', 'governed_research', 'browser_read', 'inspect_page', 'gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_collect_documents', 'gmail_recurring_payments', 'document_read', 'document_ocr', 'read_file', 'read_file_outside_workspace'];
 
 /** A brief must be the parent's own restatement: refuse one that copies 120+ characters of untrusted tool output from the parent turn. */
 export function briefCopiesUntrustedContent(db: CoreDatabase, parentAttemptId: string, brief: string): boolean {

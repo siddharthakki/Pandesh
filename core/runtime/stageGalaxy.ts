@@ -13,7 +13,7 @@ import { commonProjectRoots } from '../shared/localIntegrations';
 import { unwrapGoogleAccountText } from './connectors/googleAccountScope';
 
 export type GalaxyKind = 'person' | 'mail' | 'file' | 'event' | 'folder' | 'app';
-export interface GalaxyItem { id: string; kind: GalaxyKind; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string; /** Build 287: the local folder or app shortcut it opens. Kept in Core; never sent to the window. */ openPath?: string }
+export interface GalaxyItem { id: string; kind: GalaxyKind; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string; /** A mail the person has not read. */ unread?: boolean; /** Build 287: the local folder or app shortcut it opens. Kept in Core; never sent to the window. */ openPath?: string }
 export interface GalaxyEdge { from: string; to: string }
 export interface GalaxySource { source: string; ok: boolean; count: number; detail?: string }
 export interface Galaxy { items: GalaxyItem[]; edges: GalaxyEdge[]; sources: GalaxySource[]; builtAt: string }
@@ -89,7 +89,7 @@ export async function buildGalaxy(deps: GalaxyDeps): Promise<Galaxy> {
         const id = safeId(str(m.threadId) || str(m.id)); if (!id) continue;
         const tid = `thread:${id}`;
         const who = sender(str(m.from));
-        if (!add({ id: tid, kind: 'mail', label: str(m.subject) || '(no subject)', summary: [who?.name, accountName(a)].filter(Boolean).join(' · '), at: str(m.date) || undefined, weight: 0.4, group: a.accountEmail })) continue;
+        if (!add({ id: tid, kind: 'mail', label: str(m.subject) || '(no subject)', summary: [who?.name, accountName(a)].filter(Boolean).join(' · '), at: str(m.receivedAt) || str(m.date) || undefined, weight: 0.4, group: a.accountEmail, unread: Array.isArray(m.labels) && m.labels.includes('UNREAD') })) continue;
         n++;
         link(acct, tid);
         if (who) {

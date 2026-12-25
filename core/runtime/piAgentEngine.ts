@@ -18,6 +18,9 @@ import { ownerSkillPrivateTexts } from '../platform/skills/skillEgress';
 import { checkPublicQuery, derivePublicQuery, explicitlyRequestsWebSearch, referencesLocalContent } from './publicQueryGuard';
 import { commandOpinionWarnings, readCommandReviewSettings, recordCommandReview, reviewCommand, warmCommandReview, type CommandOpinion, type CommandReviewOutcome } from './commandSecondOpinion';
 import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, recordQueryPrivacyReview, reviewQueryPrivacy, warmQueryPrivacy, type QueryPrivacyOpinion } from './queryPrivacySecondOpinion';
+import { findPlaces } from './findPlace';
+import { moneyTool } from './moneyTool';
+import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
 import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
 import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
@@ -210,6 +213,7 @@ import { PUBLIC_WEB_CATEGORY, searchWordsThatAsk } from '../domain/publicWebRead
 import { publicWebFacts } from './turnWebFacts';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
+import { guideFor } from './ownGuide';
 import { FROM_THE_PHONE, buildPromptLine, installedBuildIdentity, pairedPhoneCount } from './ownFacts';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
 import { briefForOfferedTools } from './capabilityBrief';
@@ -2411,7 +2415,14 @@ export class PiAgentEngine implements EngineAdapter {
      * Build 247: for READ-ONLY tools (search, list, read, hash) a folder the person chose "Always allow reading this
      * folder (90 days)" for also counts. Write, move, copy and run checks never consult this: they use isPathAuthorized.
      */
+    /** The person's own words of this turn: they decide which network drives may be looked at. */
+    const askedNow = personsRequest(requestText, false);
+    if (!cloudTarget) void networkDrives();
     function isReadAuthorized(targetPath: string): boolean {
+      if (!cloudTarget && !turnRouteIsRemote(attemptId)) {
+        const named = namedNetworkPlaces(askedNow, knownNetworkDrives());
+        if (named.length && insideNamedPlace(targetPath, named, isCredentialFilePath) && insideNamedPlace(realLocation(targetPath), named, isCredentialFilePath)) return true;
+      }
       if (isPathAuthorized(targetPath)) return true;
       for (const root of rememberedReadRoots) if (reallyInside(targetPath, root)) return true;
       // Owner 2026-12-18: with a local model the whole PC is readable, with or without a folder (wholePcRead.ts lists what
@@ -3205,26 +3216,48 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'find_project_roots',
         label: 'find_project_roots',
-        description: 'Search for software project and repository roots across authorized directories.',
+        description: 'Find a folder or project by its name, also when the name is only roughly right ("tradebot" finds "trading-bot"). With a name it looks through all drives of this PC and the network drives (NAS) the person named; never guess server names. Without a name it lists the software projects in the given folders.',
         parameters: {
           type: 'object',
           properties: {
             searchRoots: {
               type: 'array',
               items: { type: 'string' },
-              description: 'Directories to search for projects. Must be within authorized search roots.',
+              description: 'Where to look first, only when the person named a place. Left out: all drives.',
             },
             query: {
               type: 'string',
-              description: 'Optional filter by name or keyword, e.g. "JARVIS", "KarkeDikha", "Python", "AI"',
+              description: 'Name of the folder or project, as the person said it.',
             },
             maxDepth: {
               type: 'number',
-              description: 'Maximum subdirectory depth to search (default 3, max 5).',
+              description: 'How many levels deep (default 5 with a name, 3 without).',
             },
           },
         },
         execute: async (_id: string, args: any) => {
+          // A name: found by likeness on every drive, also the network ones the person named (findPlace.ts).
+          const wanted = String(args?.query ?? '').trim();
+          if (wanted) {
+            const drives = await networkDrives(); const letters = new Set(drives.map((d) => d.letter));
+            const named = namedNetworkPlaces(askedNow, drives).map((d) => `${d.letter}\\`);
+            const local = process.platform === 'win32' ? 'CDEFGHIJKLMNOPQRSTUVWXYZ'.split('').filter((l) => !letters.has(`${l}:`) && fs.existsSync(`${l}:\\`)).map((l) => `${l}:\\`) : [];
+            const given: string[] = (Array.isArray(args?.searchRoots) ? args.searchRoots : []).map((r: string) => path.resolve(selectedWorkspace || '.', resolveUserFolderAlias(String(r), undefined, undefined, selectedWorkspace || null)));
+            const first = [...new Set([...given.filter((r) => fs.existsSync(r)), ...named])].filter((r) => isReadAuthorized(r));
+            const depth = Math.min(Math.max(Number(args?.maxDepth || 5), 3), 6);
+            const search = (roots: string[]) => findPlaces({ name: wanted, roots, skip: new Set([...SKIP_DIRS, 'windows', 'program files', 'program files (x86)', 'programdata']), allowed: isReadAuthorized, maxDepth: depth, budgetMs: 20_000, signal: signal ?? undefined });
+            let result = await search(first.length ? first : local.filter((r) => isReadAuthorized(r))); let where = first.length ? first : local;
+            const rest = [...local, ...named].filter((r) => !where.includes(r) && isReadAuthorized(r));
+            if (!result.places.some((p) => p.likeness >= 0.7) && rest.length && !signal?.aborted) {
+              const more = await search(rest); where = [...where, ...rest];
+              result = { places: [...result.places, ...more.places].sort((x, y) => y.likeness - x.likeness).slice(0, 12), looked: result.looked + more.looked, complete: result.complete && more.complete, notReached: [...result.notReached, ...more.notReached] };
+            }
+            const unnamed = drives.filter((d) => !named.includes(`${d.letter}\\`)).map((d) => `${d.letter}\\ (${d.share})`);
+            const lines = result.places.map((p) => `- ${p.path} | ${p.likeness === 1 ? 'same name' : `like the name (${Math.round(p.likeness * 100)} %)`}${p.project ? ` | ${p.project} project` : ''}${p.changed ? ` | last changed ${p.changed}` : ''}`);
+            const text = `${lines.length ? `Folders like "${wanted}", the best first:\n${lines.join('\n')}` : `No folder like "${wanted}" was found.`}\nSearched: ${where.join(', ') || 'nothing'} (${result.looked} folders, ${depth} levels deep${result.complete ? '' : ', not to the end'}).${result.notReached.length ? ` Not reachable: ${result.notReached.join(', ')}.` : ''}${unnamed.length ? ` Connected network drives not searched, because the person did not name them: ${unnamed.join(', ')}.` : ''}`;
+            return { content: [{ type: 'text', text }], details: result };
+          }
+
           let roots: string[] = Array.isArray(args?.searchRoots) && args.searchRoots.length > 0
             ? args.searchRoots.map((r: string) => path.resolve(selectedWorkspace || '.', resolveUserFolderAlias(r, undefined, undefined, selectedWorkspace || null)))
             : Array.from(authorizedSearchRoots);
@@ -3282,7 +3315,7 @@ export class PiAgentEngine implements EngineAdapter {
             return { isProject: false, type: 'unknown' };
           };
 
-          const traverse = (currentDir: string, depth: number) => {
+          const traverse = async (currentDir: string, depth: number): Promise<void> => {
             if (depth > maxDepth) return;
             try {
               if (!fs.existsSync(currentDir)) return;
@@ -3320,17 +3353,17 @@ export class PiAgentEngine implements EngineAdapter {
                 if (depth > 0) return;
               }
 
-              const entries = fs.readdirSync(currentDir, { withFileTypes: true });
+              const entries = await fs.promises.readdir(currentDir, { withFileTypes: true });
               for (const entry of entries) {
                 if (entry.isDirectory() && !SKIP_DIRS.has(entry.name.toLowerCase()) && !entry.name.startsWith('.')) {
-                  traverse(path.join(currentDir, entry.name), depth + 1);
+                  await traverse(path.join(currentDir, entry.name), depth + 1);
                 }
               }
             } catch {}
           };
 
           for (const r of roots) {
-            traverse(r, 0);
+            await traverse(r, 0);
           }
 
           return {
@@ -6211,6 +6244,23 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       },
     });
 
+    // German tax, gains, loans, trade sizes and the official yearly figures: to the cent, with the rule (moneyTool.ts).
+    tools.push(moneyTool(ctx.dataDir, async (rawPath) => {
+      const base = selectedWorkspace ?? inspectedPath;
+      if (!path.isAbsolute(rawPath) && !base) return { refused: 'Error: give the full path of the file.' };
+      const full = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(base!, rawPath);
+      if (isCredentialFilePath(full)) return { refused: `Refused: "${path.basename(full)}" holds credentials and is not read.` };
+      if (!isReadAuthorized(full)) {
+        const granted = await ensureSearchPermission([path.dirname(full)], 'read bank statement');
+        if (granted.outcome !== 'granted') return { refused: searchPermissionRefusal(granted, [path.dirname(full)]) };
+      }
+      const stat = fs.existsSync(full) ? fs.statSync(full) : null;
+      if (!stat?.isFile()) return { refused: `Error: File not found: ${full}` };
+      if (stat.size > 20_000_000) return { refused: 'Error: the file is larger than 20 MB; a bank statement as CSV is far smaller.' };
+      folderLedger.noteRead(full);
+      return { name: path.basename(full), data: fs.readFileSync(full) };
+    }));
+
     // Printing: installed-printer inventory and the Windows test page, governed and verified.
     const printNote = (eventType: string, metadata: Record<string, unknown>) => safeRecordRuntimeEvent(db, broadcaster, attemptId, eventType, { requestId, ...metadata }, actor);
     const printEventsFor = (): Array<{ eventType: string; printer: string }> => {
@@ -8059,6 +8109,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     addTurnFact(spokenSection);
     addTurnFact(phoneSection);
+    // A question about using Pandesh gets the true places, not a menu made up by the model (ownGuide.ts).
+    if (!agentScope || agentScope.agentId === 'chief') addTurnFact(guideFor(String(ctx.currentMessage ?? '')) ?? '');
     if (internetOff) addTurnFact(INTERNET_OFF_FACT);
     addTurnFact(personaSection);
 
@@ -9976,7 +10028,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const observationDeferred = toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'schedule_task' && !(t.result as { isError?: boolean } | undefined)?.isError);
     if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply) && !observationDeferred && !onlySaysProtected(finalReply, toolCallsRecorded, requestText)) {
       const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|search_content|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|document_ocr|media_inspect|pc_organize_scan|run_checks)$/;
-      const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && DISK_READ.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
+      // A bank statement is read by the sum itself (money_calculator with a file); "not read" stood over a right answer (25 Dec 2026).
+      const readsFile = (t: { tool: string; args?: unknown }) => DISK_READ.test(t.tool) || (t.tool === 'money_calculator' && Boolean((t.args as { file?: unknown } | undefined)?.file));
+      const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && readsFile(t) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
       const coverage = observationCoversRequest(requestText, reads, selectedWorkspace);
       const observed = coverage.covered;

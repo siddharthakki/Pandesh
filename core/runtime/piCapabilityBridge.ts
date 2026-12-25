@@ -18,6 +18,7 @@
  *     durable evidence are written,
  *   - one approval authority, one evidence store, no second runtime.
  */
+import type { NetworkDrive } from './networkPlaces';
 import type { CoreDatabase } from '../db/connection';
 import type { CapabilityDispatchResult } from '../shared/wireTypes';
 import { dispatchCapability } from '../domain/capabilityDispatch';
@@ -249,6 +250,8 @@ export interface BuildPiCapabilityBridgeOptions {
   localModelTurn?: boolean | (() => boolean);
   /** What Core knows before something goes out to the public web; asked again at every call. */
   publicWeb?: () => PublicWebFacts | null;
+  /** Network places the person named in this message (networkPlaces.ts). */
+  namedPlaces?: () => readonly NetworkDrive[];
   /** The user request text, used to select the small relevant capability set. */
   requestText?: string;
   /**
@@ -335,6 +338,7 @@ export function buildPiCapabilityBridge(options: BuildPiCapabilityBridgeOptions)
       ...(options.signal ? { signal: options.signal } : {}),
       ...((typeof options.localModelTurn === 'function' ? options.localModelTurn() : options.localModelTurn) ? { localModelTurn: true } : {}),
       ...(options.publicWeb ? { publicWeb: options.publicWeb() } : {}),
+      ...(options.namedPlaces ? { namedPlaces: options.namedPlaces() } : {}),
     }),
   };
 }

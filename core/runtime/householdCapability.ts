@@ -200,7 +200,7 @@ export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; conne
     definitions: () => [
       {
         name: 'household_scan_obligations',
-        description: 'Find bills, invoices, subscriptions, renewals, contracts, warranties, payment confirmations, deliveries, appointments and service notices in Gmail and/or named folders, locally and without a model. Each finding keeps its source (email subject/date or file) and is deduplicated into one record per obligation. Never pays, replies or cancels. Needs approval (reads private mail/files).',
+        description: 'Find bills, invoices, subscriptions, renewals, contracts, warranties, payment confirmations, deliveries, appointments and service notices in Gmail and/or named folders, locally and without a model. Each finding keeps its source (email subject/date or file) and is deduplicated into one record per obligation. For what repeats every month and what it costs use gmail_recurring_payments, not this. Never pays, replies or cancels. Needs approval (reads private mail/files).',
         parameters: { type: 'object', properties: { sources: { type: 'array', items: { type: 'string', enum: ['gmail'] } }, folders: { type: 'array', items: { type: 'string' } }, lookbackDays: { type: 'number', description: 'Mail look-back, default 60.' } } },
       },
       {

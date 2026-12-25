@@ -57,7 +57,7 @@ export const SUPPORTED_ATTACHMENTS_HINT = 'Images (PNG, JPG, GIF, WebP), PDF, Wo
 export function classifyAttachment(name: string, head: Buffer): { kind: AttachmentKind; mimeType: string } {
   const ext = path.extname(name).toLowerCase();
   if (BLOCKED_EXTENSIONS.has(ext)) {
-    throw new AttachmentStagingError(`"${name}" is a ${ext} file, which Panda can't read. ${SUPPORTED_ATTACHMENTS_HINT}`);
+    throw new AttachmentStagingError(`"${name}" is a ${ext} file, which Pandesh can't read. ${SUPPORTED_ATTACHMENTS_HINT}`);
   }
   const starts = (magic: Buffer) => head.length >= magic.length && head.subarray(0, magic.length).equals(magic);
   // Bytes decide, as in Core: a renamed file is judged by what it really is.
@@ -166,6 +166,11 @@ export class AttachmentStaging {
    */
   stageFileOwned(sourcePath: string): StagedAttachment {
     return this.write(...this.readSource(sourcePath));
+  }
+
+  /** The same for bytes that came over the network from the person's own phone: only the phone's message takes them. */
+  stageBytesOwned(rawName: string, bytes: Uint8Array): StagedAttachment {
+    return this.write(safeAttachmentName(rawName), Buffer.from(bytes));
   }
 
   private readSource(sourcePath: string): [string, Buffer] {

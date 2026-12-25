@@ -22,7 +22,7 @@ const MUTATING_NATIVE_TOOLS: readonly string[] = [
 
 /** Native tool names as the engine and its own modules define them (name + label/description). */
 function registeredNativeTools(): string[] {
-  const src = ['piAgentEngine.ts', 'skillTurn.ts', 'longCommand.ts'].map((f) => fs.readFileSync(path.join(__dirname, '..', 'runtime', f), 'utf8')).join('\n');
+  const src = ['piAgentEngine.ts', 'skillTurn.ts', 'longCommand.ts', 'moneyTool.ts'].map((f) => fs.readFileSync(path.join(__dirname, '..', 'runtime', f), 'utf8')).join('\n');
   const names = new Set<string>();
   const re = /\n\s*name: '([a-z][a-z0-9_]*)',\s*(?:label: [^\n]*\n\s*)?description:/g;
   for (let m = re.exec(src); m; m = re.exec(src)) names.add(m[1]);

@@ -9,6 +9,8 @@ describe('Build 260 Jarvis commands', () => {
     expect(parseJarvisCommand('Hey Jarvis, switch to your local brain')).toEqual({ kind: 'switch_model', target: 'local' });
     expect(parseJarvisCommand('switch back to the local model please')).toEqual({ kind: 'switch_model', target: 'local' });
     expect(parseJarvisCommand('Switch to Qwen')).toEqual({ kind: 'switch_model', target: 'named', query: 'qwen' });
+    for (const said of ['Switch thr model to muse glimmer', 'switch the modle to muse glimmer', 'change to muse glimmer', 'use the model muse glimmer', 'wechsle das Modell zu muse glimmer']) expect(parseJarvisCommand(said), said).toEqual({ kind: 'switch_model', target: 'named', query: 'muse glimmer' });
+    expect(parseJarvisCommand('take the model of my house to the printer')).toBeNull();
     expect(parseJarvisCommand('switch to Gemma 12B!')).toEqual({ kind: 'switch_model', target: 'named', query: 'gemma 12b' });
     expect(parseJarvisCommand('could you change your brain to llama')).toEqual({ kind: 'switch_model', target: 'named', query: 'llama' });
     expect(parseJarvisCommand('switch to the qwen model')).toEqual({ kind: 'switch_model', target: 'named', query: 'qwen' });

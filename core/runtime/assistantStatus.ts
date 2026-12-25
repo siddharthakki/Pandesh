@@ -291,9 +291,17 @@ export function withoutExplanations(reply: string): string {
   return reply.split(/\n+/).map((paragraph) => (EXPLAINS.test(paragraph) ? paragraph.split(/(?<=[.!?])\s+/).filter((s) => OWN_WORK.test(s) || START_NOW.test(s)).join(' ') : paragraph)).join('\n');
 }
 
+/**
+ * "Tell me your gross pay, then I'll run the full calculation": what comes after the person's answer, not work that is said to go on by itself. The
+ * correction "nothing is running in the background" stood under a right answer (25 Dec 2026). A sentence that speaks of going on alone stays a promise.
+ */
+const NEEDS_AN_ANSWER = /\b(?:tell|give|send|share|show)\s+me\b|\b(?:if|once|when|as\s+soon\s+as)\s+you\b|\blet\s+me\s+know\b/i;
+const GOES_ON_ALONE = /\b(?:background|meanwhile|in\s+a\s+few|minutes?|hours?|retry\w*|overnight|keep\s+\w+ing|monitor\w*|stand(?:ing)?\s+by|wait\w*)\b/i;
+const withoutOffers = (reply: string): string => reply.split(/(?<=[.!?])\s+|\n+/).filter((s) => !(NEEDS_AN_ANSWER.test(s) && !GOES_ON_ALONE.test(s) && !START_NOW.test(s))).join('\n');
+
 export function auditPromises(reply: string, facts: { activeWorker: boolean; canNotify: boolean; notifyStatement: string; nothingMade?: boolean }): string | null {
   if (facts.activeWorker) return null;
-  reply = withoutExplanations(reply);
+  reply = withoutOffers(withoutExplanations(reply));
   const parts: string[] = [];
   const startsWork = START_NOW.test(reply);
   if (facts.nothingMade && (startsWork || FUTURE_WORK.test(reply))) {

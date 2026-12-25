@@ -28,6 +28,7 @@
 import * as path from 'node:path';
 import type { ConnectorExecutor, ConnectorPrepare, ConnectorProbe } from './connectorCapability';
 import { analyzeInbox, applyPlan, planChanges, prepareOrganizeAction, undoPlan, type GmailOrganizeStore, type OrganizeEnv } from './gmailOrganize';
+import { readPaymentNotes } from './gmailPayments';
 import { createTask, nextBatch, settleTaskBatch, taskStatus, type GmailTaskStore } from './gmailTask';
 import { deliverAttachment } from '../mailAttachmentSave';
 import type { ToolExecutionResult } from '../toolRunner';
@@ -889,7 +890,7 @@ export function createGwsGmailProbe(config: GwsGmailAdapterConfig): ConnectorPro
   };
 }
 
-const GMAIL_TOOL_NAMES = new Set(['gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_fetch_attachment', 'gmail_collect_documents', 'gmail_create_draft', 'gmail_send_draft', 'gmail_analyze_inbox', 'gmail_plan_changes', 'gmail_apply_plan', 'gmail_undo_plan', 'gmail_create_task', 'gmail_task_next_batch', 'gmail_task_status']);
+const GMAIL_TOOL_NAMES = new Set(['gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_fetch_attachment', 'gmail_collect_documents', 'gmail_recurring_payments', 'gmail_create_draft', 'gmail_send_draft', 'gmail_analyze_inbox', 'gmail_plan_changes', 'gmail_apply_plan', 'gmail_undo_plan', 'gmail_create_task', 'gmail_task_next_batch', 'gmail_task_status']);
 
 function organizeEnv(config: GwsGmailAdapterConfig, deps: CallDeps, accountEmail: string): OrganizeEnv {
   return {
@@ -961,6 +962,8 @@ export function createGwsGmailExecutor(config: GwsGmailAdapterConfig): Connector
           return await runGmailFetchAttachment(args, deps);
         case 'gmail_collect_documents':
           return await runGmailCollectDocuments(args, deps);
+        case 'gmail_recurring_payments':
+          return await readPaymentNotes(args, deps, accountEmail);
         case 'gmail_create_draft':
           return await runGmailCreateDraft(args, deps, accountEmail, config.bindings);
         case 'gmail_send_draft':

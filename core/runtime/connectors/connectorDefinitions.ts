@@ -85,6 +85,15 @@ function connectorConfigs(overrides: ConnectorAdapterOverrides = {}): ConnectorA
           }, ['query']),
         },
         {
+          name: 'gmail_recurring_payments',
+          tier: 'read',
+          description: 'The one tool for "which recurring payments / subscriptions / fixed costs / monthly bills do I have, how much a month": reads the payment mails of the last 13 months in EVERY connected mailbox and works out by itself which payments repeat, how often, the last and next date, a changed price, cancelled and failed ones, and the total per month. Call it first and once; never build this list from gmail_search. monthTable: true adds a table with the months as columns, for an Excel file, table or dashboard. Read-only.',
+          parameters: objectParams({
+            months: { type: 'number', description: 'How far back, 2 to 26. Default 13, so that yearly payments are seen; do not lower it.' },
+            monthTable: { type: 'boolean', description: 'true when the user wants a table, an Excel file or a dashboard.' },
+          }, []),
+        },
+        {
           name: 'gmail_create_draft',
           tier: 'draft',
           description: 'Create a draft email in the connected Gmail account. Does not send. Requires the draft permission tier. Optionally attach to an existing thread as a reply.',

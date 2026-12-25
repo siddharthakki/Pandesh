@@ -62,7 +62,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:pc|computer|machine|laptop|hardware|specs?|disks?|drives?|free space|(?<!cloud |online )storage|ram|cpu|gpu|vram|nvidia|processes?|services?|ports?|graphics cards?|processor|cpu tempw*|usb|wi-?fi|uptime|fans?|displays?|monitors?|ssds?|nvme|network adapters?|adapters?|ip addresses?|how hot|screen(?:shot)?|desktop|windows? (?:list|open)|(?:open|running) (?:apps?|programs?|windows?)|(?:apps?|programs?) (?:are |is |do i have |have an )?(?:open|running)|connected accounts?|accounts? (?:are )?connected|click(?:s|ing)?|double-click|keyboard|keystrokes?|mouse|notepad|file explorer|windows explorer|explorer window|type (?:in|into)|press (?:the )?(?:key|button)|window titled|ui automation|installed|install|software|utilit(?:y|ies)|setup|diagnos\w*|capabilit(?:y|ies)|what can you do|can you (?:see|read|hear)|vision|which tools|updates?|outdated|upgrades?|versions? (?:of|number)|(?:app|software|windows|driver|program|browser|bios|firmware) versions?|[\w-]+\.exe)\b|\b(?:where|find|locate)\b[^.?!]{0,40}\b(?:apps?|applications?|programs?)\b|^\s*(?:(?:hey|ok|so)[\s,]+)?(?:pandesh[\s,]+)?where(?:'s|\s+is|\s+are)\s+(?:the\s+|my\s+)?[\w.+-]+(?:\s+[\w.+-]+)?\s*[?.!]*\s*$/i,
   },
   controls: {
-    short: 'volume, brightness, play music or videos',
+    short: 'volume, brightness, music, videos',
     purpose: 'Windows controls, each read back: master volume and mute (windows_volume), screen brightness (windows_brightness), media keys play/pause/next/previous/stop (windows_media_key), and playing music or a video from a file or the first YouTube result, checked by the audio meter (play_media)',
     pattern: CONTROLS_PATTERN,
   },
@@ -97,7 +97,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:images?|photos?|pictures?|pics?|artwork|illustrations?|drawings?|draw|render|wallpaper|logo|comfyui)\b/i,
   },
   '3d': {
-    short: 'Blender 3D: model, animate, render, export',
+    short: 'Blender 3D: model, animate, render',
     purpose: '3D work in Blender: create and change objects, materials and textures, lights, camera, keyframe animation, renders and preview videos, and GLB/glTF/OBJ/FBX/STL exports, each checked by reopening the saved files (blender_run, blender_inspect, blender_resume_jobs)',
     pattern: /\b(?:blender|3d|3-d|three[- ]d|\.?blend|glb|gltf|fbx|stl|meshes|mesh|low[- ]?poly|keyframes?|turntable|flythrough|rigs?|rigging|game assets?|animat\w*|render\w*|3d scenes?|scenes? in blender)\b/i,
   },
@@ -114,7 +114,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   email: {
     short: 'Gmail: search and read mail and attachments',
     purpose: 'Gmail: search and read email, attachments, invoices and documents in it',
-    pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|mails|senders?|(?:wrote|write|written) to me|unread (?:messages?|mails?)|messages? (?:from|about|had|with)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|\b(?:last|latest|newest|(?:most )?recent|letzten?|neuesten?|jüngsten?)\s+(?:[\w-]+\s+){0,3}?(?:invoices?|receipts?|bills?|[\w-]*rechnung(?:en)?)\b|[\w.+-]+@[\w-]+\.\w+/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
+    pattern: /\b(?:e-?mails?|mail|gmail|posteingang|(?<![\\/_-])inbox(?![-_.]\w)(?!['"`’”]?\s+(?:folder|directory|dir)\b)(?<!\b(?:folder|directory|dir)\s+(?:called\s+|named\s+)?['"`‘“]?inbox)|mails|senders?|(?:wrote|write|written) to me|unread (?:messages?|mails?)|messages? (?:from|about|had|with)|drafts?|replies|reply to|newsletters?|attachments?)\b|\b(?:invoices?|receipts?|bills?|rechnung\w*)\b[^.?!]{0,60}\b(?:from|von)\s+\w+|\b(?:last|latest|newest|(?:most )?recent|letzten?|neuesten?|jüngsten?)\s+(?:[\w-]+\s+){0,3}?(?:invoices?|receipts?|bills?|[\w-]*rechnung(?:en)?)\b|[\w.+-]+@[\w-]+\.\w+|\b(?:recurring|repeating|regular|monthly|fixed|wiederkehrende\w*|monatliche\w*|laufende\w*)\s+(?:p\w{2,4}ments?|bills?|costs?|charges?|expenses?|debits?|zahlungen|kosten|ausgaben|abbuchungen)\b|\b(?:my|our|all|which|what|any|active|paid|meine?|unsere?|welche)\s+(?:\w+\s+)?(?:subscriptions?|abos?|abonnements?|standing orders?|direct debits?|dauerauftr[äa]ge?|lastschriften)\b|\bfixkosten\b/i, // "inbox" is mail only when it is not a folder on disk (live runs sent "the inbox folder" to Gmail tools)
   },
   // Offered only through request_tools or a direct call (no wording selects them), so a plain question carries none of their definitions.
   revenue: {
@@ -183,7 +183,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:code|coding|bugs?|tests?|failing|defects?|refactor|compile|build|function|opencode|lint|typecheck|scripts?|commands?|command[- ]line|cmd|powershell|pwsh|bash|shell|terminal|console|npm|npx|pnpm|yarn|pip3?|python3?|pytest|node(?:\.?js)?|git|venv|packages?|dependenc(?:y|ies)|(?:un|re)?install\w*|execute)\b|\brun\b[^.?!]{0,40}\b(?:it|this|that|program|file)\b|\.(?:js|ts|tsx|py|java|cs|go|rs|ps1|bat|cmd|sh)\b/i,
   },
   dev_stories: {
-    short: 'development stories for the dev team',
+    short: 'development stories',
     purpose: 'development stories for the dev team: plan, dispatch, review, retry, status',
     pattern: /\b(?:dev(?:eloper)? stor(?:y|ies)|stor(?:y|ies)|backlog|sprint|epics?)\b/i,
   },
@@ -227,6 +227,13 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     short: 'change the speaking voice engine',
     purpose: 'the voice Pandesh speaks with: see or change the speaking voice engine (piper, pocket, kokoro, voice studio)',
     pattern: /\b(?:voice (?:engine|model|settings?)|speaking voice|tts|text[- ]to[- ]speech|piper|kokoro|pocket ?tts|voice ?studio|omnivoice)\b|\b(?:switch|change|set|use)\b[^.?!]{0,30}\bvoice\b/i,
+  },
+  // Owner 2026-12-25: "my financial advisor, tax advisor, investment advisor, germany expert". Bare "share", "return", "stop" and "fund" stay out: they
+  // mean something else in most requests.
+  finance: {
+    short: 'German tax, loans, investing',
+    purpose: 'German tax and money sums with the official yearly figures: income tax, deductions, tax on gains and ETFs, loans, savings plans, size of a trade',
+    pattern: /\b(?:tax(?:es|able|ed)?|vat|deductibles?|allowances?|etfs?|stocks?|shares of|dividends?|capital gains?|invest(?:ing|ments?|ors?|ed)?|portfolio|brokers?|mortgages?|loans?|savings? (?:plans?|rate)|pensions?|retire(?:ment)?|trad(?:e|es|ing) (?:idea|size|strateg\w*|plan|account)|(?:day|swing|paper)[- ]?trading|position siz\w*|stop[- ]loss|backtest\w*|gross (?:pay|salary)|net (?:pay|salary)|commut(?:e|ing) (?:allowance|costs?)|bank (?:statement|export|csv)s?)\b|(?<!\p{L})(?:\p{L}*steuer(?!(?:e|t|st)(?!\p{L})|ung|gerät)\p{L}*|(?:be|ver)steuert|finanzamt|werbungskosten|pendlerpauschale|freibetr\p{L}*|freistellungsauftr\p{L}*|vorabpauschale|aktien?|depot|sparpl\p{L}*|geldanlage|dividenden?|kredite?|darlehen\p{L}*|baufinanzierung|tilgung|rente|altersvorsorge|kindergeld|elterngeld|brutto|netto|krypto\p{L}*|kontoausz\p{L}*|kontobeweg\p{L}*)(?!\p{L})/iu,
   },
   weather: {
     short: 'weather and forecast',
@@ -305,6 +312,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   get_project_context: 'files_more', search_recent_projects: 'files_more',
   list_system_drives: 'pc',
   set_voice_engine: 'voice',
+  money_calculator: 'finance',
   // Rarely used (production: revenue 2 calls, missions 16, media_inspect 0) and offered on every turn before. They stay executable: a call to
   // a hidden tool adds its group (piAgentEngine beforeToolCall), and request_tools lists them.
   revenue_list: 'revenue', revenue_record_draft: 'revenue', revenue_record_lead: 'revenue', revenue_record_offer: 'revenue',
@@ -558,7 +566,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   if (writeLookup) for (const name of EMAIL_WRITE_LOOKUP) if (allNames.includes(name)) offered.add(name);
   // Something to be drawn into a file: its words describe the picture and choose no tools (drawnWork.ts).
   const bench = input.folderOpen && !(input.alsoNeeded ?? []).length ? workbenchFor(input.requestText) : null;
-  if (bench) return { offered: new Set(allNames.filter((name) => onWorkbench(name, bench) || (bench.files && BASE_TOOLS.has(name)))), groups: [...(bench.solid ? ['3d'] : []), 'coding'].map((group) => ({ group, source: 'request' as const })), making };
+  if (bench) return { offered: new Set(allNames.filter((name) => onWorkbench(name, bench) || (bench.files && BASE_TOOLS.has(name))
+    // "konto.csv is my bank export. Which payments count for my tax return?": without its rules the model called a chimney sweep not deductible (25 Dec 2026).
+    || (bench.files && groupOfTool(name, caps.get(name)) === 'finance' && matched.has('finance')))), groups: [...(bench.solid ? ['3d'] : []), 'coding'].map((group) => ({ group, source: 'request' as const })), making };
   return { offered, groups: [...matched].map(([group, source]) => ({ group, source })), making };
 }
 

@@ -22,7 +22,7 @@ export const STAGE_CSS = `
 .pstage-word{font-weight:300;letter-spacing:.55em;font-size:13px;color:rgba(232,244,242,.85)}
 .pstage-mood{font-size:12px;letter-spacing:.18em;text-transform:uppercase;color:var(--teal);text-shadow:0 0 12px rgba(92,200,255,.6)}
 .pstage.mood-thinking .pstage-mood{color:var(--gold);text-shadow:0 0 12px rgba(255,179,71,.6)}
-.pstage-model{font-size:11px;color:rgba(232,244,242,.45);border:1px solid rgba(232,244,242,.15);border-radius:999px;padding:2px 9px}
+.pstage-model{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:26ch;font-size:11px;color:rgba(232,244,242,.45);border:1px solid rgba(232,244,242,.15);border-radius:999px;padding:2px 9px}
 .pstage-controls{display:flex;gap:10px;align-items:center}
 .pstage-controls button{font:inherit;font-size:12px;color:rgba(232,244,242,.75);background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.12);border-radius:999px;padding:5px 12px;cursor:pointer;transition:all .2s}
 .pstage-controls button:hover{color:#fff;border-color:rgba(92,200,255,.5)}
@@ -220,7 +220,7 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage-matrix ol{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}
 .pstage-matrix li{display:block}
 .pstage-matrix .m-row,.pstage-matrix li.m-empty{all:unset;box-sizing:border-box;width:100%;display:grid;grid-template-columns:10px 1fr;gap:6px;align-items:start;cursor:pointer;min-width:0}
-.pstage-matrix li.m-empty{cursor:default}
+.pstage-matrix li.m-empty{display:block;cursor:default}
 .pstage-matrix .m-row:hover .m-label{text-decoration:underline;text-underline-offset:2px}
 .pstage-matrix .m-dot{width:7px;height:7px;border-radius:50%;margin-top:4px;background:#5a6b7a}
 .pstage-matrix [data-state=running] .m-dot{background:#7dffb0;box-shadow:0 0 8px #7dffb0;animation:pstage-mpulse 1.4s ease-in-out infinite}

@@ -48,6 +48,7 @@ import type {
   CapabilityActionsSnapshot,
 } from '../shared/wireTypes';
 import type { GovernedCapabilityRegistry } from '../runtime/governedCapability';
+import { insideNamedPlace, type NetworkDrive } from '../runtime/networkPlaces';
 import { wholePcReadable } from '../runtime/wholePcRead';
 import { READ_TOOLS } from '../runtime/readTools';
 import { isBookkeepingTool } from '../runtime/bookkeepingTools';
@@ -473,6 +474,8 @@ export interface DispatchCapabilityInput {
   /** Core-owned: the turn runs on a LOCAL model. Owner 2026-12-18/19: then reading an ordinary file anywhere on the PC
    * (wholePcRead.ts) asks no card. A cloud turn never sets it. HTTP callers never supply it. */
   localModelTurn?: boolean;
+  /** Core-owned: network places the person named in this message (networkPlaces.ts). A model on this PC reads there without a card. HTTP callers never supply it. */
+  namedPlaces?: readonly NetworkDrive[];
   /** Core-owned facts for reading the public web without a card (publicWebRead.ts). HTTP callers never supply it. */
   publicWeb?: PublicWebFacts | null;
   /** Core-owned: a person asked for this in the Pandesh window itself, outside any turn. The API sets it from the verified host transport;
@@ -954,7 +957,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   const readTargetPath = classification.risk !== 'read_only' ? registry.readTarget(input.toolName, input.arguments, { cwd: envelope.workspaceRoot }) : null;
   // A site opened without a card has nobody's OK for saving a file from it or typing something private there.
   const webAsks = classification.risk === 'read_only' && Boolean(input.publicWeb) && publicWebReadsOpen(input.localModelTurn) && webStepsNeedPerson(input.toolName, input.arguments, input.publicWeb!);
-  const risk = webAsks ? 'consequential' : classification.risk !== 'read_only' && (readsInsideWorkspace(readTargetPath, envelope.workspaceRoot) || readsAnywhereLocally(readTargetPath, input.localModelTurn === true)) ? 'read_only' : classification.risk;
+  const risk = webAsks ? 'consequential' : classification.risk !== 'read_only' && (readsInsideWorkspace(readTargetPath, envelope.workspaceRoot) || readsAnywhereLocally(readTargetPath, input.localModelTurn === true, input.namedPlaces)) ? 'read_only' : classification.risk;
   const policy = evaluateInputPolicy(input, envelope);
   const redacted = registry.redactArguments(input.toolName, input.arguments);
   const { projected, projectedAny } = projectApprovalArguments(input.toolName, redacted);
@@ -1453,9 +1456,14 @@ export function noEffectRetryCover(db: CoreDatabase, attemptId: string, input: {
   return { approvalId: root, category };
 }
 
-export function readsAnywhereLocally(target: string | null, localModelTurn: boolean): boolean {
+export function readsAnywhereLocally(target: string | null, localModelTurn: boolean, named: readonly NetworkDrive[] = []): boolean {
   if (!localModelTurn || !target || !path.isAbsolute(target)) return false;
-  try { return wholePcReadable(fs.realpathSync.native(target), process.env, isCredentialFilePath); } catch { return false; }
+  try {
+    const real = fs.realpathSync.native(target);
+    // Both as written and where it really lands: a link on the network drive must not lead somewhere else.
+    if (insideNamedPlace(target, named, isCredentialFilePath) && insideNamedPlace(real, named, isCredentialFilePath)) return true;
+    return wholePcReadable(real, process.env, isCredentialFilePath);
+  } catch { return false; }
 }
 
 export function readsInsideWorkspace(target: string | null, workspaceRoot: string | null | undefined): boolean {

@@ -217,17 +217,27 @@ export function classifyTaskClasses(intent: string): string[] {
   return out.length ? out : ['general'];
 }
 
+/** The words of one skill, taken apart once when it is added; before, every question took them apart again for every candidate. */
+interface SkillWords { name: ReadonlySet<string>; tags: ReadonlySet<string>; description: ReadonlySet<string>; excludes: ReadonlyArray<{ text: string; words: string[] }> }
+const wordsOf = (skill: SkillManifest): SkillWords => ({
+  name: new Set(tokens(skill.name)), tags: new Set([...skill.tags.flatMap(tokens), ...skill.intents.flatMap(tokens)]), description: new Set(tokens(skill.description)),
+  excludes: (skill.excludes ?? []).map((text) => ({ text, words: tokens(text) })).filter((e) => e.words.length > 0),
+});
+
 export class SkillRegistry {
   private readonly skills = new Map<string, SkillManifest>();
+  private readonly words = new Map<string, SkillWords>();
   private readonly index = new Map<string, Set<string>>();
 
   get size(): number { return this.skills.size; }
   list(): SkillManifest[] { return [...this.skills.values()]; }
   get(id: string): SkillManifest | undefined { return this.skills.get(id); }
+  wordsOf(id: string): SkillWords | undefined { return this.words.get(id); }
 
   add(skill: SkillManifest): void {
     if (this.skills.has(skill.id)) this.remove(skill.id);
     this.skills.set(skill.id, skill);
+    this.words.set(skill.id, wordsOf(skill));
     for (const token of this.searchTokens(skill)) {
       const set = this.index.get(token);
       if (set) set.add(skill.id); else this.index.set(token, new Set([skill.id]));
@@ -238,7 +248,7 @@ export class SkillRegistry {
     const skill = this.skills.get(id);
     if (!skill) return;
     for (const token of this.searchTokens(skill)) { const set = this.index.get(token); set?.delete(id); if (set?.size === 0) this.index.delete(token); }
-    this.skills.delete(id);
+    this.skills.delete(id); this.words.delete(id);
   }
 
   clear(source?: SkillSource): void {
@@ -337,11 +347,9 @@ export function resolveSkills(registry: SkillRegistry, ctx: ResolveContext): Res
       continue;
     }
     // rank
-    const nameTokens = new Set(tokens(skill.name));
-    const tagTokens = new Set([...skill.tags.flatMap(tokens), ...skill.intents.flatMap(tokens)]);
-    const descTokens = new Set(tokens(skill.description));
+    const { name: nameTokens, tags: tagTokens, description: descTokens, excludes } = registry.wordsOf(id)!;
     if (skill.minTags && queryTokens.filter(t => tagTokens.has(t)).length < skill.minTags) { decisions.push({ id, status: 'skipped', reason: 'incompatible_task', detail: `fewer than ${skill.minTags} of its subjects are in the request` }); continue; }
-    const excluded = skill.excludes?.find(e => { const words = tokens(e); return words.length > 0 && words.every(t => queryTokens.includes(t)); });
+    const excluded = excludes.find(e => e.words.every(t => queryTokens.includes(t)))?.text;
     if (excluded) { decisions.push({ id, status: 'skipped', reason: 'incompatible_task', detail: `not for: ${excluded}` }); continue; }
     let score = 0;
     for (const t of queryTokens) if (ctx.minScore === undefined || !GENERIC_QUERY_WORDS.has(t)) score += (nameTokens.has(t) ? 5 : 0) + (tagTokens.has(t) ? 3 : 0) + (descTokens.has(t) ? 1 : 0);

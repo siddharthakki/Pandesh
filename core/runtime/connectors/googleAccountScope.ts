@@ -11,6 +11,7 @@ import type { ToolExecutionResult } from '../toolRunner';
 import type { ConnectorExecutor, ConnectorPrepare } from './connectorCapability';
 import { listGoogleAccounts, resolveGoogleAccount, runWithGoogleAccount } from './gmailAccessTokenStore';
 import { mergeAvailabilityParts, mergeCalendarListParts } from './gwsCalendarAdapter';
+import { answerFromAccounts, RECURRING_TOOL } from './gmailPayments';
 
 /** Read-only tools that may run across every connected account at once. */
 export const GOOGLE_FAN_OUT_TOOLS = new Set(['gmail_search', 'gmail_collect_documents', 'calendar_list_events', 'calendar_check_availability', 'drive_search', 'google_tasks_list']);
@@ -128,9 +129,19 @@ export function scopeGoogleExecutor(executor: ConnectorExecutor): ConnectorExecu
   return async (toolName, args, ctx) => {
     const { account, rest } = takeAccount(args);
     // Nothing connected (or a test fixture): the adapter answers for itself, exactly as before Build 258.
-    if (!listGoogleAccounts().length) return executor(toolName, rest, ctx);
+    if (!listGoogleAccounts().length) {
+      const plain = await executor(toolName, rest, ctx);
+      return toolName === RECURRING_TOOL && plain.status === 'succeeded' ? answerFromAccounts([{ label: 'Gmail', ok: true, output: plain.output }]) : plain;
+    }
     const choice = calendarDefault(toolName, account, serviceDefault(toolName, account, resolveGoogleAccount(account)));
     if (choice.kind === 'unknown') return refused(choice.reason);
+    // Recurring payments: every mailbox unless one is named, side by side, and one list out of all of them.
+    if (toolName === RECURRING_TOOL) {
+      const emails = account !== undefined && choice.kind === 'one' ? [choice.accountEmail] : listGoogleAccounts().map((a) => a.accountEmail);
+      const results = await Promise.all(emails.map((email) => runWithGoogleAccount(email, () => executor(toolName, rest, ctx))));
+      const answer = answerFromAccounts(results.map((r, i) => ({ label: accountLine(emails[i]), ok: r.status === 'succeeded', output: r.output })));
+      return { ...answer, connectorAccounts: results.map((r, i) => { const { data: _notes, ...entry } = accountEntry(emails[i], r); return entry; }) };
+    }
     const several = listGoogleAccounts().length > 1;
     // Build 279: a pasted Drive link does not say whose file it is. With no account named, try each account that has Drive
     // turned on (the main one first) until one can open it, and say which one did. Read-only, so trying is safe.
@@ -195,6 +206,7 @@ export function scopeGooglePrepare(prepare: ConnectorPrepare): ConnectorPrepare 
   return async (toolName, args, signal) => {
     const { account, rest } = takeAccount(args);
     if (!listGoogleAccounts().length) return prepare(toolName, rest, signal);
+    if (toolName === RECURRING_TOOL) { const prepared = await prepare(toolName, rest, signal); return prepared.ok ? { ...prepared, arguments: { ...prepared.arguments, ...(account !== undefined ? { account } : {}) } } : prepared; }
     // A merged calendar read is not a change to one account: the executor reads every account (no account named, or "all").
     if (CALENDAR_MERGED_TOOLS.has(toolName)) {
       const asked = resolveGoogleAccount(account);

@@ -214,7 +214,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .composer-note { margin: 0; font-size: 13.5px; color: var(--muted); padding: 0 6px; }
 .composer-note.error { color: var(--danger); }
 .composer {
-  display: flex; align-items: flex-end; gap: 4px; padding: 4px 4px 4px 14px;
+  display: flex; align-items: flex-end; gap: 2px; padding: 4px;
   border: 1px solid var(--line); border-radius: 24px; background: var(--surface);
 }
 .composer:focus-within { border-color: var(--pulse); }
@@ -224,6 +224,14 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 }
 .composer textarea::placeholder { color: var(--faint); }
 .composer .icon-btn { border-radius: 50%; }
+.composer .attach { color: var(--muted); }
+.files { list-style: none; margin: 0; padding: 0 2px; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; }
+.files li { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; max-width: 220px; min-height: 44px; padding: 4px 2px 4px 6px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); font-size: 13.5px; }
+.files img { width: 36px; height: 36px; border-radius: 8px; object-fit: cover; }
+.files .file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files li[data-state="sending"] .file-name { color: var(--muted); }
+.files .icon-btn { width: 40px; height: 40px; flex: 0 0 auto; }
+.msg-files { margin: 0 0 4px; font-size: 13px; color: var(--muted); text-align: right; overflow-wrap: anywhere; }
 .composer .net[aria-pressed="true"] { color: var(--pulse); }
 .composer .net[aria-pressed="false"] { color: var(--faint); }
 .composer .net[aria-pressed="true"] .net-slash { display: none; }
