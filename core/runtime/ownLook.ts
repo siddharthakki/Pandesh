@@ -14,7 +14,7 @@ import { isDrawn } from './drawnWork';
 import { sheetQuestion, type Sheet } from './pageMoments';
 import { decodePng } from './visualTarget';
 
-export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[]; /** What somebody saw who was not told the order. */ stranger?: Stranger[] }
+export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[]; /** Sheets with the moments and pages of it (pageMoments.ts). */ sheets?: string[]; /** What somebody saw who was not told the order. */ stranger?: Stranger[] }
 export interface Stranger { when?: string; sees: string; odd: string[] }
 
 export { isDrawn };
@@ -127,7 +127,7 @@ export function dimPicture(file: string): string | null {
 export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it. What is wrong?`;
 
 /** The maker sees the work itself, not only what is said about it: at most two pictures, none too large to send. */
-export const picturesToShow = (looks: readonly Look[]): string[] => looks.map((l) => l.picture).filter((f) => { try { return PICTURE.test(f) && fs.statSync(f).size <= 4 * 1024 * 1024; } catch { return false; } }).slice(0, 2);
+export const picturesToShow = (looks: readonly Look[]): string[] => looks.flatMap((l) => (l.sheets?.length ? l.sheets : [l.picture])).filter((f) => { try { return PICTURE.test(f) && fs.statSync(f).size <= 4 * 1024 * 1024; } catch { return false; } }).slice(0, 2);
 
 export function lookMessage(looks: readonly Look[], again: boolean): string {
   const strangers = looks.flatMap((l) => (l.stranger ?? []).map((s) => `${path.basename(l.file)}${s.when ? `, ${s.when}` : ''}: "${s.sees}"${s.odd.length ? `\nOdd to them:\n${s.odd.map((o) => `- ${o}`).join('\n')}` : ''}`));
@@ -185,7 +185,7 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
     }
     faults = faults.slice(0, MOST_FAULTS);
     const dim = dimPicture(s.picture); const measured = [...(dim ? [dim] : []), ...sheets.flatMap((x) => x.hidden ?? []), ...s.misfits];
-    looks.push({ file: s.file, picture: s.picture, faults, ...(measured.length ? { measured } : {}), ...(stranger.length ? { stranger } : {}) });
+    looks.push({ file: s.file, picture: s.picture, faults, ...(sheets.length ? { sheets: sheets.map((x) => x.file) } : {}), ...(measured.length ? { measured } : {}), ...(stranger.length ? { stranger } : {}) });
   }
   // Only what is wholly out of the picture or hangs loose starts another round; a cut edge is told along with it.
   const scene = looks.length && input.measure ? picturesMade(input.root, input.since, input.calls, SCENE)[0] : undefined;

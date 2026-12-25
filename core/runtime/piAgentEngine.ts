@@ -74,7 +74,7 @@ import { PLAN_LIMIT, withThinkingLimit } from './thinkingLimit';
 import { measureBlend } from './blenderCapability';
 import { misfitsIn } from './pageFit';
 import { shownInBrowser } from './shownInBrowser';
-import { makesDrawing } from './drawnWork';
+import { makesDrawing, workbenchFor } from './drawnWork';
 import { DRAWING, FIRST_VERSION_NOTE, lookAtOwnWork, lookMessage, picturesToShow, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
 import { momentsOf, timesFor, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
@@ -182,6 +182,10 @@ import { decide, resultText, ToolPipeline } from './toolPipeline';
 import { CallMemory, heldBack, resultFingerprint, TOOL_POLICIES, type TurnFacts } from './toolPolicies';
 import { ProgressGuard, type GuardStop } from './progressGuard';
 import { StuckRuns } from './stuckRun';
+import { makerFacts, makerPrompt } from './makerPrompt';
+import { OwnEyes } from './ownEyes';
+import { tableOfFiles } from './tableOfFiles';
+import { findBlenderExecutable } from './setup/toolDetect';
 import { speaksOfAnOpenWindow } from './openWindowRequest';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { FILE_STEPS, explorerWorkOrdered, operatorChangedFiles, operatorSavePaths } from './operatorCapability';
@@ -1821,6 +1825,8 @@ export class PiAgentEngine implements EngineAdapter {
     let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0; let drawnBuilding: () => boolean = () => false; const stuckRuns = new StuckRuns();
     /** A drawn work that has its answer already is being improved, and the time for that is over: it ends after the next change that is saved. */
     let handOverNow: () => boolean = () => false;
+    /** The maker of a drawn work sees its pictures itself (ownEyes.ts). */
+    let ownEyes: OwnEyes | null = null; const callsBegan = new Map<string, number>();
     if (!cloudTarget) {
       try { for (const g of activeFolderReadGrants(db)) rememberedReadRoots.add(g.folder); } catch { /* fail closed: ask as before */ }
     }
@@ -8295,13 +8301,23 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       addTurnFact(`MODEL IN USE (Core, exact): "${engineModel}" via ${where}. Pictures: ${ctx.images?.length ? 'attached' : 'none'}. Offered now: ${toolLine}.${cloudTarget ? ' Private data (local files, email, calendar, memory, tasks) stays off cloud models, so those tools are not available in this chat; a local model has them.' : ''} Answer "which model are you" from this line.`);
     }
 
+    // Work that is drawn or built for the eye, on its own workbench: the short instructions instead of all of them (makerPrompt.ts). Not in a
+    // folder with rules of its own (AGENTS.md), and not when the words of the request brought other tools to the table.
+    const makerBench = drawnHere && !agentScope && !simpleInteractive && !modelWithoutTools && !ctx.images?.length ? workbenchFor(requestText) : null;
+    const maker = Boolean(makerBench && (makerBench.page || makerBench.solid) && !readProjectNotes(selectedWorkspace!, 200));
+    if (maker) {
+      const facts = [...makerFacts(turnStateParts), tableOfFiles(selectedWorkspace!)]; turnStateParts.splice(0, turnStateParts.length, ...facts);
+      ownEyes = new OwnEyes({ root: selectedWorkspace!, inspect: ctx.inspectImage ?? createLocalVisionInspector(), signal: signal ?? undefined });
+      systemPrompt = makerPrompt({ blender: makerBench!.solid ? findBlenderExecutable() : null, folder: selectedWorkspace!, model: engineModel, engine: otherEngine ? `engine ${otherEngine.id}` : 'Ollama', stateRule: TURN_STATE_PROMPT_RULE, page: makerBench!.page, solid: makerBench!.solid });
+    }
+
     // Messages that were in the conversation before this turn: the state block goes on the first user message after them.
     // A cloud turn does not learn local paths (they carry the Windows user name): the selected folder and the home folder
     // are replaced by neutral words (verification of #78, L5).
     const scrubForCloud = (text: string): string => cloudTarget ? scrubLocalPaths(text, { workspace: selectedWorkspace || null, home: os.homedir() }) : text;
     // Build 311: within one conversation the system prompt only grows, at the end (promptStability.ts), so Ollama keeps the
     // cached prefix when a chat turn follows a file turn. Not for small talk (its own short prompt) or a specialist's run.
-    if (!simpleInteractive && !agentScope && stablePromptKey) {
+    if (!simpleInteractive && !agentScope && !maker && stablePromptKey) {
       const stable = stableSystemPrompt(stablePromptKey, promptBlocksFromText(systemPrompt));
       systemPrompt = stable.text;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'prompt_stability', { appended: stable.appended.length, retained: stable.retained.length, changed: stable.changed.map((k) => k.startsWith('fact:') ? k : 'rule'), reset: stable.reset }, actor);
@@ -8442,6 +8458,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           return { block: true, reason: unusable };
         }
         pipeline.admit(callId, decision, toolName !== hookCtx.toolCall.name || args !== hookCtx.args);
+        if (ownEyes) callsBegan.set(callId, Date.now());
         if (FILE_OP_TOOLS.has(toolName)) fileToolStarts.set(callId, { at: Date.now(), waitBefore: turnTiming.permissionWaitMs });
 
         // A real tool the model was not offered (named in earlier history, or guessed right): its group joins the
@@ -8567,10 +8584,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const again = stuckRuns.after(toolName, toolArgs, toolStatus === 'failed', String(output?.content?.[0]?.text ?? ''));
         const enough = toolStatus === 'completed' && /^(?:write_file|edit_file|blender_run)$/.test(toolName) && handOverNow();
         if (enough) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'improvement_ended', { afterMs: Date.now() - startTime - turnTiming.permissionWaitMs }, actor);
-        const notes = [afterGuard.note, again, firstNow && !late ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
+        const notes = [afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
         const shown = bounded ? `${bounded.text}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
+        const eye = ownEyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await ownEyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
+        if (eye) { modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image']; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'maker_saw_its_work', { look: ownEyes!.looks, toolName }, actor); }
         // A picture in the result stays with it.
-        return shown === written ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text')] };
+        return shown === written && !eye ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: eye ? `${shown}\n\n${eye.note}` : shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text'), ...(eye ? [eye.image] : [])] };
       },
     });
     stopTurnForCeiling = () => agent.abort();
