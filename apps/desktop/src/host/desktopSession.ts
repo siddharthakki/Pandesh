@@ -258,6 +258,8 @@ export interface DesktopSessionOptions {
    * resolved `ok: true` is ever reported to Core as delivered.
    */
   deliverNotification?: (input: { id: string; kind: string; title: string; body: string }) => Promise<{ ok: boolean; via: string; error?: string }>;
+  /** The same notice for the phones that asked for alerts. It never decides whether the notice counts as delivered. */
+  alertPhones?: (input: { id: string; title: string; body: string; createdAt?: string }) => void;
   /** True while the owner is looking at the Pandesh window (visible, not minimised, focused). Approval toasts are skipped then. */
   windowAttended?: () => boolean;
   /** What this host can honestly say about its notification channel. */
@@ -4465,6 +4467,7 @@ export class DesktopSession {
           this.options.log?.(`notification ${item.id} (${item.kind}) skipped: window in front`);
           continue;
         }
+        try { this.options.alertPhones?.({ id: item.id, title: item.title, body: item.body, createdAt: item.createdAt }); } catch { /* the notice on this PC comes in any case */ }
         let report: { ok: boolean; via: string; error?: string };
         try {
           report = channel.supported ? await deliver({ id: item.id, kind: item.kind, title: item.title, body: item.body }) : { ok: false, via: 'none', error: 'desktop notifications are not supported on this system' };

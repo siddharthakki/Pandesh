@@ -1068,6 +1068,7 @@ async function createWindow(): Promise<void> {
     notifyQueueConfirm: async (input) => showDesktopQueueConfirmNotification(input),
     onQueueConfirmNotificationClick: (id) => showQueueConfirmFromNotification(id),
     deliverNotification: (input) => deliverOutboxNotification(input),
+    alertPhones: (input) => { void mobileServer?.alerts.send(input); },
     windowAttended: () => !!window && !window.isDestroyed() && ownerIsLookingAtWindow({ visible: window.isVisible(), minimized: window.isMinimized(), focused: window.isFocused() }),
     // Messages typed in this window may ask the assistant to open places in it (navigate_to).
     uiSurface: () => 'v2',

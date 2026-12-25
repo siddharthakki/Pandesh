@@ -162,6 +162,7 @@
       S.secure = Boolean(r.data && r.data.secure) || S.secure;
       setPhase('connecting');
       connect();
+      renewAlerts();
     }).catch(function () { goOffline(); });
   }
 
@@ -1369,6 +1370,7 @@
     renderSheetConnection();
     renderReadAloud();
     renderInstall();
+    loadAlerts();
     loadModels();
     $('sheet-close').focus();
   }
@@ -1438,6 +1440,75 @@
     installEvent = null;
     prompt.prompt();
     prompt.userChoice.finally(renderInstall);
+  });
+
+  // Alerts while this page is closed. The PC encrypts them for this browser; the push service in between cannot read them.
+  var alertsOn = false;
+  function alertsWorker() {
+    if (!window.isSecureContext) return Promise.reject(new Error('Alerts need the secure link (https, through Tailscale).'));
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+      return Promise.reject(new Error(/iPhone|iPad/.test(navigator.userAgent) && !isStandalone() ? 'On an iPhone, first add Pandesh to the Home Screen and open it from there.' : 'This browser cannot show alerts.'));
+    }
+    return navigator.serviceWorker.ready;
+  }
+  function showAlerts(text, canSwitch) {
+    setText('alerts-text', text);
+    $('alerts-btn').hidden = !canSwitch;
+    $('alerts-btn').textContent = alertsOn ? 'Turn off alerts' : 'Turn on alerts';
+    $('alerts-test-btn').hidden = !alertsOn;
+  }
+  function loadAlerts() {
+    return alertsWorker().then(function (reg) {
+      return Promise.all([api('/api/alerts'), reg.pushManager.getSubscription()]);
+    }).then(function (r) {
+      if (!r[0].ok) throw new Error('Your PC could not say whether alerts are on.');
+      alertsOn = !!(r[0].data.on && r[1] && Notification.permission === 'granted');
+      if (Notification.permission === 'denied') showAlerts('Alerts are blocked for Pandesh in this browser. Allow notifications in the site settings.', false);
+      else showAlerts(alertsOn ? 'This phone is told when a job is done or needs you, also when Pandesh is closed.' : 'Be told when a job is done or needs you, also when Pandesh is closed.', true);
+    }).catch(function (e) { alertsOn = false; showAlerts(e.message || 'Alerts are not available right now.', false); });
+  }
+  function keyBytes(key) {
+    var s = atob(key.replace(/-/g, '+').replace(/_/g, '/'));
+    var out = new Uint8Array(s.length);
+    for (var i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+  }
+  function sameKey(buffer, key) {
+    if (!buffer) return true;
+    var a = new Uint8Array(buffer), b = keyBytes(key);
+    return a.length === b.length && Array.prototype.every.call(a, function (x, i) { return x === b[i]; });
+  }
+  function subscribeAlerts(reg, key) {
+    return reg.pushManager.getSubscription().then(function (sub) {
+      // An address made for another key (Pandesh was set up anew) cannot be used.
+      if (sub && !sameKey(sub.options && sub.options.applicationServerKey, key)) return sub.unsubscribe().then(function () { return null; });
+      return sub;
+    }).then(function (sub) {
+      return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
+    }).then(function (sub) { return api('/api/alerts', { method: 'POST', json: { on: true, subscription: sub.toJSON() } }); });
+  }
+  // The browser may change its address by itself. A phone with alerts on tells the PC the present one at every start.
+  function renewAlerts() {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    alertsWorker().then(function (reg) { return Promise.all([reg, reg.pushManager.getSubscription()]); }).then(function (r) {
+      if (!r[1]) return null;
+      return api('/api/alerts').then(function (a) { return a.ok ? subscribeAlerts(r[0], a.data.key) : null; });
+    }).catch(function () { /* the menu says what is wrong */ });
+  }
+  $('alerts-btn').addEventListener('click', function () {
+    var btn = $('alerts-btn');
+    btn.disabled = true;
+    var work = alertsOn
+      ? api('/api/alerts', { method: 'POST', json: { on: false } }).then(alertsWorker).then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) { return sub && sub.unsubscribe(); })
+      // The question of the browser comes first: it is only shown right after a tap.
+      : Promise.resolve(window.Notification && Notification.requestPermission()).then(function (p) {
+        if (p !== 'granted') return null;
+        return Promise.all([alertsWorker(), api('/api/alerts')]).then(function (r) { return subscribeAlerts(r[0], r[1].data.key); }).then(function (r) { if (!r.ok) throw new Error((r.data && r.data.message) || 'Alerts could not be turned on.'); });
+      });
+    work.then(loadAlerts).catch(function (e) { showAlerts((e && e.message) || 'That did not work. Try again.', true); }).finally(function () { btn.disabled = false; });
+  });
+  $('alerts-test-btn').addEventListener('click', function () {
+    api('/api/alerts/test', { method: 'POST', json: {} }).then(function (r) { toast(r.ok ? 'Sent. It should show up in a moment.' : (r.data && r.data.message) || 'The alert could not be sent.'); if (!r.ok) loadAlerts(); }).catch(function () { toast('Could not reach your PC.'); });
   });
 
   $('unpair-btn').addEventListener('click', function () {

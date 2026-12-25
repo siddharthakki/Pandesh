@@ -21,6 +21,7 @@ import type { EventBroadcaster } from '../ws/broadcaster';
 import type { RuntimeExecutor } from './executor';
 import { isMutatingToolName } from '../domain/mutationPolicy';
 import { isBookkeepingTool } from './bookkeepingTools';
+import { inShort } from './noticeText';
 import { scheduledRunMessage } from './scheduledRequest';
 
 const ACTOR = SCHEDULER_CLIENT_ID;
@@ -174,6 +175,13 @@ export class ScheduledInstructionRunner {
     if (!status || ['completed', 'failed', 'cancelled'].includes(status)) this.settle(run);
   }
 
+  /** The last thing said in the conversation of this run since it began, in short; '' when it said nothing. */
+  private answerOf(attemptId: string): string {
+    const said = this.db.get<{ content: string }>(`SELECT m.content FROM conversation_messages m JOIN requests r ON r.conversationId = m.conversationId JOIN attempts a ON a.requestId = r.id
+      WHERE a.id = ? AND m.role = 'assistant' AND m.createdAt >= a.createdAt ORDER BY m.seq DESC LIMIT 1`, [attemptId]);
+    return said ? inShort(said.content) : '';
+  }
+
   private settle(run: ScheduledRun): void {
     const { db } = this;
     // Judged by the attempt that ended it: a run whose first model failed and whose second one did the work is done.
@@ -221,7 +229,11 @@ export class ScheduledInstructionRunner {
     // A scheduled run that did not finish its work must reach the owner: a notification, not a silent record.
     const outcome = deriveResultStatus(db, attemptId);
     if (outcome.status === 'running') return;
-    if (outcome.status === 'completed') return this.end(run, 'succeeded', 'Done.');
+    if (outcome.status === 'completed') {
+      // What it found is what the person set it up for: told as well, not only when something went wrong.
+      const answer = this.answerOf(attemptId);
+      return this.end(run, 'succeeded', 'Done.', answer ? { kind: 'routine_report', sourceId: `sched-run:${attemptId}`, title: task.title, body: answer } : undefined);
+    }
     if (outcome.status === 'cancelled') return this.end(run, 'skipped', 'Stopped by the person.');
     const notice = { kind: (outcome.status === 'blocked' ? 'task_blocked' : 'task_failed') as NotificationKind, sourceId: `sched-run:${attemptId}`, title: `Routine "${task.title}" ${outcome.status === 'partial' ? 'did part of its work' : outcome.status === 'blocked' ? 'is waiting' : outcome.status === 'interrupted' ? 'was interrupted' : 'failed'}`, body: outcome.reason ?? 'It did not finish; open the conversation for details.' };
     // Parked on the person's answer: told now, and the run stays open until its attempt ends.

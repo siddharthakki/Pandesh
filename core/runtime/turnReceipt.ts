@@ -161,7 +161,8 @@ export function collectTurnEvidence(db: CoreDatabase, attemptId: string, extra: 
     for (const ref of refs) {
       if (!FILE_REF_KINDS.test(String(ref.kind ?? '')) || !ref.id) continue;
       if (!path.win32.isAbsolute(String(ref.id)) && fullNames.has(path.win32.basename(String(ref.id)).toLowerCase())) continue;
-      if (ref.role === 'read') filesRead.push(ref.id);
+      // A name found by a search is no file that was read: a search for "cookies" listed 19 files and opened none of them (25 December 2026).
+      if (ref.role === 'read') { if (!/^(?:find_files|search_files|list_directory)$/.test(row.toolName)) filesRead.push(ref.id); }
       else if (ref.role === 'created') { filesCreated.push(ref.id); touchedFile = true; }
       else if (ref.role === 'modified') {
         filesModified.push(ref.id); touchedFile = true;
