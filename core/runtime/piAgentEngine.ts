@@ -6213,7 +6213,21 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     });
 
     // German tax, gains, loans, trade sizes and the official yearly figures: to the cent, with the rule (moneyTool.ts).
-    tools.push(moneyTool());
+    tools.push(moneyTool(ctx.dataDir, async (rawPath) => {
+      const base = selectedWorkspace ?? inspectedPath;
+      if (!path.isAbsolute(rawPath) && !base) return { refused: 'Error: give the full path of the file.' };
+      const full = path.isAbsolute(rawPath) ? path.resolve(rawPath) : path.resolve(base!, rawPath);
+      if (isCredentialFilePath(full)) return { refused: `Refused: "${path.basename(full)}" holds credentials and is not read.` };
+      if (!isReadAuthorized(full)) {
+        const granted = await ensureSearchPermission([path.dirname(full)], 'read bank statement');
+        if (granted.outcome !== 'granted') return { refused: searchPermissionRefusal(granted, [path.dirname(full)]) };
+      }
+      const stat = fs.existsSync(full) ? fs.statSync(full) : null;
+      if (!stat?.isFile()) return { refused: `Error: File not found: ${full}` };
+      if (stat.size > 20_000_000) return { refused: 'Error: the file is larger than 20 MB; a bank statement as CSV is far smaller.' };
+      folderLedger.noteRead(full);
+      return { name: path.basename(full), data: fs.readFileSync(full) };
+    }));
 
     // Printing: installed-printer inventory and the Windows test page, governed and verified.
     const printNote = (eventType: string, metadata: Record<string, unknown>) => safeRecordRuntimeEvent(db, broadcaster, attemptId, eventType, { requestId, ...metadata }, actor);

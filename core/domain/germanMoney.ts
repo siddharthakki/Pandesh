@@ -16,11 +16,50 @@ export interface TaxYear {
   zone5: { minus: number };
   /** Section 3 SolzG: no solidarity surcharge up to this income tax (twice that for a couple). */
   solidarityFrom: number;
-  /** Section 18 (4) InvStG, percent; published by the Ministry each January. */
-  baseRate: number;
+  /** Section 18 (4) InvStG, percent; published by the Ministry each January, so it is missing until then. */
+  baseRate: number | null;
+  /** What a person must know about this year's figures. */
+  note?: string;
 }
 
+const YEAR_2026: TaxYear = {
+  basicAllowance: 12_348,
+  zone2: { upTo: 17_799, square: 91_451, linear: 140_000 },
+  zone3: { upTo: 69_878, square: 17_310, linear: 239_700, plus: 103_487 },
+  zone4: { upTo: 277_825, minus: 1_113_563 },
+  zone5: { minus: 1_947_038 },
+  solidarityFrom: 20_350,
+  baseRate: 3.2,
+};
+
 const YEARS: Readonly<Record<number, TaxYear>> = {
+  2022: {
+    basicAllowance: 10_347,
+    zone2: { upTo: 14_926, square: 108_867, linear: 140_000 },
+    zone3: { upTo: 58_596, square: 20_643, linear: 239_700, plus: 86_932 },
+    zone4: { upTo: 277_825, minus: 933_645 },
+    zone5: { minus: 1_767_120 },
+    solidarityFrom: 16_956,
+    baseRate: -0.05,
+  },
+  2023: {
+    basicAllowance: 10_908,
+    zone2: { upTo: 15_999, square: 97_918, linear: 140_000 },
+    zone3: { upTo: 62_809, square: 19_259, linear: 239_700, plus: 96_653 },
+    zone4: { upTo: 277_825, minus: 997_298 },
+    zone5: { minus: 1_830_773 },
+    solidarityFrom: 17_543,
+    baseRate: 2.55,
+  },
+  2024: {
+    basicAllowance: 11_784,
+    zone2: { upTo: 17_005, square: 95_480, linear: 140_000 },
+    zone3: { upTo: 66_760, square: 18_119, linear: 239_700, plus: 99_121 },
+    zone4: { upTo: 277_825, minus: 1_063_631 },
+    zone5: { minus: 1_897_106 },
+    solidarityFrom: 18_130,
+    baseRate: 2.29,
+  },
   2025: {
     basicAllowance: 12_096,
     zone2: { upTo: 17_443, square: 93_230, linear: 140_000 },
@@ -30,18 +69,13 @@ const YEARS: Readonly<Record<number, TaxYear>> = {
     solidarityFrom: 19_950,
     baseRate: 2.53,
   },
-  2026: {
-    basicAllowance: 12_348,
-    zone2: { upTo: 17_799, square: 91_451, linear: 140_000 },
-    zone3: { upTo: 69_878, square: 17_310, linear: 239_700, plus: 103_487 },
-    zone4: { upTo: 277_825, minus: 1_113_563 },
-    zone5: { minus: 1_947_038 },
-    solidarityFrom: 20_350,
-    baseRate: 3.2,
-  },
+  2026: YEAR_2026,
+  // Section 32a says "from 2026", so the same tariff is the law for 2027 until another one is passed.
+  2027: { ...YEAR_2026, baseRate: null, note: 'A lower tariff for 2027 was planned in December 2026 but not passed; it may be put in force later, back to 1 January. Check before you rely on it.' },
 };
 
 export const TAX_YEARS: readonly number[] = Object.keys(YEARS).map(Number);
+export const yearNote = (year: number): string => YEARS[year]?.note ?? '';
 
 export class MoneyInputError extends Error {}
 
@@ -121,6 +155,63 @@ export function deductionWorth(input: { taxable: number; deduction: number; year
   return { before, after, saved: cents(before.total - after.total) };
 }
 
+/** Holidays in all of Germany; Easter by the usual rule of Gauss and Butcher. */
+function publicHoliday(day: Date): boolean {
+  const y = day.getUTCFullYear(); const a = y % 19; const b = Math.floor(y / 100); const c = y % 100;
+  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
+  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7; const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const easter = Date.UTC(y, Math.floor((h + l - 7 * m + 114) / 31) - 1, ((h + l - 7 * m + 114) % 31) + 1);
+  const from = Math.round((day.getTime() - easter) / 86_400_000);
+  return [-2, 1, 39, 50].includes(from) || ['1-1', '5-1', '10-3', '12-25', '12-26'].includes(`${day.getUTCMonth() + 1}-${day.getUTCDate()}`);
+}
+function nextWorkingDay(day: Date): Date {
+  const d = new Date(day); while (d.getUTCDay() % 6 === 0 || publicHoliday(d)) d.setUTCDate(d.getUTCDate() + 1); return d;
+}
+
+/**
+ * Last day to object to a German tax assessment: sent + 4 days (section 122 AO, since 2025), then one month (section 355 AO); an end on a weekend or a
+ * holiday moves to the next working day (section 108 (3) AO). Only holidays of the whole country are known here, so a state's own holiday can only make it later.
+ */
+export function objectionDeadline(letterDate: string): { arrives: string; lastDay: string } {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(letterDate.trim()); const sent = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;
+  if (!m || !sent || sent.toISOString().slice(0, 10) !== m[0]) throw new MoneyInputError('letter_date must be a real day written YYYY-MM-DD');
+  if (Number(m[1]) < 2025) throw new MoneyInputError('for a letter before 2025 another rule applied (three days), and its time to object is over');
+  const arrives = nextWorkingDay(new Date(sent.getTime() + 4 * 86_400_000));
+  // One month on; a day the next month does not have becomes its last one (section 188 (3) BGB).
+  const end = new Date(Date.UTC(arrives.getUTCFullYear(), arrives.getUTCMonth() + 1, 1));
+  end.setUTCDate(Math.min(arrives.getUTCDate(), new Date(Date.UTC(end.getUTCFullYear(), end.getUTCMonth() + 1, 0)).getUTCDate()));
+  return { arrives: arrives.toISOString().slice(0, 10), lastDay: nextWorkingDay(end).toISOString().slice(0, 10) };
+}
+
+/** Employee contributions, percent of the pay up to the ceilings of the year. */
+interface Contributions { pension: number; unemployment: number; health: number; extraAverage: number; care: number; careChildless: number; careSaxonyMore: number; childDiscount: number; healthCeiling: number; pensionCeiling: number; employeeFlat: number; note?: string }
+const PAY_2026: Contributions = { pension: 9.3, unemployment: 1.3, health: 7.3, extraAverage: 2.9, care: 1.8, careChildless: 0.6, careSaxonyMore: 0.5, childDiscount: 0.25, healthCeiling: 69_750, pensionCeiling: 101_400, employeeFlat: 1_230 };
+const PAY: Readonly<Record<number, Contributions>> = {
+  2026: PAY_2026,
+  2027: { ...PAY_2026, healthCeiling: 76_500, pensionCeiling: 106_200, careChildless: 0.9, note: 'The care insurance change of 2027 (0.9 points more without children, higher ceiling) had passed both chambers on 25 December 2026 but was not yet printed in the Federal Law Gazette.' },
+};
+
+export interface NetPay { net: number; perMonth: number; pension: number; unemployment: number; health: number; care: number; taxable: number; tax: IncomeTax; note: string }
+
+/** What is left of a yearly gross pay of an employee in the public health insurance, as the year's assessment would tax it (not the monthly wage tax). */
+export function netPay(input: { gross: number; year: number; children?: number; saxony?: boolean; extraHealthPercent?: number; churchPercent?: number; partnerTaxable?: number }): NetPay {
+  const p = PAY[input.year]; if (!p) throw new MoneyInputError(`the social insurance figures of ${input.year} are not in Pandesh (it has ${Object.keys(PAY).join(' and ')})`);
+  const gross = amount(input.gross, 'gross pay'); const children = input.children ?? 0;
+  if (!Number.isInteger(children) || children < 0 || children > 20) throw new MoneyInputError('children must be a whole number');
+  const inHealth = Math.min(gross, p.healthCeiling); const inPension = Math.min(gross, p.pensionCeiling);
+  const pension = cents(inPension * p.pension / 100); const unemployment = cents(inPension * p.unemployment / 100);
+  const health = cents(inHealth * (p.health + amount(input.extraHealthPercent ?? p.extraAverage, 'extra health rate', { zero: true, max: 10 }) / 2) / 100);
+  // From the second to the fifth child a quarter point less each.
+  const care = cents(inHealth * (p.care + (input.saxony ? p.careSaxonyMore : 0) + (children ? 0 : p.careChildless) - Math.max(0, Math.min(children, 5) - 1) * p.childDiscount) / 100);
+  // Section 10 EStG: pension in full; health less 4 % for sick pay; care in full. More does not count once these are above 1,900 a year.
+  const basic = health * 0.96 + care; const other = Math.max(basic, Math.min(1_900, health + care + unemployment));
+  const taxable = Math.max(0, Math.floor(gross - p.employeeFlat - 36 - pension - other));
+  const joint = input.partnerTaxable !== undefined;
+  const tax = incomeTax({ taxable: taxable + (joint ? amount(input.partnerTaxable, 'taxable income of the partner', { zero: true }) : 0), year: input.year, joint, churchPercent: input.churchPercent });
+  const net = cents(gross - pension - unemployment - health - care - tax.total);
+  return { net, perMonth: cents(net / 12), pension, unemployment, health, care, taxable, tax, note: p.note ?? '' };
+}
+
 /** Part of a fund's profit that stays free of tax for a private person, section 20 InvStG, percent. */
 export const FUND_FREE_PERCENT = { none: 0, equity_fund: 30, mixed_fund: 15, property_fund: 60, foreign_property_fund: 80 } as const;
 export type FundKind = keyof typeof FUND_FREE_PERCENT;
@@ -155,7 +246,8 @@ export function fundAdvance(input: { year: number; valueStart: number; valueEnd:
   const start = amount(input.valueStart, 'value at the start of the year'); const end = amount(input.valueEnd, 'value at the end of the year', { zero: true });
   const paidOut = amount(input.paidOut ?? 0, 'paid out', { zero: true }); const months = input.monthsHeld ?? 12;
   if (!Number.isInteger(months) || months < 1 || months > 12) throw new MoneyInputError('months held must be a whole number from 1 to 12 (the month of the purchase counts)');
-  const full = start * y.baseRate / 100 * 0.7;
+  if (y.baseRate === null) throw new MoneyInputError(`the Ministry's base rate for ${input.year} is not known to Pandesh yet; it is published each January. Look it up on bundesfinanzministerium.de`);
+  const full = Math.max(0, start * y.baseRate / 100 * 0.7);
   // Never more than the fund really gained in the year, pay-outs included.
   const baseReturn = cents(Math.max(0, Math.min(full, end - start + paidOut)));
   const advance = cents(Math.max(0, baseReturn - paidOut) * months / 12);

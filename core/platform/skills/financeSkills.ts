@@ -2,6 +2,8 @@
  * Money and Germany: how to work through a tax return, an investment, a trading idea, a letter from an office and a household's money.
  * Method only. Not one yearly figure stands here: allowances change every January and a skill does not, so each text sends the model to
  * `money_calculator` for the figure with its source. Two subjects must be in the request before Core opens one by itself.
+ *
+ * Models for the steps: steuer-skill by neubauerwilli (MIT) for the tax ones, claude-trading-skills by tradermonty (MIT) for the trading one.
  */
 import type { SkillManifest } from './skillRuntime';
 
@@ -15,13 +17,26 @@ export const FINANCE_SKILLS: readonly SkillText[] = [
       'steuer', 'steuern', 'steuererklärung', 'absetzen', 'finanzamt', 'werbungskosten', 'pendlerpauschale', 'homeoffice', 'steuerbescheid', 'erstattung', 'belege'],
     minTags: 2, taskClasses: ['general'], requires: { capabilities: ['money_calculator'] },
     body: '1. Needed: tax year, alone or as a couple, taxable income (last Steuerbescheid) or gross pay, state, church, children, days at work and at home, distance one way. Use what is known; ask for the rest once.\n'
-      + '2. money_calculator "figures" for that year FIRST. No allowance from memory.\n'
-      + '3. Go through all of it: way to work, home office, laptop and tools, training, applications, union, moving for the job; then insurance, donations, childcare, craftsmen and household help (also in the service charges of the rent), illness.\n'
+      + '2. money_calculator "figures" by topic for that year FIRST. No allowance from memory. A voluntary return is possible for four years back: ask about open years.\n'
+      + '3. A bank export as CSV: "bank_statement" lists what may count. Then go through all of it: way to work, home office, laptop and tools, training, applications, union, moving for the job; then insurance, donations, childcare, craftsmen and household help (also in the service charges of the rent), illness.\n'
       + '4. Work costs count only above the flat amount for employees. If they stay below, say so.\n'
       + '5. What it brings: "deduction_worth", never deduction × top rate.\n'
       + '6. Answer as a table: item, amount, counted, rule, proof, open question. Mark every estimate.\n'
       + '7. Name the deadline and offer a reminder.\n'
       + 'Nothing is filed and no receipt invented. Self-employment, foreign income, inheritance or a house sale: say what a tax adviser or Lohnsteuerhilfeverein must check.',
+  },
+  {
+    id: 'tax-assessment-check', name: 'Check a tax assessment',
+    description: 'Compare a German tax assessment (Steuerbescheid) with what was declared, find cuts and mistakes, and draft an objection in time.',
+    tags: ['assessment', 'tax', 'objection', 'refund', 'office', 'letter', 'steuerbescheid', 'bescheid', 'finanzamt', 'einspruch', 'erstattung', 'nachzahlung', 'gekürzt', 'gestrichen', 'steuer'],
+    minTags: 2, taskClasses: ['general'], requires: { capabilities: ['money_calculator'] },
+    body: '1. The deadline first: date printed on the letter, then "objection_deadline". Offer a reminder a week before the last day.\n'
+      + '2. Read the assessment and the declared return. Compare line by line: pay and wage tax withheld, work costs, commuting, special expenses, craftsmen, children.\n'
+      + '3. Read the explanations (Erläuterungen) at the end: there the office says what it cut and why.\n'
+      + '4. For each difference: declared, accepted, difference, the office\'s reason in plain words, and one verdict: office mistake / open to argument / correct.\n'
+      + '5. Check the tax itself with "income_tax" and what a correction brings with "deduction_worth".\n'
+      + '6. Only with a mistake or an open point draft the objection in German: assessment of (date), year, "Hiermit lege ich Einspruch ein", what should change, why, which proof is enclosed. Tax number as a gap for the person to fill.\n'
+      + 'An objection can also make it worse (Verböserung): the office warns first, and it can be withdrawn then. The person sends it.',
   },
   {
     id: 'investing-in-germany', name: 'Investing in Germany',
@@ -40,16 +55,16 @@ export const FINANCE_SKILLS: readonly SkillText[] = [
   {
     id: 'trading-idea-check', name: 'Trading idea check',
     description: 'Check a trading idea or strategy before money is at risk: rules, test with costs, size, practice account, honest comparison with holding.',
-    tags: ['trade', 'trades', 'trading', 'strategy', 'backtest', 'backtesting', 'broker', 'stocks', 'crypto', 'bitcoin', 'signal', 'signals', 'stoploss', 'daytrading', 'swing', 'etf',
+    tags: ['trade', 'trades', 'trading', 'strategy', 'strategies', 'backtest', 'backtesting', 'broker', 'stocks', 'crypto', 'bitcoin', 'signal', 'signals', 'stoploss', 'daytrading', 'swing', 'etf',
       'handeln', 'handelsstrategie', 'aktien', 'krypto', 'papertrading'],
     minTags: 2, taskClasses: ['general'], requires: { capabilities: ['money_calculator'] },
     body: '1. The idea in one sentence: why should it earn, and who loses? No answer: stop here and say so.\n'
       + '2. Rules without judgement: what, when in, when out, stop, size.\n'
       + '3. Test on at least five years and 100 trades, with fees and twice the usual slippage, and on a part of the data the rules never saw. Next price only: no rule may use a price it could not know.\n'
       + '4. Compare with simply holding the same thing. Not better after cost and tax: say it plainly.\n'
-      + '5. Try the settings around the chosen ones. If only one works, it is luck.\n'
+      + '5. Try the settings around the chosen ones. If only one works, it is luck. Write down EVERY try, also the bad ones: the best of fifty tries proves little.\n'
       + '6. Size with trade_size, one percent at risk or less.\n'
-      + '7. Then a practice account for three months: the reason written down before each trade, the result after it.\n'
+      + '7. Then a practice account for three months: the reason written down before each trade, the result after it. After a loss a pause, never a larger trade.\n'
       + '8. A loss limit counts only after it was made to fire once.\n'
       + 'Never place an order, never open a key file. Real orders are the person\'s own.',
   },

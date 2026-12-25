@@ -3,25 +3,32 @@
  * year's allowance and does a tariff in its head; here it gets this year's, with the rule and the source, and the sum to the cent.
  * Read-only: it calculates. It buys nothing, files nothing and moves no money.
  */
-import { figuresOf } from '../domain/germanFigures';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { figureTopics, findFigures, type OfficialFigure } from '../domain/germanFigures';
+import { FIGURES_READ_ON } from '../domain/germanFiguresData';
 import {
-  deductionWorth, FUND_FREE_PERCENT, fundAdvance, gainsTax, incomeTax, loan, MoneyInputError, savingsPlan, TAX_YEARS, tradeSize,
+  deductionWorth, FUND_FREE_PERCENT, fundAdvance, gainsTax, incomeTax, loan, MoneyInputError, netPay, objectionDeadline, savingsPlan, TAX_YEARS, tradeSize, yearNote,
   type FundKind,
 } from '../domain/germanMoney';
+import { scanStatement } from '../domain/taxStatement';
 
-export const MONEY_SUMS = ['figures', 'income_tax', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size'] as const;
+export const MONEY_SUMS = ['figures', 'income_tax', 'net_pay', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size', 'objection_deadline', 'bank_statement'] as const;
 type Sum = (typeof MONEY_SUMS)[number];
 
 /** The fields each sum needs, in the words of the refusal. */
 const NEEDS: Record<Sum, string> = {
-  figures: 'year (optional: topic)',
+  figures: 'topic (optional: year)',
   income_tax: 'taxable_income (optional: year, couple, church_percent)',
+  net_pay: 'gross (optional: year, children, church_percent, saxony, extra_health_percent, partner_taxable)',
   deduction_worth: 'taxable_income, deduction (optional: year, couple, church_percent)',
   gains_tax: 'profit (optional: fund, couple, allowance_used, foreign_tax, church_percent)',
   fund_advance: 'value_start, value_end (optional: year, paid_out, months_held, fund)',
   loan: 'amount, interest_percent, years and repayment_percent or monthly',
   savings_plan: 'monthly, years (optional: amount as the start, return_percent, cost_percent, inflation_percent)',
   trade_size: 'account, risk_percent, entry, stop (optional: target, fee, spread_percent, max_part_percent)',
+  objection_deadline: 'letter_date',
+  bank_statement: 'file',
 };
 
 const number = (description: string) => ({ type: 'number', description });
@@ -30,7 +37,10 @@ export const MONEY_PARAMETERS = {
   properties: {
     what: { type: 'string', enum: [...MONEY_SUMS], description: Object.entries(NEEDS).map(([k, v]) => `${k}: ${v}`).join('; ') },
     year: number(`Tax year. Known: ${TAX_YEARS.join(', ')}. Left out: the current year.`),
-    topic: { type: 'string', description: 'figures: a word to pick from the list, e.g. "commuting", "pension", "health".' },
+    topic: { type: 'string', description: 'figures: what the figure is about, e.g. "commuting", "child benefit", "notice period", "Minijob", "filing deadline".' },
+    gross: number('Gross pay of the year in euros, before tax and contributions.'), children: number('Number of children, 0 when left out.'),
+    saxony: { type: 'boolean', description: 'Works in Saxony.' }, extra_health_percent: number('Extra rate of the health fund, the average when left out.'),
+    partner_taxable: number('Taxable income of the partner; with it both are taxed together.'),
     taxable_income: number('Taxable income of the year in euros (zu versteuerndes Einkommen), after deductions. NOT the gross pay.'),
     couple: { type: 'boolean', description: 'Married or registered partners taxed together; amounts are those of both.' },
     church_percent: number('8 in Bavaria and Baden-Württemberg, 9 in the other states, 0 without a church.'),
@@ -50,16 +60,28 @@ export const MONEY_PARAMETERS = {
     entry: number('Buy price.'), stop: number('Price at which it is sold with a loss.'), target: number('Price at which it is sold with a gain.'),
     fee: number('Fee per order in euros.'), spread_percent: number('Difference between buy and sell price, percent.'),
     max_part_percent: number('Largest part of the account in one position, 20 when left out.'),
+    letter_date: { type: 'string', description: 'Date printed on the tax assessment (Steuerbescheid), YYYY-MM-DD.' },
+    file: { type: 'string', description: 'bank_statement: full path of the CSV export of the bank. Lists payments that may be deductible.' },
   },
   required: ['what'],
 } as const;
 
 const euro = (n: number) => `${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} EUR`;
 
+/** The statement as the model reads it: sums per group, then the payments, the largest first. */
+export function statementAnswer(csv: string, name: string): MoneyAnswer {
+  const s = scanStatement(csv); const shown = [...s.candidates].sort((a, b) => b.cents - a.cents).slice(0, 80);
+  const rows = shown.map((c) => `- ${c.date} | ${c.who.slice(0, 50)} | ${c.what.slice(0, 80)} | ${euro(c.cents / 100)} | ${c.group}`);
+  return {
+    text: `${name}: ${s.payments} payments read${s.unread ? `, ${s.unread} lines without an amount left out` : ''}, ${s.candidates.length} may count in the tax return.\n${s.groups.map((g) => `- ${g.group}: ${g.count} payments, ${euro(g.cents / 100)} (${g.hint})`).join('\n')}${rows.length ? `\n\nPayments:\n${rows.join('\n')}${s.candidates.length > shown.length ? `\n(${s.candidates.length - shown.length} smaller ones not shown; the sums above hold them)` : ''}` : ''}\nThese are candidates by name, not deductions: private purchases are among them, and a payment with an unknown name is missing. Ask the person about each group.`,
+    details: { payments: s.payments, candidates: s.candidates.length, groups: s.groups },
+  };
+}
+
 export interface MoneyAnswer { text: string; details: Record<string, unknown> }
 
 /** The answer as the model reads it: result first, then the rule it stands on, then what it leaves out. */
-export function moneyAnswer(args: Record<string, unknown>, today: Date = new Date()): MoneyAnswer {
+export function moneyAnswer(args: Record<string, unknown>, today: Date = new Date(), extra: readonly OfficialFigure[] = []): MoneyAnswer {
   const what = args.what as Sum;
   if (!MONEY_SUMS.includes(what)) throw new MoneyInputError(`what must be one of ${MONEY_SUMS.join(', ')}`);
   // A model writes "50000" as text now and then; a word is not a number and stays refused below.
@@ -77,12 +99,20 @@ export function moneyAnswer(args: Record<string, unknown>, today: Date = new Dat
 
   switch (what) {
     case 'figures': {
-      const rows = figuresOf(year, typeof args.topic === 'string' ? args.topic : undefined);
-      return { text: rows.length ? `Official figures ${year}:\n${rows.map((r) => `- ${r.label}: ${r.value} (${r.rule}; ${r.source})`).join('\n')}` : `NOT KNOWN: no figure for "${String(args.topic)}" in ${year}. Look it up on an official page; do not name one from memory.`, details: { year, count: rows.length } };
+      const topic = typeof args.topic === 'string' ? args.topic.trim() : '';
+      if (!topic) throw new MoneyInputError(`topic is missing. There are figures on: ${figureTopics(extra).join(', ')}. Name what you need, e.g. "home office"`);
+      const rows = findFigures(year, topic, extra);
+      const line = (r: (typeof rows)[number]) => `- ${r.label}: ${r.value}. ${r.rule} [${r.law}; ${r.source}]${r.older ? ` FIGURE OF ${r.year}: none for ${year} is known here` : ''}${r.open ? ` NOT SETTLED: ${r.open}` : ''}`;
+      return { text: rows.length ? `Official figures for ${year}, read on ${FIGURES_READ_ON}:\n${rows.map(line).join('\n')}` : `NOT KNOWN: no figure for "${topic}" in ${year}. Look it up on an official page; do not name one from memory.`, details: { year, topic, ids: rows.map((r) => r.id) } };
     }
     case 'income_tax': {
       const r = incomeTax({ taxable: must('taxable_income'), year, joint, churchPercent: church });
-      return { text: `Income tax ${year} for ${who} on ${euro(must('taxable_income'))} of taxable income: ${euro(r.incomeTax)}. Solidarity surcharge ${euro(r.solidarity)}, church tax ${euro(r.churchTax)}. Together ${euro(r.total)}.\nThe next euro is taxed with ${r.marginalPercent} %, on average it is ${r.averagePercent} %.\nRule: section 32a EStG ${year}, sections 3 and 4 SolzG. Not in it: wage tax paid already, child allowance, income that only raises the rate (parental or unemployment benefit).`, details: { ...r } };
+      return { text: `Income tax ${year} for ${who} on ${euro(must('taxable_income'))} of taxable income: ${euro(r.incomeTax)}. Solidarity surcharge ${euro(r.solidarity)}, church tax ${euro(r.churchTax)}. Together ${euro(r.total)}.\nThe next euro is taxed with ${r.marginalPercent} %, on average it is ${r.averagePercent} %.\nRule: section 32a EStG ${year}, sections 3 and 4 SolzG. Not in it: wage tax paid already, child allowance, income that only raises the rate (parental or unemployment benefit).${yearNote(year) ? `\n${yearNote(year)}` : ''}`, details: { ...r } };
+    }
+    case 'net_pay': {
+      const r = netPay({ gross: must('gross'), year, children: n('children'), saxony: args.saxony === true, extraHealthPercent: n('extra_health_percent'), churchPercent: church, partnerTaxable: n('partner_taxable') });
+      const both = args.partner_taxable !== undefined ? ' of both partners' : '';
+      return { text: `Of ${euro(must('gross'))} gross in ${year} about ${euro(r.net)} stay, ${euro(r.perMonth)} a month over twelve months.\nPension ${euro(r.pension)}, unemployment ${euro(r.unemployment)}, health ${euro(r.health)}, care ${euro(r.care)}; taxable income about ${euro(r.taxable)}, income tax${both} ${euro(r.tax.incomeTax)}, solidarity surcharge ${euro(r.tax.solidarity)}, church tax ${euro(r.tax.churchTax)}.\nThis is the year as the assessment sees it, for an employee in the public health insurance with ${n('children') ?? 0} children. The monthly payslip differs by tax class and extra payments.${r.note ? `\n${r.note}` : ''}${yearNote(year) ? `\n${yearNote(year)}` : ''}`, details: { ...r } };
     }
     case 'deduction_worth': {
       const r = deductionWorth({ taxable: must('taxable_income'), deduction: must('deduction'), year, joint, churchPercent: church });
@@ -106,6 +136,11 @@ export function moneyAnswer(args: Record<string, unknown>, today: Date = new Dat
       const rows = (given !== undefined ? [given] : [2, 5, 7]).map((p) => ({ returnPercent: p, ...savingsPlan({ start, monthly, years, returnPercent: p, costPercent: n('cost_percent'), inflationPercent: n('inflation_percent') }) }));
       return { text: `Paid in over ${years} years: ${euro(rows[0].paidIn)}.\n${rows.map((r) => `- at ${r.returnPercent} % a year: ${euro(r.end)}, worth ${euro(r.inTodaysMoney)} in today's money`).join('\n')}\nThe return is an assumption, not a forecast; a share portfolio can stand 50 % lower for years. Tax is not taken off.`, details: { rows } };
     }
+    case 'objection_deadline': {
+      const r = objectionDeadline(String(args.letter_date ?? '')); const left = Math.ceil((Date.parse(r.lastDay) - Date.parse(today.toISOString().slice(0, 10))) / 86_400_000);
+      return { text: `Letter of ${String(args.letter_date)}: it counts as received on ${r.arrives}, the last day to object is ${r.lastDay} (${left >= 0 ? `${left} days left` : `${-left} days ago: too late, unless there is a special reason (section 110 AO)`}).\nRule: sections 108, 122 and 355 AO. The notice in the letter itself decides; the objection must be THERE on that day.`, details: { ...r, daysLeft: left } };
+    }
+    case 'bank_statement': throw new MoneyInputError('file is missing. bank_statement needs: file');
     case 'trade_size': {
       const r = tradeSize({ account: must('account'), riskPercent: must('risk_percent'), entry: must('entry'), stop: must('stop'), target: n('target'), feePerOrder: n('fee'), spreadPercent: n('spread_percent'), maxPartPercent: n('max_part_percent') });
       if (!r.pieces) return { text: 'Result: 0 pieces. With this account, risk, stop and cost not even one piece fits. Do not raise the risk to make it fit.', details: { ...r } };
@@ -114,15 +149,40 @@ export function moneyAnswer(args: Record<string, unknown>, today: Date = new Dat
   }
 }
 
-export function moneyTool() {
+/** A private collection of figures on this PC (<data folder>/finance/figures.json), read again only when the file changed. A broken one is left out. */
+let kept: { file: string; stamp: number; rows: OfficialFigure[] } | null = null;
+export function privateFigures(dataDir: string | undefined): OfficialFigure[] {
+  if (!dataDir) return [];
+  const file = path.join(dataDir, 'finance', 'figures.json');
+  try {
+    const stat = fs.statSync(file); if (stat.size > 5_000_000) return [];
+    if (kept?.file === file && kept.stamp === stat.mtimeMs) return kept.rows;
+    const text = (v: unknown) => typeof v === 'string' && v.length > 0 && v.length < 4_000;
+    const rows = (JSON.parse(fs.readFileSync(file, 'utf8')) as OfficialFigure[]).filter((r) => r && Number.isInteger(r.year) && [r.id, r.topic, r.label, r.value, r.rule, r.law, r.source].every(text));
+    kept = { file, stamp: stat.mtimeMs, rows };
+    return rows;
+  } catch { return []; }
+}
+
+/** Opens a file of the person under the rules of the turn: the text, or why it was not read. */
+export type OpenText = (file: string) => Promise<{ name: string; data: Buffer } | { refused: string }>;
+
+export function moneyTool(dataDir?: string, open?: OpenText) {
   return {
     name: 'money_calculator',
     label: 'money_calculator',
-    description: `German tax and money sums to the cent, and the official yearly figures with their source: income tax, what a deduction brings back, tax on gains, dividends and ETFs, the yearly fund advance (Vorabpauschale), loans, savings plans, and the size of a trade. Use it for EVERY such number instead of your own knowledge, which is a year old: allowances and tariffs change each January. "figures" lists the allowances of a year. Read-only; it files, buys and moves nothing.`,
+    description: `German tax and money sums to the cent, and the official yearly figures with their source: income tax, gross to net, what a deduction brings back, tax on gains, dividends and ETFs, the yearly fund advance (Vorabpauschale), loans, savings plans, and the size of a trade, the last day to object to a tax assessment, and which payments in a bank statement may be deductible. Use it for EVERY such number instead of your own knowledge, which is a year old: allowances and tariffs change each January. "figures" finds allowances, rates, limits, notice periods and deadlines by topic. Read-only; it files, buys and moves nothing.`,
     parameters: MONEY_PARAMETERS,
     execute: async (_id: string, args: any) => {
       try {
-        const answer = moneyAnswer((args ?? {}) as Record<string, unknown>);
+        if (args?.what === 'bank_statement' && args.file) {
+          const got = open ? await open(String(args.file)) : { refused: 'files cannot be read in this turn' };
+          if ('refused' in got) return { content: [{ type: 'text', text: got.refused }], isError: true };
+          const utf8 = got.data.toString('utf8');
+          const scan = statementAnswer(utf8.includes('\uFFFD') ? got.data.toString('latin1') : utf8, got.name);
+          return { content: [{ type: 'text', text: scan.text }], details: scan.details };
+        }
+        const answer = moneyAnswer((args ?? {}) as Record<string, unknown>, new Date(), privateFigures(dataDir));
         return { content: [{ type: 'text', text: answer.text }], details: answer.details };
       } catch (err: any) {
         return { content: [{ type: 'text', text: `NOT CALCULATED: ${err?.message ?? String(err)}.` }], isError: true };

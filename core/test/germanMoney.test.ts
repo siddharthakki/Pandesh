@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { deductionWorth, fundAdvance, gainsTax, incomeTax, loan, savingsPlan, tradeSize } from '../domain/germanMoney';
+import { deductionWorth, fundAdvance, gainsTax, incomeTax, loan, netPay, savingsPlan, tradeSize } from '../domain/germanMoney';
 
 /** Answers of the Finance Ministry's own calculator, collected by the MIT project named in the file. */
 const official = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'bmfIncomeTax.json'), 'utf8')) as { years: Record<string, Array<[number, 0 | 1, number, number, number]>> };
@@ -33,6 +33,29 @@ describe('German income tax', () => {
   });
 });
 
+describe('gross to net', () => {
+  it('the sums add up and stand where the law puts them (60,000 gross, 2026, no children)', () => {
+    const r = netPay({ gross: 60_000, year: 2026 });
+    expect(r).toMatchObject({ pension: 5_580, unemployment: 780, health: 5_250, care: 1_440 });
+    expect(r.taxable).toBe(Math.floor(60_000 - 1_230 - 36 - 5_580 - 5_250 * 0.96 - 1_440));
+    expect(r.net).toBeCloseTo(60_000 - 5_580 - 780 - 5_250 - 1_440 - r.tax.total, 2);
+    expect(r.net).toBeGreaterThan(37_000); expect(r.net).toBeLessThan(38_500);
+  });
+  it('contributions stop at the ceilings; children, Saxony and the health fund change them; a couple is taxed together', () => {
+    const high = netPay({ gross: 150_000, year: 2026 });
+    expect(high).toMatchObject({ pension: 9_430.2, unemployment: 1_318.2, health: 6_103.13 });
+    expect(netPay({ gross: 60_000, year: 2026, children: 1 }).care).toBe(1_080);
+    expect(netPay({ gross: 60_000, year: 2026, children: 3 }).care).toBe(780);
+    expect(netPay({ gross: 60_000, year: 2026, children: 1, saxony: true }).care).toBe(1_380);
+    expect(netPay({ gross: 60_000, year: 2026, extraHealthPercent: 2.5 }).health).toBe(5_130);
+    expect(netPay({ gross: 60_000, year: 2026, partnerTaxable: 0 }).net).toBeGreaterThan(netPay({ gross: 60_000, year: 2026 }).net + 3_000);
+  });
+  it('2027 says what was not settled, and 2025 is refused', () => {
+    expect(netPay({ gross: 60_000, year: 2027 }).note).toMatch(/not yet printed/);
+    expect(() => netPay({ gross: 60_000, year: 2025 })).toThrow(/2025 are not in Pandesh/);
+  });
+});
+
 describe('tax on gains', () => {
   it('25 % and the surcharge after the allowance', () => {
     expect(gainsTax({ profit: 2_000 })).toMatchObject({ allowanceUsed: 1_000, base: 1_000, capitalTax: 250, solidarity: 13.75, total: 263.75, net: 1_736.25 });
@@ -53,6 +76,8 @@ describe('tax on gains', () => {
     expect(fundAdvance({ year: 2026, valueStart: 10_000, valueEnd: 9_000 }).advance).toBe(0);
     expect(fundAdvance({ year: 2026, valueStart: 10_000, valueEnd: 11_000, monthsHeld: 6 }).advance).toBe(112);
     expect(fundAdvance({ year: 2026, valueStart: 10_000, valueEnd: 11_000, paidOut: 300 }).advance).toBe(0);
+    expect(fundAdvance({ year: 2022, valueStart: 10_000, valueEnd: 11_000 }).advance).toBe(0); // the base rate was below zero
+    expect(() => fundAdvance({ year: 2027, valueStart: 10_000, valueEnd: 11_000 })).toThrow(/published each January/);
   });
 });
 
