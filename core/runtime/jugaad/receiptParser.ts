@@ -90,7 +90,7 @@ function findMerchant(text: string): string | null {
   if (labelled) return labelled[1]!.trim();
   for (const l of lines) {
     if (l.length < 3 || l.length > 60) continue;
-    if (/^(rechnung|invoice|beleg|quittung|receipt|kassenbon|datum|date|seite|page|www\.|http|tel|fax|\d)/i.test(l)) continue;
+    if (/^(rechnung|invoice|beleg|quittung|receipt|kassenbon|datum|date|seite|page|www\.|http|tel\b|fax\b|\d)/i.test(l)) continue;
     if (/[A-Za-zÄÖÜäöü]{3}/.test(l) && !/^\W+$/.test(l)) return l.replace(/\s{2,}/g, ' ');
   }
   return null;

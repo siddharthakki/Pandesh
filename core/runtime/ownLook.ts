@@ -14,7 +14,7 @@ import { isDrawn } from './drawnWork';
 import { sheetQuestion, type Sheet } from './pageMoments';
 import { decodePng } from './visualTarget';
 
-export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[]; /** What somebody saw who was not told the order. */ stranger?: Stranger[] }
+export interface Look { file: string; /** What is shown to the model: the picture itself or the screenshot of a page. */ picture: string; faults: string[]; /** What was measured in the 3D scene behind it, not seen: "Earth (outside the picture)". */ measured?: string[]; /** Sheets with the moments and pages of it (pageMoments.ts). */ sheets?: string[]; /** What somebody saw who was not told the order. */ stranger?: Stranger[] }
 export interface Stranger { when?: string; sees: string; odd: string[] }
 
 export { isDrawn };
@@ -127,13 +127,16 @@ export function dimPicture(file: string): string | null {
 export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it. What is wrong?`;
 
 /** The maker sees the work itself, not only what is said about it: at most two pictures, none too large to send. */
-export const picturesToShow = (looks: readonly Look[]): string[] => looks.map((l) => l.picture).filter((f) => { try { return PICTURE.test(f) && fs.statSync(f).size <= 4 * 1024 * 1024; } catch { return false; } }).slice(0, 2);
+export const picturesToShow = (looks: readonly Look[]): string[] => looks.flatMap((l) => (l.sheets?.length ? l.sheets : [l.picture])).filter((f) => { try { return PICTURE.test(f) && fs.statSync(f).size <= 4 * 1024 * 1024; } catch { return false; } }).slice(0, 2);
 
 export function lookMessage(looks: readonly Look[], again: boolean): string {
   const strangers = looks.flatMap((l) => (l.stranger ?? []).map((s) => `${path.basename(l.file)}${s.when ? `, ${s.when}` : ''}: "${s.sees}"${s.odd.length ? `\nOdd to them:\n${s.odd.map((o) => `- ${o}`).join('\n')}` : ''}`));
   const stranger = strangers.length ? `\n\nSomebody who was NOT told the order looked at it too:\n\n${strangers.join('\n\n')}\n\nA main thing of the order that this description does not name cannot be recognised in the work: make it larger, clearer or bring it into view. What is odd to somebody without the order is mostly really wrong (a part apart from its body, something upside down or twice); what was ordered that way is fine.` : '';
-  const seen = looks.filter((l) => l.faults.length || l.measured?.length).map((l) => `${path.basename(l.file)}:\n${[...l.faults, ...(l.measured ?? []).map((m) => `measured: ${m}`)].map((f) => `- ${f}`).join('\n')}`).join('\n\n');
-  return `Pandesh looked at what you made and compared it with the order.${picturesToShow(looks).length ? ' The picture is attached: look at it yourself first, as somebody who gets it as a present, and judge the whole of it: does it look the way the order says, is the main thing large and clear, is anything crooked, empty, hidden or ugly?' : ''} What Pandesh saw:\n\n${seen || 'Nothing wrong at first sight.'}${stranger}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has seen neither these points nor an earlier version: write the final answer as if it were your first one, about what was made, what it shows and where it is. No "fixed", "changed", "now" or "in this pass". Say plainly what is still not as ordered.`;
+  const seen = looks.filter((l) => l.faults.length).map((l) => `${path.basename(l.file)}:\n${l.faults.map((f) => `- ${f}`).join('\n')}`).join('\n\n');
+  // What was measured is certain, and it was passed over when it stood at the end of a list of impressions: a picture that was black on 71 of 100 points, a dragon behind the text on every page.
+  const measured = looks.filter((l) => l.measured?.length).map((l) => `${path.basename(l.file)}:\n${l.measured!.map((m) => `- ${m}`).join('\n')}`).join('\n\n');
+  const first = measured ? `\n\nMEASURED by Pandesh, so not a matter of taste. Put this right first:\n\n${measured}` : '';
+  return `Pandesh looked at what you made and compared it with the order.${picturesToShow(looks).length ? ' The picture is attached: look at it yourself first, as somebody who gets it as a present, and judge the whole of it: does it look the way the order says, is the main thing large and clear, is anything crooked, empty, hidden or ugly?' : ''} ${first ? `${first.trimStart()}\n\n` : ''}What Pandesh saw:\n\n${seen || (measured ? 'Nothing else at first sight.' : 'Nothing wrong at first sight.')}${stranger}\n\nCheck each point against what you built and put right what is really wrong${again ? '; this is the last look, so do the most important first' : ''}. Keep what is good, change the existing work and do not start over, then ${looks.some((l) => /\.html?$/i.test(l.file)) ? 'save the page again' : 'render or save it again under the same name'}. A point that is a matter of taste or of the viewing angle needs no change. The user has seen neither these points nor an earlier version: write the final answer as if it were your first one, about what was made, what it shows and where it is. No "fixed", "changed", "now" or "in this pass". Say plainly what is still not as ordered.`;
 }
 
 export interface OwnLookInput {
@@ -182,7 +185,7 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
     }
     faults = faults.slice(0, MOST_FAULTS);
     const dim = dimPicture(s.picture); const measured = [...(dim ? [dim] : []), ...sheets.flatMap((x) => x.hidden ?? []), ...s.misfits];
-    looks.push({ file: s.file, picture: s.picture, faults, ...(measured.length ? { measured } : {}), ...(stranger.length ? { stranger } : {}) });
+    looks.push({ file: s.file, picture: s.picture, faults, ...(sheets.length ? { sheets: sheets.map((x) => x.file) } : {}), ...(measured.length ? { measured } : {}), ...(stranger.length ? { stranger } : {}) });
   }
   // Only what is wholly out of the picture or hangs loose starts another round; a cut edge is told along with it.
   const scene = looks.length && input.measure ? picturesMade(input.root, input.since, input.calls, SCENE)[0] : undefined;

@@ -441,7 +441,7 @@ export async function applyStep(cdp: CdpSession, sessionId: string, step: Browse
     ${PAGE_LOCATOR_RUNTIME}
     const el = kdkFindByLocator(${JSON.stringify(locator)});
     if (!el) throw new Error(${JSON.stringify(missing)});
-    el.click();
+    kdkClick(el);
     return true;
   })()`);
 }

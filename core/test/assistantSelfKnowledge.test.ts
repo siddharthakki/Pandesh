@@ -203,7 +203,8 @@ describe('desktop_screenshot says what it is', () => {
     const adapter = createComputerUseCapabilityAdapter({ dataDir: path.join(dir, 'data'), runScript: async () => { ran += 1; return { succeeded: true, exitCode: 0, output: '[]' }; } });
     for (const name of SCREEN_READING_TOOLS) expect(adapter.classify(name)).toBe('consequential');
     expect(adapter.definitions().map((d) => d.name).sort()).toEqual([...SCREEN_READING_TOOLS].sort());
-    for (const d of adapter.definitions()) expect(d.description).toMatch(/asks the user first every time/);
+    // Working in one window asks once for that window (windowSteps.ts); looking at the whole screen asks each time.
+    for (const d of adapter.definitions()) expect(d.description).toMatch(d.name === 'desktop_act' ? /asked once for the window; sending, buying, deleting and Enter are asked for each time/ : /asks the user first every time/);
     expect(ran).toBe(0);
   });
 });

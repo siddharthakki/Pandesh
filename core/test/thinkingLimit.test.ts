@@ -83,6 +83,15 @@ describe('thinking that does not end', () => {
     await (await withThinkingLimit(s.fetchFn, { enabled: () => true, plan: () => PLAN_LIMIT, onCut: (f) => cuts.push(f) })('u', { body: first })).text();
     expect(cuts).toHaveLength(1); expect(cuts[0].chars).toBeLessThan(5200); expect(s.asked[1].messages.at(-1).content.split('the moon should be larger')).toHaveLength(2);
   });
+  it('uncut: a long thought is finished, however long; only circles are ended', async () => {
+    const words = Array.from({ length: 130 }, (_, i) => chunk({ reasoning_content: Array.from({ length: 60 }, (_, k) => `w${(i * 7919 + k * 104729) % 99991}`).join(' ') + ' ' }));
+    const s = server([[...words, chunk({ content: 'done' }), 'data: [DONE]\n\n']]); const cuts: unknown[] = [];
+    const text = await (await withThinkingLimit(s.fetchFn, { enabled: () => true, uncut: () => true, onCut: (x) => cuts.push(x) })('u', { body: later })).text();
+    expect(text).toContain('done'); expect(cuts).toEqual([]); expect(s.asked).toHaveLength(1);
+    const round = Array.from({ length: 40 }, () => chunk({ reasoning_content: 'wait, the moon should be larger and the sea should be calmer, then the boat can stand at the left. '.repeat(5) }));
+    const c = server([[...round, chunk({ content: 'never' })], [chunk({ content: 'ok' })]]);
+    expect(await (await withThinkingLimit(c.fetchFn, { enabled: () => true, uncut: () => true, onCut: (x) => cuts.push(x) })('u', { body: later })).text()).toContain('ok'); expect(cuts).toHaveLength(1);
+  });
   it('gives the whole plan back, not only its end', () => {
     expect(actNow(later, `BEGIN${'x'.repeat(FIRST_STEP_LIMIT)}END`)).toMatch(/BEGINx{24000}END/);
     expect(actNow(later, `BEGIN${'x'.repeat(90_000)}END`).length).toBeLessThan(30_000);

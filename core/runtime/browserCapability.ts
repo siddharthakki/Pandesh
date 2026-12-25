@@ -16,7 +16,7 @@ import {
   type BrowserInspectionRunner,
 } from './browserInspection';
 import { parsePageLocator } from './pageLocator';
-import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks, worksInOwnLook } from './webArtifactCheck';
+import { browserDidNotStart, checkWebArtifact, formatWebArtifactReport, pageFailed, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { BrowserSessionError, BrowserSessionManager, browserLocator, type BrowserPageState } from './browserSession';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -461,16 +461,17 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
         if (!target) return { status: 'failed', exitCode: null, output: 'verify_web_artifact needs the page path', resultCategory: 'browser_invalid_arguments', normalizedArguments: normalized };
         try {
           const report = await (options.webCheck ?? checkWebArtifact)({ workspaceRoot: ctx.cwd, relativePath: target, checks, unreadChecks: unreadWebChecks(call.arguments.checks), browserBin: resolveBin(), signal: ctx.signal });
-          // A failing page is a failed step, so the turn cannot read it as done.
+          // A failing page is a failed step, so the turn cannot read it as done. A page that opens and works is none, though a feature was not tried.
+          const failed = pageFailed(report);
           return {
-            status: report.passed ? 'succeeded' : 'failed',
-            exitCode: report.passed ? 0 : 1,
+            status: failed ? 'failed' : 'succeeded',
+            exitCode: failed ? 1 : 0,
             output: bound(formatWebArtifactReport(report)),
-            resultCategory: report.passed ? 'web_artifact_verified' : report.loadErrors.length || report.reaction === 'none' || (report.checks.length && !worksInOwnLook(report)) ? 'web_artifact_failed' : 'web_artifact_unverified',
+            resultCategory: report.passed ? 'web_artifact_verified' : failed ? 'web_artifact_failed' : 'web_artifact_opens',
             normalizedArguments: { ...normalized, passed: report.passed, ...(report.screenshotPath ? { screenshotPath: report.screenshotPath } : {}) },
           };
         } catch (err) {
-          return { status: 'failed', exitCode: 1, output: bound(`Could not run the page: ${err instanceof Error ? err.message : String(err)}`), resultCategory: 'browser_inspect_failed', normalizedArguments: normalized };
+          return { status: 'failed', exitCode: 1, output: bound(`${browserDidNotStart(err) ? 'NOT LOOKED AT: Pandesh\'s own browser did not start. This says nothing about the page' : 'Could not run the page'}: ${err instanceof Error ? err.message : String(err)}`), resultCategory: 'browser_inspect_failed', normalizedArguments: normalized };
         }
       }
       const relativePath = String(call.arguments.path ?? '').trim();

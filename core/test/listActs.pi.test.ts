@@ -122,8 +122,8 @@ describe('a workbook that was made, and a sentence too many', () => {
     expect(r.m.steps.map((s) => s.status)).not.toContain('failed');
     expect(r.m.steps.map((s) => s.status)).not.toContain('skipped');
     expect(fs.existsSync(path.join(r.folder, 'note.md'))).toBe(true);
-    // The unproven half was taken out of the reply all the same.
-    expect(r.m.steps[0].resultText).not.toContain('verified with the correct data');
+    // The tool read the workbook back itself ("Saved and verified"), so the sentence stands.
+    expect(r.m.steps[0].resultText).toContain('has been created and verified'); expect(r.m.steps[0].resultText).not.toMatch(/Not done/);
   }, 180_000);
 });
 

@@ -1,3 +1,4 @@
+import { PS_APOSTROPHES } from './psQuote';
 import { describeProcesses, PROCESS_SCRIPT, type ProcessRow } from './processMemory';
 import { sharedOrSystemProcessReason } from '../domain/processTerminationPolicy';
 import { isPandeshProcess } from './pandeshProcesses';
@@ -32,7 +33,7 @@ function failure(output: string, category: string): ToolExecutionResult {
 }
 
 function psQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(PS_APOSTROPHES, '$&$&')}'`;
 }
 
 function asRows<T>(parsed: unknown): T[] {

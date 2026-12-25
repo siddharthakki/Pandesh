@@ -74,7 +74,7 @@ import { PLAN_LIMIT, withThinkingLimit } from './thinkingLimit';
 import { measureBlend } from './blenderCapability';
 import { misfitsIn } from './pageFit';
 import { shownInBrowser } from './shownInBrowser';
-import { makesDrawing } from './drawnWork';
+import { makesDrawing, workbenchFor } from './drawnWork';
 import { DRAWING, FIRST_VERSION_NOTE, lookAtOwnWork, lookMessage, picturesToShow, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
 import { momentsOf, timesFor, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
@@ -181,6 +181,12 @@ import { UNNAMED_CALL } from './unreadableCall';
 import { decide, resultText, ToolPipeline } from './toolPipeline';
 import { CallMemory, heldBack, resultFingerprint, TOOL_POLICIES, type TurnFacts } from './toolPolicies';
 import { ProgressGuard, type GuardStop } from './progressGuard';
+import { StuckRuns } from './stuckRun';
+import { makerFacts, makerPrompt } from './makerPrompt';
+import { OwnEyes } from './ownEyes';
+import { tableOfFiles } from './tableOfFiles';
+import { findBlenderExecutable } from './setup/toolDetect';
+import { speaksOfAnOpenWindow } from './openWindowRequest';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { FILE_STEPS, explorerWorkOrdered, operatorChangedFiles, operatorSavePaths } from './operatorCapability';
 import { canonicalPath, predecessorChain, readWhole, shasForRead } from './replayGuard';
@@ -193,7 +199,7 @@ import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, l
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
 import { frozenInternet, internetOffRefusal, internetPolicyOf, INTERNET_OFF_FACT, OFFLINE_ENVIRONMENT, onlyWorksOnline } from '../domain/internetAccess';
-import { fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
+import { type PermissionDecision, fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
 import { PUBLIC_WEB_CATEGORY } from '../domain/publicWebRead';
@@ -226,7 +232,8 @@ import { listInstalledPrinters, resolvePrinter, submitTestPage, buildTestDocumen
 import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/connectorTruth';
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
-import { anchoredWriteContent, elidedRewrite, smallChange } from './anchoredWrite';
+import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
+import { WriteCircles } from './writeCircles';
 import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
 import { lostInRewrite, lostInRewriteText } from './lostInRewrite';
@@ -264,6 +271,7 @@ import { needsPriceSearch } from './priceSearchNeed';
 import { ordersWork, asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat, classifyRequestKind, onlyOpensAWebPage, requestNeeds, isExplicitNoteRequest, asksForTextOnly, isChatTextRequest, needsStepwiseWorking, carriesOwnFigures, suppliesItsOwnData, listsItsOwnItems, withoutPastedData, asksForSources } from './makeIntent';
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
+import { JOB_LINE, jobCovers, JobApprovals } from './jobApproval';
 import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
 import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import { coreLogLine, formatTurnVerdict } from './outcomeLog';
@@ -1816,7 +1824,11 @@ export class PiAgentEngine implements EngineAdapter {
     const turnTiming = { fileToolMs: 0, fileToolCalls: 0, permissionWaitMs: 0, modelLoadMs: 0 };
     const fileToolStarts = new Map<string, { at: number; waitBefore: number }>();
     /** When the first version of a drawn work was there, in milliseconds of work; and how much was thought about it before. */
-    let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0; let drawnBuilding: () => boolean = () => false;
+    let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0; let drawnBuilding: () => boolean = () => false; const stuckRuns = new StuckRuns();
+    /** A drawn work that has its answer already is being improved, and the time for that is over: it ends after the next change that is saved. */
+    let handOverNow: () => boolean = () => false;
+    /** The maker of a drawn work sees its pictures itself (ownEyes.ts). */
+    let ownEyes: OwnEyes | null = null; const callsBegan = new Map<string, number>();
     if (!cloudTarget) {
       try { for (const g of activeFolderReadGrants(db)) rememberedReadRoots.add(g.folder); } catch { /* fail closed: ask as before */ }
     }
@@ -2002,7 +2014,10 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       // Thoughts without end are cut and the model acts on what it has, unless the person asked it to think.
-      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
+      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), stuck: () => stuckRuns.stuck, 
+        // Drawn work is thought through to its end, as in every program that drew better (clean test of 25 December 2026, the same tasks and the same
+        // model with and without the cut: the jury liked two of three works better without it, and the counted one was right and twice as fast).
+        uncut: () => process.env.PANDESH_THINKING_CUT ? process.env.PANDESH_THINKING_CUT === 'off' : ownEyes !== null, onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
@@ -2292,9 +2307,8 @@ export class PiAgentEngine implements EngineAdapter {
       },
     });
 
-    /** How many times this turn wrote each file; a model stuck in a loop stops here (micro-test DRV-010: 321 writes). */
-    const writesPerFile = new Map<string, number>();
-    const MAX_WRITES_PER_FILE = 20;
+    /** A model that writes one file round in circles stops here (micro-test DRV-010: 321 writes). */
+    const writeCircles = new WriteCircles();
     /** Where move_file put files in this turn (absolute paths, each checked on disk by the tool). */
     const movedThisTurn: string[] = [];
     /** The turn undo_last_change went back to: a second call without an id stays in it. */
@@ -2338,12 +2352,9 @@ export class PiAgentEngine implements EngineAdapter {
         return { reason: 'the file already has this text', text: `UNCHANGED: ${name} already contains exactly this text, so nothing was written. Do not write it again. ${failingCheck() ?? 'Tell the user it already says this.'}` };
       }
       const key = process.platform === 'win32' ? full.toLowerCase() : full;
-      // A small change is a step of work on the file, not the file written again: two pages were blocked in the middle of their repair (24 December 2026).
-      const count = (writesPerFile.get(key) ?? 0) + (existing && smallChange(existing.toString('utf8'), content) ? 1 / 3 : 1);
-      if (count > MAX_WRITES_PER_FILE) {
-        return { reason: 'too many writes to one file', text: `NOT WRITTEN: ${name} was already written very often in this reply. Stop writing it; tell the user what was done and what is left.` };
+      if (writeCircles.goesRound(key, existing, content)) {
+        return { reason: 'writing in circles', text: `NOT WRITTEN: ${name} had exactly this text before, and you keep going back and forth between the same versions. It stays as it is now. Find out what is really wrong, or tell the user what was done and what is left.` };
       }
-      writesPerFile.set(key, count);
       return null;
     }
 
@@ -2717,9 +2728,11 @@ export class PiAgentEngine implements EngineAdapter {
         toolName: 'run_checks', command, workingDirectory: folder, risk,
         ...(destructive && runChecksAlwaysAsks(command, frozenPermissionFor(db, [attemptId]).confinedRunner === true) ? { alwaysAsk: true } : {}),
         cardText: trial ? `Pandesh wants to try the command you named, to see that it works after the change. It runs the program in ${folder}:\n${command.slice(0, 600)}`
-          : `Pandesh wants to run a command that ${risk} in ${folder}:\n${command.slice(0, 600)}`,
+          : `Pandesh wants to run a command that ${risk} in ${folder}:\n${command.slice(0, 600)}${jobCovers({ toolName: 'run_checks', command, workingDirectory: folder, ...(destructive ? { alwaysAsk: true } : {}) }) ? `\n${JOB_LINE}` : ''}`,
       };
     };
+    /** The folders in which the person allowed this answer to run commands. */
+    const jobApprovals = new JobApprovals();
     /** How a trial run may ask, by its arguments. */
     const trialRuns = new WeakMap<object, { mayAsk: boolean }>();
     async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean; /** No card: without a permission that covers it, it is not done. */ neverAsk?: boolean; /** Only the person answers this card (a delete, a list with something no permission covers). */ mustAsk?: boolean } = {}): Promise<ToolApprovalOutcome> {
@@ -2733,7 +2746,8 @@ export class PiAgentEngine implements EngineAdapter {
         summary = { ...summary, delegatedAgent: askingScope.agentId, cardText: `The ${agentName} agent (working on a task Pandesh delegated) asks: ${summary.cardText}` };
       }
       const decisionSummary = summary;
-      const decide = () => decidePermission(db, {
+      const decide = (): PermissionDecision => { const d = decideAlone(); const job = d.decision === 'review' ? jobApprovals.covering(decisionSummary) : null; return job ? { decision: 'auto_authorize', mode: d.mode, authorizationId: job, reason: `covered by your OK for this job (${job}): the same folder, the same answer, and nothing that deletes, installs or goes online` } : d; };
+      const decideAlone = () => decidePermission(db, {
         attemptIds: [attemptId],
         toolName,
         arguments: decisionSummary,
@@ -2855,7 +2869,7 @@ export class PiAgentEngine implements EngineAdapter {
           }
         });
       } catch {}
-      if (current.status === 'approved') return { outcome: 'approved', approvalId: approval.id };
+      if (current.status === 'approved') { jobApprovals.approved(summary, approval.id); return { outcome: 'approved', approvalId: approval.id }; }
       if (current.status === 'rejected') return { outcome: 'rejected' };
       // Nobody answered (or the turn was stopped while waiting). Retire the card
       // so it does not linger as an actionable approval for a turn that is over,
@@ -6691,7 +6705,8 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             ? { ...(evidence.activity ? { activity: evidence.activity } : {}), ...(verification ? { verification } : {}) }
             : undefined;
           if (outcome.toolInvocation.status !== 'succeeded') {
-            return { ...connectorText(resultText(`NOT DONE (${String(evidence.resultCategory ?? outcome.toolInvocation.status)}): ${output}`, true), true), ...(details ? { details } : {}) };
+            // A look at a page changes nothing, so nothing is "not done": its own first word says what was seen.
+            return { ...connectorText(resultText(toolName === 'verify_web_artifact' ? output : `NOT DONE (${String(evidence.resultCategory ?? outcome.toolInvocation.status)}): ${output}`, true), true), ...(details ? { details } : {}) };
           }
           const mismatch = notAsMade && verification?.detail ? `\nNOT VERIFIED: ${verification.detail}. Tell the user exactly this.` : '';
           return { ...connectorText(`${output}${mismatch}`), ...(details ? { details } : {}) };
@@ -7630,7 +7645,7 @@ ${availableToolNames.has('system_hardware_telemetry') ? `- For disk, storage, or
 ` : '';
 
     const specialistPromptSection = ['desktop_screenshot', 'desktop_windows_list', 'inspect_page', 'scout_add_watch', 'hermes_list_skills'].some((t) => availableToolNames.has(t)) ? `COMPUTER, BROWSER, WATCHES AND SPECIALIST SKILLS (STRICT RULES):
-${availableToolNames.has('desktop_screenshot') ? `- 'desktop_screenshot' only CAPTURES: it saves a PNG of the whole visible Windows desktop on this PC and returns its path, size and SHA-256. Capturing is not opening (showing the image to the user, which this tool does not do) and not inspecting (reading what is on it). When the user asks what is on their screen, what they are looking at, or to analyze it, call it with the "question" argument set to their ask (they mean the window in front of them on this PC, never a page in Pandesh's own browser or something from an earlier turn): a vision model on THIS PC then reads the capture (nothing leaves the PC) and the result carries its reading, which you may report as what that model reported, naming it. If the result says the image was not inspected, say that and the reason it gives; never describe the screen yourself, and never say you looked at, checked, verified or confirmed anything unless the result contains a local vision model's reading. Without a reading, say you saved it and where. It has no privacy filter: every visible window is in the file as it is, private messaging apps included, so never claim it leaves out, blurs or protects any app. Pandesh's real messaging rules: sending any message always needs the user's approval, and Pandesh never scrapes a WhatsApp Web session. 'desktop_act' operates a running app through Windows UI Automation (click a named control, set or type text, press keys); the user is asked before every call. Open the app first (open_app), name the window by part of its title, then read the result: it says what was done, and a refusal such as several matching windows or a field that already holds text is a NOT DONE you report, not retry with replace=true unless the user asked to overwrite. Never type passwords or payment details, never claim the effect without reading the window back (desktop_windows_list, or a screenshot with a question). 'desktop_windows_list' returns the titles of the visible top-level windows; that is real data you may report to say which apps are open. Both change nothing but read everything the user has open, so the user is asked before every call; use them only when the user asks about their screen or open apps, never to find out which Pandesh view is open (answer that from the product facts or navigate_to).\n` : ''}${availableToolNames.has('inspect_page') ? `- 'inspect_page' opens a real page in the managed browser: a workspace-relative HTML path, or a live URL on this machine (http://127.0.0.1:<port>/...). It acts on a running page, so it needs the operator's approval. Quote only what the tool returned; never describe a page you did not open.\n` : ''}${availableToolNames.has('scout_add_watch') ? `- 'scout_add_watch' creates a durable watch that Core then checks on its own schedule; 'scout_list_watches', 'scout_run_watch' and 'scout_run_all' read and check them. Only add a watch when the user asked for one, and never claim a watch is running without a tool result.\n` : ''}${availableToolNames.has('hermes_list_skills') ? `- 'hermes_list_skills' lists the skills installed in the local Hermes agent; 'hermes_invoke_skill' runs one of them and returns Hermes' own result. Never invent a skill name — list the skills first, then invoke one of the names that were listed.\n` : ''}- When a tool result says NOT DONE, NOT AVAILABLE or that it was declined, say so plainly. Never present a tool's failure as a success, and never invent a file path, a number or a quote. When the user declined an approval, say "you declined" — it is the user's choice, not a system protection — and do not offer a manual way around it. Offer to do something (send, book, buy, post) only when a tool for it is in your tool list.
+${availableToolNames.has('desktop_screenshot') ? `- 'desktop_screenshot' only CAPTURES: it saves a PNG of the whole visible Windows desktop on this PC and returns its path, size and SHA-256. Capturing is not opening (showing the image to the user, which this tool does not do) and not inspecting (reading what is on it). When the user asks what is on their screen, what they are looking at, or to analyze it, call it with the "question" argument set to their ask (they mean the window in front of them on this PC, never a page in Pandesh's own browser or something from an earlier turn): a vision model on THIS PC then reads the capture (nothing leaves the PC) and the result carries its reading, which you may report as what that model reported, naming it. If the result says the image was not inspected, say that and the reason it gives; never describe the screen yourself, and never say you looked at, checked, verified or confirmed anything unless the result contains a local vision model's reading. Without a reading, say you saved it and where. It has no privacy filter: every visible window is in the file as it is, private messaging apps included, so never claim it leaves out, blurs or protects any app. Pandesh's real messaging rules: sending any message always needs the user's approval, and Pandesh never scrapes a WhatsApp Web session. 'desktop_act' works in a window that is already open, the user's own too (read, click a named control, type, set a field, press a key); the user is asked once for the window. Name it by part of its title and read it first. A NOT DONE says why; report it, and do not set replace=true unless the user asked to overwrite a field. Never type passwords or payment details, and read the window again before you say it worked. It never closes a window and never throws away unsaved work. 'desktop_windows_list' returns the titles of the visible top-level windows; that is real data you may report to say which apps are open. Both change nothing but read everything the user has open, so the user is asked before every call; use them only when the user asks about their screen or open apps, never to find out which Pandesh view is open (answer that from the product facts or navigate_to).\n` : ''}${availableToolNames.has('inspect_page') ? `- 'inspect_page' opens a real page in the managed browser: a workspace-relative HTML path, or a live URL on this machine (http://127.0.0.1:<port>/...). It acts on a running page, so it needs the operator's approval. Quote only what the tool returned; never describe a page you did not open.\n` : ''}${availableToolNames.has('scout_add_watch') ? `- 'scout_add_watch' creates a durable watch that Core then checks on its own schedule; 'scout_list_watches', 'scout_run_watch' and 'scout_run_all' read and check them. Only add a watch when the user asked for one, and never claim a watch is running without a tool result.\n` : ''}${availableToolNames.has('hermes_list_skills') ? `- 'hermes_list_skills' lists the skills installed in the local Hermes agent; 'hermes_invoke_skill' runs one of them and returns Hermes' own result. Never invent a skill name — list the skills first, then invoke one of the names that were listed.\n` : ''}- When a tool result says NOT DONE, NOT AVAILABLE or that it was declined, say so plainly. Never present a tool's failure as a success, and never invent a file path, a number or a quote. When the user declined an approval, say "you declined" — it is the user's choice, not a system protection — and do not offer a manual way around it. Offer to do something (send, book, buy, post) only when a tool for it is in your tool list.
 ` : '';
 
     const botPromptSection = availableToolNames.has('bot_list') ? `BOTS (STRICT RULES):
@@ -7851,7 +7866,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A requested change in a chosen folder is asked for by calling the tool: Pandesh shows its own approval card. Asking "please approve this plan" in text leaves the work undone (scratch retest 2026-11-30: 3 of 6 file-change prompts ended that way and were escalated for nothing).
     // Acceptance 403 (2026-11-30): asked for a picture, the model wrote its own HTML "approval card" with Approve buttons instead of calling the tool.
     // Acceptance 330/331 (2026-11-30): "click Press Me in the window titled X" was answered with open_app ("X is not an installed app").
-    if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Pandesh can READ it with desktop_act {action: "read", window: "<part of its title>"} (request_tools with group pc if it is not offered), but it never clicks, types or presses keys in a window it did not open itself (owner rule). Tell the user that plainly and leave the action in their window to them; do not use open_app for a window title.');
+    if (!cloudTarget && speaksOfAnOpenWindow(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Work in it with desktop_act (request_tools with group pc if it is not offered): first {action: "read", window: "<part of its title>"} for the names of its controls, then click, type, set_text or key, then read again to see that it worked. Never close it and never throw unsaved work away. Do not use open_app for a window title.');
     // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
     if (selectedWorkspace && !cloudTarget && makesDrawing(requestText)) addTurnFact(LOOKS_RULE);
     if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
@@ -8291,13 +8306,23 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       addTurnFact(`MODEL IN USE (Core, exact): "${engineModel}" via ${where}. Pictures: ${ctx.images?.length ? 'attached' : 'none'}. Offered now: ${toolLine}.${cloudTarget ? ' Private data (local files, email, calendar, memory, tasks) stays off cloud models, so those tools are not available in this chat; a local model has them.' : ''} Answer "which model are you" from this line.`);
     }
 
+    // Work that is drawn or built for the eye, on its own workbench: the short instructions instead of all of them (makerPrompt.ts). Not in a
+    // folder with rules of its own (AGENTS.md), and not when the words of the request brought other tools to the table.
+    const makerBench = drawnHere && !agentScope && !simpleInteractive && !modelWithoutTools && !ctx.images?.length ? workbenchFor(requestText) : null;
+    const maker = Boolean(makerBench && (makerBench.page || makerBench.solid) && !readProjectNotes(selectedWorkspace!, 200));
+    if (maker) {
+      const facts = [...makerFacts(turnStateParts), tableOfFiles(selectedWorkspace!)]; turnStateParts.splice(0, turnStateParts.length, ...facts);
+      ownEyes = new OwnEyes({ root: selectedWorkspace!, inspect: ctx.inspectImage ?? createLocalVisionInspector(), signal: signal ?? undefined });
+      systemPrompt = makerPrompt({ blender: makerBench!.solid ? findBlenderExecutable() : null, folder: selectedWorkspace!, model: engineModel, engine: otherEngine ? `engine ${otherEngine.id}` : 'Ollama', stateRule: TURN_STATE_PROMPT_RULE, page: makerBench!.page, solid: makerBench!.solid });
+    }
+
     // Messages that were in the conversation before this turn: the state block goes on the first user message after them.
     // A cloud turn does not learn local paths (they carry the Windows user name): the selected folder and the home folder
     // are replaced by neutral words (verification of #78, L5).
     const scrubForCloud = (text: string): string => cloudTarget ? scrubLocalPaths(text, { workspace: selectedWorkspace || null, home: os.homedir() }) : text;
     // Build 311: within one conversation the system prompt only grows, at the end (promptStability.ts), so Ollama keeps the
     // cached prefix when a chat turn follows a file turn. Not for small talk (its own short prompt) or a specialist's run.
-    if (!simpleInteractive && !agentScope && stablePromptKey) {
+    if (!simpleInteractive && !agentScope && !maker && stablePromptKey) {
       const stable = stableSystemPrompt(stablePromptKey, promptBlocksFromText(systemPrompt));
       systemPrompt = stable.text;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'prompt_stability', { appended: stable.appended.length, retained: stable.retained.length, changed: stable.changed.map((k) => k.startsWith('fact:') ? k : 'rule'), reset: stable.reset }, actor);
@@ -8438,6 +8463,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           return { block: true, reason: unusable };
         }
         pipeline.admit(callId, decision, toolName !== hookCtx.toolCall.name || args !== hookCtx.args);
+        if (ownEyes) callsBegan.set(callId, Date.now());
         if (FILE_OP_TOOLS.has(toolName)) fileToolStarts.set(callId, { at: Date.now(), waitBefore: turnTiming.permissionWaitMs });
 
         // A real tool the model was not offered (named in earlier history, or guessed right): its group joins the
@@ -8560,10 +8586,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const bounded = modelText.length > resultRoom() ? boundToolResultText(modelText, resultRoom(), recordId) : null;
         if (bounded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
         const late = selectedWorkspace && !cloudTarget && !agentScope && isDrawn(requestText) ? handOverNote(Date.now() - startTime - turnTiming.permissionWaitMs, firstVersionMs !== null, improveUntil(firstVersionMs)) : '';
-        const notes = [afterGuard.note, firstNow && !late ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
+        const again = stuckRuns.after(toolName, toolArgs, toolStatus === 'failed', String(output?.content?.[0]?.text ?? ''));
+        const enough = toolStatus === 'completed' && /^(?:write_file|edit_file|blender_run)$/.test(toolName) && handOverNow();
+        if (enough) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'improvement_ended', { afterMs: Date.now() - startTime - turnTiming.permissionWaitMs }, actor);
+        const notes = [afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
         const shown = bounded ? `${bounded.text}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
+        const eye = ownEyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await ownEyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
+        if (eye) { modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image']; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'maker_saw_its_work', { look: ownEyes!.looks, toolName }, actor); }
         // A picture in the result stays with it.
-        return shown === written ? undefined : { content: [{ type: 'text', text: shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text')] };
+        return shown === written && !eye ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: eye ? `${shown}\n\n${eye.note}` : shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text'), ...(eye ? [eye.image] : [])] };
       },
     });
     stopTurnForCeiling = () => agent.abort();
@@ -9669,6 +9700,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // What was made for the eye is looked at, and once more when it was changed after that.
     let eyes = 0; let eyesAt = -1; let lastSeen: Look[] | null = null;
     // What had to be worked out is worked out once more by somebody who did not see how (freshEyes.ts). Once in a turn, and not late in it.
+    let improving = false;
+    handOverNow = () => improving && Boolean(finalReply.trim()) && Date.now() - startTime - turnTiming.permissionWaitMs > improveUntil(firstVersionMs);
     let reworked = false;
     const secondOpinion = async () => {
       if (reworked || requestKind !== 'action' || isDrawn(requestText) || Date.now() - startTime > 300_000) return null;
@@ -9694,6 +9727,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const faults = toPutRight(found);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length, ...(last ? { last: true } : {}) }, actor);
       // The last look only says how it ended.
+      improving = faults.length > 0 && !last && drawnHere;
       return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > improveUntil(firstVersionMs) - IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], pictures: picturesToShow(found), tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
     };
     const gate = await runCompletionGate({
@@ -9727,7 +9761,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         lookupsOnly = how.lookupsOnly;
         try { await promptWithinBudget(message, how.pictures); await agent.waitForIdle(); } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'completion_gate_failed', { error: err?.message ?? String(err) }, actor);
-        } finally { lookupsOnly = false; }
+        } finally { lookupsOnly = false; improving = false; }
         return lastAssistantTextFrom(floor);
       },
       take: (reply) => { finalReply = reply; },
@@ -9752,10 +9786,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A page that does not do what was asked for is unfinished; one whose checks do not fit it is only not verified.
     const buildCheckNotes: string[] = [];
     let webBuildUnverified = false;
-    let webChecksOpen = false;
     for (const page of pageLooks.ranByCore()) {
       const atFault = !passes(page) && (signal?.aborted === true || await pageIsAtFault({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, page));
-      if (atFault) webBuildUnverified = true; else if (!passes(page)) webChecksOpen = true;
+      if (atFault) webBuildUnverified = true;
       buildCheckNotes.push(buildNote(page, atFault));
     }
     for (const page of gate.now.pages) { const line = hardToReadIn(page.text); if (line && !buildCheckNotes.some((n) => n.includes(line))) buildCheckNotes.push(`**Checked by Pandesh (ran it):** ${page.file}\n${line}`); }
@@ -9935,7 +9968,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // "I took a screenshot" needs a successful capture receipt, and "the screenshot shows ..." needs a local vision model's
     // reading, both from this turn. Only ever appends a correction; independent of routing and permissions.
     if (!signal?.aborted && finalReply) {
-      const screenCorrection = unbackedScreenClaims(finalReply, toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError), text: extractToolResultText(t.result) })), requestText);
+      const screenCorrection = unbackedScreenClaims(finalReply, toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError), text: extractToolResultText(t.result) })), requestText, (ownEyes?.looks ?? 0) > 0);
       if (screenCorrection) {
         addGap(screenCorrection);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'screenshot_claim_unbacked', { tools: toolCallsRecorded.map((t) => `${t.tool}:${t.status}`) }, actor);
@@ -10139,7 +10172,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const lastCheck = lastIndexWhere(done, (t) => isRealCheck(t) || (t.tool === 'verify_web_artifact' && /^PASSED\b/.test(extractToolResultText(t.result)))
         // Blender opens the saved project again and checks every part that was asked for (24 Dec 2026: "the framing check passed" of a render was answered with "no passing test run").
         || (t.tool === 'blender_run' && t.status === 'completed' && /^OK: /m.test(extractToolResultText(t.result)) && !/^(?:NOT AS ASKED|FAILED)\b/m.test(extractToolResultText(t.result))));
-      testsVerified = lastCheck >= 0 && lastCheck > lastWrite && done[lastCheck].status === 'completed';
+      // Taken back only when the records speak against it: the last run failed, or there was none. A run before the last small change is said, not denied
+      // (match 8, 25 December 2026: finished and tested work read "[Not done: no passing test run after the last change]").
+      testsVerified = lastCheck >= 0 && done[lastCheck].status === 'completed';
+      if (testsVerified && lastCheck < lastWrite && /\b(?:tests?|checks?)\b[^.!?\n]{0,80}\bpass/i.test(finalReply)) coreNotes.push('The checks passed before the last change to the files; they were not run again after it.');
+      // Pages that Pandesh itself opened, used and passed after the last change are tested just as well.
+      if (!testsVerified && lastCheck >= 0 && gate.now.pages.length && gate.now.pages.every(passes) && toolCallsRecorded.filter((t) => t.status === 'completed' && WRITE_TOOL.test(t.tool)).slice(-1).every((t) => /\.html?"/i.test(JSON.stringify(t.args ?? '')))) testsVerified = true;
     }
     // "Verified" about a written file stands when Core's own check of every file written this turn passed (it parses
     // and shows no value nothing returned), or a real check ran after the last write (R16: "All data has been
@@ -10167,7 +10205,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const lastPlaced = lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:move_file|copy_file|create_folder)$/.test(t.tool));
       const placesSeen = lastPlaced >= 0 && (lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:list_directory|find_files)$/.test(t.tool)) > lastPlaced
         || done.filter((t) => t.status === 'completed' && /^(?:move_file|copy_file)$/.test(t.tool)).every((t) => /\(checked on disk\b/.test(extractToolResultText(t.result))));
-      outputsVerified = !webBuildUnverified && !webChecksOpen && (lastWrite < 0 ? lastLook >= 0 || placesSeen : (coreChecksPass || lastLook > lastWrite));
+      // "Checked" falls when something is known to be wrong, or when nothing at all was done; not because no tool was named for it.
+      const worked = lastLook >= 0 || placesSeen || coreChecksPass;
+      const wrong = [...outputChecks.entries()].some(([file, c]) => !fs.existsSync(file) || c.syntaxOk === false || c.ungrounded.length > 0 || Boolean(c.importProblems?.length));
+      outputsVerified = !webBuildUnverified && !wrong && worked;
       for (const [file, c] of outputChecks) {
         if (!fs.existsSync(file) || (c.syntaxOk !== false && c.ungrounded.length === 0 && !(c.importProblems?.length))) continue;
         const name = workspaceRelative(file) ?? path.basename(file);

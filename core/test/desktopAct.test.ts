@@ -46,21 +46,24 @@ describe('desktop_act leaves the person\'s windows as they are (Qwen4 run v3b)',
     expect(scripts).toHaveLength(0);
   });
 
-  // Owner directive 2026-12-15 (CU-1): desktop_act targets any window by title, so it only reads. Evaluation T09/T13 sent
-  // SendKeys such as "% m" and "{LEFT 2500}" through it.
-  it('CU-1: never clicks, types, sets text or presses keys; refused before any card; reading still works', async () => {
+  // 15 December 2026: a test pressed File > Exit in the owner's Notepad. 25 December: working in their windows is allowed, closing them is not.
+  it('works in an open window, and refuses what closes it or throws work away before any card', async () => {
     const scripts: string[] = [];
-    const adapter = adapterWith('Read 3 controls', scripts);
-    for (const args of [{ action: 'click', window: 'Save As', element: 'Close' }, { action: 'click', window: 'Untitled - Notepad', element: "Don't save" }, { action: 'type', window: 'Notepad', text: 'hi' },
-      { action: 'set_text', window: 'Notepad', text: 'x' }, { action: 'key', window: 'Notepad', text: '%{F4}' }, { action: 'key', window: 'Notepad', text: '^q' }, { action: 'key', window: 'Notepad', text: '^v' }, { action: 'key', window: 'Notepad', text: '^+w' }]) {
+    const adapter = adapterWith('done', scripts);
+    for (const args of [{ action: 'click', window: 'Save As', element: 'Close' }, { action: 'click', window: 'Untitled - Notepad', element: "Don't save" }, { action: 'key', window: 'Notepad', text: '%{F4}' }, { action: 'key', window: 'Notepad', text: '^q' }, { action: 'key', window: 'Notepad', text: '^v' }, { action: 'key', window: 'Notepad', text: '^+w' }]) {
       const r = await adapter.run({ name: 'desktop_act', arguments: args }, { cwd: '.' } as never);
-      expect(r.status, JSON.stringify(args)).toBe('failed');
-      expect(adapter.precheck!('desktop_act', args), JSON.stringify(args)).toMatch(/only reads windows/);
+      expect(r.resultCategory, JSON.stringify(args)).toBe('desktop_act_never');
+      expect(adapter.precheck!('desktop_act', args), JSON.stringify(args)).toMatch(/^NOT DONE/);
     }
     expect(scripts).toHaveLength(0);
-    expect(adapter.precheck!('desktop_act', { action: 'read', window: 'Notepad' })).toBeNull();
-    expect((await adapter.run({ name: 'desktop_act', arguments: { action: 'read', window: 'Notepad' } }, { cwd: '.' } as never)).status).toBe('succeeded');
-    expect(scripts).toHaveLength(1);
+    for (const args of [{ action: 'click', window: 'Notepad', element: 'Bold' }, { action: 'type', window: 'Notepad', text: 'hi' }, { action: 'set_text', window: 'Notepad', element: 'Name', text: 'x' }, { action: 'key', window: 'Notepad', text: '^s' }, { action: 'read', window: 'Notepad' }]) {
+      expect(adapter.precheck!('desktop_act', args), JSON.stringify(args)).toBeNull();
+      expect((await adapter.run({ name: 'desktop_act', arguments: args }, { cwd: '.' } as never)).status).toBe('succeeded');
+    }
+    expect(scripts).toHaveLength(5);
+    // What a click would really hit is checked in the window as well, before it is clicked.
+    expect(scripts[0].indexOf("-match ('(?i)' + $Never)")).toBeGreaterThan(0);
+    expect(scripts[0].indexOf("-match ('(?i)' + $Never)")).toBeLessThan(scripts[0].indexOf('$p.Invoke()'));
   });
 
   // Build 326 (computer-use audit 2026-12-16, defect 10): a read took the user's window to the front and restored it.
@@ -70,10 +73,10 @@ describe('desktop_act leaves the person\'s windows as they are (Qwen4 run v3b)',
     await adapter.run({ name: 'desktop_act', arguments: { action: 'read', window: 'Notepad' } }, { cwd: '.' } as never);
     const script = scripts[0];
     expect(script).toContain("$Action = 'read'");
-    const calls = script.split('\n').filter((l) => /\]::(?:ShowWindow|SetForegroundWindow)\(/.test(l));
+    const calls = script.split('\n').filter((l) => /\]::(?:ShowWindow|Front)\(/.test(l));
     // Both calls exist (other actions would use them), and each one is guarded so that it is skipped when the action is read.
     expect(calls.length).toBe(2);
-    for (const l of calls) expect(l.trimStart(), l).toMatch(/^if \(\$Action -ne 'read'\) \{ \[void\]\[KkdInput\]::/);
+    for (const l of calls) expect(l.trimStart(), l).toMatch(/^if \(\$Action -ne 'read'(?: -and \[KkdInput\]::IsIconic\(\$handle\))?\) \{ (?:\[void\])?\[KkdInput\]::/);
     // A minimized window is reported, not restored.
     expect(script).toMatch(/WindowVisualState -eq \[System\.Windows\.Automation\.WindowVisualState\]::Minimized/);
   });

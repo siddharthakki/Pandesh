@@ -612,9 +612,9 @@ describe('the workbench: the words of a picture choose no tools (24 December 202
   const on = (requestText: string, folderOpen = true) => selectChatTools(NAMES, { requestText, capabilities: caps, folderOpen }).offered;
   it('a page to be drawn: the file tools and the page check, no weather for its snow and no browser', () => {
     const o = on('make me storm.html: an animated picture of a lighthouse in a storm with rain and snow, plain javascript, no internet');
-    for (const t of ['write_file', 'read_file', 'run_checks', 'verify_web_artifact', 'inspect_page', 'request_tools', 'update_plan']) expect(o.has(t), t).toBe(true);
-    for (const t of ['get_weather', 'browser_goto', 'image_generate', 'blender_run', 'web_research', 'list_printers', 'open_app']) expect(o.has(t), t).toBe(false);
-    expect(o.size).toBeLessThan(18);
+    for (const t of ['write_file', 'read_file', 'run_checks', 'verify_web_artifact', 'inspect_page', 'request_tools']) expect(o.has(t), t).toBe(true);
+    for (const t of ['get_weather', 'browser_goto', 'image_generate', 'blender_run', 'web_research', 'list_printers', 'open_app', 'update_plan', 'move_file']) expect(o.has(t), t).toBe(false);
+    expect(o.size).toBeLessThanOrEqual(10);
   });
   it('something for Blender or the 3D printer gets Blender, and no page check', () => {
     for (const t of ['use blender to make a panda on the moon, save it as moon.blend and moon.png', 'make me a cookie cutter as star.stl']) { const o = on(t); expect(o.has('blender_run'), t).toBe(true); expect(o.has('write_file')).toBe(true); expect(o.has('verify_web_artifact')).toBe(false); }

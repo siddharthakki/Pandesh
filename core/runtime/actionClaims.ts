@@ -584,6 +584,8 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
   if (withheld.length === 0) return { text: message, withheld };
   if (withheld.every((w) => w.putRight)) return { text: out.join('\n'), withheld };
   const performed = succeededTools.length > 0 ? `Tools that actually succeeded this turn: ${[...new Set(succeededTools.map((t) => t.replace(/:unchanged$/, ' (the file already had this text)')))].join(', ')}.` : 'No tool ran this turn.';
+  // A claim about checking says nothing about the work: no word of "not performed" under work that is there.
+  if (withheld.every((w) => w.putRight || ABOUT_CHECKING.has(w.kind))) return { text: out.join('\n'), withheld };
   // Re-run T6c: "so nothing changed" was false when other tools had really changed things.
   const consequence = succeededTools.some((t) => !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate)$|^memory_recall$|^(?:read|list|get|search)_/.test(t))
     ? 'that action did not happen (the tools listed below did run)'

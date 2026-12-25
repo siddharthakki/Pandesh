@@ -8,6 +8,7 @@
  * for the lack of a GPU. And a PC without InferenceLab at all (no status command) is reported as `notInstalled`, which the
  * chat path treats as "nothing to gate on", never as a reason to block.
  */
+import { PS_APOSTROPHES } from '../psQuote';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { findIntegrationHome } from '../../shared/localIntegrations';
@@ -62,7 +63,7 @@ export type RunScript = (script: string, timeoutMs: number) => Promise<{ code: n
  * the fixed default or the host's env override, never model input; no execution-policy override is passed.
  */
 export const runPowerShellScript: RunScript = async (script, timeoutMs) => {
-  const r = await runSanctionedPowerShell(`& '${script.replace(/'/g, "''")}'`, { timeoutMs, maxOutputChars: 512_000 });
+  const r = await runSanctionedPowerShell(`& '${script.replace(PS_APOSTROPHES, '$&$&')}'`, { timeoutMs, maxOutputChars: 512_000 });
   const timedOut = r.exitCode === null && /\[timed out after \d+ms\]/.test(r.output);
   return { code: r.exitCode, stdout: r.output, timedOut };
 };

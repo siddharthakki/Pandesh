@@ -129,6 +129,19 @@ function kdkIsPressed(el) {
 function kdkNorm(value) {
   return String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
 }
+// "Cuckoo" is the button that says "🐦 Cuckoo": without its picture signs, and only when nothing says exactly that (match of 25 December 2026).
+function kdkPlain(value) {
+  return kdkNorm(value).replace(/[^\\p{L}\\p{N}]+/gu, ' ').trim();
+}
+// A drawn thing (an SVG element) has no click() of its own; a person clicks it all the same.
+function kdkClick(el) {
+  if (typeof el.click === 'function') { el.click(); return; }
+  const r = el.getBoundingClientRect();
+  const at = { bubbles: true, cancelable: true, view: window, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 };
+  ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (type) {
+    el.dispatchEvent(new (type.indexOf('pointer') === 0 && window.PointerEvent ? PointerEvent : MouseEvent)(type, at));
+  });
+}
 function kdkParseLocatorRef(ref) {
   if (typeof ref === 'string' && ref.charAt(0) === '{') {
     try { return JSON.parse(ref); } catch (err) { return { css: ref }; }
@@ -138,33 +151,36 @@ function kdkParseLocatorRef(ref) {
 function kdkFindByLocator(locator) {
   if (!locator) return null;
   if (locator.css) return document.querySelector(locator.css);
+  return kdkFindSaid(locator, kdkNorm) || kdkFindSaid(locator, function (v) { return kdkPlain(v) || kdkNorm(v); });
+}
+function kdkFindSaid(locator, kdkSame) {
   const candidates = Array.prototype.slice.call(document.querySelectorAll('body *'));
   if (locator.role && locator.name != null) {
     const wantedRole = kdkNorm(locator.role);
-    const wantedName = kdkNorm(locator.name);
+    const wantedName = kdkSame(locator.name);
     for (let i = 0; i < candidates.length; i += 1) {
       const el = candidates[i];
       if (kdkImplicitRole(el) !== wantedRole) continue;
-      if (kdkNorm(kdkAccessibleName(el)) === wantedName) return el;
+      if (kdkSame(kdkAccessibleName(el)) === wantedName) return el;
     }
     return null;
   }
   if (locator.label != null) {
-    const wanted = kdkNorm(locator.label);
+    const wanted = kdkSame(locator.label);
     for (let i = 0; i < candidates.length; i += 1) {
       const el = candidates[i];
       const tag = el.tagName;
       if (!/^(INPUT|TEXTAREA|SELECT|BUTTON)$/.test(tag) && !el.getAttribute('role')) continue;
-      if (kdkNorm(kdkAccessibleName(el)) === wanted) return el;
+      if (kdkSame(kdkAccessibleName(el)) === wanted) return el;
     }
     return null;
   }
   if (locator.text != null) {
-    const wanted = kdkNorm(locator.text);
+    const wanted = kdkSame(locator.text);
     const matches = [];
     for (let i = 0; i < candidates.length; i += 1) {
       const el = candidates[i];
-      if (kdkNorm(kdkVisibleText(el)) === wanted) matches.push(el);
+      if (kdkSame(kdkVisibleText(el)) === wanted) matches.push(el);
     }
     if (!matches.length) return null;
     matches.sort(function (a, b) {

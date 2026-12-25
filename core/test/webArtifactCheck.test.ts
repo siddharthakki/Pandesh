@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { formatWebArtifactReport, parseWebChecks, passesBuildCheck, reactionOf, stubSigns, unreadWebChecks, worksInOwnLook, type WebArtifactReport } from '../runtime/webArtifactCheck';
-import { buildNote, pageFinding, pageIsAtFault, type RunPage } from '../runtime/webCheckRounds';
+import { browserDidNotStart, formatWebArtifactReport, parseWebChecks, passesBuildCheck, reactionOf, stubSigns, unreadWebChecks, worksInOwnLook, type WebArtifactReport } from '../runtime/webArtifactCheck';
+import { buildNote, needsWork, pageFinding, pageIsAtFault, type RunPage } from '../runtime/webCheckRounds';
 import { BUILD_WEB_REQUEST } from '../runtime/makeIntent';
 import { groupsForText } from '../runtime/chatToolSelection';
 
@@ -43,9 +43,9 @@ describe('build checks for web pages and games (Build 255)', () => {
     expect(lifted[0].expect[1]).toEqual({ locator: { css: '#score' }, textExcludes: 'NaN' });
   });
 
-  it('a page with no behaviour check is NOT VERIFIED, and warnings do not decide the verdict', () => {
+  it('a page with no behaviour check opens without errors and is no failure, and warnings do not decide the verdict', () => {
     const base: WebArtifactReport = { file: 'snake.html', passed: false, loadErrors: [], externalBlocked: [], deadControls: ['Export'], quietControls: [], controlsTried: 3, keyboard: 'reacts', stubSigns: [], reaction: 'reacts', unreadChecks: 0, elements: [], checks: [], pageTextSample: '' };
-    expect(formatWebArtifactReport(base)).toMatch(/^NOT VERIFIED: snake\.html[\s\S]*Warning — controls that changed nothing[\s\S]*requested features themselves are NOT verified/);
+    expect(formatWebArtifactReport(base)).toMatch(/^OPENS WITHOUT ERRORS: snake\.html[\s\S]*Warning — controls that changed nothing[\s\S]*every requested feature works was not tried/);
     const failed = { ...base, loadErrors: ['uncaught error: ReferenceError: food is not defined (line 12)'] };
     expect(formatWebArtifactReport(failed)).toMatch(/^FAILED: snake\.html[\s\S]*food is not defined/);
   });
@@ -121,6 +121,9 @@ describe('a wrong check is repaired or judged; the work is not handed over for i
     expect(await pageIsAtFault(deps('CHECK'), 'x', run({ reaction: 'none', checks: [OK_CHECK] }))).toBe(true);
     expect(await pageIsAtFault(deps('CHECK'), 'x', { report: null, text: 'could not be run', checks: [] })).toBe(true);
     expect(await pageIsAtFault(deps('PAGE'), 'x', run({ unreadChecks: 2 }))).toBe(false);
+    // Match 8: a warning that "may be fine", and a browser of Pandesh's own that did not start, are nothing against the page.
+    expect(await pageIsAtFault(deps('PAGE'), 'x', run({ deadControls: ['Export'], checks: [] }))).toBe(false);
+    expect(await pageIsAtFault(deps('PAGE'), 'x', { report: null, text: '', checks: [], notRun: true })).toBe(false);
     expect(asked).toEqual([]);
   });
 
@@ -129,6 +132,10 @@ describe('a wrong check is repaired or judged; the work is not handed over for i
     expect(buildNote(open, false)).toMatch(/opens without errors and reacts to input\. Checked and right: "the title is there"\. Not checked: "X is set"/);
     expect(buildNote(open, false)).not.toMatch(/not working/);
     expect(buildNote(open, true)).toMatch(/not working yet/);
+    expect(buildNote(run({ deadControls: ['Export'], checks: [] }), false)).toMatch(/opens without errors and reacts to input\. Nothing visible happened on: "Export"\./);
+    const notRun = { file: 'a.html', report: null, text: '', checks: [], notRun: true as const };
+    expect(buildNote(notRun, false)).toMatch(/did not start, so a\.html is saved but was not tried/); expect(needsWork(notRun)).toBe(false);
+    expect(browserDidNotStart(new Error('browser debug port did not become ready: fetch failed'))).toBe(true); expect(browserDidNotStart(new Error('page evaluation failed'))).toBe(false);
     expect(buildNote(run({ passed: true, checks: [OK_CHECK] }), false)).toMatch(/^\*\*Checked by Pandesh \(ran it\):\*\* PASSED/);
   });
 });

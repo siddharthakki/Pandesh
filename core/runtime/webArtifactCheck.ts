@@ -17,6 +17,7 @@
 import * as fs from 'node:fs';
 import { brokenValues, READ_VALUES, type BrokenValue } from './pageValues';
 import { fitLine, READ_FIT } from './pageFit';
+import { coverLines, coversIn, READ_COVER } from './pageCover';
 import { READ_SCENE, SCENE_HOOK, sceneLine } from './pageScene';
 import { hardToReadLine, READ_TEXTS, unreadableTexts, type TextOnPage, type UnreadableText } from './pageContrast';
 import * as path from 'node:path';
@@ -88,6 +89,8 @@ export interface WebArtifactReport {
   misfits?: string[];
   /** Things of a 3D scene that can hardly be seen (pageScene.ts). */
   hidden?: string[];
+  /** Drawn figures that lie behind a box of text when it opens (pageCover.ts). */
+  behindBoxes?: string[];
   window?: { width: number; height: number };
   screenshotPath?: string;
   pageTextSample: string;
@@ -468,6 +471,7 @@ export async function checkWebArtifact(input: {
     const fit = async () => { const m = await evaluate(cdp, sessionId, READ_FIT).catch(() => []); return Array.isArray(m) ? m.map(String) : []; };
     const misfits = await fit();
     const hiddenThings = await evaluate(cdp, sessionId, READ_SCENE).then((m) => (Array.isArray(m) ? m.map(String) : [])).catch(() => [] as string[]);
+    const behindBoxes = coverLines([{ when: '', covers: coversIn(await evaluate(cdp, sessionId, READ_COVER).catch(() => null)) }]);
     const values = async () => (await evaluate(cdp, sessionId, READ_VALUES).catch(() => [])) as BrokenValue[];
     const valuesSeen = await values();
     const listens = await inputListeners(cdp, sessionId);
@@ -482,7 +486,7 @@ export async function checkWebArtifact(input: {
     const clickControl = async (c: { name: string; i: number }): Promise<boolean | null> => {
       phase = `after clicking "${c.name}"`;
       const before = await fingerprint(cdp, sessionId);
-      const clicked = await evaluate(cdp, sessionId, `(() => { const el = document.querySelector('[data-kdk-control="${c.i}"]'); if (!el || el.disabled) return false; el.click(); return true; })()`).catch(() => false);
+      const clicked = await evaluate(cdp, sessionId, `(() => { const el = document.querySelector('[data-kdk-control="${c.i}"]'); if (!el || el.disabled) return false; if (el.click) el.click(); else el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window })); return true; })()`).catch(() => false);
       if (!clicked) return null;
       let after = await settle(cdp, sessionId, 250);
       if (after === before) after = await settle(cdp, sessionId, 700);
@@ -593,6 +597,7 @@ export async function checkWebArtifact(input: {
       unreadable: unreadableTexts(textsSeen),
       misfits: misfits.slice(0, 8),
       ...(hiddenThings.length ? { hidden: hiddenThings } : {}),
+      ...(behindBoxes.length ? { behindBoxes } : {}),
       window: { width: Math.min(Math.max(Number(input.viewportWidth) || 1280, 320), 1920), height: Math.min(Math.max(Number(input.viewportHeight) || 800, 480), 1200) },
       brokenValues: brokenValues(valuesSeen),
       ...(screenshotPath ? { screenshotPath } : {}),
@@ -665,15 +670,26 @@ export function worksInOwnLook(r: WebArtifactReport): boolean {
   return !r.loadErrors.length && r.reaction === 'reacts' && !r.brokenValues?.length && !r.deadControls.length && !r.stubSigns.length;
 }
 
+/** Whether something is shown to be wrong with the page. That a feature was not tried is no failure (match 8: finished work was called "NOT DONE"). */
+export function pageFailed(r: WebArtifactReport): boolean {
+  return !r.passed && !(!r.loadErrors.length && !r.brokenValues?.length && r.reaction !== 'none' && (!r.checks.length || worksInOwnLook(r)));
+}
+
+/** Why Pandesh could not look at a page, when that says nothing about the page: its own browser did not come up. */
+export function browserDidNotStart(err: unknown): boolean {
+  return /debug port did not become ready|no host browser is available|\bspawn\b|ECONNREFUSED|EADDRINUSE/i.test(err instanceof Error ? err.message : String(err));
+}
+
 /** The report as the model and the user read it. */
 export function formatWebArtifactReport(r: WebArtifactReport): string {
-  const verdict = r.passed ? 'PASSED' : !r.loadErrors.length && !r.brokenValues?.length && r.reaction !== 'none' && (!r.checks.length || worksInOwnLook(r)) ? 'NOT VERIFIED' : 'FAILED';
+  const verdict = r.passed ? 'PASSED' : pageFailed(r) ? 'FAILED' : 'OPENS WITHOUT ERRORS';
   const lines: string[] = [`${verdict}: ${r.file} (opened and run in an isolated browser by Pandesh)`];
   lines.push(r.loadErrors.length ? `- Errors (each one fails the build): ${r.loadErrors.join(' | ')}` : '- No errors while loading or using it.');
   if (r.brokenValues?.length) lines.push(`- Shows a value that could not be worked out (this fails the build): ${r.brokenValues.map((v) => `${v.selector} shows "${v.text}"`).join('; ')}`);
   if (r.unreadable?.length) lines.push(hardToReadLine(r.unreadable));
   if (r.misfits?.length) lines.push(fitLine(r.misfits, r.window?.width ?? 1280, r.window?.height ?? 800));
   if (r.hidden?.length) lines.push(sceneLine(r.hidden));
+  if (r.behindBoxes?.length) lines.push(...r.behindBoxes.map((b) => `- Measured: ${b}.`));
   if (r.controlsTried) {
     lines.push(r.deadControls.length
       ? `- Warning — controls that changed nothing visible when clicked: ${r.deadControls.map((n) => `"${n}"`).join(', ')} (${r.controlsTried - r.deadControls.length - r.quietControls.length}/${r.controlsTried} did). Fine only if they act elsewhere (download, clipboard).`
@@ -691,7 +707,7 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
   if (r.unreadChecks) lines.push(`- ${r.unreadChecks} check(s) could not be read. A check is {name, steps: [{action, locator}], expect: [{locator, textIncludes}]}.`);
   if (!r.passed && r.elements.length && (r.unreadChecks || r.checks.some((c) => !c.passed))) lines.push(`- What a check can point to on this page (css): ${r.elements.join(' | ')}`);
   if (nothingToOperate(r)) lines.push('- A page to read: there is nothing on it to operate, so no behaviour was checked.');
-  else if (!r.checks.length && !r.unreadChecks) lines.push('- No behaviour checks were given: only the floor above was checked, so the requested features themselves are NOT verified.');
+  else if (!r.checks.length && !r.unreadChecks) lines.push('- No behaviour checks were given, so whether every requested feature works was not tried.');
   if (r.screenshotPath) lines.push(`- Screenshot: ${r.screenshotPath}`);
   return lines.join('\n');
 }

@@ -20,8 +20,11 @@ const PAGE = /\.(?:html?|svg)\b/i;
 const SOLID = /\.(?:blend|stl|3mf|glb|gltf|obj)\b|(?<!\p{L})blender(?!\p{L})/iu;
 /** A picture from a generator, a photo, or drawing by hand in a program: other tools do that. */
 const OTHER_WAY = /\b(?:comfy\s?ui|image studio|ai[- ](?:generated|image|picture)|photo-?realistic|photos?|stable diffusion)\b|\b(?:open|in|with|using)\s+(?:ms\s+|microsoft\s+)?paint\b/i;
-/** The person's own things or something to look up belong to it: then the words choose the tools as always. */
-const FROM_ELSEWHERE = /https?:\/\/|\b(?:look(?:ing)? up|search(?:ing)? (?:for|the)|google|download|from the (?:web|internet)|my (?:e-?mails?|inbox|calendar|contacts|tasks|notes|reminders|weather)|today'?s weather|weather (?:in|for|forecast)|send (?:it|this|them)|e-?mail (?:it|this|them) to|remind me|every (?:day|morning|week))\b/i;
+/**
+ * The person's own things or something to look up belong to it: then the words choose the tools as always. What somebody does in the finished
+ * work is no such wish: "a tiny ladybird hidden that one can search for" brought 86 tools and 94,000 characters (match of 25 December 2026).
+ */
+const FROM_ELSEWHERE = /https?:\/\/|\b(?:look(?:ing)? up|(?<!\b(?:can|could|may|must|has to|have to|one|you can|they|he|she|we|kids?|child(?:ren)?|player|reader)\s)search(?:ing)? (?:for|the)|google|download|from the (?:web|internet)|my (?:e-?mails?|inbox|calendar|contacts|tasks|notes|reminders|weather)|today'?s weather|weather (?:in|for|forecast)|send (?:it|this|them)|e-?mail (?:it|this|them) to|remind me|every (?:day|morning|week))\b/i;
 
 /**
  * Work on files the person names, in the folder that is open. What such a request tells about its files is no wish for a tool: "bank.csv is my
@@ -55,6 +58,8 @@ export function makesDrawing(request: string): boolean {
 }
 
 const ALWAYS = new Set(['request_tools', 'calculate', 'update_task_outcome', 'update_plan', 'list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'open_local_file', 'move_file', 'copy_file', 'delete_file', 'run_checks', 'command_status', 'command_stop']);
+/** For a page or a scene this is the whole table: ten tools at most, as at the program that drew best (match of 25 December 2026). */
+const MAKING = new Set(['request_tools', 'list_directory', 'read_file', 'write_file', 'open_local_file', 'run_checks', 'command_status', 'command_stop']);
 const FOR_PAGES = new Set(['verify_web_artifact', 'inspect_page']);
 /** Everything else can still be asked for with request_tools. */
-export const onWorkbench = (tool: string, bench: Workbench): boolean => ALWAYS.has(tool) || (bench.page && FOR_PAGES.has(tool)) || (bench.files === true && tool === 'request_search_permission') || (bench.solid && tool.startsWith('blender_'));
+export const onWorkbench = (tool: string, bench: Workbench): boolean => (bench.files ? ALWAYS : MAKING).has(tool) || (bench.page && FOR_PAGES.has(tool)) || (bench.files === true && tool === 'request_search_permission') || (bench.solid && tool.startsWith('blender_'));

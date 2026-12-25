@@ -11,17 +11,19 @@ import { askLoadedModel, type AnswerCheckDeps } from './answerDelivered';
 import { hardToReadIn } from './pageContrast';
 import { extractToolResultText } from './replyReading';
 import type { Call } from './turnFacts';
-import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks, worksInOwnLook, type WebArtifactReport } from './webArtifactCheck';
+import { browserDidNotStart, checkWebArtifact, formatWebArtifactReport, pageFailed, parseWebChecks, unreadWebChecks, worksInOwnLook, type WebArtifactReport } from './webArtifactCheck';
 
 /** A page that was run, or the reason why it could not be. */
-export interface RunPage { file?: string; text: string; report: WebArtifactReport | null; checks: unknown; /** The model ran it itself, and it passed. */ passed?: boolean }
+export interface RunPage { file?: string; text: string; report: WebArtifactReport | null; checks: unknown; /** The model ran it itself, and it passed. */ passed?: boolean; /** Pandesh's own browser did not come up: nothing is known about the page. */ notRun?: true }
 export const passes = (p: RunPage): boolean => p.passed ?? p.report?.passed === true;
+/** Something is there that the model can put right. */
+export const needsWork = (p: RunPage): boolean => !passes(p) && !p.notRun;
 
 const onlyChecksOpen = (p: RunPage): boolean => Boolean(p.report && !p.report.passed && worksInOwnLook(p.report));
 
 /** What the model reads about pages that do not pass (turnEndGate.ts puts it in its message). */
 export function pageFinding(pages: RunPage[]): string {
-  const open = pages.filter((p) => !passes(p));
+  const open = pages.filter(needsWork);
   const seen = `Pandesh opened and ran what you built:\n${open.map((p) => p.text).join('\n\n')}\n`;
   const again = 'call verify_web_artifact again with behaviour checks for EVERY feature the user asked for, using known answers';
   if (open.length && open.every(onlyChecksOpen)) {
@@ -55,7 +57,7 @@ export class PageLooks {
       const mine = this.ran.get(file);
       if (last && last.i > lastWrite) {
         if (mine && (last.t.args as { initiatedBy?: string }).initiatedBy === 'core_build_check') { out.push(mine); continue; }
-        if (last.t.status === 'completed' && !(last.t.result as { isError?: boolean } | undefined)?.isError) {
+        if (last.t.status === 'completed' && !(last.t.result as { isError?: boolean } | undefined)?.isError && !/^OPENS WITHOUT ERRORS\b/.test(extractToolResultText(last.t.result))) {
           this.ran.delete(file);
           out.push({ file: rel, text: extractToolResultText(last.t.result), report: null, checks: null, passed: true });
           continue;
@@ -68,9 +70,12 @@ export class PageLooks {
         const report = await (this.deps.run ?? checkWebArtifact)({ workspaceRoot: root, relativePath: rel, checks: parseWebChecks(checks), unreadChecks: unreadWebChecks(checks), signal });
         page = { file: rel, text: formatWebArtifactReport(report), report, checks };
       } catch (err) {
-        page = { file: rel, text: `NOT VERIFIED: ${rel} could not be run (${(err instanceof Error ? err.message : String(err)).slice(0, 200)})`, report: null, checks };
+        const why = (err instanceof Error ? err.message : String(err)).slice(0, 200);
+        page = browserDidNotStart(err) ? { file: rel, text: `NOT LOOKED AT: Pandesh's own browser did not start (${why}). This says nothing about ${rel}.`, report: null, checks, notRun: true }
+          : { file: rel, text: `FAILED: ${rel} could not be run (${why})`, report: null, checks };
       }
-      calls.push({ tool: 'verify_web_artifact', args: { path: rel, checks, initiatedBy: 'core_build_check' }, result: { content: [{ type: 'text', text: page.text }], isError: !passes(page) }, status: passes(page) ? 'completed' : 'failed' });
+      const wrong = !passes(page) && !page.notRun && (!page.report || pageFailed(page.report));
+      calls.push({ tool: 'verify_web_artifact', args: { path: rel, checks, initiatedBy: 'core_build_check' }, result: { content: [{ type: 'text', text: page.text }], isError: wrong }, status: wrong ? 'failed' : 'completed' });
       this.deps.record({ file: rel, passed: passes(page) });
       this.ran.set(file, page);
       out.push(page);
@@ -83,6 +88,7 @@ const JUDGE = 'You compare one automatic check with the page it was run on. Answ
 
 /** Whether the page does not do what was asked for. Only a clear "PAGE" counts against a page that works in Pandesh's own look. */
 export async function pageIsAtFault(deps: AnswerCheckDeps, request: string, page: RunPage): Promise<boolean> {
+  if (page.notRun || (page.report && !pageFailed(page.report) && !page.report.checks.some((c) => !c.passed))) return false;
   if (!onlyChecksOpen(page)) return true;
   const failed = page.report!.checks.filter((c) => !c.passed);
   // No check that could be read: nothing speaks against the page.
@@ -97,8 +103,9 @@ export async function pageIsAtFault(deps: AnswerCheckDeps, request: string, page
 /** The line under the answer. A page that works is not called broken because a check was. */
 export function buildNote(page: RunPage, atFault: boolean): string {
   if (passes(page)) return `**Checked by Pandesh (ran it):** ${page.text}`;
+  if (page.notRun) return `**Not looked at by Pandesh:** its own browser did not start, so ${page.file ?? 'the page'} is saved but was not tried. Please open it yourself.`;
   if (atFault || !page.report) return `**Checked by Pandesh (ran it) — not working yet:** ${page.text}`;
   const open = page.report.checks.filter((c) => !c.passed).map((c) => `"${c.name}"`);
   const proved = page.report.checks.filter((c) => c.passed).map((c) => `"${c.name}"`);
-  return `**Checked by Pandesh (ran it):** ${page.report.file} opens without errors and reacts to input.${proved.length ? ` Checked and right: ${proved.join(', ')}.` : ''} Not checked: ${open.length ? `${open.join(', ')} (the check did not fit the page)` : 'whether every feature you asked for is there'}. Please try that yourself.`;
+  return `**Checked by Pandesh (ran it):** ${page.report.file} opens without errors${page.report.reaction === 'reacts' ? ' and reacts to input' : ''}.${page.report.deadControls.length ? ` Nothing visible happened on: ${page.report.deadControls.map((n) => `"${n}"`).join(', ')}.` : ''}${proved.length ? ` Checked and right: ${proved.join(', ')}.` : ''} Not checked: ${open.length ? `${open.join(', ')} (the check did not fit the page)` : 'whether every feature you asked for is there'}. Please try that yourself.`;
 }
