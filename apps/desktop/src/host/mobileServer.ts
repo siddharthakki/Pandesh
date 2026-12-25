@@ -1,6 +1,7 @@
 import * as http from 'node:http';
 import * as path from 'node:path';
-import type { DesktopSession } from './desktopSession';
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_TURN } from '../../../../core/shared/wireTypes';
+import type { DesktopSession, StagedForSend } from './desktopSession';
 import type { DesktopActivityEvent, MobileAccessMode, MobilePairingView } from '../ipc';
 import { PairingStore, formatPairingCode, type PairedDevice } from './mobilePairing';
 import { DEFAULT_PAIR_LIMITS, PairAttemptLimiter, type PairLimits } from './mobileRateLimit';
@@ -100,6 +101,9 @@ export function parseMobileAccess(value: unknown): MobileAccessMode {
 
 const COOKIE = 'kkd_session';
 const SESSION_COOKIE_MAX_AGE_S = 90 * 24 * 60 * 60;
+/** How long a file waits for its message, and how many may wait. */
+const PHONE_FILE_MS = 60 * 60_000;
+const MAX_PHONE_FILES = 15;
 const MAX_JSON_BYTES = 64 * 1024;
 /** 45 s of 16 kHz 16-bit mono is 1.4 MB; a 48 kHz float recording of the same length is under 9 MB. */
 const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
@@ -576,6 +580,8 @@ export class MobileServer {
     const outcome = run();
     if (id) {
       this.submissions.set(id, { at: t, outcome });
+      // Not sent is not done: "Try again" with the same id gave the old error back for ever (25 Dec 2026). A sent one is never sent twice.
+      void outcome.then((o) => { if (!o.ok && this.submissions.get(id)?.outcome === outcome) this.submissions.delete(id); });
       while (this.submissions.size > MAX_SUBMISSIONS) {
         const oldest = this.submissions.keys().next().value;
         if (oldest === undefined) break;
@@ -585,9 +591,29 @@ export class MobileServer {
     return outcome;
   }
 
-  private async runSubmit(text: string, voiceTurnId: string | undefined, workerId: string | undefined): Promise<SubmitOutcome> {
+  /** Files the phone has sent up for its next message. Never in the PC's composer; gone after an hour or when they are taken away. */
+  private readonly phoneFiles = new Map<string, { file: StagedForSend; at: number }>();
+  private dropPhoneFiles(ids: readonly string[]): void {
+    const gone = ids.flatMap((id) => { const f = this.phoneFiles.get(id); this.phoneFiles.delete(id); return f ? [f.file] : []; });
+    if (gone.length) { try { this.session.releaseOwnedAttachments(gone); } catch { /* the staging folder is emptied at the next start */ } }
+  }
+
+  private async runSubmit(text: string, voiceTurnId: string | undefined, workerId: string | undefined, fileIds: readonly string[] = []): Promise<SubmitOutcome> {
     try {
       const session = this.session as DesktopSession & { isBusy?: () => boolean };
+      if (fileIds.length) {
+        const files = fileIds.map((id) => this.phoneFiles.get(id)?.file);
+        if (files.some((f) => !f)) return { ok: false, status: 409, error: 'A file is no longer on the PC. Attach it again.' };
+        const staged = files as StagedForSend[]; const busy = typeof session.isBusy === 'function' && session.isBusy();
+        const sending = this.session.submitTask(text, workerId, voiceTurnId, 'mobile', staged);
+        // Behind a running task it waits with its files; the phone is told so at once.
+        if (busy) {
+          sending.then(() => this.dropPhoneFiles(fileIds), (err) => { this.log(`[MOBILE] queued message with files was not sent: ${err instanceof Error ? err.message : String(err)}`); });
+          return { ok: true, routed: 'queued' };
+        }
+        const result = await sending; this.dropPhoneFiles(fileIds);
+        return { ok: true, ...result };
+      }
       // Same as the desktop composer: while work runs, Stop wording stops it and anything else steers it, is answered
       // alongside it, or waits in Core's durable queue. The phone gets an answer at once instead of hanging.
       if (typeof session.isBusy === 'function' && session.isBusy() && typeof session.sendWhileRunning === 'function') {
@@ -864,10 +890,32 @@ export class MobileServer {
       return;
     }
 
+    // A photo or file for the next message of this phone. The bytes stay on the PC; nothing starts before the message is sent.
+    if (pathname === '/api/attachment' && req.method === 'POST') {
+      if (!hasContentType(req, 'application/octet-stream')) throw new HttpError(415, 'Send the file as application/octet-stream.');
+      const now = Date.now();
+      this.dropPhoneFiles([...this.phoneFiles].filter(([, f]) => now - f.at > PHONE_FILE_MS).map(([id]) => id));
+      if (this.phoneFiles.size >= MAX_PHONE_FILES) throw new HttpError(429, 'Too many files are waiting. Send or remove some first.');
+      let name = 'file'; try { name = decodeURIComponent(String(req.headers['x-file-name'] ?? '')).slice(0, 200) || 'file'; } catch { /* the plain name is enough */ }
+      const bytes = await this.readBody(req, MAX_ATTACHMENT_BYTES);
+      try {
+        const file = this.session.stageAttachmentBytesOwned(name, bytes);
+        this.phoneFiles.set(file.id, { file, at: now });
+        this.json(res, 200, { ok: true, id: file.id, name: file.name, kind: file.kind, byteSize: file.byteSize });
+      } catch (err) { this.json(res, 422, { ok: false, error: err instanceof Error ? err.message : String(err) }); }
+      return;
+    }
+    if (pathname === '/api/attachment/remove' && req.method === 'POST') {
+      const body = await this.readJson(req); this.dropPhoneFiles([String(body.id ?? '')]);
+      this.json(res, 200, { ok: true });
+      return;
+    }
+
     // Submit Task / Message
     if ((pathname === '/api/submit' || pathname === '/api/messages') && req.method === 'POST') {
       const body = await this.readJson(req);
-      const text = String(body.message || body.text || '').trim();
+      const files = Array.isArray(body.files) ? body.files.filter((id: unknown): id is string => typeof id === 'string').slice(0, MAX_ATTACHMENTS_PER_TURN) : [];
+      const text = String(body.message || body.text || '').trim() || (files.length ? 'Have a look at what I attached.' : '');
       if (!text) {
         this.json(res, 400, { ok: false, error: 'Message text is required' });
         return;
@@ -882,7 +930,7 @@ export class MobileServer {
         : null;
       const voiceTurnId = typeof body.voiceTurnId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.voiceTurnId) ? body.voiceTurnId : undefined;
       const workerId = body.worker ? String(body.worker).trim() : undefined;
-      const outcome = await this.submitOnce(clientMessageId, () => this.runSubmit(text, voiceTurnId, workerId));
+      const outcome = await this.submitOnce(clientMessageId, () => this.runSubmit(text, voiceTurnId, workerId, files));
       this.log('[MOBILE] result delivered');
       this.scheduleState();
       if (outcome.ok) this.json(res, 200, outcome);

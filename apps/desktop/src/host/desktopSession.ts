@@ -296,7 +296,7 @@ interface ActiveTurn {
 }
 
 /** A staged attachment handed to one send (host-private path included). */
-type StagedForSend = StagedAttachmentView & { filePath: string };
+export type StagedForSend = StagedAttachmentView & { filePath: string };
 
 interface MediaPlan {
   toolName: MediaTool;
@@ -2962,6 +2962,10 @@ export class DesktopSession {
   /** A file for one caller's own send, never in the shared composer list (see AttachmentStaging.stageFileOwned). */
   stageAttachmentFileOwned(sourcePath: string): StagedForSend {
     return this.attachmentStaging.stageFileOwned(sourcePath);
+  }
+
+  stageAttachmentBytesOwned(name: string, bytes: Uint8Array): StagedForSend {
+    return this.attachmentStaging.stageBytesOwned(name, bytes);
   }
 
   /** A message that waits for another chat's task takes its files along, so no other window's message can carry them off. */

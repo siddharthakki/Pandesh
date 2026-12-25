@@ -213,6 +213,7 @@ import { PUBLIC_WEB_CATEGORY, searchWordsThatAsk } from '../domain/publicWebRead
 import { publicWebFacts } from './turnWebFacts';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
+import { guideFor } from './ownGuide';
 import { FROM_THE_PHONE, buildPromptLine, installedBuildIdentity, pairedPhoneCount } from './ownFacts';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
 import { briefForOfferedTools } from './capabilityBrief';
@@ -8108,6 +8109,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     addTurnFact(spokenSection);
     addTurnFact(phoneSection);
+    // A question about using Pandesh gets the true places, not a menu made up by the model (ownGuide.ts).
+    if (!agentScope || agentScope.agentId === 'chief') addTurnFact(guideFor(String(ctx.currentMessage ?? '')) ?? '');
     if (internetOff) addTurnFact(INTERNET_OFF_FACT);
     addTurnFact(personaSection);
 

@@ -535,6 +535,7 @@
           : failed ? item.error || 'Not sent.'
             : item.note || '';
       var el = h('div', { class: 'msg msg-user' + (failed ? ' failed' : '') }, h('div', { class: 'bubble', text: item.text }));
+      if (item.files && item.files.length) el.prepend(h('div', { class: 'msg-files', text: item.files.map(function (f) { return f.name; }).join(', ') }));
       if (note) el.append(h('div', { class: 'msg-note' + (failed ? ' error' : ''), text: note }));
       if (failed) {
         el.append(h('div', { class: 'msg-actions' },
@@ -695,6 +696,7 @@
   // Sending (each message has an id; a retry with the same id is never run twice by the PC)
 
   var input = $('input');
+  var Files = []; // picked for the next message
   var coarse = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
 
   function autoGrow() {
@@ -703,8 +705,82 @@
   }
 
   function updateSend() {
-    $('send-btn').disabled = !input.value.trim();
+    var waiting = Files.some(function (f) { return f.state === 'sending'; });
+    var ready = Files.some(function (f) { return f.state === 'ready'; });
+    $('send-btn').disabled = waiting || !(input.value.trim() || ready);
   }
+
+  // ------------------------------------------------------------------------------------------------------------
+  // Photos and files. Each goes up to the PC when it is picked; the message then names them. A photo is made smaller here first:
+  // that is faster on the road, and the place where it was taken does not travel with it.
+
+  var MAX_FILES = 5, MAX_BYTES = 10 * 1024 * 1024, PHOTO_SIDE = 2400;
+
+  function renderFiles() {
+    var box = $('files');
+    box.replaceChildren();
+    Files.forEach(function (f) {
+      var li = h('li', { 'data-state': f.state });
+      if (f.preview) li.append(h('img', { src: f.preview, alt: '' }));
+      li.append(h('span', { class: 'file-name', text: f.state === 'sending' ? 'Sending ' + f.name : f.name }));
+      li.append(h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Remove ' + f.name, text: '✕', onclick: function () { removeFile(f); } }));
+      box.append(li);
+    });
+    box.hidden = !Files.length;
+    updateSend();
+  }
+
+  function removeFile(f) {
+    Files = Files.filter(function (x) { return x !== f; });
+    if (f.preview) URL.revokeObjectURL(f.preview);
+    if (f.id) api('/api/attachment/remove', { method: 'POST', json: { id: f.id } }).catch(function () { /* it goes by itself after an hour */ });
+    renderFiles();
+  }
+
+  function smallerPhoto(file) {
+    if (!/^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type) || typeof createImageBitmap !== 'function') return Promise.resolve(file);
+    return createImageBitmap(file, { imageOrientation: 'from-image' }).then(function (bmp) {
+      var k = Math.min(1, PHOTO_SIDE / Math.max(bmp.width, bmp.height));
+      // A small PNG is a screenshot: its letters stay sharp.
+      if (k === 1 && file.type === 'image/png' && file.size < 3 * 1024 * 1024) return file;
+      var c = document.createElement('canvas');
+      c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      return new Promise(function (done) { c.toBlob(function (b) { done(b || file); }, 'image/jpeg', 0.88); });
+    }).catch(function () { return file; });
+  }
+
+  /** What could not be attached is said above the message box; a chip for it would sit out of sight. */
+  function notAttached(f, why) {
+    Files = Files.filter(function (x) { return x !== f; });
+    if (f.preview) URL.revokeObjectURL(f.preview);
+    renderFiles();
+    setComposerNote(why, true);
+  }
+
+  function addFiles(list) {
+    setComposerNote('');
+    Array.prototype.slice.call(list).forEach(function (file) {
+      if (Files.length >= MAX_FILES) { setComposerNote('Up to ' + MAX_FILES + ' files go with one message.', true); return; }
+      var f = { name: file.name || 'photo.jpg', state: 'sending', id: null, preview: /^image\//.test(file.type) ? URL.createObjectURL(file) : null };
+      Files.push(f);
+      smallerPhoto(file).then(function (blob) {
+        if (blob !== file) f.name = f.name.replace(/\.[^.]*$/, '') + '.jpg';
+        if (blob.size > MAX_BYTES) { notAttached(f, f.name + ' is larger than 10 MB.'); return; }
+        return api('/api/attachment', { method: 'POST', body: blob, type: 'application/octet-stream', headers: { 'X-File-Name': encodeURIComponent(f.name) }, timeout: 180000 }).then(function (r) {
+          if (r.status === 401) { lostPairing(); return; }
+          if (r.ok && r.data && r.data.id) { f.id = r.data.id; f.name = r.data.name || f.name; f.state = 'ready'; } else { notAttached(f, (r.data && r.data.error) || f.name + ' was not attached (' + r.status + ').'); return; }
+          if (Files.indexOf(f) < 0 && f.id) { api('/api/attachment/remove', { method: 'POST', json: { id: f.id } }).catch(function () { /* see above */ }); }
+          renderFiles();
+        });
+      }).catch(function () { notAttached(f, f.name + ' was not attached: your PC could not be reached.'); });
+    });
+    renderFiles();
+  }
+
+  $('attach-btn').addEventListener('click', function () { $('file-input').click(); });
+  $('file-input').addEventListener('change', function () { addFiles(this.files); this.value = ''; });
+  input.addEventListener('paste', function (e) { var fl = e.clipboardData && e.clipboardData.files; if (fl && fl.length) { e.preventDefault(); addFiles(fl); } });
 
   function setComposerNote(text, isError) {
     var note = $('composer-note');
@@ -726,21 +802,26 @@
   $('composer').addEventListener('submit', function (e) { e.preventDefault(); submitComposer(); });
 
   function submitComposer() {
-    var text = input.value.trim();
+    if ($('send-btn').disabled) return;
+    var ready = Files.filter(function (f) { return f.state === 'ready'; });
+    var text = input.value.trim() || (ready.length ? 'Have a look at what I attached.' : '');
     if (!text) return;
+    ready.forEach(function (f) { if (f.preview) URL.revokeObjectURL(f.preview); });
+    Files = [];
+    renderFiles();
     var voiceTurnId = S.reviewTurn && S.reviewTurn.text === text ? S.reviewTurn.id : null;
     S.reviewTurn = null;
     setComposerNote('');
     input.value = '';
     autoGrow();
     updateSend();
-    sendText(text, voiceTurnId);
+    sendText(text, voiceTurnId, ready);
   }
 
-  function sendText(text, voiceTurnId) {
+  function sendText(text, voiceTurnId, files) {
     var known = new Set();
     S.messages.forEach(function (m) { if (m && m.role === 'user') known.add(m.id); });
-    var item = { id: newId(), text: text, at: Date.now(), status: 'sending', voiceTurnId: voiceTurnId || null, knownIds: known, note: '', error: '' };
+    var item = { id: newId(), text: text, at: Date.now(), status: 'sending', voiceTurnId: voiceTurnId || null, files: (files || []).map(function (f) { return { id: f.id, name: f.name }; }), knownIds: known, note: '', error: '' };
     S.outbox.push(item);
     pinned = true;
     renderOutbox();
@@ -752,7 +833,7 @@
   function deliver(item, attempt) {
     item.status = attempt ? 'retrying' : 'sending';
     renderOutbox();
-    api('/api/submit', { method: 'POST', json: { message: item.text, clientMessageId: item.id, voiceTurnId: item.voiceTurnId || undefined }, timeout: 45000 }).then(function (r) {
+    api('/api/submit', { method: 'POST', json: { message: item.text, clientMessageId: item.id, voiceTurnId: item.voiceTurnId || undefined, files: item.files && item.files.length ? item.files.map(function (f) { return f.id; }) : undefined }, timeout: 45000 }).then(function (r) {
       if (r.status === 401) { lostPairing(); return; }
       if (r.ok && r.data && r.data.ok !== false) {
         item.status = 'sent';
