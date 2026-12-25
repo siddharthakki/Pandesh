@@ -67,6 +67,12 @@ describe.skipIf(!live)('build checks in a real browser', () => {
     expect(r.checks[0].passed).toBe(false);
   }, 60_000);
 
+  it('checks written as steps that follow each other: the second is tried after the first, and a button that does not go back still fails', async () => {
+    const checks = () => parseWebChecks([{ name: 'evening', steps: [{ action: 'click', selector: '#b' }], expect: [{ textIncludes: 'Make it day' }] }, { name: 'back to day', steps: [{ action: 'click', selector: '#b' }], expect: [{ textIncludes: 'Make it evening' }] }]);
+    const html = (next: string) => `<!doctype html><button id="b">Make it evening</button><script>let e = false; b.onclick = () => { e = ${next}; b.textContent = e ? 'Make it day' : 'Make it evening'; };</script>`;
+    expect((await checkWebArtifact({ workspaceRoot: ws, relativePath: page('toggle.html', html('!e')), checks: checks() })).checks.map((c) => c.passed)).toEqual([true, true]);
+    expect((await checkWebArtifact({ workspaceRoot: ws, relativePath: page('stuck.html', html('true')), checks: checks() })).checks.map((c) => c.passed)).toEqual([true, false]);
+  }, 90_000);
   it('a fake solver fails a check that scrambles from a different state (the Rubik case)', async () => {
     // The "solver" replays the recorded scramble backwards, so a state reached by manual moves is never solved.
     const file = page('cube.html', `<!doctype html><html><body>

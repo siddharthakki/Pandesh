@@ -282,13 +282,16 @@ export function assembleVideo(ffmpeg: string, render: NonNullable<WorkerResult['
 export function checkRun(ops: Op[], run: WorkerResult, saved: SceneInfo | null, extra: { reimports: Record<string, SceneInfo | string>; videos: Record<string, number | string> }): Check[] {
   const checks: Check[] = [];
   const objs = new Map((saved?.objects ?? []).map((o) => [o.name, o]));
-  const deleted = new Set(ops.filter((o) => o.op === 'delete').map((o) => String(o.object)));
+  // Deleted and made again under its name, in one go, it is there and not gone (ramen shop of 25 December 2026: thirteen false alarms).
+  const last = new Map<string, 'made' | 'deleted'>();
+  for (const o of ops) { if (o.op === 'delete') last.set(String(o.object), 'deleted'); else if ((o.op === 'add_object' || o.op === 'duplicate') && o.name) last.set(String(o.name), 'made'); }
+  const deleted = new Set([...last].filter(([, what]) => what === 'deleted').map(([name]) => name));
   for (const o of ops) {
     if ((o.op === 'add_object' || o.op === 'duplicate') && o.name && !deleted.has(String(o.name))) {
       const hit = objs.get(String(o.name));
       checks.push({ name: `${String(o.name)} is in the saved project`, ok: Boolean(hit), ...(hit?.vertices !== undefined ? { detail: `${hit.vertices} vertices, ${hit.faces} faces` } : {}) });
     }
-    if (o.op === 'delete') checks.push({ name: `${String(o.object)} is gone from the saved project`, ok: !objs.has(String(o.object)) });
+    if (o.op === 'delete' && deleted.has(String(o.object))) checks.push({ name: `${String(o.object)} is gone from the saved project`, ok: !objs.has(String(o.object)) });
     if (o.op === 'material' && o.object) {
       const hit = objs.get(String(o.object));
       const mats = hit?.materials ?? [];

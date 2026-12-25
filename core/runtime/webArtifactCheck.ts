@@ -554,7 +554,16 @@ export async function checkWebArtifact(input: {
       await reload(cdp, sessionId);
       await settle(cdp, sessionId, 200);
       phase = `during check "${check.name}"`;
-      checks.push(await runCheck(cdp, sessionId, check));
+      let outcome = await runCheck(cdp, sessionId, check);
+      // "The button makes it evening", "the button switches back to day": written as steps that follow each other. On a fresh page the second
+      // can only fail, and a working page was mended for four rounds (sushi bar, 25 December 2026). So it is tried after those before it, too.
+      const before = (input.checks ?? []).slice(0, checks.length).filter((c) => c.steps?.some((s) => (s as { action?: string }).action !== 'wait'));
+      if (!outcome.passed && before.length) {
+        await reload(cdp, sessionId); await settle(cdp, sessionId, 200);
+        for (const c of before) await runCheck(cdp, sessionId, c);
+        const again = await runCheck(cdp, sessionId, check); if (again.passed) outcome = again;
+      }
+      checks.push(outcome);
       valuesSeen.push(...await values());
     }
 

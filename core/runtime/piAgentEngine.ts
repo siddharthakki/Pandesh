@@ -9732,7 +9732,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       },
       take: (reply) => { finalReply = reply; },
       record: (event, facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, facts, actor),
-      stopped: () => Boolean(signal?.aborted) || isUnanswered || toolCallAsTextRefused || Boolean(planNeverStarted),
+      // A drawn work with an answer is handed over in time, with what is still not right said below it, instead of being mended without end.
+      stopped: () => Boolean(signal?.aborted) || isUnanswered || toolCallAsTextRefused || Boolean(planNeverStarted) || (drawnHere && firstVersionMs !== null && Boolean(finalReply.trim()) && Date.now() - startTime - turnTiming.permissionWaitMs > improveUntil(firstVersionMs) + 30_000),
       // Build 318: a short answer without any tool may only acknowledge the message. The loaded model judges it, in any language.
       lastLook: async (now) => {
         if (!answerCheckApplies({ requestKind, toolCalls: toolCallsRecorded.length, reply: finalReply, cloud: Boolean(cloudTarget || otherEngine), aborted: Boolean(signal?.aborted) })) return null;
