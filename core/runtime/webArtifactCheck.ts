@@ -17,6 +17,7 @@
 import * as fs from 'node:fs';
 import { brokenValues, READ_VALUES, type BrokenValue } from './pageValues';
 import { fitLine, READ_FIT } from './pageFit';
+import { READ_SCENE, SCENE_HOOK, sceneLine } from './pageScene';
 import { hardToReadLine, READ_TEXTS, unreadableTexts, type TextOnPage, type UnreadableText } from './pageContrast';
 import * as path from 'node:path';
 import {
@@ -85,6 +86,8 @@ export interface WebArtifactReport {
   brokenValues?: BrokenValue[];
   /** What does not fit in the window (pageFit.ts). Named, but no reason to call a working page broken. */
   misfits?: string[];
+  /** Things of a 3D scene that can hardly be seen (pageScene.ts). */
+  hidden?: string[];
   window?: { width: number; height: number };
   screenshotPath?: string;
   pageTextSample: string;
@@ -464,6 +467,7 @@ export async function checkWebArtifact(input: {
     const textsSeen = await texts();
     const fit = async () => { const m = await evaluate(cdp, sessionId, READ_FIT).catch(() => []); return Array.isArray(m) ? m.map(String) : []; };
     const misfits = await fit();
+    const hiddenThings = await evaluate(cdp, sessionId, READ_SCENE).then((m) => (Array.isArray(m) ? m.map(String) : [])).catch(() => [] as string[]);
     const values = async () => (await evaluate(cdp, sessionId, READ_VALUES).catch(() => [])) as BrokenValue[];
     const valuesSeen = await values();
     const listens = await inputListeners(cdp, sessionId);
@@ -579,6 +583,7 @@ export async function checkWebArtifact(input: {
       checks,
       unreadable: unreadableTexts(textsSeen),
       misfits: misfits.slice(0, 8),
+      ...(hiddenThings.length ? { hidden: hiddenThings } : {}),
       window: { width: Math.min(Math.max(Number(input.viewportWidth) || 1280, 320), 1920), height: Math.min(Math.max(Number(input.viewportHeight) || 800, 480), 1200) },
       brokenValues: brokenValues(valuesSeen),
       ...(screenshotPath ? { screenshotPath } : {}),
@@ -610,6 +615,7 @@ export async function checkWebArtifact(input: {
       else { note(externalBlocked, url.slice(0, 200)); void cdp.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'BlockedByClient' }, sessionId).catch(() => undefined); }
     });
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_GUARD }, sessionId);
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: SCENE_HOOK }, sessionId);
     await cdp.send('Network.enable', {}, sessionId);
     await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
   });
@@ -658,6 +664,7 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
   if (r.brokenValues?.length) lines.push(`- Shows a value that could not be worked out (this fails the build): ${r.brokenValues.map((v) => `${v.selector} shows "${v.text}"`).join('; ')}`);
   if (r.unreadable?.length) lines.push(hardToReadLine(r.unreadable));
   if (r.misfits?.length) lines.push(fitLine(r.misfits, r.window?.width ?? 1280, r.window?.height ?? 800));
+  if (r.hidden?.length) lines.push(sceneLine(r.hidden));
   if (r.controlsTried) {
     lines.push(r.deadControls.length
       ? `- Warning — controls that changed nothing visible when clicked: ${r.deadControls.map((n) => `"${n}"`).join(', ')} (${r.controlsTried - r.deadControls.length - r.quietControls.length}/${r.controlsTried} did). Fine only if they act elsewhere (download, clipboard).`

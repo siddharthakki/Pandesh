@@ -82,7 +82,7 @@ describe('Pandesh looks at its own work', () => {
     asked.length = 0; await run('make me pip.html, a page with our opening hours'); expect(asked[0].path).toBe(shot);
   });
   it('a murky picture is told as measured, also when the look called it good; a night scene with light in it is not', async () => {
-    const paint = (lit: number) => { const data = Buffer.alloc(200 * 100 * 4, 255); for (let i = 0; i < 20_000; i++) data.fill(i < 1_000 ? lit : 15, i * 4, i * 4 + 3); fs.writeFileSync(path.join(dir, 'cabin.png'), encodePng({ width: 200, height: 100, data })); };
+    const paint = (lit: number) => { const data = Buffer.alloc(200 * 100 * 4, 255); for (let i = 0; i < 20_000; i++) data.fill(i < 1_000 ? lit : 30, i * 4, i * 4 + 3); fs.writeFileSync(path.join(dir, 'cabin.png'), encodePng({ width: 200, height: 100, data })); };
     paint(80); const seen = await look('GOOD').run();
     expect(seen![0].measured![0]).toMatch(/murky: hardly a point in it is brighter than 80 of 255/); expect(lookMessage(seen!, false)).toMatch(/- measured: the picture is murky/);
     paint(200); expect((await look('GOOD').run())![0].measured).toBeUndefined();

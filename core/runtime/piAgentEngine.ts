@@ -75,7 +75,7 @@ import { measureBlend } from './blenderCapability';
 import { misfitsIn } from './pageFit';
 import { shownInBrowser } from './shownInBrowser';
 import { makesDrawing } from './drawnWork';
-import { DRAWING, lookAtOwnWork, lookMessage, picturesToShow, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
+import { DRAWING, FIRST_VERSION_NOTE, lookAtOwnWork, lookMessage, picturesToShow, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
 import { momentsOf, timesFor, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
@@ -8540,7 +8540,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if ((gotNowhere || toolStatus === 'completed') && callMemory.after({ tool: toolName, args: toolArgs }, String(output?.content?.[0]?.text ?? ''), { failed: toolStatus === 'failed', stopped: Boolean(signal?.aborted) })) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
-        if (drawnHere && firstVersionMs === null && toolStatus === 'completed' && isFirstVersion(toolName, toolArgs)) firstVersionMs = Date.now() - startTime - turnTiming.permissionWaitMs;
+        const firstNow = drawnHere && firstVersionMs === null && toolStatus === 'completed' && isFirstVersion(toolName, toolArgs);
+        if (firstNow) firstVersionMs = Date.now() - startTime - turnTiming.permissionWaitMs;
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
         const afterGuard = progressGuard.after(toolName, toolArgs, { failed: gotNowhere, fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')), heldBack: heldBack(String(output?.content?.[0]?.text ?? '')), unchanged: /^UNCHANGED:/.test(String(output?.content?.[0]?.text ?? '')) });
         if (afterGuard.stop && !stepCeiling) {
@@ -8559,7 +8560,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const bounded = modelText.length > resultRoom() ? boundToolResultText(modelText, resultRoom(), recordId) : null;
         if (bounded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
         const late = selectedWorkspace && !cloudTarget && !agentScope && isDrawn(requestText) ? handOverNote(Date.now() - startTime - turnTiming.permissionWaitMs, firstVersionMs !== null, improveUntil(firstVersionMs)) : '';
-        const notes = [afterGuard.note, late].filter(Boolean).join('\n\n');
+        const notes = [afterGuard.note, firstNow && !late ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
         const shown = bounded ? `${bounded.text}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
         // A picture in the result stays with it.
         return shown === written ? undefined : { content: [{ type: 'text', text: shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text')] };

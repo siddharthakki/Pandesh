@@ -7,7 +7,8 @@ import { setActiveInferenceCoordinator } from '../runtime/inference/activeCoordi
 import { buildEngineAdapters, readEngineConfig, setActiveEngineConfig } from '../runtime/inference/engineRegistry';
 import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
 import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
-import { lookMessage, picturesToShow } from '../runtime/ownLook';
+import { dimPicture, lookMessage, picturesToShow } from '../runtime/ownLook';
+import { encodePng } from '../runtime/visualTarget';
 import { afterToolResult, createPiHarness, fakeCapability, ok } from './support/piHarness';
 import { startScriptedOpenAI, type ScriptedWithThought } from './support/scriptedOpenAI';
 
@@ -22,6 +23,12 @@ describe('the picture goes to its maker', () => {
     const [a, b, c, big, svg] = [file('a.png'), file('b.jpg'), file('c.png'), file('big.png', 5 * 1024 * 1024), file('d.svg')];
     expect(picturesToShow([big, svg, path.join(d, 'gone.png'), a, b, c].map(look))).toEqual([a, b]);
     expect(lookMessage([look(a)], false)).toContain('The picture is attached'); expect(lookMessage([look(big)], false)).not.toContain('attached');
+  });
+
+  it('a night that is plain black is measured, a dark blue one with a lamp is fine', () => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pics-')); dirs.push(d);
+    const night = (sky: number[], lamp: number): string => { const data = Buffer.alloc(200 * 100 * 4, 255); for (let i = 0; i < 20_000; i++) { const c = i / 20_000 < lamp ? [240, 200, 140] : sky; data[i * 4] = c[0]; data[i * 4 + 1] = c[1]; data[i * 4 + 2] = c[2]; } const f = path.join(d, `n${sky.join('-')}-${lamp}.png`); fs.writeFileSync(f, encodePng({ width: 200, height: 100, data })); return f; };
+    expect(dimPicture(night([2, 2, 4], 0.3))).toMatch(/^70 % of the picture is plain black/); expect(dimPicture(night([24, 34, 70], 0.1))).toBeNull(); expect(dimPicture(night([2, 2, 4], 0.45))).toBeNull(); expect(dimPicture(night([30, 40, 70], 0))).toMatch(/murky/);
   });
 
   it('in a turn: it is sent once with what was seen, and the picture is made again', async () => {

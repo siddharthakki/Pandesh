@@ -33,6 +33,9 @@ export const isLastLook = (looksBefore: number, turnMs: number, until = IMPROVE_
 const PICTURE = /\.(?:png|jpe?g|webp)$/i;
 export const DRAWING = /\.svg$/i;
 const SCENE = /\.blend$/i;
+/** Said once, when the first version is on the disk: sushi bar of 25 December 2026, written anew three times without having been seen, 300 s. */
+export const FIRST_VERSION_NOTE = 'THE FIRST VERSION IS THERE. Check once that it runs and mend what fails with small replacements. Then end this step with one sentence: Pandesh opens the work, shows you pictures of it and what is wrong, and you improve it then. Do not write it anew before you have seen it.';
+
 /** These are meant to hang in the air. */
 const AIRBORNE = /^\W*(?:earth|moon|sun|stars?|planet|saturn|mars|galaxy|comet|meteor|clouds?|smoke|steam|puff|snow|flakes?|rain|birds?|bat|bee|butterfl|balloon|kite|plane\d|aircraft|drone|ufo|bubble|spark|fire|flame|dust|particle)/i;
 const UNSEEN = /\((?:outside the picture|behind the camera)\)$/;
@@ -42,7 +45,7 @@ const FOR_THE_EYE = /\.(?:png|jpe?g|webp|svg|html?)\b|(?<!\p{L})(?:blender|draw\
  * Four works of 24 December 2026, same local model: Pandesh's were a third to a half as large as those of another program, with parts that
  * hung in the air, figures of three shapes and murky light. Its rules said "be concise" and nothing about how a work should look.
  */
-export const LOOKS_RULE = 'THIS IS MADE TO BE LOOKED AT: being concise is for the chat, not for the work. Before you write it, decide where everything stands, how large it is and what touches what, and use the whole picture. Everything the user named is there, large enough and recognisable at once: a figure or an object has its typical parts, colours, light and shade, not three plain shapes. What stands, stands on something; what drives something, touches it. Night has light too: the main things are lit. A 3D scene has soft shadows, a warm main light and a cooler second one, tone mapping where the library offers it, and surfaces that differ: rough wood, smooth glass, more than one shade of a colour on what is large. No counters, state or other technical text in the picture. Write it complete in one go; there is room for a long file.';
+export const LOOKS_RULE = 'THIS IS MADE TO BE LOOKED AT: being concise is for the chat, not for the work. Before you write it, decide where everything stands, how large it is and what touches what, and use the whole picture. Everything the user named is there, large enough and recognisable at once: a figure or an object has its typical parts, colours, light and shade, not three plain shapes. What stands, stands on something; what drives something, touches it. Night has light too: the main things are lit. A 3D scene has soft shadows, a warm main light and a cooler second one, tone mapping where the library offers it, and surfaces that differ: rough wood, smooth glass, more than one shade of a colour on what is large. In a three.js page give each main thing a name (cook.name = "cat cook"): Pandesh then measures whether it can be seen from the first camera. Nothing hangs or stands between the camera and the main things. On a page the drawing, its words and its buttons fit together into a window of 1280 x 720 without scrolling. No counters, state or other technical text in the picture. Write it complete in one go; there is room for a long file.';
 
 /** These bring a picture from somewhere else: nobody made it here. */
 const BROUGHT = /^(?:move_file|copy_file|download_file|gmail_save_attachment|sandbox_export|image_edit|image_generate|operate_|desktop_)/;
@@ -113,6 +116,9 @@ export function dimPicture(file: string): string | null {
     const { width, height, data } = decodePng(fs.readFileSync(file)); const count = new Array<number>(256).fill(0); let all = 0;
     const step = Math.max(1, Math.floor(Math.sqrt((width * height) / 60_000)));
     for (let y = 0; y < height; y += step) for (let x = 0; x < width; x += step) { const i = (y * width + x) * 4; count[Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2])]++; all++; }
+    // Two ramen shops at night were black on 69 and 77 of 100 points, the good one on 50, every other picture of the matches on 37 at most (25 December 2026).
+    const black = count.slice(0, 16).reduce((a, b) => a + b, 0) / all;
+    if (black > 0.6) return `${Math.round(black * 100)} % of the picture is plain black, with nothing to see there. Night is dark blue, not black: give the sky and the surroundings a colour and a soft light, let street, walls and roof catch the light of the lamps, and light the main things`;
     let left = all * 0.02; let level = 255; while (level > 0 && (left -= count[level]) > 0) level--;
     return level < DIM ? `the picture is murky: hardly a point in it is brighter than ${level} of 255. Also at night the main things have to be lit well enough to see their shapes and colours` : null;
   } catch { return null; }
@@ -175,7 +181,7 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
       const t = r.ok ? strangerIn(r.text, b.when) : null; if (t) stranger.push(t);
     }
     faults = faults.slice(0, MOST_FAULTS);
-    const dim = dimPicture(s.picture); const measured = [...(dim ? [dim] : []), ...s.misfits];
+    const dim = dimPicture(s.picture); const measured = [...(dim ? [dim] : []), ...sheets.flatMap((x) => x.hidden ?? []), ...s.misfits];
     looks.push({ file: s.file, picture: s.picture, faults, ...(measured.length ? { measured } : {}), ...(stranger.length ? { stranger } : {}) });
   }
   // Only what is wholly out of the picture or hangs loose starts another round; a cut edge is told along with it.

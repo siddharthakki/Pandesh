@@ -46,6 +46,7 @@ describe('one output per input', () => {
 
 describe('links', () => {
   it('finds local link targets only', () => {
+    expect(localLinkTargets('<a href="d.html">d</a><p>[x](y.md)</p><script>makers[i%3](g); const h = \'<a href="no.html">\';</script>', true)).toEqual(['d.html']);
     expect(localLinkTargets('[a](a.md) [b](https://x.y/b) [c](#top) <a href="d.html">d</a> [e](sub/e.md#h)')).toEqual(['a.md', 'd.html', 'sub/e.md']);
   });
 });

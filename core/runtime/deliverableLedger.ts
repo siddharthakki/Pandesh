@@ -153,9 +153,10 @@ function freshAndNonEmptyFile(file: string, turnStartMs: number): boolean {
 }
 
 /** Relative local link targets inside a Markdown/HTML file ("[x](a.md)", "href=\"a.html\""), minus anchors and URLs. */
-export function localLinkTargets(text: string): string[] {
+/** In a page only its own links count: "makers[i](g)" in a script is no link to a file g (sushi.html, 25 December 2026). */
+export function localLinkTargets(text: string, page = false): string[] {
   const out = new Set<string>();
-  for (const m of text.matchAll(/\]\(([^)\s]+?)(?:\s+"[^"]*")?\)|href=["']([^"']+)["']/gi)) {
+  for (const m of (page ? text.replace(/<script\b[\s\S]*?<\/script>/gi, '').replace(/\]\(/g, '] (') : text).matchAll(/\]\(([^)\s]+?)(?:\s+"[^"]*")?\)|href=["']([^"']+)["']/gi)) {
     const raw = (m[1] ?? m[2] ?? '').split('#')[0].split('?')[0];
     if (!raw || /^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('//') || raw.startsWith('mailto:')) continue;
     out.add(decodeURIComponent(raw));
@@ -216,7 +217,7 @@ export function deliverableLedger(input: LedgerInput): LedgerResult {
   for (const file of written) {
     if (!/\.(md|markdown|html?)$/i.test(file) || !isInside(file, workspace)) continue;
     let text = ''; try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
-    for (const target of localLinkTargets(text)) {
+    for (const target of localLinkTargets(text, /\.html?$/i.test(file))) {
       const resolved = path.resolve(path.dirname(file), target);
       if (!isInside(resolved, workspace)) continue;
       mark(`${path.relative(workspace, file).replace(/\\/g, '/')} links to ${target}`, fs.existsSync(resolved));
