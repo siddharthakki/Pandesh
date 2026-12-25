@@ -91,11 +91,11 @@ export const FINANCE_SKILLS: readonly SkillText[] = [
       'haushalt', 'finanzen', 'ausgaben', 'gehalt', 'schulden', 'kredit', 'versicherungen', 'baufinanzierung', 'rente', 'sparen'],
     minTags: 2, taskClasses: ['general'], requires: { capabilities: ['money_calculator'] },
     body: 'Keep this order; a later step does not repair an earlier one.\n'
-      + '1. What comes in and goes out in a month, from the person\'s own papers. Missing numbers: ask once, or show the sum with a marked gap.\n'
+      + '1. What comes in and goes out in a month: gmail_recurring_payments for the fixed costs, the person\'s own papers for the rest. Missing numbers: ask once, or show the sum with a marked gap.\n'
       + '2. Debt with high interest goes first: its interest is a sure gain.\n'
       + '3. A cushion of three to six months.\n'
       + '4. Insurance that guards against ruin: private liability, disability, health. The rest: is it needed?\n'
-      + '5. Contracts: price, last day to cancel, offer a reminder.\n'
+      + '5. Contracts and subscriptions: price, last day to cancel, offer a reminder.\n'
       + '6. Pension: what is promised, what is missing, in today\'s money.\n'
       + '7. Only then investing or a house. Sums with money_calculator (loan, savings_plan, figures).\n'
       + 'End with the three steps that bring most, each with its euros a year. All of it stays on this PC. Nothing is cancelled, signed or paid by Pandesh.',

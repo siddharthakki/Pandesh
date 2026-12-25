@@ -12,8 +12,9 @@ import {
   type FundKind,
 } from '../domain/germanMoney';
 import { scanStatement } from '../domain/taxStatement';
+import { paymentsOfStatement, recurringPayments, recurringText } from '../domain/recurringPayments';
 
-export const MONEY_SUMS = ['figures', 'income_tax', 'net_pay', 'work_costs', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size', 'objection_deadline', 'bank_statement'] as const;
+export const MONEY_SUMS = ['figures', 'income_tax', 'net_pay', 'work_costs', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size', 'objection_deadline', 'bank_statement', 'recurring_payments'] as const;
 type Sum = (typeof MONEY_SUMS)[number];
 
 /** The fields each sum needs, in the words of the refusal. */
@@ -30,6 +31,7 @@ const NEEDS: Record<Sum, string> = {
   trade_size: 'account, risk_percent, entry, stop (optional: target, fee, spread_percent, max_part_percent)',
   objection_deadline: 'letter_date',
   bank_statement: 'file',
+  recurring_payments: 'file (optional: month_table)',
 };
 
 const number = (description: string) => ({ type: 'number', description });
@@ -65,7 +67,8 @@ export const MONEY_PARAMETERS = {
     fee: number('Fee per order in euros.'), spread_percent: number('Difference between buy and sell price, percent.'),
     max_part_percent: number('Largest part of the account in one position, 20 when left out.'),
     letter_date: { type: 'string', description: 'Date printed on the tax assessment (Steuerbescheid), YYYY-MM-DD.' },
-    file: { type: 'string', description: 'bank_statement: full path of the CSV export of the bank. Lists payments that may be deductible.' },
+    file: { type: 'string', description: 'bank_statement: full path of the CSV export of the bank. Lists payments that may be deductible. recurring_payments: the same file, lists what repeats and the total per month.' },
+    month_table: { type: 'boolean', description: 'recurring_payments: also a table with the months as columns.' },
   },
   required: ['what'],
 } as const;
@@ -79,6 +82,18 @@ export function statementAnswer(csv: string, name: string): MoneyAnswer {
   return {
     text: `${name}: ${s.payments} payments read${s.unread ? `, ${s.unread} lines without an amount left out` : ''}, ${s.candidates.length} may count in the tax return.\n${s.groups.map((g) => `- ${g.group}: ${g.count} payments, ${euro(g.cents / 100)} (${g.hint})`).join('\n')}${rows.length ? `\n\nPayments:\n${rows.join('\n')}${s.candidates.length > shown.length ? `\n(${s.candidates.length - shown.length} smaller ones not shown; the sums above hold them)` : ''}` : ''}\nThese are candidates by name, not deductions: private purchases are among them, and a payment with an unknown name is missing. Ask the person about each group.`,
     details: { payments: s.payments, candidates: s.candidates.length, groups: s.groups },
+  };
+}
+
+/** What repeats in the statement, with the total per month. */
+export function recurringAnswer(csv: string, name: string, monthTable = false, today = new Date().toISOString().slice(0, 10)): MoneyAnswer {
+  const s = scanStatement(csv); const notes = paymentsOfStatement(s.rows, name);
+  const days = notes.map((n) => n.on).sort(); const last = days[days.length - 1] ?? today;
+  // A statement ends on its last booking: what came until then is running, whatever the day it is read.
+  const result = recurringPayments(notes, last < today ? last : today);
+  return {
+    text: recurringText(result, { source: name, coverage: `${notes.length} payments from ${days[0] ?? '-'} to ${last}${s.unread ? `, ${s.unread} lines without an amount left out` : ''}. Yearly payments are only sure when the file covers more than a year.`, monthTable, statement: true }),
+    details: { items: result.items.length, totals: result.totals },
   };
 }
 
@@ -152,7 +167,7 @@ export function moneyAnswer(args: Record<string, unknown>, today: Date = new Dat
       const r = objectionDeadline(String(args.letter_date ?? '')); const left = Math.ceil((Date.parse(r.lastDay) - Date.parse(today.toISOString().slice(0, 10))) / 86_400_000);
       return { text: `Letter of ${String(args.letter_date)}: it counts as received on ${r.arrives}, the last day to object is ${r.lastDay} (${left >= 0 ? `${left} days left` : `${-left} days ago: too late, unless there is a special reason (section 110 AO)`}).\nRule: sections 108, 122 and 355 AO. The notice in the letter itself decides; the objection must be THERE on that day.`, details: { ...r, daysLeft: left } };
     }
-    case 'bank_statement': throw new MoneyInputError('file is missing. bank_statement needs: file');
+    case 'bank_statement': case 'recurring_payments': throw new MoneyInputError(`file is missing. ${what} needs: file${what === 'recurring_payments' ? ' (the CSV export of the bank). Without one, gmail_recurring_payments reads the mails' : ''}`);
     case 'trade_size': {
       const r = tradeSize({ account: must('account'), riskPercent: must('risk_percent'), entry: must('entry'), stop: must('stop'), target: n('target'), feePerOrder: n('fee'), spreadPercent: n('spread_percent'), maxPartPercent: n('max_part_percent') });
       if (!r.pieces) return { text: 'Result: 0 pieces. With this account, risk, stop and cost not even one piece fits. Do not raise the risk to make it fit.', details: { ...r } };
@@ -187,11 +202,12 @@ export function moneyTool(dataDir?: string, open?: OpenText) {
     parameters: MONEY_PARAMETERS,
     execute: async (_id: string, args: any) => {
       try {
-        if (args?.what === 'bank_statement' && args.file) {
+        if ((args?.what === 'bank_statement' || args?.what === 'recurring_payments') && args.file) {
           const got = open ? await open(String(args.file)) : { refused: 'files cannot be read in this turn' };
           if ('refused' in got) return { content: [{ type: 'text', text: got.refused }], isError: true };
           const utf8 = got.data.toString('utf8');
-          const scan = statementAnswer(utf8.includes('\uFFFD') ? got.data.toString('latin1') : utf8, got.name);
+          const csv = utf8.includes('\uFFFD') ? got.data.toString('latin1') : utf8;
+          const scan = args.what === 'bank_statement' ? statementAnswer(csv, got.name) : recurringAnswer(csv, got.name, args.month_table === true);
           return { content: [{ type: 'text', text: scan.text }], details: scan.details };
         }
         const answer = moneyAnswer((args ?? {}) as Record<string, unknown>, new Date(), privateFigures(dataDir));

@@ -34,7 +34,8 @@ const COLUMNS = {
 } as const;
 
 export interface Candidate { date: string; who: string; what: string; cents: number; group: string; hint: string }
-export interface StatementScan { payments: number; candidates: Candidate[]; groups: Array<{ group: string; count: number; cents: number; hint: string }>; unread: number }
+export interface StatementRow { date: string; who: string; what: string; cents: number }
+export interface StatementScan { payments: number; rows: StatementRow[]; candidates: Candidate[]; groups: Array<{ group: string; count: number; cents: number; hint: string }>; unread: number }
 
 /** One line of a CSV file; quotes may hold the separator. */
 function cells(line: string, separator: string): string[] {
@@ -76,18 +77,18 @@ export function scanStatement(csv: string): StatementScan {
     if (found.date >= 0 && found.amount >= 0 && (found.who >= 0 || found.what >= 0)) { start = i; at = found; break; }
   }
   if (start < 0) throw new StatementError('no table with a date, an amount and a receiver was found; it must be the CSV export of the bank');
-  const candidates: Candidate[] = []; let payments = 0; let unread = 0;
+  const candidates: Candidate[] = []; const rows: StatementRow[] = []; let payments = 0; let unread = 0;
   for (const line of lines.slice(start + 1)) {
     const row = cells(line, separator); const get = (i: number) => (i >= 0 ? row[i] ?? '' : '');
     const value = toCents(get(at.amount));
     if (value === null) { unread++; continue; }
     if (value >= 0) continue;
-    payments++;
+    payments++; rows.push({ date: get(at.date), who: get(at.who), what: get(at.what), cents: -value });
     const text = `${get(at.who)} ${get(at.what)}`.toLowerCase();
     const rule = RULES.find((r) => r.words.some((w) => holds(w, text)));
     if (rule) candidates.push({ date: get(at.date), who: get(at.who), what: get(at.what), cents: -value, group: rule.group, hint: rule.hint });
   }
   const groups = new Map<string, { group: string; count: number; cents: number; hint: string }>();
   for (const c of candidates) { const g = groups.get(c.group) ?? { group: c.group, count: 0, cents: 0, hint: c.hint }; g.count++; g.cents += c.cents; groups.set(c.group, g); }
-  return { payments, candidates, groups: [...groups.values()].sort((a, b) => b.cents - a.cents), unread };
+  return { payments, rows, candidates, groups: [...groups.values()].sort((a, b) => b.cents - a.cents), unread };
 }

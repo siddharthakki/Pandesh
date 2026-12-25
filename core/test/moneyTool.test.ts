@@ -26,7 +26,7 @@ describe('money_calculator', () => {
       fund_advance: { value_start: 10_000, value_end: 11_000, fund: 'equity_fund' }, loan: { amount: 300_000, interest_percent: 3.6, repayment_percent: 2, years: 10 },
       savings_plan: { monthly: 200, years: 20 }, trade_size: { account: 10_000, risk_percent: 1, entry: 50, stop: 45, target: 65, fee: 1 },
     };
-    for (const what of MONEY_SUMS.filter((w) => w !== 'bank_statement')) {
+    for (const what of MONEY_SUMS.filter((w) => w !== 'bank_statement' && w !== 'recurring_payments')) {
       expect(say({ what, ...good[what] }), what).toMatch(/\d/);
       expect(() => say({ what }), what).toThrow(what === 'figures' ? /topic is missing/ : what === 'objection_deadline' ? /letter_date must be/ : /is missing\. \w+ needs: /);
     }

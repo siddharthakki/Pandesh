@@ -145,10 +145,11 @@ export function parseAmount(raw: string): number | null {
   return Number.isFinite(n) && n > 0 && n < 1_000_000 ? Math.round(n * 100) : null;
 }
 
-const CURRENCY = { '€': 'EUR', EUR: 'EUR', '$': 'USD', USD: 'USD', '£': 'GBP', GBP: 'GBP', CHF: 'CHF' } as Record<string, string>;
-const NUM = '\\d{1,3}(?:[.\\s]\\d{3})*,\\d{1,2}|\\d{1,3}(?:,\\d{3})*\\.\\d{1,2}|\\d+(?:[.,]\\d{1,2})?';
-const CUR = '€|EUR|\\$|USD|£|GBP|CHF';
-const LABELLED_AMOUNT = new RegExp(`(?:gesamtbetrag|rechnungsbetrag|endbetrag|zu zahlen(?:der betrag)?|betrag|summe|total(?: due)?|amount(?: due| charged| paid)?|monatlich|monthly|j[äa]hrlich|annually|preis|price)[^\\d€$£\\n]{0,25}(?<pre>${CUR})?\\s?(?<num>${NUM})\\s?(?<post>${CUR})?`, 'i');
+const CURRENCY = { '₹': 'INR', INR: 'INR', RS: 'INR', 'RS.': 'INR', '€': 'EUR', EUR: 'EUR', '$': 'USD', USD: 'USD', '£': 'GBP', GBP: 'GBP', CHF: 'CHF' } as Record<string, string>;
+// "5,000.00" was read as 5.00: the German form took "5,00" out of it. Decimals end where the digits end; "1,00,000.00" is the Indian form.
+const NUM = '\\d{1,3}(?:[.\\s]\\d{3})*,\\d{1,2}(?![\\d,])|\\d{1,3}(?:,\\d{2,3})*\\.\\d{1,2}(?!\\d)|\\d{1,3}(?:,\\d{2,3})*,\\d{3}(?!\\d)|\\d{1,3}(?:\\.\\d{3})+(?!\\d)|\\d+(?:[.,]\\d{1,2})?(?!\\d)';
+const CUR = '€|EUR|\\$|USD|£|GBP|CHF|₹|(?<![A-Za-z])(?:INR|Rs\\.?)(?![A-Za-z])';
+const LABELLED_AMOUNT = new RegExp(`(?:gesamtbetrag|rechnungsbetrag|endbetrag|zu zahlen(?:der betrag)?|betrag|summe|total(?: due)?|amount(?: due| charged| paid)?|monatlich|monthly|j[äa]hrlich|annually|preis|price)[^\\d€$£₹\\n]{0,25}?(?<pre>${CUR})?\\s?(?<num>${NUM})\\s?(?<post>${CUR})?`, 'i');
 const ANY_AMOUNT = new RegExp(`(?<pre>${CUR})\\s?(?<num>${NUM})|(?<num2>${NUM})\\s?(?<post>${CUR})`, 'i');
 
 /** The amount the message is about: a labelled total with a currency first, then any currency amount. */
