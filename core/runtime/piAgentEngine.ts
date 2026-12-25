@@ -2012,7 +2012,7 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       // Thoughts without end are cut and the model acts on what it has, unless the person asked it to think.
-      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), stuck: () => stuckRuns.stuck, onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
+      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), stuck: () => stuckRuns.stuck, uncut: () => process.env.PANDESH_THINKING_CUT === 'off', onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
