@@ -131,7 +131,7 @@ export function semanticallySame(tool: string, a: Record<string, unknown>, aAt: 
     }
     case 'create_note': return similarity(a.title, b.title) >= 0.75 && similarity(a.body, b.body) >= 0.85;
     case 'create_commitment': return similarity(a.title, b.title) >= 0.75 && String(a.relatedId ?? '') === String(b.relatedId ?? '');
-    case 'schedule_task': return similarity(a.title, b.title) >= 0.75 && String(a.dailyTime ?? '') === String(b.dailyTime ?? '') && String(a.date ?? '') === String(b.date ?? '') && String(a.time ?? '') === String(b.time ?? '') && ['weekdays', 'everyDays', 'everyHours', 'everyMinutes', 'from', 'to', 'until'].every((k) => String(a[k] ?? '') === String(b[k] ?? ''));
+    case 'schedule_task': return similarity(a.title, b.title) >= 0.75 && String(a.dailyTime ?? '') === String(b.dailyTime ?? '') && String(a.date ?? '') === String(b.date ?? '') && String(a.time ?? '') === String(b.time ?? '') && ['weekdays', 'everyDays', 'everyHours', 'everyMinutes', 'from', 'to', 'until', 'whenMail', 'whenFolder', 'minutesBeforeEvent', 'whenCalendarChanges'].every((k) => String(a[k] ?? '') === String(b[k] ?? ''));
     default: return false;
   }
 }

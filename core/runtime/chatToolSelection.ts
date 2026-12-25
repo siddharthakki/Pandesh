@@ -158,7 +158,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   scheduling: {
     short: 'scheduled tasks, commitments, follow-ups',
     purpose: 'scheduled and recurring tasks, commitments and follow-ups',
-    pattern: /\b(?:schedul\w*|every (?:day|week|month|morning|evening|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|daily|weekly|monthly|recurring|commitments?|promis\w*|follow[- ]?ups?|chase|deadlines?|due)\b/i,
+    pattern: /\b(?:schedul\w*|every (?:day|week|month|morning|evening|night|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday|weekday|(?:\d+|few|two|three|four|six|ten|fifteen|thirty) (?:minutes?|hours?|days?))|(?:on )?weekdays|hourly|as soon as|whenever|(?:tell|let|notify|warn|alert|message|ping) me (?:know )?(?:when|if|once|before)|when(?:ever)? (?:an?|the|my|someone|somebody|there(?:'s| is))\b[^.?!]{0,60}\b(?:comes?|arrives?|changes?|appears?|lands?|cancel\w*)|keep (?:track|an eye|watch\w*)|(?:minutes|hours?) before (?:each|every|my)|sobald|jede[nrs]?|alle (?:\d+|paar|zwei|drei) (?:minuten|stunden|tage)|werktags|daily|weekly|monthly|recurring|commitments?|promis\w*|follow[- ]?ups?|chase|deadlines?|due)\b/i,
   },
   household: {
     short: 'bills, warranties, renewals, PC organizing',

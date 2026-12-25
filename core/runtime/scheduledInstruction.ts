@@ -13,7 +13,7 @@ import { SCHEDULER_CLIENT_ID } from '../domain/processTerminationPolicy';
 import { deriveResultStatus, INTERRUPTED_PREFIX } from '../domain/resultStatus';
 import { verifyGrantRun, verifyRoutineSemantics } from '../domain/routineWriteGrants';
 import { latestRuntimeSequence, listRuntimeEventsAfter, recordRuntimeEvent } from '../domain/runtimeEvents';
-import { endRun, holdRun, lastAttemptOf, markSubmitted, runKey, runningRuns, stoppedByPerson, waitingRuns, type ScheduledRun } from '../domain/scheduledRuns';
+import { dropRun, endRun, holdRun, lastAttemptOf, markSubmitted, runKey, runningRuns, stoppedByPerson, waitingRuns, type ScheduledRun } from '../domain/scheduledRuns';
 import { catchUpWindowMs, getScheduledTask, recordScheduledRun, type ScheduledTaskRecord } from '../domain/scheduledTasks';
 import { submitRequest } from '../domain/submission';
 import { modelSelectionFor } from '../api/modelSelectionRoutes';
@@ -22,6 +22,9 @@ import type { RuntimeExecutor } from './executor';
 import { isMutatingToolName } from '../domain/mutationPolicy';
 import { isBookkeepingTool } from './bookkeepingTools';
 import { inShort } from './noticeText';
+import type { ConnectorId } from '../shared/wireTypes';
+import type { ConnectorAdapter } from './connectors/connectorCapability';
+import { look, LOOK_FAILURES_TOLD, saveTriggerState, triggerState, type Happened, type Trigger, type TriggerState } from './scheduleTriggers';
 import { saysNothingNew, scheduledRunMessage } from './scheduledRequest';
 
 const ACTOR = SCHEDULER_CLIENT_ID;
@@ -61,7 +64,7 @@ export function changedNothing(db: CoreDatabase, attemptId: string): boolean {
 const log = (text: string): void => console.log(`[karkedikha-core ${new Date().toISOString()}] ${text}`);
 const inTime = (ms: number): string => new Date(Date.now() + ms).toISOString();
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200);
-type Scope = { /** Told only when there is something new. */ onlyNews?: boolean; workspaceRoot?: string; workspaceAccess?: 'read' | 'read_write'; internet?: 'off' } | null;
+type Scope = { /** Told only when there is something new. */ onlyNews?: boolean; /** It waits for something: Core looks, and the model runs only when it is there. */ trigger?: Trigger; workspaceRoot?: string; workspaceAccess?: 'read' | 'read_write'; internet?: 'off' } | null;
 const folderOf = (task: ScheduledTaskRecord): string | null => {
   const root = (task.scope as Scope)?.workspaceRoot;
   return root && typeof root === 'string' ? root : null;
@@ -71,8 +74,10 @@ export class ScheduledInstructionRunner {
   /** Attempts this process is executing; an open run whose attempt is not here was left by an earlier process. */
   private readonly active = new Set<string>();
   private closed = false;
+  /** Runs whose look is under way. */
+  private readonly looking = new Set<string>();
 
-  constructor(private readonly db: CoreDatabase, private readonly broadcaster: EventBroadcaster, private readonly executor: RuntimeExecutor, private readonly dataDir?: string) {}
+  constructor(private readonly db: CoreDatabase, private readonly broadcaster: EventBroadcaster, private readonly executor: RuntimeExecutor, private readonly dataDir?: string, private readonly adapters: Map<ConnectorId, ConnectorAdapter> = new Map()) {}
 
   close(): void { this.closed = true; }
 
@@ -81,7 +86,32 @@ export class ScheduledInstructionRunner {
       if (!run.state.attemptId || this.active.has(run.state.attemptId)) continue;
       this.guarded(run, () => this.adopt(run));
     }
-    for (const run of waitingRuns(this.db)) if (Date.parse(run.state.notBefore) <= now.getTime()) this.guarded(run, () => this.start(run, now));
+    for (const run of waitingRuns(this.db)) if (Date.parse(run.state.notBefore) <= now.getTime()) this.guarded(run, () => this.begin(run, now));
+  }
+
+  /** A job that waits for something begins with a look; every other one begins. */
+  private begin(run: ScheduledRun, now: Date): void {
+    const task = getScheduledTask(this.db, run.taskId); const trigger = (task.scope as Scope)?.trigger;
+    if (!trigger || run.state.attemptId || stoppedByPerson(this.db, task)) return this.start(run, now);
+    if (this.looking.has(run.id)) return;
+    this.looking.add(run.id);
+    const before = triggerState(this.db, task.id);
+    void look(trigger, before, { db: this.db, adapters: this.adapters, cwd: this.dataDir ?? process.cwd(), timezone: task.timezone, since: Date.parse(task.createdAt) })
+      .catch((err): { ok: false; reason: string } => ({ ok: false, reason: text(err) }))
+      .then((r) => {
+        if (this.closed) return; // the run is still on record; the next start looks again
+        this.guarded(run, () => {
+          if (r.ok && r.happened.length) return this.start(run, new Date(), { happened: r.happened, state: r.state });
+          this.db.transaction(() => {
+            dropRun(this.db, run);
+            if (r.ok) { if (!before || before.failures || r.state.seen.length !== before.seen.length || JSON.stringify(r.state.events) !== JSON.stringify(before.events)) saveTriggerState(this.db, task.id, r.state); return; }
+            const failures = Math.min((before?.failures ?? 0) + 1, LOOK_FAILURES_TOLD);
+            if (failures !== before?.failures) saveTriggerState(this.db, task.id, { ...(before ?? { seen: [] }), failures });
+            if (failures === LOOK_FAILURES_TOLD) enqueueNotification(this.db, { kind: 'task_failed', sourceId: `sched-look:${task.id}:${new Date().toISOString().slice(0, 10)}`, title: `"${task.title}" cannot look`, body: `It waits for something but could not look for it: ${r.reason}. It keeps trying.` });
+          });
+        });
+      })
+      .finally(() => this.looking.delete(run.id));
   }
 
   private guarded(run: ScheduledRun, step: () => void): void {
@@ -100,7 +130,7 @@ export class ScheduledInstructionRunner {
     });
   }
 
-  private start(run: ScheduledRun, now: Date): void {
+  private start(run: ScheduledRun, now: Date, found?: { happened: Happened[]; state: TriggerState }): void {
     const { db } = this;
     const task = getScheduledTask(db, run.taskId);
     const { dueAt, attemptId: last, why } = run.state;
@@ -127,7 +157,7 @@ export class ScheduledInstructionRunner {
         const key = runKey(run);
         const { attempt } = submitRequest(db, {
           clientId: ACTOR,
-          currentMessage: scheduledRunMessage({ instruction: task.instruction, title: workspaceRoot ? null : task.title, late: run.state.late, retry: run.state.emptyRetry, onlyNews: (task.scope as Scope)?.onlyNews === true }),
+          currentMessage: scheduledRunMessage({ instruction: task.instruction, title: workspaceRoot ? null : task.title, late: run.state.late, retry: run.state.emptyRetry, onlyNews: (task.scope as Scope)?.onlyNews === true, happened: found?.happened.map((h) => h.text) }),
           requestedMode: 'saath_kar',
           conversationId,
           requestedProvider: 'ollama',
@@ -142,6 +172,8 @@ export class ScheduledInstructionRunner {
           idempotencyKey: key,
         });
         recordScheduledRun(db, task.id, { attemptId: attempt.id, conversationId });
+        // Seen from the moment a run acts on it, in the same transaction.
+        if (found) saveTriggerState(db, task.id, found.state);
         const next = markSubmitted(db, run, attempt.id);
         if (!next) throw new Error('another scheduler already took this run');
         return next;

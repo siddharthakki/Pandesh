@@ -47,8 +47,9 @@ export type Recurrence = (
   | { kind: 'minutes'; every: number; from: string; to: string; weekdays?: number[] }
 ) & { until?: string };
 
-/** More often keeps the graphics card busy with looking instead of working. */
+/** More often keeps the graphics card busy with looking instead of working. A job that waits for something is looked after by Core itself, more often. */
 export const LEAST_MINUTES = 15;
+const LEAST_LOOK_MINUTES = 5;
 const HM = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const minutesOf = (hm: string): number => +hm.slice(0, 2) * 60 + +hm.slice(3, 5);
 
@@ -122,7 +123,7 @@ export function validateRecurrence(r: Recurrence | null | undefined): Recurrence
   }
   if (r.kind === 'minutes') {
     const every = Math.trunc(Number(r.every)); const from = String(r.from ?? '00:00'); const to = String(r.to ?? '23:59');
-    if (!(every >= LEAST_MINUTES && every <= 720)) throw new CoreError('invalid_request', `a job can run every ${LEAST_MINUTES} minutes to every 12 hours`);
+    if (!(every >= LEAST_LOOK_MINUTES && every <= 720)) throw new CoreError('invalid_request', `a job can run every ${LEAST_LOOK_MINUTES} minutes to every 12 hours`);
     if (!HM.test(from) || !HM.test(to) || minutesOf(from) >= minutesOf(to)) throw new CoreError('invalid_request', 'from and to must be HH:MM (24-hour) of the same day, from before to');
     const days = [...new Set((r.weekdays ?? []).map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort();
     return { kind: 'minutes', every, from, to, ...(days.length && days.length < 7 ? { weekdays: days } : {}) };

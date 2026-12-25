@@ -52,7 +52,7 @@ export function startScheduledTaskLoop(
   intervalMs = 30_000,
   options: ScheduledTaskLoopOptions = {},
 ): () => void {
-  const instructions = new ScheduledInstructionRunner(db, broadcaster, executor, options.cwd);
+  const instructions = new ScheduledInstructionRunner(db, broadcaster, executor, options.cwd, options.connectorRegistry);
   try {
     const settled = settleInterruptedRuns(db);
     if (settled) console.log(`[karkedikha-core ${new Date().toISOString()}] ${settled} household routine run(s) interrupted by the last shutdown recorded as failed`);

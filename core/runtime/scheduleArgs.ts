@@ -10,12 +10,12 @@ export function weekdaysFrom(value: unknown): number[] {
 }
 
 /** The plan in the arguments of schedule_task; null for "every day" and for a job that runs once. */
-export function recurrenceFrom(args: Record<string, unknown>, today: string): Recurrence | null {
+export function recurrenceFrom(args: Record<string, unknown>, today: string, leastMinutes = LEAST_MINUTES): Recurrence | null {
   const until = typeof args.until === 'string' && args.until.trim() ? { until: args.until.trim() } : {};
   const weekdays = weekdaysFrom(args.weekdays);
   const minutes = Number(args.everyMinutes) > 0 ? Math.trunc(Number(args.everyMinutes)) : Number(args.everyHours) > 0 ? Math.round(Number(args.everyHours) * 60) : 0;
   // "Every 24 hours" is every day.
-  if (minutes && minutes < 1440) return { kind: 'minutes', every: Math.max(LEAST_MINUTES, minutes), from: hm(args.from) ?? '00:00', to: hm(args.to) ?? '23:59', ...(weekdays.length ? { weekdays } : {}), ...until };
+  if (minutes && minutes < 1440) return { kind: 'minutes', every: Math.max(leastMinutes, minutes), from: hm(args.from) ?? '00:00', to: hm(args.to) ?? '23:59', ...(weekdays.length ? { weekdays } : {}), ...until };
   if (weekdays.length && weekdays.length < 7) return { kind: 'weekly', weekdays, ...until };
   if (Number(args.everyDays) >= 2) return { kind: 'interval_days', every: Math.trunc(Number(args.everyDays)), anchor: today, ...until };
   return until.until ? { kind: 'weekly', weekdays: [0, 1, 2, 3, 4, 5, 6], ...until } : null;

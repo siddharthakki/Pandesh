@@ -74,6 +74,11 @@ export function endRun(db: CoreDatabase, runId: string, status: 'succeeded' | 'f
   return Number(db.run(`UPDATE routine_runs SET status = ?, finishedAt = ?, summary = ? WHERE id = ? AND status IN ('waiting', 'running')`, [status, nowIso(), summary.slice(0, 2000), runId]).changes) === 1;
 }
 
+/** A look that found nothing leaves no record behind: some hundred a day would. Only a run that never started can go. */
+export function dropRun(db: CoreDatabase, run: ScheduledRun): void {
+  db.run("DELETE FROM routine_runs WHERE id = ? AND status = 'waiting' AND detailJson = ?", [run.id, JSON.stringify(run.state)]);
+}
+
 /** Stable for the same try of the same occurrence. `scheduledTaskOfAttempt` reads the task out of it. */
 export const runKey = (run: ScheduledRun): string => `sched:${run.taskId}:${Date.parse(run.state.dueAt)}${run.state.tries ? `:try${run.state.tries + 1}` : ''}`;
 
