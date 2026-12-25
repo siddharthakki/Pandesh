@@ -114,6 +114,7 @@ describe('one list out of every mailbox', () => {
     expect(r.output).toContain('50.00 EUR a month');
     expect(r.output).toContain('Payment;Currency;2026-10;2026-11;2026-12');
     expect(r.output).toContain('Gym;EUR;30.00;30.00;30.00');
+    expect(r.output).toContain('TOTAL found, without savings;EUR;50.00;50.00;50.00');
     expect(r.output).toContain('B: 40 payment mails of 13 months read (oldest 2025-11-30), MORE EXIST');
     expect(r.output).toContain('NOT READ: C (token expired)');
   });

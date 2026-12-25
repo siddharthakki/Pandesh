@@ -321,8 +321,10 @@ export function recurringText(result: RecurringResult, options: { source: string
   ];
   if (options.monthTable && items.length) {
     const months = [...new Set(items.flatMap((i) => Object.keys(i.months)))].sort().slice(-13);
-    out.push(`\nMONTH TABLE (amounts found per month, empty = no payment found; use it as it is for a table or an Excel file)\nPayment;Currency;${months.join(';')}`,
-      ...items.map((i) => `${i.who.replace(/;/g, ',')};${i.currency};${months.map((m) => (i.months[m] === undefined ? '' : (i.months[m] / 100).toFixed(2))).join(';')}`));
+    out.push(`\nMONTH TABLE (amounts found per month, empty = no payment found; use it as it is for a table or an Excel file, and take a month’s sum from the TOTAL line, never from your head)\nPayment;Currency;${months.join(';')}`,
+      ...items.map((i) => `${i.who.replace(/;/g, ',')};${i.currency};${months.map((m) => (i.months[m] === undefined ? '' : (i.months[m] / 100).toFixed(2))).join(';')}`),
+      // The sums come ready: asked for a table, the model added December up in its head and was 940 euros off (25 Dec 2026).
+      ...[...new Set(items.filter((i) => !i.saving).map((i) => i.currency))].map((currency) => `TOTAL found, without savings;${currency};${months.map((m) => (items.filter((i) => i.currency === currency && !i.saving).reduce((sum, i) => sum + (i.months[m] ?? 0), 0) / 100).toFixed(2)).join(';')}`));
   }
   out.push(`\nCOVERAGE: ${options.coverage}`);
   if (!options.statement) out.push('NOT IN HERE: payments that send no mail (often rent, insurance, electricity by direct debit). Say this once. The CSV export of the bank completes the list: money_calculator with what "recurring_payments" and file.');
