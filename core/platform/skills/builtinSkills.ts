@@ -3,6 +3,7 @@
  * core/platform/cloudSkills.ts and the Core cloud backend); here they are first-class registry entries so Setup, resolution
  * and diagnostics see one uniform skill model. A few procedural skills show the Capability/Tool/Skill split.
  */
+import { FINANCE_SKILLS } from './financeSkills';
 import type { SkillManifest } from './skillRuntime';
 
 const BUILTIN_PROVENANCE = { origin: 'builtin', hash: 'builtin', loadedAt: '2026-10-06T00:00:00.000Z' } as const;
@@ -57,4 +58,5 @@ export const BUILTIN_SKILLS: readonly SkillManifest[] = [
     requires: { capabilities: [], vision: true },
     body: 'Describe only what is visible. Quote visible text exactly. For error screenshots, identify the message and the likely failing component, and say what is not visible.',
   }),
+  ...FINANCE_SKILLS.map(skill),
 ];

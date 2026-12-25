@@ -18,6 +18,7 @@ import { ownerSkillPrivateTexts } from '../platform/skills/skillEgress';
 import { checkPublicQuery, derivePublicQuery, explicitlyRequestsWebSearch, referencesLocalContent } from './publicQueryGuard';
 import { commandOpinionWarnings, readCommandReviewSettings, recordCommandReview, reviewCommand, warmCommandReview, type CommandOpinion, type CommandReviewOutcome } from './commandSecondOpinion';
 import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, recordQueryPrivacyReview, reviewQueryPrivacy, warmQueryPrivacy, type QueryPrivacyOpinion } from './queryPrivacySecondOpinion';
+import { moneyTool } from './moneyTool';
 import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
 import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
@@ -6210,6 +6211,9 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         }
       },
     });
+
+    // German tax, gains, loans, trade sizes and the official yearly figures: to the cent, with the rule (moneyTool.ts).
+    tools.push(moneyTool());
 
     // Printing: installed-printer inventory and the Windows test page, governed and verified.
     const printNote = (eventType: string, metadata: Record<string, unknown>) => safeRecordRuntimeEvent(db, broadcaster, attemptId, eventType, { requestId, ...metadata }, actor);
