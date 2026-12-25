@@ -36,7 +36,7 @@ import { AUTO_PRIMARY_MODEL } from '../shared/approvedModels';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { otherLiveAttemptExists, releaseEscalationModel } from './inference/engineHandover';
 import { localOtherEngineModels, maybeEscalate, nextStrongerLocalModel, startAcceptedCloudOffer, type InstalledModel, type ResidentModel } from './escalation';
-import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
+import { classifyAttemptLane, interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS, SCHEDULED_PATIENCE_MS } from './interactiveLane';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
 import { turnRouteIsLocal } from './inference/routeLocality';
@@ -751,10 +751,10 @@ export class RuntimeExecutor {
 
     const controller = new AbortController();
     this.active.set(attemptId, controller);
-    const lane = options.lane ?? (isMissionStepAttempt(this.db, attemptId) ? 'background' : classifyAttemptLane({ kind: attempt.kind, clientId: getRequest(this.db, attempt.requestId).clientId }));
-    const releaseLane = lane === 'interactive'
-      ? interactiveLane.begin(attemptId)
-      : undefined;
+    const clientId = getRequest(this.db, attempt.requestId).clientId;
+    const lane = options.lane ?? (isMissionStepAttempt(this.db, attemptId) ? 'background' : classifyAttemptLane({ kind: attempt.kind, clientId }));
+    const releaseLane = lane === 'interactive' ? interactiveLane.begin(attemptId)
+      : clientId === 'core:scheduler' ? interactiveLane.patient(attemptId, SCHEDULED_PATIENCE_MS) : undefined;
     const heartbeat = setInterval(() => {
       try {
         renewFenceLease(this.db, fence, EXECUTOR_LEASE_MS);
