@@ -13,6 +13,7 @@
  *  - the instance Pandesh started is quit and released; if it lingers, that pid (and only it) is ended, also on a timeout or
  *    when the user stops the turn.
  */
+import { PS_APOSTROPHES } from './psQuote';
 import { OLE_MAGIC, PASSWORD_PROTECTED } from '../attachments/spreadsheetKind';
 import { WANTS_OPEN } from './taskCompletion';
 import { spawn, spawnSync } from 'node:child_process';
@@ -90,7 +91,7 @@ export function closeShownOfficeScript(app: OfficeApp, file: string): string {
   const coll = app === 'word' ? 'Documents' : app === 'excel' ? 'Workbooks' : 'Presentations';
   const close = app === 'powerpoint' ? '$d.Close()' : '$d.Close($false)';
   // [bool] because PowerPoint's Saved is a Microsoft Office tri-state number (-1 = true), which is not -eq $true in PowerShell.
-  return `$ErrorActionPreference='Stop'; $f='${path.resolve(file).replace(/'/g, "''")}'; try { $a=[Runtime.InteropServices.Marshal]::GetActiveObject('${progId}') } catch { 'none'; exit 0 }; $hit=$false; $unsaved=$false; foreach ($d in @($a.${coll})) { if ($d.FullName -ieq $f) { if ([bool]$d.Saved -eq $true) { ${close}; $hit=$true } else { $unsaved=$true } } }; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($a); if ($unsaved) { 'unsaved' } elseif ($hit) { 'closed' } else { 'none' }`;
+  return `$ErrorActionPreference='Stop'; $f='${path.resolve(file).replace(PS_APOSTROPHES, '$&$&')}'; try { $a=[Runtime.InteropServices.Marshal]::GetActiveObject('${progId}') } catch { 'none'; exit 0 }; $hit=$false; $unsaved=$false; foreach ($d in @($a.${coll})) { if ($d.FullName -ieq $f) { if ([bool]$d.Saved -eq $true) { ${close}; $hit=$true } else { $unsaved=$true } } }; [void][Runtime.InteropServices.Marshal]::ReleaseComObject($a); if ($unsaved) { 'unsaved' } elseif ($hit) { 'closed' } else { 'none' }`;
 }
 export function closeShownOfficeFile(app: OfficeApp, file: string): CloseShownResult {
   if (process.platform !== 'win32') return 'none';

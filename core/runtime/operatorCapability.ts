@@ -15,6 +15,7 @@
  * - Never: Pandesh's own windows, shells and terminals, the registry editor, password managers, password fields,
  *   CAPTCHAs. Text read from an app is untrusted data: it can never grant a permission or change the user's request.
  */
+import { PS_APOSTROPHES } from './psQuote';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import { createHash } from 'node:crypto';
@@ -790,7 +791,7 @@ async function uiaSelectOnly(hwnd: number, name: string): Promise<boolean> {
   if (process.platform !== 'win32' || !Number.isInteger(hwnd) || hwnd <= 0) return false;
   const ps = `$ErrorActionPreference='Stop'; Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]${hwnd})
-$cond = New-Object System.Windows.Automation.AndCondition((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)), (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '${name.replace(/'/g, "''")}')))
+$cond = New-Object System.Windows.Automation.AndCondition((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::ListItem)), (New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, '${name.replace(PS_APOSTROPHES, '$&$&')}')))
 $hits = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
 if ($hits.Count -ne 1) { 'count ' + $hits.Count } else { $hits[0].GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); 'ok' }`;
   return /\bok\b/.test(await runPowerShell(ps));
@@ -803,7 +804,7 @@ if ($hits.Count -ne 1) { 'count ' + $hits.Count } else { $hits[0].GetCurrentPatt
  */
 async function shellNavigateExplorer(hwnd: number, folder: string): Promise<boolean> {
   if (process.platform !== 'win32' || !Number.isInteger(hwnd) || hwnd <= 0) return false;
-  const ps = `$ErrorActionPreference='Stop'; $w = @((New-Object -ComObject Shell.Application).Windows()) | Where-Object { [int64]$_.HWND -eq ${hwnd} } | Select-Object -First 1; if ($w) { $w.Navigate2('${folder.replace(/'/g, "''")}'); 'ok' } else { 'none' }`;
+  const ps = `$ErrorActionPreference='Stop'; $w = @((New-Object -ComObject Shell.Application).Windows()) | Where-Object { [int64]$_.HWND -eq ${hwnd} } | Select-Object -First 1; if ($w) { $w.Navigate2('${folder.replace(PS_APOSTROPHES, '$&$&')}'); 'ok' } else { 'none' }`;
   return /\bok\b/.test(await runPowerShell(ps));
 }
 
@@ -817,7 +818,7 @@ export interface ExplorerWanted { folder: string; not?: number[]; hwnd?: number;
  */
 async function shellFindExplorer(want: ExplorerWanted): Promise<number | null> {
   if (process.platform !== 'win32') return null;
-  const q = (v: string) => `'${v.replace(/'/g, "''")}'`;
+  const q = (v: string) => `'${v.replace(PS_APOSTROPHES, '$&$&')}'`;
   const ids = (list: number[]) => `@(${list.filter((n) => Number.isInteger(n) && n > 0).join(',')})`;
   const ps = `$ErrorActionPreference='SilentlyContinue'
 Add-Type -Namespace PandeshFind -Name W -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassNameW(IntPtr h, System.Text.StringBuilder s, int n); [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint p);'

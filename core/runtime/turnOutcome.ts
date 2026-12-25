@@ -145,7 +145,7 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   // creates or changes a Bot). Not listed on purpose, although a registry or the model may call them
   // risky: bot_ask, bot_list (registry: read-only), operate_act / operate_draw / operate_browser_act (routine steps, no
   // card, registry: read-only; a repeated click is legitimate) and desktop_screenshot / desktop_windows_list / desktop_act
-  // (registry flags them consequential only so each call asks first; they read and change nothing). operate_open_app and
+  // (registry flags them consequential only so that they ask first; the first two change nothing, the steps of desktop_act are like operate_act's). operate_open_app and
   // operate_browser_open are left out too: opening is the preparation for a task, not its outcome. Counted as an action,
   // an open followed by a failed send was judged "partly done" instead of failed (operatorCarryRequirements test).
   // core/test/toolReliabilityBatch326.test.ts fails when a registry-consequential tool is neither here nor on its exempt list.

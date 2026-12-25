@@ -16,6 +16,7 @@
  * first: an approval card for every call, in every mode (micro-tests NAV-013 and
  * NAV-014 found them capturing the screen to answer "which Pandesh view is open").
  */
+import { PS_APOSTROPHES } from './psQuote';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
@@ -24,6 +25,7 @@ import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
 import { runPowerShellScript } from './windowsShellExec';
 import type { ImageInspector } from './localVisionInspector';
+import { NEVER_CLICKED, neverInTheirWindow, OTHER_WAYS, UNSAVED_QUESTION } from '../domain/windowSteps';
 import { OperatorControl, PAUSED_BY_USER, STOPPED_BY_USER, operatorControl, sendKeysChordRefusal } from './operatorControl';
 
 /** Tools that read the person's whole screen or every window title: never run without their OK. */
@@ -67,7 +69,7 @@ function installRoot(): string {
 }
 
 function psQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(PS_APOSTROPHES, '$&$&')}'`;
 }
 
 /** Where a screen capture is written. Never inside a user's repository. */
@@ -124,13 +126,33 @@ public class KkdInput {
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, IntPtr p);
+  [DllImport("user32.dll")] static extern bool AttachThreadInput(uint a, uint b, bool on);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+  [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+  // Windows lets only the program in front hand the front on; for that moment this one counts as part of it.
+  public static void Front(IntPtr h) {
+    if (GetForegroundWindow() == h || SetForegroundWindow(h) && GetForegroundWindow() == h) return;
+    uint me = GetCurrentThreadId(); uint other = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero);
+    bool on = other != 0 && other != me && AttachThreadInput(me, other, true);
+    try { BringWindowToTop(h); SetForegroundWindow(h); } finally { if (on) AttachThreadInput(me, other, false); }
+  }
 }
 "@
+# Without the client side providers the controls of ordinary Windows programs are nameless panes: no button, no text field. They load by
+# themselves at the first call, but only when that call comes from compiled code (from a script it fails and nothing says so).
+try {
+  Add-Type -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, UIAutomationProvider -TypeDefinition 'using System.Windows.Automation; using System.Runtime.CompilerServices; public static class KkdProviders { [MethodImpl(MethodImplOptions.NoInlining)] public static void Load() { ClientSettings.RegisterClientSideProviders(new ClientSideProviderDescription[0]); } }'
+  [KkdProviders]::Load()
+} catch {}
 $UIA = [System.Windows.Automation.AutomationElement]
 $root = $UIA::RootElement
 $hits = @()
 foreach ($w in $root.FindAll([System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
-  if ($w.Current.Name -like "*$Window*") { $hits += $w }
+  # Not -like: a [ in a title is a pattern there.
+  if ("$($w.Current.Name)".IndexOf($Window, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $hits += $w }
 }
 if ($hits.Count -eq 0) { Write-Output "NOT DONE: no window whose title contains '$Window'"; exit 3 }
 if ($hits.Count -gt 1) { Write-Output ("NOT DONE: " + $hits.Count + " windows match '$Window': " + (($hits | ForEach-Object { "'" + $_.Current.Name + "'" }) -join ', ') + ". Use a more exact title."); exit 3 }
@@ -151,15 +173,31 @@ if ($own -or ($win.Current.Name -match '^\s*Pandesh\b')) { Write-Output "NOT DON
 $wproc = ''
 try { $wproc = (Get-Process -Id $wpid -ErrorAction Stop).ProcessName } catch {}
 if ($wproc -match '^(?i)(systemsettings|consent|logonui|credentialuibroker|securityhealthui|windowsdefender)$' -or $win.Current.Name -match '^(?i)(settings|user account control|windows security|einstellungen|benutzerkontensteuerung)$') { Write-Output "NOT DONE: '$($win.Current.Name)' is a Windows system window (Settings, administrator-permission prompt, credential or security prompt). Pandesh does not operate it; the user does that themselves."; exit 3 }
-if ($Action -ne 'read') { [void][KkdInput]::ShowWindow([IntPtr]$win.Current.NativeWindowHandle, 9) }
-if ($Action -ne 'read') { [void][KkdInput]::SetForegroundWindow([IntPtr]$win.Current.NativeWindowHandle) }
+$handle = [IntPtr]$win.Current.NativeWindowHandle
+if ($Action -ne 'read') {
+  # A console window names the program in it or its host as its owner, so its kind of window counts as well.
+  $kind = [string]$win.Current.ClassName
+  if ($kind -match '^(?i)(ConsoleWindowClass|CASCADIA_HOSTING_WINDOW_CLASS|PseudoConsoleWindow|mintty|PuTTY)$') { $wproc = 'conhost' }
+  foreach ($o in $OtherWays) { if ($wproc -match ('^(?i)(?:' + $o[0] + ')$')) { Write-Output "NOT DONE: '$($win.Current.Name)': $($o[1]). Nothing was clicked or typed."; exit 3 } }
+}
+# Only a minimized window is brought back: restoring a maximized one would change its size.
+if ($Action -ne 'read' -and [KkdInput]::IsIconic($handle)) { [void][KkdInput]::ShowWindow($handle, 9) }
+if ($Action -ne 'read') { [KkdInput]::Front($handle); Start-Sleep -Milliseconds 250 }
+# Keys and the mouse go to whatever is in front. If that is not this window, nothing is sent.
+function In-Front { if ([KkdInput]::GetForegroundWindow() -ne $handle) { Write-Output "NOT DONE: Windows did not bring '$($win.Current.Name)' to the front (another window or a dialog is in front of it). Nothing was clicked or typed."; exit 3 } }
+# The app asks what to do with unsaved work: that answer is the user's.
+function No-Unsaved-Question {
+  # Any short name counts, not only that of a button: some programs do not say what their controls are.
+  foreach ($b in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) { if ($b.Current.Name.Length -lt 60 -and $b.Current.Name -match ('(?i)' + $Unsaved) -and $b.Current.ControlType -ne [System.Windows.Automation.ControlType]::Document) { Write-Output "NOT DONE: '$($win.Current.Name)' is asking whether to save (button '$($b.Current.Name)'). Nothing was typed. Tell the user; that answer is theirs."; exit 3 } }
+}
+function Not-Password { $f = $null; try { $f = $UIA::FocusedElement } catch {}; if ($f -and $f.Current.IsPassword) { Write-Output "NOT DONE: Pandesh does not type into password fields; please type it yourself"; exit 3 }; return $f }
 function Find-El($name) {
   $all = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
   $exact = $null; $part = $null
   foreach ($e in $all) {
     $n = $e.Current.Name; $id = $e.Current.AutomationId
     if ($n -eq $name -or $id -eq $name) { $exact = $e; break }
-    if (-not $part -and $n -and $n -like "*$name*") { $part = $e }
+    if (-not $part -and $n -and $n.IndexOf($name, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $part = $e }
   }
   if ($exact) { return $exact } else { return $part }
 }
@@ -167,10 +205,14 @@ switch ($Action) {
   'click' {
     $el = Find-El $Element
     if (-not $el) { Write-Output "NOT DONE: no control named '$Element' in '$($win.Current.Name)'"; exit 3 }
+    # The name that was asked for can match another control: what counts is what would be hit.
+    foreach ($n in @($el.Current.Name, $el.Current.AutomationId)) { if ($n -and $n -match ('(?i)' + $Never)) { Write-Output "NOT DONE: '$Element' is the control '$n', which closes something, throws work away or uses the clipboard. Pandesh never does that in a window the user opened. Nothing was clicked."; exit 3 } }
     $p = $null
     if ($el.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); Write-Output "Invoked '$($el.Current.Name)' ($($el.Current.ControlType.ProgrammaticName)) via UI Automation" }
     else {
+      In-Front
       $r = $el.Current.BoundingRectangle
+      if ($r.IsEmpty -or $r.Width -lt 1) { Write-Output "NOT DONE: '$($el.Current.Name)' is not visible in '$($win.Current.Name)'. Nothing was clicked."; exit 3 }
       [void][KkdInput]::SetCursorPos([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2))
       [KkdInput]::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); [KkdInput]::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
       Write-Output "Clicked the centre of '$($el.Current.Name)' (no invoke pattern)"
@@ -188,9 +230,15 @@ switch ($Action) {
     if ($el.Current.IsPassword) { Write-Output "NOT DONE: Pandesh does not type into password fields; please type it yourself"; exit 3 }
     $p = $null
     if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) {
+      # A whole document is the user's work, saved or not: it is added to, never replaced.
+      if ($p.Current.Value -and ($el.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document -or $p.Current.Value -match '\n' -or $p.Current.Value.Length -gt 200)) { Write-Output "NOT DONE: '$($el.Current.Name)' in '$($win.Current.Name)' holds $($p.Current.Value.Length) characters of the user's text, which Pandesh never replaces. To add to it, press ^{END} and use action type."; exit 3 }
       if ($p.Current.Value -and $p.Current.Value.Length -gt 0 -and $Replace -ne 'true') { Write-Output "NOT DONE: '$($el.Current.Name)' in '$($win.Current.Name)' already holds $($p.Current.Value.Length) characters; set replace=true only if the user asked to overwrite them"; exit 3 }
       $p.SetValue($Text); Write-Output "Set value; read back: $($p.Current.Value)" }
-    else { $el.SetFocus(); [System.Windows.Forms.SendKeys]::SendWait(($Text -replace '([+^%~(){}\[\]])', '{$1}')); Write-Output "Typed into '$($el.Current.Name)' (no value pattern)" }
+    else {
+      $tp = $null; $had = ''
+      if ($el.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)) { try { $had = $tp.DocumentRange.GetText(400).Trim() } catch {} }
+      if ($had) { Write-Output "NOT DONE: '$($win.Current.Name)' holds text of the user, which Pandesh never replaces. To add to it, press ^{END} and use action type."; exit 3 }
+      $el.SetFocus(); In-Front; No-Unsaved-Question; [System.Windows.Forms.SendKeys]::SendWait(($Text -replace '([+^%~(){}\[\]])', '{$1}')); Write-Output "Typed into '$($el.Current.Name)' (no value pattern)" }
   }
   'read' {
     Start-Sleep -Milliseconds 600   # let the app finish handling the click before its controls are read
@@ -218,12 +266,19 @@ switch ($Action) {
     Write-Output ('Read from ' + $win.Current.Name + ' (nothing changed)' + $minNote + ': ' + ($lines -join ' | '))
   }
   'type' {
-    $focused = $null
-    try { $focused = $UIA::FocusedElement } catch {}
-    if ($focused -and $focused.Current.IsPassword) { Write-Output "NOT DONE: Pandesh does not type into password fields; please type it yourself"; exit 3 }
+    if ($Element) { $el = Find-El $Element; if (-not $el) { Write-Output "NOT DONE: no control named '$Element' in '$($win.Current.Name)'"; exit 3 }; $el.SetFocus() }
+    In-Front; No-Unsaved-Question
+    $focused = Not-Password
+    # Typing replaces what is selected.
+    $tp = $null
+    if ($focused -and $focused.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$tp)) {
+      $chosen = ''; try { $chosen = (@($tp.GetSelection()) | ForEach-Object { $_.GetText(400) }) -join '' } catch {}
+      if ($chosen.Length -gt 0 -and ($focused.Current.ControlType -eq [System.Windows.Automation.ControlType]::Document -or $chosen -match '[\r\n]' -or $chosen.Length -gt 200)) { Write-Output "NOT DONE: text of the user is selected in '$($win.Current.Name)', and typing would replace it. Press {RIGHT} first to let go of the selection."; exit 3 }
+    }
     [System.Windows.Forms.SendKeys]::SendWait(($Text -replace '([+^%~(){}\[\]])', '{$1}')); Write-Output "Typed $($Text.Length) characters into '$($win.Current.Name)'"
   }
   'key' {
+    In-Front; No-Unsaved-Question
     $focused = $null
     try { $focused = $UIA::FocusedElement } catch {}
     if ($focused -and $focused.Current.IsPassword -and $Text -notmatch '^[\^%+]*\{(?i:tab|enter|esc|escape)\}$') { Write-Output "NOT DONE: Pandesh does not type into password fields; please type it yourself"; exit 3 }
@@ -231,9 +286,6 @@ switch ($Action) {
   default { Write-Output "NOT DONE: unknown action $Action"; exit 2 }
 }
 `;
-
-/** CU-1 (owner directive 2026-12-15): desktop_act reads only. */
-export const DESKTOP_ACT_READ_ONLY = "NOT DONE: desktop_act only reads windows. Pandesh clicks, types and presses keys only in windows it opened itself for this task (owner rule 2026-12-15: an approval does not make someone else's window Pandesh's). To do this, open the app with operate_open_app and act with operate_act / operate_send in that window. If the user wants something done in a window they already have open, tell them Pandesh can read it but leaves the clicking in their own windows to them.";
 
 export function createComputerUseCapabilityAdapter(options: ComputerUseCapabilityOptions = {}): GovernedCapabilityAdapter {
   const control = options.control ?? operatorControl;
@@ -439,7 +491,7 @@ ${SCREENSHOT_CONTENTS_NOTE}`
     const a = (call.arguments ?? {}) as Record<string, unknown>;
     const action = String(a.action ?? '');
     const windowTitle = String(a.window ?? '').trim();
-    if (!['click', 'set_text', 'type', 'key', 'read'].includes(action)) return failure('NOT DONE: action must be read', 'invalid_arguments');
+    if (!['click', 'set_text', 'type', 'key', 'read'].includes(action)) return failure('NOT DONE: action must be one of read, click, type, set_text, key', 'invalid_arguments');
     if (!windowTitle) return failure('NOT DONE: window (part of the target window title) is required', 'invalid_arguments');
     if (action === 'click' && !String(a.element ?? '').trim()) return failure('NOT DONE: click needs the element name', 'invalid_arguments');
     // Operating an app is not rearranging the person's desktop (Qwen4 run v3b, 2026-12-14: it minimized the owner's Claude
@@ -453,10 +505,8 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       const reserved = sendKeysChordRefusal(String(a.text));
       if (reserved) return failure(`NOT DONE: ${reserved}`, 'operator_chord_refused');
     }
-    // Owner directive 2026-12-15 (CU-1): desktop_act targets any window by its title, so it cannot tell the user's windows from
-    // Pandesh's. It only reads; every action goes through operate_* in windows Pandesh opened (evaluation T09/T13 sent
-    // SendKeys such as "% m" and "{LEFT 2500}" into windows through it).
-    if (action !== 'read') return failure(DESKTOP_ACT_READ_ONLY, 'desktop_act_read_only');
+    const never = neverInTheirWindow(a);
+    if (never) return failure(never, 'desktop_act_never');
     // Stop and Pause: a stopped or paused call does not start its step (one step per call, so this is the step boundary).
     const startEpoch = control.currentEpoch;
     const cp = await control.checkpoint(startEpoch);
@@ -473,6 +523,9 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       `$Element = ${psQuote(String(a.element ?? ''))}`,
       `$Text = ${psQuote(String(a.text ?? ''))}`,
       `$Replace = ${psQuote(a.replace === true ? 'true' : 'false')}`,
+      `$Never = ${psQuote(NEVER_CLICKED)}`,
+      `$Unsaved = ${psQuote(UNSAVED_QUESTION)}`,
+      `$OtherWays = @(${OTHER_WAYS.map((o) => `,@(${psQuote(o.process)}, ${psQuote(o.say)})`).join('; ')})`,
       // Core and the app that started it (the Pandesh desktop): their windows are never operated (see the script).
       `$OwnPids = @(${[process.pid, process.ppid].filter((p) => Number.isInteger(p) && p > 0).join(', ')})`,
     ].join(String.fromCharCode(10));
@@ -497,14 +550,14 @@ ${SCREENSHOT_CONTENTS_NOTE}`
       },
       {
         name: 'desktop_act',
-        description: 'Read a running Windows window through UI Automation: the names and values of its controls (action read). `window` is part of the window title and must match exactly one window. Read only: it never clicks, types or presses keys (Pandesh acts only in windows it opened itself, with operate_open_app and operate_act). It asks the user first every time. Cannot reach apps running as administrator.',
-        parameters: { type: 'object', properties: { action: { type: 'string', enum: ['read'] }, window: { type: 'string', description: 'Part of the target window title.' }, element: { type: 'string', description: 'Name or automation id of the control (click, set_text). set_text without it uses the main document/edit area.' }, text: { type: 'string', description: 'Text to type or set, or the key sequence.' }, replace: { type: 'boolean', description: 'Allow overwriting text that is already in the field. Only when the user asked for it.' } }, required: ['action', 'window'] },
+        description: 'Work in a window that is already open on the screen, also one the user opened: read its controls, click one by its name, type, set a field or press a key, through Windows UI Automation. `window` is part of the window title and must match exactly one window. Read it first: that gives the names of the controls. Read it again after a change, before you say it worked. The user is asked once for the window; sending, buying, deleting and Enter are asked for each time. Never done here: closing a window, tab or app, throwing away unsaved work, replacing the text of a document, the clipboard, passwords. The browser and command windows of the user are only read. Cannot reach apps running as administrator.',
+        parameters: { type: 'object', properties: { action: { type: 'string', enum: ['read', 'click', 'type', 'set_text', 'key'] }, window: { type: 'string', description: 'Part of the title of the window.' }, element: { type: 'string', description: 'Name or automation id of the control, as read shows it (click; also where to type or set text).' }, text: { type: 'string', description: 'type and set_text: the text. key: {ENTER}, {TAB}, {ESC}, {UP}, {DOWN}, {LEFT}, {RIGHT}, {HOME}, {END}, or ^s, ^f, ^n, ^z, ^{END} (^ is Ctrl).' }, replace: { type: 'boolean', description: 'set_text: overwrite what a one-line field holds. Only when the user asked for that.' } }, required: ['action', 'window'] },
       },
     ],
     // These tools read or drive the person's whole screen: consequential, so dispatch asks before every call and no Auto grant covers it.
     classify: () => 'consequential',
-    // CU-1: anything but a read is refused before a card is shown (a card does not override ownership).
-    precheck: (toolName: string, args: Record<string, unknown>) => (toolName === 'desktop_act' && String(args?.action ?? '') !== 'read' ? DESKTOP_ACT_READ_ONLY : null),
+    // Closing a window or throwing work away is refused before a card is shown: a card does not override whose it is.
+    precheck: (toolName: string, args: Record<string, unknown>) => (toolName === 'desktop_act' ? neverInTheirWindow(args ?? {}) : null),
     // A screen read or a click describes one moment: an identical second call runs again (own card), never the stored result.
     replayable: () => false,
     health: () => ({

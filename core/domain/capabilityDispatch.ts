@@ -60,6 +60,7 @@ import { canonicalPathSpelling, freezeRequestPermission, publicWebReadsOpen, rea
 import { PICTURE_COPY_TOOLS } from './pictureCopies';
 import { agentScopeForAttempt, allowedMemoryScopes, checkEgress, checkMemoryArguments, checkPathArguments, getAgentDefinition, isToolAllowed, recordScopeRefusal } from './agents';
 import { MEMORY_SCOPE_FILTER_ARG } from './memory';
+import { windowStepCard, windowStepCover } from './windowSteps';
 import { webStepsNeedPerson, type PublicWebFacts } from './publicWebRead';
 import { getMemoryLearningPolicy, mayLearnWithoutCard } from './memoryLearning';
 import { parseBaselineIdentity, type WriteBaselineIdentity, type WriteProposalPresentation } from '../runtime/writeProposal';
@@ -939,6 +940,10 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
     input = { ...input, arguments: preparedArguments };
   }
 
+  // A step in a window of the person's: the card says in words what will be done, and what one OK covers (windowSteps.ts).
+  const windowCard = input.connectorPresentation ? null : windowStepCard(input.toolName, input.arguments);
+  if (windowCard) input = { ...input, connectorPresentation: { cardText: windowCard } };
+
   // An action that cannot happen (the file to read does not exist) gets no approval card: the model is told at once.
   const envelope = resolveDispatchEnvelope(db, input, attemptId);
   const impossible = registry.precheck(input.toolName, input.arguments, { cwd: envelope.workspaceRoot, correlationId: input.correlationId });
@@ -1223,6 +1228,21 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   // (validation failed before any write or launch) runs under that approval when its tool, turn and target are the same.
   // Anything else still asks: a new target, another tool, or send/pay/delete/install/cloud transfer.
   if (!askPerson && !existing) {
+    const window = windowStepCover(listApprovalsForAttempt(db, attemptId), input);
+    if (window) {
+      const approval = createApproval(db, {
+        attemptId,
+        kind: 'mutation',
+        summary: { ...summary, policyDecision: 'auto_authorize', policyReason: `the next step in the window you allowed (${window}), in the same answer`, coveringApprovalId: window },
+        ...(actionArguments ? { actionArguments } : {}),
+        actor: CORE_POLICY_ACTOR,
+        clientId: input.clientId,
+        initialResolution: 'approved',
+        resolvedBy: CORE_POLICY_ACTOR,
+      });
+      const invocation = await executeAndRecord(db, registry, attemptId, input, undefined, approval.id, undefined, undefined, envelope);
+      return { outcome: 'executed', attemptId, toolInvocation: invocation };
+    }
     const cover = noEffectRetryCover(db, attemptId, input);
     if (cover) {
       const approval = createApproval(db, {

@@ -1,3 +1,4 @@
+import { PS_APOSTROPHES } from './psQuote';
 import type { GovernedCapabilityAdapter } from './governedCapability';
 import type { ModelToolCall } from './modelBackend';
 import type { ToolExecutionResult } from './toolRunner';
@@ -21,7 +22,7 @@ function failure(output: string, category: string): ToolExecutionResult {
  * (doubling embedded single quotes, PowerShell's own escaping rule) — never
  * build a script by directly concatenating unescaped user-controlled input. */
 function psQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(PS_APOSTROPHES, '$&$&')}'`;
 }
 
 function validDriveLetter(value: unknown): string | null {

@@ -5,6 +5,7 @@
  * search for `<name>.exe` instead of asking the user where to look: `search_files` only searches roots the user
  * authorized, so that consent is the user's single decision.
  */
+import { PS_APOSTROPHES } from './psQuote';
 import { runPowerShellScript } from './windowsShellExec';
 
 export interface InstalledAppMatch {
@@ -41,7 +42,7 @@ export function exeNameFor(query: string): string {
 }
 
 function psQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
+  return `'${value.replace(PS_APOSTROPHES, '$&$&')}'`;
 }
 
 export function installedAppScript(query: string): string {
