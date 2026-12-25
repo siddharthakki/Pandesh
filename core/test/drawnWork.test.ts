@@ -14,4 +14,9 @@ describe('something is to be drawn', () => {
     expect(workbenchFor('search for the facts about ladybirds and make a picture book beetle.html of it')).toBeNull();
     expect(workbenchFor('make a comic mars.html, and look up how far away it is')).toBeNull();
   });
+  it('a photo in the drawn thing is no wish for a real photo', () => {
+    const booth = 'make me booth.html: an old photo booth at a fun fair, but for monsters! drawn as lovely as you can: a red curtain, a sign PHOTOS, a stool. a button "photo": flash! and a strip with 4 pictures comes out. plain javascript, no internet';
+    expect(workbenchFor(booth)).toEqual({ page: true, solid: false }); expect(makesDrawing(booth)).toBe(true);
+    for (const t of ['make an animated page trip.html with my photos', 'draw a poster party.html and use the photo in the folder', 'an animated story cat.html with photos of my cat', 'a photorealistic scene tower.html, drawn']) expect(workbenchFor(t)).toBeNull();
+  });
 });

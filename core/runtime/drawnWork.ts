@@ -18,8 +18,11 @@ export const isDrawn = (request: string): boolean => DRAWN.test(request);
 
 const PAGE = /\.(?:html?|svg)\b/i;
 const SOLID = /\.(?:blend|stl|3mf|glb|gltf|obj)\b|(?<!\p{L})blender(?!\p{L})/iu;
-/** A picture from a generator, a photo, or drawing by hand in a program: other tools do that. */
-const OTHER_WAY = /\b(?:comfy\s?ui|image studio|ai[- ](?:generated|image|picture)|photo-?realistic|photos?|stable diffusion)\b|\b(?:open|in|with|using)\s+(?:ms\s+|microsoft\s+)?paint\b/i;
+/**
+ * A picture from a generator, a real photo, or drawing by hand in a program: other tools do that. A photo that belongs to the drawn thing is
+ * no such wish: "an old photo booth for monsters, a sign PHOTOS, a button photo" brought 36 tools instead of nine (match of 25 December 2026).
+ */
+const OTHER_WAY = /\b(?:comfy\s?ui|image studio|ai[- ](?:generated|image|picture)|photo-?realistic|stable diffusion|(?:my|our|his|her|their|these|those|this|real|actual|stock|attached|family|holiday|wedding|own) photos?|photos? (?:of|from)|(?:use|using|with|from|insert|include|edit|retouch|take|find|generate) (?:the |a |an |some |\d+ )?photos?)\b|\b(?:open|in|with|using)\s+(?:ms\s+|microsoft\s+)?paint\b/i;
 /**
  * The person's own things or something to look up belong to it: then the words choose the tools as always. What somebody does in the finished
  * work is no such wish: "a tiny ladybird hidden that one can search for" brought 86 tools and 94,000 characters (match of 25 December 2026).

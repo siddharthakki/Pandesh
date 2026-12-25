@@ -2,13 +2,23 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { handOverNote, improveUntil, isFirstVersion, strangerIn, toPutRight, isDrawn, isLastLook, DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
+import { ImprovementEnd, handOverNote, improveUntil, isFirstVersion, strangerIn, toPutRight, isDrawn, isLastLook, DRAWING, faultsIn, faultsThatStand, lookAtOwnWork, lookMessage, lookNote, picturesMade } from '../runtime/ownLook';
 import type { Call } from '../runtime/turnFacts';
 import { encodePng } from '../runtime/visualTarget';
 
 let dir: string; const png = Buffer.alloc(400, 1);
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-look-')); });
 afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+describe('the end of the improving', () => {
+  const py = { filePath: 'scene.py', find: 'a', replace: 'b' }, page = { filePath: 'gnome.html', find: 'a', replace: 'b' };
+  it('a changed page is whole at once, but not before the time is up', () => { const e = new ImprovementEnd(); expect(e.after('write_file', page, false)).toBe(false); expect(e.after('write_file', page, true)).toBe(true); });
+  it('a changed script has to run first', () => {
+    const e = new ImprovementEnd(); for (let i = 0; i < 8; i++) expect(e.after('write_file', py, true)).toBe(false);
+    expect(e.note).toMatch(/run the changed script/); expect(e.after('read_file', {}, true)).toBe(false); expect(e.after('run_checks', { command: 'blender' }, true)).toBe(true); expect(e.note).toBe('');
+  });
+  it('a check without a change ends nothing', () => { expect(new ImprovementEnd().after('run_checks', {}, true)).toBe(false); });
+  it('a change made in Blender itself is whole at once', () => { expect(new ImprovementEnd().after('blender_run', {}, true)).toBe(true); });
+});
 const put = (name: string, agoMs = 0) => { const f = path.join(dir, name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, png); const t = new Date(Date.now() - agoMs); fs.utimesSync(f, t, t); return f; };
 const call = (tool: string, args: unknown): Call => ({ tool, args, status: 'completed', result: { content: [{ type: 'text', text: 'ok' }] } } as Call);
 const ORDER = 'use blender to make a cosy cabin in the snow with a moon, as cabin.png';
