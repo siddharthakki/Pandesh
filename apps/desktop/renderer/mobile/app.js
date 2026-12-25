@@ -1484,7 +1484,12 @@
       if (sub && !sameKey(sub.options && sub.options.applicationServerKey, key)) return sub.unsubscribe().then(function () { return null; });
       return sub;
     }).then(function (sub) {
-      return sub || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) });
+      if (sub) return sub;
+      // The browser asks its maker's push service for an address. Now and then that never answers: then the button must not stay dead.
+      return Promise.race([
+        reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key) }),
+        new Promise(function (_, no) { setTimeout(function () { no(new Error('The push service of your browser did not answer. Wait a minute, then try again.')); }, 25000); }),
+      ]);
     }).then(function (sub) { return api('/api/alerts', { method: 'POST', json: { on: true, subscription: sub.toJSON() } }); });
   }
   // The browser may change its address by itself. A phone with alerts on tells the PC the present one at every start.
@@ -1498,6 +1503,7 @@
   $('alerts-btn').addEventListener('click', function () {
     var btn = $('alerts-btn');
     btn.disabled = true;
+    setText('alerts-text', alertsOn ? 'Turning alerts off…' : 'Turning alerts on. This can take up to half a minute.');
     var work = alertsOn
       ? api('/api/alerts', { method: 'POST', json: { on: false } }).then(alertsWorker).then(function (reg) { return reg.pushManager.getSubscription(); }).then(function (sub) { return sub && sub.unsubscribe(); })
       // The question of the browser comes first: it is only shown right after a tap.

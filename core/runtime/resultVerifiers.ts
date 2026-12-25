@@ -12,7 +12,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import JSZip from 'jszip';
 import type { CoreDatabase } from '../db/connection';
-import { getScheduledTask, type ScheduledTaskRecord } from '../domain/scheduledTasks';
+import { getScheduledTask, validateRecurrence, type Recurrence, type ScheduledTaskRecord } from '../domain/scheduledTasks';
 import { formatZoned, zonedParts } from '../domain/timeResolution';
 import { coversRequest, fileRoleInRequest, reminderObjective, requestNamesFile, verifyOfficeFile, xmlText } from './callVerifiers';
 import { normalizeSheets } from './documentToolsCapability';
@@ -298,7 +298,7 @@ export function scheduleObjective(requestText: string, nowMs: number, timeZone: 
  * the future. It is what was asked for when the request's own words give the time and what to do; a clearly different time
  * is reported as stored but not as asked. Nothing is removed.
  */
-export function verifySchedule(db: CoreDatabase, id: string, call: { title: string; instruction: string; dailyTime?: string; runAt?: string }, requestText: string, nowMs: number = Date.now(), workspaceRoot: string | null = null): CallVerification {
+export function verifySchedule(db: CoreDatabase, id: string, call: { title: string; instruction: string; dailyTime?: string; runAt?: string; recurrence?: Recurrence | null }, requestText: string, nowMs: number = Date.now(), workspaceRoot: string | null = null): CallVerification {
   const checks: VerificationCheck[] = [];
   let row: ScheduledTaskRecord | null = null;
   try { row = getScheduledTask(db, id); } catch { row = null; }
@@ -310,11 +310,13 @@ export function verifySchedule(db: CoreDatabase, id: string, call: { title: stri
   checks.push({ name: 'switched_on', ok: row.enabled });
   checks.push({ name: 'title_as_written', ok: row.title === call.title.trim().slice(0, 200) });
   checks.push({ name: 'instruction_as_written', ok: row.instruction === call.instruction.trim() });
-  checks.push({ name: 'time_as_written', ok: call.runAt ? row.repeat === 'once' && Math.abs(next - Date.parse(call.runAt)) < 60_000 : row.repeat === 'daily' && local === row.dailyTime && row.dailyTime === String(call.dailyTime ?? '').trim().padStart(5, '0'), detail: row.nextRunAt });
+  checks.push({ name: 'time_as_written', ok: call.runAt ? row.repeat === 'once' && Math.abs(next - Date.parse(call.runAt)) < 60_000 : row.recurrence?.kind === 'minutes' ? call.recurrence?.kind === 'minutes' : row.repeat === 'daily' && local === row.dailyTime && row.dailyTime === String(call.dailyTime ?? '').trim().padStart(5, '0'), detail: row.nextRunAt });
+  checks.push({ name: 'plan_as_written', ok: JSON.stringify(row.recurrence) === JSON.stringify(call.recurrence ? validateRecurrence(call.recurrence) : null) });
   checks.push({ name: 'runs_in_the_future', ok: next >= nowMs - 60_000 });
   if (!checks.every((c) => c.ok)) return { ok: false, checks, detail: `schedule ${id} as stored does not match what the call wrote` };
   const asked = scheduleObjective(requestText, nowMs, row.timezone);
-  const timeOk = !asked ? undefined : asked.repeat !== row.repeat ? false : asked.repeat === 'daily' ? asked.hm === row.dailyTime : asked.matches(next);
+  // The words for the time of day do not judge a job that runs many times a day.
+  const timeOk = !asked || row.recurrence?.kind === 'minutes' ? undefined : asked.repeat !== row.repeat ? false : asked.repeat === 'daily' ? asked.hm === row.dailyTime : asked.matches(next);
   checks.push({ name: 'time_as_requested', ok: timeOk !== false, ...(timeOk === undefined ? unjudged : {}) });
   if (timeOk === false) return { ok: false, coversObjective: false, checks, detail: `STORED, BUT NOT AS ASKED: the task runs ${row.repeat === 'daily' ? `every day at ${row.dailyTime}` : `once, ${formatZoned(next, row.timezone)}`}, and the request asked for ${asked!.repeat === 'daily' ? `every day at ${asked!.hm}` : 'another time'}; the schedule was not removed` };
   // A rewritten instruction that adds or drops words is not a contradiction, only not proven.

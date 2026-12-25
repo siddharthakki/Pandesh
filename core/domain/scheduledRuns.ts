@@ -11,7 +11,7 @@
  */
 import type { CoreDatabase } from '../db/connection';
 import { newId, nowIso } from './ids';
-import { claimDueScheduledTasks, type ScheduledTaskRecord } from './scheduledTasks';
+import { claimDueScheduledTasks, isPastItsEnd, type ScheduledTaskRecord } from './scheduledTasks';
 
 /** `routine_runs.routine` of a plain instruction (a Core routine has its own name there). */
 export const INSTRUCTION_RUN = 'instruction';
@@ -50,6 +50,8 @@ export const runningRuns = (db: CoreDatabase): ScheduledRun[] => inStatus(db, 'r
 export function claimScheduledRuns(db: CoreDatabase, now: Date, onMissed: (task: ScheduledTaskRecord, dueAt: string) => void): Array<{ task: ScheduledTaskRecord; late: boolean }> {
   return db.transaction(() => claimDueScheduledTasks(db, now, onMissed).filter(({ task, late }) => {
     if (task.routine) return true;
+    // A job of every few minutes that is still at its last run has no second one beside it.
+    if (task.recurrence?.kind === 'minutes' && db.get("SELECT 1 FROM routine_runs WHERE taskId = ? AND status IN ('waiting', 'running')", [task.id])) return false;
     const state: ScheduledRunState = { dueAt: task.nextRunAt, late, notBefore: now.toISOString(), tries: 0, waits: 0, emptyRetry: false, attemptId: null, why: null };
     db.run(`INSERT OR IGNORE INTO routine_runs (id, taskId, routine, occurrenceKey, trigger, status, startedAt, detailJson) VALUES (?, ?, ?, ?, ?, 'waiting', ?, ?)`,
       [newId('rrun'), task.id, INSTRUCTION_RUN, `${task.id}@${task.nextRunAt}`, late ? 'catch_up' : 'schedule', now.toISOString(), JSON.stringify(state)]);
@@ -77,7 +79,7 @@ export const runKey = (run: ScheduledRun): string => `sched:${run.taskId}:${Date
 
 /** A one-time task is switched off when it is claimed, so "off" says nothing there; `cancelledAt` is the person's word. */
 export function stoppedByPerson(db: CoreDatabase, task: ScheduledTaskRecord): boolean {
-  if (task.repeat !== 'once') return !task.enabled;
+  if (task.repeat !== 'once' && !isPastItsEnd(task, new Date(task.nextRunAt))) return !task.enabled;
   return Boolean(db.get<{ cancelledAt: string | null }>('SELECT cancelledAt FROM scheduled_tasks WHERE id = ?', [task.id])?.cancelledAt);
 }
 

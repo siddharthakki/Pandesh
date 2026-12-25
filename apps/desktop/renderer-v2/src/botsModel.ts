@@ -5,7 +5,7 @@
  */
 export type BotSourceId = 'gmail_inbox' | 'outlook_mail' | 'pc_software' | 'ai_radar' | 'engineering';
 export interface BotSourceInfo { id: BotSourceId; label: string; reads: string; privateData: boolean; needsApproval: string }
-export interface Routine { id: string; title: string; purpose: string | null; enabled: boolean; dailyTime: string; timezone: string; nextRunAt: string | null; lastRunAt: string | null; recurrence: { kind: 'weekly'; weekdays: number[] } | { kind: 'interval_days'; every: number; anchor: string } | null }
+export interface Routine { id: string; title: string; purpose: string | null; enabled: boolean; dailyTime: string; timezone: string; nextRunAt: string | null; lastRunAt: string | null; recurrence: (({ kind: 'weekly'; weekdays: number[] } | { kind: 'interval_days'; every: number; anchor: string } | { kind: 'minutes'; every: number; from: string; to: string; weekdays?: number[] }) & { until?: string }) | null }
 export interface BotRun {
   id: string; trigger: 'schedule' | 'catch_up' | 'manual' | 'chat'; question: string | null; startedAt: string; finishedAt: string | null;
   status: 'running' | 'completed' | 'failed' | 'skipped' | 'interrupted'; reason: string; report: string | null; proposals: string[]; notified: boolean;
@@ -36,8 +36,10 @@ export const TONE_COLOR: Record<Tone, string> = { ok: 'var(--verified-ink)', bus
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 export function scheduleWords(r: Pick<Routine, 'dailyTime' | 'recurrence' | 'enabled'>): string {
-  const every = r.recurrence?.kind === 'interval_days' ? `every ${r.recurrence.every} days` : r.recurrence?.kind === 'weekly' ? r.recurrence.weekdays.map((d) => DAYS[d] ?? '?').join(', ') : 'every day';
-  return `${r.enabled ? '' : 'Off · '}${every} at ${r.dailyTime}`;
+  const until = r.recurrence?.until ? ` until ${r.recurrence.until}` : '';
+  if (r.recurrence?.kind === 'minutes') { const m = r.recurrence; return `${r.enabled ? '' : 'Off · '}every ${m.every % 60 ? `${m.every} min` : m.every === 60 ? 'hour' : `${m.every / 60} hours`}${m.from === '00:00' && m.to === '23:59' ? '' : ` ${m.from}–${m.to}`}${m.weekdays ? ` · ${m.weekdays.map((d) => DAYS[d] ?? '?').join(', ')}` : ''}${until}`; }
+  const every = r.recurrence?.kind === 'interval_days' ? `every ${r.recurrence.every} days` : r.recurrence?.kind === 'weekly' && r.recurrence.weekdays.length < 7 ? r.recurrence.weekdays.map((d) => DAYS[d] ?? '?').join(', ') : 'every day';
+  return `${r.enabled ? '' : 'Off · '}${every} at ${r.dailyTime}${until}`;
 }
 
 export function whenWords(iso: string | null | undefined, now: number = Date.now()): string {

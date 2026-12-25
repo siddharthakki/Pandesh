@@ -197,6 +197,8 @@ import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, calendarWeek, isValidTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
+import { describeSchedule } from '../domain/householdRoutines';
+import { recurrenceFrom } from './scheduleArgs';
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
 import { frozenInternet, internetOffRefusal, internetPolicyOf, INTERNET_OFF_FACT, OFFLINE_ENVIRONMENT, onlyWorksOnline } from '../domain/internetAccess';
@@ -4416,13 +4418,21 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'schedule_task',
         label: 'schedule_task',
-        description: 'Schedule an instruction for KarkeDikha to carry out automatically: every day at dailyTime (HH:MM, local time), or once at runAt / in inMinutes. The schedule is durable (survives restarts) and the result appears as a conversation in Panda. Call it ONCE per request: an identical schedule is not created twice. Setting up the schedule does NOT do the job now: do not perform the scheduled work yourself in this turn unless the user also asked for it now.',
+        description: 'Schedule an instruction for Pandesh to carry out automatically: every day at dailyTime (HH:MM, local time), on some weekdays, every few days, every few hours or minutes, until a last day if wanted, or once. Also for "when this happens, do that" and "tell me as soon as": write what to look for and what to do then as the instruction, run it every few minutes or hours, and set onlyNews. The schedule is durable (survives restarts) and the result appears as a conversation in Panda. Call it ONCE per request: an identical schedule is not created twice. Setting up the schedule does NOT do the job now: do not perform the scheduled work yourself in this turn unless the user also asked for it now.',
         parameters: {
           type: 'object',
           properties: {
             title: { type: 'string' },
             instruction: { type: 'string', description: 'What to do when it fires, written as a request to Pandesh, e.g. "Give me my daily briefing."' },
-            dailyTime: { type: 'string', description: 'HH:MM 24-hour local time for a daily schedule' },
+            dailyTime: { type: 'string', description: 'HH:MM 24-hour local time, for a schedule that runs once a day (every day, on weekdays, every few days)' },
+            weekdays: { type: 'array', items: { type: 'string' }, description: 'Only on these days: Mon, Tue, Wed, Thu, Fri, Sat, Sun, or "weekdays", "weekend"' },
+            everyDays: { type: 'number', description: 'Every so many days (2 or more), at dailyTime' },
+            everyHours: { type: 'number', description: 'Several times a day: every so many hours. No dailyTime then' },
+            everyMinutes: { type: 'number', description: 'Several times a day: every so many minutes, 15 at least. No dailyTime then' },
+            from: { type: 'string', description: 'With everyHours or everyMinutes: first run of the day, HH:MM' },
+            to: { type: 'string', description: 'With everyHours or everyMinutes: last run of the day, HH:MM' },
+            until: { type: 'string', description: 'Last day it runs, YYYY-MM-DD' },
+            onlyNews: { type: 'boolean', description: 'Tell the user only when there is something new or what they wait for has happened; otherwise stay quiet' },
             date: { type: 'string', description: 'One-time run: local date YYYY-MM-DD' },
             time: { type: 'string', description: 'One-time run: local time HH:MM, with date; on its own it means the next time it is that time (today, or tomorrow if it has passed)' },
             inMinutes: { type: 'number', description: 'One-time run this many minutes from now' },
@@ -4436,12 +4446,15 @@ export class PiAgentEngine implements EngineAdapter {
             // works in that folder instead of running with no folder at all and failing silently.
             const scope: { workspaceRoot?: string; workspaceAccess?: 'read' | 'read_write'; createdFromAttempt?: string; internet?: 'off' } | null = selectedWorkspace ? { workspaceRoot: selectedWorkspace, workspaceAccess: frozenWorkspaceAccess(db, [attemptId]), createdFromAttempt: attemptId, ...internetPolicyOf(db, attemptId) } : internetOff ? { internet: 'off' } : null;
             const turnStartedAt = db.get<{ createdAt: string }>('SELECT createdAt FROM attempts WHERE id = ?', [attemptId])?.createdAt;
-            const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, ...(turnStartedAt ? { createdSince: turnStartedAt } : {}) });
-            if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${existing.repeat === 'daily' ? `every day at ${existing.dailyTime} ${existing.timezone}` : 'once'}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
-            const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, timezone: localTimeZone, model: scheduleModelForAttempt(db, attemptId), scope });
-            const verification = verifySchedule(db, t.id, { title: String(args.title), instruction: String(args.instruction), ...(args.dailyTime ? { dailyTime: String(args.dailyTime) } : {}), ...(runAt ? { runAt } : {}) }, requestText, Date.now(), selectedWorkspace || null);
+            const recurrence = runAt ? null : recurrenceFrom(args ?? {}, new Intl.DateTimeFormat('en-CA', { timeZone: localTimeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date()));
+            // A run now and then that finds nothing has nothing to tell, unless it was set up to report each time.
+            const onlyNews = args.onlyNews === true || (args.onlyNews === undefined && recurrence?.kind === 'minutes' && recurrence.every < 180);
+            const existing = findDuplicateScheduledTask(db, { instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, recurrence, ...(turnStartedAt ? { createdSince: turnStartedAt } : {}) });
+            if (existing) return { content: [{ type: 'text', text: `Already scheduled (id ${existing.id}): "${existing.title}" — ${describeSchedule(existing)}; next run ${formatLocal(existing.nextRunAt)}. An identical schedule already existed, so no second one was created.` }] };
+            const t = createScheduledTask(db, { title: String(args.title), instruction: String(args.instruction), dailyTime: args.dailyTime ? String(args.dailyTime) : undefined, runAt, recurrence, timezone: localTimeZone, model: scheduleModelForAttempt(db, attemptId), scope: onlyNews ? { ...(scope ?? {}), onlyNews: true } : scope });
+            const verification = verifySchedule(db, t.id, { title: String(args.title), instruction: String(args.instruction), ...(args.dailyTime ? { dailyTime: String(args.dailyTime) } : {}), ...(runAt ? { runAt } : {}), recurrence }, requestText, Date.now(), selectedWorkspace || null);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'schedule_task', scheduleId: t.id, detail: verification.detail, checks: verification.checks }, actor);
-            return { details: { scheduleId: t.id, verification }, content: [{ type: 'text', text: `${verification.ok ? '' : `${verification.detail}. Tell the user exactly this; do not create another schedule unless they confirm.\n`}Scheduled (id ${t.id}): "${t.title}" — ${t.repeat === 'daily' ? `every day at ${t.dailyTime} ${t.timezone}` : 'once'}; next run ${formatLocal(t.nextRunAt)}. Stored durably in Core.${scope ? ` Tell the person this too: when it runs, it will ask before it changes a file in ${scope.workspaceRoot}, each time. To let it write there on its own, they can turn on its standing write permission under Automations.` : ''}` }] };
+            return { details: { scheduleId: t.id, verification }, content: [{ type: 'text', text: `${verification.ok ? '' : `${verification.detail}. Tell the user exactly this; do not create another schedule unless they confirm.\n`}Scheduled (id ${t.id}): "${t.title}" — ${describeSchedule(t)}; next run ${formatLocal(t.nextRunAt)}.${onlyNews ? ' The user is told only when there is something new.' : ''} Stored durably in Core.${scope ? ` Tell the person this too: when it runs, it will ask before it changes a file in ${scope.workspaceRoot}, each time. To let it write there on its own, they can turn on its standing write permission under Automations.` : ''}` }] };
           } catch (err: any) { return { content: [{ type: 'text', text: `Could not schedule: ${err.message}` }], isError: true }; }
         },
       },
@@ -4453,7 +4466,7 @@ export class PiAgentEngine implements EngineAdapter {
         execute: async () => {
           const list = listScheduledTasks(db);
           const waiting = waitingRunLines(db, formatLocal);
-          return { content: [{ type: 'text', text: list.length || waiting.length ? [...list.map((t) => `- ${t.title} — ${t.repeat === 'daily' ? `daily at ${t.dailyTime}` : 'once'}, next ${formatLocal(t.nextRunAt)}${t.lastRunAt ? `, last ran ${formatLocal(t.lastRunAt)}` : ''} [${t.id}]`), ...waiting].join('\n') : 'No scheduled tasks.' }] };
+          return { content: [{ type: 'text', text: list.length || waiting.length ? [...list.map((t) => `- ${t.title} — ${describeSchedule(t)}, next ${formatLocal(t.nextRunAt)}${t.lastRunAt ? `, last ran ${formatLocal(t.lastRunAt)}` : ''} [${t.id}]`), ...waiting].join('\n') : 'No scheduled tasks.' }] };
         },
       },
       {

@@ -22,7 +22,7 @@ import type { RuntimeExecutor } from './executor';
 import { isMutatingToolName } from '../domain/mutationPolicy';
 import { isBookkeepingTool } from './bookkeepingTools';
 import { inShort } from './noticeText';
-import { scheduledRunMessage } from './scheduledRequest';
+import { saysNothingNew, scheduledRunMessage } from './scheduledRequest';
 
 const ACTOR = SCHEDULER_CLIENT_ID;
 /** A scheduled run whose model was not up, was busy or never answered waits this long and tries again, at most this often. */
@@ -61,7 +61,7 @@ export function changedNothing(db: CoreDatabase, attemptId: string): boolean {
 const log = (text: string): void => console.log(`[karkedikha-core ${new Date().toISOString()}] ${text}`);
 const inTime = (ms: number): string => new Date(Date.now() + ms).toISOString();
 const text = (err: unknown): string => (err instanceof Error ? err.message : String(err)).slice(0, 200);
-type Scope = { workspaceRoot?: string; workspaceAccess?: 'read' | 'read_write'; internet?: 'off' } | null;
+type Scope = { /** Told only when there is something new. */ onlyNews?: boolean; workspaceRoot?: string; workspaceAccess?: 'read' | 'read_write'; internet?: 'off' } | null;
 const folderOf = (task: ScheduledTaskRecord): string | null => {
   const root = (task.scope as Scope)?.workspaceRoot;
   return root && typeof root === 'string' ? root : null;
@@ -127,7 +127,7 @@ export class ScheduledInstructionRunner {
         const key = runKey(run);
         const { attempt } = submitRequest(db, {
           clientId: ACTOR,
-          currentMessage: scheduledRunMessage({ instruction: task.instruction, title: workspaceRoot ? null : task.title, late: run.state.late, retry: run.state.emptyRetry }),
+          currentMessage: scheduledRunMessage({ instruction: task.instruction, title: workspaceRoot ? null : task.title, late: run.state.late, retry: run.state.emptyRetry, onlyNews: (task.scope as Scope)?.onlyNews === true }),
           requestedMode: 'saath_kar',
           conversationId,
           requestedProvider: 'ollama',
@@ -232,6 +232,7 @@ export class ScheduledInstructionRunner {
     if (outcome.status === 'completed') {
       // What it found is what the person set it up for: told as well, not only when something went wrong.
       const answer = this.answerOf(attemptId);
+      if (saysNothingNew(answer)) return this.end(run, 'succeeded', 'Nothing new.');
       return this.end(run, 'succeeded', 'Done.', answer ? { kind: 'routine_report', sourceId: `sched-run:${attemptId}`, title: task.title, body: answer } : undefined);
     }
     if (outcome.status === 'cancelled') return this.end(run, 'skipped', 'Stopped by the person.');

@@ -37,10 +37,20 @@ export interface ScheduledTaskRecord {
   scope: Record<string, unknown> | null;
 }
 
-/** A routine that does not run every day: on given weekdays (0 = Sunday), or every N days from an anchor date. */
-export type Recurrence =
+/**
+ * A job that does not simply run every day: on given weekdays (0 = Sunday), every N days from an anchor date, or every N minutes of a day,
+ * if wanted only between two times and on some weekdays. `until` is its last day (YYYY-MM-DD, in the zone of the job); then it is off.
+ */
+export type Recurrence = (
   | { kind: 'weekly'; weekdays: number[] }
-  | { kind: 'interval_days'; every: number; anchor: string };
+  | { kind: 'interval_days'; every: number; anchor: string }
+  | { kind: 'minutes'; every: number; from: string; to: string; weekdays?: number[] }
+) & { until?: string };
+
+/** More often keeps the graphics card busy with looking instead of working. */
+export const LEAST_MINUTES = 15;
+const HM = /^([01]\d|2[0-3]):([0-5]\d)$/;
+const minutesOf = (hm: string): number => +hm.slice(0, 2) * 60 + +hm.slice(3, 5);
 
 /** A run missed while KarkeDikha was not running still fires on startup if
  * it is at most this late; older misses skip to the next occurrence. */
@@ -105,6 +115,18 @@ function localYmd(at: Date, timeZone: string): { y: number; m: number; d: number
 
 export function validateRecurrence(r: Recurrence | null | undefined): Recurrence | null {
   if (!r) return null;
+  if (r.until !== undefined) {
+    const { until, ...rest } = r;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(until) || Number.isNaN(Date.parse(`${until}T00:00:00Z`))) throw new CoreError('invalid_request', 'until must be a date YYYY-MM-DD');
+    return { ...validateRecurrence(rest as Recurrence)!, until };
+  }
+  if (r.kind === 'minutes') {
+    const every = Math.trunc(Number(r.every)); const from = String(r.from ?? '00:00'); const to = String(r.to ?? '23:59');
+    if (!(every >= LEAST_MINUTES && every <= 720)) throw new CoreError('invalid_request', `a job can run every ${LEAST_MINUTES} minutes to every 12 hours`);
+    if (!HM.test(from) || !HM.test(to) || minutesOf(from) >= minutesOf(to)) throw new CoreError('invalid_request', 'from and to must be HH:MM (24-hour) of the same day, from before to');
+    const days = [...new Set((r.weekdays ?? []).map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort();
+    return { kind: 'minutes', every, from, to, ...(days.length && days.length < 7 ? { weekdays: days } : {}) };
+  }
   if (r.kind === 'weekly') {
     const days = [...new Set((r.weekdays ?? []).map(Number))].filter((d) => Number.isInteger(d) && d >= 0 && d <= 6).sort();
     if (!days.length) throw new CoreError('invalid_request', 'a weekly routine needs at least one weekday (0 = Sunday … 6 = Saturday)');
@@ -116,13 +138,25 @@ export function validateRecurrence(r: Recurrence | null | undefined): Recurrence
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(r.anchor))) throw new CoreError('invalid_request', 'an interval routine needs an anchor date YYYY-MM-DD');
     return { kind: 'interval_days', every, anchor: r.anchor };
   }
-  throw new CoreError('invalid_request', 'recurrence kind must be weekly or interval_days');
+  throw new CoreError('invalid_request', 'recurrence kind must be weekly, interval_days or minutes');
 }
 
 /** Next occurrence strictly after `after`: daily when there is no recurrence, else on its weekdays or interval days. */
 export function nextOccurrence(task: { dailyTime: string; timezone: string; recurrence?: Recurrence | null }, after: Date): Date {
   const rec = task.recurrence ?? null;
   if (!rec) return nextDailyOccurrence(task.dailyTime, task.timezone, after);
+  if (rec.kind === 'minutes') {
+    const day0 = localYmd(after, task.timezone);
+    for (let offset = 0; offset <= 8; offset++) {
+      const day = new Date(Date.UTC(day0.y, day0.m - 1, day0.d + offset));
+      if (rec.weekdays && !rec.weekdays.includes(day.getUTCDay())) continue;
+      for (let at = minutesOf(rec.from); at <= minutesOf(rec.to); at += rec.every) {
+        const candidate = zonedToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), Math.floor(at / 60), at % 60, task.timezone);
+        if (candidate.getTime() > after.getTime()) return candidate;
+      }
+    }
+    throw new CoreError('internal_error', 'could not compute next occurrence');
+  }
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(task.dailyTime);
   if (!match) throw new CoreError('invalid_request', 'dailyTime must be HH:MM (24-hour)');
   const start = localYmd(after, task.timezone);
@@ -138,10 +172,18 @@ export function nextOccurrence(task: { dailyTime: string; timezone: string; recu
   throw new CoreError('internal_error', 'could not compute next occurrence');
 }
 
+/** The next run would come after its last day. */
+export function isPastItsEnd(task: { timezone: string; recurrence?: Recurrence | null }, next: Date): boolean {
+  const until = task.recurrence?.until; if (!until) return false;
+  const { y, m, d } = localYmd(next, task.timezone);
+  return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}` > until;
+}
+
 /** How late a missed run may still fire: a weekly routine tolerates more delay than a daily one. */
 export function catchUpWindowMs(task: { recurrence?: Recurrence | null }): number {
   const rec = task.recurrence ?? null;
   if (!rec) return SCHEDULE_CATCH_UP_MS;
+  if (rec.kind === 'minutes') return Math.min(rec.every * 60_000, SCHEDULE_CATCH_UP_MS);
   if (rec.kind === 'weekly') return 3 * 86_400_000;
   return Math.min(rec.every, 7) * 12 * 3_600_000;
 }
@@ -174,8 +216,9 @@ export function createScheduledTask(db: CoreDatabase, input: {
     repeat = 'once';
     dailyTime = new Intl.DateTimeFormat('en-GB', { timeZone: timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(nextRunAt);
   } else {
-    dailyTime = String(input.dailyTime ?? '').trim();
+    dailyTime = recurrence?.kind === 'minutes' ? recurrence.from : String(input.dailyTime ?? '').trim();
     nextRunAt = nextOccurrence({ dailyTime, timezone, recurrence }, now);
+    if (isPastItsEnd({ timezone, recurrence }, nextRunAt)) throw new CoreError('invalid_request', `it would never run: its last day is ${recurrence!.until}`);
     repeat = 'daily';
   }
   const id = newId('sched');
@@ -252,7 +295,7 @@ export function findDuplicateScheduledTask(db: CoreDatabase, input: { instructio
       const at = new Date(input.runAt).getTime();
       return t.repeat === 'once' && !Number.isNaN(at) && Math.floor(new Date(t.nextRunAt).getTime() / 60_000) === Math.floor(at / 60_000);
     }
-    return t.repeat === 'daily' && t.dailyTime === String(input.dailyTime ?? '').trim() && (t.recurrence ? JSON.stringify(t.recurrence) : null) === rec;
+    return t.repeat === 'daily' && (t.recurrence?.kind === 'minutes' || t.dailyTime === String(input.dailyTime ?? '').trim()) && (t.recurrence ? JSON.stringify(t.recurrence) : null) === rec;
   };
   for (const t of listScheduledTasks(db)) {
     if (t.routine || !sameSlot(t)) continue;
@@ -306,6 +349,7 @@ export function setScheduledTaskEnabled(
   const at = nowIso();
   if (enabled) {
     const next = nextOccurrence(task, now).toISOString();
+    if (isPastItsEnd(task, new Date(next))) throw new CoreError('invalid_transition', `its last day was ${task.recurrence!.until}`);
     db.run('UPDATE scheduled_tasks SET enabled = 1, nextRunAt = ?, updatedAt = ? WHERE id = ?', [next, at, id]);
   } else {
     db.run('UPDATE scheduled_tasks SET enabled = 0, updatedAt = ? WHERE id = ?', [at, id]);
@@ -375,7 +419,9 @@ export function claimDueScheduledTasks(
       changes = db.run('UPDATE scheduled_tasks SET enabled = 0, lastRunAt = ?, updatedAt = ? WHERE id = ? AND enabled = 1 AND nextRunAt = ?', [fire ? at : task.lastRunAt, at, task.id, task.nextRunAt]).changes;
     } else {
       const next = nextOccurrence(task, now).toISOString();
-      changes = db.run('UPDATE scheduled_tasks SET nextRunAt = ?, lastRunAt = ?, updatedAt = ? WHERE id = ? AND enabled = 1 AND nextRunAt = ?', [next, fire ? at : task.lastRunAt, at, task.id, task.nextRunAt]).changes;
+      // After its last day it is off. `nextRunAt` past that day tells "finished" from "switched off by the person".
+      if (isPastItsEnd(task, new Date(next))) changes = db.run('UPDATE scheduled_tasks SET enabled = 0, nextRunAt = ?, lastRunAt = ?, updatedAt = ? WHERE id = ? AND enabled = 1 AND nextRunAt = ?', [next, fire ? at : task.lastRunAt, at, task.id, task.nextRunAt]).changes;
+      else changes = db.run('UPDATE scheduled_tasks SET nextRunAt = ?, lastRunAt = ?, updatedAt = ? WHERE id = ? AND enabled = 1 AND nextRunAt = ?', [next, fire ? at : task.lastRunAt, at, task.id, task.nextRunAt]).changes;
     }
     if (Number(changes) !== 1) continue;
     if (fire) claimed.push({ task, late: lateness > 120_000 });

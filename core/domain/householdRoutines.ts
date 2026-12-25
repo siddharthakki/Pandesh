@@ -202,8 +202,10 @@ export function describeSchedule(task: Pick<ScheduledTaskRecord, 'dailyTime' | '
   if (task.repeat === 'once') return `once at ${task.dailyTime} (${task.timezone})`;
   const r = task.recurrence;
   if (!r) return `every day at ${task.dailyTime} (${task.timezone})`;
-  if (r.kind === 'weekly') return `every ${r.weekdays.map((d) => WEEKDAYS[d]).join(', ')} at ${task.dailyTime} (${task.timezone})`;
-  return `every ${r.every} days from ${r.anchor} at ${task.dailyTime} (${task.timezone})`;
+  const days = (d: number[]) => (d.length === 7 ? 'day' : d.map((x) => WEEKDAYS[x]).join(', ')); const end = `${r.until ? ` until ${r.until}` : ''} (${task.timezone})`;
+  if (r.kind === 'weekly') return `every ${days(r.weekdays)} at ${task.dailyTime}${end}`;
+  if (r.kind === 'minutes') return `every ${r.every % 60 ? `${r.every} minutes` : r.every === 60 ? 'hour' : `${r.every / 60} hours`}${r.from === '00:00' && r.to === '23:59' ? '' : ` from ${r.from} to ${r.to}`}${r.weekdays ? ` on ${days(r.weekdays)}` : ''}${end}`;
+  return `every ${r.every} days from ${r.anchor} at ${task.dailyTime}${end}`;
 }
 
 export interface RoutineView {

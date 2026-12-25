@@ -12,8 +12,12 @@ const END = 'then report what it returned. ';
 /** A title is free text: one that holds the end marker would move the place where the person's words begin. */
 const safeTitle = (title: string) => title.split(END.trim()).join('');
 
-export function scheduledRunMessage(o: { instruction: string; title: string | null; late: boolean; retry: boolean }): string {
-  return `${HEAD}${o.title === null ? '' : ` "${safeTitle(o.title)}"`}${o.late ? ', running late because KarkeDikha was not running at the scheduled time' : ''}]${o.retry ? ' YOUR PREVIOUS ANSWER CALLED NO TOOL, SO NOTHING WAS DONE. Call the tool now.' : ''} This is the scheduled run itself, not a request to set up a schedule. Earlier runs in this conversation that were declined, blocked or failed do not apply to this one: every run is a new request, and the owner's current permission is decided by Core, not by that history, so attempt the write again: carry out the task now with your tools, every time, even if the result looks the same as last time: do not answer from memory. Call the tool that does the work (for a file: write_file with the exact required text; an UNCHANGED answer means it is already right, which is success), ${END}${o.instruction}`;
+/** The whole answer of a run that looked and found nothing to tell: it is kept in the conversation and the person is not told. */
+export const NOTHING_NEW = 'Nothing new.';
+export const saysNothingNew = (answer: string): boolean => /^\W*nothing new\W*$/i.test(answer.trim());
+
+export function scheduledRunMessage(o: { instruction: string; title: string | null; late: boolean; retry: boolean; onlyNews?: boolean }): string {
+  return `${HEAD}${o.title === null ? '' : ` "${safeTitle(o.title)}"`}${o.late ? ', running late because KarkeDikha was not running at the scheduled time' : ''}]${o.retry ? ' YOUR PREVIOUS ANSWER CALLED NO TOOL, SO NOTHING WAS DONE. Call the tool now.' : ''} This is the scheduled run itself, not a request to set up a schedule. Earlier runs in this conversation that were declined, blocked or failed do not apply to this one: every run is a new request, and the owner's current permission is decided by Core, not by that history, so attempt the write again: carry out the task now with your tools, every time, even if the result looks the same as last time: do not answer from memory. Call the tool that does the work (for a file: write_file with the exact required text; an UNCHANGED answer means it is already right, which is success), ${o.onlyNews ? `and compare with the earlier runs in this conversation: the person only wants to hear of something new. When there is nothing new since then, or what they wait for has not happened, your whole answer is exactly: ${NOTHING_NEW} Otherwise ` : ''}${END}${o.instruction}`;
 }
 
 /**
