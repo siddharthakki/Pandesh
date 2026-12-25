@@ -8,12 +8,12 @@ import * as path from 'node:path';
 import { figureTopics, findFigures, type OfficialFigure } from '../domain/germanFigures';
 import { FIGURES_READ_ON } from '../domain/germanFiguresData';
 import {
-  deductionWorth, FUND_FREE_PERCENT, fundAdvance, gainsTax, incomeTax, loan, MoneyInputError, netPay, objectionDeadline, savingsPlan, TAX_YEARS, tradeSize, yearNote,
+  deductionWorth, FUND_FREE_PERCENT, fundAdvance, gainsTax, incomeTax, loan, MoneyInputError, netPay, objectionDeadline, savingsPlan, TAX_YEARS, tradeSize, workCosts, yearNote,
   type FundKind,
 } from '../domain/germanMoney';
 import { scanStatement } from '../domain/taxStatement';
 
-export const MONEY_SUMS = ['figures', 'income_tax', 'net_pay', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size', 'objection_deadline', 'bank_statement'] as const;
+export const MONEY_SUMS = ['figures', 'income_tax', 'net_pay', 'work_costs', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size', 'objection_deadline', 'bank_statement'] as const;
 type Sum = (typeof MONEY_SUMS)[number];
 
 /** The fields each sum needs, in the words of the refusal. */
@@ -21,6 +21,7 @@ const NEEDS: Record<Sum, string> = {
   figures: 'topic (optional: year)',
   income_tax: 'taxable_income (optional: year, couple, church_percent)',
   net_pay: 'gross (optional: year, children, church_percent, saxony, extra_health_percent, partner_taxable)',
+  work_costs: 'what applies of km_one_way, office_days, home_days, other_work_costs, union_fees (optional: own_car, year, taxable_income to see what it brings)',
   deduction_worth: 'taxable_income, deduction (optional: year, couple, church_percent)',
   gains_tax: 'profit (optional: fund, couple, allowance_used, foreign_tax, church_percent)',
   fund_advance: 'value_start, value_end (optional: year, paid_out, months_held, fund)',
@@ -44,6 +45,9 @@ export const MONEY_PARAMETERS = {
     taxable_income: number('Taxable income of the year in euros (zu versteuerndes Einkommen), after deductions. NOT the gross pay.'),
     couple: { type: 'boolean', description: 'Married or registered partners taxed together; amounts are those of both.' },
     church_percent: number('8 in Bavaria and Baden-Württemberg, 9 in the other states, 0 without a church.'),
+    km_one_way: number('Way to work in kilometres, ONE way. Never the round trip.'), office_days: number('Days at the workplace in the year.'), home_days: number('Days worked at home in the year.'),
+    other_work_costs: number('Laptop, training and other costs for the job, the part used for work.'), union_fees: number('Union fees of the year.'),
+    own_car: { type: 'boolean', description: 'Drives to work by car; then the yearly cap does not apply.' },
     deduction: number('The extra amount that lowers the taxable income. For work costs only the part above the flat amount for employees.'),
     profit: number('Profit, dividends or interest in euros, after losses that may be set against it.'),
     fund: { type: 'string', enum: Object.keys(FUND_FREE_PERCENT), description: 'equity_fund for a share ETF or fund, none for single shares and interest.' },
@@ -112,7 +116,15 @@ export function moneyAnswer(args: Record<string, unknown>, today: Date = new Dat
     case 'net_pay': {
       const r = netPay({ gross: must('gross'), year, children: n('children'), saxony: args.saxony === true, extraHealthPercent: n('extra_health_percent'), churchPercent: church, partnerTaxable: n('partner_taxable') });
       const both = args.partner_taxable !== undefined ? ' of both partners' : '';
-      return { text: `Of ${euro(must('gross'))} gross in ${year} about ${euro(r.net)} stay, ${euro(r.perMonth)} a month over twelve months.\nPension ${euro(r.pension)}, unemployment ${euro(r.unemployment)}, health ${euro(r.health)}, care ${euro(r.care)}; taxable income about ${euro(r.taxable)}, income tax${both} ${euro(r.tax.incomeTax)}, solidarity surcharge ${euro(r.tax.solidarity)}, church tax ${euro(r.tax.churchTax)}.\nThis is the year as the assessment sees it, for an employee in the public health insurance with ${n('children') ?? 0} children. The monthly payslip differs by tax class and extra payments.${r.note ? `\n${r.note}` : ''}${yearNote(year) ? `\n${yearNote(year)}` : ''}`, details: { ...r } };
+      return { text: `Of ${euro(must('gross'))} gross in ${year} about ${euro(r.net)} stay, ${euro(r.perMonth)} a month over twelve months.\nPension ${euro(r.pension)}, unemployment ${euro(r.unemployment)}, health ${euro(r.health)}, care ${euro(r.care)}; taxable income about ${euro(r.taxable)}, income tax${both} ${euro(r.tax.incomeTax)}, solidarity surcharge ${euro(r.tax.solidarity)}, church tax ${euro(r.tax.churchTax)}.\nThis is the year as the assessment sees it, for an employee in the public health insurance with ${n('children') ?? 0} children. The monthly payslip differs with extra payments and the tax class (single: I, single parent: II; III, IV and V are only for couples).${r.note ? `\n${r.note}` : ''}${yearNote(year) ? `\n${yearNote(year)}` : ''}`, details: { ...r } };
+    }
+    case 'work_costs': {
+      if (['km_one_way', 'home_days', 'other_work_costs', 'union_fees'].every((k) => n(k) === undefined)) throw new MoneyInputError(`km_one_way is missing. work_costs needs: ${NEEDS.work_costs}`);
+      const w = workCosts({ year, kmOneWay: n('km_one_way'), officeDays: n('office_days'), homeDays: n('home_days'), other: n('other_work_costs'), unionFees: n('union_fees'), ownCar: args.own_car === true });
+      if (w.km && !n('office_days')) throw new MoneyInputError('office_days is missing: how many days a year does the person really go there?');
+      const taxable = n('taxable_income'); const worth = taxable !== undefined && w.above > 0 ? deductionWorth({ taxable, deduction: w.above, year, joint, churchPercent: church }).saved : 0;
+      const parts = [w.km ? `commuting ${w.km} km one way × ${n('office_days')} days = ${euro(w.commuting)}${w.capped ? ' (the yearly cap; it does not apply with one\'s own car)' : ''}` : '', w.homeOffice ? `home office ${euro(w.homeOffice)}` : '', w.other ? `other ${euro(w.other)}` : '', w.union && !w.unionCounted ? `union ${euro(w.union)}` : ''].filter(Boolean);
+      return { text: `Work costs ${year}: ${parts.join(', ') || 'none besides the union fees'}. Together ${euro(w.sum)}.\nEvery employee gets ${euro(w.flat)} without proof, so only what is above it counts${w.union && w.unionCounted ? `, and the union fees of ${euro(w.union)} on top` : ''}: ${euro(w.above)} more than without a list.${w.above ? (taxable !== undefined ? ` That brings back ${euro(worth)}.` : ' What it brings back needs the taxable income.') : ' Listing them brings nothing extra; other deductions still can.'}\nRule: sections 9, 9a and 4 (5) no. 6c EStG. One way counts, not the round trip; no commuting on home office days.`, details: { ...w, saved: worth } };
     }
     case 'deduction_worth': {
       const r = deductionWorth({ taxable: must('taxable_income'), deduction: must('deduction'), year, joint, churchPercent: church });
@@ -171,7 +183,7 @@ export function moneyTool(dataDir?: string, open?: OpenText) {
   return {
     name: 'money_calculator',
     label: 'money_calculator',
-    description: `German tax and money sums to the cent, and the official yearly figures with their source: income tax, gross to net, what a deduction brings back, tax on gains, dividends and ETFs, the yearly fund advance (Vorabpauschale), loans, savings plans, and the size of a trade, the last day to object to a tax assessment, and which payments in a bank statement may be deductible. Use it for EVERY such number instead of your own knowledge, which is a year old: allowances and tariffs change each January. "figures" finds allowances, rates, limits, notice periods and deadlines by topic. Read-only; it files, buys and moves nothing.`,
+    description: `German tax and money sums to the cent, and the official yearly figures with their source: income tax, gross to net, work costs (commuting, home office), what a deduction brings back, tax on gains, dividends and ETFs, the yearly fund advance (Vorabpauschale), loans, savings plans, and the size of a trade, the last day to object to a tax assessment, and which payments in a bank statement may be deductible. Use it for EVERY such number instead of your own knowledge, which is a year old: allowances and tariffs change each January. "figures" finds allowances, rates, limits, notice periods and deadlines by topic. Read-only; it files, buys and moves nothing.`,
     parameters: MONEY_PARAMETERS,
     execute: async (_id: string, args: any) => {
       try {

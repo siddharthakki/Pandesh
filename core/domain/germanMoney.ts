@@ -155,6 +155,30 @@ export function deductionWorth(input: { taxable: number; deduction: number; year
   return { before, after, saved: cents(before.total - after.total) };
 }
 
+/** Work costs of an employee: section 9 (commuting), 4 (5) no. 6c (home office) and 9a EStG (flat amount). */
+interface WorkRules { nearKm: number; farKm: number; homeDay: number; homeMost: number; flat: number; unionExtra: boolean }
+const WORK_2023: WorkRules = { nearKm: 30, farKm: 38, homeDay: 6, homeMost: 1_260, flat: 1_230, unionExtra: false };
+const WORK_2026: WorkRules = { ...WORK_2023, nearKm: 38, unionExtra: true };
+const WORK: Readonly<Record<number, WorkRules>> = { 2022: { ...WORK_2023, homeDay: 5, homeMost: 600, flat: 1_200 }, 2023: WORK_2023, 2024: WORK_2023, 2025: WORK_2023, 2026: WORK_2026, 2027: WORK_2026 };
+const COMMUTING_CAP = 4_500;
+
+export interface WorkCosts { km: number; commuting: number; capped: boolean; homeOffice: number; other: number; union: number; sum: number; flat: number; above: number; unionCounted: boolean }
+
+/** One way, whole kilometres, days really driven; everything together against the flat amount, which an employee gets without any proof. */
+export function workCosts(input: { year: number; kmOneWay?: number; officeDays?: number; homeDays?: number; other?: number; unionFees?: number; ownCar?: boolean }): WorkCosts {
+  yearOf(input.year); const w = WORK[input.year];
+  const get = (v: number | undefined, name: string, max: number) => amount(v ?? 0, name, { zero: true, max });
+  const km = Math.floor(get(input.kmOneWay, 'km one way', 1_000)); const days = get(input.officeDays, 'office days', 366); const home = get(input.homeDays, 'home days', 366);
+  if (days + home > 366) throw new MoneyInputError('office days and home days together are more than a year');
+  const full = days * (Math.min(km, 20) * w.nearKm + Math.max(0, km - 20) * w.farKm) / 100;
+  // The cap is for bus, train and bicycle; with one's own car the whole amount counts.
+  const capped = !input.ownCar && full > COMMUTING_CAP;
+  const commuting = cents(capped ? COMMUTING_CAP : full); const homeOffice = Math.min(w.homeMost, home * w.homeDay);
+  const other = cents(get(input.other, 'other work costs', 1e7)); const union = cents(get(input.unionFees, 'union fees', 1e6));
+  const sum = cents(commuting + homeOffice + other + (w.unionExtra ? 0 : union));
+  return { km, commuting, capped, homeOffice, other, union, sum, flat: w.flat, above: cents(Math.max(0, sum - w.flat) + (w.unionExtra ? union : 0)), unionCounted: w.unionExtra };
+}
+
 /** Holidays in all of Germany; Easter by the usual rule of Gauss and Butcher. */
 function publicHoliday(day: Date): boolean {
   const y = day.getUTCFullYear(); const a = y % 19; const b = Math.floor(y / 100); const c = y % 100;

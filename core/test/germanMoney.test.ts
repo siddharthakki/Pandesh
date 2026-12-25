@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { deductionWorth, fundAdvance, gainsTax, incomeTax, loan, netPay, savingsPlan, tradeSize } from '../domain/germanMoney';
+import { deductionWorth, fundAdvance, gainsTax, incomeTax, loan, netPay, savingsPlan, tradeSize, workCosts } from '../domain/germanMoney';
 
 /** Answers of the Finance Ministry's own calculator, collected by the MIT project named in the file. */
 const official = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'bmfIncomeTax.json'), 'utf8')) as { years: Record<string, Array<[number, 0 | 1, number, number, number]>> };
@@ -53,6 +53,24 @@ describe('gross to net', () => {
   it('2027 says what was not settled, and 2025 is refused', () => {
     expect(netPay({ gross: 60_000, year: 2027 }).note).toMatch(/not yet printed/);
     expect(() => netPay({ gross: 60_000, year: 2025 })).toThrow(/2025 are not in Pandesh/);
+  });
+});
+
+describe('work costs of an employee', () => {
+  it('one way, home office and the flat amount together (Qwen counted the round trip and forgot the flat amount, 2026-12-25)', () => {
+    expect(workCosts({ year: 2027, kmOneWay: 23, officeDays: 110, homeDays: 90 })).toMatchObject({ commuting: 961.4, homeOffice: 540, sum: 1_501.4, flat: 1_230, above: 271.4 });
+  });
+  it('the years differ: 0.30 for the first 20 km until 2025, 5 a day at home in 2022, union fees on top from 2026', () => {
+    expect(workCosts({ year: 2025, kmOneWay: 23, officeDays: 110 }).commuting).toBe(785.4);
+    expect(workCosts({ year: 2022, homeDays: 200 })).toMatchObject({ homeOffice: 600, flat: 1_200, above: 0 });
+    expect(workCosts({ year: 2025, unionFees: 400 })).toMatchObject({ sum: 400, above: 0 });
+    expect(workCosts({ year: 2026, unionFees: 400 })).toMatchObject({ sum: 0, above: 400 });
+  });
+  it('whole kilometres; the cap falls away with one\'s own car; a year has no 400 days', () => {
+    expect(workCosts({ year: 2026, kmOneWay: 23.9, officeDays: 110 }).km).toBe(23);
+    expect(workCosts({ year: 2026, kmOneWay: 80, officeDays: 220 })).toMatchObject({ commuting: 4_500, capped: true });
+    expect(workCosts({ year: 2026, kmOneWay: 80, officeDays: 220, ownCar: true })).toMatchObject({ commuting: 6_688, capped: false });
+    expect(() => workCosts({ year: 2026, officeDays: 250, homeDays: 150 })).toThrow(/more than a year/);
   });
 });
 

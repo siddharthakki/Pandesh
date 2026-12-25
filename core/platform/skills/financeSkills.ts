@@ -19,10 +19,10 @@ export const FINANCE_SKILLS: readonly SkillText[] = [
     body: '1. Needed: tax year, alone or as a couple, taxable income (last Steuerbescheid) or gross pay, state, church, children, days at work and at home, distance one way. Use what is known; ask for the rest once.\n'
       + '2. money_calculator "figures" by topic for that year FIRST. No allowance from memory. A voluntary return is possible for four years back: ask about open years.\n'
       + '3. A bank export as CSV: "bank_statement" lists what may count. Then go through all of it: way to work, home office, laptop and tools, training, applications, union, moving for the job; then insurance, donations, childcare, craftsmen and household help (also in the service charges of the rent), illness.\n'
-      + '4. Work costs count only above the flat amount for employees. If they stay below, say so.\n'
+      + '4. Everything for the job together in ONE "work_costs" call: it takes one way, not the round trip, and only what is above the flat amount counts. If it stays below, say so.\n'
       + '5. What it brings: "deduction_worth", never deduction × top rate.\n'
       + '6. Answer as a table: item, amount, counted, rule, proof, open question. Mark every estimate.\n'
-      + '7. Name the deadline and offer a reminder.\n'
+      + '7. The deadline only from "figures" (topic "filing deadline"), never from memory; none for that year: say so. Offer a reminder.\n'
       + 'Nothing is filed and no receipt invented. Self-employment, foreign income, inheritance or a house sale: say what a tax adviser or Lohnsteuerhilfeverein must check.',
   },
   {

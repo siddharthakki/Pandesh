@@ -566,7 +566,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   if (writeLookup) for (const name of EMAIL_WRITE_LOOKUP) if (allNames.includes(name)) offered.add(name);
   // Something to be drawn into a file: its words describe the picture and choose no tools (drawnWork.ts).
   const bench = input.folderOpen && !(input.alsoNeeded ?? []).length ? workbenchFor(input.requestText) : null;
-  if (bench) return { offered: new Set(allNames.filter((name) => onWorkbench(name, bench) || (bench.files && BASE_TOOLS.has(name)))), groups: [...(bench.solid ? ['3d'] : []), 'coding'].map((group) => ({ group, source: 'request' as const })), making };
+  if (bench) return { offered: new Set(allNames.filter((name) => onWorkbench(name, bench) || (bench.files && BASE_TOOLS.has(name))
+    // "konto.csv is my bank export. Which payments count for my tax return?": without its rules the model called a chimney sweep not deductible (25 Dec 2026).
+    || (bench.files && groupOfTool(name, caps.get(name)) === 'finance' && matched.has('finance')))), groups: [...(bench.solid ? ['3d'] : []), 'coding'].map((group) => ({ group, source: 'request' as const })), making };
   return { offered, groups: [...matched].map(([group, source]) => ({ group, source })), making };
 }
 

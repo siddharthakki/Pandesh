@@ -9994,7 +9994,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const observationDeferred = toolCallsRecorded.some((t) => t.status === 'completed' && t.tool === 'schedule_task' && !(t.result as { isError?: boolean } | undefined)?.isError);
     if (!signal?.aborted && finalReply && asksForDiskObservation(requestText) && !declinesToRead(finalReply) && !observationDeferred && !onlySaysProtected(finalReply, toolCallsRecorded, requestText)) {
       const DISK_READ = /^(?:list_directory|read_file|file_hash|search_files|search_content|find_files|glob|grep|file_info|stat_file|get_file_info|document_read|document_ocr|media_inspect|pc_organize_scan|run_checks)$/;
-      const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && DISK_READ.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
+      // A bank statement is read by the sum itself (money_calculator with a file); "not read" stood over a right answer (25 Dec 2026).
+      const readsFile = (t: { tool: string; args?: unknown }) => DISK_READ.test(t.tool) || (t.tool === 'money_calculator' && Boolean((t.args as { file?: unknown } | undefined)?.file));
+      const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && readsFile(t) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
       const coverage = observationCoversRequest(requestText, reads, selectedWorkspace);
       const observed = coverage.covered;

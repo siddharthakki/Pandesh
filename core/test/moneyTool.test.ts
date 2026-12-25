@@ -8,7 +8,7 @@ import { FINANCE_SKILLS } from '../platform/skills/financeSkills';
 import { RESEARCH_SKILLS } from '../platform/skills/researchSkills';
 import { selectSkillsForTurn } from '../platform/skills/skillSelection';
 import { plainlyAsksFor } from '../platform/skills/skillMatch';
-import { groupsForText } from '../runtime/chatToolSelection';
+import { groupsForText, selectChatTools } from '../runtime/chatToolSelection';
 import { MONEY_PARAMETERS, MONEY_SUMS, moneyAnswer, moneyTool } from '../runtime/moneyTool';
 
 const DAY = new Date('2026-12-25T12:00:00Z');
@@ -22,7 +22,7 @@ describe('money_calculator', () => {
   it('every sum answers with its needed fields, and says what is missing without them', () => {
     const good: Record<string, Record<string, unknown>> = {
       figures: { topic: 'home office' }, objection_deadline: { letter_date: '2026-12-01' },
-      income_tax: { taxable_income: 50_000 }, net_pay: { gross: 60_000 }, deduction_worth: { taxable_income: 50_000, deduction: 1_000 }, gains_tax: { profit: 2_000, fund: 'equity_fund' },
+      income_tax: { taxable_income: 50_000 }, net_pay: { gross: 60_000 }, work_costs: { km_one_way: 23, office_days: 110, home_days: 90, taxable_income: 55_000 }, deduction_worth: { taxable_income: 50_000, deduction: 1_000 }, gains_tax: { profit: 2_000, fund: 'equity_fund' },
       fund_advance: { value_start: 10_000, value_end: 11_000, fund: 'equity_fund' }, loan: { amount: 300_000, interest_percent: 3.6, repayment_percent: 2, years: 10 },
       savings_plan: { monthly: 200, years: 20 }, trade_size: { account: 10_000, risk_percent: 1, entry: 50, stop: 45, target: 65, fee: 1 },
     };
@@ -90,6 +90,11 @@ describe('when it is offered and which method is opened', () => {
   ])('%s opens %s', async (q, id) => {
     const turn = await selectSkillsForTurn(undefined, q, { tools: new Set(['money_calculator', 'read_skill']) });
     expect(turn?.ids).toContain(id);
+  });
+  it('a bank export in the open folder brings the tool; other work on files does not', () => {
+    const on = (requestText: string) => selectChatTools(['read_file', 'write_file', 'money_calculator', 'request_tools'], { requestText, folderOpen: true }).offered.has('money_calculator');
+    expect(on('konto.csv is my bank export. Which payments could count for my German tax return and what do I need to check?')).toBe(true);
+    expect(on('sort names.csv by the second column and make sorted.csv')).toBe(false);
   });
   it('everyday requests open none of them', () => {
     for (const q of ['Write a letter to my friend', 'Cancel the timer', 'What is 17 times 23?', 'Fix the failing test', 'Make a page with a snow scene', 'Remind me to cancel glovo premium in 10 days', 'Summarize this contract file', 'Create a new project called garden', 'Open the downloads folder', 'Commit and push to git', 'List my projects']) {
