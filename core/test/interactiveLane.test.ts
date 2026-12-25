@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { InteractiveLane, classifyAttemptLane, DEFAULT_MAX_TOOL_YIELD_MS } from '../runtime/interactiveLane';
 
 describe('interactive lane', () => {
-  it('classifies chat as interactive and coding, autonomous and scheduled work as background', () => {
+  it('puts what the person asks first; coding, autonomous and scheduled work is background', () => {
+    expect(classifyAttemptLane({ kind: 'saath_kar', clientId: 'desktop_1a2b' })).toBe('interactive');
+    expect(classifyAttemptLane({ kind: 'karke_dikha', clientId: 'desktop_1a2b' })).toBe('background');
     expect(classifyAttemptLane({ kind: 'baat_kar', clientId: 'desktop' })).toBe('interactive');
     expect(classifyAttemptLane({ kind: 'saath_kar' })).toBe('background');
     expect(classifyAttemptLane({ kind: 'saath_kar', clientId: 'panda-bridge' })).toBe('interactive');
@@ -28,6 +30,16 @@ describe('interactive lane', () => {
     const result = await pending;
     expect(result.timedOut).toBe(false);
     expect(result.waitedMs).toBeGreaterThanOrEqual(30);
+  });
+
+  it('a scheduled run waits longer for the person, but only so long in all', async () => {
+    const lane = new InteractiveLane(); const done = lane.begin('person');
+    const release = lane.patient('job', 120);
+    const first = await lane.yieldToInteractiveAtTool('job', undefined, 10);
+    expect(first.timedOut).toBe(true); expect(first.waitedMs).toBeGreaterThanOrEqual(100);
+    expect((await lane.yieldToInteractiveAtTool('job', undefined, 10)).waitedMs).toBeLessThan(90);
+    release(); done();
+    expect((await lane.yieldToInteractive('job')).waitedMs).toBe(0);
   });
 
   it('never makes an interactive attempt wait for itself or other interactive work', async () => {

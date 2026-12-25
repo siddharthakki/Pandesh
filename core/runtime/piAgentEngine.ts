@@ -206,7 +206,7 @@ import { frozenInternet, internetOffRefusal, internetPolicyOf, INTERNET_OFF_FACT
 import { type PermissionDecision, fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
-import { PUBLIC_WEB_CATEGORY } from '../domain/publicWebRead';
+import { PUBLIC_WEB_CATEGORY, searchWordsThatAsk } from '../domain/publicWebRead';
 import { publicWebFacts } from './turnWebFacts';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
@@ -907,6 +907,13 @@ export function cutOffReplyCorrection(error: string, producedSomething: boolean)
   return `Correction: this reply was cut off — ${why}. ${producedSomething
     ? 'The step it was about to take was not carried out; what the tools above report is all that was done.'
     : 'The step it announced was not carried out: nothing was built or changed in this turn.'} Ask me to continue, or to try again.`;
+}
+
+/** What a scheduled run is told when its search needs the person's OK and nobody gave it. */
+export function jobSearchNotSent(added: readonly string[], asked: boolean): string {
+  return `NOT SEARCHED: ${asked ? 'the owner was asked and did not answer' : 'this search needs the owner\'s OK, and nobody may be there during a scheduled run'}. Nothing was sent. `
+    + (added.length ? `The owner did not write ${added.slice(0, 8).map((w) => `"${w}"`).join(', ')}, and this chat has seen private things. ` : '')
+    + 'Search again now with only the words of the job itself; ordinary words such as price, offer, weather or status are fine. If that cannot answer it, finish the rest of the job and say in the answer what you could not look up.';
 }
 
 export function describeUnansweredApproval(outcome: PiToolApprovalOutcome): string {
@@ -2673,6 +2680,8 @@ export class PiAgentEngine implements EngineAdapter {
     // The person's recorded "no" to going online in this task. Only a recorded refusal sets these; an unanswered or failed
     // request stays retryable.
     let webResearchDeclined = false;
+    /** Searches of a scheduled run that needed the person: the first is reworded without a card, the second gets the only card. */
+    let jobSearchAsks = 0;
     let agentReachDeclined = false;
     const agentReachConfig = readAgentReachConfig(ctx.dataDir);
     let webResearchCount = 0;
@@ -4554,7 +4563,14 @@ export class PiAgentEngine implements EngineAdapter {
               query,
               ...(privacyFlag ? { privacySecondOpinion: queryPrivacySummary(privacyFlag) } : {}),
               cardText: `${privacyFlag ? `${queryPrivacyWarning(privacyFlag)}\n` : ''}Pandesh wants to search the web for: "${query.slice(0, 200)}". The query is sent to a public search engine and up to 3 public pages are fetched per search for this task.`,
-            });
+            }, undefined, { neverAsk: scheduledRunOrigin() && jobSearchAsks !== 1 });
+            if (scheduledRunOrigin() && (decision.outcome === 'not_requested' || decision.outcome === 'timed_out')) {
+              // Nobody may be there: the run is told what it can do instead of waiting for a click (2026-12-25: 2 x 15 minutes every noon).
+              jobSearchAsks += 1;
+              if (jobSearchAsks === 1) { webResearchCount -= 1; seenResearchQueries.delete(normQuery); }
+              const facts = publicWebFacts(db, { conversationId: conversationId || null, attemptId, currentMessage: ctx.currentMessage ?? requestText });
+              return { content: [{ type: 'text', text: jobSearchNotSent(facts?.privateSeen ? searchWordsThatAsk(query, facts.personText) : [], decision.outcome === 'timed_out') }], isError: true };
+            }
             if (decision.outcome === 'rejected') webResearchDeclined = true;
             if (decision.outcome !== 'approved') {
               // Say exactly what happened. Only a recorded decision is a refusal.

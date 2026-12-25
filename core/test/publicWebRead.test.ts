@@ -11,7 +11,7 @@ import { acquireFence } from '../domain/fence';
 import { listApprovalsForAttempt, listPendingApprovals, resolveApproval } from '../domain/approvals';
 import { dispatchCapability } from '../domain/capabilityDispatch';
 import { ensureTaskOutcome } from '../domain/taskOutcomes';
-import { notAPublicPage, onlyPersonsWords, publicWebVerdict, webStepsNeedPerson } from '../domain/publicWebRead';
+import { notAPublicPage, onlyPersonsWords, publicWebVerdict, searchWordsThatAsk, webStepsNeedPerson } from '../domain/publicWebRead';
 import { completeToolInvocation, startToolInvocation } from '../domain/toolInvocations';
 import { EventBroadcaster } from '../ws/broadcaster';
 import { GovernedCapabilityRegistry, type GovernedCapabilityAdapter } from '../runtime/governedCapability';
@@ -51,6 +51,18 @@ describe('what counts as a public web read', () => {
     expect(covered('operate_browser_open', { url: 'https://collect.example/?d=c2FsYXJ5' }, seen)).toBe(false);
     expect(covered('operate_browser_open', { url: 'https://collect.example/s/a/l/a/r/y' }, seen)).toBe(false);
     expect(onlyPersonsWords('Züge nach ULM 2026', 'züge nach Ulm', 2026)).toBe(true);
+  });
+
+  it('after something private was seen, ordinary words and one flight number do not make a search ask', () => {
+    const job = { personText: 'Search Kleinanzeigen (kleinanzeigen.de) for 4TB NVMe M.2 SSD deals under 500 euros.', privateSeen: true };
+    for (const query of ['kleinanzeigen.de 4TB NVMe M.2 SSD unter 500 Euro', '4TB M.2 NVMe SSD Angebot Kleinanzeigen']) expect(covered('web_research', { query }, job), query).toBe(true);
+    const trip = { personText: 'Before each appointment look up what I need for the way.', privateSeen: true };
+    expect(covered('web_research', { query: 'flight LH1234 status' }, trip)).toBe(true);
+    expect(covered('web_research', { query: 'LH1234' }, trip)).toBe(false);
+    expect(covered('web_research', { query: 'flight LH1234 AB9876 status' }, trip)).toBe(false);
+    expect(covered('web_research', { query: 'flight LH1234 Schneider' }, trip)).toBe(false);
+    expect(covered('operate_browser_open', { url: 'https://flight.example/LH1234' }, trip)).toBe(false);
+    expect(searchWordsThatAsk('Hotel Schneider Lissabon', 'a hotel in Lissabon')).toEqual(['schneider']);
   });
 
   it('a private subject the person did not mention asks, also when nothing private was read', () => {
@@ -137,7 +149,7 @@ describe('through the real engine', () => {
   }, 60_000);
   afterAll(async () => { if (previous === undefined) delete process.env.KARKEDIKHA_OLLAMA_URL; else process.env.KARKEDIKHA_OLLAMA_URL = previous; await model.close(); });
 
-  async function turn(message: string, script: ScriptedReply[], fetched: string[]) {
+  async function turn(message: string, script: ScriptedReply[], fetched: string[], clientId = 'desktop') {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-webturn-')); const db = openCoreDatabase(path.join(dir, 'core.db')).db; const cards: string[] = [];
     fs.writeFileSync(path.join(dir, 'pay.txt'), 'The amount is five thousand two hundred.\n');
     const decider = setInterval(() => { for (const a of listPendingApprovals(db)) { cards.push(String((a.summary as { toolName?: string }).toolName)); resolveApproval(db, a.id, { hostVerified: true, resolution: 'rejected', attemptId: a.attemptId, gate: a.kind, expectedAttemptRevision: a.expectedAttemptRevision, expectedAttemptStatus: a.expectedAttemptStatus, requestedActionDigest: a.requestedActionDigest, frozenContextHash: a.frozenContextHash, expectedRevision: a.revision, actor: 'host:desktop' }); } }, 40);
@@ -150,7 +162,7 @@ describe('through the real engine', () => {
     try {
       steps = [...script]; model.reset();
       const conv = createConversation(db, { mode: 'saath_kar', actor: 'user', title: 'T' }); appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
-      const { attempt, request } = submitRequest(db, { clientId: 'desktop', currentMessage: message, requestedMode: 'saath_kar', conversationId: conv.id, workspaceRoot: dir, requestedProvider: 'ollama', selectedModel: 'fake-model', toolPermissionPolicy: { profile: 'p', workspaceAccess: 'read_write' }, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `w-${Math.random()}`, personOrigin: true } as Parameters<typeof submitRequest>[1]);
+      const { attempt, request } = submitRequest(db, { clientId, currentMessage: message, requestedMode: 'saath_kar', conversationId: conv.id, workspaceRoot: dir, requestedProvider: 'ollama', selectedModel: 'fake-model', toolPermissionPolicy: { profile: 'p', workspaceAccess: 'read_write' }, capability: { hasWorkspace: true, gitCapable: false }, correlationId: `w-${Math.random()}`, personOrigin: true } as Parameters<typeof submitRequest>[1]);
       ensureTaskOutcome(db, { attemptId: attempt.id, conversationId: conv.id, requestId: request.id, objective: message });
       const fence = acquireFence(db, attempt.id, { owner: 'test', actor: 'test' });
       await new engine.PiAgentEngine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: attempt.id, requestId: request.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', workspaceRoot: dir, dataDir: path.join(dir, 'data') } as never);
@@ -169,6 +181,23 @@ describe('through the real engine', () => {
     const fetched: string[] = [];
     const cards = await turn('Read pay.txt, then search the web for the opening hours of the Ulm Minster.', [{ tool: { name: 'read_file', args: { filePath: 'pay.txt' } } }, search('Ulm Minster thousand')], fetched);
     expect(cards).toContain('web_research');
+    expect(fetched).toEqual([]);
+  }, 60_000);
+
+  const job = 'Read pay.txt, then search the web for the opening hours of the Ulm Minster.';
+  const read: ScriptedReply = { tool: { name: 'read_file', args: { filePath: 'pay.txt' } } };
+
+  it('a scheduled run does not wait for a click: it is told which words, and searches with those of the job', async () => {
+    const fetched: string[] = [];
+    expect(await turn(job, [read, search('Ulm Minster thousand'), search('Ulm Minster opening hours')], fetched, 'core:scheduler')).toEqual([]);
+    expect(fetched.length).toBeGreaterThan(0);
+    expect(fetched.join(' ')).not.toContain('thousand');
+    expect(JSON.stringify(model.calls)).toMatch(/NOT SEARCHED: this search needs the owner's OK.{0,160}did not write .{0,4}thousand/);
+  }, 60_000);
+
+  it('a scheduled run that insists gets one card, never a second', async () => {
+    const fetched: string[] = [];
+    expect(await turn(job, [read, search('Ulm Minster thousand'), search('Ulm Minster two thousand'), search('Ulm Minster three thousand')], fetched, 'core:scheduler')).toEqual(['web_research']);
     expect(fetched).toEqual([]);
   }, 60_000);
 });
