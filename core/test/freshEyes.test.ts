@@ -47,7 +47,7 @@ describe('the verdict', () => {
     expect(await lookWithFreshEyes(c, { model, engineUrl, fetchFn })).toBe('13:40');
     expect(sent[0].url).toBe('http://127.0.0.1:1/v1/chat/completions'); expect(sent[0].body).toMatchObject({ model: 'some-model', stream: true });
   });
-  it('thoughts without end are cut, and it is asked for its verdict', async () => {
+  it('thoughts in circles are ended, and it is asked for its verdict', async () => {
     let n = 0; let cut = 0;
     const fetchFn = (async (_u: any, init: any) => { n += 1; if (n === 1) return new Response(say('x'.repeat(30_000), '')); expect(JSON.parse(init.body).reasoning_effort).toBe('none'); return new Response(say('', 'VERDICT: RIGHT')); }) as typeof fetch;
     expect(await lookWithFreshEyes(c, { model, engineUrl, fetchFn, onCut: () => { cut += 1; } })).toBe(''); expect([n, cut]).toEqual([2, 1]);

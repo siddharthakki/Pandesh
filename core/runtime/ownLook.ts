@@ -20,7 +20,7 @@ export interface Stranger { when?: string; sees: string; odd: string[] }
 export { isDrawn };
 /** After this long in a turn nothing is improved any more: a story was still being polished after nine minutes, a machine after ten was not handed over at all. */
 export const IMPROVE_UNTIL_MS = 300_000;
-/** A long plan comes before the first version (thinkingLimit.ts): then the time to improve is counted from there, and all of it ends in time. */
+/** A long plan comes before the first version (circleGuard.ts): then the time to improve is counted from there, and all of it ends in time. */
 export const improveUntil = (firstVersionMs: number | null): number => (firstVersionMs === null ? IMPROVE_UNTIL_MS : Math.min(450_000, Math.max(IMPROVE_UNTIL_MS, firstVersionMs + 170_000)));
 /** A page, a drawing, a program that draws, or a scene: what the plan was for. A note or a small try is none. */
 export function isFirstVersion(tool: string, args: unknown): boolean {

@@ -36,7 +36,4 @@ export class StuckRuns {
     if (times > 2) return `Pandesh: ${name} has failed ${times} times. The way it is built is the problem now, not a detail. Take a simpler way with fewer special cases: one small helper that makes every part, or a library or program that is on this PC. Ask also whether the check demands something the user did not ask for.`;
     return '';
   }
-
-  /** Something failed and has not worked since: the next step may be thought about longer. */
-  get stuck(): boolean { return this.failed.size > 0; }
 }

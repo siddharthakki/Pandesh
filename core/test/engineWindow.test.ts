@@ -71,16 +71,16 @@ async function turn(model: string, message: string) {
 const LONG = `Summarize this log in one line.\n${Array.from({ length: 1_800 }, (_, i) => `line ${i}: window opened, button clicked, value read`).join('\n')}`;
 
 describe('Build 326: the engine\'s real context window', () => {
-  it('a long prompt on a 65,536-token engine keeps the full answer budget', async () => {
+  it('a long prompt on a 65,536-token engine has all that is left for its answer', async () => {
     const { reply } = await turn('fakeswap#roomy', LONG);
     expect(reply).toContain('Here is the summary.');
     expect(engine.calls.length).toBeGreaterThan(0);
-    expect(engine.calls[0].maxTokens).toBe(12_288);
+    expect(engine.calls[0].maxTokens).toBeGreaterThan(28_000); expect(engine.calls[0].maxTokens).toBeLessThan(45_000);
   }, 60_000);
 
   it('a window of 131,072 gives a whole big page room in one answer', async () => {
     await turn('fakeswap#huge', LONG);
-    expect(engine.calls[0].maxTokens).toBe(32_768);
+    expect(engine.calls[0].maxTokens).toBeGreaterThan(90_000); expect(engine.calls[0].maxTokens).toBeLessThan(111_072);
   }, 60_000);
 
   it('a full window is reported as a full window, not as thinking, and is not retried with a bigger budget', async () => {

@@ -70,7 +70,7 @@ import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { freshCase, freshMessage, lookWithFreshEyes } from './freshEyes';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
-import { PLAN_LIMIT, withThinkingLimit } from './thinkingLimit';
+import { withCircleGuard } from './circleGuard';
 import { answerRoom, PI_MAX_OUTPUT_TOKENS, PI_REASONING_MAX_OUTPUT_TOKENS } from './answerRoom';
 import { measureBlend } from './blenderCapability';
 import { misfitsIn } from './pageFit';
@@ -1818,7 +1818,7 @@ export class PiAgentEngine implements EngineAdapter {
     const turnTiming = { fileToolMs: 0, fileToolCalls: 0, permissionWaitMs: 0, modelLoadMs: 0 };
     const fileToolStarts = new Map<string, { at: number; waitBefore: number }>();
     /** When the first version of a drawn work was there, in milliseconds of work; and how much was thought about it before. */
-    let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0; let drawnBuilding: () => boolean = () => false; const stuckRuns = new StuckRuns();
+    let firstVersionMs: number | null = null; let drawnBuilding: () => boolean = () => false; const stuckRuns = new StuckRuns();
     /** A drawn work that has its answer already is being improved, and the time for that is over: it ends after the next change that is saved. */
     let handOverNow: () => boolean = () => false; const improvementEnd = new ImprovementEnd();
     /** The maker of a drawn work sees its pictures itself (ownEyes.ts). */
@@ -2007,11 +2007,8 @@ export class PiAgentEngine implements EngineAdapter {
       },
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
-      // Thoughts without end are cut and the model acts on what it has, unless the person asked it to think.
-      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), stuck: () => stuckRuns.stuck, 
-        // Drawn work is thought through to its end, as in every program that drew better (clean test of 25 December 2026, the same tasks and the same
-        // model with and without the cut: the jury liked two of three works better without it, and the counted one was right and twice as fast).
-        uncut: () => process.env.PANDESH_THINKING_CUT ? process.env.PANDESH_THINKING_CUT === 'off' : ownEyes !== null, onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
+      // The model thinks as long as it wants, in every kind of work. Only thoughts that repeat themselves are ended.
+      fetchFn: withCircleGuard(fetch, { enabled: () => reasoningLane.lane === 'fast', building: () => drawnBuilding(), onCircle: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_in_circles', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
@@ -2038,7 +2035,8 @@ export class PiAgentEngine implements EngineAdapter {
       },
     }) : createPiOllamaFetch({
       baseUrl: ollamaRoot,
-      answerTokens: PI_MAX_OUTPUT_TOKENS,
+      // Whatever the window of this call has left.
+      answerTokens: Number.MAX_SAFE_INTEGER,
       // Grow only when the prompt genuinely needs it: a different num_ctx makes Ollama reload the model.
       numCtx: (estimated) => {
         // D15 / re-run F1: the chars/4 estimate tracks Ollama's real count closely (25.6K est vs 26.1K actual), but the
@@ -2095,10 +2093,8 @@ export class PiAgentEngine implements EngineAdapter {
       // Pi keeps 4,096 tokens of the window it is told free on every call, on top of the answer. Core brings each prompt under the
       // window itself (contextKeeper.ts), so for a local model that room goes to the answer: a whole file fits in one call.
       contextWindow: cloudTarget ? windowTokens : windowTokens + 3_584,
-      // Final run F13c: a write_file call carrying a full dashboard hit the old 4096-token cap twice, was cut off mid-
-      // content, and no tool ran ("Now I'll build the dashboard…"). 12288 still leaves the prompt ~20k of the 32k window.
-      // Build 246: a cloud model already seen thinking starts with the reasoning budget (Pi clamps it to the window).
-      maxTokens: answerRoom({ cloud: Boolean(cloudTarget), cloudThinks: cloudModelsThatThink.has(cloudModelKey), windowTokens, drawn: drawnHere }),
+      // Pi clamps it to what the window has left (answerRoom.ts).
+      maxTokens: answerRoom({ cloud: Boolean(cloudTarget), cloudThinks: cloudModelsThatThink.has(cloudModelKey), windowTokens }),
       compat: { ...PI_OPENAI_COMPAT },
     };
 
@@ -2116,7 +2112,6 @@ export class PiAgentEngine implements EngineAdapter {
 
     const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown; callId?: string }> = [];
     drawnBuilding = () => drawnHere && firstVersionMs === null;
-    planRoom = () => (drawnHere && firstVersionMs === null && fitWindowTokens >= 100_000 ? Math.max(0, PLAN_LIMIT - planned) : 0);
     // Audit C1: which files this turn listed, read and wrote, for questions about a folder's files as a set.
     const folderLedger = new FolderReadLedger(requestText);
     /** The file contents the model has seen in full in this conversation: only those may be replaced as a whole. */

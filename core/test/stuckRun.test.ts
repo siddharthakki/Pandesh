@@ -7,10 +7,10 @@ const write = (s: StuckRuns) => s.after('write_file', { filePath: 'make_boxes.py
 describe('a program that keeps failing', () => {
   it('is let be once; the second time the cause comes first, from the third on a simpler way', () => {
     const s = new StuckRuns();
-    expect(run(s, 'python make_boxes.py', true)).toBe(''); expect(s.stuck).toBe(true);
+    expect(run(s, 'python make_boxes.py', true)).toBe('');
     write(s); expect(run(s, 'python make_boxes.py && dir box.stl lid.stl', true)).toMatch(/make_boxes\.py has failed twice now[\s\S]*print exactly what it found/);
     write(s); expect(run(s, 'python C:\\work\\make_boxes.py', true)).toMatch(/failed 3 times[\s\S]*simpler way/);
-    write(s); expect(run(s, 'python make_boxes.py', false, 'ok')).toBe(''); expect(s.stuck).toBe(false);
+    write(s); expect(run(s, 'python make_boxes.py', false, 'ok')).toBe('');
     write(s); expect(run(s, 'python make_boxes.py', true)).toBe('');
   });
   it('counts neither a run without a change, nor another program, nor a card that was declined', () => {
