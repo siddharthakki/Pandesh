@@ -181,6 +181,8 @@ import { UNNAMED_CALL } from './unreadableCall';
 import { decide, resultText, ToolPipeline } from './toolPipeline';
 import { CallMemory, heldBack, resultFingerprint, TOOL_POLICIES, type TurnFacts } from './toolPolicies';
 import { ProgressGuard, type GuardStop } from './progressGuard';
+import { StuckRuns } from './stuckRun';
+import { speaksOfAnOpenWindow } from './openWindowRequest';
 import { applyPlanUpdate, multiStepRequest, renderTurnPlan, unfinishedPlanNote, workVerifiedComplete, UPDATE_PLAN_DESCRIPTION, type PlanItem } from './turnPlan';
 import { FILE_STEPS, explorerWorkOrdered, operatorChangedFiles, operatorSavePaths } from './operatorCapability';
 import { canonicalPath, predecessorChain, readWhole, shasForRead } from './replayGuard';
@@ -1816,7 +1818,9 @@ export class PiAgentEngine implements EngineAdapter {
     const turnTiming = { fileToolMs: 0, fileToolCalls: 0, permissionWaitMs: 0, modelLoadMs: 0 };
     const fileToolStarts = new Map<string, { at: number; waitBefore: number }>();
     /** When the first version of a drawn work was there, in milliseconds of work; and how much was thought about it before. */
-    let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0; let drawnBuilding: () => boolean = () => false;
+    let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0; let drawnBuilding: () => boolean = () => false; const stuckRuns = new StuckRuns();
+    /** A drawn work that has its answer already is being improved, and the time for that is over: it ends after the next change that is saved. */
+    let handOverNow: () => boolean = () => false;
     if (!cloudTarget) {
       try { for (const g of activeFolderReadGrants(db)) rememberedReadRoots.add(g.folder); } catch { /* fail closed: ask as before */ }
     }
@@ -2002,7 +2006,7 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       // Thoughts without end are cut and the model acts on what it has, unless the person asked it to think.
-      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
+      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), stuck: () => stuckRuns.stuck, onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
@@ -7851,7 +7855,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A requested change in a chosen folder is asked for by calling the tool: Pandesh shows its own approval card. Asking "please approve this plan" in text leaves the work undone (scratch retest 2026-11-30: 3 of 6 file-change prompts ended that way and were escalated for nothing).
     // Acceptance 403 (2026-11-30): asked for a picture, the model wrote its own HTML "approval card" with Approve buttons instead of calling the tool.
     // Acceptance 330/331 (2026-11-30): "click Press Me in the window titled X" was answered with open_app ("X is not an installed app").
-    if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Pandesh can READ it with desktop_act {action: "read", window: "<part of its title>"} (request_tools with group pc if it is not offered), but it never clicks, types or presses keys in a window it did not open itself (owner rule). Tell the user that plainly and leave the action in their window to them; do not use open_app for a window title.');
+    if (!cloudTarget && speaksOfAnOpenWindow(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Pandesh can READ it with desktop_act {action: "read", window: "<part of its title>"} (request_tools with group pc if it is not offered), but it never clicks, types or presses keys in a window it did not open itself (owner rule). Tell the user that plainly and leave the action in their window to them; do not use open_app for a window title.');
     // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
     if (selectedWorkspace && !cloudTarget && makesDrawing(requestText)) addTurnFact(LOOKS_RULE);
     if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
@@ -8560,10 +8564,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const bounded = modelText.length > resultRoom() ? boundToolResultText(modelText, resultRoom(), recordId) : null;
         if (bounded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
         const late = selectedWorkspace && !cloudTarget && !agentScope && isDrawn(requestText) ? handOverNote(Date.now() - startTime - turnTiming.permissionWaitMs, firstVersionMs !== null, improveUntil(firstVersionMs)) : '';
-        const notes = [afterGuard.note, firstNow && !late ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
+        const again = stuckRuns.after(toolName, toolArgs, toolStatus === 'failed', String(output?.content?.[0]?.text ?? ''));
+        const enough = toolStatus === 'completed' && /^(?:write_file|edit_file|blender_run)$/.test(toolName) && handOverNow();
+        if (enough) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'improvement_ended', { afterMs: Date.now() - startTime - turnTiming.permissionWaitMs }, actor);
+        const notes = [afterGuard.note, again, firstNow && !late ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
         const shown = bounded ? `${bounded.text}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
         // A picture in the result stays with it.
-        return shown === written ? undefined : { content: [{ type: 'text', text: shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text')] };
+        return shown === written ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text')] };
       },
     });
     stopTurnForCeiling = () => agent.abort();
@@ -9669,6 +9676,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // What was made for the eye is looked at, and once more when it was changed after that.
     let eyes = 0; let eyesAt = -1; let lastSeen: Look[] | null = null;
     // What had to be worked out is worked out once more by somebody who did not see how (freshEyes.ts). Once in a turn, and not late in it.
+    let improving = false;
+    handOverNow = () => improving && Boolean(finalReply.trim()) && Date.now() - startTime - turnTiming.permissionWaitMs > improveUntil(firstVersionMs);
     let reworked = false;
     const secondOpinion = async () => {
       if (reworked || requestKind !== 'action' || isDrawn(requestText) || Date.now() - startTime > 300_000) return null;
@@ -9694,6 +9703,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const faults = toPutRight(found);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length, ...(last ? { last: true } : {}) }, actor);
       // The last look only says how it ended.
+      improving = faults.length > 0 && !last && drawnHere;
       return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > improveUntil(firstVersionMs) - IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], pictures: picturesToShow(found), tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
     };
     const gate = await runCompletionGate({
@@ -9727,7 +9737,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         lookupsOnly = how.lookupsOnly;
         try { await promptWithinBudget(message, how.pictures); await agent.waitForIdle(); } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'completion_gate_failed', { error: err?.message ?? String(err) }, actor);
-        } finally { lookupsOnly = false; }
+        } finally { lookupsOnly = false; improving = false; }
         return lastAssistantTextFrom(floor);
       },
       take: (reply) => { finalReply = reply; },
@@ -10140,6 +10150,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // Blender opens the saved project again and checks every part that was asked for (24 Dec 2026: "the framing check passed" of a render was answered with "no passing test run").
         || (t.tool === 'blender_run' && t.status === 'completed' && /^OK: /m.test(extractToolResultText(t.result)) && !/^(?:NOT AS ASKED|FAILED)\b/m.test(extractToolResultText(t.result))));
       testsVerified = lastCheck >= 0 && lastCheck > lastWrite && done[lastCheck].status === 'completed';
+      // Pages that Pandesh itself opened, used and passed after the last change are tested just as well.
+      if (!testsVerified && lastCheck >= 0 && gate.now.pages.length && gate.now.pages.every(passes) && toolCallsRecorded.filter((t) => t.status === 'completed' && WRITE_TOOL.test(t.tool)).slice(-1).every((t) => /\.html?"/i.test(JSON.stringify(t.args ?? '')))) testsVerified = true;
     }
     // "Verified" about a written file stands when Core's own check of every file written this turn passed (it parses
     // and shows no value nothing returned), or a real check ran after the last write (R16: "All data has been

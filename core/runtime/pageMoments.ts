@@ -11,11 +11,12 @@ import * as path from 'node:path';
 import { browserOutputDir, evaluate, sleep, withInspectedPage, type CdpSession } from './browserInspection';
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { letPass } from './pageClock';
+import { coverLines, coversIn, READ_COVER, type Cover } from './pageCover';
 import { READ_SCENE, SCENE_HOOK } from './pageScene';
 import { PAGE_GUARD } from './webArtifactCheck';
 import { changedFraction, decodePng, encodePng, shrinkImage, type Rgba } from './visualTarget';
 
-export interface Moment { /** Things of a 3D scene that can hardly be seen when it opens (pageScene.ts). */ hidden?: string[]; /** "after 4 s", "after clicking "Ring the bell"" */ when: string; /** What the page says there. */ text: string; picture: Rgba }
+export interface Moment { /** Things that can hardly be seen, measured in the page: behind others in a 3D scene (pageScene.ts), behind a box of text (pageCover.ts). */ hidden?: string[]; /** "after 4 s", "after clicking "Ring the bell"" */ when: string; /** What the page says there. */ text: string; picture: Rgba }
 export interface Sheet { hidden?: string[]; file: string; moments: Array<{ when: string; text: string }>; /** The moment with the most in it, alone and in full size. */ close?: { file: string; when: string } }
 
 const TIMES = [1_200, 3_000, 6_000, 9_000, 13_000, 18_000];
@@ -76,13 +77,13 @@ export async function momentsOf(input: { workspaceRoot: string; relativePath: st
   const browserBin = input.browserBin ?? resolveHostBrowserBin(); if (!browserBin) return [];
   const root = path.resolve(input.workspaceRoot);
   return withInspectedPage({ workspaceRoot: root, relativePath: input.relativePath, outputDir: browserOutputDir(root), browserBin, viewportWidth: 1280, viewportHeight: 800 } as never, input.signal, async (cdp, sessionId) => {
-    const moments: Moment[] = []; let passed = 0; let slow = false;
+    const moments: Moment[] = []; const covered: Array<{ when: string; covers: Cover[] }> = []; let passed = 0; let slow = false;
     const look = async (): Promise<Screen> => (await evaluate(cdp, sessionId, SCREEN).catch(() => null) as Screen | null) ?? { text: '', buttons: [] };
     const keep = async (when: string, text: string, same = SAME): Promise<void> => {
       const picture = decodePng(await shot(cdp, sessionId)); const last = moments.at(-1);
       // Falling snow alone makes no new moment.
       if (last && last.text === text && (changedFraction(last.picture, picture) ?? 1) < same) return;
-      moments.push({ when, text, picture });
+      moments.push({ when, text, picture }); covered.push({ when, covers: coversIn(await evaluate(cdp, sessionId, READ_COVER).catch(() => null)) });
     };
     for (const t of input.times ?? TIMES) {
       // The pictures take time too, but not from the page's point of view: the long gaps run faster than real (pageClock.ts).
@@ -99,11 +100,12 @@ export async function momentsOf(input: { workspaceRoot: string; relativePath: st
       const n = nextButton(here, pressed); if (n === null) break;
       const key = `${screenKey(here.text)}|${here.buttons[n]}`; pressed.set(key, (pressed.get(key) ?? 0) + 1);
       const name = here.buttons[n];
-      await evaluate(cdp, sessionId, `window.__pdBtn[${n}] && window.__pdBtn[${n}].click()`).catch(() => undefined);
+      await evaluate(cdp, sessionId, `((b) => b && (b.click ? b.click() : b.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }))))(window.__pdBtn[${n}])`).catch(() => undefined);
       await sleep(450); here = await look();
       if (known.has(screenKey(here.text))) continue;
       known.add(screenKey(here.text)); await sleep(500); await keep(`after pressing "${name}"`, here.text);
     }
+    const behind = coverLines(covered); if (behind.length) moments[0].hidden = [...(moments[0].hidden ?? []), ...behind];
     return moments;
   }, async (cdp, sessionId) => {
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_GUARD }, sessionId);

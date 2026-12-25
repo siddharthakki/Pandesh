@@ -59,10 +59,11 @@ export function actNow(body: string, thought: string, plan = false): string {
   return JSON.stringify({ ...b, reasoning_effort: 'none', messages: [...b.messages!, { role: 'user', content: `[Pandesh: you have thought about this step long enough. Your thoughts so far:\n${end}\n]\n${plan ? `${BUILD_NOW} ` : ''}Take the next step now, by what you decided there: call the tool, or give the answer. Do not explain that you were thinking.` }] });
 }
 
-export function withThinkingLimit(base: typeof fetch, options: { enabled: () => boolean; /** Characters that may still be thought about a work whose first version is not there yet; 0 for any other step. */ plan?: () => number; /** What this step used of it. */ onPlanned?: (chars: number) => void; /** The first version is still to come. */ building?: () => boolean; onCut?: (facts: { chars: number; limit: number; ms: number }) => void }): typeof fetch {
+export function withThinkingLimit(base: typeof fetch, options: { enabled: () => boolean; /** Characters that may still be thought about a work whose first version is not there yet; 0 for any other step. */ plan?: () => number; /** What this step used of it. */ onPlanned?: (chars: number) => void; /** The first version is still to come. */ building?: () => boolean; /** The same program failed and does not work yet: finding the cause may take as long as the first plan. */ stuck?: () => boolean; onCut?: (facts: { chars: number; limit: number; ms: number }) => void }): typeof fetch {
   let plan = '';
   return (async (input: any, init?: any) => {
-    const usual = options.enabled() && typeof init?.body === 'string' ? thinkingLimitFor(init.body) : null;
+    const step = options.enabled() && typeof init?.body === 'string' ? thinkingLimitFor(init.body) : null;
+    const usual = step !== null && options.stuck?.() === true ? FIRST_STEP_LIMIT : step;
     if (usual === null) return base(input, init);
     const planned = Boolean(plan) && options.building?.() === true;
     if (planned) init = { ...init, body: withPlan(init.body, plan) };

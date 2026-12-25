@@ -50,7 +50,7 @@ describe('Pandesh looks at its own work', () => {
     const seen = await run('GOOD', { not_whole: ['Fin (cut off at the right)', 'Earth (outside the picture)'], loose: ['Hat (0.40 away from Head)'] });
     expect(asked).toEqual([scene]);
     expect(seen![0]).toMatchObject({ faults: [], measured: ['Earth (outside the picture)', 'Fin (cut off at the right)', 'Hat (0.40 away from Head), touches nothing'] });
-    expect(lookMessage(seen!, false)).toMatch(/moon\.png:\n- measured: Earth \(outside the picture\)/);
+    expect(lookMessage(seen!, false)).toMatch(/not a matter of taste\. Put this right first:\n\nmoon\.png:\n- Earth \(outside the picture\)[\s\S]*What Pandesh saw:\n\nNothing else at first sight/);
     expect(lookNote(seen)).toBe('**Pandesh looked at it:** in moon.png it still sees: Earth (outside the picture).');
     expect(lookNote(seen, 'a panda on the moon, with the earth in the sky')).toContain('Earth (outside the picture)'); expect(lookNote(seen, 'a panda on the moon')).toBe('');
     // An edge that is cut off is often wanted: alone it is no reason for another round.
@@ -84,7 +84,7 @@ describe('Pandesh looks at its own work', () => {
   it('a murky picture is told as measured, also when the look called it good; a night scene with light in it is not', async () => {
     const paint = (lit: number) => { const data = Buffer.alloc(200 * 100 * 4, 255); for (let i = 0; i < 20_000; i++) data.fill(i < 1_000 ? lit : 30, i * 4, i * 4 + 3); fs.writeFileSync(path.join(dir, 'cabin.png'), encodePng({ width: 200, height: 100, data })); };
     paint(80); const seen = await look('GOOD').run();
-    expect(seen![0].measured![0]).toMatch(/murky: hardly a point in it is brighter than 80 of 255/); expect(lookMessage(seen!, false)).toMatch(/- measured: the picture is murky/);
+    expect(seen![0].measured![0]).toMatch(/murky: hardly a point in it is brighter than 80 of 255/); expect(lookMessage(seen!, false)).toMatch(/Put this right first:[\s\S]*- the picture is murky/);
     paint(200); expect((await look('GOOD').run())![0].measured).toBeUndefined();
   });
   it('without a scene of this turn nothing is measured', async () => { put('moon.png'); put('old.blend', 3_600_000); let n = 0; await look('GOOD', { measure: async () => { n++; return null; } }).run(); expect(n).toBe(0); });

@@ -116,7 +116,7 @@ const UNBACKED_ACTION_REQUEST = /\b(remember|remind|schedule|create|make|write|a
 const UNBACKED_COMPLETION_CLAIM = /\b(done|remembered|noted|recorded|stored|scheduled|created|saved|set!|all set|deleted|removed|moved|renamed|fixed|updated|cancelled|generated|wrote|written|i've (?:remembered|set|added|made|created))\b/i;
 
 /** With automatic learning on, only a claim that something was remembered counts when the user asked for no action (live 2026-11-29: a design answer containing "created" was re-prompted and replaced by a confused "not started" reply). */
-const UNBACKED_MEMORY_CLAIM = /(?:i(?:'ve| have)?s+(?:noted|remembered|stored|recorded|updated|saved)|i(?:'ll| will)s+remember|got it,? (?:noted|saved)|noted[.!]|(?:has|have) been (?:noted|stored|saved|recorded|remembered)|(?:updated|added to|saved to) (?:my|your|the) (?:memory|records?|notes))/i;
+const UNBACKED_MEMORY_CLAIM = /\b(?:i(?:'ve| have)?\s+(?:noted|remembered|stored|recorded|updated|saved)|i(?:'ll| will)\s+remember|got it,? (?:noted|saved)|noted[.!]|(?:has|have) been (?:noted|stored|saved|recorded|remembered)|(?:updated|added to|saved to) (?:my|your|the) (?:memory|records?|notes))\b/i;
 
 /** Re-run M9: a follow-up prompt answered with a fragment ("Based") must never replace a substantive answer. */
 export function isDegenerateReplacement(next: string, current: string | null | undefined): boolean {

@@ -407,6 +407,15 @@ def op_material(a):
     return f"{detail} on {o.name}"
 
 def op_light(a):
+    # A lamp that is there already is changed: "raise the candles" made a second set of candles, or was not done at all.
+    there = bpy.data.objects.get(str(a.get("name"))) if a.get("name") else None
+    if there is not None and there.type == "LIGHT":
+        if a.get("energy") is not None: there.data.energy = float(a["energy"])
+        if a.get("color") is not None: there.data.color = color(a["color"], (1, 1, 1))
+        if a.get("size") is not None and there.data.type == "AREA": there.data.size = float(a["size"])
+        if a.get("location") is not None: there.location = vec(a["location"])
+        if a.get("look_at") is not None: look_at(there, a["look_at"])
+        return f"{there.name}, changed: energy {there.data.energy:g}"
     kind = str(a.get("kind", "area")).upper()
     if kind not in ("SUN", "POINT", "AREA", "SPOT"): raise ValueError("light kind: sun, point, area or spot")
     d = bpy.data.lights.new(name=str(a.get("name", kind.title())), type=kind)

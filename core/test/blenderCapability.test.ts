@@ -106,6 +106,13 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
     expect(r.output).not.toMatch(/HANGS|SUNK|NOT USED|NOT AS ASKED|CANNOT BE SEEN/);
     const bad = await run('blender_run', { project: 'bad.blend', ops: [{ op: 'add_object', kind: 'lathe', name: 'V' }] }); expect(bad.output).toMatch(/lathe needs "profile"/);
   }, 240_000);
+  it('a picture that is nearly all black is named at once, and a lamp that is there is made brighter instead of doubled (wizard desk, 2026-12-25)', async () => {
+    const dark = await run('blender_run', { project: 'night.blend', ops: [{ op: 'new_scene' }, { op: 'add_object', kind: 'cube', name: 'Desk', size: 1, location: [0, 0, 0.5], color: '#6b4a2a' }, { op: 'add_object', kind: 'plane', name: 'Floor', size: 12, color: '#6b5a4a' },
+      { op: 'world', color: '#000000', strength: 0 }, { op: 'light', kind: 'point', name: 'candle', energy: 0.4, location: [0, -1, 1.6] }, { op: 'camera', location: [0, -4, 1.6], look_at: 'Desk' }, { op: 'render_settings', width: 320, height: 180 }, { op: 'render_still', output: 'night.png' }] });
+    expect(dark.output).toMatch(/MEASURED in night\.png: \d+ % of the picture is plain black[\s\S]*there are candle/);
+    const lit = await run('blender_run', { project: 'night.blend', ops: [{ op: 'world', color: '#1c2a4a', strength: 0.8 }, { op: 'light', name: 'candle', energy: 120 }, { op: 'render_still', output: 'night.png' }] });
+    expect(lit.output, lit.output).toMatch(/done: light — candle, changed: energy 120/); expect(lit.output).not.toMatch(/MEASURED|candle\.001|NOT AS ASKED/);
+  }, 240_000);
   it('names a window that is partly inside its wall, and "on" puts it right; sixty coloured parts in one call are not too many (mouse teapot, 2026-12-24)', async () => {
     const parts = Array.from({ length: 60 }, (_, i) => ({ op: 'add_object', kind: 'cube', name: `Stone_${i}`, size: 0.3, location: [i % 10, 4 + Math.floor(i / 10), 0.1], material: { name: 'Grey', color: 'grey' } }));
     const sunk = await run('blender_run', { project: 'pot.blend', ops: [{ op: 'add_object', kind: 'plane', name: 'Ground', size: 60 }, { op: 'add_object', kind: 'sphere', name: 'Pot', size: 4, location: [0, 0, 2], color: 'blue' },
