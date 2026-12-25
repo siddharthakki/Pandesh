@@ -36,7 +36,7 @@ export type JarvisCommand =
   | { kind: 'restart_voice_studio'; restart: boolean };
 
 /** Model families a bare "switch to X" may name; anything else needs "model" or "brain" in the sentence. */
-const MODEL_FAMILIES = ['strata', 'ollama', 'qwen', 'gemma', 'llama', 'mistral', 'phi', 'deepseek', 'gpt-oss', 'glm', 'granite', 'nemotron', 'olmo', 'smollm', 'hermes'];
+const MODEL_FAMILIES = ['strata', 'ollama', 'qwen', 'gemma', 'llama', 'mistral', 'phi', 'deepseek', 'gpt-oss', 'glm', 'granite', 'nemotron', 'olmo', 'smollm', 'hermes', 'muse', 'grok', 'kimi', 'minimax'];
 
 const NORMAL_VOICE = /^(?:normal|default|usual|regular|old|own|standard|original|piper)$/;
 
@@ -44,6 +44,8 @@ const NORMAL_VOICE = /^(?:normal|default|usual|regular|old|own|standard|original
 export function normalizeCommandText(text: string): string {
   let s = text.trim().toLowerCase().replace(/[“”"]/g, '').replace(/\s+/g, ' ');
   s = s.replace(/[.!?,;:]+$/g, '').trim();
+  // Typed on a phone: "Switch thr model to muse glimmer" was explained instead of done (20 Dec 2026).
+  s = s.replace(/\b(?:thr|teh|hte|tge|rhe|tje|thw)\b/g, 'the').replace(/\b(?:modle|mdoel|modell|modal|moddel|nodel)\b/g, 'model').replace(/^(?:swich|swtich|siwtch|switvh|swithc)\b/, 'switch');
   for (let i = 0; i < 3; i += 1) {
     const before = s;
     // "Jarvis, switch to Qwen" drops the name; "Jarvis mode on" keeps it.
@@ -110,8 +112,10 @@ export function parseJarvisCommand(text: string): JarvisCommand | null {
 
   // Model.
   m = /^(?:switch|change|swap|set) (?:your |the )?(?:brain|model|mind) (?:to|over to) (.+)$/.exec(s);
-  const explicitModel = Boolean(m);
+  let explicitModel = Boolean(m);
   if (!m) m = /^(?:switch|change|swap|go|move)(?: over| back)? to (.+)$/.exec(s);
+  if (!m) { m = /^(?:use|select|pick|load) (?:the )?model (.+)$/.exec(s); explicitModel = Boolean(m); }
+  if (!m) m = /^(?:wechs(?:el|le|ele)|schalte?)(?: das model| dein model)? (?:zu|auf) (.+?)(?: um)?$/.exec(s);
   if (!m) m = /^use (.+?) (?:as your |for your )?(?:brain|model)$/.exec(s);
   if (!m) return null;
   let target = m[1].replace(/^(?:the|your)\s+/, '').trim();

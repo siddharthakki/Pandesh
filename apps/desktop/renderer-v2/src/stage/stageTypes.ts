@@ -29,6 +29,9 @@ export interface StageNode {
   when?: string;
   /** Build 285: a Google link (Drive, Calendar) the star can open. */
   link?: string;
+  /** A mail that is not read yet, and the time it came. */
+  unread?: boolean;
+  at?: string;
 }
 export interface StageEdge { from: string; to: string }
 export interface StageGraph { nodes: StageNode[]; edges: StageEdge[] }

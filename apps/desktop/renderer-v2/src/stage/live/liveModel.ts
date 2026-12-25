@@ -78,7 +78,7 @@ export function shortDate(iso: string | undefined, now = Date.now()): string | u
  */
 /** Build 285: GET /v1/stage/galaxy (core/runtime/stageGalaxy.ts). */
 export interface GalaxyInput {
-  items: Array<{ id: string; kind: StageNode['kind']; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string }>;
+  items: Array<{ id: string; kind: StageNode['kind']; label: string; summary?: string; at?: string; link?: string; weight?: number; group?: string; unread?: boolean }>;
   edges: StageEdge[];
   sources?: Array<{ source: string; ok: boolean; count: number; detail?: string }>;
 }
@@ -111,7 +111,7 @@ export function buildLiveGraph(input: { brain?: BrainGraphInput | null; mail?: M
   // resultGraph's (drive:<id>, thread:<id>, gevent:<id>), so a star a request finds is the same star that lights up.
   for (const it of input.galaxy?.items ?? []) {
     if (!GALAXY_KINDS.has(it.kind) || typeof it.id !== 'string' || typeof it.label !== 'string') continue;
-    add({ id: it.id, label: it.label.slice(0, 120), kind: it.kind, weight: typeof it.weight === 'number' ? it.weight : 0.35, summary: it.summary, when: shortDate(it.at, now), ...(it.link ? { link: it.link } : {}) });
+    add({ id: it.id, label: it.label.slice(0, 120), kind: it.kind, weight: typeof it.weight === 'number' ? it.weight : 0.35, summary: it.summary, when: shortDate(it.at, now), ...(it.link ? { link: it.link } : {}), ...(it.unread ? { unread: true, ...(it.at ? { at: it.at } : {}) } : {}) });
     const skill = it.id.startsWith('thread:') ? 'gmail' : it.id.startsWith('gevent:') ? 'calendar' : it.id.startsWith('drive:') ? 'drive' : it.id.startsWith('app:') ? 'desktop' : it.id.startsWith('dir:') && !(input.galaxy?.edges ?? []).some((e) => e.to === it.id) ? 'files' : null; // a root folder hangs off Files
     if (skill) edges.push({ from: skillNodeId(skill), to: it.id });
   }
@@ -566,11 +566,12 @@ export interface RevenueTrackInput { id: string; name: string; summary: { qualif
  */
 export function trackerCards(input: { graph: StageGraph; revenue?: RevenueTrackInput[]; room?: { today: number; forYou: number; newest?: string } | null }): StageCard[] {
   const cards: StageCard[] = [];
-  const mail = input.graph.nodes.filter((n) => n.kind === 'mail' && n.id.startsWith('thread:'));
+  // Only what still waits: unread, and not older than two weeks. "13 important mails" were read ones and a test invitation (25 Dec 2026).
+  const mail = input.graph.nodes.filter((n) => n.kind === 'mail' && n.id.startsWith('thread:') && n.unread === true && !(n.at && Date.now() - Date.parse(n.at) > 14 * 86_400_000));
   if (mail.length) {
     const per = new Map<string, number>();
     for (const m of mail) { const acct = (m.summary ?? '').split(' · ').pop() || 'Mail'; per.set(acct, (per.get(acct) ?? 0) + 1); }
-    cards.push({ id: 'tracker:mail', kind: 'mail', meta: 'Email tracker · important, 30 days', title: `${mail.length} important mail${mail.length > 1 ? 's' : ''}`, body: [...per.entries()].map(([a, n]) => `${a}: ${n}`).join(' · ') + `\nNewest: ${mail[0]!.label}`, sourceNodeId: 'skill:gmail' });
+    cards.push({ id: 'tracker:mail', kind: 'mail', meta: 'Email tracker · important, unread', title: `${mail.length} important mail${mail.length > 1 ? 's' : ''} to read`, body: [...per.entries()].map(([a, n]) => `${a}: ${n}`).join(' · ') + `\nNewest: ${mail[0]!.label}`, sourceNodeId: 'skill:gmail' });
   }
   const tracks = (input.revenue ?? []).filter((t) => t.summary && t.summary.qualifiedLeads + t.summary.offersPrepared + t.summary.draftsAwaitingApproval + t.summary.approvedOutreach > 0);
   if (tracks.length) {
