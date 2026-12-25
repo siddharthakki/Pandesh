@@ -6,6 +6,7 @@
 import type { CoreDatabase } from '../db/connection';
 import { isTerminalAttemptStatus } from './attemptTransitions';
 import type { AttemptStatus } from '../shared/wireTypes';
+import { putAwayIds } from './openItems';
 import { deriveResultStatus } from './resultStatus';
 import { getTurnReceipt } from '../runtime/turnReceipt';
 import { stateWords, showsReceipt, summaryLine } from '../shared/receiptView';
@@ -112,9 +113,11 @@ export function listTaskOverview(db: CoreDatabase, limit = 20, nowMs: number = D
   );
   const seen = new Set<string>();
   const rows: Array<Record<string, unknown>> = [];
+  // What the person closed is off the list, unless a worker took it up again.
+  const away = new Set(putAwayIds(db));
   for (const row of [...active, ...recent]) {
     const id = String(row.id);
-    if (seen.has(id)) continue;
+    if (seen.has(id) || (away.has(id) && !(Date.parse(String(row.claimExpiresAt ?? '')) > nowMs))) continue;
     seen.add(id);
     rows.push(row);
   }

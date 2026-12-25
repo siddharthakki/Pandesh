@@ -191,6 +191,30 @@ describe('Pandesh Mobile Server (Unified Session Protocol)', () => {
     expect(logs.join('\n')).not.toContain(info.code.replace('-', ''));
   });
 
+  it('reminders are closed from the phone, and old development tasks are folded', async () => {
+    const item = { id: 'reminder_abc-1', kind: 'reminder', title: 'Stretch', detail: null, dueAt: null, overdue: false };
+    const household = vi.fn(async (action: string, args: any) => (action === 'openItems' ? { items: [item], away: ['att_x'] } : action === 'devStoryClose' ? { detail: 'Closed.' } : args.ids[0] === item.id ? { closed: args.ids, refused: [], items: [] } : { closed: [], refused: [{ reason: 'gone' }] }));
+    const at = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+    const story = (id: string, status: string, days: number, extra = {}) => ({ id, status, phase: status, updatedAt: at(days), pendingApprovals: [], kandevTaskId: 'k', ...extra });
+    const stories = [story('run', 'implementing', 40), story('stuck', 'blocked', 2), story('old', 'blocked', 30), story('closed', 'blocked', 1, { phase: 'stopped' }), story('asks', 'ready', 30, { pendingApprovals: [{}] }), story('done', 'done', 0.5), story('done-long', 'done', 3)];
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household, getDevStories: async () => ({ available: true, counts: {}, stories }) } });
+    expect((await fetch(`${base}/api/open-items`)).status).toBe(401);
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const get = async (p: string) => (await fetch(`${base}${p}`, { headers: { Cookie: cookie } })).json() as Promise<any>;
+    const close = (body: unknown) => fetch(`${base}/api/open-items/close`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body) });
+    expect(await get('/api/open-items')).toEqual({ items: [item] });
+    for (const bad of [{}, { id: 'att_x', how: 'done' }, { id: item.id, how: 'delete' }]) expect((await close(bad)).status).toBe(400);
+    expect((await close({ id: 'reminder_gone', how: 'done' })).status).toBe(409);
+    expect(await (await close({ id: item.id, how: 'cancel' })).json()).toEqual({ ok: true, items: [] });
+    expect(household).toHaveBeenLastCalledWith('itemsClose', { ids: [item.id], how: 'cancel' });
+    const now = await get('/api/dev-stories');
+    expect([now.stories.map((s: any) => s.id), now.older]).toEqual([['run', 'stuck', 'asks', 'done'], 3]);
+    expect((await get('/api/dev-stories?all=1')).stories).toHaveLength(7);
+    const r = await fetch(`${base}/api/dev-stories/stuck/close`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: '{}' });
+    expect(r.status).toBe(200);
+    expect(household).toHaveBeenLastCalledWith('devStoryClose', { storyId: 'stuck' });
+  });
+
   it('phone worker approvals need a paired session, are attributed to the phone, and never carry the host token', async () => {
     const decide = vi.fn(async () => ({ ok: true }));
     const { server: mobile, base } = await server({ session: { ...mockSession(), decideDevStoryPermission: decide } });

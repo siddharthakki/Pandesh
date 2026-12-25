@@ -21,6 +21,7 @@ import { createCompanionPairingCode, latestCompanionRevision, listCompanionDevic
 import { companionController, readCompanionSettings, writeCompanionSettings } from './companionServer';
 import { probeCapabilityInventory } from '../runtime/capabilityInventory';
 import { publishBriefing, renderHouseholdBriefing } from '../runtime/householdService';
+import { closeOpenItems, listOpenItems, putAwayIds } from '../domain/openItems';
 import { buildGalaxy, createGalaxyCache, defaultAppDirs, defaultGalaxyRoots, galaxyForWindow, galaxyOpenTarget } from '../runtime/stageGalaxy';
 import { listGoogleAccounts } from '../runtime/connectors/gmailAccessTokenStore';
 
@@ -64,6 +65,18 @@ export function registerHouseholdRoutes(router: Router<ApiContext, ApiResult>, o
   router.get('/v1/stage/galaxy', async (ctx) => {
     requireHost(ctx);
     return ok(galaxyForWindow(await galaxy(ctx.query.get('refresh') === '1')));
+  });
+  // What the person can close: reminders and promises, and work that is over. Only the Pandesh app closes; a model or a worker never does.
+  router.get('/v1/open-items', (ctx) => {
+    requireHost(ctx);
+    return ok({ items: listOpenItems(ctx.db), away: putAwayIds(ctx.db) });
+  });
+  router.post('/v1/open-items/close', (ctx) => {
+    requireHost(ctx);
+    const b = body(ctx);
+    const ids = Array.isArray(b.ids) ? b.ids.filter((x): x is string => typeof x === 'string' && /^[\w:.@+-]{3,120}$/.test(x)) : [];
+    if (!ids.length) throw new CoreError('invalid_request', 'nothing was named to close');
+    return ok({ ...closeOpenItems(ctx.db, ids, b.how === 'done' ? 'done' : 'cancel'), items: listOpenItems(ctx.db) });
   });
   // Build 287: the local folder or app a star stands for. Only an item of the galaxy Core built, by id; the host opens it.
   router.get('/v1/stage/galaxy/open-target', (ctx) => {

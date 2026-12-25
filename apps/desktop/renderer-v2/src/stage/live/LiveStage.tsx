@@ -18,7 +18,7 @@ import { createStageController, KIND_COLORS } from '../stageModel';
 import type { StageCard, StageGraph } from '../stageTypes';
 import { approvalLine, decideAgentApproval } from '../../agentApprovals';
 import { Markdown } from '../../markdown';
-import { finishedSince, matrixNodes, roomFocusId, runningMatrix, stageTargetOf, trackerCards, type StageTarget, type AutomationInput, type MatrixRow, type MissionInput, type RevenueTrackInput, type WorkerItemInput } from './liveModel';
+import { activeRows, finishedSince, matrixNodes, plannedLine, roomFocusId, runningMatrix, stageTargetOf, trackerCards, type StageTarget, type AutomationInput, type MatrixRow, type MissionInput, type RevenueTrackInput, type WorkerItemInput } from './liveModel';
 import { buildLiveGraph, failedSources, finishLine, mayUseLastReply, answerAfterTurn, galaxyCounts, type GalaxyInput, familyOf, historyItems, isFiller, handsFor, latestReply, mergeGraph, needsAnswerPanel, needsCards, resultGraph, type ResultRef, newSentences, satellitesOf, sourceChipTitle, toolItemCards, skillNodeId, speakable, stepsToTasks, toolCard, voiceCommand, type BrainGraphInput, type MailInput } from './liveModel';
 import { maskSecrets } from '../../../../../../core/shared/secretMask';
 
@@ -107,7 +107,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, onOpen,
     try {
       let g: GalaxyInput | null = null;
       for (let i = 0; i < 2; i++) {
-        try { g = (await api.household('stageGalaxy')) as GalaxyInput | null; } catch { g = null; }
+        try { g = (await api.household('stageGalaxy', { refresh: true })) as GalaxyInput | null; } catch { g = null; }
         if (g && Array.isArray(g.items)) break;
         await new Promise((r) => setTimeout(r, 3000));
       }
@@ -388,18 +388,33 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, onOpen,
   const [roomToday, setRoomToday] = useState<{ today: number; forYou: number; newest?: string } | null>(null);
   const roomFocus = useRef<string | null>(null);
   const missionsSeen = useRef<Array<{ id: string; conversationId?: string | null }>>([]);
+  const [planned, setPlanned] = useState<ReturnType<typeof plannedLine>>(null);
+  /** Closed here a moment ago: gone at once, before Core's list is read again. */
+  const [justClosed, setJustClosed] = useState<ReadonlySet<string>>(() => new Set());
+  const closeRows = async (rows: MatrixRow[]) => {
+    const ids = rows.map((r) => r.closeId).filter((x): x is string => Boolean(x));
+    if (!ids.length) return;
+    try {
+      const r = await api.household('itemsClose', { ids }) as { closed: string[]; refused: Array<{ reason: string }> };
+      setJustClosed((s) => new Set([...s, ...r.closed]));
+      if (r.refused.length) setNotice(r.refused[0]!.reason);
+      overview.refresh();
+    } catch (err) { setNotice(`Not closed: ${errorText(err)}`); }
+  };
   useEffect(() => {
     let live = true;
     const call = async <T,>(action: string, args?: Record<string, unknown>): Promise<T | null> => { try { return (await api.household(action, args)) as T; } catch { return null; } };
     const look = async () => {
-      const [autos, missions, rev, room] = await Promise.all([
+      const [autos, missions, rev, room, open] = await Promise.all([
         call<{ automations: AutomationInput[] }>('automations'),
         call<{ missions: MissionInput[] }>('missions'),
         call<{ tracks: RevenueTrackInput[] }>('revenue'),
         call<{ messages?: Array<{ id: string; author: { kind: string }; mentions?: string[]; body: string; createdAt: string }> }>('room', { after: 0 }),
+        call<{ away?: string[] }>('openItems'),
       ]);
       if (!live) return;
-      setMatrix(runningMatrix({ automations: autos?.automations ?? [], missions: missions?.missions ?? [], workers: (overviewRef.current?.workerTasks ?? []) as WorkerItemInput[] }));
+      setMatrix(runningMatrix({ automations: autos?.automations ?? [], missions: missions?.missions ?? [], workers: (overviewRef.current?.workerTasks ?? []) as WorkerItemInput[], away: open?.away ?? [] }));
+      setPlanned(plannedLine(autos?.automations ?? []));
       if (rev?.tracks) setRevenue(rev.tracks);
       if (missions?.missions) missionsSeen.current = missions.missions as Array<{ id: string; conversationId?: string | null }>;
       if (room?.messages) {
@@ -628,7 +643,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, onOpen,
       onOpenNode={openNode}
       wakePhrase={snapshot?.wakeWord?.phrase}
       legend={<GalaxyLegend graph={shownGraph} lit={litAll} sources={galaxySources} onRetry={retryGalaxy} retrying={retrying} />}
-      matrix={<MatrixPanel rows={matrix} onOpen={(r) => { d({ type: 'read', nodeIds: [r.nodeId] }); void openTarget(r.id); }} />}
+      matrix={<MatrixPanel rows={activeRows(matrix).filter((r) => !r.closeId || !justClosed.has(r.closeId))} planned={planned?.text ?? null} onPlanned={() => { if (planned) void openTarget(`routine:${planned.nextId}`); }} onClose={(rows) => void closeRows(rows)} onOpen={(r) => { d({ type: 'read', nodeIds: [r.nodeId] }); void openTarget(r.id); }} />}
       history={showHistory ? history : undefined}
       answer={answer ? { id: answer.id, meta: answer.earlier ? 'Earlier answer' : 'Answer', body: <Markdown text={answer.text} /> } : null}
       onCloseAnswer={() => setAnswer(null)}
@@ -665,12 +680,12 @@ function GalaxyLegend({ graph, lit, sources, onRetry, retrying }: { graph: Stage
       <span className="lg-total">Knows {c.known}</span>
       {c.byKind.map((k) => <span key={k.kind} className="lg-k" role="img" title={`${k.n} ${KIND_PLURAL[k.kind]}`} aria-label={`${k.n} ${KIND_PLURAL[k.kind]}`}><span className="lg-dot" style={{ background: KIND_COLORS[k.kind], color: KIND_COLORS[k.kind] }} /></span>)}
       {c.found ? <span className="lg-found">· found {c.found} for you</span> : null}
-      {failed.map((s) => (
-        <button key={`chip:${s.source}`} type="button" className="lg-chip" disabled={retrying} title={sourceChipTitle(s)} onClick={() => onRetry?.()}>{s.source} · not read</button>
-      ))}
+      {failed.length ? (
+        <button type="button" className="lg-chip" disabled={retrying} title={failed.map(sourceChipTitle).join('\n')} onClick={() => onRetry?.()}>{retrying ? 'Reading again…' : `${failed.length === 1 ? failed[0]!.source : `${failed.length} sources`} not read · try again`}</button>
+      ) : null}
       {sources.length ? (
         <details>
-          <summary>{failed.length ? `${failed.length} source${failed.length > 1 ? 's' : ''} not read` : 'sources'}</summary>
+          <summary>sources</summary>
           <ul className="lg-src">{sources.map((s) => <li key={s.source} className={s.ok ? '' : 'bad'} title={s.detail}>{s.ok ? `${s.source}: ${s.count}` : `${s.source}: not read`}</li>)}</ul>
         </details>
       ) : null}
@@ -679,25 +694,31 @@ function GalaxyLegend({ graph, lit, sources, onRetry, retrying }: { graph: Stage
 }
 const STATE_WORD: Record<MatrixRow['state'], string> = { running: 'running', waiting: 'waits for you', scheduled: 'scheduled', paused: 'paused', failed: 'failed', done: 'done' };
 
-/** Build 286: everything running on its own (routines, missions, workers). A row lights its star and opens the item (Room #395). */
-function MatrixPanel({ rows, onOpen }: { rows: MatrixRow[]; onOpen: (r: MatrixRow) => void }) {
+/**
+ * What runs on its own now, waits for the person or just ended (routines, missions, workers). A row lights its star and opens the
+ * item (Room #395); what is over has a × and all of it "Clear". Planned jobs are one line, not a list of things that do not run.
+ */
+function MatrixPanel({ rows, planned, onOpen, onClose, onPlanned }: { rows: MatrixRow[]; planned: string | null; onOpen: (r: MatrixRow) => void; onClose: (rows: MatrixRow[]) => void; onPlanned: () => void }) {
   const [open, setOpen] = useState(false);
   const running = rows.filter((r) => r.state === 'running').length;
+  const over = rows.filter((r) => r.closeId);
   return (
     <div className={`mx${open ? ' open' : ''}`}>
-      <h3><button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>Running · {running}</button><span>{rows.length} total</span></h3>
+      <h3><button type="button" onClick={() => setOpen(!open)} aria-expanded={open}>Running · {running}</button>{over.length > 1 ? <button type="button" className="m-clear" title="Take everything that is over off this list. Chats and results stay." onClick={() => onClose(over)}>Clear</button> : null}</h3>
       {rows.length ? (
         <ol>
           {rows.map((r) => (
-            <li key={r.id} data-state={r.state}>
+            <li key={r.id} data-state={r.state} className={r.closeId ? 'can-close' : undefined}>
               <button type="button" className="m-row" title={`Open: ${r.label} · ${STATE_WORD[r.state]}${r.detail ? ` · ${r.detail}` : ''}`} onClick={() => onOpen(r)}>
                 <span className="m-dot" aria-hidden="true" />
                 <span><span className="m-label">{r.label}</span><span className="m-detail">{STATE_WORD[r.state]}{r.detail ? ` · ${r.detail}` : ''}</span></span>
               </button>
+              {r.closeId ? <button type="button" className="m-close" aria-label={`Close: ${r.label}`} title="Close" onClick={() => onClose([r])}>×</button> : null}
             </li>
           ))}
         </ol>
-      ) : <ol><li className="m-empty">Nothing scheduled or running.</li></ol>}
+      ) : <ol><li className="m-empty">Nothing is running.</li></ol>}
+      {planned ? <button type="button" className="m-planned" title="Show the planned jobs" onClick={onPlanned}>{planned}</button> : null}
     </div>
   );
 }

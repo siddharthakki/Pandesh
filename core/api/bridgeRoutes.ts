@@ -24,6 +24,7 @@ import {
 } from '../runtime/kandev/pandaBridge';
 import { bridgeServices } from '../runtime/kandev/bridgeServices';
 import { activityItem } from '../runtime/kandev/bridgeActivity';
+import { putAwayIds } from '../domain/openItems';
 import { allDeclarations, BUILTIN_WORKFLOWS, routeTask, trackRecords } from '../runtime/kandev/capabilityRegistry';
 import { planWorkflow, runWorkflow } from '../runtime/kandev/workflowRouter';
 import { newId } from '../domain/ids';
@@ -199,6 +200,8 @@ export function registerBridgeRoutes(router: Router<ApiContext, ApiResult>, opti
     const items = listBridgeTasks(ctx.db, { limit: 50 }).map(t => activityItem(ctx.db, t, labels.get(t.pairingId) ?? 'Browser'))
       .map(i => ({ ...i, pendingWorkerActions: i.pendingWorkerActions.map(p => ({ ...p, what: ownerViewOfPending(p.pendingId) ?? p.what })) }));
     const live = (i: { state: string }) => !['completed', 'failed', 'cancelled'].includes(i.state);
+    const away = new Set(putAwayIds(ctx.db));
+    items.splice(0, items.length, ...items.filter((i) => live(i) || !away.has(i.id)));
     items.sort((a, b) => (Number(live(b)) - Number(live(a))) || b.createdAt.localeCompare(a.createdAt));
     return ok(200, { items });
   });
