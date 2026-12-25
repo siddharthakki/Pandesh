@@ -45,6 +45,16 @@ const once = () => createScheduledTask(db, { title: 'Once', instruction: 'Tell m
 const told = () => listNotifications(db, 100).filter((n) => /^sched-/.test(n.sourceId));
 const runs = () => db.all<{ status: string }>("SELECT status FROM routine_runs WHERE routine = 'instruction'").map((r) => r.status);
 
+describe('a job that worked', () => {
+  it('tells what it found, once per run, and not again after a restart or in hundreds of ticks', async () => {
+    daily(); mode = 'ok'; tools = ['web_research'];
+    handTo = (id) => { db.run('UPDATE attempts SET status = ? WHERE id = ?', ['completed', id]); const c = db.get<{ c: string }>('SELECT r.conversationId AS c FROM requests r JOIN attempts a ON a.requestId = r.id WHERE a.id = ?', [id])!.c;
+      db.run("INSERT INTO conversation_messages (id, conversationId, role, content, createdAt) VALUES (?, ?, 'assistant', '**Two mails** need you today.', ?)", [`m-${id}`, c, new Date().toISOString()]); };
+    begin(); await pass(120_000); expect(ran).toHaveLength(1); expect(told()).toMatchObject([{ kind: 'routine_report', title: 'Briefing', body: 'Two mails need you today.' }]);
+    await pass(300 * 30_000); restart(); await pass(300 * 30_000); expect(told()).toHaveLength(1);
+  });
+});
+
 describe('a restart while a run waits for its model', () => {
   it.each([['daily', daily], ['one-time', once]] as const)('%s: the wait is kept, the run happens once and nothing is reported', async (_name, make) => {
     make(); begin(); await pass(120_000); expect(ran).toHaveLength(1);

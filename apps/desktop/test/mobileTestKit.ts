@@ -1,4 +1,5 @@
 /** Shared helpers for the Pandesh Mobile server tests (not a test file itself). */
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as os from 'node:os';
@@ -169,4 +170,17 @@ export function wavBytes(samples = 1600, rate = 16000): Buffer {
   b.write('data', 36, 'ascii');
   b.writeUInt32LE(samples * 2, 40);
   return b;
+}
+
+/** A browser: its keys, and how it reads what arrives. */
+export function browser(endpoint = 'https://fcm.googleapis.com/fcm/send/abc') {
+  const e = crypto.createECDH('prime256v1'); e.generateKeys(); const auth = crypto.randomBytes(16); const h = (k: Buffer, d: Buffer) => crypto.createHmac('sha256', k).update(d).digest();
+  const subscription = { endpoint, keys: { p256dh: e.getPublicKey().toString('base64url'), auth: auth.toString('base64url') } };
+  const read = (body: Uint8Array): any => {
+    const m = Buffer.from(body); const salt = m.subarray(0, 16); const theirs = m.subarray(21, 21 + m[20]); const data = m.subarray(21 + m[20]);
+    const ikm = h(h(auth, e.computeSecret(theirs)), Buffer.concat([Buffer.from('WebPush: info\0'), e.getPublicKey(), theirs, Buffer.from([1])])); const prk = h(salt, ikm);
+    const d = crypto.createDecipheriv('aes-128-gcm', h(prk, Buffer.from('Content-Encoding: aes128gcm\0\x01')).subarray(0, 16), h(prk, Buffer.from('Content-Encoding: nonce\0\x01')).subarray(0, 12));
+    d.setAuthTag(data.subarray(-16)); const plain = Buffer.concat([d.update(data.subarray(0, -16)), d.final()]); return JSON.parse(plain.subarray(0, plain.lastIndexOf(2)).toString('utf8'));
+  };
+  return { subscription, read };
 }

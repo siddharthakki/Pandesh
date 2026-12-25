@@ -65,7 +65,7 @@ function writeWatches(dataDir: string, f: WatchFile): void {
   fs.renameSync(tmp, filePath(dataDir));
 }
 
-function listing(folder: string, exts: string[]): Array<{ name: string; size: number; mtimeMs: number }> {
+export function listing(folder: string, exts: string[]): Array<{ name: string; size: number; mtimeMs: number }> {
   const out: Array<{ name: string; size: number; mtimeMs: number }> = [];
   for (const e of fs.readdirSync(folder, { withFileTypes: true })) {
     if (!e.isFile() || TEMP_FILE.test(e.name)) continue;

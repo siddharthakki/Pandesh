@@ -29,7 +29,7 @@ function loadWorker(network: (req: { url: string }) => Promise<Response>) {
     delete: vi.fn(async (name: string) => stores.delete(name)),
     match: vi.fn(async (key: string) => { for (const s of stores.values()) if (s.has(key)) return s.get(key); return undefined; }),
   };
-  const self = {
+  const self: any = {
     location: { origin: ORIGIN },
     addEventListener: (type: string, fn: (e: any) => void) => { listeners[type] = fn; },
     skipWaiting: vi.fn(async () => undefined),
@@ -43,7 +43,7 @@ function loadWorker(network: (req: { url: string }) => Promise<Response>) {
     listeners.fetch({ request: { url: new URL(url, ORIGIN).href, method: init.method ?? 'GET', mode: init.mode ?? 'cors' }, respondWith: (p: Promise<Response>) => { responded = p; } });
     return responded as Promise<Response> | null;
   };
-  return { listeners, stores, caches, fetchEvent };
+  return { listeners, stores, caches, fetchEvent, self };
 }
 
 describe('the phone app service worker', () => {
@@ -55,6 +55,17 @@ describe('the phone app service worker', () => {
     const shell = [...w.stores.get('pandesh-shell-v1test')!.keys()];
     expect(shell).toEqual(expect.arrayContaining(['/', '/app.js', '/lib.js', '/app.css', '/manifest.webmanifest']));
     expect(shell.some((p) => p.startsWith('/api/'))).toBe(false);
+  });
+
+  it('shows a notice of the PC once per notice, stores nothing, and a tap opens Pandesh', async () => {
+    const w = loadWorker(async () => new Response('net')); const shown: any[] = []; let done: Promise<unknown> = Promise.resolve(); const waitUntil = (p: Promise<unknown>) => { done = p; };
+    w.self.registration = { showNotification: async (title: string, o: any) => { shown.push({ title, ...o }); } }; const before = JSON.stringify([...w.stores.keys()]);
+    w.listeners.push({ data: { json: () => ({ id: 'n1', title: 'Report is ready', body: 'Your 9 o\'clock check' }) }, waitUntil }); await done;
+    w.listeners.push({ data: { json: () => { throw new Error('no json'); } }, waitUntil }); await done;
+    expect(shown[0]).toMatchObject({ title: 'Report is ready', body: 'Your 9 o\'clock check', tag: 'n1' }); expect(shown[1]).toMatchObject({ title: 'Pandesh' }); expect(JSON.stringify([...w.stores.keys()])).toBe(before);
+    const opened: string[] = []; const focused: string[] = []; w.self.clients.openWindow = async (u: string) => { opened.push(u); }; const event = { notification: { close: () => undefined }, waitUntil };
+    w.self.clients.matchAll = async () => []; w.listeners.notificationclick(event); await done; expect(opened).toEqual(['/']);
+    w.self.clients.matchAll = async () => [{ focus: async () => { focused.push('it'); } }]; w.listeners.notificationclick(event); await done; expect([opened.length, focused.length]).toEqual([1, 1]);
   });
 
   it('never answers for /api/: conversations, approvals, audio and pairing always go to the PC', () => {

@@ -20,6 +20,7 @@ import { MobileAssets, defaultMobileAssetsDir } from './mobileAssets';
 import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
 import { phoneEvent, phoneState, type PhoneState } from './mobileState';
+import { PhoneAlerts } from './phoneAlerts';
 
 export interface MobileServerOptions {
   port?: number;
@@ -40,6 +41,8 @@ export interface MobileServerOptions {
   /** Finds the Tailscale HTTPS link (tests replace it). */
   secureLink?: (port: number) => Promise<SecureLinkStatus>;
   now?: () => number;
+  /** Reaches the push services for alerts on the phone (tests replace it). */
+  pushFetch?: typeof fetch;
 }
 
 /** What the tray and the host log need: synchronous, no Tailscale lookup. */
@@ -126,6 +129,9 @@ export class MobileServer {
   private readonly submissions = new Map<string, { at: number; outcome: Promise<SubmitOutcome> }>();
   private secureCache: { at: number; value: SecureLinkStatus } | null = null;
 
+  /** Notices on the phones that asked for them. */
+  public readonly alerts: PhoneAlerts;
+
   constructor(options: MobileServerOptions) {
     this.options = options;
     this.port = options.port ?? 3030;
@@ -133,6 +139,7 @@ export class MobileServer {
     this.session = options.session;
     this.now = options.now ?? Date.now;
     this.pairing = new PairingStore(PairingStore.fileIn(options.dataDir), this.now);
+    this.alerts = new PhoneAlerts(PhoneAlerts.fileIn(options.dataDir), { fetchFn: options.pushFetch, now: this.now, log: (m) => this.log(m) });
     this.limiter = new PairAttemptLimiter(options.pairLimits ?? DEFAULT_PAIR_LIMITS, this.now);
     this.assets = new MobileAssets(options.assetsDir ?? defaultMobileAssetsDir());
     // Only the count, so the drop can be confirmed after an upgrade; never a token or a code.
@@ -222,6 +229,7 @@ export class MobileServer {
   public forgetDevice(id: string): number {
     const removed = this.pairing.forget(id);
     if (removed.length) {
+      this.alerts.turnOff(removed);
       for (const [res, s] of this.streams) if (removed.includes(s.deviceId)) this.endStream(res);
       this.log(`[MOBILE] forgot ${removed.length} paired phone(s)`);
     }
@@ -728,6 +736,24 @@ export class MobileServer {
       const port = this.session.phoneModelPort();
       const result = req.method === 'GET' ? await phoneModelGet(port) : await phoneModelPost(await this.readJson(req), port);
       this.json(res, result.status, result.body);
+      return;
+    }
+
+    // Alerts while the page is closed: this phone switches them on or off for itself, or asks for one to try.
+    if (pathname === '/api/alerts' && req.method === 'GET') {
+      this.json(res, 200, { ok: true, key: this.alerts.publicKey(), on: this.alerts.isOn(device.id) });
+      return;
+    }
+    if (pathname === '/api/alerts' && req.method === 'POST') {
+      const body = await this.readJson(req);
+      if (body.on === false) { this.alerts.turnOff([device.id]); this.json(res, 200, { ok: true, on: false }); return; }
+      const on = this.alerts.turnOn(device.id, body.subscription);
+      this.json(res, on ? 200 : 400, on ? { ok: true, on: true } : { ok: false, message: 'This browser gave no address Pandesh can send alerts to.' });
+      return;
+    }
+    if (pathname === '/api/alerts/test' && req.method === 'POST') {
+      const r = await this.alerts.send({ id: `test_${this.now()}`, title: 'Pandesh can reach you', body: 'Alerts from your PC will look like this.' }, device.id);
+      this.json(res, r.sent ? 200 : 502, r.sent ? { ok: true } : { ok: false, message: r.error ? `The alert could not be sent: ${r.error}.` : 'Alerts are off for this phone.' });
       return;
     }
 

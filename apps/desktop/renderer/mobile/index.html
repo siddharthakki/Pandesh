@@ -213,6 +213,12 @@
           <select id="model-select" class="pair-input" aria-describedby="model-state"></select>
           <p class="muted small" id="model-state" role="status" aria-live="polite">Loading models…</p>
         </section>
+        <section class="sheet-section">
+          <h3>Alerts on this phone</h3>
+          <p class="muted" id="alerts-text" role="status" aria-live="polite">Checking…</p>
+          <button type="button" class="btn block" id="alerts-btn" hidden>Turn on alerts</button>
+          <button type="button" class="btn block" id="alerts-test-btn" hidden>Send me a test alert</button>
+        </section>
         <section class="sheet-section" id="install-section" hidden>
           <h3>Install the app</h3>
           <p class="muted" id="install-text"></p>

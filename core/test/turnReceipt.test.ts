@@ -109,6 +109,13 @@ describe('four-dimension receipt', () => {
     expect(scopeNote(r)).toMatch(/read 8 file\(s\) the request did not name: budget\.xlsx/);
   });
 
+  it('names a search only listed are no files that were read (25 December 2026: a search for "cookies" was told as 21 files read)', () => {
+    const { att, build } = receiptFor('Play C:\\Users\\ana\\Documents\\cookies.js for me');
+    for (const n of ['Cookies', 'Cookies-journal', 'cookies.mjs']) journal(att.id, 'search_files', 'read', [{ kind: 'file', id: `C:\\Users\\ana\\${n}`, role: 'read' }]);
+    journal(att.id, 'read_file', 'read', [{ kind: 'file', id: 'C:\\Users\\ana\\Documents\\cookies.js', role: 'read' }]);
+    expect(build().dimensions.scope.extras).toEqual([]);
+  });
+
   describe('reads inside the folder the person selected', () => {
     const FOLDER = 'R:\\Jobs\\Trip';
     const setup = (reads: string[], selectedFolder: string | null = FOLDER) => {

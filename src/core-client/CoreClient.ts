@@ -785,7 +785,7 @@ export class CoreClient {
   async getNotifications(): Promise<{
     capability: { canNotify: boolean; channel: string | null; statement: string };
     counts: { pending: number; delivered: number; failed: number; skipped?: number };
-    deliverable: Array<{ id: string; kind: string; sourceId: string; title: string; body: string; status: string; attempts: number }>;
+    deliverable: Array<{ id: string; kind: string; sourceId: string; title: string; body: string; status: string; attempts: number; createdAt?: string }>;
     recent: Array<Record<string, unknown>>;
   }> {
     return this.request('/v1/notifications');
