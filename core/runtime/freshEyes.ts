@@ -12,14 +12,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { getActiveEngineConfig, isNonOllamaLocalRef, parseLocalModelRef } from './inference/engineRegistry';
 import { isLoopbackUrl } from './localVisionInspector';
-import { withThinkingLimit } from './thinkingLimit';
+import { withCircleGuard } from './circleGuard';
 import { succeeded, type Call } from './turnFacts';
 
 /** Characters of thought in the whole turn. The timetable took 4,400 to 9,900 and was wrong each time, a bank statement that came out right 1,800. */
 export const HARD_FROM = 2_500;
 /** So much may be handed over: beyond it a second working-out takes longer than anybody waits. */
 const MOST = 40_000;
-const TIME_MS = 130_000;
+const TIME_MS = 240_000;
 const DATA = /\.(?:csv|tsv|txt|md|json|ya?ml|xml|ini|log)$/i;
 
 export interface FreshCase { order: string; from: Array<{ name: string; text: string }>; made: Array<{ name: string; text: string }> }
@@ -77,9 +77,9 @@ export async function lookWithFreshEyes(c: FreshCase, deps: FreshDeps): Promise<
   if (!base || !isLoopbackUrl(base)) return null;
   const time = AbortSignal.timeout(deps.timeoutMs ?? TIME_MS);
   try {
-    const res = await withThinkingLimit(deps.fetchFn ?? fetch, { enabled: () => true, onCut: deps.onCut })(`${base}/v1/chat/completions`, {
+    const res = await withCircleGuard(deps.fetchFn ?? fetch, { enabled: () => true, onCircle: deps.onCut })(`${base}/v1/chat/completions`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, signal: deps.signal ? AbortSignal.any([deps.signal, time]) : time,
-      body: JSON.stringify({ model, stream: true, max_tokens: 12_000, temperature: 0.3, messages: [{ role: 'user', content: freshQuestion(c) }] }),
+      body: JSON.stringify({ model, stream: true, temperature: 0.3, messages: [{ role: 'user', content: freshQuestion(c) }] }),
     });
     if (!res.ok) return null;
     const answer = (await res.text()).split('\n').map((l) => /^data:\s*(\{.*)$/.exec(l.trim())?.[1]).filter((d): d is string => Boolean(d))

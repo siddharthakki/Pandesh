@@ -75,15 +75,13 @@ async function turn(model: string, message: string) {
 }
 
 describe('a turn on a configured OpenAI-compatible engine', () => {
-  it('Build 250: a local reasoning model that only thinks gets one retry with a larger budget, then a reply that says why', async () => {
+  it('Build 250: a local reasoning model that only thinks until its window is full is not asked again, and the reply says why', async () => {
     const { reply, events } = await turn('fakeswap#thinker', 'What is the capital of France?');
-    // One normal call plus exactly one retry with the larger budget: never the identical call again and again.
-    expect(engine.calls.length).toBe(2);
+    // It had the whole window already, so there is no larger budget to try: never the identical call again and again.
+    expect(engine.calls.length).toBe(1);
     expect(reply).toContain(piEngine.thoughtOutOfBudgetLocalReply('fakeswap'));
     expect(reply).not.toMatch(/a local model in the model menu/);
-    const retry = events.filter((e) => e.eventType === 'reasoning_budget_retry');
-    expect(retry).toHaveLength(1);
-    expect(JSON.parse(retry[0].metadata)).toMatchObject({ provider: 'fakeswap', model: 'fakeswap#thinker' });
+    expect(events.some((e) => e.eventType === 'reasoning_budget_retry')).toBe(false);
     const exhausted = events.filter((e) => e.eventType === 'reasoning_budget_exhausted');
     expect(exhausted).toHaveLength(1);
     expect(JSON.parse(exhausted[0].metadata)).toMatchObject({ provider: 'fakeswap', finishReason: 'length' });

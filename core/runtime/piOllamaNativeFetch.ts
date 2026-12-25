@@ -288,7 +288,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
     // it gets what the window really has left. A limit that is small for any other reason in a window with no room stays as it is.
     if (typeof maxTokens === 'number') {
       const room = numCtx - Math.ceil(sent.tokens * 1.05) - 256;
-      ollamaOptions.num_predict = maxTokens < MIN_ANSWER_TOKENS && room > maxTokens && options.answerTokens ? Math.min(options.answerTokens, room) : maxTokens;
+      ollamaOptions.num_predict = maxTokens < MIN_ANSWER_TOKENS && room > maxTokens && options.answerTokens ? Math.min(options.answerTokens, room) : room >= MIN_ANSWER_TOKENS ? Math.min(maxTokens, room) : maxTokens;
     }
     for (const key of ['temperature', 'top_p', 'seed', 'stop'] as const) {
       if (params[key] != null) ollamaOptions[key] = params[key];

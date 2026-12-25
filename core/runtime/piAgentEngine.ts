@@ -70,12 +70,13 @@ import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { freshCase, freshMessage, lookWithFreshEyes } from './freshEyes';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
-import { PLAN_LIMIT, withThinkingLimit } from './thinkingLimit';
+import { withCircleGuard } from './circleGuard';
+import { answerRoom, PI_MAX_OUTPUT_TOKENS, PI_REASONING_MAX_OUTPUT_TOKENS } from './answerRoom';
 import { measureBlend } from './blenderCapability';
 import { misfitsIn } from './pageFit';
 import { shownInBrowser } from './shownInBrowser';
 import { makesDrawing, workbenchFor } from './drawnWork';
-import { DRAWING, FIRST_VERSION_NOTE, lookAtOwnWork, lookMessage, picturesToShow, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
+import { DRAWING, FIRST_VERSION_NOTE, ImprovementEnd, lookAtOwnWork, lookMessage, picturesToShow, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
 import { momentsOf, timesFor, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
@@ -364,13 +365,6 @@ export function resolveRunChecksTimeoutMs(requestedSeconds: unknown, ceilingMs =
 }
 /** Pi's model window. Measured: gemma4 26B runs fully in VRAM at 32K and spills at the 64K machine default. */
 const PI_CONTEXT_WINDOW = 32_768;
-/** Output cap per model call: large enough for one complete file (a dashboard, a report) inside a write_file call. */
-const PI_MAX_OUTPUT_TOKENS = 12_288;
-/**
- * Build 246: the output budget for a cloud model that streams reasoning ("thinking") before its answer. Live 2026-12-01:
- * GLM thought for 378 s and 263 s and wrote no text at 12288. Pi still clamps it to the context window minus the prompt.
- */
-const PI_REASONING_MAX_OUTPUT_TOKENS = 32_768;
 /** Build 247: how long a folder-read card parks the turn (as long as other cards wait), and when the GPU is released. */
 /**
  * Build 310: the tools each conversation was last offered, in the order they were offered (see mergeStickyTools). In memory only: after a
@@ -1824,9 +1818,9 @@ export class PiAgentEngine implements EngineAdapter {
     const turnTiming = { fileToolMs: 0, fileToolCalls: 0, permissionWaitMs: 0, modelLoadMs: 0 };
     const fileToolStarts = new Map<string, { at: number; waitBefore: number }>();
     /** When the first version of a drawn work was there, in milliseconds of work; and how much was thought about it before. */
-    let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0; let drawnBuilding: () => boolean = () => false; const stuckRuns = new StuckRuns();
+    let firstVersionMs: number | null = null; let drawnBuilding: () => boolean = () => false; const stuckRuns = new StuckRuns();
     /** A drawn work that has its answer already is being improved, and the time for that is over: it ends after the next change that is saved. */
-    let handOverNow: () => boolean = () => false;
+    let handOverNow: () => boolean = () => false; const improvementEnd = new ImprovementEnd();
     /** The maker of a drawn work sees its pictures itself (ownEyes.ts). */
     let ownEyes: OwnEyes | null = null; const callsBegan = new Map<string, number>();
     if (!cloudTarget) {
@@ -2013,11 +2007,8 @@ export class PiAgentEngine implements EngineAdapter {
       },
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
-      // Thoughts without end are cut and the model acts on what it has, unless the person asked it to think.
-      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), stuck: () => stuckRuns.stuck, 
-        // Drawn work is thought through to its end, as in every program that drew better (clean test of 25 December 2026, the same tasks and the same
-        // model with and without the cut: the jury liked two of three works better without it, and the counted one was right and twice as fast).
-        uncut: () => process.env.PANDESH_THINKING_CUT ? process.env.PANDESH_THINKING_CUT === 'off' : ownEyes !== null, onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
+      // The model thinks as long as it wants, in every kind of work. Only thoughts that repeat themselves are ended.
+      fetchFn: withCircleGuard(fetch, { enabled: () => reasoningLane.lane === 'fast', building: () => drawnBuilding(), onCircle: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_in_circles', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
@@ -2044,7 +2035,8 @@ export class PiAgentEngine implements EngineAdapter {
       },
     }) : createPiOllamaFetch({
       baseUrl: ollamaRoot,
-      answerTokens: PI_MAX_OUTPUT_TOKENS,
+      // Whatever the window of this call has left.
+      answerTokens: Number.MAX_SAFE_INTEGER,
       // Grow only when the prompt genuinely needs it: a different num_ctx makes Ollama reload the model.
       numCtx: (estimated) => {
         // D15 / re-run F1: the chars/4 estimate tracks Ollama's real count closely (25.6K est vs 26.1K actual), but the
@@ -2082,6 +2074,7 @@ export class PiAgentEngine implements EngineAdapter {
       : undefined;
     const windowTokens = engineWindow && engineWindow >= 8_192 ? Math.min(engineWindow, 131_072) : (otherEngine && !cloudTarget ? baseNumCtx : PI_CONTEXT_WINDOW);
     const fitWindowTokens = otherEngine && !cloudTarget ? windowTokens : baseNumCtx;
+    const drawnHere = Boolean(selectedWorkspace) && !cloudTarget && makesDrawing(requestText);
     // One cap for the whole turn, so a command output already cut to it is not cut again. A cloud model's window is not known here.
     const resultCapChars = toolResultCapChars(cloudTarget ? undefined : fitWindowTokens, selectedModel);
     /** The same, held to the room the turn has left once its fixed text is known. */
@@ -2100,12 +2093,8 @@ export class PiAgentEngine implements EngineAdapter {
       // Pi keeps 4,096 tokens of the window it is told free on every call, on top of the answer. Core brings each prompt under the
       // window itself (contextKeeper.ts), so for a local model that room goes to the answer: a whole file fits in one call.
       contextWindow: cloudTarget ? windowTokens : windowTokens + 3_584,
-      // Final run F13c: a write_file call carrying a full dashboard hit the old 4096-token cap twice, was cut off mid-
-      // content, and no tool ran ("Now I'll build the dashboard…"). 12288 still leaves the prompt ~20k of the 32k window.
-      // Build 246: a cloud model already seen thinking starts with the reasoning budget (Pi clamps it to the window).
-      // The 12288 were made for a 32k window, and thoughts count in them: after a long plan a page of 20 KB was all that fitted, where the
-      // same model wrote 60 KB elsewhere (match of 2026-12-24). A local window of 100k and more has the room.
-      maxTokens: (cloudTarget ? cloudModelsThatThink.has(cloudModelKey) : windowTokens >= 100_000) ? PI_REASONING_MAX_OUTPUT_TOKENS : PI_MAX_OUTPUT_TOKENS,
+      // Pi clamps it to what the window has left (answerRoom.ts).
+      maxTokens: answerRoom({ cloud: Boolean(cloudTarget), cloudThinks: cloudModelsThatThink.has(cloudModelKey), windowTokens }),
       compat: { ...PI_OPENAI_COMPAT },
     };
 
@@ -2122,9 +2111,7 @@ export class PiAgentEngine implements EngineAdapter {
     models.setProvider(provider);
 
     const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown; callId?: string }> = [];
-    const drawnHere = Boolean(selectedWorkspace) && !cloudTarget && makesDrawing(requestText);
     drawnBuilding = () => drawnHere && firstVersionMs === null;
-    planRoom = () => (drawnHere && firstVersionMs === null && fitWindowTokens >= 100_000 ? Math.max(0, PLAN_LIMIT - planned) : 0);
     // Audit C1: which files this turn listed, read and wrote, for questions about a folder's files as a set.
     const folderLedger = new FolderReadLedger(requestText);
     /** The file contents the model has seen in full in this conversation: only those may be replaced as a whole. */
@@ -8585,9 +8572,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (recordId) offerRecall();
         const bounded = modelText.length > resultRoom() ? boundToolResultText(modelText, resultRoom(), recordId) : null;
         if (bounded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
-        const late = selectedWorkspace && !cloudTarget && !agentScope && isDrawn(requestText) ? handOverNote(Date.now() - startTime - turnTiming.permissionWaitMs, firstVersionMs !== null, improveUntil(firstVersionMs)) : '';
+        const enough = toolStatus === 'completed' && improvementEnd.after(toolName, toolArgs, handOverNow());
+        const late = selectedWorkspace && !cloudTarget && !agentScope && isDrawn(requestText) ? handOverNow() && improvementEnd.note || handOverNote(Date.now() - startTime - turnTiming.permissionWaitMs, firstVersionMs !== null, improveUntil(firstVersionMs)) : '';
         const again = stuckRuns.after(toolName, toolArgs, toolStatus === 'failed', String(output?.content?.[0]?.text ?? ''));
-        const enough = toolStatus === 'completed' && /^(?:write_file|edit_file|blender_run)$/.test(toolName) && handOverNow();
         if (enough) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'improvement_ended', { afterMs: Date.now() - startTime - turnTiming.permissionWaitMs }, actor);
         const notes = [afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
         const shown = bounded ? `${bounded.text}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;

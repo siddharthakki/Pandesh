@@ -20,13 +20,30 @@ export interface Stranger { when?: string; sees: string; odd: string[] }
 export { isDrawn };
 /** After this long in a turn nothing is improved any more: a story was still being polished after nine minutes, a machine after ten was not handed over at all. */
 export const IMPROVE_UNTIL_MS = 300_000;
-/** A long plan comes before the first version (thinkingLimit.ts): then the time to improve is counted from there, and all of it ends in time. */
+/** A long plan comes before the first version (circleGuard.ts): then the time to improve is counted from there, and all of it ends in time. */
 export const improveUntil = (firstVersionMs: number | null): number => (firstVersionMs === null ? IMPROVE_UNTIL_MS : Math.min(450_000, Math.max(IMPROVE_UNTIL_MS, firstVersionMs + 170_000)));
 /** A page, a drawing, a program that draws, or a scene: what the plan was for. A note or a small try is none. */
 export function isFirstVersion(tool: string, args: unknown): boolean {
   const a = (args ?? {}) as { filePath?: unknown; content?: unknown; ops?: unknown };
   if (tool === 'blender_run') return !Array.isArray(a.ops) || a.ops.length >= 8;
   return tool === 'write_file' && /\.(?:html?|svg|py|m?js)$/i.test(String(a.filePath ?? '')) && typeof a.content === 'string' && a.content.length >= 2_000;
+}
+/**
+ * The time to improve is over: is the work whole after this step? A page is, once it is saved. A script that builds the scene or the picture is
+ * only an intention until it has run: eight changes to a Blender script were the last thing done, and the old picture was handed over
+ * (25 December 2026).
+ */
+export class ImprovementEnd {
+  private notRun = false;
+  /** Called after each step that worked. `over` = the time is up. */
+  after(tool: string, args: unknown, over: boolean): boolean {
+    const file = String((args as { filePath?: unknown } | null)?.filePath ?? '');
+    if (/^(?:write_file|edit_file)$/.test(tool)) { if (/\.py$/i.test(file)) this.notRun = true; return over && !this.notRun; }
+    if (tool !== 'run_checks' && tool !== 'blender_run') return false;
+    const ran = this.notRun; this.notRun = false; return over && (ran || tool === 'blender_run');
+  }
+  /** Said when the time is up and the changed script has not run yet, instead of "no more checks". */
+  get note(): string { return this.notRun ? 'TIME: run the changed script now, once, so that the finished work shows your changes; then write the final answer.' : ''; }
 }
 /** The look that only says how it ended: the third one, or any once the time is up. */
 export const isLastLook = (looksBefore: number, turnMs: number, until = IMPROVE_UNTIL_MS): boolean => looksBefore >= 2 || turnMs > until;
