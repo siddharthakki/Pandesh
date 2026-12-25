@@ -30,8 +30,8 @@ export const RESEARCH_SKILLS: readonly ResearchSkill[] = [
     body: '1. Find it: find_project_roots with the name as the person said it; it knows similar names and the network drives. Several hits: the newest with real code. Give the full path.\n'
       + '2. Only read. .env, key and password files stay closed; say that they did. Start and change nothing.\n'
       + '3. README, start file, settings. Then first the parts that can hurt: money, deleting, sending, access.\n'
-      + '4. Then what really happened: logs, databases, results. When did it last run? Count the errors, group them, open the most frequent one.\n'
-      + '5. Doubt each promise: which code keeps it, and where is it seen to work? A limit or alarm that never fired is unproven. Follow its number back to where it comes from: a value that is always zero switches a guard off silently.\n'
+      + '4. Then what really happened: EVERY log folder, databases, results. When did it last run? Count the errors, group them, open the most frequent one.\n'
+      + '5. Before you answer, open the code of every guard (loss limit, stop, alarm, permission check) and follow its number back to the call that delivers it: does that call work in the log? "Never triggered" is no proof that it works; a value that is always zero switches a guard off silently. Not seen to fire: say "unproven".\n'
       + '6. For each fault: file and line, what happens, how you know. Without proof write "suspected".\n'
       + '7. Answer, the verdict first, in plain words: what it is, does it work, was real money or data at risk. Then a table: fault, proof, harm. Then what is good and can be used again, and the next three steps.\n'
       + 'Say what you did not look at.',
