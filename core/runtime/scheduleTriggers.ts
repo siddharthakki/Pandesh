@@ -71,6 +71,8 @@ export async function look(trigger: Trigger, before: TriggerState | null, deps: 
   const days = trigger.kind === 'before_event' ? 2 : CHANGES_DAYS; const day = (ms: number) => new Intl.DateTimeFormat('en-CA', { timeZone: deps.timezone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(ms));
   const r = await read(deps.db, deps.adapters, 'google_calendar', 'calendar_list_events', { from: day(now), to: day(now + days * 86_400_000), maxResults: 50 }, deps.cwd, signal);
   if (!r.ok) return { ok: false, reason: r.reason ?? 'the calendar could not be read' };
+  // With one of several accounts out of reach its events are missing, not gone: such a look counts for nothing.
+  if (r.reason && trigger.kind === 'calendar_change') return { ok: false, reason: r.reason };
   const events = (((r.data as { events?: unknown } | undefined)?.events ?? []) as Array<Record<string, unknown>>).map((e) => { const start = startOf(e); return { id: String(e.id ?? e.eventId ?? `${e.summary}|${start}`), start, startMs: Date.parse(start), what: line(e.summary ?? e.title ?? 'event'), where: line(e.location, 120) }; }).filter((e) => Number.isFinite(e.startMs));
   const told = (e: (typeof events)[number]) => `"${e.what}" at ${new Date(e.startMs).toLocaleString('en-GB', { timeZone: deps.timezone, dateStyle: 'medium', timeStyle: 'short' })}${e.where ? `, ${e.where}` : ''}`;
   if (trigger.kind === 'before_event') {

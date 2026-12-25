@@ -48,6 +48,13 @@ describe('the calendar', () => {
   });
 });
 
+describe('several accounts', () => {
+  it('one that cannot be read right now does not make its events look deleted', async () => {
+    const partial = { ...deps(null), read: (async () => ({ ok: true, data: { events: [] }, reason: 'could not read b@example.com (timeout)' })) as never };
+    expect(await look({ kind: 'calendar_change' }, { seen: [], events: { x: { text: '"Flight"', startMs: NOW + 3_600_000 } } }, partial)).toEqual({ ok: false, reason: 'could not read b@example.com (timeout)' });
+  });
+});
+
 describe('what was asked', () => {
   it('becomes something to wait for', () => {
     expect(triggerFrom({ whenMail: 'from:anna' })).toEqual({ kind: 'mail', search: 'from:anna' }); expect(triggerFrom({ whenFolder: dir, fileTypes: 'pdf, *.docx' })).toEqual({ kind: 'folder', folder: dir, extensions: ['.pdf', '.docx'] }); expect(triggerFrom({ minutesBeforeEvent: 30 })).toEqual({ kind: 'before_event', minutes: 30 });
