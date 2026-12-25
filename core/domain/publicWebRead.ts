@@ -42,17 +42,37 @@ const FILLER: ReadonlySet<string> = new Set([
   'a', 'an', 'the', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'from', 'with', 'by', 'is', 'are', 'what', 'how', 'when', 'where', 'best', 'latest', 'news', 'price', 'prices', 'official', 'website', 'today',
   'der', 'die', 'das', 'und', 'oder', 'in', 'im', 'am', 'zu', 'für', 'von', 'mit', 'ist', 'heute', 'aktuell', 'preis', 'preise',
   'https', 'http', 'www', 'com', 'org', 'net', 'html', 'search', 'q',
+  // Shopping, travel and going out: the words every such search needs.
+  'de', 'eu', 'uk', 'site', 'online', 'shop', 'buy', 'new', 'used', 'cheap', 'cheapest', 'offer', 'offers', 'deal', 'deals', 'sale', 'under', 'below', 'between', 'compare', 'comparison', 'review', 'reviews', 'euro', 'euros', 'eur', 'usd',
+  'angebot', 'angebote', 'günstig', 'billig', 'gebraucht', 'neu', 'kaufen', 'vergleich', 'unter', 'bis', 'über', 'ab', 'oder', 'anzeige', 'anzeigen',
+  'status', 'live', 'delay', 'delays', 'delayed', 'departure', 'arrival', 'terminal', 'gate', 'flight', 'flights', 'train', 'trains', 'timetable', 'weather', 'forecast', 'opening', 'hours', 'open', 'near', 'map', 'guide', 'tips', 'restaurant', 'restaurants', 'hotel', 'hotels', 'museum', 'museums', 'tickets',
+  'verspätung', 'abflug', 'ankunft', 'flug', 'flüge', 'zug', 'züge', 'fahrplan', 'wetter', 'vorhersage', 'öffnungszeiten', 'karte', 'tipps',
 ]);
+
+/** A flight by its number, asked as one: "LH1234 status". It names a public flight. One in a search, and only in a search. */
+const FLIGHT = /^(?:[a-z]{2}|[a-z]\d|\d[a-z])\d{1,4}$/;
+const ABOUT_A_FLIGHT = /^(?:flight|flights|flug|flüge|departure|arrival|abflug|ankunft|gate|terminal|delay|delayed|verspätung)$/;
 
 /** Subjects where a word the person did not write here may come from what Pandesh remembers about them. */
 const SENSITIVE = /^(?:diabet|cancer|krebs|tumou?r|hiv|aids|pregnan|schwanger|depress|anxiety|autis|adhd|diagnos|therap|medicat|medikament|disease|illness|krank|disab|behinder|insulin|salar|gehalt|lohn|debt|schuld|bankrupt|insolven|loan|kredit|lawsuit|klage|court|gericht|divorc|scheidung|custody|sorgerecht|visa|asyl|relig|church|kirche|muslim|christian|jewish|hindu|gay|lesbian|transgender|sexual|union|gewerkschaft)/;
 
 const words = (text: string): string[] => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
-/** Whether every word of `text` was written by the person (fillers and this year aside). */
-export function onlyPersonsWords(text: string, personText: string, year = new Date().getFullYear()): boolean {
+/** The words of `text` the person did not write (fillers and this year aside). */
+export function wordsNotThePersons(text: string, personText: string, year = new Date().getFullYear()): string[] {
   const own = new Set(words(personText));
-  return words(text).every((w) => own.has(w) || FILLER.has(w) || w === String(year));
+  return [...new Set(words(text))].filter((w) => !own.has(w) && !FILLER.has(w) && w !== String(year));
+}
+
+/** Whether every word of `text` was written by the person (fillers and this year aside). */
+export function onlyPersonsWords(text: string, personText: string, year?: number): boolean {
+  return wordsNotThePersons(text, personText, year).length === 0;
+}
+
+/** The words of a search that need the person once something private was seen: theirs, fillers and one flight number do not. */
+export function searchWordsThatAsk(query: string, personText: string): string[] {
+  const added = wordsNotThePersons(query, personText);
+  return added.length === 1 && FLIGHT.test(added[0]) && words(query).some((w) => ABOUT_A_FLIGHT.test(w)) ? [] : added;
 }
 
 function decoded(text: string): string {
@@ -93,7 +113,7 @@ export function publicWebVerdict(toolName: string, args: Record<string, unknown>
   const own = new Set(words(facts.personText));
   const added = words(text).find((w) => SENSITIVE.test(w) && !own.has(w));
   if (added) return no(`"${added}" is a private subject you did not mention in this chat`);
-  if (facts.privateSeen && !onlyPersonsWords(text, facts.personText)) return no('this chat has seen private information, and the text that would go out is not only your own words');
+  if (facts.privateSeen && (detail === 'a public web search' ? searchWordsThatAsk(text, facts.personText) : wordsNotThePersons(text, facts.personText)).length) return no('this chat has seen private information, and the text that would go out is not only your own words');
   return { covered: true, detail };
 }
 
