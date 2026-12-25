@@ -11,11 +11,12 @@ import * as path from 'node:path';
 import { browserOutputDir, evaluate, sleep, withInspectedPage, type CdpSession } from './browserInspection';
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { letPass } from './pageClock';
+import { READ_SCENE, SCENE_HOOK } from './pageScene';
 import { PAGE_GUARD } from './webArtifactCheck';
 import { changedFraction, decodePng, encodePng, shrinkImage, type Rgba } from './visualTarget';
 
-export interface Moment { /** "after 4 s", "after clicking "Ring the bell"" */ when: string; /** What the page says there. */ text: string; picture: Rgba }
-export interface Sheet { file: string; moments: Array<{ when: string; text: string }>; /** The moment with the most in it, alone and in full size. */ close?: { file: string; when: string } }
+export interface Moment { /** Things of a 3D scene that can hardly be seen when it opens (pageScene.ts). */ hidden?: string[]; /** "after 4 s", "after clicking "Ring the bell"" */ when: string; /** What the page says there. */ text: string; picture: Rgba }
+export interface Sheet { hidden?: string[]; file: string; moments: Array<{ when: string; text: string }>; /** The moment with the most in it, alone and in full size. */ close?: { file: string; when: string } }
 
 const TIMES = [1_200, 3_000, 6_000, 9_000, 13_000, 18_000];
 export const PER_SHEET = 6;
@@ -91,6 +92,7 @@ export async function momentsOf(input: { workspaceRoot: string; relativePath: st
       if (slow) break; // it draws so slowly that waiting for the rest would eat the time of the work
       if (t > 4_000 && now.buttons.length > 1) break; // pages to go through: what lies behind the buttons is worth more than waiting
     }
+    const hidden = await evaluate(cdp, sessionId, READ_SCENE).catch(() => []); if (moments[0] && Array.isArray(hidden) && hidden.length) moments[0].hidden = hidden.map(String);
     const known = new Set<string>(); const pressed = new Map<string, number>(); const until = Date.now() + WALK_MS;
     let here = await look(); known.add(screenKey(here.text));
     for (let i = 0; i < MAX_CLICKS && moments.length < MAX_MOMENTS && Date.now() < until && !input.signal?.aborted; i++) {
@@ -105,6 +107,7 @@ export async function momentsOf(input: { workspaceRoot: string; relativePath: st
     return moments;
   }, async (cdp, sessionId) => {
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_GUARD }, sessionId);
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: SCENE_HOOK }, sessionId);
     // Nothing leaves the PC: only the page and its own files are loaded.
     cdp.on('Fetch.requestPaused', (p, sid) => {
       if (sid !== sessionId) return;
@@ -146,7 +149,7 @@ export function writeSheets(root: string, name: string, moments: readonly Moment
     fs.writeFileSync(file, encodePng(sheetOf(part.map((m) => m.picture))));
     // The fuller a picture, the longer its file: a title card is a short one.
     const full = part.map((m) => ({ when: m.when, png: encodePng(m.picture) })).sort((a, b) => b.png.length - a.png.length)[0]; const close = file.replace(/\.png$/, '-close.png'); fs.writeFileSync(close, full.png);
-    sheets.push({ file, moments: part.map((m) => ({ when: m.when, text: m.text })), close: { file: close, when: full.when } });
+    sheets.push({ ...(part[0].hidden ? { hidden: part[0].hidden } : {}), file, moments: part.map((m) => ({ when: m.when, text: m.text })), close: { file: close, when: full.when } });
   }
   return sheets;
 }

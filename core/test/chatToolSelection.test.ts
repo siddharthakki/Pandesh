@@ -26,6 +26,25 @@ const ALL = [...NATIVE, ...CAPS.keys()];
 const offered = (requestText: string, extra: Partial<Parameters<typeof selectChatTools>[1]> = {}) =>
   selectChatTools(ALL, { requestText, capabilities: CAPS, ...extra }).offered;
 
+describe('work on files that are named, in the open folder: what stands in them chooses no tools', () => {
+  const on = (text: string) => offered(text, { folderOpen: true });
+  it('a bank statement with mails and dates in it brings no mailbox, calendar or web', () => {
+    const t = on('bank.csv is my bank statement and notes.txt are all my slips and mails. find what was booked twice and tell me what i should write to each of them. make claims.csv');
+    for (const n of ['gmail_search', 'gmail_create_draft', 'calendar_create_event', 'web_research', 'governed_research', 'get_weather']) expect(t.has(n), n).toBe(false);
+    for (const n of ['read_file', 'write_file', 'run_checks', 'calculate', 'list_directory', 'request_tools', 'memory_recall', 'request_search_permission']) expect(t.has(n), n).toBe(true);
+  });
+  it('a program in the folder is worked with; its story brings nothing', () => {
+    const t = on('her internet is broken, please help her: node gerda.js "your question". print nothing twice');
+    expect(t.has('run_checks')).toBe(true); expect(t.has('web_research')).toBe(false); expect(t.has('list_printers')).toBe(false);
+  });
+  it.each([
+    ['read notes.txt and put the meeting in my calendar', 'calendar_create_event'], ['mail report.txt to Anna: draft an email for it', 'gmail_create_draft'],
+    ['turn notes.md into a pdf', 'export_document_pdf'], ['send_me.txt has a list, find the prices online please', 'web_research'],
+    ['put list.txt on my phone', 'send_to_phone'],
+  ])('what is asked beyond the files still has its tool: %s', (text, tool) => { expect(on(text).has(tool)).toBe(true); });
+  it('without an open folder the words choose as before', () => { expect(offered('find in notes.txt what my mails say about the meeting').has('gmail_search')).toBe(true); });
+});
+
 describe('a fact to remember is not a follow-up (Build 236: "Remember that…" ran the previous turn\'s PDF export)', () => {
   const previous = { previousUserText: 'Convert project/docs/notes.md to a PDF saved as project/docs/notes_b235app.pdf.', recentToolNames: ['export_document_pdf'] };
   it.each([

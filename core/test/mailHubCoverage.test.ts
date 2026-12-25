@@ -44,6 +44,20 @@ beforeEach(async () => {
 });
 afterEach(() => { connector.stop(); db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
+describe('the search index keeps one entry for each mail', () => {
+  it('after reading the same mail again, after it changed, and after it is gone', async () => {
+    const count = () => [db.get<{ n: number }>('SELECT COUNT(*) n FROM mail_fts')!.n, db.get<{ n: number }>('SELECT COUNT(*) n FROM mail_messages')!.n];
+    const all = Array.from({ length: 60 }, (_, i) => mk(i + 1));
+    setBox([...all, mk(7)]); await index.sync('S1'); expect(count()).toEqual([60, 60]);
+    // Everything is read anew: each entry is replaced, none is added.
+    const again = () => db.run('UPDATE mail_accounts SET watermark = NULL, lastReconcileAt = NULL');
+    again(); setBox(all.map((m, i) => (i === 4 ? { ...m, body: 'the zebra crossing' } : m))); await index.sync('S1');
+    expect(count()).toEqual([60, 60]); expect(db.all("SELECT msgId FROM mail_fts WHERE mail_fts MATCH 'zebra'")).toHaveLength(1);
+    again(); setBox(all.slice(0, 50)); await index.sync('S1'); expect(count()[0]).toBe(count()[1]);
+    index.forget('S1'); expect(count()).toEqual([0, 0]);
+  });
+});
+
 describe('backfill after a limited sync', () => {
   it('continues with older mail on each sync, never rereading the newest, until the window is covered', async () => {
     // 120 messages over the last 30 days (4 per day), 40 read per sync.

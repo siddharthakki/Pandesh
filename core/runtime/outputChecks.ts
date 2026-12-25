@@ -10,6 +10,7 @@
  * Pure apart from the parse subprocesses, which only read the file.
  */
 import * as path from 'node:path';
+import * as vm from 'node:vm';
 
 /** Runs a parser synchronously; injected by the engine (process spawning stays in allowlisted modules). */
 export type SyncRunner = (command: string, args: string[]) => { status: number | null; stdout: string; stderr: string; error?: unknown };
@@ -48,10 +49,44 @@ function parseProblem(file: string, content: string, run?: SyncRunner): { ok: bo
       const closes = (lower.match(/<\/script>/g) ?? []).length;
       if (opens !== closes) return { ok: false, problem: `the HTML has ${opens} <script> tags but ${closes} </script> closings` };
       if (lower.includes('<html') && !lower.includes('</html>')) return { ok: false, problem: 'the HTML is cut off (no </html>)' };
-      return { ok: true, problem: null };
+      const script = scriptProblem(content);
+      return script ? { ok: false, problem: script } : { ok: true, problem: null };
     }
   } catch { /* not checked */ }
   return { ok: null, problem: null };
+}
+
+/** Names a page has already and that no script may declare anew with let, const or class. */
+const TAKEN = ['top', 'window', 'document', 'location'];
+/**
+ * The first script inside a page that cannot start, with its line in the file; null when all can. Nothing is run here.
+ *
+ * Fireworks page of another program, 24 December 2026: "let top" was the whole mistake. The browser has a "top" already, so not one line of
+ * the script ran, the page stayed black, and it was called done. Only counting the script tags sees nothing of that.
+ */
+export function scriptProblem(html: string): string | null {
+  const scripts: Array<{ code: string; line: number }> = [];
+  for (const m of html.matchAll(/<!--[\s\S]*?-->|<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+    if (m[2] === undefined || !m[2].trim() || /\bsrc\s*=/i.test(m[1])) continue;
+    const type = /\btype\s*=\s*["']?([^"'\s>]+)/i.exec(m[1])?.[1]?.toLowerCase();
+    if (type && !/^(?:text|application)\/(?:java|ecma)script$/.test(type)) continue; // modules, JSX, data: the browser check sees those
+    scripts.push({ code: m[2], line: html.slice(0, m.index + m[0].indexOf('>') + 1).split('\n').length });
+  }
+  const parse = (code: string, line: number): string | null => {
+    try { new vm.Script(code, { filename: 'page', lineOffset: line - 1 }); return null; } catch (err) {
+      const e = err as Error; const at = /^page:(\d+)/.exec(String(e.stack ?? ''))?.[1];
+      return `JavaScript in the page cannot start, so nothing of that script runs: ${e.message.slice(0, 160)}${at ? ` (line ${at})` : ''}`;
+    }
+  };
+  for (const s of scripts) { const p = parse(s.code, s.line); if (p) return p; }
+  // Scripts of one page share their names.
+  const all = scripts.map((s) => s.code).join('\n;\n');
+  if (scripts.length > 1) { const p = /'([^']+)' has already been declared/.exec(parse(all, 1) ?? ''); if (p) return `JavaScript in the page cannot start: "${p[1]}" is declared in two scripts of the page, so the second one does not run`; }
+  for (const name of TAKEN) {
+    if (!new RegExp(`\\b(?:let|const|class)\\b[^;(){}]*\\b${name}\\b`).test(all)) continue;
+    if (/has already been declared/.test(parse(`let ${name};\n${all}`, 1) ?? '')) return `JavaScript in the page cannot start, so nothing of that script runs: the browser already has "${name}"; give the variable another name`;
+  }
+  return null;
 }
 
 /** The text a person sees in the file (HTML without tags, scripts and styles; other text as is). */

@@ -2,12 +2,22 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { anchoredWriteContent, elidedRewrite } from '../runtime/anchoredWrite';
+import { anchoredWriteContent, elidedRewrite, smallChange } from '../runtime/anchoredWrite';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'anchored-')); });
 afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 const file = (name: string, text: string | Buffer) => { const p = path.join(dir, name); fs.writeFileSync(p, text); return p; };
+
+describe('a small change is told from a file written again', () => {
+  const page = Array.from({ length: 200 }, (_, i) => `line ${i} of the page`).join('\n');
+  it('one line of many is small; most of the text, or a short file, is not', () => {
+    expect(smallChange(page, page.replace('line 90 of', 'line ninety of'))).toBe(true);
+    expect(smallChange(page, `${page}\n<script>more</script>`)).toBe(true);
+    expect(smallChange(page, page.replace(/line/g, 'row'))).toBe(false);
+    expect(smallChange('x = 1', 'x = 2')).toBe(false);
+  });
+});
 
 describe('U-13/H10: anchored write_file', () => {
   it('builds the whole new text from one exact anchor and keeps the rest', () => {

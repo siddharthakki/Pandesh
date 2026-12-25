@@ -223,7 +223,10 @@ def measured(o):
 
 def op_add_object(a):
     kind = str(a.get("kind", "cube")).lower()
-    size = float(a.get("size", 2.0))
+    # Three numbers are its measures in x, y and z.
+    sides = [float(x) for x in a["size"]] if isinstance(a.get("size"), (list, tuple)) else None
+    if sides is not None and len(sides) not in (2, 3): raise ValueError("size is one number, or [x, y, z]")
+    size = 1.0 if sides else float(a.get("size", 2.0))
     if kind == "text":
         bpy.ops.object.text_add()
         o = bpy.context.active_object
@@ -247,6 +250,9 @@ def op_add_object(a):
     if a.get("rotation") is not None: o.rotation_euler = rad(a["rotation"])
     if a.get("scale") is not None:
         sc = a["scale"]; o.scale = vec([sc, sc, sc] if isinstance(sc, (int, float)) else sc, (1, 1, 1))
+    if sides and o.type in ("MESH", "FONT", "CURVE"):
+        bpy.context.view_layer.update(); sides += [o.dimensions.z] * (3 - len(sides))
+        o.scale = vec([s * (n / d if d > 1e-6 else 1) for s, n, d in zip(o.scale, sides, o.dimensions)])
     where = put_on(o, a) if a.get("on") else ""
     return f"{kind} {o.name}{measured(o)}{where}"
 

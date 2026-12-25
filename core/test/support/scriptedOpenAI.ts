@@ -22,6 +22,8 @@ export type ScriptedHttpError = { httpError: { status: number; message: string }
 
 /** Build 250: a reasoning model that spends every token thinking (LocalAI, thinking off): reasoning only, length, no text. */
 export type ScriptedThoughtOnly = { thoughtOnly: string };
+/** Thoughts before a call or an answer. */
+export type ScriptedWithThought = ScriptedReply & { thought?: string };
 
 /**
  * Build 249 (review): optional engine metadata. `meta` adds fields to a model's `/v1/models` entry (llama-swap style);
@@ -36,7 +38,7 @@ export interface ScriptedOpenAIOptions {
   nCtx?: Record<string, number>;
 }
 
-export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedReply | ScriptedHttpError | ScriptedThoughtOnly, options: ScriptedOpenAIOptions = {}): Promise<ScriptedOpenAI> {
+export async function startScriptedOpenAI(models: string[], script: (call: ScriptedModelCall & { model: string }) => ScriptedWithThought | ScriptedHttpError | ScriptedThoughtOnly, options: ScriptedOpenAIOptions = {}): Promise<ScriptedOpenAI> {
   const calls: Array<ScriptedModelCall & { model: string; maxTokens?: number; reasoningEffort?: string }> = [];
   const state = { probes: 0, runningRequests: 0 };
   const handle: { running?: ScriptedOpenAI['running'] } = {};
@@ -121,6 +123,7 @@ export async function startScriptedOpenAI(models: string[], script: (call: Scrip
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       const send = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
       const chunk = (delta: Record<string, unknown>, finish: string | null) => ({ id: 'c1', object: 'chat.completion.chunk', model: payload.model, choices: [{ index: 0, delta, finish_reason: finish }] });
+      const thought = (reply as { thought?: string }).thought; if (thought) send(chunk({ role: 'assistant', reasoning_content: thought }, null));
       if (toolCalls.length) {
         send(chunk({ role: 'assistant', tool_calls: toolCalls.map((t, i) => ({ index: i, id: `call_${calls.length}_${i}`, type: 'function', function: { name: t.name, arguments: JSON.stringify(t.args) } })) }, null));
         send(chunk({}, 'tool_calls'));

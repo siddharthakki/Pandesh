@@ -67,13 +67,15 @@ import { fileOpener } from './fileOpener';
 import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { fitReply, turnStatus } from './wordChecks';
 import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
+import { freshCase, freshMessage, lookWithFreshEyes } from './freshEyes';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
-import { withThinkingLimit } from './thinkingLimit';
+import { PLAN_LIMIT, withThinkingLimit } from './thinkingLimit';
 import { measureBlend } from './blenderCapability';
 import { misfitsIn } from './pageFit';
 import { shownInBrowser } from './shownInBrowser';
-import { DRAWING, lookAtOwnWork, lookMessage, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
+import { makesDrawing } from './drawnWork';
+import { DRAWING, FIRST_VERSION_NOTE, lookAtOwnWork, lookMessage, picturesToShow, lookNote, picturesMade, type Look, IMPROVE_UNTIL_MS, isDrawn, isLastLook, improveUntil, isFirstVersion, LOOKS_RULE, handOverNote, toPutRight } from './ownLook';
 import { momentsOf, timesFor, writeSheets } from './pageMoments';
 import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
@@ -224,7 +226,7 @@ import { listInstalledPrinters, resolvePrinter, submitTestPage, buildTestDocumen
 import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/connectorTruth';
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
-import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
+import { anchoredWriteContent, elidedRewrite, smallChange } from './anchoredWrite';
 import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
 import { lostInRewrite, lostInRewriteText } from './lostInRewrite';
@@ -1813,6 +1815,8 @@ export class PiAgentEngine implements EngineAdapter {
     /** Build 247: where this turn's time went, so file work is measured apart from waiting and the model. */
     const turnTiming = { fileToolMs: 0, fileToolCalls: 0, permissionWaitMs: 0, modelLoadMs: 0 };
     const fileToolStarts = new Map<string, { at: number; waitBefore: number }>();
+    /** When the first version of a drawn work was there, in milliseconds of work; and how much was thought about it before. */
+    let firstVersionMs: number | null = null; let planned = 0; let planRoom: () => number = () => 0; let drawnBuilding: () => boolean = () => false;
     if (!cloudTarget) {
       try { for (const g of activeFolderReadGrants(db)) rememberedReadRoots.add(g.folder); } catch { /* fail closed: ask as before */ }
     }
@@ -1998,7 +2002,7 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       // Thoughts without end are cut and the model acts on what it has, unless the person asked it to think.
-      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
+      fetchFn: withThinkingLimit(fetch, { enabled: () => reasoningLane.lane === 'fast', plan: () => planRoom(), building: () => drawnBuilding(), onPlanned: (chars) => { planned += chars; }, onCut: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_cut', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
@@ -2103,6 +2107,9 @@ export class PiAgentEngine implements EngineAdapter {
     models.setProvider(provider);
 
     const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown; callId?: string }> = [];
+    const drawnHere = Boolean(selectedWorkspace) && !cloudTarget && makesDrawing(requestText);
+    drawnBuilding = () => drawnHere && firstVersionMs === null;
+    planRoom = () => (drawnHere && firstVersionMs === null && fitWindowTokens >= 100_000 ? Math.max(0, PLAN_LIMIT - planned) : 0);
     // Audit C1: which files this turn listed, read and wrote, for questions about a folder's files as a set.
     const folderLedger = new FolderReadLedger(requestText);
     /** The file contents the model has seen in full in this conversation: only those may be replaced as a whole. */
@@ -2331,9 +2338,10 @@ export class PiAgentEngine implements EngineAdapter {
         return { reason: 'the file already has this text', text: `UNCHANGED: ${name} already contains exactly this text, so nothing was written. Do not write it again. ${failingCheck() ?? 'Tell the user it already says this.'}` };
       }
       const key = process.platform === 'win32' ? full.toLowerCase() : full;
-      const count = (writesPerFile.get(key) ?? 0) + 1;
+      // A small change is a step of work on the file, not the file written again: two pages were blocked in the middle of their repair (24 December 2026).
+      const count = (writesPerFile.get(key) ?? 0) + (existing && smallChange(existing.toString('utf8'), content) ? 1 / 3 : 1);
       if (count > MAX_WRITES_PER_FILE) {
-        return { reason: 'too many writes to one file', text: `NOT WRITTEN: ${name} was already written ${MAX_WRITES_PER_FILE} times in this reply. Stop writing it; tell the user what was done and what is left.` };
+        return { reason: 'too many writes to one file', text: `NOT WRITTEN: ${name} was already written very often in this reply. Stop writing it; tell the user what was done and what is left.` };
       }
       writesPerFile.set(key, count);
       return null;
@@ -7845,7 +7853,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Acceptance 330/331 (2026-11-30): "click Press Me in the window titled X" was answered with open_app ("X is not an installed app").
     if (!cloudTarget && /(?:click|press|type|enter|select|read)/i.test(requestText) && /(?:window|dialog|app)s+(?:titled|named|called)|(?:in|into|on)s+thes+[w .-]{1,40}s+(?:window|dialog|app)/i.test(requestText) && !/(?:open|launch|start)/i.test(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Pandesh can READ it with desktop_act {action: "read", window: "<part of its title>"} (request_tools with group pc if it is not offered), but it never clicks, types or presses keys in a window it did not open itself (owner rule). Tell the user that plainly and leave the action in their window to them; do not use open_app for a window title.');
     // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
-    if (selectedWorkspace && !cloudTarget && asksToMakeOutsideChat(requestText) && isDrawn(requestText)) addTurnFact(LOOKS_RULE);
+    if (selectedWorkspace && !cloudTarget && makesDrawing(requestText)) addTurnFact(LOOKS_RULE);
     if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
     // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
@@ -8309,7 +8317,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const MAX_REPROMPTS_PER_TURN = 4;
     let repromptsUsed = 0;
     let stepsDone = 0;
-    const promptWithinBudget = async (text: string): Promise<void> => {
+    const promptWithinBudget = async (text: string, pictures: readonly string[] = []): Promise<void> => {
       if (modelCalls[modelCalls.length - 1]?.contextExhausted) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reprompt_skipped_context', { used: repromptsUsed }, actor);
         return;
@@ -8327,7 +8335,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         return;
       }
       repromptsUsed++;
-      await agent.prompt(text);
+      // Only pictures the model of this turn has just looked at (ownLook.ts), so it is known to take them.
+      const shown = cloudTarget ? [] : pictures.flatMap((f) => { try { return [{ type: 'image' as const, data: fs.readFileSync(f).toString('base64'), mimeType: /\.jpe?g$/i.test(f) ? 'image/jpeg' : /\.webp$/i.test(f) ? 'image/webp' : 'image/png' }]; } catch { return []; } });
+      if (!shown.length) { await agent.prompt(text); return; }
+      modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image'];
+      await agent.prompt(text, shown);
     };
     // Build 248 review: after the step ceiling no tool runs, whoever calls it (the model loop, Core's own completeness
     // reads, the recovery paths after the loop).
@@ -8352,7 +8364,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // resultRoomChars is half of what is free; the reads of one reply together stay a little under all of it.
     if (!cloudTarget) stepReadRoom = () => Math.floor(contextKeeper.resultRoomChars() * 1.8);
     // A failed call is sent again below the loop, so a tool that ran never runs again for it (modelRetry.ts).
-    const modelRetry = createModelRetry({ onRetry: (info) => { liveFilter = createReasoningFilter(); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', { ...info }, actor); } });
+    const modelRetry = createModelRetry({ onRetry: (info) => { liveFilter = createReasoningFilter(); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call_retried_after_error', { ...info }, actor); }, onLoop: (info) => { liveFilter = createReasoningFilter(); streamedSoFar = ''; streamLooping = false; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'looping_answer_stopped', { ...info }, actor); } });
     const plainContent = new PlainTextContent({
       requestText, workspace: selectedWorkspace || null, built: (args, lines) => remark(args, lines),
       note: (metadata) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'long_text_asked_as_text', metadata, actor),
@@ -8528,6 +8540,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if ((gotNowhere || toolStatus === 'completed') && callMemory.after({ tool: toolName, args: toolArgs }, String(output?.content?.[0]?.text ?? ''), { failed: toolStatus === 'failed', stopped: Boolean(signal?.aborted) })) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'failed_call_memory_cleared', { after: toolName }, actor);
         }
+        const firstNow = drawnHere && firstVersionMs === null && toolStatus === 'completed' && isFirstVersion(toolName, toolArgs);
+        if (firstNow) firstVersionMs = Date.now() - startTime - turnTiming.permissionWaitMs;
         toolCallsRecorded.push({ tool: toolName, args: toolArgs, result: output, status: toolStatus, ...(afterCtx.toolCall.id ? { callId: String(afterCtx.toolCall.id) } : {}) });
         const afterGuard = progressGuard.after(toolName, toolArgs, { failed: gotNowhere, fingerprint: resultFingerprint(String(output?.content?.[0]?.text ?? '')), heldBack: heldBack(String(output?.content?.[0]?.text ?? '')), unchanged: /^UNCHANGED:/.test(String(output?.content?.[0]?.text ?? '')) });
         if (afterGuard.stop && !stepCeiling) {
@@ -8545,8 +8559,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (recordId) offerRecall();
         const bounded = modelText.length > resultRoom() ? boundToolResultText(modelText, resultRoom(), recordId) : null;
         if (bounded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_result_bounded', { toolName, chars: modelText.length, omitted: bounded.omitted }, actor);
-        const late = selectedWorkspace && !cloudTarget && !agentScope && isDrawn(requestText) ? handOverNote(Date.now() - startTime - turnTiming.permissionWaitMs, toolCallsRecorded.some((c) => c.status === 'completed' && /^(?:write_file|blender_run)$/.test(c.tool))) : '';
-        const notes = [afterGuard.note, late].filter(Boolean).join('\n\n');
+        const late = selectedWorkspace && !cloudTarget && !agentScope && isDrawn(requestText) ? handOverNote(Date.now() - startTime - turnTiming.permissionWaitMs, firstVersionMs !== null, improveUntil(firstVersionMs)) : '';
+        const notes = [afterGuard.note, firstNow && !late ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
         const shown = bounded ? `${bounded.text}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
         // A picture in the result stays with it.
         return shown === written ? undefined : { content: [{ type: 'text', text: shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text')] };
@@ -9654,22 +9668,33 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     let looks = 0; let lookedAt = -1; let factsNamed = false;
     // What was made for the eye is looked at, and once more when it was changed after that.
     let eyes = 0; let eyesAt = -1; let lastSeen: Look[] | null = null;
+    // What had to be worked out is worked out once more by somebody who did not see how (freshEyes.ts). Once in a turn, and not late in it.
+    let reworked = false;
+    const secondOpinion = async () => {
+      if (reworked || requestKind !== 'action' || isDrawn(requestText) || Date.now() - startTime > 300_000) return null;
+      const c = freshCase({ requestText, root: selectedWorkspace!, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn, thought: modelCalls.reduce((n, m) => n + (m.reasoningChars ?? 0), 0) });
+      if (!c) return null;
+      reworked = true; const from = Date.now(); let cut = false;
+      const fault = await lookWithFreshEyes(c, { model: selectedModel, signal: signal ?? undefined, onCut: () => { cut = true; } });
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'worked_out_again', { verdict: fault === null ? 'none' : fault ? 'wrong' : 'right', ms: Date.now() - from, cut }, actor);
+      return fault ? { id: 'worked_out_again', toLookAt: true, say: freshMessage(fault), facts: ['1'], tools: ['read_file', 'write_file', 'edit_file', 'calculate'] } : null;
+    };
     const seen = async (now: TurnNow) => {
-      const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt || !didRealWork()) return null;
-      eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime);
+      const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt) return null;
+      eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime, improveUntil(firstVersionMs));
       const pages = now.pages.flatMap((p) => { const shot = p.report?.screenshotPath ?? /^- Screenshot: (.+\.png)\s*$/m.exec(p.text)?.[1]; return p.file && shot ? [{ file: p.file, screenshot: shot, misfits: p.report?.misfits ?? misfitsIn(p.text) }] : []; });
       // A drawing is opened in the isolated browser to be seen; one that belongs to a page is seen on the page.
       const drawing = pages.length ? undefined : picturesMade(selectedWorkspace!, startTime, toolCallsRecorded, DRAWING)[0];
       if (drawing) try { pages.push({ file: path.relative(selectedWorkspace!, drawing), screenshot: (await runWorkspacePageInspection({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, drawing), timeoutMs: 20_000, signal: signal ?? undefined })).screenshotPath, misfits: [] }); } catch { /* no browser here: the drawing is not looked at */ }
       const found = await lookAtOwnWork({ requestText, root: selectedWorkspace!, since: startTime, calls: toolCallsRecorded, pages, inspect: ctx.inspectImage ?? createLocalVisionInspector(), measure: (f, s) => measureBlend(f, s),
         // The last look only says how it ended. Late in the turn one picture has to do for that.
-        blind: !last, ...(!last || Date.now() - startTime < 420_000 ? { moments: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, f), signal: s, times: timesFor(requestText) })) } : {}), signal: signal ?? undefined });
+        blind: !last, ...(!last || Date.now() - startTime < 480_000 ? { moments: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, f), signal: s, times: timesFor(requestText) })) } : {}), signal: signal ?? undefined });
       if (!found) return null;
       eyes += 1; lastSeen = found;
       const faults = toPutRight(found);
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'own_work_looked_at', { look: eyes, files: found.map((l) => path.basename(l.file)), faults: faults.length, ...(last ? { last: true } : {}) }, actor);
       // The last look only says how it ended.
-      return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
+      return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > improveUntil(firstVersionMs) - IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], pictures: picturesToShow(found), tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
     };
     const gate = await runCompletionGate({
       toLookAt: async (now) => {
@@ -9677,6 +9702,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
         if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
         const eye = await seen(now); if (eye) return eye;
+        const second = await secondOpinion(); if (second) return second;
         const change = lastChange(toolCallsRecorded);
         if (looks >= 2 || change < 0 || change === lookedAt || !canTry()) return null;
         lookedAt = change;
@@ -9699,14 +9725,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const floor = agent.state.messages.length;
         for (const name of how.tools) activeToolNames.add(name);
         lookupsOnly = how.lookupsOnly;
-        try { await promptWithinBudget(message); await agent.waitForIdle(); } catch (err: any) {
+        try { await promptWithinBudget(message, how.pictures); await agent.waitForIdle(); } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'completion_gate_failed', { error: err?.message ?? String(err) }, actor);
         } finally { lookupsOnly = false; }
         return lastAssistantTextFrom(floor);
       },
       take: (reply) => { finalReply = reply; },
       record: (event, facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, facts, actor),
-      stopped: () => Boolean(signal?.aborted) || isUnanswered || toolCallAsTextRefused || Boolean(planNeverStarted),
+      // A drawn work with an answer is handed over in time, with what is still not right said below it, instead of being mended without end.
+      stopped: () => Boolean(signal?.aborted) || isUnanswered || toolCallAsTextRefused || Boolean(planNeverStarted) || (drawnHere && firstVersionMs !== null && Boolean(finalReply.trim()) && Date.now() - startTime - turnTiming.permissionWaitMs > improveUntil(firstVersionMs) + 30_000),
       // Build 318: a short answer without any tool may only acknowledge the message. The loaded model judges it, in any language.
       lastLook: async (now) => {
         if (!answerCheckApplies({ requestKind, toolCalls: toolCallsRecorded.length, reply: finalReply, cloud: Boolean(cloudTarget || otherEngine), aborted: Boolean(signal?.aborted) })) return null;

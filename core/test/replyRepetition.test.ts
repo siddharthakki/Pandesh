@@ -1,7 +1,21 @@
 import { describe, it, expect } from 'vitest';
-import { collapseRepeatedSentences, endsInRepetition } from '../runtime/replyRepetition';
+import { collapseRepeatedSentences, endsInRepetition, loopAtEnd, loopNote } from '../runtime/replyRepetition';
 
 const loop = "Sure, here is the plan. " + "Actually, I'll do it.".repeat(40);
+
+describe('an answer that only repeats itself (2026-12-24)', () => {
+  const line = '  ctx.fillRect(12, 40, 8, 8); ctx.fill();\n';
+  it('is seen at its end, with the block that repeats', () => {
+    expect(loopAtEnd('const a = 1;\n' + line.repeat(200))).toMatchObject({ copies: expect.any(Number) }); expect(loopAtEnd('x'.repeat(50) + line.repeat(200))!.block).toHaveLength(line.length);
+    expect(loopNote(line)).toContain('ctx.fillRect(12, 40, 8, 8); ctx.fill();');
+  });
+  it('is not a list of similar lines, a short repeat, a map of zeros or a text that went on', () => {
+    expect(loopAtEnd(Array.from({ length: 400 }, (_, i) => `  ctx.fillRect(${i}, 40, 8, 8);\n`).join(''))).toBeNull();
+    expect(loopAtEnd('begin ' + line.repeat(40))).toBeNull(); expect(loopAtEnd('const map = [' + '0,'.repeat(4_000))).toBeNull(); expect(loopAtEnd('const map = [' + '0,'.repeat(20_000))).not.toBeNull();
+    expect(loopAtEnd(line.repeat(200) + '}\nfunction next() { return 1; }')).toBeNull();
+    const words = 'the cat sat on a red mat and looked at the moon while rain fell over old roofs near the quiet harbour'.split(' '); let r = 5; expect(loopAtEnd(Array.from({ length: 3_000 }, () => words[(r = (r * 48271) % 2147483647) % words.length]).join(' '))).toBeNull();
+  });
+});
 
 describe('stream repetition guard (Build 262)', () => {
   it('spots a sentence looping at the end of the stream, glued or spaced', () => {

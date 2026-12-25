@@ -84,6 +84,9 @@ describe('a declined extra step does not erase work that was done (Garden Shed P
   it('names only the declined step when other actions happened', () => {
     const declined = ['Not run: the user declined web access for this task. Nothing was changed.'];
     expect(enforceDeclineWording('The project is saved. It is protected by policy.', declined, { otherActionsDone: true }).text).toMatch(/^You declined that step, so it was not done\./);
+    const command = ['Not run: the user did not approve this command (runs code in this workspace). Nothing was changed. Ask the user how to proceed.'];
+    expect(enforceDeclineWording('fireworks.html is ready.', command, { otherActionsDone: true }).text).toBe('fireworks.html is ready.\n\nYou declined one command, so that one did not run.');
+    expect(enforceDeclineWording('It is protected by policy.', command).text).toMatch(/^You declined this, so nothing was changed\./);
     expect(enforceDeclineWording('It is protected by policy.', declined).text).toMatch(/^You declined this, so nothing was changed\./);
   });
   it('create_project and delegate_to_agent count as real actions in the turn verdict', () => {

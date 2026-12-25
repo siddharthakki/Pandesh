@@ -31,6 +31,10 @@ describe('Blender operations as data', () => {
     const saved = { objects: [{ name: 'Crate', type: 'MESH', vertices: 8, faces: 6, materials: [{ name: 'Crate_material', base_color: [0.8, 0.05, 0.05] }], keyframes: [1] }], camera: 'Camera', frame_start: 1, frame_end: 24, fps: 24, engine: 'BLENDER_EEVEE', resolution: [320, 180], file: 'x.blend' };
     const checks = checkRun([{ op: 'add_object', name: 'Crate' }, { op: 'add_object', name: 'Lid' }, { op: 'material', object: 'Crate', color: 'red' }, { op: 'keyframe', object: 'Crate', frame: 24 }, { op: 'timeline', fps: 24, seconds: 1 }], run, saved, { reimports: {}, videos: {} });
     expect(checks.filter((c) => !c.ok).map((c) => c.name)).toEqual(['Lid is in the saved project', 'Crate has a keyframe at frame 24']);
+    // Deleted and made again under its name: it is there, and nothing is wrong. Made and then deleted: it has to be gone.
+    const names = (ops: Parameters<typeof checkRun>[0]) => checkRun(ops, run, saved, { reimports: {}, videos: {} }).filter((c) => !c.ok).map((c) => c.name);
+    expect(names([{ op: 'delete', object: 'Crate' }, { op: 'add_object', name: 'Crate' }])).toEqual([]);
+    expect(names([{ op: 'add_object', name: 'Crate' }, { op: 'delete', object: 'Crate' }])).toEqual(['Crate is gone from the saved project']);
   });
 });
 
@@ -52,6 +56,11 @@ describe.skipIf(!blender || !ffmpegOk)('Blender through Pandesh, live (real blen
     expect(near.output).not.toMatch(/PICTURE:[^\n.]*Sea/);
     expect((await run('blender_run', scene(150))).output).not.toMatch(/NOT WHOLE/);
   }, 240_000);
+
+  it('three numbers as a size are its measures', async () => {
+    const r = await run('blender_run', { project: 'wall.blend', ops: [{ op: 'add_object', kind: 'cube', name: 'Wall', size: [3, 0.2, 2.6], location: [0, 0, 1.3] }, { op: 'add_object', kind: 'cylinder', name: 'Pole', size: [0.1, 0.1, 2], location: [5, 0, 1] }] });
+    expect(r.output).toMatch(/cube Wall: 3\.00 x 0\.20 x 2\.60/); expect(r.output).toMatch(/cylinder Pole: 0\.10 x 0\.10 x 2\.00/);
+  }, 120_000);
 
   it('says how big a thing became, and which parts hang in the air; what stands, touches or lies inside is not named', async () => {
     const van = (body: number) => ({ project: `van${body}.blend`, ops: [{ op: 'add_object', kind: 'plane', name: 'Ground', size: 60 }, { op: 'add_object', kind: 'sphere', name: 'Body', size: body, location: [0, 0, 1], scale: [1, 2, 1] },
