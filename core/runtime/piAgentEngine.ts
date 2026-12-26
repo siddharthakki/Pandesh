@@ -1319,6 +1319,8 @@ export function clearSaveRequest(userText: string): 'note' | 'memory' | null {
   const fact = extractMemoryFact(text);
   if (!fact || /^(?:it|that|this|them|these|those)\b/i.test(fact)) return null;
   if (asksToMakeOutsideChat(fact) || /\bremind\b/i.test(fact)) return null;
+  // Two things in one breath are two facts, so that each can be corrected or forgotten alone: the model saves them.
+  if (kind === 'memory' && /\w,?\s+(?:and|und)\s+(?:also\s+|auch\s+)?(?:that|dass)\s+(?:i|my|we|our|he|she|they|the|ich|mein\w*|wir)\b/i.test(fact)) return null;
   return kind;
 }
 

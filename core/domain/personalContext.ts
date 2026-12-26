@@ -353,7 +353,12 @@ export function personalOverview(db: CoreDatabase, opts: { focus?: OverviewFocus
 // ---------------------------------------------------------------------------------------------------------------------
 
 const PLANNING_WORDS = /\b(?:priorit\w*|focus|today|tomorrow|this week|next week|deadline\w*|due|overdue|neglect\w*|plan\w*|schedule|what should i|what next|work on|busy|agenda|todo|to-do|tasks?|goals?|promis\w*|commit\w*|unfinished|finish\w*|complete\w*|done|ready|progress|changed|decid\w*|decision\w*|reversed?|recommend\w*|remind\w*|bills?|pay\w*)\b/i;
-const PERSONAL_WORDS = /\b(?:i|i'm|i've|my|me|mine|myself|we|our|us)\b/i;
+const PERSONAL_WORDS = /\b(?:i|i'm|i've|my|me|mine|myself|we|our|us|ich|mich|mir|mein\w*|wir|uns|unser\w*)\b/i;
+/** What must not be got wrong about a person: it is shown whenever food or that person comes up, whatever the wording. */
+const CARE_FACT = /\b(?:allerg\w*|intoleran\w*|unverträglich\w*|c(?:o)?eliac|zöliakie|anaphyla\w*|diabet\w*|epilep\w*|asthma\w*|pregnan\w*|schwanger\w*|vegetaria?n\w*|vegetarier\w*|vegan\w*|halal|kosher|koscher|gluten\w*|la[ck]tose\w*|medication|medicine|medikament\w*|(?:does not|doesn't|cannot|can't|must not|mustn't|never) (?:eat|drink|take)s?|(?:isst|trinkt|verträgt) (?:kein\w*|nicht))\b/i;
+const FOOD_OR_MEDICINE = /\b(?:eat\w*|food\w*|dinner|lunch|breakfast|brunch|supper|meals?|desserts?|snacks?|recipes?|cook\w*|bak(?:e|ing)|cakes?|cookies?|menus?|restaurants?|cafe|catering|barbecue|bbq|picnic|groceries|drinks?|chocolates?|sweets|candy|ingredients?|medicines?|medication|tablets?|pills?|painkillers?|essen|abendessen|mittagessen|frühstück\w*|kuchen|rezept\w*|koch\w*|back(?:e|en)|nachtisch|speise\w*|getränk\w*|süßigkeit\w*|medikament\w*|tabletten?)\b/i;
+const CARE_RULE = 'KEEP TO THIS WITHOUT BEING ASKED: the facts marked (!) concern health or what someone may eat. Whatever you suggest must be safe for them, close relatives included (with an allergy to one nut, no nut of any kind). Say in one short clause that you kept to it.';
+const wordsOf = (t: string): string[] => t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
 const STOP = new Set(['what', 'which', 'when', 'where', 'who', 'how', 'the', 'and', 'for', 'with', 'that', 'this', 'have', 'from', 'your', 'you', 'are', 'was', 'were', 'about', 'should', 'would', 'could', 'please', 'tell', 'show', 'give', 'make', 'need', 'want', 'know', 'there', 'their', 'them', 'they', 'does', 'did', 'done', 'into', 'some', 'any']);
 
 export interface PersonalContextOptions {
@@ -382,7 +387,12 @@ export function buildPersonalContextSection(db: CoreDatabase, opts: PersonalCont
   const standing = pickStandingInstructions(state.facts);
   // A standing instruction that was not picked (an older, contradicted or surplus one) is not shown as an ordinary fact either.
   const otherFacts = state.facts.filter((f) => !STANDING_PREDICATE.test(`${f.subject} ${f.predicate}`));
-  if (!personal) {
+  const said = new Set(wordsOf(msg).filter((w) => w.length > 2 && !STOP.has(w)));
+  const names = (f: PersonalFact) => `${f.subject} ${f.value}`.match(/(?<=[\p{Ll},:"] ?"?)\p{Lu}\p{Ll}{2,}/gu) ?? [];
+  const care = new Set(otherFacts.filter((f) => CARE_FACT.test(`${f.predicate} ${f.value}`) && (FOOD_OR_MEDICINE.test(msg) || names(f).some((n) => said.has(n.toLowerCase())))));
+  // A message without "I" or "my" may still be about something remembered ("milo comes for dinner on sunday").
+  const touched = personal ? [] : otherFacts.filter((f) => !care.has(f) && (names(f).some((n) => said.has(n.toLowerCase())) || wordsOf(f.value).filter((w) => w.length > 3 && !STOP.has(w) && said.has(w)).length >= 2)).slice(0, 5);
+  if (!personal && !care.size && !touched.length) {
     if (!standing.length || !opts.localModel) return empty;
     const section = `HOW THE USER WANTS TO BE WORKED WITH (standing instructions, keep following them in every reply):\n${standing.map((f) => `- ${f.value}`).join('\n')}`;
     return { section, facts: standing.length, dated: 0, withheld: false, chars: section.length };
@@ -402,9 +412,10 @@ export function buildPersonalContextSection(db: CoreDatabase, opts: PersonalCont
   // While everything remembered fits in a small block, show all of it: the model matches meaning ("NAS" to "network storage")
   // better than word overlap does, and nothing is left out because the user's wording differs. Larger stores fall back to overlap.
   const everything = [...standing, ...otherFacts].reduce((n, f) => n + f.subject.length + f.value.length + 40, 0) <= 1100;
-  const chosen = everything ? [...standing, ...otherFacts, ...goalFacts.slice(0, 5)] : [...standing, ...scored.filter((f) => !standing.includes(f)).slice(0, 8), ...identity.filter((f) => !standing.includes(f)), ...goalFacts.slice(0, 5)];
-  const lines: string[] = [];
-  const factLine = (f: PersonalFact) => `- ${f.subject}${f.predicate && !/^(?:preference_or_fact|fact|value)$/.test(f.predicate) ? ` (${f.predicate})` : ''}: ${f.value} [${SOURCE_LABEL[f.source]}, ${f.since.slice(0, 10)}${f.stale ? ', may be outdated' : ''}${f.conflict ? `, ${f.conflict}` : ''}; ${f.id}]`;
+  const usual = !personal ? [...standing, ...touched] : everything ? [...standing, ...otherFacts, ...goalFacts.slice(0, 5)] : [...standing, ...scored.filter((f) => !standing.includes(f)).slice(0, 8), ...identity.filter((f) => !standing.includes(f)), ...goalFacts.slice(0, 5)];
+  const chosen = [...care, ...usual.filter((f) => !care.has(f))];
+  const lines: string[] = care.size ? [CARE_RULE] : [];
+  const factLine = (f: PersonalFact) => `- ${care.has(f) ? '(!) ' : ''}${f.subject}${f.predicate && !/^(?:preference_or_fact|fact|value)$/.test(f.predicate) ? ` (${f.predicate})` : ''}: ${f.value} [${SOURCE_LABEL[f.source]}, ${f.since.slice(0, 10)}${f.stale ? ', may be outdated' : ''}${f.conflict ? `, ${f.conflict}` : ''}; ${f.id}]`;
   for (const f of chosen) lines.push(factLine(f));
   let datedCount = 0;
   if (planning) {

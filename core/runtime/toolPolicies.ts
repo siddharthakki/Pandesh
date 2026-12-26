@@ -306,7 +306,9 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
     let foreign: string[];
     try {
       const seen = turn.calls.map((t) => turn.textOf(t.result)).join(' ');
-      foreign = foreignIdsInMessage(turn.db, JSON.stringify(args), turn.journalScope).filter((id) => !seen.includes(id));
+      foreign = foreignIdsInMessage(turn.db, JSON.stringify(args), turn.journalScope).filter((id) => !seen.includes(id)
+        // What is remembered belongs to the person, not to the chat it was said in.
+        && !(tool.startsWith('memory_') && id.startsWith('mem_')));
     } catch { return null; } // best effort: the tool's own authorization still applies
     return refuse(foreign.length ? `NOT DONE (refused by Pandesh Core): ${foreign.join(', ')} belongs to another conversation or agent and is not accessible here. Nothing was changed. Tell the user exactly that.` : null);
   } },
