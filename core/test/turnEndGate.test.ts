@@ -14,6 +14,21 @@ const now = (over: Partial<TurnNow> = {}): TurnNow => ({
   settledOtherwise: false, cannot: null, running: false, cutOff: false, planOpen: [], claimsWithoutTool: false, theOne: null, openFolder: null, evidence: [], deliverables: null, heldWrite: false, steps: [], plan: [], leftovers: [], copied: [], lost: null, tasks: [], claimedFiles: [], pages: [], ...over,
 });
 const missing = { expected: ['plan.md'], missing: ['plan.md'], present: [] };
+describe('it looks before it asks', () => {
+  const ask = { requestText: 'which of the 2 offers is cheaper over 2 years?', kind: 'answer' as const, actionWanted: false, makes: false };
+  const reasons = (over: Partial<TurnNow>) => findings(now({ ...ask, ...over })).map((f) => f.reason);
+  it('"I do not have the offers, paste them" with nothing looked up is a finding, in both languages', () => {
+    for (const reply of ["I don't have the offers yet. Send me both offers and I'll work out the total.", 'Nothing was attached, so I cannot compare them.', 'Welche Angebote meinst du? Mir liegen noch keine Angebote vor.']) expect(reasons({ reply }), reply).toEqual(['asked_without_looking']);
+    expect(gateMessage(findings(now({ ...ask, reply: "I don't have the offers yet." })), now(ask))).toMatch(/list the open folder/);
+  });
+  it('not after a look, not for a text that was forgotten, and not for an answer', () => {
+    const reply = "I don't have the offers yet. Send me both offers.";
+    expect(reasons({ reply, calls: [{ tool: 'search_files', args: {}, status: 'completed', result: { content: [{ type: 'text', text: '[]' }] } }] as never })).toEqual([]);
+    expect(reasons({ reply: 'Please paste the text here.', requestText: 'Translate this into German' })).toEqual([]);
+    expect(reasons({ reply: 'Plan A costs 519.75 EUR over two years, plan B 599.76 EUR, so A is cheaper.' })).toEqual([]);
+    expect(reasons({ reply, settledOtherwise: true })).toEqual([]); expect(reasons({ reply, offers: () => false })).toEqual([]);
+  });
+});
 describe('an order is work until it is done', () => {
   it.each(['Pack the folder trip into trip.zip.', 'Add the line "Tea" to list.txt.', 'Lösche die Datei alt.txt.'])('"Should I proceed?" with nothing begun is a finding: %s', (requestText) => {
     expect(findings(now({ requestText, actionWanted: true, reply: 'Here is my plan. Should I proceed with this plan?' })).map((f) => f.reason)).toEqual(['asked_to_proceed']);

@@ -66,7 +66,7 @@ import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
 import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
-import { asksForAVersion, VERSION_FACT } from './rightVersion';
+import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
@@ -104,7 +104,7 @@ import { getMemoryLearningPolicy } from '../domain/memoryLearning';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
 import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
-import { believedNow, changesSince, checkCommit, commitFile, decodeText, diskState, dropBeforeImage, moveFile, noteRequest, saveBeforeImage, undoForModel, type BeforeImage, type CommitInput } from './fileCommit';
+import { believedNow, changesSince, checkCommit, commitFile, decodeText, diskState, dropBeforeImage, moveFile, noteRequest, saveBeforeImage, undoesTheWholeStep, undoForModel, undoWholeTurn, type BeforeImage, type CommitInput } from './fileCommit';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp } from './appLaunch';
@@ -5395,11 +5395,12 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'undo_last_change',
         label: 'undo_last_change',
-        description: 'Undo a file change Pandesh just made in this chat (a new file it created, a copy, a move or rename, a replaced file whose previous version was saved) using the receipt id from the tool result. Without receiptId it undoes the latest change of this turn, or, when the user asks to undo, of the last turn that changed something. It never overwrites and refuses (saying why) when the file changed since. Use it when the user says "undo that".',
+        description: 'Undo a file change Pandesh just made in this chat (a new file it created, a copy, a move or rename, a replaced file whose previous version was saved) using the receipt id from the tool result. Without receiptId it undoes the latest change of this turn, or, when the user asks to undo, of the last turn that changed something ("undo that" takes back every file of it in this one call). It never overwrites and refuses (saying why) when the file changed since. Use it when the user says "undo that".',
         parameters: { type: 'object', properties: { receiptId: { type: 'string', description: 'Optional receipt id (rcpt_...) from an earlier tool result.' } } },
         execute: async (_id: string, args: any) => {
           if (!ctx.dataDir) return { content: [{ type: 'text', text: 'NOT UNDONE: Pandesh data folder is not available in this run.' }], isError: true };
-          const r = undoForModel({ dataDir: ctx.dataDir, attemptId, conversationId: conversationId || null, requestText, undoId: args?.receiptId ? String(args.receiptId) : null, reached: undoReached });
+          const ask = { dataDir: ctx.dataDir, attemptId, conversationId: conversationId || null, requestText, undoId: args?.receiptId ? String(args.receiptId) : null, reached: undoReached };
+          const r = !undoReached && undoesTheWholeStep(ctx.currentMessage ?? requestText) ? undoWholeTurn({ ...ask, undoId: null }) : undoForModel(ask);
           if (r.ok && r.turn) undoReached = r.turn;
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'file_change_undo', { ok: r.ok, path: r.path, how: r.how ?? null }, actor);
           return { content: [{ type: 'text', text: r.message }], details: { success: r.ok }, ...(r.ok ? {} : { isError: true }) };
@@ -7985,6 +7986,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (ownBooking) addTurnFact(OWN_BOOKING_FACT);
     if (theirDay) addTurnFact(DAY_FACT);
     if (asksForAVersion(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'read_file')) addTurnFact(VERSION_FACT);
+    { const kind = kindToSort(ctx.currentMessage ?? requestText); if (kind && tools.some((t) => t.name === 'move_file')) addTurnFact(kindFact(kind)); }
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
