@@ -21,6 +21,7 @@ import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, rec
 import { findPlaces } from './findPlace';
 import { whereNow } from './whereabouts';
 import { moneyTool } from './moneyTool';
+import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
 import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
 import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, checkAnswerDelivered } from './answerDelivered';
@@ -272,7 +273,7 @@ import { parseLocalModelRef } from './inference/engineRegistry';
 import { checkModelChoice, type ModelChoiceVerdict } from './modelChoices';
 import { isApprovedLocalModel } from '../shared/approvedModels';
 import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, localEngineReasoningEffort, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
-import { environmentBlockOf, stepFailedTwice, CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
+import { callsThatDecide, environmentBlockOf, stepFailedTwice, CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
 import { toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
@@ -6263,6 +6264,8 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       },
     });
 
+    // How long the way between two places takes (routeTool.ts).
+    tools.push(routeTool());
     // German tax, gains, loans, trade sizes and the official yearly figures: to the cent, with the rule (moneyTool.ts).
     tools.push(moneyTool(ctx.dataDir, async (rawPath) => {
       const base = selectedWorkspace ?? inspectedPath;
@@ -7270,7 +7273,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       }
       theirDay = !attachmentIsInTheMail && !ownBooking && asksAboutTheDay(ctx.currentMessage ?? requestText, previousUserText) && tools.some((t) => t.name === 'calendar_list_events');
       const allNames = tools.map((t) => t.name).concat('request_tools');
-      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking || theirDay ? ['email', 'calendar'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
+      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking || theirDay ? ['email', 'calendar', 'route'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       else selectedToolGroups = selection.groups.map((g) => g.group);
@@ -10199,7 +10202,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (scopeBlocked) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_blocked', { reason: 'scope', model: selectedModel }, actor);
       const unfinishedReason = scopeBlocked || inputsGone().length > 0 || signal?.aborted || asksUser || declinesOrWaits || toolCallAsTextRefused || hasActiveWorker(db, conversationId, attemptId) ? null
         : isUnanswered ? 'no_reply'
-          : !producedSomething && stepFailedTwice(toolCallsRecorded.map((t) => ({ tool: t.tool, status: (t.result as { isError?: boolean } | undefined)?.isError ? 'failed' : t.status, text: extractToolResultText(t.result) }))) ? 'step_failed_twice'
+          : !producedSomething && stepFailedTwice(callsThatDecide(toolCallsRecorded.map((t) => ({ tool: t.tool, status: (t.result as { isError?: boolean } | undefined)?.isError ? 'failed' : t.status, text: extractToolResultText(t.result) })), (t) => LOOKUP_ONLY.test(t), Boolean(finalReply.trim()) && !replyAdmitsNotDone(finalReply))) ? 'step_failed_twice'
           : buildWanted && !isQuestion && !producedSomething ? 'nothing_built'
             // The model's own record says the task is in progress and nothing acted: it is not finished, however the
             // request was worded. A cut-off reply with nothing done is unfinished too.

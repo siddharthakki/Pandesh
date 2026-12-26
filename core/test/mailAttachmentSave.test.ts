@@ -85,12 +85,13 @@ describe('whole turns', () => {
       fetched.push(args); const r = deliverAttachment(String(args.saveKey), bytes, bytes.length); return done({ ...r, output: front + r.output });
     } };
     let n = 0; const told: string[] = [];
-    script = (c) => { const r = afterToolResult(c); if (r) told.push(r); n += 1; return n === 1 ? { tool: { name: 'gmail_search', args: { query: 'from:garden', includeAttachments: true } } } : n === 2 ? { tool: call } : { text: saying ?? (/Saved: /.test(r ?? '') ? 'I have saved the PDF attachment from the garden shop mail into the folder orders.' : 'It was not saved.') }; };
+    script = (c) => { const r = afterToolResult(c); if (r) told.push(r); n += 1; if (call.args.twice && n === 3) return { tool: call }; return n === 1 ? { tool: { name: 'gmail_search', args: { query: 'from:garden', includeAttachments: true } } } : n === 2 ? { tool: call } : { text: saying ?? (/Saved: /.test(r ?? '') ? 'I have saved the PDF attachment from the garden shop mail into the folder orders.' : 'It was not saved.') }; };
     const message = saying ? 'Show me the garden show tickets' : 'Save the PDF of the garden shop mail in the folder orders'; const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' }); appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
     const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: message, requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'turn_' + Math.random() });
     const att = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' }); const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
     const result = await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', workspaceRoot: box, dataDir: path.join(dir, 'data'), connectors } as never);
-    return { reply: String((result as { reply?: string }).reply ?? ''), told: told.join('\n'), fetched, box };
+    const events = db.all<{ eventType: string; metadata: string }>('SELECT eventType, metadata FROM runtime_events WHERE entityId = ?', [att.id]);
+    return { reply: String((result as { reply?: string }).reply ?? ''), told: told.join('\n'), fetched, box, unfinished: events.filter((e) => e.eventType === 'turn_unfinished').map((e) => e.metadata), judged: String(events.find((e) => e.eventType === 'final_verification_recorded')?.metadata ?? '') };
   }
   const save = (args: Record<string, unknown> = {}) => ({ name: 'gmail_save_attachment', args: { messageId: 'm1', attachmentId: 'att1', folder: 'orders', ...args } });
 
@@ -124,6 +125,10 @@ describe('whole turns', () => {
     const row = getArtifact(db, id!) as unknown as Record<string, unknown>;
     expect(shown()).toHaveLength(1); expect(Object.values(row)).toContain(shown()[0]); expect(Object.values(row)).toContain('application/pdf');
     expect(fs.readFileSync(shown()[0]).equals(PDF)).toBe(true); expect(fs.readdirSync(t.box)).toEqual([]);
+  }, 60_000);
+  it('the file will not open, twice, but the answer is there: the request is answered, not failed', async () => {
+    const t = await turn('tickets.pdf', show({ attachmentId: 'att7', twice: true }), PDF, 'Found them: 3 tickets for the garden show, entry at 10:00, booking 4711. The file itself would not open here, so take it from the mail.');
+    expect(t.told.match(/NOT SHOWN/g)?.length).toBeGreaterThan(1); expect(t.unfinished).toEqual([]); expect(t.judged).toContain('"state":"answered"');
   }, 60_000);
   it('with several Google accounts, where each result begins with the name of its account, both ways work the same', async () => {
     const front = 'Google account: Home (me@example.com)\n';

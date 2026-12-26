@@ -34,11 +34,13 @@ describe('migrations on a new and on an existing database', () => {
     expect(plan(db)).toMatch(/SEARCH runtime_events USING (COVERING )?INDEX idx_runtime_events_entity_type/);
     expect(plan(db)).not.toMatch(/SCAN/);
     // A database from the previous build: migrated, without the index.
-    db.exec('DROP INDEX idx_runtime_events_entity_type;');
+    const byKind = () => db.all<{ detail: string }>("EXPLAIN QUERY PLAN SELECT entityId FROM runtime_events WHERE eventType = 'cloud_offer'").map((r) => r.detail).join(' ');
+    expect(byKind()).toMatch(/idx_runtime_events_type/);
+    db.exec('DROP INDEX idx_runtime_events_entity_type; DROP INDEX idx_runtime_events_type;');
     expect(plan(db)).toMatch(/SCAN/);
     expect(runMigrations(db).applied).toEqual([]);
     expect(appliedSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION);
-    expect(plan(db)).toMatch(/idx_runtime_events_entity_type/);
+    expect(plan(db)).toMatch(/idx_runtime_events_entity_type/); expect(byKind()).toMatch(/idx_runtime_events_type/);
   });
 
   it('an existing database one version behind applies only what is missing and ends with the same schema', () => {

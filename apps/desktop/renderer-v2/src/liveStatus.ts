@@ -56,6 +56,7 @@ const PHASES: Record<Lang, Record<string, string>> = { en: PLAIN, de: PLAIN_DE }
 /** What a step does, by the kind of tool; "{x}" is the file or program the host's title names. The first match wins. */
 const DOING: Array<[RegExp, string, string]> = [
   [/^(?:read_file|gmail_read_attachment)/, 'Reading {x}', 'Liest {x}'],
+  [/^get_route/, 'Looking up the way', 'Sucht den Weg'],
   [/^(?:write_file|propose_)/, 'Working on {x}', 'Bearbeitet {x}'],
   [/^(?:list_directory|search_files|find_)/, 'Looking through the folder', 'Sieht im Ordner nach'],
   [/^(?:move_file|copy_file|pc_organize)/, 'Putting files in place', 'Ordnet Dateien ein'],
