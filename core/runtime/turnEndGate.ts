@@ -100,8 +100,12 @@ const lastPart = (reply: string): string => reply.trim().split(/\n\s*\n/).pop() 
 
 /** "I don't have the offers yet, paste them here": the reply says that something is missing and leaves the finding to the person. */
 const LACKS = /\b(?:i\s+(?:don'?t|do\s+not|still\s+don'?t)\s+(?:yet\s+|currently\s+)?(?:have|see|know\s+(?:which|what)|find)\b|(?:nothing|no\s+\w+)\s+(?:was|were|is|has\s+been)\s+(?:attached|shared|provided|included)|(?:send|give|share|paste|upload|attach|drop)\b.{0,40}\b(?:me|here|them|both|it)\b|(?:tell|show)\s+me\s+(?:which|where)|(?:ich\s+habe|mir\s+(?:liegen|liegt))\b.{0,60}\b(?:nicht|kein\w*)\b|schick\w*\s+(?:mir|sie)\b)/i;
-/** The request speaks of things as known: "the 2 offers", "my contract". "Translate this" without a text is no such thing. */
-const KNOWN_THING = /\b(?:the|these|those|both|my|our|die|der|das|den|dem|beide\w*|mein\w*|unser\w*)\s+(?:\p{L}|\d)/iu;
+/**
+ * The request speaks of a paper or a file as known: "the 2 offers", "my contract". "Translate this" without a text is no such thing, and neither is
+ * "my lentil soup is too salty": Pandesh searched the folder for it, and told guests-in-20-minutes that the folder is empty (27 Dec 2026).
+ */
+const PAPERS = String.raw`(?:offers?|quotes?|quotations?|contracts?|leases?|agreements?|polic(?:y|ies)|invoices?|bills?|receipts?|statements?|letters?|forms?|files?|folders?|documents?|docs?|pdfs?|notes?|lists?|reports?|drafts?|slides?|presentations?|tables?|spreadsheets?|sheets?|csvs?|data|figures|numbers|budgets?|transcripts?|minutes|certificates?|manuals?|cvs?|resumes?|applications?|photos?|pictures?|images?|scans?|screenshots?|recipes?|tickets?|bookings?|scripts?|programs?|logs?|\p{L}*(?:angebote?n?|vertr(?:ag|äge)\p{L}*|rechnung(?:en)?|belege?|quittung(?:en)?|bescheide?|briefe?|formulare?|dateie?n?|ordner|dokumente?|notiz(?:en)?|listen?|berichte?|entw(?:urf|ürfe)|tabellen?|daten|zahlen|fotos?|bilder?|rezepte?|unterlagen))`;
+const KNOWN_THING = new RegExp(String.raw`(?<!\p{L})(?:the|these|those|both|my|our|die|der|das|den|dem|beiden?|mein\p{L}*|unser\p{L}*)\s+(?:[\p{L}\d.-]+\s+){0,3}?${PAPERS}(?!\p{L})`, 'iu');
 const NO_LOOK = /^(?:resolve_time|get_system_info|calculate|money_calculator|memory_\w+|recall_\w+)$/;
 export function asksWithoutLooking(t: Pick<TurnNow, 'requestText' | 'reply' | 'calls' | 'offers'>): boolean {
   return t.reply.length < 1_200 && LACKS.test(t.reply) && KNOWN_THING.test(t.requestText) && (t.offers('search_files') || t.offers('list_directory'))
