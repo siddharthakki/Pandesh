@@ -172,8 +172,26 @@ export function ordersWork(text: string, options: { aboutFiles?: boolean } = {})
   const file = WORKS_ON_A_FILE.test(said); const making = thingToMake(said, { folderOpen: options.aboutFiles === true });
   if (['page', 'game', 'app', 'slides', 'video'].some((k) => making.kinds.has(k as ThingKind))) return true;
   if (making.kinds.size) return making.kinds.has('script') && !file && options.aboutFiles !== true ? false : file || (options.aboutFiles === true && (making.change || making.kinds.has('script')));
+  if (!file && tellsAndAsks(said)) return false;
   const sentences = said.split(/[!?\n]+|\.(?=\s|$)/).map((s) => s.trim()).filter(Boolean);
   return (file || options.aboutFiles === true) && sentences.some((s) => (changesSomething(s) && (file || THAT_ONE.test(s))) || TO_BEHAVE.test(s));
+}
+
+const ASKS_PANDESH = /\b(?:can|could|would|will|won't)\s+(?:you|u)\b|\b(?:kannst|könntest|würdest|magst|willst)\s+du\b|\bplease\b|\bbitte\b/i;
+/**
+ * Something is told and a question follows: "Repair costs 180, a new one 450. Repair or replace?", "I want to change my job, where do I start?".
+ * With a folder open the verbs in it counted as an order to change files, and a good answer was stamped NOT DONE (27 Dec 2026). A sentence
+ * that begins with the verb ("Rename them, ok?") stays an order, unless it only names two choices.
+ */
+function tellsAndAsks(text: string): boolean {
+  const t = text.trim();
+  if (!/\?\s*$/.test(t) || ASKS_PANDESH.test(t)) return false;
+  const parts = t.match(/[^.!?\n]+[.!?\n]*/g) ?? [];
+  return !parts.some((p) => {
+    if (/\b(?:or|oder)\b[^?]*\?\s*$/i.test(p)) return false;
+    const first = /^\W*(?:(?:and|then|now|ok(?:ay)?|so|und|dann|jetzt)\s+)*([\p{L}]+)/iu.exec(p)?.[1] ?? '';
+    return changesSomething(`${first} it`) || changesSomething(`${first} es`);
+  });
 }
 
 export interface RequestKindOptions {

@@ -29,6 +29,17 @@ describe('it looks before it asks', () => {
     expect(reasons({ reply, settledOtherwise: true })).toEqual([]); expect(reasons({ reply, offers: () => false })).toEqual([]);
   });
 });
+describe('a soup is no file', () => {
+  const said = (requestText: string, reply: string) => findings(now({ requestText, reply, kind: 'answer', actionWanted: false, makes: false })).map((f) => f.reason);
+  it('a thing of everyday life is not searched on the PC', () => {
+    for (const q of ['Help, my lentil soup is way too salty!', 'My plant drops its leaves', 'The neighbours are loud at night', 'Mein Auto springt nicht an'])
+      expect(said(q, 'Try this first. Tell me which one you have and send me the details.'), q).toEqual([]);
+  });
+  it('a paper of theirs still is', () => {
+    for (const q of ['What does my rental contract say about pets?', 'Compare the two offers', 'Was steht in meinem Mietvertrag?', 'Add up the invoices'])
+      expect(said(q, "I don't have it yet. Please paste it here."), q).toEqual(['asked_without_looking']);
+  });
+});
 describe('an order is work until it is done', () => {
   it.each(['Pack the folder trip into trip.zip.', 'Add the line "Tea" to list.txt.', 'Lösche die Datei alt.txt.'])('"Should I proceed?" with nothing begun is a finding: %s', (requestText) => {
     expect(findings(now({ requestText, actionWanted: true, reply: 'Here is my plan. Should I proceed with this plan?' })).map((f) => f.reason)).toEqual(['asked_to_proceed']);

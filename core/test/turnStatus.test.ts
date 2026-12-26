@@ -40,6 +40,8 @@ describe('an order or an answer', () => {
   it('is in doubt only with a real reply and nothing that only an order has', () => {
     expect(doubt('Name three board games for four people.')).toBe(true); expect(doubt('Nenne mir drei Spiele für vier Leute.')).toBe(true);
     expect(doubt('Fix the game in game.html')).toBe(false); expect(doubt('Remind me at 9', { needs: ['reminder'] })).toBe(false); expect(doubt('x', { claimsWithoutTool: true })).toBe(false); expect(doubt('x', { incomplete: true })).toBe(false);
+    for (const tool of ['calculate', 'resolve_time', 'money_calculator', 'get_route', 'web_research']) expect(doubt('When am I done with the book?', { calls: [{ tool, status: 'completed' }] }), tool).toBe(true);
+    for (const tool of ['read_file', 'write_file', 'run_command']) expect(doubt('x', { calls: [{ tool: 'calculate', status: 'completed' }, { tool, status: 'completed' }] }), tool).toBe(false);
     expect(doubt('x', { reply: 'Which one do you mean?' })).toBe(false); expect(doubt('x', { reply: 'I will create it now.' })).toBe(false); expect(doubt('x', { calls: [{ tool: 'web_research', status: 'failed' }] })).toBe(false);
   });
   it('one word of the loaded model decides; silence or a muddle is an answer', async () => {
