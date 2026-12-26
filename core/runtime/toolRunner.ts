@@ -664,7 +664,7 @@ export class CoreToolRunner implements ToolRunner {
           ctx.attemptId,
           // Provenance: Pandesh started this child at this moment, so the
           // SAFE_MODE kill switch can prove the PID still belongs to it.
-          { spawnedAtMs },
+          { spawnedAtMs, child },
         );
       }
       let out = '';

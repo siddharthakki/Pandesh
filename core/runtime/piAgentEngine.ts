@@ -652,7 +652,7 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
         () => { stopped = true; void killTree(); },
         `run_checks: ${command.slice(0, 100)}`,
         undefined,
-        { spawnedAtMs },
+        { spawnedAtMs, child },
       );
     }
     const finish = (code: number | null, extra = '') => {
