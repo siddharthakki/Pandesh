@@ -64,7 +64,7 @@ function connectorConfigs(overrides: ConnectorAdapterOverrides = {}): ConnectorA
             messageId: { type: 'string', description: 'ID of the Gmail message containing the attachment.' },
             attachmentId: { type: 'string', description: 'The short attachment handle listed for that message, e.g. "att1".' },
             filename: { type: 'string', description: 'Optional filename of the attachment.' },
-            maxChars: { type: 'number', description: 'Most text to return (default 12000, max 50000); the start and the end are kept, which is where an invoice number and a total usually are.' },
+            maxChars: { type: 'number', description: 'Most text to return (default and least 12000, max 50000); the start and the end are kept, which is where an invoice number and a total usually are.' },
             mimeType: { type: 'string', description: 'Optional MIME type of the attachment, e.g. "application/pdf".' },
           }, ['messageId', 'attachmentId']),
         },

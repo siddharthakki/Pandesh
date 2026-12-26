@@ -41,7 +41,8 @@ export const GWS_PINNED_VERSION = '0.22.5';
 export const GWS_PINNED_SHA256_WINDOWS_X64 = '82ad48dd28564be969174aaef3e3f99816f959bf2519eeeb4ab77d84f9fa9c67';
 
 const DEFAULT_TIMEOUT_MS = 20_000;
-const MAX_OUTPUT_CHARS = 200_000;
+/** The output is one JSON document: cut anywhere it is worthless, not shorter. A thread of three HTML mails passed the old 200,000 and could not be opened at all. */
+const MAX_OUTPUT_CHARS = 20_000_000;
 /** An attachment comes back base64url-encoded in one JSON document; Gmail allows 25 MB, which is about 34 million characters. */
 export const ATTACHMENT_MAX_OUTPUT_CHARS = 40_000_000;
 

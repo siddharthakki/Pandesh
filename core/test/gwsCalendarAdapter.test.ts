@@ -18,6 +18,7 @@ import { setConnectorPermission } from '../domain/connectors';
 import { listApprovalsForAttempt } from '../domain/approvals';
 import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import { buildConnectorAdapters, CONNECTOR_CREDENTIAL_ENV } from '../runtime/connectors/connectorDefinitions';
+import { mergeCalendarListParts } from '../runtime/connectors/gwsCalendarAdapter';
 import {
   createGwsCalendarExecutor,
   createGwsCalendarPrepare,
@@ -529,6 +530,15 @@ describe('calendar read: today and readable times', () => {
     expect(body.events).toHaveLength(1);
     expect(body.events[0].when).toContain('09:30');
     expect(body.events[0].when).not.toContain('+01:00');
+    expect(body.events[0].start).toBe('2026-11-02T09:30:00+01:00');
+  });
+});
+
+describe('one clock for one place', () => {
+  it('start and end are told in the same zone as the readable time', () => {
+    const part = (accountEmail: string, timeZone: string, id: string) => ({ accountEmail, accountLabel: accountEmail, ok: true, data: { timeZone, events: [{ id, title: id, start: '2026-11-03T10:20:00+01:00', end: '2026-11-03T10:50:00+01:00', allDay: false, when: '' }] } });
+    const merged = mergeCalendarListParts([part('a@example.com', 'Europe/Berlin', 'x'), part('b@example.com', 'Europe/London', 'y')]) as { timeZone: string; events: Array<{ start: string; when: string }> };
+    for (const e of merged.events) { const clock = e.start.slice(11, 16); expect(e.when).toContain(clock); expect(Date.parse(e.start)).toBe(Date.parse('2026-11-03T10:20:00+01:00')); }
   });
 });
 

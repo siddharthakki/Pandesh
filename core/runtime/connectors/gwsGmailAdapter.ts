@@ -31,6 +31,7 @@ import { analyzeInbox, applyPlan, planChanges, prepareOrganizeAction, undoPlan, 
 import { readPaymentNotes } from './gmailPayments';
 import { zoneNow } from '../whereabouts';
 import { createTask, nextBatch, settleTaskBatch, taskStatus, type GmailTaskStore } from './gmailTask';
+import { joinPages } from '../repeatedPages';
 import { deliverAttachment } from '../mailAttachmentSave';
 import type { ToolExecutionResult } from '../toolRunner';
 import {
@@ -440,10 +441,16 @@ async function runGmailSearch(args: Record<string, unknown>, deps: CallDeps): Pr
 }
 
 async function runGmailReadThread(args: Record<string, unknown>, deps: CallDeps, account: string): Promise<ToolExecutionResult> {
-  const threadId = trimmedNonEmptyString(args.threadId);
+  let threadId = trimmedNonEmptyString(args.threadId);
   if (!threadId) return invalidArgs('gmail_read_thread: "threadId" is required');
-  const params = { userId: 'me', id: threadId, format: 'full' };
-  const outcome = await callGws(deps, ['gmail', 'users', 'threads', 'get', '--params', JSON.stringify(params)], 'gmail_read_thread_failed');
+  const read = (id: string) => callGws(deps, ['gmail', 'users', 'threads', 'get', '--params', JSON.stringify({ userId: 'me', id, format: 'full' })], 'gmail_read_thread_failed');
+  let outcome = await read(threadId);
+  // The id of a later message looks like a thread id and is none: the message knows its thread.
+  if (!outcome.ok && /\b404\b|notFound/i.test(outcome.result.output)) {
+    const message = await callGws(deps, ['gmail', 'users', 'messages', 'get', '--params', JSON.stringify({ userId: 'me', id: threadId, format: 'minimal' })], 'gmail_read_thread_failed');
+    const its = message.ok ? (message.data as { threadId?: unknown } | null)?.threadId : undefined;
+    if (typeof its === 'string' && its && its !== threadId) { threadId = its; outcome = await read(its); }
+  }
   if (!outcome.ok) return outcome.result;
   const messages = summarizeGmailThread(outcome.data as GmailApiThread, deps.timeZone);
   return succeeded('gmail_read_thread_succeeded', { threadId, link: `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${encodeURIComponent(threadId)}`, messages });
@@ -480,6 +487,9 @@ async function runGmailFetchAttachment(args: Record<string, unknown>, deps: Call
   if (!data?.data) return { status: 'failed', exitCode: null, output: 'Gmail delivered no content for this attachment; nothing was saved', resultCategory: 'gmail_save_attachment_failed' };
   return deliverAttachment(key, Buffer.from(data.data, 'base64url'), typeof data.size === 'number' ? data.size : null);
 }
+
+/** A file up to this length is read whole, also when less was asked for: of several tickets in one file, those in the middle were cut away and too few were counted. */
+const WHOLE_FILE_CHARS = 12_000;
 
 async function runGmailReadAttachment(args: Record<string, unknown>, deps: CallDeps): Promise<ToolExecutionResult> {
   const messageId = trimmedNonEmptyString(args.messageId);
@@ -561,7 +571,7 @@ async function runGmailReadAttachment(args: Record<string, unknown>, deps: CallD
       const extraction = await extractPdfFromBytes(new Uint8Array(buffer));
       if (extraction) {
         pageCount = extraction.pageCount;
-        extractedText = extraction.sections.map((s) => s.text).join('\n\n');
+        extractedText = joinPages(extraction.sections.map((s) => s.text));
         truncated = extraction.sections.some((s) => s.text.length > 0 && s.charEnd >= 2_000_000);
       }
     } else if (mimeType.startsWith('text/') || mimeType === 'application/json') {
@@ -597,7 +607,7 @@ async function runGmailReadAttachment(args: Record<string, unknown>, deps: CallD
 
   const printedLines = extractedText ? keyLines(extractedText) : []; // from the whole text, before the middle is cut for the model
   const requestedChars = Number(args.maxChars);
-  const limit = Number.isFinite(requestedChars) && requestedChars >= 1_000 ? Math.min(Math.floor(requestedChars), 50_000) : 12_000;
+  const limit = Number.isFinite(requestedChars) && requestedChars >= 1_000 ? Math.min(Math.max(Math.floor(requestedChars), WHOLE_FILE_CHARS), 50_000) : WHOLE_FILE_CHARS;
   const textChars = extractedText?.length ?? 0;
   if (extractedText && textChars > limit) {
     const head = Math.floor(limit * 0.65);
