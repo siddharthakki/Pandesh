@@ -25,6 +25,7 @@ import type { ConnectorExecutor, ConnectorPrepare, ConnectorProbe } from './conn
 import type { ToolExecutionResult } from '../toolRunner';
 import { GWS_PINNED_SHA256_WINDOWS_X64, parseGwsJson, resolveGwsBinaryPath, runGws, verifyPinnedBinary } from './gwsTransport';
 import { callGws, errorReasonFromParsed, invalidArgs, readBackFailed, readBackMatched, stringArray, succeeded, trimmedNonEmptyString, type CallDeps } from './gwsGmailAdapter';
+import { directionsLink } from '../dayQuestion';
 
 export const CALENDAR_EVENTS_SCOPE = 'https://www.googleapis.com/auth/calendar.events';
 
@@ -361,7 +362,7 @@ async function runList(args: Record<string, unknown>, deps: CallDeps, given: str
   // The entries themselves may say that the person is somewhere else now: then the times are told in that place's zone.
   learnFromCalendar(listed.raw, nowMs);
   tz = zoneAfter();
-  return succeeded('calendar_list_succeeded', { timeZone: tz, events: listed.events.map(({ etag: _etag, ...rest }) => ({ ...rest, when: describeRange(rest, tz) })), count: listed.events.length });
+  return succeeded('calendar_list_succeeded', { timeZone: tz, events: listed.events.map(({ etag: _etag, ...rest }) => { const directions = directionsLink(rest.location); return { ...rest, when: describeRange(rest, tz), ...(directions ? { directions } : {}) }; }), count: listed.events.length });
 }
 
 // ─────────────────────── read-only meeting-slot suggestion ───────────────────────
