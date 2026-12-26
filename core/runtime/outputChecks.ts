@@ -132,6 +132,15 @@ export function ungroundedValues(text: string, corpus: string): string[] {
   return [...out].slice(0, 12);
 }
 
+/** Things whose amounts are made up by whoever writes them: "1.5 cups" in a recipe is not a value that somebody could have read. */
+const OWN_AMOUNTS = /\b(?:recipes?|cook\s?book|meal\s+(?:plan|prep)\w*|menu|shopping\s+list|work-?outs?|training\s+plan|exercise\s+plan|packing\s+list|stor(?:y|ies)|poem|quiz|worksheet|lesson|game|template|(?:sample|example|dummy|demo|invented|made[- ]up|fictional|placeholder)\s+\w+|rezepte?|kochbuch|essensplan|speiseplan|einkaufsliste|trainingsplan|packliste|geschichte|gedicht|arbeitsblatt|vorlage|(?:beispiel|muster)\w*|erfundene\w*)\b/i;
+/** Results that say nothing about amounts: places, plans, the clock, skills. */
+const NO_FIGURES = /^(?:list_directory|find_files|create_folder|update_plan|declare_execution_plan|request_tools|resolve_time|get_city_time|find_skill|read_skill|memory_\w+|recall_\w+|ask_user)$/;
+/** Whether the values of a file made for this request can be held against anything: not for a recipe that nobody read a source for. */
+export function valuesHaveASource(request: string, completedTools: readonly string[]): boolean {
+  return !OWN_AMOUNTS.test(request) || completedTools.some((t) => !NO_FIGURES.test(t));
+}
+
 const REPORT_LIKE = /\.(?:html?|md|txt|csv)$/i;
 
 export function checkWrittenOutput(file: string, content: string, corpus: string, run?: SyncRunner): OutputCheck {

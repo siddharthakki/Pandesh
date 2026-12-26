@@ -1,0 +1,18 @@
+import { describe, expect, it } from 'vitest';
+import { asksAboutTheDay, directionsLink } from '../runtime/dayQuestion';
+
+describe('questions about the own day', () => {
+  it('are known without the word calendar', () => {
+    for (const q of ["What's next?", 'whats next', 'Ok, what is next today?', 'Was kommt als nächstes?', 'Was steht als nächstes an?', 'Plan the rest of my day', 'plan our evening', 'Plane den Rest des Tages', 'We are running 20 minutes late, what does that change?', "we're late", 'I am 10 min late', 'Wir sind 20 Minuten zu spät', 'Is there time to eat something between the tower and the boat?', 'Do we have enough time for lunch?', 'Haben wir noch Zeit für ein Eis vor dem Turm?', 'When do we have to leave?', 'What do we have planned for tomorrow?', "What's the plan for tonight?", 'Where do we have to go now?', 'Was haben wir morgen?', 'can we still make it to the boat?'])
+      expect(asksAboutTheDay(q), q).toBe(true);
+  });
+  it('are not work, knowledge or a chat about something else', () => {
+    for (const q of ['Plan the sprint for my project tomorrow', "What's next in the build?", 'What is the next prime after 7?', 'Is there time complexity in quicksort?', 'The train was late in the story', 'Write a poem about the evening', 'What is love?', 'Remind me tomorrow at 9', "What's on the screen?", 'Thanks', 'Make a page about our trip', 'How do I save time in Excel?', '']) expect(asksAboutTheDay(q), q).toBe(false);
+    expect(asksAboutTheDay("What's next?", 'Fix the login of my app')).toBe(false);
+    expect(asksAboutTheDay("What's next?", 'Plan the rest of my day')).toBe(true);
+  });
+  it('a place gets a link to the way there, an online meeting none', () => {
+    expect(directionsLink('Pier 2, North Quay')).toBe('https://www.google.com/maps/dir/?api=1&destination=Pier%202%2C%20North%20Quay');
+    for (const none of ['', 'https://zoom.us/j/1', 'Microsoft Teams', 'Online']) expect(directionsLink(none), none).toBeNull();
+  });
+});

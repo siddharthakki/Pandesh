@@ -108,13 +108,16 @@ export function modelMenu(s: ModelSnapshot | null): { options: ModelOption[]; se
   const installed = choices ? choices.choices.map((c) => c.ref) : (s?.installedModels ?? []);
   if (choices) {
     const engineLabel = new Map(choices.engines.map((e) => [e.id, e.label]));
+    // "Qwen4 35B", not "strata-qwen4-35b-a3b-iq3xxs". Two that would read the same keep the technical name; the tooltip has it always.
+    const shorts = choices.choices.map((c) => shortModelName(c.model));
+    const nameOf = (c: { model: string }): string => { const short = shortModelName(c.model); return shorts.filter((x) => x === short).length > 1 ? `${short} (${c.model.split('/').pop()})` : short; };
     for (const c of choices.choices) {
       // A note is an estimate (fit at Pandesh's context size): a tooltip, never a label that may be wrong.
       const state = s?.modelLoading === c.ref ? ' · loading…' : c.loaded ? ' · loaded' : '';
-      const label = c.selectable ? `${c.model}${state}` : `${c.model} — ${shortReason(c.reason)}`;
+      const label = c.selectable ? `${nameOf(c)}${state}` : `${nameOf(c)} — ${shortReason(c.reason)}`;
       // Build 250: modified (uncensored) variants sit in their own clearly marked group, picked by hand only.
       const group = engineLabel.get(c.engine) ?? c.engine;
-      options.push({ value: c.ref, label, group: 'local', engineLabel: c.advanced ? `${group} · advanced (manual pick only, never Auto)` : group, ...(c.selectable ? (c.note ? { hint: c.note } : {}) : { disabled: true, hint: c.reason }) });
+      options.push({ value: c.ref, label, group: 'local', engineLabel: c.advanced ? `${group} · advanced (manual pick only, never Auto)` : group, ...(c.selectable ? { hint: c.note ? `${c.model} · ${c.note}` : c.model } : { disabled: true, hint: c.reason ? `${c.model}: ${c.reason}` : c.model }) });
     }
     // Build 250 (production 2026-12-02: "No local models found on any engine" while the engines were restarting): an engine
     // that offers nothing says why, in its own group: not running is not the same as running with no models installed.
@@ -264,7 +267,7 @@ export function localEngineName(s: ModelSnapshot | null): string {
  * A name this does not understand is shown as it is.
  */
 export function shortModelName(ref: string): string {
-  const name = ref.split('#').pop()!.split('/').pop()!.replace(/^strata-/i, '');
+  const name = ref.split('#').pop()!.split('/').pop()!.replace(/^(?:strata|llamacpp(?:-gpu)?|localai|ninfer|tqllm|ollama)-/i, '');
   const size = /(?:^|[-:_])(\d+(?:\.\d+)?)b(?=$|[-:_])/i.exec(name);
   if (!size) return name.length > 28 ? `${name.slice(0, 27)}…` : name;
   const family = name.slice(0, size.index).split(':')[0].replace(/[-_]+/g, ' ').trim();

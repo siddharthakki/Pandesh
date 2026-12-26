@@ -64,8 +64,9 @@ import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
 import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
+import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
-import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
+import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
 import { buildNote, PageLooks, pageIsAtFault, passes } from './webCheckRounds';
@@ -5314,7 +5315,8 @@ export class PiAgentEngine implements EngineAdapter {
             // Core checks what it just wrote: it must parse, and a report may not show values nothing returned.
             let checkNote = '';
             try {
-              const corpus = [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', ...toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t)).map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
+              const sources = toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t));
+              const corpus = !valuesHaveASource(ctx.currentMessage ?? requestText, sources.map((t) => t.tool)) ? '' : [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', ...sources.map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
               const runner = (command: string, cmdArgs: string[]) => {
                 const r = cp.spawnSync(command, cmdArgs, { encoding: 'utf8', timeout: 15_000, windowsHide: true });
                 return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''), error: r.error };
@@ -7237,6 +7239,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // "The attached PDF" with no document in the chat: it came by mail (missingAttachment.ts).
     const attachmentIsInTheMail = speaksOfAnAttachment(requestText) && !carriesADocument(prompt) && !ctx.images?.length && tools.some((t) => t.name === 'gmail_search');
     const ownBooking = !attachmentIsInTheMail && asksForOwnBooking(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'gmail_search');
+    let theirDay = false;
     // While Core itself asks the model to go on, and the person asked for no action: only lookups run (continuePush.ts).
     let lookupsOnly = false;
     // The tool_selection event is recorded once the system prompt is final (below), so it can carry the real prompt budget.
@@ -7263,8 +7266,9 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
           ).map((r) => r.toolName);
         } catch { /* selection then rests on this request alone */ }
       }
+      theirDay = !attachmentIsInTheMail && !ownBooking && asksAboutTheDay(ctx.currentMessage ?? requestText, previousUserText) && tools.some((t) => t.name === 'calendar_list_events');
       const allNames = tools.map((t) => t.name).concat('request_tools');
-      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking ? ['email', 'calendar'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
+      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking || theirDay ? ['email', 'calendar'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       else selectedToolGroups = selection.groups.map((g) => g.group);
@@ -7973,6 +7977,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     };
     if (attachmentIsInTheMail) addTurnFact(LOOK_IN_THE_MAIL);
     if (ownBooking) addTurnFact(OWN_BOOKING_FACT);
+    if (theirDay) addTurnFact(DAY_FACT);
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
