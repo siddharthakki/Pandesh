@@ -506,6 +506,14 @@ describe('Calendar through Core governed dispatch (permission -> approval -> exe
 });
 
 describe('calendar read: today and readable times', () => {
+  it('an entry that says not booked tells the reader to look in the mail first', async () => {
+    const fake = fakeCalendar();
+    for (const [id, summary] of [['a', 'Glass Palace (not reserved)'], ['b', 'Star Tower (booked)']]) fake.events.set(id, { id, etag: '"1"', status: 'confirmed', summary, htmlLink: '', start: { dateTime: '2026-11-03T10:00:00+01:00' }, end: { dateTime: '2026-11-03T11:00:00+01:00' } });
+    const events = parse(await createGwsCalendarExecutor(config(fake))('calendar_list_events', { from: '2026-11-03' }, ctx)).events as Array<{ title: string; check?: string }>;
+    expect(events.find((e) => e.title.startsWith('Glass'))?.check).toContain('gmail_search');
+    expect(events.find((e) => e.title.startsWith('Star'))).not.toHaveProperty('check');
+  });
+
   it('a date-only "from" reads exactly that local day, with offset times shown in the user zone', async () => {
     const fake = fakeCalendar();
     fake.events.set('brief', {

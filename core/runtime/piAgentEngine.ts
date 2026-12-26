@@ -66,6 +66,7 @@ import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
 import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
+import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
@@ -7247,6 +7248,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     const attachmentIsInTheMail = speaksOfAnAttachment(requestText) && !carriesADocument(prompt) && !ctx.images?.length && tools.some((t) => t.name === 'gmail_search');
     const ownBooking = !attachmentIsInTheMail && asksForOwnBooking(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'gmail_search');
     let theirDay = false;
+    const tripCosts = !attachmentIsInTheMail && !ownBooking && asksForTripCosts(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'web_research');
     // While Core itself asks the model to go on, and the person asked for no action: only lookups run (continuePush.ts).
     let lookupsOnly = false;
     // The tool_selection event is recorded once the system prompt is final (below), so it can carry the real prompt budget.
@@ -7275,7 +7277,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       }
       theirDay = !attachmentIsInTheMail && !ownBooking && asksAboutTheDay(ctx.currentMessage ?? requestText, previousUserText) && tools.some((t) => t.name === 'calendar_list_events');
       const allNames = tools.map((t) => t.name).concat('request_tools');
-      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking || theirDay ? ['email', 'calendar', 'route'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
+      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking || theirDay ? ['email', 'calendar', 'route'] : tripCosts ? ['web'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       else selectedToolGroups = selection.groups.map((g) => g.group);
@@ -7985,6 +7987,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (attachmentIsInTheMail) addTurnFact(LOOK_IN_THE_MAIL);
     if (ownBooking) addTurnFact(OWN_BOOKING_FACT);
     if (theirDay) addTurnFact(DAY_FACT);
+    if (tripCosts) addTurnFact(TRIP_COSTS_FACT);
     if (asksForAVersion(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'read_file')) addTurnFact(VERSION_FACT);
     { const kind = kindToSort(ctx.currentMessage ?? requestText); if (kind && tools.some((t) => t.name === 'move_file')) addTurnFact(kindFact(kind)); }
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));

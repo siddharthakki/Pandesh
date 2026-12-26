@@ -60,6 +60,12 @@ function ordinal(n: number): string {
   return `${n}${s}`;
 }
 
+/** A run of ten or more letters and digits mixed, or of nine or more digits after a word and a slash: a code, not a word or a date. */
+function longCode(word: string): boolean {
+  if (/^\d{4}-\d{2}-\d{2}/.test(word)) return false;
+  return word.replace(/\.\w+$/, '').split(/[/_-]/).some((p) => /^\d{9,}$/.test(p) || (p.length >= 10 && (p.match(/\d/g) ?? []).length >= 3 && /[A-Za-z]/.test(p)));
+}
+
 /** Strips what is written but never said: code, links, Markdown, tables, emoji. */
 export function stripForSpeech(text: string): string {
   return String(text ?? '')
@@ -73,6 +79,8 @@ export function stripForSpeech(text: string): string {
       try { return ` ${new URL(url.replace(/[<>]/g, '')).hostname.replace(/^www\./, '')} `; } catch { return ' the link '; }
     })
     .replace(/\b[\w.+-]+@[\w-]+\.[\w.-]+\b/g, (m) => m.replace('@', ' at ').replace(/\./g, ' dot '))
+    // "ticket-8f3a91c2d4e5.pdf", "anzeige/3607205610", "#4f1c9a7be2": nobody says these; the text shows them.
+    .replace(/(?<![\w€$£₹.,+-])#?(?=[\w/-]*\d[\w/-]*\d[\w/-]*\d)(?=[\w/-]*[A-Za-z_])[\w-]+(?:[/_-][\w-]+)*(?:\.[A-Za-z]\w{1,4}\b)?/g, (m) => (longCode(m) ? ' ' : m))
     .replace(/(?:[A-Za-z]:\\|\\\\)[^\s,;)]*[^\s,;).]/g, (p) => ` ${p.split(/[\\/]/).filter(Boolean).pop() ?? 'the folder'} `)
     .replace(/^\s{0,3}#{1,6}\s+(.*)$/gm, '$1.')
     .replace(/^\s*[-*+•]\s+/gm, '')
