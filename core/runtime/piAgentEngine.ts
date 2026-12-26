@@ -1557,6 +1557,12 @@ export interface SteerableRun {
 }
 const steerableAgents = new Map<string, SteerableRun>();
 
+/** Any other message while the run works. The model decides what it is: it knows the work, and no word rule does. */
+export function steerText(instruction: string): string {
+  return `[Written by the user while you were working. Do not restart. If it changes what they asked for, it replaces the earlier wording there and the rest of the request stays; what you already did on the old wording you put right, and you say so. If it adds something, include it. If it is something else, finish this first and then do it. Do not repeat an action that is done.]
+${instruction}`;
+}
+
 /** The note a run that already acted receives: it follows the correction and does not repeat what it did. */
 export function correctionSteerText(instruction: string): string {
   return `[CORRECTION from the user while you were working. It replaces the earlier wording of their request wherever the two differ. Your answer and any further step must follow the corrected request only. Do not repeat any action you already took, and do not present anything about the superseded wording as your answer.]
@@ -1580,7 +1586,7 @@ export function steerPiAttempt(attemptId: string, text: string, options: { corre
   if (options.correction && agent.correct) return { accepted: true, mode: agent.correct(instruction) };
   agent.steer({
     role: 'user',
-    content: [{ type: 'text', text: `[Added by the user while you were working. Follow it for the rest of this task and keep going. Do not restart.]\n${instruction}` }],
+    content: [{ type: 'text', text: steerText(instruction) }],
     timestamp: Date.now(),
   });
   return { accepted: true };
