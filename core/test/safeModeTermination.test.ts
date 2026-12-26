@@ -63,6 +63,32 @@ describe('SAFE_MODE emergency termination', () => {
     expect(kill).not.toHaveBeenCalled();
   });
 
+  const silent = (pid: number): ProcessIdentitySnapshot => ({ pid, alive: true, executablePath: null, creationTimeMs: null, commandLine: null });
+
+  it('ends its own running child although the system does not say who it is (an overloaded PC)', () => {
+    const kill = vi.fn(); const asked = vi.fn(silent);
+    const manager = new SafeModeManager(null, null, 'epoch-1', asked);
+    manager.registerChildProcess(4242, kill, 'powershell: dir', undefined, { spawnedAtMs: SPAWNED_AT, child: { exitCode: null, signalCode: null } });
+    expect(manager.terminateAllTrackedProcesses()).toEqual([4242]);
+    expect(kill).toHaveBeenCalledTimes(1); expect(asked).not.toHaveBeenCalled(); expect(manager.getTrackedProcessCount()).toBe(0);
+  });
+
+  it('a child that has exited proves nothing: its number may belong to another program, so the system is asked', () => {
+    const kill = vi.fn();
+    const manager = new SafeModeManager(null, null, 'epoch-1', (pid: number) => identity(pid, { creationTimeMs: SPAWNED_AT + 9_000_000 }));
+    manager.registerChildProcess(4242, kill, 'powershell: dir', undefined, { spawnedAtMs: SPAWNED_AT, child: { exitCode: 0, signalCode: null } });
+    expect(manager.terminateAllTrackedProcesses()).toEqual([]); expect(kill).not.toHaveBeenCalled(); expect(manager.getTrackedProcessCount()).toBe(0);
+  });
+
+  it('a program nobody could identify is not forgotten: the next press of Stop asks again', () => {
+    const kill = vi.fn(); let answers = false;
+    const manager = new SafeModeManager(null, null, 'epoch-1', (pid: number) => (answers ? identity(pid) : silent(pid)));
+    manager.registerChildProcess(4242, kill, 'powershell: dir', undefined, { spawnedAtMs: SPAWNED_AT });
+    expect(manager.terminateAllTrackedProcesses()).toEqual([]); expect(manager.getTrackedProcessCount()).toBe(1);
+    answers = true;
+    expect(manager.terminateAllTrackedProcesses()).toEqual([4242]); expect(kill).toHaveBeenCalledTimes(1);
+  });
+
   it('uses the recorded creation time when the spawner knew it', () => {
     const kill = vi.fn();
     const manager = new SafeModeManager(null, null, 'epoch-1', (pid: number) => identity(pid, { creationTimeMs: SPAWNED_AT + 5_000 }));

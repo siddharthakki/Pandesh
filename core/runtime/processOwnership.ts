@@ -425,7 +425,8 @@ export function createWindowsProcessIdentityProviderSync(
       );
       return parseIdentityOutput(pid, String(out ?? ''));
     } catch {
-      return { pid, alive: false, executablePath: null, creationTimeMs: null, commandLine: null };
+      // No answer in time is not "gone".
+      return unreadableIdentity(pid);
     }
   };
 }
