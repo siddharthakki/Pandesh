@@ -63,6 +63,7 @@ import { carriedWork, goesOnNote, isJobRound } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
+import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
@@ -105,7 +106,7 @@ import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
 import { launchApp } from './appLaunch';
 import { findAppToOpen } from './appNames';
-import { allowOneSave, attachmentCard, attachmentSeen, dropSave, noteMailAttachments, planAttachmentSave, verifySavedAttachment } from './mailAttachmentSave';
+import { allowOneSave, attachmentCard, attachmentSeen, dropSave, noteMailAttachments, planAttachmentSave, shownAs, shownCopyFile, verifySavedAttachment, withShownFiles } from './mailAttachmentSave';
 import { isMadeOfFiles, thingToMake } from './makingThing';
 import { hasDateOperator, mailPeriod, withMailAges, withPeriod } from './mailDates';
 import { documentWords, placeholderCardLine, placeholderReturn, placeholdersIn } from './placeholderContent';
@@ -2248,7 +2249,7 @@ export class PiAgentEngine implements EngineAdapter {
     function recordGuardJudgement(stop: GuardStop): void {
       toolCallsRecorded.push({ tool: 'progress_guard', args: { cause: stop.cause, reason: stop.reason }, status: 'failed', result: { isError: true, content: [{ type: 'text', text: stop.reason }] } });
     }
-    const callMemory = new CallMemory();
+    const callMemory = new CallMemory(); const shownInChat: string[] = [];
     /** Data files whose beginning the model was shown because its program reads them (unreadInputs.ts). */
     const inputsShown = new Set<string>();
     /** Programs whose whole rewrite was questioned once in this turn (lostInRewrite.ts). */
@@ -6586,6 +6587,36 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         } finally { dropSave(key); }
       },
     });
+    // The same attachment in the chat, to open with one tap on the PC and on the phone: a private copy, for the person's eyes, so no card.
+    if (ctx.connectors?.definitions.some((d) => d.name === 'gmail_fetch_attachment') && ctx.dataDir) tools.push({
+      name: 'gmail_show_attachment',
+      label: 'gmail_show_attachment',
+      description: 'Show ONE attachment of a mail (a PDF or a picture: a ticket, a bill, a boarding pass) in this chat, so the user can open it with one tap, also on the phone. Read-only, no approval: nothing is saved in their folders. First find it with gmail_search (includeAttachments: true) or gmail_read_thread; then give the attachment handle listed there (e.g. "att1").',
+      parameters: { type: 'object', properties: { attachmentId: { type: 'string', description: 'The attachment handle listed for that message, e.g. "att1".' }, messageId: { type: 'string', description: 'The id of the message.' } }, required: ['attachmentId'] },
+      execute: async (_id: string, args: any) => {
+        const refuse = (text: string) => connectorText(`NOT SHOWN: ${text}. Give the link of the mail instead.`, true);
+        // A handle belongs to one mail in one mailbox, so it says both itself; the model need not name the account.
+        const [, ownAccount, ownMessage] = (attachmentHandles.scopeOfHandle(String(args?.attachmentId ?? '').trim()) ?? '').split('\u0000');
+        const account = ownAccount || connectorAccount(args ?? {}); const messageId = ownMessage || String(args?.messageId ?? '').trim();
+        const found = resolveGmailAttachmentArgs({ messageId, attachmentId: args?.attachmentId }, account, attachmentHandles);
+        const handle = !found.ok || found.via === 'passthrough' ? null : attachmentHandles.candidates(gmailScope(account, messageId)).find((c) => c.id === found.args.attachmentId)?.handle;
+        const about = handle ? attachmentSeen(attachmentHandles, messageId, handle) : null;
+        if (!found.ok || !about) return refuse('no attachment is known by that name in that message; list it first with gmail_search (includeAttachments: true)');
+        const file = shownCopyFile(ctx.dataDir!, about.filename); const key = allowOneSave(file);
+        const drop = () => { try { fs.rmSync(path.dirname(file), { recursive: true, force: true }); } catch { /* swept later */ } };
+        try {
+          const got = await bridgeFetch({ messageId, attachmentId: found.args.attachmentId, saveKey: key, ...(account.includes('@') ? { account } : {}) });
+          if (!got.ok) { drop(); return refuse(got.text); }
+          const as = shownAs(fs.readFileSync(file));
+          if (!as) { drop(); return refuse('only a PDF or a picture can be shown in the chat'); }
+          const artifact = registerArtifact(db, { attemptId, requestId, conversationId: conversationId || null, kind: as.kind, title: path.basename(file), mimeType: as.mimeType, absolutePath: file, source: 'gmail', actor });
+          const line = `${as.kind === 'image' ? '!' : ''}[${path.basename(file).replace(/[[\]()]/g, ' ')}](artifact:${artifact.id})`;
+          shownInChat.push(line);
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'attachment_shown', { bytes: artifact.byteSize, mimeType: as.mimeType }, actor);
+          return connectorText(`Ready to open in the chat. Put this line in your answer as it is, on a line of its own:\n${line}`);
+        } catch (err: any) { drop(); return refuse(err?.message ?? String(err)); } finally { dropSave(key); }
+      },
+    });
     async function bridgeFetch(args: Record<string, unknown>): Promise<{ ok: boolean; text: string }> {
       const outcome = await ctx.connectors!.dispatch('gmail_fetch_attachment', args);
       if (outcome.outcome !== 'executed') return { ok: false, text: outcome.outcome === 'denied' || outcome.outcome === 'unavailable' ? outcome.reason : 'Gmail did not answer' };
@@ -7205,6 +7236,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     const activeToolNames = new Set<string>();
     // "The attached PDF" with no document in the chat: it came by mail (missingAttachment.ts).
     const attachmentIsInTheMail = speaksOfAnAttachment(requestText) && !carriesADocument(prompt) && !ctx.images?.length && tools.some((t) => t.name === 'gmail_search');
+    const ownBooking = !attachmentIsInTheMail && asksForOwnBooking(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'gmail_search');
     // While Core itself asks the model to go on, and the person asked for no action: only lookups run (continuePush.ts).
     let lookupsOnly = false;
     // The tool_selection event is recorded once the system prompt is final (below), so it can carry the real prompt budget.
@@ -7232,7 +7264,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
         } catch { /* selection then rests on this request alone */ }
       }
       const allNames = tools.map((t) => t.name).concat('request_tools');
-      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
+      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking ? ['email', 'calendar'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       else selectedToolGroups = selection.groups.map((g) => g.group);
@@ -7940,6 +7972,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       else turnStateParts.push(part);
     };
     if (attachmentIsInTheMail) addTurnFact(LOOK_IN_THE_MAIL);
+    if (ownBooking) addTurnFact(OWN_BOOKING_FACT);
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
@@ -10511,6 +10544,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (never.length) coreNotes.push(`**Checked by Pandesh:** ${never.map((n) => `\`${n}\``).join(', ')} did not run in this conversation, so nothing was opened or done by it.`);
       }
     }
+    // What was made ready to open is in the answer, also when the model left the line out.
+    if (finalReply && !signal?.aborted) finalReply = withShownFiles(finalReply, shownInChat);
     // Amounts after reading mail, files or statements: one that stands in nothing read, told or calculated is named (web research has its own check).
     if (finalReply && !signal?.aborted && !toolCallsRecorded.some((t) => t.tool === 'web_research' || t.tool === 'governed_research')) {
       const given = {

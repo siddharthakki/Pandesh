@@ -17,7 +17,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   // the web
   'money_calculator', 'web_research', 'governed_research', 'agent_reach', 'get_weather', 'get_city_time', 'github_read_issue',
   // mail, calendar, drive, chats
-  'gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_analyze_inbox', 'gmail_collect_documents', 'gmail_recurring_payments', 'gmail_task_status', 'calendar_list_events', 'calendar_check_availability',
+  'gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_show_attachment', 'gmail_analyze_inbox', 'gmail_collect_documents', 'gmail_recurring_payments', 'gmail_task_status', 'calendar_list_events', 'calendar_check_availability',
   'drive_search', 'drive_read_file', 'google_tasks_list', 'whatsapp_list_conversations',
   // questions to the person
   'ask_user', 'request_search_permission', 'preview_spell',
