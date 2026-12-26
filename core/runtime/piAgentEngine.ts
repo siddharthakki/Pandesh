@@ -1320,10 +1320,14 @@ export function clearSaveRequest(userText: string): 'note' | 'memory' | null {
   if (!fact || /^(?:it|that|this|them|these|those)\b/i.test(fact)) return null;
   if (asksToMakeOutsideChat(fact) || /\bremind\b/i.test(fact)) return null;
   // Two things in one breath are two facts, so that each can be corrected or forgotten alone: the model saves them.
-  if (kind === 'memory' && /\w,?\s+(?:and|und)\s+(?:also\s+|auch\s+)?(?:that|dass)\s+(?:i|my|we|our|he|she|they|the|ich|mein\w*|wir)\b/i.test(fact)) return null;
+  if (kind === 'memory' && factsAsked(fact).length > 1) return null;
   return kind;
 }
 
+/** "that my brother is allergic, and that I like tables" are two facts. */
+function factsAsked(fact: string): string[] {
+  return fact.split(/,?\s+(?:and|und)\s+(?:also\s+|auch\s+)?(?:that|dass)\s+(?=(?:i|my|we|our|he|she|they|the|ich|mein\w*|wir)\b)/i).map((p) => p.trim()).filter(Boolean);
+}
 /** The fact to store: the text after the explicit memory phrase. */
 export function extractMemoryFact(userText: string): string {
   const text = userText.trim();
@@ -6642,7 +6646,9 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           if ((toolName === 'memory_remember' || toolName === 'memory_correct') && !(toolName === 'memory_correct' && !memoryIdFromOutput(output) && /"changed"\s*:\s*false/.test(output))) {
             // Coverage is judged against the person's own words (the fact their request asks to be remembered), never the model's arguments.
             const askedFact = isMemorySaveIntent(requestText) ? (extractMemoryFact(requestText) || null) : null;
-            const verification = verifyMemoryWrite(db, toolName, output, String(args.value ?? args.fact ?? args.text ?? args.content ?? ''), askedFact);
+            // Each of several facts is judged against its own part of the sentence.
+            const seenAs = (askedFact ? factsAsked(askedFact) : [null]).map((part) => verifyMemoryWrite(db, toolName, output, String(args.value ?? args.fact ?? args.text ?? args.content ?? ''), part));
+            const verification = seenAs.find((v) => v.ok && v.coversObjective !== false) ?? seenAs[0]!;
             if (!verification.ok) {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: toolName, detail: verification.detail, checks: verification.checks }, actor);
               return { ...connectorText(`NOT VERIFIED: ${verification.detail}. Do not say it was remembered.`, true), details: { verification } };

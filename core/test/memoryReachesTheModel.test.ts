@@ -51,6 +51,16 @@ describe('memory reaches the model', () => {
     for (const ask of ['compare a train and a bus for a 300 km trip', 'What is 12 percent of 250?', 'list the files here']) expect(shown(ask), ask).toBe('');
     expect(shown('milo comes for dinner', false)).not.toContain('walnuts');
   });
+  it('two facts in one breath are two saved facts, and that is not "partly done"', async () => {
+    let real = createMemoryCapabilityAdapter({ db });
+    const memory = new Proxy({} as typeof real, { get: (_t, p) => { const v = (real as unknown as Record<PropertyKey, unknown>)[p]; return typeof v === 'function' ? v.bind(real) : v; } });
+    let step = 0; const values = ['My brother Milo is allergic to walnuts.', 'I like my reports formatted as a table.'];
+    h = await createPiHarness({ capabilities: [memory], script: () => { const value = values[step++]; return value ? { tool: { name: 'memory_remember', args: { subject: 'user', predicate: `fact_${step}`, value } } } : { text: 'Both are remembered.' }; } });
+    real = createMemoryCapabilityAdapter({ db: h.db });
+    const r = await h.run('remember that my brother Milo is allergic to walnuts, and that i like my reports as a table');
+    expect(r.reply).not.toMatch(/PARTLY DONE|NOT AS ASKED/);
+    expect(h.db.all("SELECT id FROM memory_facts WHERE state = 'active'")).toHaveLength(2);
+  });
   it('two facts in one breath are left to the model, one is saved at once', async () => {
     const { clearSaveRequest } = await import('../runtime/piAgentEngine');
     expect(clearSaveRequest('remember that my brother Milo is allergic to walnuts, and that i like my reports as a table')).toBeNull();
