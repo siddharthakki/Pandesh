@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { checkWrittenOutput, ungroundedValues } from '../runtime/outputChecks';
+import { checkWrittenOutput, ungroundedValues, valuesHaveASource } from '../runtime/outputChecks';
 import { withholdUnsupportedActionClaims } from '../runtime/actionClaims';
 
 const run = (command: string, args: string[]) => {
@@ -30,6 +30,13 @@ describe("Core's check of a written file", () => {
     const corpus = 'Ollama.Ollama (winget): installed 0.40.12 → latest 0.40.15 [update_available]';
     const c = checkWrittenOutput('dash.html', html, corpus);
     expect(c.ungrounded).toEqual(['4.0', '5.0.1']);
+  });
+  it('a recipe or plan that nobody read a source for has its own amounts; a report, or one made from a source, is held against it', () => {
+    for (const own of ['Write a recipe for lentil soup for 4 in soup.md', 'Make me a training plan for three weeks as a page', 'Schreib ein Rezept für Linsensuppe', 'Create a sample invoice as HTML']) {
+      expect(valuesHaveASource(own, []), own).toBe(false); expect(valuesHaveASource(own, ['list_directory', 'update_plan']), own).toBe(false); expect(valuesHaveASource(own, ['read_file']), own).toBe(true); expect(valuesHaveASource(own, ['web_research']), own).toBe(true);
+    }
+    for (const report of ['Write a report about my graphics card', 'Make a dashboard of the updates', 'Summarise the sales in report.md']) expect(valuesHaveASource(report, []), report).toBe(true);
+    expect(checkWrittenOutput('soup.md', '- 1.5 l water\n- 0.25 kg lentils', '').ungrounded).toEqual([]);
   });
   it('accepts a value shown rounded from a computed number (F13d: 21750 / 1024 = 21.2402… shown as 21.2)', () => {
     expect(ungroundedValues('VRAM used 21.2 GB of 24.6 GB', '21750 / 1024 = 21.240234375; VRAM total 24.6 GB')).toEqual([]);
