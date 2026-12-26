@@ -33,6 +33,7 @@ export const QUIET_BEFORE_ITEM_MS = 20_000;
 
 const clip = (s: string, n: number) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
+export const NOTHING_COMPARED = 'no check compared the result with what was asked';
 export type ItemClose = { status: 'succeeded' | 'unverified'; open: string[] } | { status: 'failed'; reason: string; open: string[] };
 
 /** What Core's passed checks of an item show, in plain words. */
@@ -62,7 +63,7 @@ export function closeItem(receipt: Pick<TurnReceipt, 'state' | 'dimensions'> | n
   if (d?.correctness.notCompared) open.push(`Not checked: ${d.correctness.notCompared}`);
   if (d?.scope.result === 'not_assessed') open.push('Not checked: whether everything it did was asked for');
   open.push(...caveats.map((c) => clip(c, 200)));
-  if (!open.length) open.push('Not checked: no check compared the result with what was asked');
+  if (!open.length) open.push(`Not checked: ${NOTHING_COMPARED}`);
   return { status: 'unverified', open: withNote(open, answer) };
 }
 

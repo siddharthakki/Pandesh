@@ -9,7 +9,7 @@ import { partEnd } from './pageText';
 // rejected candidates as durable provenance while fetching only four URLs.
 const MAX_RESULTS = 5;
 const MAX_FETCHED_SOURCES = 4;
-const MAX_RESPONSE_BYTES = 512 * 1024;
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const REQUEST_TIMEOUT_MS = 8_000;
 const TOTAL_TIMEOUT_MS = 25_000;
 const MAX_REDIRECTS = 3;
@@ -176,14 +176,65 @@ export function parseDuckDuckGoResults(html: string): SearchResult[] {
 }
 export function normalizeSourceUrl(value: string): string | null { try { const url = new URL(value); assertSafeSource(url); url.hash = ''; return url.toString(); } catch { return null; } }
 export function assertSafeSource(url: URL): void { if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('unsafe_url'); const host = url.hostname.toLowerCase(); if (host === 'localhost' || host.endsWith('.localhost') || host === '::1' || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^169\.254\./.test(host) || /^0\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host === '169.254.169.254') throw new Error('private_network_target'); }
-async function boundedText(res: Response): Promise<string> { const length = Number(res.headers.get('content-length') ?? 0); if (length > MAX_RESPONSE_BYTES) throw new Error('response_size_exceeded'); const reader = res.body?.getReader(); if (!reader) return ''; const chunks: Uint8Array[] = []; let total = 0; for (;;) { const { value, done } = await reader.read(); if (done) break; total += value.byteLength; if (total > MAX_RESPONSE_BYTES) { await reader.cancel(); throw new Error('response_size_exceeded'); } chunks.push(value); } return new TextDecoder().decode(Buffer.concat(chunks)); }
+/** The page up to MAX_RESPONSE_BYTES. A longer one is cut there, not thrown away: shop pages are often just over a limit (526 kB against 512 kB, and a whole deal check found nothing). */
+export async function boundedText(res: Response): Promise<string> {
+  const reader = res.body?.getReader(); if (!reader) return '';
+  const chunks: Uint8Array[] = []; let total = 0;
+  for (;;) {
+    const { value, done } = await reader.read(); if (done) break;
+    chunks.push(value); total += value.byteLength;
+    if (total >= MAX_RESPONSE_BYTES) { await reader.cancel().catch(() => undefined); break; }
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, MAX_RESPONSE_BYTES));
+}
+const TAG = /<[a-z][\w-]*((?:"[^"]*"|'[^']*'|[^>"'])*)>/gi;
+/** Hidden by its own attribute, its style or its class. "hidden sm:block" is shown on a wide window, and a word in another attribute's value hides nothing. */
+function isHidden(attrs: string): boolean {
+  if (/\baria-hidden\s*=\s*["']?true/i.test(attrs) || /\bstyle\s*=\s*["'][^"']*display\s*:\s*none/i.test(attrs)) return true;
+  const classes = /\bclass\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(attrs); const names = (classes?.[1] ?? classes?.[2] ?? '').split(/\s+/);
+  if (names.includes('hidden') && !names.some((n) => /^\w+:(?:block|flex|grid|inline|inline-block|inline-flex|table|contents)$/.test(n))) return true;
+  return /(?:^|\s)hidden(?=[\s=/]|$)/i.test(attrs.replace(/=\s*(?:"[^"]*"|'[^']*')/g, '= '));
+}
+function withoutHidden(html: string): string {
+  let out = ''; let from = 0; TAG.lastIndex = 0;
+  for (let m = TAG.exec(html); m; m = TAG.exec(html)) {
+    if (!isHidden(m[1] ?? '')) continue;
+    const close = html.indexOf('</', TAG.lastIndex); const end = close < 0 ? -1 : html.indexOf('>', close);
+    if (end < 0) break;
+    out += `${html.slice(from, m.index)} `; from = end + 1; TAG.lastIndex = from;
+  }
+  return out + html.slice(from);
+}
+const PRICE = /\d\s?(?:€|EUR\b|\$|£)|(?:€|\$|£)\s?\d/g;
+/**
+ * The entries of a page that lists offers, as "title: address", so an answer can link the offer and not only the list.
+ * Only where the text shows several prices; only links of the same site whose own words read like a title.
+ */
+export function offerLinks(html: string, pageUrl: string, text: string, limit = 25): string[] {
+  if ((text.match(PRICE) ?? []).length < 5) return [];
+  const base = new URL(pageUrl); const seen = new Map<string, string>();
+  for (const m of html.replace(/<(script|style|nav|header|footer|svg)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ').matchAll(/<a\b[^>]*\shref\s*=\s*["']([^"'#]+)["'][^>]*>([\s\S]*?)<\/a>/gi)) {
+    const title = decodeEntities(m[2]!.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+    if (title.length < 15 || title.length > 140) continue;
+    let url: URL; try { url = new URL(decodeEntities(m[1]!), base); } catch { continue; }
+    if (url.host !== base.host || url.pathname === base.pathname || url.pathname.split('/').filter(Boolean).length < 2) continue;
+    const key = url.origin + url.pathname; if (!seen.has(key)) seen.set(key, title);
+  }
+  // The offers are the largest family of links (/s-anzeige/…); the filters and the menu are smaller ones.
+  const families = new Map<string, Array<[string, string]>>();
+  for (const e of seen) { const f = new URL(e[0]).pathname.split('/')[1]!; families.set(f, [...(families.get(f) ?? []), e]); }
+  const offers = [...families.values()].sort((a, b) => b.length - a.length)[0] ?? [];
+  return offers.length < 5 ? [] : offers.slice(0, limit).map(([url, title]) => `${title}: ${url}`);
+}
 export function extractReadableText(html: string): string {
   // This is extraction, not sanitised rendering: active and hidden page
   // content must never become model evidence.
-  return decodeEntities(html
+  return decodeEntities(withoutHidden(html
     .replace(/<!--[\s\S]*?-->/g, ' ')
     .replace(/<(script|style|noscript|nav|form|svg|iframe|template|object|embed)[^>]*>[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<[^>]+\b(?:hidden|aria-hidden\s*=\s*["']?true)[^>]*>[\s\S]*?<\/[^>]+>/gi, ' ')
+    // A page that was cut inside one of these, or inside a tag.
+    .replace(/<(?:script|style|noscript|svg|iframe|template)\b[^>]*>(?:(?!<\/(?:script|style|noscript|svg|iframe|template)>)[\s\S])*$/i, ' ')
+    .replace(/<[^>]*$/, ' '))
     .replace(/<[^>]+>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim());

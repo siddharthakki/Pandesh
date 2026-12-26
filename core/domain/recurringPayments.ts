@@ -1,7 +1,7 @@
 /**
  * Recurring payments, worked out from dates and amounts and not from a model's impression.
  *
- * The question "which recurring payments do I have" got three different answers in one day (20 Dec 2026): each run made up its own search
+ * The question "which recurring payments do I have" got a different answer each time: each run made up its own search
  * words, read one mailbox and once only a single month, in which nothing can repeat. Here the same mails always give the same list:
  * one payment = one receiver, one day, one amount; a rhythm is seen when three or more payments keep it, or stated when the mail names it.
  * Pure and local. It reads mails (`readPaymentMail`) and lines of a bank statement (`paymentsOfStatement`) into the same notes.
@@ -64,15 +64,15 @@ const RECEIVER = [
 const REFUND = /\b(?:refund(?:ed)?|r[üu]ckerstattung|erstattung|gutschrift|cashback|credit note)\b/i;
 /** A purchase paid in parts: the last part is paid. */
 const PAID_OFF = /(?:payments? (?:are |is )?complete|(?:payment )?plan (?:is |has been )?(?:complete|finished|paid off)|remaining balance:?\s*(?:€|\$|£)?\s*0(?:[.,]00)?(?![\d.,]*[1-9])|vollst[äa]ndig (?:ab)?bezahlt|letzte rate)/i;
-/** What was paid now, when the mail also names the order total: 200 of 999.99 euros were read as 999.99 a month (25 Dec 2026). */
+/** What was paid now, when the mail also names the order total: a part of 120 out of 480 euros was read as 480 a month. */
 const PAID_NOW = /(?:amount paid|you paid|paid today|gezahlter betrag|bezahlter betrag|diese rate|this (?:payment|instal+ment)|instal+ment amount|ratenbetrag|monatsrate)[^\d€$£₹\n]{0,20}(?:€|\$|£|₹)?\s?\d/i;
 const FAILED = /(?:payment[^.\n]{0,40}(?:unsuccessful|failed|declined|did(?:n't| not) go through)|(?:couldn't|could not|unable to) (?:process|charge|collect)|zahlung[^.\n]{0,40}(?:fehlgeschlagen|nicht (?:erfolgreich|m[öo]glich|ausgef[üu]hrt))|lastschrift[^.\n]{0,40}(?:zur[üu]ckgegeben|nicht eingel[öo]st))/i;
 const CANCELLED = /(?:k[üu]ndigungsbest[äa]tigung|best[äa]tigen (?:dir |ihnen |hiermit )?(?:die|deine|ihre) k[üu]ndigung|cancell?ation (?:is )?confirm|(?:subscription|membership|contract|plan|abo(?:nnement)?|mitgliedschaft|vertrag)[^.\n]{0,30}\b(?:has been|was|is now|have been|wurde|ist)\b[^.\n]{0,25}\b(?:cancell?ed|ended|gek[üu]ndigt|beendet)|you(?:'ve| have) cancell?ed)/i;
 const PAID = /(?:payment (?:received|confirmed|successful|receipt|confirmation)|zahlung(?:seingang)?\s(?:\S+\s){0,2}(?:erhalten|best[äa]tigt|eingegangen)|zahlungsbest[äa]tigung|(?:vielen )?dank f[üu]r (?:ihre|deine) zahlung|thank you for your (?:payment|purchase|subscription)|thanks for (?:subscribing|your payment|your purchase)|(?:wurde|ist|wird)\s[^.\n]{0,60}(?:abgebucht|bezahlt|beglichen|eingezogen)|\breceipt\b|\bquittung\b|\bbeleg\b|your payment of|you(?:'ve| have)? (?:sent|paid)|amount paid|has been (?:debited|charged)|(?:is|was) (?:debited|charged)|\bdebited\b|auto-?debit)/i;
 const DUE = /(?:\brechnung(?:snummer)?\b|\binvoice\b|\byour bill\b|bill is ready|beitragsrechnung|abrechnung|lastschrift|direct debit|f[äa]llig (?:am|bis|zum)|payment due|amount due|due (?:date|on)|zahlbar bis|will be (?:charged|debited|renewed)|renews? (?:on|automatically)|verl[äa]ngert sich|n[äa]chste (?:abbuchung|zahlung)|next (?:billing|payment))/i;
 /**
- * A rhythm by agreement, without a payment in the mail: rent, a contribution, a standing order. On the real mailbox (25 Dec 2026) looser words
- * ("contract", "membership") made nine such lines out of newsletters and job offers, so the word must stand next to the money.
+ * A rhythm by agreement, without a payment in the mail: rent, a contribution, a standing order. In a large mailbox looser words
+ * ("contract", "membership") made such lines out of newsletters and job offers, so the word must stand next to the money.
  */
 const AGREED = /(?:\bmiete\b|kaltmiete|warmmiete|\brent\b|mitgliedsbeitrag|monatsbeitrag|jahresbeitrag|versicherungsbeitrag|\bbeitrag\b|contribution|dauerauftrag|standing (?:order|instruction)|recurring (?:payment|deposit)|\bemi\b|lastschrift|abschlag)/i;
 const LETTER = /(?:\bmiete\b|\brent\b|mietvertrag|mieterh[öo]hung|beitrag|contribution|dauerauftrag|standing (?:order|instruction)|recurring (?:payment|deposit)|\bemi\b|lastschrift|abschlag)/i;
@@ -179,6 +179,14 @@ export function paymentsOfStatement(rows: ReadonlyArray<{ date: string; who: str
 
 // ───────────────────────────── finding the rhythm ─────────────────────────────
 
+/** A sender that collects for others. Two funds of one bank account with the same instalment are two payments, not one told twice. */
+const collects = (who: string) => /\b(?:paypal|google|apple|itunes|stripe|klarna|amazon pay)/i.test(who);
+/** Most payments of the shorter list have one of the other within two days. */
+const sameDays = (a: RecurringPayment, b: RecurringPayment) => {
+  const [few, many] = a.days.length <= b.days.length ? [a.days, b.days] : [b.days, a.days];
+  return few.filter((d) => many.some((m) => Math.abs(day(m) - day(d)) <= 2)).length >= few.length * 0.7;
+};
+
 export interface RecurringPayment {
   who: string; every: Every; cents: number | null; currency: string;
   /** seen: three or more payments keep the rhythm. stated: a receipt or bill names it. named: only a letter names it, no payment was found. maybe: only two payments. */
@@ -189,6 +197,8 @@ export interface RecurringPayment {
   before: { cents: number; until: string } | null;
   varies: { from: number; to: number } | null;
   saving: boolean; account: string; refs: string[];
+  /** The days of the payments. */
+  days: string[];
   /** Another sender that reported the same payments. */
   also?: string[];
   /** Month (YYYY-MM) -> cents, from the payments that were found. */
@@ -256,7 +266,8 @@ function seriesOf(paid: Paid[]): Series[] {
   if (says) return [{ every: says.every!, basis: 'stated', paid: paid.filter((p) => p.every || p.cents === says.cents) }];
   for (let i = paid.length - 1; i > 0; i--) for (let j = i - 1; j >= 0; j--) {
     const [a, b] = [paid[j], paid[i]];
-    const p = PERIODS.find((x) => x.months >= 1 && Math.abs(day(b.on) - day(a.on) - x.days) <= x.slack);
+    // Two purchases half a year or two months apart happen by themselves; a month, a quarter and a year are how people are billed.
+    const p = PERIODS.find((x) => (x.every === 'month' || x.every === 'quarter' || x.every === 'year') && Math.abs(day(b.on) - day(a.on) - x.days) <= x.slack);
     if (p && a.cents !== null && b.cents !== null && near(a.cents, b.cents, 0.02)) return [{ every: p.every, basis: 'maybe', paid: [a, b] }];
   }
   return [];
@@ -296,7 +307,7 @@ export function recurringPayments(notes: readonly PaymentNote[], today: string):
         who: group[group.length - 1].who, every: s.every, cents: now, currency: group[0].currency, basis: byLetter ? 'named' : s.basis, state: stale && !byLetter && state === 'running' ? 'quiet' : state, times: s.paid.length, first: s.paid[0].on, last, next,
         before: kinds === 2 && other ? { cents: other.cents, until: other.on } : null,
         varies: kinds > 2 ? { from: Math.min(...known.map((k) => k.cents)), to: Math.max(...known.map((k) => k.cents)) } : null,
-        saving: group.some((n) => n.saving), account: group[group.length - 1].account, refs: lastPaid.refs.slice(-2), months,
+        saving: group.some((n) => n.saving), account: group[group.length - 1].account, refs: lastPaid.refs.slice(-2), months, days: s.paid.map((p) => p.on),
       });
     }
   }
@@ -305,7 +316,7 @@ export function recurringPayments(notes: readonly PaymentNote[], today: string):
   // The shop and the service that collects both write: PayPal says "Google", Google says "YouTube". Same amount, same rhythm, same days = one payment.
   for (let i = 0; i < items.length; i++) for (let j = items.length - 1; j > i; j--) {
     const [a, b] = [items[i], items[j]];
-    if (a.cents === null || a.cents !== b.cents || a.currency !== b.currency || a.every !== b.every || Math.abs(day(a.last) - day(b.last)) > 4 || counterpartyKey(a.who) === counterpartyKey(b.who) && a.account === b.account) continue;
+    if (a.cents === null || a.cents !== b.cents || a.currency !== b.currency || a.every !== b.every || !sameDays(a, b) || (a.account === b.account && !collects(a.who) && !collects(b.who))) continue;
     if (a.times < b.times) items[i] = b;
     items[i].also = [...(items[i].also ?? []), a.times < b.times ? a.who : b.who];
     items.splice(j, 1);
@@ -339,18 +350,18 @@ export function recurringText(result: RecurringResult, options: { source: string
     `Recurring payments from ${options.source}. Worked out by Pandesh from dates and amounts, the same way every time: report these lines and sums, do not add up yourself and do not add a payment from another search as recurring.`,
     ...part('RUNNING', running),
     ...part('NAMED IN A LETTER, no payment mail found (often the rent; the newest letter counts)', items.filter((i) => i.state === 'running' && i.basis === 'named')),
-    ...part('MAYBE (too little to be sure: say so)', items.filter((i) => i.state === 'running' && i.basis === 'maybe')),
+    ...part('MAYBE (too little to be sure: say so)', items.filter((i) => i.state === 'running' && i.basis === 'maybe' && i.next >= i.last).slice(0, 8)),
     ...part('LAST PAYMENT FAILED', items.filter((i) => i.state === 'failed')),
     ...part('QUIET (a payment should have come and was not found: ended, or without a mail)', items.filter((i) => i.state === 'quiet')),
     ...part('CANCELLED OR PAID OFF', items.filter((i) => i.state === 'cancelled')),
     ...(items.length ? [] : ['\nNo payment that repeats was found.']),
-    ...(result.totals.length ? [`\nTOTAL of RUNNING: ${result.totals.map((t) => `${money(t.perMonth, t.currency)} a month (${money(t.perYear, t.currency)} a year, ${t.items} payments; yearly ones spread over twelve months)${t.withNamed !== t.perMonth ? `, with those named in a letter ${money(t.withNamed, t.currency)} a month` : ''}`).join('; ')}.`] : []),
+    ...(result.totals.length ? [`\nTOTAL of RUNNING, savings NOT counted: ${result.totals.map((t) => `${money(t.perMonth, t.currency)} a month (${money(t.perYear, t.currency)} a year, ${t.items} payments; yearly ones spread over twelve months)${t.withNamed !== t.perMonth ? `, with those named in a letter ${money(t.withNamed, t.currency)} a month` : ''}`).join('; ')}.`] : []),
   ];
   if (options.monthTable && items.length) {
     const months = [...new Set(items.flatMap((i) => Object.keys(i.months)))].sort().slice(-13);
     out.push(`\nMONTH TABLE (amounts found per month, empty = no payment found; use it as it is for a table or an Excel file, and take a month’s sum from the TOTAL line, never from your head)\nPayment;Currency;${months.join(';')}`,
       ...items.map((i) => `${i.who.replace(/;/g, ',')};${i.currency};${months.map((m) => (i.months[m] === undefined ? '' : (i.months[m] / 100).toFixed(2))).join(';')}`),
-      // The sums come ready: asked for a table, the model added December up in its head and was 940 euros off (25 Dec 2026).
+      // The sums come ready: asked for a table, the model added a month up in its head and was wrong.
       ...[...new Set(items.filter((i) => !i.saving).map((i) => i.currency))].map((currency) => `TOTAL found, without savings;${currency};${months.map((m) => (items.filter((i) => i.currency === currency && !i.saving).reduce((sum, i) => sum + (i.months[m] ?? 0), 0) / 100).toFixed(2)).join(';')}`));
   }
   out.push(`\nCOVERAGE: ${options.coverage}`);

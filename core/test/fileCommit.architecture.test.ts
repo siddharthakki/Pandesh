@@ -18,7 +18,7 @@ runtime/companionVault runtime/confinedRunner runtime/connectors/gmailPayments r
 runtime/jugaad/households runtime/jugaad/uploads runtime/kandev/devStories runtime/kandev/pandaBridge runtime/kandev/storyAcceptance runtime/kandev/workerProfile
 runtime/kandev/workspaceSweep runtime/launchLedger runtime/mail/outlookConnector runtime/missionList runtime/multiverse runtime/officeCom runtime/personalApps
 runtime/pageContrast runtime/pageMoments runtime/pictures/comfyMask runtime/pictures/findThing runtime/portManager runtime/processOwnership runtime/proofVision runtime/setup/connectEngine
-runtime/setup/engineInstall runtime/setup/starterDownload runtime/shownInBrowser runtime/software/updates runtime/timeMachine runtime/visualTarget runtime/watches runtime/webArtifactCheck
+runtime/setup/engineInstall runtime/setup/starterDownload runtime/shownInBrowser runtime/software/updates runtime/timeMachine runtime/visualTarget runtime/watches runtime/whereabouts runtime/webArtifactCheck
 runtime/windowsConfinement runtime/windowsControls runtime/wishFulfilment runtime/workshopVideo singleton/acquireSingleton singleton/lockFile`.split(/\s+/);
 
 /** Modules that change a person's files through the commit path and also write something of their own: this many lines, for this. */

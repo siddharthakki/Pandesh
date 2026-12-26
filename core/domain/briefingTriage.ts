@@ -300,6 +300,13 @@ function hhmm(ms: number, timeZone: string): string {
  * Turn one calendar read into an honest summary. "No events today" is only
  * ever said after a successful read; a failed read says it failed.
  */
+/** A ticket mail and the person's own note about it, or the way there, are one plan and no overlap: both name the same thing. */
+function sameThing(a: { title: string }, b: { title: string }): boolean {
+  const words = (t: string) => new Set((t.toLowerCase().match(/[\p{L}]{6,}/gu) ?? []).filter((w) => !/^(?:booked|tickets?|directions|meeting|appointment|termin|besprechung|dinner|adults?|children|review|weekly|project)$/.test(w)));
+  const other = words(b.title);
+  return [...words(a.title)].some((w) => other.has(w));
+}
+
 export function summarizeCalendar(read: CalendarReadResult, nowMs: number, timeZone: string, options: { maxResults: number }): CalendarSummary {
   const empty = { today: [], tomorrow: [], next: null, conflicts: [] as Array<[CalendarEntry, CalendarEntry]> };
   if (!read.ok) {
@@ -335,7 +342,7 @@ export function summarizeCalendar(read: CalendarReadResult, nowMs: number, timeZ
   const timed = today.filter((e) => !(e.allDay || DATE_ONLY.test(e.start)));
   const conflicts: Array<[CalendarEntry, CalendarEntry]> = [];
   for (let i = 0; i < timed.length; i++) for (let j = i + 1; j < timed.length; j++) {
-    if (timed[i].startMs < timed[j].endMs && timed[j].startMs < timed[i].endMs) conflicts.push([timed[i], timed[j]]);
+    if (timed[i].startMs < timed[j].endMs && timed[j].startMs < timed[i].endMs && !sameThing(timed[i], timed[j])) conflicts.push([timed[i], timed[j]]);
   }
 
   const partial = raw.length >= options.maxResults;

@@ -2,7 +2,9 @@
  * What the mission card shows, derived from Core's mission record (core/api/missionRoutes.ts → MissionView). Pure, so
  * it is tested without a window.
  */
-export interface StepEvidence { verified: Array<{ tool: string; count: number }>; unrelated: string[]; failed: string[]; unbacked: string[]; totalCalls: number; modelCalls?: number; seconds?: number; caveats?: string[] }
+import { proofOfSteps } from '../../../../core/shared/receiptView';
+
+export interface StepEvidence { verified: Array<{ tool: string; count: number }>; unrelated: string[]; failed: string[]; unbacked: string[]; totalCalls: number; modelCalls?: number; seconds?: number; caveats?: string[]; checked?: string; notChecked?: string[] }
 export interface MissionFile { path: string; bytes: number | null; kind: string; exists: boolean }
 export interface StepView {
   id: string; idx: number; agentId: string; kind: 'work' | 'review'; title: string; brief: string;
@@ -76,7 +78,7 @@ export function missionHeadline(m: MissionView): string {
     if (!s) return 'Mission · starting';
     return `Mission · ${s.kind === 'review' ? 'reviewing' : 'working'} · ${m.agentNames[s.agentId] ?? s.agentId}`;
   }
-  if (m.status === 'completed') return 'Mission complete · checked';
+  if (m.status === 'completed') return proofOfSteps(m.steps).proven ? 'Mission done · checked' : 'Mission done · not checked';
   if (m.status === 'completed_with_issues') return m.steps.some((s) => (s.evidence?.caveats ?? []).length > 0) ? 'Mission finished · not everything checked' : 'Mission finished · points to check';
   if (m.status === 'cancelled') return 'Mission cancelled';
   if (m.status === 'interrupted') return 'Mission interrupted';

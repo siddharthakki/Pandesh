@@ -20,6 +20,7 @@ import { execFile } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { resolveDataDir, resolvePaths } from './env/dataDir';
+import { configureWhereabouts } from './runtime/whereabouts';
 import { configureConfinedRunner, confinedRunnerAvailable } from './runtime/confinedRunner';
 import { setConfinedRunnerProbe } from './domain/permissionModes';
 import { openCoreDatabase } from './db/openCore';
@@ -510,6 +511,7 @@ async function main(): Promise<void> {
   }
 
   const dataDir = resolveDataDir();
+  configureWhereabouts(dataDir);
   const paths = resolvePaths(dataDir);
   const coreVersion = resolveCoreVersion();
   const startedAt = new Date().toISOString();

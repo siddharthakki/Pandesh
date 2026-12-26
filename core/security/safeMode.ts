@@ -34,6 +34,11 @@ export interface TrackedProcessProvenance {
   creationTimeMs?: number | null;
   /** Absolute executable path when the spawner knew it. */
   executablePath?: string | null;
+  /**
+   * The child itself. While Pandesh holds it and it has not exited, the operating system cannot give its number to another program, so
+   * it is ours beyond doubt and the kill switch need not ask the system who it is.
+   */
+  child?: { readonly exitCode: number | null; readonly signalCode: NodeJS.Signals | null } | null;
 }
 
 export interface TrackedProcess {
@@ -169,6 +174,7 @@ export class SafeModeManager {
         spawnedAtMs: provenance?.spawnedAtMs ?? Date.now(),
         creationTimeMs: provenance?.creationTimeMs ?? null,
         executablePath: provenance?.executablePath ?? null,
+        child: provenance?.child ?? null,
       },
     };
     this.trackedProcesses.set(pid, entry);
@@ -205,7 +211,16 @@ export class SafeModeManager {
     const terminatedPids: number[] = [];
     const refused: Array<{ pid: number; reason: string }> = [];
 
-    for (const [pid, proc] of this.trackedProcesses.entries()) {
+    for (const [pid, proc] of [...this.trackedProcesses.entries()]) {
+      // On a PC that is overloaded the question "who is this" gets no answer in time. That used to be read as "gone": the program ran
+      // on after Stop-all and was forgotten (red on GitHub's slow machine, 26 Dec 2026).
+      const { child } = proc.provenance;
+      if (child && child.exitCode === null && child.signalCode === null) {
+        this.trackedProcesses.delete(pid);
+        this.endTracked(proc);
+        terminatedPids.push(pid);
+        continue;
+      }
       const identity = this.identityProvider(pid);
       const provenance: OwnershipProvenance = {
         pid,
@@ -228,26 +243,32 @@ export class SafeModeManager {
       });
       if (!verdict.verified) {
         refused.push({ pid, reason: verdict.reason });
+        // Not known who it is: it stays on the list, so the next press of Stop asks again.
+        if (verdict.code !== 'identity_unavailable') this.trackedProcesses.delete(pid);
         continue;
       }
-      try {
-        proc.kill();
-      } catch {
-        // Fall back to OS taskkill on Windows
-        if (process.platform === 'win32') {
-          try {
-            spawnSync('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true });
-          } catch {
-            // Process may already have terminated
-          }
-        }
-      }
+      this.trackedProcesses.delete(pid);
+      this.endTracked(proc);
       terminatedPids.push(pid);
     }
 
-    this.trackedProcesses.clear();
     this.lastRefusedTerminations = refused;
     return terminatedPids;
+  }
+
+  private endTracked(proc: TrackedProcess): void {
+    try {
+      proc.kill();
+    } catch {
+      // Fall back to OS taskkill on Windows
+      if (process.platform === 'win32') {
+        try {
+          spawnSync('taskkill', ['/pid', String(proc.pid), '/t', '/f'], { windowsHide: true });
+        } catch {
+          // Process may already have terminated
+        }
+      }
+    }
   }
 
   /** The terminations the last kill switch refused, with the reason. */

@@ -23,6 +23,7 @@ export interface Receipt {
   operations: ReceiptOp[];
   artifacts: ReceiptArtifact[];
   verifiedOutputs: ReceiptVerifiedOutput[];
+  proof: { proven: boolean; checked: string[]; notChecked: string[] };
   partialOrFailed: ReceiptPartial[];
   approvalsUsed: number;
   model: string | null; provider: string | null;
@@ -33,10 +34,10 @@ export interface Receipt {
   independentlyReviewed: boolean;
 }
 
-export type StampKind = 'verified' | 'issues' | 'failed' | 'cancelled' | 'interrupted' | 'running';
+export type StampKind = 'verified' | 'unchecked' | 'issues' | 'failed' | 'cancelled' | 'interrupted' | 'running';
 
-export function stampKind(status: string): StampKind {
-  if (status === 'completed') return 'verified';
+export function stampKind(status: string, proven = false): StampKind {
+  if (status === 'completed') return proven ? 'verified' : 'unchecked';
   if (status === 'completed_with_issues') return 'issues';
   if (status === 'failed') return 'failed';
   if (status === 'cancelled') return 'cancelled';
@@ -46,8 +47,9 @@ export function stampKind(status: string): StampKind {
 
 export function stampLabel(kind: StampKind): string {
   switch (kind) {
-    case 'verified': return 'Verified';
-    case 'issues': return 'Completed with issues';
+    case 'verified': return 'Done and checked';
+    case 'unchecked': return 'Done, but not checked';
+    case 'issues': return 'Done, with points to check';
     case 'failed': return 'Not finished';
     case 'cancelled': return 'Cancelled';
     case 'interrupted': return 'Interrupted';
@@ -108,7 +110,7 @@ export function shareable(r: Receipt): string {
   lines.push(`Pandesh Outcome Receipt`);
   lines.push(`Status: ${r.headline}`);
   lines.push(`Operations: ${r.operations.map((o) => `${o.count} ${o.label}`).join(', ') || 'none recorded'}`);
-  if (r.verifiedOutputs.length) lines.push(`Verified outputs: ${r.verifiedOutputs.map((v) => `${v.label} (${v.level})`).join('; ')}`);
+  if (r.verifiedOutputs.length) lines.push(`Tools that ran: ${r.verifiedOutputs.map((v) => `${v.label} (${v.level})`).join('; ')}`);
   if (r.partialOrFailed.length) lines.push(`Not completed: ${r.partialOrFailed.map((p) => `${p.status} - ${p.reason}`).join('; ')}`);
   lines.push(`Model: ${r.model ?? '—'} (${r.provider ?? '—'})`);
   lines.push(`Duration: ${formatDuration(r.durationMs)}`);

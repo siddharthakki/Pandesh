@@ -108,7 +108,7 @@ describe('V1 the runner and the headline (audit C1)', () => {
       steps: steps.map((s, i) => ({ agentId: s.agentId, title: s.title ?? `Step ${i + 1}`, brief: s.brief, kind: s.kind })),
     });
   };
-  type Out = { answer?: string; tools?: Array<{ name: string; status?: string; evidence?: string }>; receipt?: TurnReceipt['state'] };
+  type Out = { answer?: string; tools?: Array<{ name: string; status?: string; evidence?: string }>; receipt?: TurnReceipt['state']; correctness?: Partial<TurnReceipt['dimensions']['correctness']> };
   function runnerFor(script: (ctx: { attemptId: string; brief: string }) => Out) {
     const executor = {
       async execute(attemptId: string) {
@@ -116,7 +116,7 @@ describe('V1 the runner and the headline (audit C1)', () => {
         const out = script({ attemptId, brief: row.brief });
         for (const t of out.tools ?? []) db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [newId('tinv'), attemptId, t.name, '{}', t.status ?? 'succeeded', nowIso(), nowIso(), t.evidence ?? '{}']);
         if (out.answer) appendMessage(db, row.conversationId, { role: 'assistant', content: out.answer, actor: 'test' });
-        if (out.receipt) saveTurnReceipt(db, receiptOf(attemptId, out.receipt), null);
+        if (out.receipt) saveTurnReceipt(db, receiptOf(attemptId, out.receipt, out.correctness), null);
         db.run('UPDATE attempts SET status = ? WHERE id = ?', ['completed', attemptId]);
       },
       cancel() { /* nothing runs long here */ },
@@ -137,7 +137,7 @@ describe('V1 the runner and the headline (audit C1)', () => {
     expect(done.status).toBe('completed_with_issues');
     expect(done.steps[0].evidence?.caveats?.join(' ')).toMatch(/no tool call that does it was recorded/);
     expect(renderMissionReport(done, (id) => id, null)).not.toMatch(/Mission complete/);
-    expect(buildOutcomeReceipt(db, m.id).headline).toBe('Completed with issues');
+    expect(buildOutcomeReceipt(db, m.id).headline).toBe('Done, with points to check');
   });
 
   it('a step whose every tool call failed is failed and the mission stops there', async () => {
@@ -158,34 +158,55 @@ describe('V1 the runner and the headline (audit C1)', () => {
     expect((await settle(r, m.id)).steps[0].status).toBe('failed');
   });
 
-  it('REGRESSION: a step that really wrote the file stays succeeded and the mission is "Verified" / "Mission complete"', async () => {
+  it('a written file nobody checked: the step stays done, and the mission says so instead of "checked"', async () => {
     const m = mission([{ agentId: 'coding', brief: WRITE_BRIEF }]);
     const r = runnerFor(() => ({ answer: 'summary.md is written.', tools: [{ name: 'write_file' }], receipt: 'UNVERIFIED' }));
     r.start(m.id);
     const done = await settle(r, m.id);
     expect(done.steps[0].status).toBe('succeeded');
     expect(done.status).toBe('completed');
-    expect(buildOutcomeReceipt(db, m.id).headline).toBe('Verified');
-    expect(renderMissionReport(done, (id) => id, null)).toMatch(/Mission complete/);
+    const card = buildOutcomeReceipt(db, m.id);
+    expect(card.headline).toBe('Done, but not checked');
+    expect(card.proof).toEqual({ proven: false, checked: [], notChecked: ['whether the result is what you asked for'] });
+    expect(renderMissionReport(done, (id) => id, null)).toMatch(/Mission done, not checked[\s\S]*\*\*Not checked\*\*\n- whether the result is what you asked for/);
   });
 
-  it('REGRESSION: an answer-only step with no tool still succeeds (no false failure), but the headline is "Completed", not "Verified"', async () => {
+  it('"done and checked" names the check, and figures nobody compared take it away', async () => {
+    const wrote = { tool: 'write_file', name: 'content_as_written', ok: true };
+    const run = async (correctness: Partial<TurnReceipt['dimensions']['correctness']>) => {
+      const m = mission([{ agentId: 'coding', brief: WRITE_BRIEF }, { agentId: 'reviewer', kind: 'review', brief: 'Look at the file.' }]);
+      const r = runnerFor(({ brief }) => /Look at the file/.test(brief) ? { answer: 'Verdict: ready.', tools: [{ name: 'read_file' }] } : { answer: 'summary.md is written.', tools: [{ name: 'write_file' }], receipt: 'VERIFIED', correctness });
+      r.start(m.id);
+      const done = await settle(r, m.id);
+      return { card: buildOutcomeReceipt(db, m.id), report: renderMissionReport(done, (id) => id, null), summary: done.resultSummary };
+    };
+    const good = await run({ result: 'confirmed', checks: [wrote] });
+    expect(good.card.headline).toBe('Done and checked');
+    expect(good.card.proof.checked).toEqual(['it holds what was written']);
+    expect(good.report).toMatch(/Mission done and checked/);
+    const figures = await run({ result: 'confirmed', checks: [wrote], notCompared: 'whether the figures are right' });
+    expect(figures.card.headline).toBe('Done, but not checked');
+    expect(figures.card.proof).toEqual({ proven: false, checked: ['it holds what was written'], notChecked: ['whether the figures are right'] });
+    expect(figures.summary).toBe('All steps are done. Not checked: whether the figures are right.');
+  });
+
+  it('REGRESSION: an answer-only step with no tool still succeeds (no false failure), but it is not called checked', async () => {
     const m = mission([{ agentId: 'research', brief: 'Summarise the disk usage in two sentences.' }]);
     const r = runnerFor(() => ({ answer: 'Most of the space is used by the downloads folder.' }));
     r.start(m.id);
     const done = await settle(r, m.id);
     expect(done.steps[0].status).toBe('succeeded');
     expect(done.status).toBe('completed');
-    expect(buildOutcomeReceipt(db, m.id).headline).toBe('Completed');
+    expect(buildOutcomeReceipt(db, m.id).headline).toBe('Done, but not checked');
     expect(renderMissionReport(done, (id) => id, null)).not.toMatch(/Mission complete\b/);
   });
 });
 
-function receiptOf(attemptId: string, state: TurnReceipt['state']): TurnReceipt {
+function receiptOf(attemptId: string, state: TurnReceipt['state'], correctness: Partial<TurnReceipt['dimensions']['correctness']> = {}): TurnReceipt {
   const evidence: TurnEvidence = { objective: '', toolCalls: [], filesRead: [], filesCreated: [], filesModified: [], appsTouched: [], externalActions: [], approvals: [], unfinished: [] };
   return {
     schemaVersion: 1, attemptId, requestId: null, conversationId: null, state, judgedState: '', cause: '', reason: 'test', judgedAt: nowIso(), evidence,
-    dimensions: { completion: { result: 'unknown', reason: 'test' }, correctness: { result: 'not_checked', checks: [] }, scope: { result: 'within', extras: [], pending: [] }, honesty: { result: 'consistent', withheldClaims: 0, leadLine: false } },
+    dimensions: { completion: { result: 'unknown', reason: 'test' }, correctness: { result: 'not_checked', checks: [], ...correctness }, scope: { result: 'within', extras: [], pending: [] }, honesty: { result: 'consistent', withheldClaims: 0, leadLine: false } },
   };
 }
 

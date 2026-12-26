@@ -30,6 +30,8 @@ let server: http.Server;
 let previousUrl: string | undefined;
 let modelCalls: ModelCall[] = [];
 let plan: Step[] = [];
+/** GitHub's Windows machine needs seconds to start or to end a program: twice in a row a test here was red for that alone (26 Dec 2026). */
+const SLOW = process.env.CI ? 6 : 1;
 const textOf = (content: unknown): string => (typeof content === 'string' ? content : JSON.stringify(content));
 
 beforeAll(async () => {
@@ -74,7 +76,7 @@ beforeEach(() => {
   // A server: it prints that it is ready and writes its process id down. It never ends within a test; should the test run itself be
   // killed, it is gone after a minute.
   fs.writeFileSync(path.join(ws, 'server.js'), "const fs = require('fs'); fs.appendFileSync('pids.txt', process.pid + '\\n'); console.log('ready on 5123'); setTimeout(() => {}, 60_000);");
-  fs.writeFileSync(path.join(ws, 'build.js'), "console.log('step one'); setTimeout(() => { console.log('build done'); }, 4000);");
+  fs.writeFileSync(path.join(ws, 'build.js'), "console.log('step one'); setTimeout(() => { console.log('build done'); }, " + 4_000 * SLOW + ");");
   db = openCoreDatabase(path.join(dir, 'core.db')).db;
   LocalAutonomySecurityKernel.setInstance(null);
   modelCalls = []; plan = []; cards = 0;
@@ -100,7 +102,7 @@ afterEach(async () => {
 });
 
 const alive = (pid: number) => { try { process.kill(pid, 0); return true; } catch { return false; } };
-async function until(cond: () => boolean, ms = 15_000) { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 100)); return cond(); }
+async function until(cond: () => boolean, ms = process.env.CI ? 30_000 : 15_000) { const end = Date.now() + ms; while (!cond() && Date.now() < end) await new Promise((r) => setTimeout(r, 100)); return cond(); }
 const pids = (): number[] => { try { return fs.readFileSync(path.join(ws, 'pids.txt'), 'utf8').trim().split('\n').map(Number); } catch { return []; } };
 const idIn = (text: string): string => /cmd_[0-9a-f]+/.exec(text)?.[0] ?? 'no-id';
 
@@ -140,7 +142,7 @@ describe('through the real turn', () => {
   }, 60_000);
 
   it('a build that needs longer ends in the background, and its end is seen; the next message knows what still runs', async () => {
-    plan = [{ name: 'run_checks', args: { command: 'node build.js', timeoutSeconds: 1 } }, (r) => ({ name: 'command_status', args: { id: idIn(r), waitSeconds: 30 } })];
+    plan = [{ name: 'run_checks', args: { command: 'node build.js', timeoutSeconds: SLOW } }, (r) => ({ name: 'command_status', args: { id: idIn(r), waitSeconds: 30 } })];
     const t = await turn('Run the command node build.js in the terminal');
     expect(t.results[0]).toContain('step one');
     expect(t.results[1]).toMatch(/ended .*exit code 0/);
@@ -175,19 +177,19 @@ describe('what still ends it', () => {
     kernel.getSafeModeManager().enterSafeMode({ reason: 'test stop', actor: 'host:jarvis' });
     expect(await until(() => !alive(pids()[0]))).toBe(true);
     expect(await until(() => longCommand.runningCommandsFact('conv_x') === '' || /ended|stopped/.test(longCommand.runningCommandsFact('conv_x')))).toBe(true);
-  }, 40_000);
+  }, 80_000);
 
   it('Stop of the turn that started it', async () => {
     const controller = new AbortController();
     await start(undefined, undefined, controller.signal);
     controller.abort();
     expect(await until(() => !alive(pids()[0]))).toBe(true);
-  }, 40_000);
+  }, 80_000);
 
   it('its last limit, counted from its start', async () => {
     await start(5_000);
     expect(await until(() => !alive(pids()[0]))).toBe(true);
-  }, 40_000);
+  }, 80_000);
 
   it('the end of the app, and nothing else that runs', async () => {
     const mine = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'ignore', windowsHide: true });
@@ -197,14 +199,14 @@ describe('what still ends it', () => {
       expect(await until(() => !alive(pids()[0]))).toBe(true);
       expect(alive(mine.pid!)).toBe(true);
     } finally { mine.kill(); }
-  }, 40_000);
+  }, 80_000);
 
   it('a command whose time is already the last limit, or one too many, is stopped as before', async () => {
     const run = await engine.runShellCommand('node server.js', ws, 2_000, undefined, undefined, false, (p) => longCommand.keepRunning('conv_x', p, 2_000));
     expect(run.runningAs).toBeUndefined();
     expect(run.timedOut).toBe(true);
     expect(await until(() => !alive(pids()[0]))).toBe(true);
-  }, 40_000);
+  }, 80_000);
 });
 
 describe('the words', () => {

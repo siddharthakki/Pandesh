@@ -62,7 +62,7 @@ export function runPowerShellScript(
         // Provenance: Pandesh started this child at this moment. The SAFE_MODE
         // kill switch verifies it before terminating anything, so a recycled
         // PID can never be mistaken for this child.
-        { spawnedAtMs },
+        { spawnedAtMs, child },
       );
     }
     let out = '';

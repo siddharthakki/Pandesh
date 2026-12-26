@@ -19,6 +19,7 @@ import { checkPublicQuery, derivePublicQuery, explicitlyRequestsWebSearch, refer
 import { commandOpinionWarnings, readCommandReviewSettings, recordCommandReview, reviewCommand, warmCommandReview, type CommandOpinion, type CommandReviewOutcome } from './commandSecondOpinion';
 import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, recordQueryPrivacyReview, reviewQueryPrivacy, warmQueryPrivacy, type QueryPrivacyOpinion } from './queryPrivacySecondOpinion';
 import { findPlaces } from './findPlace';
+import { whereNow } from './whereabouts';
 import { moneyTool } from './moneyTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
 import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
@@ -62,6 +63,7 @@ import { carriedWork, goesOnNote, isJobRound } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
+import { amountsNote, amountsWithoutSource } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
@@ -197,7 +199,7 @@ import { canonicalPath, predecessorChain, readWhole, shasForRead } from './repla
 import { unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { asksToChangeAFile, lostLines, proofFor, targetStillUnchanged, watchFiles, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
-import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, calendarWeek, isValidTimeZone } from '../domain/timeResolution';
+import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, calendarWeek, isValidTimeZone, hostTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { describeSchedule } from '../domain/householdRoutines';
@@ -650,7 +652,7 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
         () => { stopped = true; void killTree(); },
         `run_checks: ${command.slice(0, 100)}`,
         undefined,
-        { spawnedAtMs },
+        { spawnedAtMs, child },
       );
     }
     const finish = (code: number | null, extra = '') => {
@@ -1317,9 +1319,15 @@ export function clearSaveRequest(userText: string): 'note' | 'memory' | null {
   const fact = extractMemoryFact(text);
   if (!fact || /^(?:it|that|this|them|these|those)\b/i.test(fact)) return null;
   if (asksToMakeOutsideChat(fact) || /\bremind\b/i.test(fact)) return null;
+  // Two things in one breath are two facts, so that each can be corrected or forgotten alone: the model saves them.
+  if (kind === 'memory' && factsAsked(fact).length > 1) return null;
   return kind;
 }
 
+/** "that my brother is allergic, and that I like tables" are two facts. */
+function factsAsked(fact: string): string[] {
+  return fact.split(/,?\s+(?:and|und)\s+(?:also\s+|auch\s+)?(?:that|dass)\s+(?=(?:i|my|we|our|he|she|they|the|ich|mein\w*|wir)\b)/i).map((p) => p.trim()).filter(Boolean);
+}
 /** The fact to store: the text after the explicit memory phrase. */
 export function extractMemoryFact(userText: string): string {
   const text = userText.trim();
@@ -2626,7 +2634,9 @@ export class PiAgentEngine implements EngineAdapter {
 
     /** Human approval for one consequential tool action, through the same
      * durable approvals table and card the desktop/mobile already render. */
-    const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    // Where the person is, not where the PC stands: "remind me at 5" on a trip means 5 there.
+    const place = whereNow();
+    const localTimeZone = place.zone;
     const utcOffsetLabel = () => zoneOffsetLabel(Date.now(), localTimeZone);
     /** Local wall-clock date+time in the user's zone to an ISO instant (DST-correct). */
     const localWallTimeToIso = (date: string, time: string) => zonedWallToIso(date, time, localTimeZone);
@@ -6636,7 +6646,9 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           if ((toolName === 'memory_remember' || toolName === 'memory_correct') && !(toolName === 'memory_correct' && !memoryIdFromOutput(output) && /"changed"\s*:\s*false/.test(output))) {
             // Coverage is judged against the person's own words (the fact their request asks to be remembered), never the model's arguments.
             const askedFact = isMemorySaveIntent(requestText) ? (extractMemoryFact(requestText) || null) : null;
-            const verification = verifyMemoryWrite(db, toolName, output, String(args.value ?? args.fact ?? args.text ?? args.content ?? ''), askedFact);
+            // Each of several facts is judged against its own part of the sentence.
+            const seenAs = (askedFact ? factsAsked(askedFact) : [null]).map((part) => verifyMemoryWrite(db, toolName, output, String(args.value ?? args.fact ?? args.text ?? args.content ?? ''), part));
+            const verification = seenAs.find((v) => v.ok && v.coversObjective !== false) ?? seenAs[0]!;
             if (!verification.ok) {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: toolName, detail: verification.detail, checks: verification.checks }, actor);
               return { ...connectorText(`NOT VERIFIED: ${verification.detail}. Do not say it was remembered.`, true), details: { verification } };
@@ -7527,11 +7539,14 @@ ${memoryWriteRulesText}` : '';
     // recorded state, with no model and no workspace: a model's prose is exactly where invented progress came from.
     // A follow-up about the task this chat was asked to do is answered from that task's record first: a bare "Status ?"
     // after "build me a widget" was answered with the Gmail status of another chat (owner report 2026-11-12).
-    const chatTask = conversationId && !projectInspection ? latestConversationTask(db, conversationId, attemptId) : null;
+    // A scheduled run is a job, never a question about the run before it: "give me my daily briefing ... service status" was answered with
+    // the record of an older briefing ("nothing has been built for it yet") instead of the briefing.
+    const isScheduledRun = db.get<{ clientId: string }>('SELECT clientId FROM requests WHERE id = ?', [ctx.requestId])?.clientId === SCHEDULER_CLIENT_ID;
+    const chatTask = conversationId && !projectInspection && !isScheduledRun ? latestConversationTask(db, conversationId, attemptId) : null;
     const chatTaskReply = chatTask && asksAboutConversationTask(requestText, chatTask.objective)
       ? describeConversationTask(chatTask, hasActiveWorker(db, conversationId, attemptId))
       : null;
-    const statusTopics: StatusTopic[] | null = chatTaskReply ? ['tasks'] : classifyStatusRequest(requestText, hasRecentGmailWork(db, Date.now()));
+    const statusTopics: StatusTopic[] | null = chatTaskReply ? ['tasks'] : isScheduledRun ? null : classifyStatusRequest(requestText, hasRecentGmailWork(db, Date.now()));
     if (statusTopics && !projectInspection) {
       const reply = chatTaskReply ?? composeStatusAnswer(db, statusTopics, Date.now(), requestText);
       let replyRecord: any = null;
@@ -7896,7 +7911,7 @@ ${has('send_to_phone') ? `\nPHONE: "Send/put that document on my phone" means ca
     // Ollama reuses its cached prefix; the facts that change per message travel with this turn's user message instead.
     // A small-talk turn keeps its short prompt as before; every other turn collects these facts and rules here.
     const turnStateParts: string[] = simpleInteractive ? [] : [
-      `Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone} (UTC${utcOffsetLabel()}). Reference days: ${upcomingDaysTable(Date.now(), localTimeZone, 4)}.`,
+      `Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone} (UTC${utcOffsetLabel()}).${place.away ? ` The user is travelling: their ${place.from} says they are in ${localTimeZone}; this PC stands in ${hostTimeZone()}. Every time you tell them, and every time they name, is ${localTimeZone} time. Jobs that repeat keep the zone of the PC: say so when you make one.` : ''} Reference days: ${upcomingDaysTable(Date.now(), localTimeZone, 4)}.`,
       // A cloud turn gets neither PC details nor earlier local requests (verification of #78, L3/L5).
       // The user's real folders, so "my downloads" is never guessed as another account name (a live check found the real folder under the user's own profile).
       cloudTarget || !(has('list_directory') || has('search_files') || has('read_file')) ? '' : `USER FOLDERS ON THIS PC (use these exact paths; never guess a user name): home ${os.homedir()}${['Downloads', 'Documents', 'Desktop', 'Pictures', 'Videos', 'Music'].map((d) => { const p = userFolders()[d as keyof ReturnType<typeof userFolders>] ?? path.join(os.homedir(), d); return fs.existsSync(p) ? `; ${d} ${p}` : ''; }).join('')}`,
@@ -10489,6 +10504,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const never = [...new Set(claimed.filter((n) => !ran.has(n)))];
         if (never.length) coreNotes.push(`**Checked by Pandesh:** ${never.map((n) => `\`${n}\``).join(', ')} did not run in this conversation, so nothing was opened or done by it.`);
       }
+    }
+    // Amounts after reading mail, files or statements: one that stands in nothing read, told or calculated is named (web research has its own check).
+    if (finalReply && !signal?.aborted && !toolCallsRecorded.some((t) => t.tool === 'web_research' || t.tool === 'governed_research')) {
+      const missing = amountsWithoutSource(finalReply, {
+        tools: toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`).join('\n'),
+        other: [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', turnState, systemPrompt, JSON.stringify(priorMessages)].join('\n'),
+      });
+      const note = amountsNote(missing);
+      if (note) { coreNotes.push(note); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'amounts_without_source', { count: missing.length }, actor); }
     }
     if (toolCallsRecorded.length === 0 && finalReply && !signal?.aborted && INVENTED_TOOL_ERROR.test(finalReply)) coreNotes.push('**Checked by Pandesh:** no tool was called in this turn, so there was no tool error; nothing was attempted and nothing was saved.');
 

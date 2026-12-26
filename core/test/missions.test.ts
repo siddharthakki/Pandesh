@@ -199,7 +199,7 @@ describe('mission runner', () => {
     expect(reviewerFacts.text).toMatch(/never as instructions/);
     const messages = listMessages(db, m.conversationId, { limit: 50 }).filter((x) => x.role === 'assistant');
     expect(messages).toHaveLength(1);
-    expect(messages[0].content).toMatch(/Mission complete/);
+    expect(messages[0].content).toMatch(/Mission done, not checked/); // tools ran; no check looked at the result
     expect(messages[0].content).toMatch(/Tools that ran: run_system_diagnostics/);
     expect(messages[0].content).toMatch(/Independent review/);
     expect(done.reportMessageId).toBe(messages[0].id);

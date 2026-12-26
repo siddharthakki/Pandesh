@@ -41,8 +41,10 @@ export interface MissionStepEvidence {
   seconds?: number;
   /** What the step's own tools said they did not establish or left out ("NOT VERIFIED: …", "INCOMPLETE: …"). */
   caveats?: string[];
-  /** Lists: what Core's checks of this item show, in plain words. */
+  /** What Core's checks of this step show, in plain words. */
   checked?: string;
+  /** What no check looked at. A step without `checked` was not checked at all. */
+  notChecked?: string[];
   /** Build 334: this step ran on a cloud model, under the person's cloud permission for the mission, after the local models could not finish it. */
   cloud?: { provider: string; model: string };
 }

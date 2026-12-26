@@ -54,7 +54,8 @@ import { MAX_STEP_RECOVERIES, planStepRecovery, retryChangeFor, type StepRetryCh
 import { interactiveLane } from './interactiveLane';
 import { holdAwaitedApproval } from './cancellationRecovery';
 import { leadModelPicked, modelsLine } from './missionModels';
-import { checkedIn, closeItem, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { proofOfSteps } from '../shared/receiptView';
+import { checkedIn, closeItem, NOTHING_COMPARED, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
@@ -887,6 +888,13 @@ ${change.lesson}` : '';
       if (work.verdict === 'unverified' && work.reason) evidence.caveats = [...(evidence.caveats ?? []), `Not verified: ${work.reason}`];
       let status: 'succeeded' | 'unverified' = altered.length || work.verdict === 'unverified' || ledgerNeedsStatement(ledger, requiresEvidence) ? 'unverified' : 'succeeded';
       let open: string[] = [];
+      if (!mission.list && !kept.length && step.kind !== 'review') {
+        const receipt = getTurnReceipt(db, childAttemptId);
+        const checked = checkedIn(receipt); if (checked) evidence.checked = checked;
+        const left = closeItem(receipt, ''); // what the tools left open is told by openCaveats, which a later step can settle
+        const notChecked = left.status === 'failed' ? [left.reason] : left.status === 'unverified' ? left.open.map((o) => o.replace(/^Not checked: /, '')).filter((o) => o !== NOTHING_COMPARED) : [];
+        if (notChecked.length) evidence.notChecked = notChecked;
+      }
       if (mission.list) {
         // A list item is done only on its own VERIFIED receipt. One finished before a cut-off (kept) has no receipt of its own.
         const receipt = kept.length ? null : getTurnReceipt(db, childAttemptId);
@@ -921,7 +929,7 @@ ${change.lesson}` : '';
     if (models) report = `${report}\n\n${models}`;
     if (report.length > MAX_REPORT_CHARS) report = `${report.slice(0, MAX_REPORT_CHARS)}\n\n(The report is longer than a chat message can be; the rest is on the card.)`;
     const open = openCaveats(fresh.steps);
-    const summary = fresh.list ? `${listSummary(fresh)}.${note ? ` ${note}` : ''}` : note ?? (status === 'completed' ? 'All steps finished and each is backed by recorded tool calls.' : open.length ? `Finished, but not everything was checked or delivered: ${open[0].slice(0, 200)}${open.length > 1 ? ` (and ${open.length - 1} more)` : ''}` : 'Finished, with points that need your attention.');
+    const summary = fresh.list ? `${listSummary(fresh)}.${note ? ` ${note}` : ''}` : note ?? (status === 'completed' ? (proofOfSteps(fresh.steps).proven ? 'All steps are done and checked.' : `All steps are done. Not checked: ${proofOfSteps(fresh.steps).notChecked[0]?.slice(0, 200) ?? 'the result'}.`) : open.length ? `Finished, but not everything was checked or delivered: ${open[0].slice(0, 200)}${open.length > 1 ? ` (and ${open.length - 1} more)` : ''}` : 'Finished, with points that need your attention.');
     // The report and the end are one write: a crash leaves both or neither, so no report comes twice and no mission ends without one.
     let done: Mission;
     let reportMessageId: string;
@@ -1051,9 +1059,9 @@ const STATUS_WORD: Record<string, string> = {
 
 /** The mission's report for the conversation: written from the records, the same for every kind of mission. */
 export function renderMissionReport(mission: Mission, agentName: (id: string) => string, note: string | null): string {
-  // Build 326 (audit C1): "Mission complete" only when every step is backed by a recorded tool call that bears on it.
-  const allBacked = mission.steps.length > 0 && mission.steps.every((s) => s.status === 'succeeded' && (s.evidence?.verified.length ?? 0) > 0);
-  const head = mission.status === 'completed' ? (allBacked ? 'Mission complete' : 'Mission finished (some steps have no recorded tool call behind them)')
+  // "Checked" needs a check that looked at the result; that tools ran is no check.
+  const proof = proofOfSteps(mission.steps);
+  const head = mission.status === 'completed' ? (proof.proven ? 'Mission done and checked' : 'Mission done, not checked')
     : mission.status === 'completed_with_issues' ? 'Mission finished, with points to check'
     : mission.status === 'cancelled' ? 'Mission cancelled' : 'Mission stopped before it finished';
   const lines: string[] = [`**${head}: ${mission.objective.slice(0, 200)}**`];
@@ -1080,8 +1088,10 @@ export function renderMissionReport(mission: Mission, agentName: (id: string) =>
     lines.push('', '**Not verified, only partly checked, or not delivered** (from what the tools themselves stated; a sample is not a full check)');
     for (const c of open) lines.push(`- ${c}`);
   }
+  if (proof.checked.length) lines.push('', '**Checked by Pandesh**', ...proof.checked.map((c) => `- ${c}`));
+  if (proof.notChecked.length) lines.push('', '**Not checked**', ...proof.notChecked.map((c) => `- ${c}`));
   if (unique.length) {
-    lines.push('', '**Files on disk** (checked by Core)');
+    lines.push('', '**Files on disk** (they are there; this says nothing about what is in them)');
     for (const f of unique.slice(0, 20)) lines.push(`- \`${f.path}\` (${f.kind}${f.bytes !== null ? `, ${formatBytes(f.bytes)}` : ''})`);
   }
   const reported = mission.steps.filter((s) => (s.status === 'succeeded' || s.status === 'unverified') && s.resultText);

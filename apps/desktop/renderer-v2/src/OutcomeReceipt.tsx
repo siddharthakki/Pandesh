@@ -7,7 +7,7 @@ import {
 interface Props { receipt: Receipt; onReviewDiff?: () => void; onUndo?: () => void; onShare?: () => void; onNext?: () => void; }
 
 export function OutcomeReceipt({ receipt, onReviewDiff, onUndo, onShare, onNext }: Props) {
-  const kind = stampKind(receipt.status);
+  const kind = stampKind(receipt.status, receipt.proof?.proven);
   const ops = visibleOps(receipt);
   const [confirmShare, setConfirmShare] = useState(false);
   const handleShare = () => {
@@ -51,19 +51,21 @@ export function OutcomeReceipt({ receipt, onReviewDiff, onUndo, onShare, onNext 
 
       {receipt.verifiedOutputs.length > 0 && (
         <>
-          <div className="h3">Verified outputs</div>
-          {receipt.verifiedOutputs.map((v, i) => (
-            <div className="evidence-row" key={i}><span>{v.label}</span><span className={`level ${v.level}`}>{v.level}</span></div>
-          ))}
-          <div className="muted" style={{ fontSize: '10px', fontFamily: 'var(--font-mono)', marginTop: '4px' }}>
-            observed = Core saw the output · checked = Core re-ran/re-statted · reviewed = independent Reviewer.
-          </div>
+          <div className="h3">Tools that ran</div>
+          <div className="muted" style={{ fontSize: '13px' }}>{receipt.verifiedOutputs.map((v) => v.label).join(', ')}</div>
         </>
       )}
-      {receipt.verifiedOutputs.length === 0 && (
-        <div className="muted" style={{ fontSize: '12px', marginTop: '8px' }}>
-          No verified outputs recorded. Core did not observe a backing tool call for this mission's claims.
-        </div>
+      {(receipt.proof?.checked.length ?? 0) > 0 && (
+        <>
+          <div className="h3">Checked</div>
+          <div className="not-changed"><ul>{receipt.proof.checked.map((c, i) => <li key={i}>{c}</li>)}</ul></div>
+        </>
+      )}
+      {(receipt.proof?.notChecked.length ?? 0) > 0 && (
+        <>
+          <div className="h3">Not checked</div>
+          <div className="not-changed"><ul>{receipt.proof.notChecked.map((c, i) => <li key={i}>{c}</li>)}</ul></div>
+        </>
       )}
 
       {hasPartial(receipt) && (
