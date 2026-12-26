@@ -76,13 +76,13 @@ describe('whole turns', () => {
   });
   afterEach(() => { clearInterval(approver); try { db.close(); } catch { /* closed */ } });
 
-  async function turn(filename: string, call: { name: string; args: Record<string, unknown> }, bytes: Buffer = PDF, saying?: string) {
+  async function turn(filename: string, call: { name: string; args: Record<string, unknown> }, bytes: Buffer = PDF, saying?: string, front = '') {
     const box = path.join(dir, 'box'); fs.mkdirSync(box, { recursive: true }); const fetched: Array<Record<string, unknown>> = [];
     const def = (name: string) => ({ name, description: name, parameters: { type: 'object', properties: {} }, tier: 'read' as const });
     const done = (r: { status: string; output?: string }) => ({ outcome: 'executed', toolInvocation: { status: r.status, evidence: { output: r.output ?? '' } } });
     const connectors = { definitions: [def('gmail_search'), def('gmail_fetch_attachment')], describeServices: () => ['- Gmail: connected and verified'], accountKey: () => 'acct-test', dispatch: async (tool: string, args: Record<string, unknown>) => {
-      if (tool === 'gmail_search') return done({ status: 'succeeded', output: JSON.stringify({ results: [{ id: 'm1', from: 'Garden Shop <shop@garden.example>', subject: 'Your order', date: '2026-12-22', attachments: [{ id: 'REAL_ID', filename, mimeType: 'application/pdf', size: bytes.length }] }] }) });
-      fetched.push(args); return done(deliverAttachment(String(args.saveKey), bytes, bytes.length));
+      if (tool === 'gmail_search') return done({ status: 'succeeded', output: front + JSON.stringify({ results: [{ id: 'm1', from: 'Garden Shop <shop@garden.example>', subject: 'Your order', date: '2026-12-22', attachments: [{ id: 'REAL_ID', filename, mimeType: 'application/pdf', size: bytes.length }] }] }) });
+      fetched.push(args); const r = deliverAttachment(String(args.saveKey), bytes, bytes.length); return done({ ...r, output: front + r.output });
     } };
     let n = 0; const told: string[] = [];
     script = (c) => { const r = afterToolResult(c); if (r) told.push(r); n += 1; return n === 1 ? { tool: { name: 'gmail_search', args: { query: 'from:garden', includeAttachments: true } } } : n === 2 ? { tool: call } : { text: saying ?? (/Saved: /.test(r ?? '') ? 'I have saved the PDF attachment from the garden shop mail into the folder orders.' : 'It was not saved.') }; };
@@ -124,6 +124,12 @@ describe('whole turns', () => {
     const row = getArtifact(db, id!) as unknown as Record<string, unknown>;
     expect(shown()).toHaveLength(1); expect(Object.values(row)).toContain(shown()[0]); expect(Object.values(row)).toContain('application/pdf');
     expect(fs.readFileSync(shown()[0]).equals(PDF)).toBe(true); expect(fs.readdirSync(t.box)).toEqual([]);
+  }, 60_000);
+  it('with several Google accounts, where each result begins with the name of its account, both ways work the same', async () => {
+    const front = 'Google account: Home (me@example.com)\n';
+    const t = await turn('order.pdf', save(), PDF, undefined, front); expect(t.told).toMatch(/the same as Gmail delivered/); expect(t.told).toContain('Google account: Home'); expect(t.told).not.toContain('REAL_ID'); expect(t.told).toContain('"received"');
+    expect(fs.readFileSync(path.join(t.box, 'orders', 'order.pdf')).equals(PDF)).toBe(true);
+    const s = await turn('tickets.pdf', show(), PDF, 'Your tickets for the garden show are ready.', front); expect(s.reply).toMatch(/\[tickets\.pdf\]\(artifact:/);
   }, 60_000);
   it('a page that only calls itself a PDF, and an attachment nobody listed, are not shown and leave nothing', async () => {
     const page = await turn('tickets.pdf', show(), Buffer.from('<html><script>1</script></html>'), 'It could not be shown.'); expect(page.told).toMatch(/NOT SHOWN: only a PDF or a picture/); expect(page.reply).not.toContain('artifact:');

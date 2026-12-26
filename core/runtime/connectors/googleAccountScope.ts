@@ -82,6 +82,16 @@ export function unwrapGoogleAccountText(text: string): unknown {
   return JSON.parse(body.split('\n(Content from Google')[0]);
 }
 
+/**
+ * Rewrites the JSON of one account's result and keeps the "Google account: <label>" line in front of it. With several accounts every
+ * result has that line, so whoever parsed the whole text found no JSON: attachments got no handle (none could be shown or saved)
+ * and mails no age.
+ */
+export function underAccountLine(output: string, rewrite: (json: string) => string): string {
+  const cut = output.startsWith('Google account: ') ? output.indexOf('\n') + 1 : 0;
+  return output.slice(0, cut) + rewrite(output.slice(cut));
+}
+
 /** The first line of a failed call's model-facing text, without the account prefix or the "NOT DONE (...)" lead-in. */
 export function googleFailureReason(text: string): string {
   const plain = String(text ?? '').replace(/^(NOT DONE \([^)]*\): )?Google account: [^\n]*\n/, '$1').replace(/^NOT DONE \([^)]*\): /, '');
