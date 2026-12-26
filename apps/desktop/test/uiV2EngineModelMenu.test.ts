@@ -19,12 +19,19 @@ describe('model menu from Core\'s choices', () => {
     const menu = modelMenu({ model: null, modelIsAuto: true, installedModels: ['ignored-when-core-answers'], modelChoices: choices() });
     const byValue = new Map(menu.options.map((o) => [o.value, o]));
     expect(byValue.has('ignored-when-core-answers')).toBe(false);
-    expect(byValue.get('qwen3.8:27b-mtp-q4_K_M')).toMatchObject({ label: 'qwen3.8:27b-mtp-q4_K_M' });
+    expect(byValue.get('qwen3.8:27b-mtp-q4_K_M')).toMatchObject({ label: 'Qwen3.8 27B', hint: 'qwen3.8:27b-mtp-q4_K_M' });
+    expect(byValue.get('llama-swap#llamacpp-gpu-qwen2.5-coder-3b')).toMatchObject({ label: 'Qwen2.5 Coder 3B' });
     expect(byValue.get('qwen3.8:27b-mtp-q4_K_M')!.disabled).toBeUndefined();
     expect(byValue.get('nomic-embed-text:latest')).toMatchObject({ disabled: true, label: 'nomic-embed-text:latest — embedding only, cannot chat', hint: expect.stringMatching(/cannot chat/) });
-    expect(byValue.get('big:70b')).toMatchObject({ label: 'big:70b', hint: expect.stringMatching(/partly on the CPU/) });
+    expect(byValue.get('big:70b')).toMatchObject({ label: 'Big 70B', hint: expect.stringMatching(/partly on the CPU/) });
     expect(byValue.get('big:70b')!.disabled).toBeUndefined();
     expect(menu.selected).toBe(AUTO_MODEL);
+  });
+
+  it('two models that would read the same keep their technical name', () => {
+    const one = (model: string) => ({ ref: model, engine: 'ollama', model, selectable: true });
+    const menu = modelMenu({ model: null, modelIsAuto: true, modelChoices: choices({ choices: [one('gemma4:26b-a4b-ctx32k'), one('hf.co/someone/Gemma4-26B-A4B-GGUF:Q4_K_M'), one('gemma4:12b')] }) });
+    expect(menu.options.filter((o) => o.group === 'local' && o.value).map((o) => o.label)).toEqual(['Gemma4 26B (gemma4:26b-a4b-ctx32k)', 'Gemma4 26B (Gemma4-26B-A4B-GGUF:Q4_K_M)', 'Gemma4 12B']);
   });
 
   it('groups local models per engine, Ollama first, and an engine pick is not a cloud pick', () => {
