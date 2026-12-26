@@ -66,6 +66,7 @@ import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
 import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
+import { asksForAVersion, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
@@ -7983,6 +7984,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (attachmentIsInTheMail) addTurnFact(LOOK_IN_THE_MAIL);
     if (ownBooking) addTurnFact(OWN_BOOKING_FACT);
     if (theirDay) addTurnFact(DAY_FACT);
+    if (asksForAVersion(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'read_file')) addTurnFact(VERSION_FACT);
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
