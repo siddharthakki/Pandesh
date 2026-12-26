@@ -126,11 +126,12 @@ describe('(c) after a Pandesh unload the residency note and the ownership record
   });
 });
 
-describe('(d) the warm-up leaves other engines and the person\'s engine choice alone', () => {
+describe('(d) the warm-up loads the person\'s choice only, and leaves what other engines hold alone', () => {
   const ok = { model: 'gemma4:26b', runningAttempts: 0, resident: new Map(), gpu: { name: 'RTX 3090', totalVramMb: 24_576, freeVramMb: 22_000 } };
-  it('decideWarmup skips for an engine model, for a model llama-swap holds, and when that cannot be read', () => {
+  it('decideWarmup takes the selected engine model, and skips for a model llama-swap holds and when that cannot be read', () => {
     expect(decideWarmup({ ...ok, selectedModel: 'gemma4:26b', engineResident: [] })).toEqual({ warm: true, model: 'gemma4:26b' });
-    expect(decideWarmup({ ...ok, selectedModel: REF, engineResident: [] })).toEqual({ warm: false, reason: 'the selected model runs on another local engine' });
+    expect(decideWarmup({ ...ok, selectedModel: REF, engineResident: [] })).toEqual({ warm: true, model: REF });
+    expect(decideWarmup({ ...ok, selectedModel: REF, engineResident: [ENGINE_MODEL] }).warm).toBe(false);
     expect(decideWarmup({ ...ok, engineResident: [ENGINE_MODEL] }).warm).toBe(false);
     expect(decideWarmup({ ...ok, engineResident: 'unreadable' }).warm).toBe(false);
   });
@@ -149,7 +150,7 @@ describe('(d) the warm-up leaves other engines and the person\'s engine choice a
       const loads: string[] = [];
       const load = async (m: string) => { loads.push(m); return { ok: true, model: m, durationMs: 1 }; };
       const base = { resident: async () => new Map(), gpu: async () => ok.gpu, load, modelSizeMb: async () => null };
-      const a = await warmChatModelOnce(db, { ...base, selectedModel: async () => REF, engineResident: async () => [] });
+      const a = await warmChatModelOnce(db, { ...base, selectedModel: async () => REF, engineResident: async () => [ENGINE_MODEL] });
       const b = await warmChatModelOnce(db, { ...base, selectedModel: async () => null, engineResident: async () => [ENGINE_MODEL] });
       const c = await warmChatModelOnce(db, { ...base, selectedModel: async () => null, engineResident: async () => undefined });
       expect([a.decision.warm, b.decision.warm, c.decision.warm]).toEqual([false, false, false]);
@@ -159,6 +160,8 @@ describe('(d) the warm-up leaves other engines and the person\'s engine choice a
       expect(d.result?.ok).toBe(true);
       expect(loads).toEqual(['gemma4:26b']);
       expect(pandeshModelRefs()).toEqual(['gemma4:26b']);
+      await warmChatModelOnce(db, { ...base, selectedModel: async () => REF, engineResident: async () => [] });
+      expect(loads).toEqual(['gemma4:26b', REF]); expect(pandeshModelRefs()).toContain(REF);
     } finally { db.close(); fs.rmSync(dir, { recursive: true, force: true }); }
   });
 });

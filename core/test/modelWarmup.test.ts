@@ -46,6 +46,17 @@ describe('chat model warm-up at Core start (Build 262)', () => {
     expect(decideWarmup({ ...prod, modelSizeMb: 17 * 1024 }).warm).toBe(false); // 17 GB + 3 GB KV does not fit in 19.3 GB
   });
 
+  it('loads the selected model of another engine when that engine is up and empty and nobody uses the graphics card', async () => {
+    const q = 'llama-swap#qwen'; const ok = { model: null, selectedModel: q, runningAttempts: 0, resident: undefined, engineResident: [] as string[], gpu: gpu(21_000) };
+    expect(decideWarmup(ok)).toEqual({ warm: true, model: q });
+    // At login the engine is not up yet: the caller tries again on these words.
+    expect(decideWarmup({ ...ok, engineResident: 'unreadable' })).toMatchObject({ warm: false, reason: expect.stringMatching(/did not answer/i) });
+    for (const no of [{ runningAttempts: 1 }, { engineResident: ['qwen'] }, { engineResident: ['gemma'] }, { resident: new Map([['gemma4:26b', {}]]) }, { gpu: gpu(9_000) }, { gpu: null }]) expect(decideWarmup({ ...ok, ...no }), JSON.stringify(no)).toMatchObject({ warm: false, reason: expect.not.stringMatching(/did not answer/i) });
+    const loads: string[] = [];
+    await warmChatModelOnce(db, { resident: async () => undefined, gpu: async () => gpu(21_000), load: async (m) => { loads.push(m); return { ok: true, model: m, durationMs: 1 }; }, modelSizeMb: async () => null, selectedModel: async () => q, engineResident: async () => [] });
+    expect(loads).toEqual([q]);
+  });
+
   it('loads once with the chosen model and never when the decision says no', async () => {
     const loads: string[] = [];
     const load = async (m: string) => { loads.push(m); return { ok: true, model: m, durationMs: 1 }; };
