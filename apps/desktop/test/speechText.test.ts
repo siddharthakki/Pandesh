@@ -49,6 +49,14 @@ describe('Build 291 speech text: written words as they are said', () => {
     expect(out).toContain('8 percent');
   });
 
+  it('does not spell out codes, and keeps words, dates, prices and short numbers', () => {
+    expect(forSpeech('Open ticket-8f3a91c2d4e5.pdf now.')).toBe('Open now.');
+    expect(forSpeech('Offer anzeige/3607205610 is the best one.')).toBe('Offer is the best one.');
+    expect(forSpeech('Task rtask_4c1e09ab77d2 is done.')).toBe('Task is done.');
+    for (const keep of ['Order 778812', 'on 24/12/2026', 'model Qwen3.8 27B', 'at 14:30', 'call +49 151-234-5678', 'a well-known 24-hour shop', 'Build 370', 'report-2026.pdf']) expect(forSpeech(keep), keep).toBe(keep);
+    expect(forSpeech('due 2027-01-15')).toBe('due 15 January 2027');
+  });
+
   it('strips a Windows path to the file name', () => {
     expect(stripForSpeech('Saved to C:\\Users\\me\\Reports\\q4.xlsx.')).toBe('Saved to  q4.xlsx .');
     expect(forSpeech('Saved to C:\\Users\\me\\Reports\\q4.xlsx.')).toBe('Saved to q4.xlsx.');

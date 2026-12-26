@@ -22,14 +22,24 @@ export function asksAboutTheDay(text: string, before = ''): boolean {
   return PLAN.test(t) || LATE.test(t) || TIME.test(t) || WHEN.test(t) || THE_WAY.test(t);
 }
 
-export const DAY_FACT = `THE USER'S OWN DAY: this is about what is in their calendar, probably while they are out. Do not ask what they mean and do not answer from nothing: call calendar_list_events for that day first (all accounts), from now to the end of the day for "next", "late" and "the rest". If the calendar has nothing there, look for bookings in their mail (gmail_search, tickets and reservations of that day) and in personal_overview, and say that you looked.
+export const DAY_FACT = `THE USER'S OWN DAY: this is about what is in their calendar, probably while they are out. Do not ask what they mean and do not answer from nothing: call calendar_list_events for that day first (all accounts), from now to the end of the day for "next", "late" and "the rest". Nothing left today: say so and give the first things of tomorrow, with the date. If the calendar has nothing there, look for bookings in their mail (gmail_search, tickets and reservations of that day) and in personal_overview, and say that you looked.
 Then answer short, for a phone, the thing they need now on top:
 - Next: what, when, how long until then, where; its "directions" link as a markdown link. Then what follows, one line each.
+- The calendar can be older than the ticket. An event with a field "check" says it is not booked: do what the field says before you repeat that. When a ticket has another time than the calendar, the ticket counts: put that first, with both times.
 - What is booked is fixed, and a boat, train, tour or entry time does not wait or move along: being late means less time there, or missed. When late or planning, name each booked thing that gets tight or is missed, by how much, and the way out (leave the one before it earlier; call them). Work out times with resolve_time or calculate.
 - The way between two places: get_route with both full addresses (the user stands at the event that is on now or was last, unless they say otherwise). Say minutes, metres, the main streets and when to leave, and give its navigation link. Longer than about 25 minutes on foot: also by car. If it does not know the way, say so and give the link.
 - When they ask the way to the next stop, also say in one line what must be ready there: entry time, order number, tickets to download.
 - A plan keeps every fixed point and fills only the free gaps; what you add is marked as an idea, without made-up opening hours, prices or places.
 Times are those of the place where the event is.`;
+
+const NOT_BOOKED = /\b(?:not|nothing|n['’]t)\s+(?:yet\s+)?(?:been\s+)?(?:booked|reserved|bought)\b|\b(?:still\s+)?(?:need|have)\s+to\s+(?:book|buy|reserve)\b|\b(?:book|buy|reserve)\s+(?:online|ahead|tickets?|in\s+advance)\b|\b(?:noch\s+)?nicht\s+(?:gebucht|reserviert|gekauft)\b|\bnoch\s+(?:buchen|reservieren|kaufen)\b/i;
+/** An entry written before the booking keeps saying "not booked", and tickets bought later may be for another time. */
+export function bookedSinceCheck(summary: unknown, description: unknown): string | null {
+  const title = String(summary ?? '').replace(/\s+/g, ' ').trim();
+  if (!title || !NOT_BOOKED.test(`${title} ${String(description ?? '').replace(/<[^>]*>/g, ' ')}`)) return null;
+  const name = title.replace(/\([^)]*\)/g, ' ').replace(/\s+/g, ' ').trim() || title;
+  return `This entry says it is not booked, which may be out of date. Call gmail_search with the one telling name in "${name.slice(0, 60)}" and read the ticket mail before you say it is not booked; the time on the ticket counts.`;
+}
 
 /** A link that shows the way from where the phone is. Nothing is sent before the person taps it. */
 export function directionsLink(location: string): string | null {
