@@ -86,6 +86,38 @@ export function deliverAttachment(key: string, bytes: Buffer, said: number | nul
   return { status: 'succeeded', exitCode: 0, resultCategory: 'gmail_save_attachment_succeeded', output: JSON.stringify({ file: saved.path, bytes: saved.bytes, sha256: saved.after, internetMark: saved.internetMark === true, undoId: saved.undoId }) } as ToolExecutionResult;
 }
 
+// ── Shown in the chat ───────────────────────────────────────────────────────────────────────────────────────────────
+
+/** What a chat can show: a ticket, a bill, a photo. Told by the first bytes, never by the name. */
+export function shownAs(bytes: Buffer): { mimeType: string; kind: 'file' | 'image' } | null {
+  if (bytes.subarray(0, 5).toString('latin1') === '%PDF-') return { mimeType: 'application/pdf', kind: 'file' };
+  if (bytes[0] === 0xff && bytes[1] === 0xd8) return { mimeType: 'image/jpeg', kind: 'image' };
+  if (bytes.subarray(1, 4).toString('latin1') === 'PNG') return { mimeType: 'image/png', kind: 'image' };
+  return null;
+}
+/** Each file made ready stands on a line of its own: the phone makes a card only of such a line. Inside a sentence or a list its name stays. */
+export function withShownFiles(reply: string, lines: readonly string[]): string {
+  let out = reply;
+  for (const line of lines) {
+    const link = line.slice(line.indexOf('(artifact:')); if (out.split('\n').some((l) => l.trim().endsWith(link) && /^!?\[[^\]]*\]\([^)]*\)$/.test(l.trim()))) continue;
+    for (let at = out.indexOf(link); at >= 0; at = out.indexOf(link)) { const open = out.lastIndexOf('[', at); const from = open > 0 && out[open - 1] === '!' ? open - 1 : open; out = open < 0 ? out.replace(link, '') : out.slice(0, from) + out.slice(open + 1, at - 1) + out.slice(at + link.length); }
+    out = `${out.trimEnd()}\n\n${line}`;
+  }
+  return out;
+}
+const SHOWN_DAYS = 14;
+/** The private place of a copy that is shown. Copies older than two weeks go: the mail still has the original. */
+export function shownCopyFile(dataDir: string, filename: string, now = Date.now()): string {
+  const root = path.join(dataDir, 'mail-shown'); fs.mkdirSync(root, { recursive: true });
+  for (const e of fs.readdirSync(root, { withFileTypes: true })) {
+    const dir = path.join(root, e.name);
+    try { if (e.isDirectory() && /^[0-9a-f-]{36}$/.test(e.name) && now - fs.statSync(dir).mtimeMs > SHOWN_DAYS * 86_400_000) fs.rmSync(dir, { recursive: true, force: true }); } catch { /* in use: next time */ }
+  }
+  const dir = path.join(root, crypto.randomUUID()); fs.mkdirSync(dir);
+  const name = oneLine(path.win32.basename(filename)).replace(/[<>:"/\\|?*]/g, '_').slice(-120) || 'attachment.pdf';
+  return path.join(dir, name);
+}
+
 /** The engine's own look at the result, for the turn's judgement. */
 export function verifySavedAttachment(file: string, output: string): CallVerification {
   let r: { bytes?: number; sha256?: string } = {}; try { r = JSON.parse(output) as typeof r; } catch { /* nothing to compare */ }

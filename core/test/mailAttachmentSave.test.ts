@@ -12,7 +12,8 @@ import { createAttempt } from '../domain/attempts';
 import { acquireFence } from '../domain/fence';
 import { OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from '../runtime/opaqueHandles';
 import { afterToolResult, startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
-import { allowOneSave, deliverAttachment, planAttachmentSave, verifySavedAttachment, ZONE_MARK, type MailAttachment } from '../runtime/mailAttachmentSave';
+import { getArtifact } from '../domain/artifacts';
+import { allowOneSave, deliverAttachment, planAttachmentSave, shownCopyFile, withShownFiles, verifySavedAttachment, ZONE_MARK, type MailAttachment } from '../runtime/mailAttachmentSave';
 import * as userFolderPlaces from '../platform/userFolders';
 import { listPendingApprovals, resolveApproval } from '../domain/approvals';
 
@@ -75,20 +76,20 @@ describe('whole turns', () => {
   });
   afterEach(() => { clearInterval(approver); try { db.close(); } catch { /* closed */ } });
 
-  async function turn(filename: string, call: { name: string; args: Record<string, unknown> }) {
+  async function turn(filename: string, call: { name: string; args: Record<string, unknown> }, bytes: Buffer = PDF, saying?: string) {
     const box = path.join(dir, 'box'); fs.mkdirSync(box, { recursive: true }); const fetched: Array<Record<string, unknown>> = [];
     const def = (name: string) => ({ name, description: name, parameters: { type: 'object', properties: {} }, tier: 'read' as const });
     const done = (r: { status: string; output?: string }) => ({ outcome: 'executed', toolInvocation: { status: r.status, evidence: { output: r.output ?? '' } } });
     const connectors = { definitions: [def('gmail_search'), def('gmail_fetch_attachment')], describeServices: () => ['- Gmail: connected and verified'], accountKey: () => 'acct-test', dispatch: async (tool: string, args: Record<string, unknown>) => {
-      if (tool === 'gmail_search') return done({ status: 'succeeded', output: JSON.stringify({ results: [{ id: 'm1', from: 'Garden Shop <shop@garden.example>', subject: 'Your order', date: '2026-12-22', attachments: [{ id: 'REAL_ID', filename, mimeType: 'application/pdf', size: PDF.length }] }] }) });
-      fetched.push(args); return done(deliverAttachment(String(args.saveKey), PDF, PDF.length));
+      if (tool === 'gmail_search') return done({ status: 'succeeded', output: JSON.stringify({ results: [{ id: 'm1', from: 'Garden Shop <shop@garden.example>', subject: 'Your order', date: '2026-12-22', attachments: [{ id: 'REAL_ID', filename, mimeType: 'application/pdf', size: bytes.length }] }] }) });
+      fetched.push(args); return done(deliverAttachment(String(args.saveKey), bytes, bytes.length));
     } };
     let n = 0; const told: string[] = [];
-    script = (c) => { const r = afterToolResult(c); if (r) told.push(r); n += 1; return n === 1 ? { tool: { name: 'gmail_search', args: { query: 'from:garden', includeAttachments: true } } } : n === 2 ? { tool: call } : { text: /Saved: /.test(r ?? '') ? 'I have saved the PDF attachment from the garden shop mail into the folder orders.' : 'It was not saved.' }; };
-    const message = 'Save the PDF of the garden shop mail in the folder orders'; const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' }); appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
+    script = (c) => { const r = afterToolResult(c); if (r) told.push(r); n += 1; return n === 1 ? { tool: { name: 'gmail_search', args: { query: 'from:garden', includeAttachments: true } } } : n === 2 ? { tool: call } : { text: saying ?? (/Saved: /.test(r ?? '') ? 'I have saved the PDF attachment from the garden shop mail into the folder orders.' : 'It was not saved.') }; };
+    const message = saying ? 'Show me the garden show tickets' : 'Save the PDF of the garden shop mail in the folder orders'; const conv = createConversation(db, { mode: 'baat_kar', actor: 'user', title: 'T' }); appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
     const req = createRequest(db, { clientId: 'desktop', conversationId: conv.id, currentMessage: message, requestedMode: 'baat_kar', resolvedMode: 'baat_kar', routeReason: 'user_prompt', contextPolicy: { includeConversationHistory: true, includeProjectContext: false, includeRepositoryContext: false, includeGlobalStoryContext: false }, correlationId: 'turn_' + Math.random() });
     const att = createAttempt(db, { requestId: req.id, kind: 'baat_kar', actor: 'client:desktop' }); const fence = acquireFence(db, att.id, { owner: 'test', actor: 'test' });
-    const result = await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', workspaceRoot: box, connectors } as never);
+    const result = await new Engine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: att.id, requestId: req.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', workspaceRoot: box, dataDir: path.join(dir, 'data'), connectors } as never);
     return { reply: String((result as { reply?: string }).reply ?? ''), told: told.join('\n'), fetched, box };
   }
   const save = (args: Record<string, unknown> = {}) => ({ name: 'gmail_save_attachment', args: { messageId: 'm1', attachmentId: 'att1', folder: 'orders', ...args } });
@@ -114,6 +115,32 @@ describe('whole turns', () => {
       } finally { Object.assign(places, before); }
     } finally { vi.unstubAllEnvs(); userFolderPlaces.userFolders({ refresh: true }); }
   }, 60_000);
+  const show = (args: Record<string, unknown> = {}) => ({ name: 'gmail_show_attachment', args: { messageId: 'm1', attachmentId: 'att1', ...args } });
+  const shown = () => { const root = path.join(dir, 'data', 'mail-shown'); return fs.existsSync(root) ? fs.readdirSync(root).flatMap((d) => fs.readdirSync(path.join(root, d)).map((f) => path.join(root, d, f))) : []; };
+  it('a ticket opens from the chat: no card, a private copy, and the line is there although the model left it out', async () => {
+    const t = await turn('tickets.pdf', show({ messageId: 'the wrong one' }), PDF, 'Your tickets for the garden show are ready.');
+    expect(cards).toEqual([]); expect(t.fetched.map((f) => [f.messageId, f.attachmentId])).toEqual([['m1', 'REAL_ID']]);
+    const id = /\[tickets\.pdf\]\(artifact:([\w-]+)\)/.exec(t.reply)?.[1]; expect(id, t.reply).toBeTruthy();
+    const row = getArtifact(db, id!) as unknown as Record<string, unknown>;
+    expect(shown()).toHaveLength(1); expect(Object.values(row)).toContain(shown()[0]); expect(Object.values(row)).toContain('application/pdf');
+    expect(fs.readFileSync(shown()[0]).equals(PDF)).toBe(true); expect(fs.readdirSync(t.box)).toEqual([]);
+  }, 60_000);
+  it('a page that only calls itself a PDF, and an attachment nobody listed, are not shown and leave nothing', async () => {
+    const page = await turn('tickets.pdf', show(), Buffer.from('<html><script>1</script></html>'), 'It could not be shown.'); expect(page.told).toMatch(/NOT SHOWN: only a PDF or a picture/); expect(page.reply).not.toContain('artifact:');
+    const other = await turn('tickets.pdf', show({ attachmentId: 'att7' }), PDF, 'It could not be shown.'); expect(other.told).toMatch(/NOT SHOWN/); expect(other.fetched).toEqual([]);
+    expect(shown()).toEqual([]); expect(cards).toEqual([]);
+  }, 60_000);
+  it('the file stands on a line of its own, once', () => {
+    const l = '[a.pdf](artifact:x1)';
+    expect(withShownFiles(`Here:\n${l}\nBye`, [l])).toBe(`Here:\n${l}\nBye`); expect(withShownFiles('Ready.', [l])).toBe(`Ready.\n\n${l}`);
+    expect(withShownFiles('- Tickets: [the tickets](artifact:x1), 3 of them', [l])).toBe(`- Tickets: the tickets, 3 of them\n\n${l}`);
+    expect(withShownFiles('See ![p](artifact:x1) and [b](artifact:x2).', [l])).toBe(`See p and [b](artifact:x2).\n\n${l}`);
+  });
+  it('copies older than two weeks go, newer ones and foreign folders stay', () => {
+    const data = path.join(dir, 'data'); const [old, fresh] = [shownCopyFile(data, 'a.pdf'), shownCopyFile(data, '..\\b?.pdf')]; for (const f of [old, fresh]) fs.writeFileSync(f, PDF);
+    const other = path.join(data, 'mail-shown', 'mine'); fs.mkdirSync(other); const past = new Date(Date.now() - 15 * 86_400_000); for (const d of [path.dirname(old), other]) fs.utimesSync(d, past, past);
+    shownCopyFile(data, 'c.pdf'); expect(fs.existsSync(old)).toBe(false); expect(fs.existsSync(fresh)).toBe(true); expect(fs.existsSync(other)).toBe(true); expect(path.basename(fresh)).toBe('b_.pdf');
+  });
   it('declined: nothing is fetched and nothing is there', async () => {
     answer = 'rejected'; const t = await turn('order.pdf', save());
     expect(cards).toHaveLength(1); expect(t.fetched).toEqual([]); expect(fs.existsSync(path.join(t.box, 'orders'))).toBe(false);

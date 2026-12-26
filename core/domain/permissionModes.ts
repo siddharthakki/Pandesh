@@ -1537,6 +1537,8 @@ export const CHAT_READ_TOOLS: ReadonlySet<string> = new Set([
   'software_updates', 'listening_ports', 'recall_decisions', 'list_projects',
   // Only looks at a command this conversation started.
   'command_status',
+  // A copy of a mail's PDF or picture in Pandesh's own folder, for the person to look at.
+  'gmail_show_attachment',
 ]);
 /** Pandesh's own record of what this turn did; it changes nothing outside the turn. */
 export const CHAT_BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(['update_task_outcome', 'update_plan']);
