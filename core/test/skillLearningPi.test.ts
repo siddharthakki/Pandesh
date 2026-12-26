@@ -145,8 +145,8 @@ describe('skill learning on the Pi chat path', () => {
     expect(JSON.parse(events(second, 'skills_selected')[0]!.metadata).ids).toEqual([id]);
     expect(model.calls.slice(callsBefore).some((c) => everything(c).includes('WHAT WORKED BEFORE'))).toBe(true);
     expect(getTurnReceipt(db, second)?.state).toBe('VERIFIED');
-    // The ledger has the use, once, with the turn's final state.
-    expect(db.all<{ skillId: string; outcome: string }>('SELECT skillId, outcome FROM skill_uses WHERE attemptId = ?', [second])).toEqual([{ skillId: id, outcome: 'VERIFIED' }]);
+    // The ledger has the use, once. Nobody compared the summary with its sources, so the skill gets no success for it: the person decides on the card.
+    expect(db.all<{ skillId: string; outcome: string }>('SELECT skillId, outcome FROM skill_uses WHERE attemptId = ?', [second])).toEqual([{ skillId: id, outcome: 'UNVERIFIED' }]);
     // It worked twice: now one card, approved here, and it is a skill. Counted, not written a second time.
     expect(cards.slice(cardsBefore)).toContain('promote_skill');
     expect(cards.slice(cardsBefore)).toContain('copy_file');
