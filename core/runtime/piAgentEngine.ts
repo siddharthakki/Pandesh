@@ -63,7 +63,7 @@ import { carriedWork, goesOnNote, isJobRound } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
-import { amountsNote, amountsWithoutSource } from './amountsInAnswer';
+import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
@@ -10507,10 +10507,22 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     // Amounts after reading mail, files or statements: one that stands in nothing read, told or calculated is named (web research has its own check).
     if (finalReply && !signal?.aborted && !toolCallsRecorded.some((t) => t.tool === 'web_research' || t.tool === 'governed_research')) {
-      const missing = amountsWithoutSource(finalReply, {
+      const given = {
         tools: toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`).join('\n'),
         other: [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', turnState, systemPrompt, JSON.stringify(priorMessages)].join('\n'),
-      });
+      };
+      let missing = amountsWithoutSource(finalReply, given);
+      // One correction by the model itself, text only, with the lines it had read; then the same check. What is left is named.
+      if (missing.length) try {
+        const answer = await models.streamSimple(models.getModel(piProviderId, engineModel), {
+          systemPrompt: 'You are Pandesh, a precise local assistant. You correct the amounts in an answer of yours from what was read.',
+          messages: [{ role: 'user', content: [{ type: 'text', text: amountsRepairPrompt(requestText, finalReply, missing, given.tools) }] }], tools: [],
+        } as never, { fetch: piFetch, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000) } as never).result();
+        const rewritten = (answer.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim().replace(/^<<<\s*|\s*>>>$/g, '');
+        const after = amountsWithoutSource(rewritten, given); const taken = !isTruncationArtifact(rewritten) && betterAnswer(finalReply, rewritten, missing, after);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'amounts_corrected', { before: missing.length, after: after.length, taken }, actor);
+        if (taken) { finalReply = rewritten; missing = after; }
+      } catch { /* the answer stands and its open amounts are named */ }
       const note = amountsNote(missing);
       if (note) { coreNotes.push(note); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'amounts_without_source', { count: missing.length }, actor); }
     }
