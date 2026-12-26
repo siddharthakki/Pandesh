@@ -208,6 +208,15 @@ function describeRange(event: { start: string; end: string; allDay: boolean }, t
   return s.date === e.date ? `${s.date}, ${s.time}–${e.time} (${timeZone})` : `${s.date} ${s.time} – ${e.date} ${e.time} (${timeZone})`;
 }
 
+/** The same instant written with the clock of `timeZone`: next to "09:20 (London)" a start of "10:20+01:00" was read out as the time. */
+function inZone(iso: string, timeZone: string): string {
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms) || !/T\d{2}:\d{2}/.test(iso)) return iso;
+  const clock = wallClock(ms, timeZone); const minutes = Math.round((Date.parse(`${clock}:00Z`) - Math.floor(ms / 60_000) * 60_000) / 60_000);
+  const abs = Math.abs(minutes); const two = (n: number) => String(n).padStart(2, '0');
+  return `${clock}:${two(new Date(ms).getUTCSeconds())}${minutes < 0 ? '-' : '+'}${two(Math.floor(abs / 60))}:${two(abs % 60)}`;
+}
+
 // ───────────────────────────── command plumbing ─────────────────────────────
 
 function binaryFor(config: GwsCalendarAdapterConfig): { ok: true; path: string } | { ok: false; reason: string } {
@@ -362,7 +371,7 @@ async function runList(args: Record<string, unknown>, deps: CallDeps, given: str
   // The entries themselves may say that the person is somewhere else now: then the times are told in that place's zone.
   learnFromCalendar(listed.raw, nowMs);
   tz = zoneAfter();
-  return succeeded('calendar_list_succeeded', { timeZone: tz, events: listed.events.map(({ etag: _etag, ...rest }) => { const directions = directionsLink(rest.location); const check = bookedSinceCheck(rest.title, rest.description); return { ...rest, when: describeRange(rest, tz), ...(directions ? { directions } : {}), ...(check ? { check } : {}) }; }), count: listed.events.length });
+  return succeeded('calendar_list_succeeded', { timeZone: tz, events: listed.events.map(({ etag: _etag, ...rest }) => { const directions = directionsLink(rest.location); const check = bookedSinceCheck(rest.title, rest.description); return { ...rest, ...(rest.allDay ? {} : { start: inZone(rest.start, tz), end: inZone(rest.end, tz) }), when: describeRange(rest, tz), ...(directions ? { directions } : {}), ...(check ? { check } : {}) }; }), count: listed.events.length });
 }
 
 // ─────────────────────── read-only meeting-slot suggestion ───────────────────────
@@ -593,7 +602,7 @@ export function mergeCalendarListParts(parts: AccountReadPart[]): Record<string,
   events.sort((a, b) => at(a) - at(b));
   // One account's entries may have told where the person is while another was read before: one zone for the whole list.
   const zones = new Set(parts.flatMap((p) => (p.ok && isRecord(p.data) && typeof p.data.timeZone === 'string' ? [p.data.timeZone] : [])));
-  if (zones.size > 1) { timeZone = zoneNow(); for (const e of events) e.when = describeRange(e as unknown as { start: string; end: string; allDay: boolean }, timeZone); }
+  if (zones.size > 1) { timeZone = zoneNow(); for (const e of events) { const t = e as unknown as { start: string; end: string; allDay: boolean }; e.when = describeRange(t, timeZone); if (!t.allDay) { t.start = inZone(String(t.start), timeZone); t.end = inZone(String(t.end), timeZone); } } }
   return { timeZone, events, count: events.length, accounts: accountsSummary(parts, counts), ...partialNote(parts) };
 }
 

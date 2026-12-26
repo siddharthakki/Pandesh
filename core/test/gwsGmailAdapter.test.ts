@@ -280,6 +280,23 @@ describe('gmail_read_thread', () => {
     expect(parsed.messages).toHaveLength(2);
     expect(parsed.messages[1].bodyText).toBe('reply');
   });
+
+  it('the id of a message in the thread opens the thread too, another error is told as it is', async () => {
+    const calls: string[] = [];
+    const answer = (stdout: string, exitCode = 0) => ({ exitCode, stdout, stderr: '', timedOut: false, aborted: false });
+    const gws = (code: number) => async (input: { args: string[] }) => {
+      const id = JSON.parse(input.args[input.args.indexOf('--params') + 1]).id as string; calls.push(`${input.args[2]} ${id}`);
+      if (input.args[2] === 'messages') return answer(JSON.stringify({ id, threadId: 't1' }));
+      return id === 't1' ? answer(JSON.stringify({ id: 't1', messages: [{ id: 'm1', threadId: 't1' }, { id: 'm2', threadId: 't1' }] })) : answer(JSON.stringify({ error: { code, message: 'Requested entity was not found.', reason: code === 404 ? 'notFound' : 'backendError' } }), 1);
+    };
+    const found = await createGwsGmailExecutor(baseConfig({ runGwsFn: gws(404) as never }))('gmail_read_thread', { threadId: 'm2' }, ctx);
+    expect(found.status).toBe('succeeded');
+    expect(JSON.parse(found.output)).toMatchObject({ threadId: 't1' });
+    expect(calls).toEqual(['threads m2', 'messages m2', 'threads t1']);
+    calls.length = 0;
+    expect((await createGwsGmailExecutor(baseConfig({ runGwsFn: gws(500) as never }))('gmail_read_thread', { threadId: 'm2' }, ctx)).status).toBe('failed');
+    expect(calls.every((c) => c === 'threads m2')).toBe(true);
+  });
 });
 
 /** A stateful gws: drafts.create answers with the id, drafts.get answers with the stored draft (or what `live` says). */
