@@ -63,6 +63,7 @@ import { carriedWork, goesOnNote, isJobRound } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
+import { amountsNote, amountsWithoutSource } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
@@ -10495,6 +10496,15 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const never = [...new Set(claimed.filter((n) => !ran.has(n)))];
         if (never.length) coreNotes.push(`**Checked by Pandesh:** ${never.map((n) => `\`${n}\``).join(', ')} did not run in this conversation, so nothing was opened or done by it.`);
       }
+    }
+    // Amounts after reading mail, files or statements: one that stands in nothing read, told or calculated is named (web research has its own check).
+    if (finalReply && !signal?.aborted && !toolCallsRecorded.some((t) => t.tool === 'web_research' || t.tool === 'governed_research')) {
+      const missing = amountsWithoutSource(finalReply, {
+        tools: toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`).join('\n'),
+        other: [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', turnState, systemPrompt, JSON.stringify(priorMessages)].join('\n'),
+      });
+      const note = amountsNote(missing);
+      if (note) { coreNotes.push(note); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'amounts_without_source', { count: missing.length }, actor); }
     }
     if (toolCallsRecorded.length === 0 && finalReply && !signal?.aborted && INVENTED_TOOL_ERROR.test(finalReply)) coreNotes.push('**Checked by Pandesh:** no tool was called in this turn, so there was no tool error; nothing was attempted and nothing was saved.');
 

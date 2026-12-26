@@ -1,0 +1,25 @@
+import { describe, expect, it } from 'vitest';
+import { amountsNote, amountsWithoutSource } from '../runtime/amountsInAnswer';
+
+const mail = 'Invoice March: rent 640.00 EUR, power 71,50 EUR, streaming 9.99 EUR\nInsurance, once a year: 1.236,00 EUR';
+const missing = (answer: string, other = '') => amountsWithoutSource(answer, { tools: mail, other });
+
+describe('amounts in an answer that nobody read, told or calculated', () => {
+  it('names an invented amount and says nothing about the read ones', () => {
+    expect(missing('Rent is 640 €, power 71.50 €, and there is a late fee of 23.40 €.')).toEqual(['23.40 €']);
+    expect(amountsNote(['23.40 €'])).toMatch(/^\*\*Checked by Pandesh — amounts:\*\* 23\.40 € is in nothing I read, and I did not calculate it\./);
+    expect(amountsNote([])).toBeNull();
+  });
+  it('knows a sum of its own lines, a month of a yearly amount, rounding, and both ways to write a number', () => {
+    expect(missing('- Rent: 640.00 €\n- Power: 71.50 €\n- Streaming: 9.99 €\n- Insurance: 103.00 € a month\n\n**Total: 824.49 €**')).toEqual([]);
+    expect(missing('Power is 72 €, the insurance €1,236 a year.')).toEqual([]);
+  });
+  it('leaves what the person said, and what the answer itself calls a guess', () => {
+    expect(missing('With your 455 € you can pay the power bill of 71.50 €.', 'I have 455 euros left')).toEqual([]);
+    expect(missing('Next month it will be **about 777 €**, or ~812.30 €.')).toEqual([]);
+  });
+  it('is silent where the tools returned no amounts, and about code', () => {
+    expect(amountsWithoutSource('A good bike costs 899 €.', { tools: 'opened the page', other: '' })).toEqual([]);
+    expect(missing('```\nprice = 55.55 €\n```')).toEqual([]);
+  });
+});
