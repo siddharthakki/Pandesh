@@ -16,7 +16,11 @@ describe('mission card model', () => {
     expect(missionHeadline(working)).toBe('Mission · working · Operations');
     expect(missionHeadline(mission({ steps: [step({ status: 'succeeded' }), step({ id: 'r', idx: 1, agentId: 'reviewer', kind: 'review', status: 'running' })] }))).toBe('Mission · reviewing · Reviewer');
     expect(missionHeadline({ ...working, pendingApprovals: [{ approvalId: 'a', toolName: 't', text: 'x', agentName: 'Operations', requestedAt: '' }] })).toBe('Mission · waiting for your OK');
-    expect(missionHeadline(mission({ status: 'completed' }))).toBe('Mission complete · checked');
+    const ran = { verified: [{ tool: 'write_file', count: 1 }], unrelated: [], failed: [], unbacked: [], totalCalls: 1 };
+    const ended = (evidence: StepView['evidence']) => missionHeadline(mission({ status: 'completed', steps: [step({ status: 'succeeded', evidence })] }));
+    expect(ended(ran)).toBe('Mission done · not checked');
+    expect(ended({ ...ran, checked: 'it holds what was written' })).toBe('Mission done · checked');
+    expect(ended({ ...ran, checked: 'it holds what was written', notChecked: ['whether the figures are right'] })).toBe('Mission done · not checked');
     expect(missionHeadline(mission({ status: 'completed_with_issues' }))).toBe('Mission finished · points to check');
     expect(missionHeadline(mission({ status: 'interrupted' }))).toBe('Mission interrupted');
   });

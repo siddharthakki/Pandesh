@@ -76,6 +76,22 @@ export function checkedWords(checks: ReadonlyArray<{ name: string; ok: boolean }
   return [...new Set(checks.filter((c) => c.ok).map((c) => CHECK_WORDS[c.name] ?? c.name.replace(/_/g, ' ')).filter(Boolean))].join(', ');
 }
 
+/**
+ * What was checked about work of several steps, and what was not. "Checked" needs a check that looked at the result: that
+ * tools ran is no check (all three finished missions of the installed app read "Verified" on tool calls alone).
+ * A review is an opinion of a second model, so it neither proves the work nor takes proof away.
+ */
+export interface StepsProof { proven: boolean; checked: string[]; notChecked: string[] }
+export function proofOfSteps(steps: ReadonlyArray<{ idx: number; kind: string; title: string; status: string; evidence: { checked?: string; notChecked?: string[] } | null }>): StepsProof {
+  const work = steps.filter((s) => s.kind !== 'review');
+  const name = (s: { idx: number; title: string }) => (work.length > 1 ? `${s.idx + 1}. ${s.title}: ` : '');
+  const ended = work.filter((s) => s.status === 'succeeded' || s.status === 'unverified');
+  const checked = ended.filter((s) => s.evidence?.checked).map((s) => `${name(s)}${s.evidence!.checked}`);
+  const notChecked = ended.flatMap((s) => (s.evidence?.notChecked?.length ? s.evidence.notChecked.map((o) => `${name(s)}${o}`)
+    : s.evidence?.checked && s.status === 'succeeded' ? [] : [`${name(s)}whether the result is what you asked for`]));
+  return { proven: work.length > 0 && work.every((s) => s.status === 'succeeded') && !notChecked.length, checked, notChecked };
+}
+
 const COMPLETION: Record<string, string> = { met: 'Done', partly: 'Partly done', not_met: 'Not done', blocked: 'Blocked', unknown: 'Not confirmed', cancelled: 'Stopped' };
 
 /** The four dimensions, one short line each. */

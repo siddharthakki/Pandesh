@@ -62,7 +62,7 @@ describe('buildOutcomeReceipt', () => {
     updateMissionStep(db, step1.id, {
       status: 'succeeded',
       resultText: 'Added formatEuro and a test.',
-      evidence: { verified: [{ tool: 'write_file', count: 2 }, { tool: 'run_checks', count: 1 }], unrelated: [], failed: [], unbacked: [], totalCalls: 3, seconds: 47 },
+      evidence: { verified: [{ tool: 'write_file', count: 2 }, { tool: 'run_checks', count: 1 }], unrelated: [], failed: [], unbacked: [], totalCalls: 3, seconds: 47, checked: 'the check that was run passed after the change' },
       artifacts: [{ path: path.join(dir, 'tip.py'), bytes: 120, kind: 'file', exists: true }],
     });
     // Step 2 review succeeds.
@@ -96,7 +96,7 @@ describe('buildOutcomeReceipt', () => {
     const receipt = buildOutcomeReceipt(db, m.id);
     expect(receipt.objective).toBe('Build a tip calculator with tests');
     expect(receipt.status).toBe('completed');
-    expect(receipt.headline).toBe('Verified');
+    expect(receipt.headline).toBe('Done and checked');
     expect(receipt.steps).toHaveLength(2);
     expect(receipt.steps[0].status).toBe('succeeded');
     expect(receipt.steps[1].kind).toBe('review');
@@ -160,7 +160,7 @@ describe('buildOutcomeReceipt', () => {
 
     const receipt = buildOutcomeReceipt(db, m.id);
     expect(receipt.status).toBe('completed_with_issues');
-    expect(receipt.headline).toBe('Completed with issues');
+    expect(receipt.headline).toBe('Done, with points to check');
     expect(receipt.partialOrFailed).toHaveLength(1);
     expect(receipt.partialOrFailed[0].status).toBe('unverified');
   });

@@ -13,6 +13,7 @@
  * content review. Partial/failed steps are never hidden.
  */
 import type { CoreDatabase } from '../db/connection';
+import { proofOfSteps, STATE_WORDS, type StepsProof } from '../shared/receiptView';
 import { getMission, type Mission, type MissionStep } from '../domain/missions';
 
 export type EvidenceLevel = 'observed' | 'checked' | 'reviewed';
@@ -28,6 +29,8 @@ export interface OutcomeReceipt {
   objective: string;
   status: Mission['status'];
   headline: string;
+  /** What was checked and what was not, in plain words. */
+  proof: StepsProof;
   startedAt: string | null;
   completedAt: string | null;
   durationMs: number | null;
@@ -58,14 +61,10 @@ export interface OutcomeReceipt {
   independentlyReviewed: boolean;
 }
 
-/**
- * Build 326 (audit C1): "Verified" is earned by evidence, not by the lifecycle ending. A mission whose status is completed
- * reads "Verified" only when every step succeeded with at least one recorded tool call that bears on it; a clean mission
- * with an answer-only step (research, explanation: no tool call) reads "Completed", never "Verified".
- */
-function headlineFor(status: Mission['status'], steps: ReadonlyArray<Pick<MissionStep, 'status' | 'evidence'>> = []): string {
-  if (status === 'completed') return steps.length && steps.every((s) => s.status === 'succeeded' && (s.evidence?.verified.length ?? 0) > 0) ? 'Verified' : 'Completed';
-  if (status === 'completed_with_issues') return 'Completed with issues';
+/** The same words as under a chat answer. "Checked" is earned by a check that looked at the result (proofOfSteps), not by tools that ran. */
+function headlineFor(status: Mission['status'], proof: StepsProof): string {
+  if (status === 'completed') return proof.proven ? STATE_WORDS.VERIFIED : STATE_WORDS.UNVERIFIED;
+  if (status === 'completed_with_issues') return 'Done, with points to check';
   if (status === 'failed') return 'Not finished';
   if (status === 'cancelled') return 'Cancelled';
   if (status === 'interrupted') return 'Interrupted';
@@ -75,6 +74,7 @@ function headlineFor(status: Mission['status'], steps: ReadonlyArray<Pick<Missio
 
 export function buildOutcomeReceipt(db: CoreDatabase, missionId: string): OutcomeReceipt {
   const mission = getMission(db, missionId);
+  const proof = proofOfSteps(mission.steps);
 
   // Aggregate tool invocations across all step attempts.
   const attemptIds = mission.steps.map((s) => s.childAttemptId).filter(Boolean) as string[];
@@ -127,7 +127,7 @@ export function buildOutcomeReceipt(db: CoreDatabase, missionId: string): Outcom
     if (s.status === 'succeeded' && s.evidence && s.evidence.verified.length > 0) {
       // Caveats downgrade: a step with caveats is not fully "checked".
       const hasCaveats = (s.evidence.caveats ?? []).length > 0;
-      const level: EvidenceLevel = s.kind === 'review' ? 'reviewed' : (hasCaveats ? 'observed' : (s.evidence.totalCalls > 0 ? 'checked' : 'observed'));
+      const level: EvidenceLevel = s.kind === 'review' ? 'reviewed' : (!hasCaveats && s.evidence.checked && !s.evidence.notChecked?.length ? 'checked' : 'observed');
       for (const v of s.evidence.verified) verifiedOutputs.push({ label: `${v.tool} (${v.count})`, level });
     }
   }
@@ -170,7 +170,8 @@ export function buildOutcomeReceipt(db: CoreDatabase, missionId: string): Outcom
     missionId: mission.id,
     objective: mission.objective,
     status: mission.status,
-    headline: headlineFor(mission.status, mission.steps),
+    headline: headlineFor(mission.status, proof),
+    proof,
     startedAt: mission.createdAt,
     completedAt: mission.completedAt,
     durationMs,
