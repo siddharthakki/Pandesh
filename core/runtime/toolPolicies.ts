@@ -6,6 +6,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
+import { DRIVE_ANSWER_MS, wakeDrives } from './driveAwake';
 import { foreignIdsInMessage, type JournalScope } from '../domain/toolJournal';
 import { isBatch, isBatchTool, itemsOf } from './fileBatch';
 import { asksAReader, NOT_ASKED_REFUSAL } from './continuePush';
@@ -144,6 +145,11 @@ function folderNamed(request: string): string | null {
 }
 
 export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
+  // ---- the disk: woken before any rule or tool asks it something
+  { id: 'drive-awake', event: 'drive_did_not_answer', decide: async ({ args }, turn) => {
+    const silent = await wakeDrives([args, turn.workspace]);
+    return refuse(silent.length ? `NOT DONE: ${silent.join(' and ')} did not answer within ${DRIVE_ANSWER_MS / 1000} seconds. The drive or the device behind it is asleep, switched off or not connected. Nothing was read or changed. Tell the user which one it is; try once more only if they say it is on.` : null);
+  } },
   // ---- the turn itself
   { id: 'only-lookups', event: 'unasked_action_refused', decide: ({ tool, args }, turn) => refuse(turn.onlyLookups && !turn.onlyLookups(tool) && !asksAReader(tool, args) ? NOT_ASKED_REFUSAL : null) },
   { id: 'going-in-circles', decide: ({ tool, args }, turn) => { const g = turn.guard(tool, args); return g && { kind: 'refuse', ...g }; } },

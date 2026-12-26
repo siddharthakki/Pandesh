@@ -10,11 +10,13 @@
  *                  that run and the task keeps going.
  * - side_question: an unrelated quick question. It gets its own answer right away, next to the running task, which is
  *                  not stopped and not restarted.
- * - queue:         anything else is a separate request that starts after the current task.
+ * - queue:         an order for later ("after that…", "remind me…") or a separate order ("open my mail") that starts after it.
  *
- * Deliberately conservative: when in doubt the message is queued, which is the safe, previous behaviour. A correction
- * needs an explicit marker ("no wait", "I meant", "scratch that", "make that…") plus new content, and a standalone
- * question after "no," is still a quick question. Nothing here decides to cancel work.
+ * What a person says about the running work goes to the model that does it, and the model decides what it changes. Until
+ * 26 Dec 2026 a message in doubt was queued: "not the blue one, the green one" came up when the job was over (20 of 36
+ * everyday sentences), although the model followed all five corrections of a test once it saw them. Only a message that
+ * is plainly another piece of work waits. A standalone question after "no," is still a quick question. Nothing here
+ * decides to cancel work.
  */
 export type RunningSendRoute = 'correct' | 'steer' | 'side_question' | 'queue';
 
@@ -30,6 +32,15 @@ const QUESTION_START = /^(?:(?:quick question|btw|by the way|hey|hi|ok(?:ay)?|so
  * what the window shows, so it is answered alongside the running task instead of waiting behind it.
  */
 const NAVIGATION_REQUEST = /^(?:(?:please|pandesh|hey|ok(?:ay)?|and|now)[\s,]+)*(?:take me (?:there|back|to\b)|bring me (?:there|to\b)|navigate to\b|go to\b|(?:open|show(?: me)?)\s+(?:the\s+|my\s+)?(?:settings|connections?|connected services|permission(?:s| settings| mode)?|software discovery|software & services|projects|board|team|tools(?: & skills)?|processes|second brain|automations|media studio|social studio|wish to reality|ai radar|revenue|google(?: account)?(?: setup| settings)?|model menu)\b)/i;
+
+/** One thing against another, or a wish that starts with "actually": the wording of the request changes. */
+const CONTRAST = /^(?:(?:oh|and|ok(?:ay)?|sorry|please)[\s,]+)*(?:act[ua]+l+y|acutally|rather|eigentlich|doch(?:\s+(?:lieber|besser))?|nee|nein|moment|ich meinte?|sorry|wrong|falsch\w*)\b[\s,:.!-]*\S|\b(?:instead of|rather than|anstatt|statt|sondern|doch lieber)\b|\bnot\s+(?:the\s+)?[\p{L}\d]+(?:\s+(?:one|ones|file|copy|folder))?\s*(?:,|but\b)|(?:,|\b(?:and|und))\s*(?:not|nicht)\s+(?:the\s+)?[\p{L}\d]+(?:\s+(?:one|ones))?\s*[.!]*$|^(?:not|nicht)\s+(?:the\s+|de[rnm]\s+|die\s+|das\s+)?[\p{L}\d]+|\b[\p{L}\d]+ not [\p{L}\d]+\s*[.!]*$/iu;
+/** Said for the time after this job. */
+const FOR_LATER = /^(?:(?:and|ok(?:ay)?|please|und)[\s,]+)*(?:after(?:wards| that| this| (?:you|it)\b)|(?:when|once|as soon as)\s+(?:you|it|that|this)(?:'?s|\s+(?:is|are|have|has)|'re|re)?\s*(?:all\s+)?(?:done|finished|ready)|then\b|next\b|later\b|danach|anschließend|wenn du (?:fertig|damit)|als nächstes|später|remind me|erinner\w* mich)\b/i;
+/** An order that begins like a new piece of work and names nothing of the running one. */
+const NEW_ORDER = /^(?:(?:please|pandesh|hey|ok(?:ay)?|now|can you|could you|bitte)[\s,]+)*(?:create|write|make|build|draw|paint|open|launch|close|check|search|find|look up|send|reply|call|book|schedule|play|show|read|summari[sz]e|translate|delete|move|copy|install|run|start|turn|set|download|print|scan|calculate|plan|erstelle?|schreib\w*|mach\w*|bau\w*|öffne|such\w*|finde|schick\w*|lies|lösch\w*|starte?|zeig\w*|spiel\w*|plane?|draft|research|prepare|generate|design|compare|fix)\b(?!\s+(?:it|that|this|them|those|these|es|das|sie)\b)/i;
+/** "No", "thanks", "ok": nothing the running work could follow. */
+const NOTHING_NEW = /^(?:(?:no|nope|nah|yes|yeah|ok(?:ay)?|thanks?|thank you|thx|great|nice|cool|good|super|danke|nein|ja)[\s,.!]*)+$/i;
 
 /** Longer than a quick question: that is a new piece of work, not an aside. */
 const QUICK_QUESTION_MAX_CHARS = 280;
@@ -54,8 +65,12 @@ export function routeSendWhileRunning(text: string): RunningSendRoute {
   if (!value) return 'queue';
   if (isExplicitCorrection(value)) return 'correct';
   if (/^(?:steer|update)\s*:/i.test(value)) return 'steer';
+  if (FOR_LATER.test(value)) return 'queue';
+  const asks = /\?\s*$/.test(value);
+  if (!asks && value.length <= CORRECTION_MAX_CHARS && CONTRAST.test(value)) return 'correct';
   if (STEER_START.test(value) || STEER_ANYWHERE.test(value)) return 'steer';
   const questionLike = /\?\s*$/.test(value) || QUESTION_START.test(value) || NAVIGATION_REQUEST.test(value);
   if (questionLike && value.length <= QUICK_QUESTION_MAX_CHARS) return 'side_question';
-  return 'queue';
+  if (value.length > CORRECTION_MAX_CHARS || NEW_ORDER.test(value) || NOTHING_NEW.test(value)) return 'queue';
+  return 'steer';
 }

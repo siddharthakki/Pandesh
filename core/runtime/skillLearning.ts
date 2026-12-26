@@ -150,7 +150,7 @@ const inside = (root: string, file: string): boolean => {
  * must have left at least one recorded file, and each recorded file must lie inside the selected folder.
  */
 export function isLowRisk(steps: readonly WorkflowStep[], receipt: TurnReceipt, workspaceRoot: string | null | undefined): boolean {
-  if (receipt.state !== 'VERIFIED' || receipt.dimensions.scope.result !== 'within') return false;
+  if (receipt.state !== 'VERIFIED' || receipt.dimensions.scope.result !== 'within' || receipt.dimensions.correctness?.notCompared) return false;
   if (receipt.evidence.externalActions.length) return false;
   let fileSteps = 0;
   for (const s of steps) {

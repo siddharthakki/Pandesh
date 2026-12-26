@@ -15,12 +15,12 @@ describe('a message typed while a task works', () => {
 
   it.each([
     'Also include the line count in each summary',
-    'Actually use bullet points instead',
     "Don't include report_9",
     'Can you also add a title at the top?',
     'Make it shorter',
     'steer: skip the last two files',
     'Only the first three files please',
+    'one more person is coming', 'and sort them by date', 'leave a day later but same budget', 'write it in german', 'Gotta go to bed soon, finish the report',
   ])('adjusts the running task: %s', (text) => {
     expect(routeSendWhileRunning(text)).toBe('steer');
   });
@@ -28,6 +28,7 @@ describe('a message typed while a task works', () => {
   it.each([
     'Write a Python script that renames every photo in my Pictures folder by date',
     'Draft the quarterly newsletter and save it as newsletter.md',
+    'after that, open my mail', 'when you are done, write me a summary of my week', 'next create a folder called Taxes', 'remind me tomorrow at 9 to call the bank', 'open spotify', 'thanks', 'danach öffne meine Mail',
     '',
     'Please research the best local models for coding and compare them in a table with sources and prices for each, then write the findings up in a report with a recommendation for my RTX 3090. Include benchmarks where you can find them and note anything that looks unreliable or outdated, then list follow-up questions for me.',
   ])('is a separate request that waits its turn: %s', (text) => {
@@ -49,6 +50,8 @@ describe('a correction typed while a task works', () => {
     'Wait, make it for the RTX 5090',
     'Nope, change it to Berlin',
     'Make that RTX 5090 instead',
+    'Actually use bullet points instead', 'actually use the archive copy', 'actualy put it in the other folder', 'not the blue one, the green one', 'use euros not dollars', 'oh and make it 5 people instead of 4',
+    'the pears should be yellow, not green', 'wrong folder, take the one on D', 'nee, doch lieber auf deutsch', 'ich meinte die Rechnung von März', 'nicht Berlin, Hamburg',
   ])('replaces the request: %s', (text) => {
     expect(routeSendWhileRunning(text)).toBe('correct');
   });
@@ -76,7 +79,6 @@ describe('opening a place in the window while a task works', () => {
 
   it.each([
     ['open the project folder and fix the failing tests', 'queue'],
-    ['Gotta go to bed soon, finish the report', 'queue'],
   ] as const)('real work still waits its turn: %s', (text, expected) => {
     expect(routeSendWhileRunning(text)).toBe(expected);
   });

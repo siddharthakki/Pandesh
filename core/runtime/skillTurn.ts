@@ -59,6 +59,9 @@ export function skillTools(o: { dataDir: string | undefined; local: boolean; wor
   ];
 }
 
+/** What a turn says about the skills it used. Checks that passed while nobody compared the figures or facts are no success: they say nothing. */
+export const learntAs = (receipt: Pick<TurnReceipt, 'state' | 'dimensions'>): string => (receipt.state === 'VERIFIED' && receipt.dimensions.correctness?.notCompared ? 'UNVERIFIED' : receipt.state);
+
 /**
  * The end of a turn, once its receipt is final and stored: how the skills it was given fared, then what the turn itself teaches when
  * Core verified it. Deterministic and local; it never touches the reply that is already stored.
@@ -72,7 +75,7 @@ export async function settleAndLearn(o: {
     const lifecycle = skillLifecycle({ db, dataDir, attemptId, selected: o.opened, read: o.read });
     o.record('skill_lifecycle', { ...lifecycle, state: receipt.state });
     appliedSkillIds = lifecycle.applied;
-    const settled = settleSkillUses({ db, dataDir, skillIds: lifecycle.applied, attemptId, state: receipt.state, misled: lifecycle.misled });
+    const settled = settleSkillUses({ db, dataDir, skillIds: lifecycle.applied, attemptId, state: learntAs(receipt), misled: lifecycle.misled });
     if (settled.written) o.record('skill_uses_recorded', { skills: lifecycle.applied, state: receipt.state, demoted: settled.demoted });
   }
   const learned = learnFromAttempt({ db, dataDir, attemptId, requestText: o.requestText, receipt, model: o.model, workspaceRoot: o.workspaceRoot, local: o.local, chief: o.chief, appliedSkillIds });
