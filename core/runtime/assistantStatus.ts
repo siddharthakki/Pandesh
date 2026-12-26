@@ -5,6 +5,7 @@
  * These are the questions where a model's prose used to invent progress ("Batch 2 completed", "I will notify you").
  * Here every sentence comes from a database row, and anything that is not running is said not to be running.
  */
+import { zoneNow } from './whereabouts';
 import { asksAboutTheThing, asksForAnotherThing, wordsNotCovered } from './wholeRequest';
 import type { CoreDatabase } from '../db/connection';
 import { describeNotifications, notificationReport } from '../domain/notificationOutbox';
@@ -196,10 +197,8 @@ function describeTasks(db: CoreDatabase, nowMs: number): string {
   return lines.join('\n');
 }
 
-/** The PC's own time zone (Core runs on the person's PC), e.g. Europe/Berlin. */
-function localTimeZone(): string {
-  try { return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'; } catch { return 'UTC'; }
-}
+/** The zone the person is in: the PC's, or that of their trip (whereabouts.ts). */
+function localTimeZone(): string { return zoneNow(); }
 
 /** The local calendar day of an instant in `timeZone`, as YYYY-MM-DD. */
 function localDay(ms: number, timeZone: string): string {

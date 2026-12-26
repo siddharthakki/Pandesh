@@ -830,10 +830,12 @@
     deliver(item, 0);
   }
 
+  function phoneZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch (e) { return undefined; } }
+
   function deliver(item, attempt) {
     item.status = attempt ? 'retrying' : 'sending';
     renderOutbox();
-    api('/api/submit', { method: 'POST', json: { message: item.text, clientMessageId: item.id, voiceTurnId: item.voiceTurnId || undefined, files: item.files && item.files.length ? item.files.map(function (f) { return f.id; }) : undefined }, timeout: 45000 }).then(function (r) {
+    api('/api/submit', { method: 'POST', json: { message: item.text, clientMessageId: item.id, voiceTurnId: item.voiceTurnId || undefined, timeZone: phoneZone(), files: item.files && item.files.length ? item.files.map(function (f) { return f.id; }) : undefined }, timeout: 45000 }).then(function (r) {
       if (r.status === 401) { lostPairing(); return; }
       if (r.ok && r.data && r.data.ok !== false) {
         item.status = 'sent';

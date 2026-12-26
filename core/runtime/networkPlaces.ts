@@ -1,7 +1,7 @@
 /**
  * Network drives the person has connected, and when a turn may look at them without a card.
  *
- * "There is a tradebot folder somewhere either in c projects or nas projects" (25 Dec 2026): Pandesh guessed the names \\NAS and \\TRUENAS, then asked
+ * "There is such a folder somewhere, on C or on the NAS": Pandesh guessed the names \\NAS and \\TRUENAS, then asked
  * for permission to look at Z:. The rule for this PC stays as it is (wholePcRead.ts: no network shares). New: a network place the person NAMES in the
  * message of this turn may be read by a model on this PC. Never the share that holds everybody's home folders, never a credential file.
  */

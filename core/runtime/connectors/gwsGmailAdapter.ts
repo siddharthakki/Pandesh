@@ -29,6 +29,7 @@ import * as path from 'node:path';
 import type { ConnectorExecutor, ConnectorPrepare, ConnectorProbe } from './connectorCapability';
 import { analyzeInbox, applyPlan, planChanges, prepareOrganizeAction, undoPlan, type GmailOrganizeStore, type OrganizeEnv } from './gmailOrganize';
 import { readPaymentNotes } from './gmailPayments';
+import { zoneNow } from '../whereabouts';
 import { createTask, nextBatch, settleTaskBatch, taskStatus, type GmailTaskStore } from './gmailTask';
 import { deliverAttachment } from '../mailAttachmentSave';
 import type { ToolExecutionResult } from '../toolRunner';
@@ -942,7 +943,7 @@ export function createGwsGmailExecutor(config: GwsGmailAdapterConfig): Connector
       signal: ctx.signal,
       timeoutMs: config.timeoutMs,
       runGwsFn: config.runGwsFn ?? runGws,
-      timeZone: config.timeZone?.() ?? (Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'),
+      timeZone: config.timeZone?.() ?? zoneNow(),
       ...(config.sleepMs ? { sleepMs: config.sleepMs } : {}),
     };
     try {

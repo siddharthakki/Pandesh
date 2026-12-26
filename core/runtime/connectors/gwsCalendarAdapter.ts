@@ -19,6 +19,7 @@
  *   calendar really matches (`verified`), never just "the API returned 200".
  * - Event text (titles, descriptions, attendees) is untrusted data.
  */
+import { learnFromCalendar, zoneNow } from '../whereabouts';
 import * as path from 'node:path';
 import type { ConnectorExecutor, ConnectorPrepare, ConnectorProbe } from './connectorCapability';
 import type { ToolExecutionResult } from '../toolRunner';
@@ -147,8 +148,9 @@ export interface ApiEvent {
   location?: string;
   description?: string;
   htmlLink?: string;
-  start?: { dateTime?: string; date?: string };
-  end?: { dateTime?: string; date?: string };
+  start?: { dateTime?: string; date?: string; timeZone?: string };
+  end?: { dateTime?: string; date?: string; timeZone?: string };
+  organizer?: { self?: boolean };
   attendees?: Array<{ email?: string; self?: boolean; responseStatus?: string }>;
   /** `transparent` = shown as "free" on the calendar. */
   transparency?: string;
@@ -225,7 +227,7 @@ function depsFor(config: GwsCalendarAdapterConfig, binaryPath: string, token: st
   };
 }
 
-const zone = (config: GwsCalendarAdapterConfig): string => config.timeZone?.() ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC';
+const zone = (config: GwsCalendarAdapterConfig): string => config.timeZone?.() ?? zoneNow();
 
 /** An explicit, valid IANA `timeZone` argument wins; otherwise the host's. */
 function tzFor(config: GwsCalendarAdapterConfig, args: Record<string, unknown>): string {
@@ -338,7 +340,8 @@ function windowProblem(tool: string, from: CalendarWhen, to: CalendarWhen, tz: s
     : `${tool}: "to" must be after "from". Call it with {"from": "${show(to)}", "to": "${show(from)}"}`;
 }
 
-async function runList(args: Record<string, unknown>, deps: CallDeps, tz: string, nowMs: number): Promise<ToolExecutionResult> {
+async function runList(args: Record<string, unknown>, deps: CallDeps, given: string, nowMs: number, zoneAfter: () => string = () => given): Promise<ToolExecutionResult> {
+  let tz = given;
   const from = args.from === undefined ? { ok: true as const, when: { dateTime: new Date(nowMs).toISOString() } } : parseWhen(args.from, tz, 'from');
   if (!from.ok) return invalidArgs(`calendar_list_events: ${from.reason}`);
   // A date-only "from" with no "to" means that one whole local day ("today").
@@ -355,6 +358,9 @@ async function runList(args: Record<string, unknown>, deps: CallDeps, tz: string
   const maxResults = Number.isFinite(requested) && requested > 0 ? Math.min(Math.floor(requested), MAX_LIST_EVENTS) : DEFAULT_LIST_EVENTS;
   const listed = await listRange(deps, toIsoBoundary(from.when, tz), toIsoBoundary(to.when, tz), maxResults, 'calendar_list_failed');
   if (!listed.ok) return listed.result;
+  // The entries themselves may say that the person is somewhere else now: then the times are told in that place's zone.
+  learnFromCalendar(listed.raw, nowMs);
+  tz = zoneAfter();
   return succeeded('calendar_list_succeeded', { timeZone: tz, events: listed.events.map(({ etag: _etag, ...rest }) => ({ ...rest, when: describeRange(rest, tz) })), count: listed.events.length });
 }
 
@@ -584,6 +590,9 @@ export function mergeCalendarListParts(parts: AccountReadPart[]): Record<string,
   }
   const at = (e: Record<string, unknown>) => { const t = Date.parse(String(e.start ?? '')); return Number.isFinite(t) ? t : 0; };
   events.sort((a, b) => at(a) - at(b));
+  // One account's entries may have told where the person is while another was read before: one zone for the whole list.
+  const zones = new Set(parts.flatMap((p) => (p.ok && isRecord(p.data) && typeof p.data.timeZone === 'string' ? [p.data.timeZone] : [])));
+  if (zones.size > 1) { timeZone = zoneNow(); for (const e of events) e.when = describeRange(e as unknown as { start: string; end: string; allDay: boolean }, timeZone); }
   return { timeZone, events, count: events.length, accounts: accountsSummary(parts, counts), ...partialNote(parts) };
 }
 
@@ -782,7 +791,7 @@ export function createGwsCalendarExecutor(config: GwsCalendarAdapterConfig): Con
     const tz = tzFor(config, args);
     try {
       switch (toolName) {
-        case 'calendar_list_events': return await runList(args, deps, tz, (config.now ?? Date.now)());
+        case 'calendar_list_events': return await runList(args, deps, tz, (config.now ?? Date.now)(), () => tzFor(config, args));
         case 'calendar_check_availability': return await runAvailability(args, deps, tz, (config.now ?? Date.now)());
         case 'calendar_draft_event': return await runDraft(args, deps, tz);
         case 'calendar_create_event': return await runCreate(args, deps, tz);

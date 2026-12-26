@@ -19,6 +19,9 @@ const MAX_MAILS = [900, 300];
 const MAX_PDFS = 25;
 const READ_CONCURRENCY = 10;
 const BUDGET_MS = 100_000;
+/** What did not fit is read on after the answer, once per mailbox at a time and never longer than this. */
+const READ_ON_MS = 8 * 60_000;
+const readingOn = new Set<string>();
 
 /** The same searches every time: the words of a payment in the subject, then the words of a rhythm anywhere. Advertising stays out. */
 export function paymentQueries(months: number): string[] {
@@ -33,7 +36,7 @@ export interface AccountNotes { months: number; monthTable: boolean; notes: Paym
 
 /**
  * What was already read, per mailbox: message id -> its payment note, or null for a mail that is none. A mail never changes, so it is
- * read once: on the owner's mailboxes the first run needed its whole time and left 83 mails unread; the next one reads only those.
+ * read once: in a large mailbox the first run needs its whole time and leaves some unread; the next one reads only those.
  * Kept on this PC beside the Google transport's own files. A new version of the rules starts over.
  */
 const RULES = 2;
@@ -72,8 +75,8 @@ export async function readPaymentNotes(args: Record<string, unknown>, deps: Call
   const ids = [...new Set([...lists].reverse().flatMap((l) => ('ids' in l ? l.ids! : [])))];
   const file = knownFile(deps.configDir, account); const known = loadKnown(file);
   let failed = 0; let pdfs = 0;
-  await mapWithConcurrency(ids.filter((id) => !known.mails[id]), READ_CONCURRENCY, async (id) => {
-    if (now() > deadline || deps.signal?.aborted) { failed++; return; }
+  const readAll = (wanted: string[], until: number, width: number) => mapWithConcurrency(wanted, width, async (id) => {
+    if (now() > until || deps.signal?.aborted) { failed++; return; }
     const params = ['gmail', 'users', 'messages', 'get', '--params', JSON.stringify({ userId: 'me', id, format: 'full' })];
     let got = await callGws(deps, params, 'gmail_recurring_read_failed', { timeoutMs: 30_000 });
     if (!got.ok && !deps.signal?.aborted) got = await callGws(deps, params, 'gmail_recurring_read_failed', { timeoutMs: 30_000 });
@@ -85,18 +88,25 @@ export async function readPaymentNotes(args: Record<string, unknown>, deps: Call
     let note = readPaymentMail(mail);
     // A bill whose amount and rhythm stand only in its PDF (town, school, supplier).
     const pdf = note && note.cents === null && (note.kind === 'due' || note.kind === 'paid') ? m.attachments.find((a) => a.id && /\.pdf$|pdf$/i.test(`${a.filename} ${a.mimeType}`)) : undefined;
-    if (pdf && readAttachment && pdfs < MAX_PDFS && now() < deadline) {
+    if (pdf && readAttachment && pdfs < MAX_PDFS && now() < until) {
       pdfs++;
       const inside = await readAttachment(id, pdf);
       if (inside) note = readPaymentMail({ ...mail, text: `${text.slice(0, 600)}\n${inside}` }) ?? note;
     }
     known.mails[id] = { on, note };
   });
+  await readAll(ids.filter((id) => !known.mails[id]), deadline, READ_CONCURRENCY);
   const got = ids.flatMap((id) => (known.mails[id] ? [known.mails[id]] : []));
   const to = new Date(now()).toISOString().slice(0, 10);
-  saveKnown(file, known, new Date(now() - 27 * 30.5 * 86_400_000).toISOString().slice(0, 10));
+  const oldest = new Date(now() - 27 * 30.5 * 86_400_000).toISOString().slice(0, 10);
+  saveKnown(file, known, oldest);
+  const unread = failed; const left = ids.filter((id) => !known.mails[id]);
+  if (left.length && !deps.signal?.aborted && !readingOn.has(file)) {
+    readingOn.add(file);
+    void readAll(left, now() + READ_ON_MS, 4).then(() => saveKnown(file, known, oldest), () => undefined).finally(() => readingOn.delete(file));
+  }
   const result: AccountNotes = {
-    months, monthTable: args.monthTable === true, notes: got.flatMap((m) => (m.note ? [m.note] : [])), read: got.length, failed, more,
+    months, monthTable: args.monthTable === true, notes: got.flatMap((m) => (m.note ? [m.note] : [])), read: got.length, failed: unread, more,
     from: got.map((m) => m.on).sort()[0] ?? to, to,
   };
   return succeeded('gmail_recurring_notes', result);
@@ -110,7 +120,7 @@ export function answerFromAccounts(parts: ReadonlyArray<{ label: string; ok: boo
   const notes = read.flatMap((r) => r.data.notes);
   const result = recurringPayments(notes, today);
   const coverage = [
-    ...read.map((r) => `${r.label}: ${r.data.read} payment mails of ${r.data.months} months read (oldest ${r.data.from})${r.data.more ? ', MORE EXIST and were not read' : ''}${r.data.failed ? `, ${r.data.failed} NOT READ YET (the time was up): asked again, only those are read` : ''}`),
+    ...read.map((r) => `${r.label}: ${r.data.read} payment mails of ${r.data.months} months read (oldest ${r.data.from})${r.data.more ? ', MORE EXIST and were not read' : ''}${r.data.failed ? `, ${r.data.failed} NOT READ YET (the time was up). Pandesh reads them now by itself; asked again in a few minutes the list is complete` : ''}`),
     ...missing.map((m) => `NOT READ: ${m}`),
   ].join('; ');
   const text = recurringText(result, { source: `${read.length} mailbox${read.length > 1 ? 'es' : ''}`, coverage: `${coverage}.`, monthTable: read[0].data.monthTable, severalAccounts: parts.length > 1 });

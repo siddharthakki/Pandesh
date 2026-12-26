@@ -1,3 +1,4 @@
+import { configureWhereabouts, phoneIsIn } from '../../../../core/runtime/whereabouts';
 import * as http from 'node:http';
 import * as path from 'node:path';
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_TURN } from '../../../../core/shared/wireTypes';
@@ -150,6 +151,7 @@ export class MobileServer {
     this.host = options.host ?? '127.0.0.1';
     this.session = options.session;
     this.now = options.now ?? Date.now;
+    configureWhereabouts(options.dataDir);
     this.pairing = new PairingStore(PairingStore.fileIn(options.dataDir), this.now);
     this.alerts = new PhoneAlerts(PhoneAlerts.fileIn(options.dataDir), { fetchFn: options.pushFetch, now: this.now, log: (m) => this.log(m) });
     this.limiter = new PairAttemptLimiter(options.pairLimits ?? DEFAULT_PAIR_LIMITS, this.now);
@@ -925,6 +927,8 @@ export class MobileServer {
         return;
       }
       this.log('[MOBILE] submit accepted');
+      // A phone follows the network it is in: its zone is where the person is.
+      phoneIsIn(body.timeZone);
       const clientMessageId = typeof body.clientMessageId === 'string' && /^[A-Za-z0-9_-]{8,64}$/.test(body.clientMessageId)
         ? body.clientMessageId
         : null;

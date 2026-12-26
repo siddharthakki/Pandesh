@@ -16,12 +16,12 @@ const months = (from: number, to: number) => Array.from({ length: to - from + 1 
 
 describe('what repeats is worked out from dates and amounts', () => {
   it('sees a monthly bill, its new price and the next date', () => {
-    const notes = read(...months(1, 9).map((m) => mail('Music School <billing@school.example>', 'Rechnung', 'Betrag: 84,50 € wird abgebucht', `${m}-15`)),
-      ...months(10, 12).map((m) => mail('Music School <billing@school.example>', 'Rechnung', 'Betrag: 72,50 € wird abgebucht', `${m}-15`)));
+    const notes = read(...months(1, 9).map((m) => mail('Chess Club <billing@chess.example>', 'Rechnung', 'Betrag: 41,20 € wird abgebucht', `${m}-15`)),
+      ...months(10, 12).map((m) => mail('Chess Club <billing@chess.example>', 'Rechnung', 'Betrag: 38,60 € wird abgebucht', `${m}-15`)));
     const { items, totals } = recurringPayments(notes, TODAY);
     expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ who: 'Music School', every: 'month', basis: 'seen', state: 'running', cents: 7250, times: 12, last: '2026-12-15', next: '2027-01-15', before: { cents: 8450, until: '2026-09-15' } });
-    expect(totals).toEqual([{ currency: 'EUR', perMonth: 7250, perYear: 87000, items: 1, withNamed: 7250 }]);
+    expect(items[0]).toMatchObject({ who: 'Chess Club', every: 'month', basis: 'seen', state: 'running', cents: 3860, times: 12, last: '2026-12-15', next: '2027-01-15', before: { cents: 4120, until: '2026-09-15' } });
+    expect(totals).toEqual([{ currency: 'EUR', perMonth: 3860, perYear: 46320, items: 1, withNamed: 3860 }]);
   });
 
   it('counts an invoice and its receipt once', () => {
@@ -35,17 +35,17 @@ describe('what repeats is worked out from dates and amounts', () => {
   });
 
   it('takes a yearly plan from one receipt that says so, and spreads it over the year', () => {
-    const notes = read(mail('Tool Inc <receipts+acct_1@stripe.com>', 'Your receipt from Tool Inc #12', 'Amount paid €108.00. Pro annual plan', '2026-12-17'));
+    const notes = read(mail('Tool Inc <receipts+acct_1@stripe.com>', 'Your receipt from Tool Inc #12', 'Amount paid €96.00. Pro annual plan', '2026-11-09'));
     const { items, totals } = recurringPayments(notes, TODAY);
-    expect(items[0]).toMatchObject({ who: 'Tool', every: 'year', basis: 'stated', next: '2027-12-17' });
-    expect(totals[0]).toMatchObject({ perMonth: 900, perYear: 10800 });
+    expect(items[0]).toMatchObject({ who: 'Tool', every: 'year', basis: 'stated', next: '2027-11-09' });
+    expect(totals[0]).toMatchObject({ perMonth: 800, perYear: 9600 });
   });
 
   it('takes the rent from a letter that names it', () => {
-    const notes = read(mail('Landlord <o@home.example>', 'Mieterhöhung', 'Die neue Miete beträgt 809,00 € monatlich ab 1. Oktober.', '2026-08-03'));
+    const notes = read(mail('Landlord <o@home.example>', 'Mieterhöhung', 'Die neue Miete beträgt 640,00 € monatlich ab 1. Oktober.', '2026-08-03'));
     const r = recurringPayments(notes, TODAY);
-    expect(r.items[0]).toMatchObject({ every: 'month', basis: 'named', cents: 80900, state: 'running' });
-    expect(r.totals[0]).toMatchObject({ perMonth: 0, withNamed: 80900 });
+    expect(r.items[0]).toMatchObject({ every: 'month', basis: 'named', cents: 64000, state: 'running' });
+    expect(r.totals[0]).toMatchObject({ perMonth: 0, withNamed: 64000 });
   });
 
   it('separates cancelled, failed and quiet ones, and leaves them out of the total', () => {
@@ -58,9 +58,9 @@ describe('what repeats is worked out from dates and amounts', () => {
   });
 
   it('keeps savings and rupees apart from the euros', () => {
-    const notes = read(...months(7, 12).map((m) => mail('Bank <alerts@bank.example>', 'Recurring Deposit instalment', 'Rs. 5,000.00 has been debited for your Recurring Deposit', `${m}-05`)), ...months(7, 12).map((m) => mail('Net <a@net.example>', 'Invoice', 'Total €20.00', `${m}-02`)));
+    const notes = read(...months(7, 12).map((m) => mail('Bank <alerts@bank.example>', 'Recurring Deposit instalment', 'Rs. 3,000.00 has been debited for your Recurring Deposit', `${m}-05`)), ...months(7, 12).map((m) => mail('Net <a@net.example>', 'Invoice', 'Total €20.00', `${m}-02`)));
     const { items, totals } = recurringPayments(notes, TODAY);
-    expect(items.find((i) => i.saving)).toMatchObject({ currency: 'INR', cents: 500000, every: 'month' });
+    expect(items.find((i) => i.saving)).toMatchObject({ currency: 'INR', cents: 300000, every: 'month' });
     expect(totals).toEqual([{ currency: 'EUR', perMonth: 2000, perYear: 24000, items: 1, withNamed: 2000 }]);
   });
 
@@ -70,9 +70,9 @@ describe('what repeats is worked out from dates and amounts', () => {
   });
 
   it('keeps the payments of one bank account apart by receiver', () => {
-    const alert = (to: string, a: string) => months(9, 12).map((m, i) => mail('HDFC Bank <alerts@hdfc.example>', 'Alert', `Rs. ${a} has been debited from account 1 to ${to} on 0${i + 1}-10`, `${m}-0${i + 3}`));
+    const alert = (to: string, a: string) => months(9, 12).map((m, i) => mail('Axis Bank <alerts@axis.example>', 'Alert', `Rs. ${a} has been debited from account 1 to ${to} on 0${i + 1}-10`, `${m}-0${i + 3}`));
     const { items } = recurringPayments(read(...alert('Power Board', '900.00'), ...alert('Housing Loan', '15,000.00')), TODAY);
-    expect(items.map((i) => [i.who, i.cents])).toEqual([['HDFC Bank: Housing Loan', 1500000], ['HDFC Bank: Power Board', 90000]]);
+    expect(items.map((i) => [i.who, i.cents])).toEqual([['Axis Bank: Housing Loan', 1500000], ['Axis Bank: Power Board', 90000]]);
   });
 
   it('does not take a price in a job offer or a newsletter for a payment', () => {
@@ -81,7 +81,7 @@ describe('what repeats is worked out from dates and amounts', () => {
 
   it('leaves advertising and refunds out', () => {
     expect(read(mail('Shop <a@shop.example>', '50% off your annual plan', 'Only €4.99 a month. Subscription renews automatically', '2026-12-01'),
-      mail('Shop <a@shop.example>', 'Your refund', 'Refund of €10.08', '2026-12-20'), mail('Friend <f@home.example>', 'Hello', 'See you on Sunday', '2026-12-20'))).toEqual([]);
+      mail('Shop <a@shop.example>', 'Your refund', 'Refund of €4.20', '2026-12-20'), mail('Friend <f@home.example>', 'Hello', 'See you on Sunday', '2026-12-20'))).toEqual([]);
   });
 
   it('says maybe for two payments only', () => {
@@ -89,32 +89,37 @@ describe('what repeats is worked out from dates and amounts', () => {
     expect(recurringPayments(notes, TODAY)).toMatchObject({ items: [{ basis: 'maybe', every: 'month' }], totals: [] });
   });
 
-  // Seen on the owner's real mail on 25 Dec 2026, retold with made-up names.
+  // Forms that real mail has, with made-up names, amounts and dates.
   it('takes the part that was paid, not the order total, and ends with the last part', () => {
-    const part = (on: string) => mail('Shop <pay@shop.example>', 'Payment for your product was successfully processed', 'Payment plan summary Order total 999,99 € Amount paid 200,00 €', on);
-    const plan = [part('2026-09-08'), part('2026-10-07'), part('2026-11-08'), part('2026-12-07')];
-    expect(recurringPayments(read(...plan), TODAY).items[0]).toMatchObject({ cents: 20000, state: 'running' });
-    const { items, totals } = recurringPayments(read(...plan, mail('Shop <pay@shop.example>', 'Payments complete for your order', 'Order total 999,99 € Remaining balance 0,00 €', '2026-12-07')), TODAY);
+    const part = (on: string) => mail('Shop <pay@shop.example>', 'Payment for your product was successfully processed', 'Payment plan summary Order total 480,00 € Amount paid 120,00 €', on);
+    const plan = [part('2026-08-21'), part('2026-09-21'), part('2026-10-20'), part('2026-11-21')];
+    expect(recurringPayments(read(...plan), TODAY).items[0]).toMatchObject({ cents: 12000, state: 'running' });
+    const { items, totals } = recurringPayments(read(...plan, mail('Shop <pay@shop.example>', 'Payments complete for your order', 'Order total 480,00 € Remaining balance 0,00 €', '2026-11-21')), TODAY);
     expect(items[0].state).toBe('cancelled'); expect(totals).toEqual([]);
   });
 
   it('never takes a date for a company, and names what the store sold', () => {
-    const store = months(8, 12).map((m) => mail('Google Play <googleplay-noreply@google.com>', `Your Google Play Order Receipt from Aug 27, 2026`, 'Order number 1 Item Price Video Premium (Video) €10.99/month Total €10.99/month', `${m}-27`));
+    const store = months(8, 12).map((m) => mail('Google Play <googleplay-noreply@google.com>', `Your Google Play Order Receipt from Aug 14, 2026`, 'Order number 1 Item Price Video Premium (Video) €8.49/month Total €8.49/month', `${m}-14`));
     const { items } = recurringPayments(read(...store), TODAY);
     expect(items).toHaveLength(1);
     expect(items[0].who).toMatch(/Video Premium/);
   });
 
   it('counts a payment once when the shop and the collecting service both write', () => {
-    const notes = read(...months(8, 12).flatMap((m) => [mail('PayPal <service@paypal.de>', 'Beleg für Ihre Zahlung an Store Ireland', 'Sie haben 10,99 € an Store Ireland gezahlt', `${m}-10`, 'b@example.com'), mail('Streamly <x@streamly.example>', 'Your receipt', 'Total €10.99', `${m}-11`, 'a@example.com')]));
+    const notes = read(...months(8, 12).flatMap((m) => [mail('PayPal <service@paypal.de>', 'Beleg für Ihre Zahlung an Store Ireland', 'Sie haben 8,49 € an Store Ireland gezahlt', `${m}-10`, 'b@example.com'), mail('Streamly <x@streamly.example>', 'Your receipt', 'Total €8.49', `${m}-11`, 'a@example.com')]));
     const { items, totals } = recurringPayments(notes, TODAY);
-    expect(items).toHaveLength(1); expect(items[0].also).toHaveLength(1); expect(totals[0].perMonth).toBe(1099);
+    expect(items).toHaveLength(1); expect(items[0].also).toHaveLength(1); expect(totals[0].perMonth).toBe(849);
+  });
+
+  it('keeps two funds with the same instalment apart', () => {
+    const fund = (who: string, d: number) => months(8, 12).map((m) => mail(`${who} <x@${who.toLowerCase()}.example>`, 'SIP instalment', 'Rs. 7,000.00 has been debited for your SIP', `${m}-0${d}`));
+    expect(recurringPayments(read(...fund('Fundone', 4), ...fund('Fundtwo', 5)), TODAY).items).toHaveLength(2);
   });
 
   it('a single old receipt does not run for ever, an old supplier agreement is only named', () => {
-    const { items, totals } = recurringPayments(read(mail('Socks <x@socks.example>', 'Your receipt', 'Amount paid €5.99 monthly plan', '2026-04-26'), mail('Power <x@power.example>', 'Ihre Rechnung', 'Ihr neuer Abschlag beträgt 149,45 € monatlich', '2026-04-29')), TODAY);
+    const { items, totals } = recurringPayments(read(mail('Socks <x@socks.example>', 'Your receipt', 'Amount paid €6.49 monthly plan', '2026-04-12'), mail('Power <x@power.example>', 'Ihre Rechnung', 'Ihr neuer Abschlag beträgt 88,20 € monatlich', '2026-04-11')), TODAY);
     expect(Object.fromEntries(items.map((i) => [i.who, `${i.basis}/${i.state}`]))).toEqual({ Socks: 'stated/quiet', Power: 'named/running' });
-    expect(totals[0]).toMatchObject({ perMonth: 0, withNamed: 14945 });
+    expect(totals[0]).toMatchObject({ perMonth: 0, withNamed: 8820 });
   });
 
   it('does not depend on the order the mails arrive in', () => {
@@ -171,18 +176,18 @@ describe('one list out of every mailbox', () => {
 
   it('opens the PDF of a bill that has no amount in the mail', async () => {
     const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pay-'));
-    const runGwsFn = async ({ args }: { args: string[] }) => ({ stdout: JSON.stringify(args.includes('list') ? { messages: [{ id: 'p1' }] } : { id: 'p1', internalDate: String(Date.parse('2026-12-09')), snippet: '', payload: { mimeType: 'multipart/mixed', headers: [{ name: 'From', value: 'Music School <a@school.example>' }, { name: 'Subject', value: 'Rechnung' }], parts: [{ mimeType: 'text/plain', body: { data: Buffer.from('Guten Tag, anbei erhalten Sie die Rechnung als Anlage zu dieser Mail.').toString('base64url') } }, { mimeType: 'application/pdf', filename: 'r.pdf', body: { attachmentId: 'A', size: 9 } }] } }), stderr: '', exitCode: 0 });
-    const r = await readPaymentNotes({}, { binaryPath: 'gws', accessToken: 't', configDir, runGwsFn: runGwsFn as never }, 'a@example.com', async () => 'Unterrichtsgebühr 72,50 € monatlich, fällig am 15.');
+    const runGwsFn = async ({ args }: { args: string[] }) => ({ stdout: JSON.stringify(args.includes('list') ? { messages: [{ id: 'p1' }] } : { id: 'p1', internalDate: String(Date.parse('2026-12-09')), snippet: '', payload: { mimeType: 'multipart/mixed', headers: [{ name: 'From', value: 'Chess Club <a@chess.example>' }, { name: 'Subject', value: 'Rechnung' }], parts: [{ mimeType: 'text/plain', body: { data: Buffer.from('Guten Tag, anbei erhalten Sie die Rechnung als Anlage zu dieser Mail.').toString('base64url') } }, { mimeType: 'application/pdf', filename: 'r.pdf', body: { attachmentId: 'A', size: 9 } }] } }), stderr: '', exitCode: 0 });
+    const r = await readPaymentNotes({}, { binaryPath: 'gws', accessToken: 't', configDir, runGwsFn: runGwsFn as never }, 'a@example.com', async () => 'Unterrichtsgebühr 38,60 € monatlich, fällig am 15.');
     fs.rmSync(configDir, { recursive: true, force: true });
-    expect((JSON.parse(r.output) as AccountNotes).notes[0]).toMatchObject({ cents: 7250, every: 'month', kind: 'due' });
+    expect((JSON.parse(r.output) as AccountNotes).notes[0]).toMatchObject({ cents: 3860, every: 'month', kind: 'due' });
   });
 });
 
 describe('the bank file gives the same list', () => {
   it('finds rent and a subscription, not the shopping', () => {
-    const rows = months(1, 12).flatMap((m) => { const [y, mm] = m.split('-'); return [`01.${mm}.${y};Vermieter;Miete;-809,00`, `12.${mm}.${y};PayPal Europe;Ihr Einkauf bei Spotify AB;-12,99`, `0${(Number(mm) % 8) + 1}.${mm}.${y};Supermarkt;Einkauf;-${20 + Number(mm) * 7},10`, `28.${mm}.${y};Firma;Gehalt;3000,00`]; });
+    const rows = months(1, 12).flatMap((m) => { const [y, mm] = m.split('-'); return [`01.${mm}.${y};Vermieter;Miete;-640,00`, `12.${mm}.${y};PayPal Europe;Ihr Einkauf bei Spotify AB;-12,99`, `0${(Number(mm) % 8) + 1}.${mm}.${y};Supermarkt;Einkauf;-${20 + Number(mm) * 7},10`, `28.${mm}.${y};Firma;Gehalt;3000,00`]; });
     const r = recurringAnswer(`Buchungstag;Empfänger;Verwendungszweck;Betrag\n${rows.join('\n')}`, 'bank.csv', false, TODAY);
-    expect(r.text).toMatch(/- Vermieter \| 809\.00 EUR \| monthly/);
+    expect(r.text).toMatch(/- Vermieter \| 640\.00 EUR \| monthly/);
     expect(r.text).toMatch(/- Spotify[^|]* \| 12\.99 EUR \| monthly/);
   });
 });

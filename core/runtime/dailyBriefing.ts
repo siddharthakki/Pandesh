@@ -19,7 +19,7 @@ import { listReminders } from '../domain/everydayTools';
 import { listScheduledTasks } from '../domain/scheduledTasks';
 import { attemptRetryEligibility } from '../domain/retryPolicy';
 import { listTaskOverview } from '../domain/taskOverview';
-import { addDaysYmd, zonedWallToMs } from '../domain/timeResolution';
+import { addDaysYmd, hostTimeZone, zonedWallToMs } from '../domain/timeResolution';
 import {
   STALE_AFTER_MS,
   compactAge,
@@ -326,8 +326,8 @@ function emailItem(email: TriagedEmail, timeZone: string): BriefingItem {
 }
 
 export async function buildDailyBriefing(db: CoreDatabase, opts: DailyBriefingOptions): Promise<DailyBriefing> {
-  const { nowMs, timeZone } = opts;
-  const todayYmd = ymdInZone(nowMs, timeZone);
+  const { nowMs } = opts;
+  const todayYmd = ymdInZone(nowMs, opts.timeZone);
 
   // Calendar and mail are independent read-only reads: start them together; mail searches are pooled.
   const [calendarRead, mailReads] = await Promise.all([
@@ -335,7 +335,10 @@ export async function buildDailyBriefing(db: CoreDatabase, opts: DailyBriefingOp
     pool(mailQueries(), MAIL_SEARCH_CONCURRENCY, async (query) => ({ query, result: await opts.read('gmail_search', { query: query.query, maxResults: query.maxResults }) })),
   ]);
 
-  const calendar = summarizeCalendar(calendarRead as CalendarReadResult, nowMs, timeZone, { maxResults: CALENDAR_MAX_RESULTS });
+  const calendar = summarizeCalendar(calendarRead as CalendarReadResult, nowMs, opts.timeZone, { maxResults: CALENDAR_MAX_RESULTS });
+  // The calendar may have said that the person is on a trip: then the whole briefing speaks that place's time.
+  const timeZone = calendar.status === 'unavailable' ? opts.timeZone : calendar.timeZone;
+  opts = { ...opts, timeZone };
   if (calendarRead.ok && calendarRead.partialReason && calendar.status !== 'unavailable') {
     calendar.status = 'partial';
     calendar.reason = calendar.reason ? `${calendar.reason}; ${calendarRead.partialReason}` : calendarRead.partialReason;
@@ -418,6 +421,7 @@ export function renderDailyBriefing(b: DailyBriefing, options: { detail?: boolea
     lines.push(`- Not checked: ${b.calendar.reason}. I cannot say whether you have events.`);
   } else {
     lines.push(`- ${b.calendar.headline}`);
+    if (tz !== hostTimeZone()) lines.push(`  - All times are ${tz} time, where your calendar says you are.`);
     for (const e of b.calendar.today.slice(0, cap(6))) lines.push(`  - ${e.label} ${e.title}${e.location ? ` @ ${e.location}` : ''}${e.account ? ` · via ${e.account}` : ''}${e.id ? ` [Calendar ${e.id}]` : ''}`);
     for (const [x, y] of b.calendar.conflicts) lines.push(`  - Conflict: "${x.title}" overlaps "${y.title}"`);
     if (b.calendar.status === 'partial') lines.push(`- Coverage is partial: ${b.calendar.reason}.`);

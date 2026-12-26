@@ -19,6 +19,7 @@ import { checkPublicQuery, derivePublicQuery, explicitlyRequestsWebSearch, refer
 import { commandOpinionWarnings, readCommandReviewSettings, recordCommandReview, reviewCommand, warmCommandReview, type CommandOpinion, type CommandReviewOutcome } from './commandSecondOpinion';
 import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, recordQueryPrivacyReview, reviewQueryPrivacy, warmQueryPrivacy, type QueryPrivacyOpinion } from './queryPrivacySecondOpinion';
 import { findPlaces } from './findPlace';
+import { whereNow } from './whereabouts';
 import { moneyTool } from './moneyTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
 import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
@@ -197,7 +198,7 @@ import { canonicalPath, predecessorChain, readWhole, shasForRead } from './repla
 import { unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { asksToChangeAFile, lostLines, proofFor, targetStillUnchanged, watchFiles, type ProofContext } from './fileChangeProof';
 import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
-import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, calendarWeek, isValidTimeZone } from '../domain/timeResolution';
+import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, calendarWeek, isValidTimeZone, hostTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
 import { describeSchedule } from '../domain/householdRoutines';
@@ -2626,7 +2627,9 @@ export class PiAgentEngine implements EngineAdapter {
 
     /** Human approval for one consequential tool action, through the same
      * durable approvals table and card the desktop/mobile already render. */
-    const localTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    // Where the person is, not where the PC stands: "remind me at 5" on a trip means 5 there.
+    const place = whereNow();
+    const localTimeZone = place.zone;
     const utcOffsetLabel = () => zoneOffsetLabel(Date.now(), localTimeZone);
     /** Local wall-clock date+time in the user's zone to an ISO instant (DST-correct). */
     const localWallTimeToIso = (date: string, time: string) => zonedWallToIso(date, time, localTimeZone);
@@ -7527,11 +7530,14 @@ ${memoryWriteRulesText}` : '';
     // recorded state, with no model and no workspace: a model's prose is exactly where invented progress came from.
     // A follow-up about the task this chat was asked to do is answered from that task's record first: a bare "Status ?"
     // after "build me a widget" was answered with the Gmail status of another chat (owner report 2026-11-12).
-    const chatTask = conversationId && !projectInspection ? latestConversationTask(db, conversationId, attemptId) : null;
+    // A scheduled run is a job, never a question about the run before it: "give me my daily briefing ... service status" was answered with
+    // the record of an older briefing ("nothing has been built for it yet") instead of the briefing.
+    const isScheduledRun = db.get<{ clientId: string }>('SELECT clientId FROM requests WHERE id = ?', [ctx.requestId])?.clientId === SCHEDULER_CLIENT_ID;
+    const chatTask = conversationId && !projectInspection && !isScheduledRun ? latestConversationTask(db, conversationId, attemptId) : null;
     const chatTaskReply = chatTask && asksAboutConversationTask(requestText, chatTask.objective)
       ? describeConversationTask(chatTask, hasActiveWorker(db, conversationId, attemptId))
       : null;
-    const statusTopics: StatusTopic[] | null = chatTaskReply ? ['tasks'] : classifyStatusRequest(requestText, hasRecentGmailWork(db, Date.now()));
+    const statusTopics: StatusTopic[] | null = chatTaskReply ? ['tasks'] : isScheduledRun ? null : classifyStatusRequest(requestText, hasRecentGmailWork(db, Date.now()));
     if (statusTopics && !projectInspection) {
       const reply = chatTaskReply ?? composeStatusAnswer(db, statusTopics, Date.now(), requestText);
       let replyRecord: any = null;
@@ -7896,7 +7902,7 @@ ${has('send_to_phone') ? `\nPHONE: "Send/put that document on my phone" means ca
     // Ollama reuses its cached prefix; the facts that change per message travel with this turn's user message instead.
     // A small-talk turn keeps its short prompt as before; every other turn collects these facts and rules here.
     const turnStateParts: string[] = simpleInteractive ? [] : [
-      `Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone} (UTC${utcOffsetLabel()}). Reference days: ${upcomingDaysTable(Date.now(), localTimeZone, 4)}.`,
+      `Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone} (UTC${utcOffsetLabel()}).${place.away ? ` The user is travelling: their ${place.from} says they are in ${localTimeZone}; this PC stands in ${hostTimeZone()}. Every time you tell them, and every time they name, is ${localTimeZone} time. Jobs that repeat keep the zone of the PC: say so when you make one.` : ''} Reference days: ${upcomingDaysTable(Date.now(), localTimeZone, 4)}.`,
       // A cloud turn gets neither PC details nor earlier local requests (verification of #78, L3/L5).
       // The user's real folders, so "my downloads" is never guessed as another account name (a live check found the real folder under the user's own profile).
       cloudTarget || !(has('list_directory') || has('search_files') || has('read_file')) ? '' : `USER FOLDERS ON THIS PC (use these exact paths; never guess a user name): home ${os.homedir()}${['Downloads', 'Documents', 'Desktop', 'Pictures', 'Videos', 'Music'].map((d) => { const p = userFolders()[d as keyof ReturnType<typeof userFolders>] ?? path.join(os.homedir(), d); return fs.existsSync(p) ? `; ${d} ${p}` : ''; }).join('')}`,

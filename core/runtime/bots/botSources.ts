@@ -6,6 +6,7 @@
  *
  * Nothing here installs, sends, deletes, edits or restarts anything.
  */
+import { zoneNow } from '../whereabouts';
 import * as cp from 'node:child_process';
 import { installedBuildIdentity } from '../ownFacts';
 import { createSanitizedChildEnvironment } from '../../security/childEnvironment';
@@ -74,7 +75,7 @@ async function gmailInbox(deps: BotSourceDeps): Promise<BotEvidence> {
       const result = await readConnector(deps.db, adapters, toolName === 'gmail_search' ? 'gmail' : 'google_calendar', toolName, args, deps.dataDir, controller.signal);
       return result.ok ? { ok: true, data: result.data } : { ok: false, reason: result.reason ?? 'the service could not be read' };
     };
-    const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+    const timeZone = zoneNow();
     const briefing = await buildDailyBriefing(deps.db, { nowMs: (deps.now?.() ?? new Date()).getTime(), timeZone, read });
     const email = briefing.email;
     if (email.status === 'unavailable') return unavailable('gmail_inbox', email.reason ?? 'Gmail is not connected', true);
