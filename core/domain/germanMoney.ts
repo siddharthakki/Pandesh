@@ -207,6 +207,17 @@ export function objectionDeadline(letterDate: string): { arrives: string; lastDa
   return { arrives: arrives.toISOString().slice(0, 10), lastDay: nextWorkingDay(end).toISOString().slice(0, 10) };
 }
 
+/**
+ * Last days for an income tax return. Someone who need not file has four years (sections 46 (2) no. 8 EStG, 169 AO); someone who must has the
+ * months of section 149 AO, longer for 2022 to 2024 (article 97 section 36 EGAO, read on 26 December 2026).
+ */
+export function filingDeadline(year: number): { voluntary: string; alone: string; withAdviser: string } {
+  if (!Number.isInteger(year) || year < 2022 || year > 2030) throw new MoneyInputError('year must be the tax year of the return, 2022 or later');
+  const endOf = (y: number, month: number) => nextWorkingDay(new Date(Date.UTC(y, month, 0))).toISOString().slice(0, 10);
+  const months: Record<number, number> = { 2022: 9, 2023: 8 }; const adviser: Record<number, number> = { 2022: 7, 2023: 5, 2024: 4 };
+  return { voluntary: endOf(year + 4, 12), alone: endOf(year + 1, months[year] ?? 7), withAdviser: endOf(year + 2, adviser[year] ?? 2) };
+}
+
 /** Employee contributions, percent of the pay up to the ceilings of the year. */
 interface Contributions { pension: number; unemployment: number; health: number; extraAverage: number; care: number; careChildless: number; careSaxonyMore: number; childDiscount: number; healthCeiling: number; pensionCeiling: number; employeeFlat: number; note?: string }
 const PAY_2026: Contributions = { pension: 9.3, unemployment: 1.3, health: 7.3, extraAverage: 2.9, care: 1.8, careChildless: 0.6, careSaxonyMore: 0.5, childDiscount: 0.25, healthCeiling: 69_750, pensionCeiling: 101_400, employeeFlat: 1_230 };

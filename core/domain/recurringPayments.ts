@@ -21,6 +21,8 @@ export interface PaymentNote {
   kind: NoteKind;
   /** Money put aside (a savings plan), not spent. */
   saving: boolean;
+  /** The mail speaks of an agreement (rent, contribution, instalment of a supplier): it runs on without a mail for every payment. */
+  agreed: boolean;
   /** Gmail message id, or the line of the statement. */
   ref: string; account: string; subject: string;
 }
@@ -60,6 +62,10 @@ const RECEIVER = [
 ];
 
 const REFUND = /\b(?:refund(?:ed)?|r[üu]ckerstattung|erstattung|gutschrift|cashback|credit note)\b/i;
+/** A purchase paid in parts: the last part is paid. */
+const PAID_OFF = /(?:payments? (?:are |is )?complete|(?:payment )?plan (?:is |has been )?(?:complete|finished|paid off)|remaining balance:?\s*(?:€|\$|£)?\s*0(?:[.,]00)?(?![\d.,]*[1-9])|vollst[äa]ndig (?:ab)?bezahlt|letzte rate)/i;
+/** What was paid now, when the mail also names the order total: 200 of 999.99 euros were read as 999.99 a month (25 Dec 2026). */
+const PAID_NOW = /(?:amount paid|you paid|paid today|gezahlter betrag|bezahlter betrag|diese rate|this (?:payment|instal+ment)|instal+ment amount|ratenbetrag|monatsrate)[^\d€$£₹\n]{0,20}(?:€|\$|£|₹)?\s?\d/i;
 const FAILED = /(?:payment[^.\n]{0,40}(?:unsuccessful|failed|declined|did(?:n't| not) go through)|(?:couldn't|could not|unable to) (?:process|charge|collect)|zahlung[^.\n]{0,40}(?:fehlgeschlagen|nicht (?:erfolgreich|m[öo]glich|ausgef[üu]hrt))|lastschrift[^.\n]{0,40}(?:zur[üu]ckgegeben|nicht eingel[öo]st))/i;
 const CANCELLED = /(?:k[üu]ndigungsbest[äa]tigung|best[äa]tigen (?:dir |ihnen |hiermit )?(?:die|deine|ihre) k[üu]ndigung|cancell?ation (?:is )?confirm|(?:subscription|membership|contract|plan|abo(?:nnement)?|mitgliedschaft|vertrag)[^.\n]{0,30}\b(?:has been|was|is now|have been|wurde|ist)\b[^.\n]{0,25}\b(?:cancell?ed|ended|gek[üu]ndigt|beendet)|you(?:'ve| have) cancell?ed)/i;
 const PAID = /(?:payment (?:received|confirmed|successful|receipt|confirmation)|zahlung(?:seingang)?\s(?:\S+\s){0,2}(?:erhalten|best[äa]tigt|eingegangen)|zahlungsbest[äa]tigung|(?:vielen )?dank f[üu]r (?:ihre|deine) zahlung|thank you for your (?:payment|purchase|subscription)|thanks for (?:subscribing|your payment|your purchase)|(?:wurde|ist|wird)\s[^.\n]{0,60}(?:abgebucht|bezahlt|beglichen|eingezogen)|\breceipt\b|\bquittung\b|\bbeleg\b|your payment of|you(?:'ve| have)? (?:sent|paid)|amount paid|has been (?:debited|charged)|(?:is|was) (?:debited|charged)|\bdebited\b|auto-?debit)/i;
@@ -114,18 +120,25 @@ export const plainMail = (html: string) => html.replace(/<(style|script|head)[\s
 const BANK = /\b(?:bank|sparkasse|hdfc|icici|sbi|kotak|axis|n26|volksbank|comdirect|dkb|ing)\b/i;
 const DEBITED_TO = /\b(?:debited|debit|spent|paid|transferred|abgebucht)\b[^\n]{0,140}?\b(?:towards|to|at|for|an|info:)\s+(?:vpa\s+|your\s+|the\s+)?([A-Za-z][^\n.,|]{2,40}?)(?:\s+(?:on|dated|via|from|ref|has|is|am)\b|[.,|\n]|$)/i;
 
+/** "Aug 27" and "Payments" were taken for the name of a company. */
+const NO_NAME = /^(?:\d|(?:jan|feb|m[äa]r|apr|ma[iy]|jun|jul|aug|sep|okt|oct|nov|de[cz])[a-zäé]*\.?\s+\d|(?:payments?|order|bestellung|invoice|rechnung|receipt|google play order|you|your|us|uns|sie|ihnen|the|our)\b)/i;
+/** The line of a store receipt that names what was bought: "Item Price YouTube Premium (YouTube) €10.99/month". */
+const STORE_ITEM = /\b(?:item|artikel)\s+(?:price|preis)\s+([^\n€$£\d][^\n€$£]{2,58}?)\s*(?:€|\$|£|\d+[.,]\d)/i;
+
 function receiver(from: string, subject: string, text: string): string {
-  const sender = counterpartyName(from, subject);
+  const sender = counterpartyName(from, subject).replace(/\s*\{[^}]*\}?/g, '').trim() || 'Unknown';
   if (BANK.test(from)) {
     const to = DEBITED_TO.exec(text.slice(0, 1_500))?.[1]?.trim();
-    return to && !/^(?:you|account|a\/c|avoid|know|report|block)\b/i.test(to) ? `${sender}: ${to}`.slice(0, 60) : sender;
+    return to && !NO_NAME.test(to) && !/^(?:said|you|account|a\/c|avoid|know|report|block)\b/i.test(to) ? `${sender}: ${to}`.slice(0, 60) : sender;
   }
+  const item = COLLECTORS.test(from) ? STORE_ITEM.exec(text.slice(0, 3_000))?.[1]?.replace(/\s+/g, ' ').trim() : undefined;
+  if (item) return `${sender}: ${item}`.slice(0, 60);
   if (!COLLECTORS.test(from) && !COLLECTOR_NAME.test(sender)) return sender;
   // Stripe and Paddle put the name of the shop in front of their own address.
   if (!COLLECTOR_NAME.test(sender) && !COLLECTORS.test(sender)) return sender;
   for (const part of [subject, text.slice(0, 1_500)]) for (const re of RECEIVER) {
     const name = re.exec(part)?.[1]?.trim();
-    if (name && !COLLECTOR_NAME.test(name) && !/^(?:you|your|us|uns|sie|ihnen|the|our)\b/i.test(name)) return counterpartyName(`"${name}" <x@x>`, name);
+    if (name && !COLLECTOR_NAME.test(name) && !NO_NAME.test(name)) return counterpartyName(`"${name}" <x@x>`, name);
   }
   return sender;
 }
@@ -135,15 +148,16 @@ export function readPaymentMail(mail: PaymentMail): PaymentNote | null {
   const text = `${mail.subject}\n${mail.text}`.slice(0, 12_000);
   const top = `${mail.subject}\n${mail.text.slice(0, 900)}`;
   if (REFUND.test(mail.subject)) return null;
-  const amount = extractAmount(text);
+  const now = PAID_NOW.exec(text);
+  const amount = (now ? extractAmount(text.slice(now.index, now.index + 80)) : null) ?? extractAmount(text);
   const every = statedRhythm(text);
-  const base = { on: mail.on, cents: amount?.cents ?? null, currency: amount?.currency ?? 'EUR', every, saving: SAVING.test(top), ref: mail.id, account: mail.account, subject: mail.subject.slice(0, 120) };
+  const base = { on: mail.on, cents: amount?.cents ?? null, currency: amount?.currency ?? 'EUR', every, saving: SAVING.test(top), agreed: LETTER.test(top) && amountStandsBy(text, AGREED), ref: mail.id, account: mail.account, subject: mail.subject.slice(0, 120) };
   const named = (kind: NoteKind): PaymentNote => {
     let who = receiver(mail.from, mail.subject, mail.text);
     if (base.saving && !/deposit|spar|sip/i.test(who)) who = `${who} savings plan`;
     return { ...base, who, key: counterpartyKey(who), kind };
   };
-  if (CANCELLED.test(top)) return named('cancelled');
+  if (CANCELLED.test(top) || PAID_OFF.test(top)) return named('cancelled');
   if (FAILED.test(top)) return named('failed');
   if (OFFER.test(mail.subject)) return null;
   // The amount may be in the PDF only: a receipt or an invoice by its subject still counts for the rhythm.
@@ -159,7 +173,7 @@ export function paymentsOfStatement(rows: ReadonlyArray<{ date: string; who: str
   return rows.flatMap((r, i) => {
     const on = findDates(r.date)[0]?.date; if (!on) return [];
     const who = receiver(r.who || r.what, r.what, r.what) || r.what.slice(0, 40);
-    return [{ who, key: counterpartyKey(who), on, cents: r.cents, currency: 'EUR', every: null, kind: 'paid' as const, saving: SAVING.test(r.what), ref: `line ${i + 1}`, account: name, subject: r.what.slice(0, 120) }];
+    return [{ who, key: counterpartyKey(who), on, cents: r.cents, currency: 'EUR', every: null, kind: 'paid' as const, saving: SAVING.test(r.what), agreed: false, ref: `line ${i + 1}`, account: name, subject: r.what.slice(0, 120) }];
   });
 }
 
@@ -175,6 +189,8 @@ export interface RecurringPayment {
   before: { cents: number; until: string } | null;
   varies: { from: number; to: number } | null;
   saving: boolean; account: string; refs: string[];
+  /** Another sender that reported the same payments. */
+  also?: string[];
   /** Month (YYYY-MM) -> cents, from the payments that were found. */
   months: Record<string, number>;
 }
@@ -269,12 +285,15 @@ export function recurringPayments(notes: readonly PaymentNote[], today: string):
       const period = PERIODS.find((p) => p.every === s.every)!;
       const state = cancelled && day(cancelled) >= day(last) - 3 ? 'cancelled' : failed && failed >= last ? 'failed'
         : s.basis === 'seen' && day(today) - day(last) > period.days * 1.6 ? 'quiet' : 'running';
+      // One bill that names a rhythm, and then nothing for months: an agreement (electricity) runs on, a subscription would have sent a receipt.
+      const stale = s.basis === 'stated' && period.months > 0 && period.months < 12 && day(today) - day(last) > period.days * 2.5;
+      const byLetter = stale && group.some((n) => n.agreed);
       const months: Record<string, number> = {};
       for (const k of known) months[k.on.slice(0, 7)] = (months[k.on.slice(0, 7)] ?? 0) + k.cents;
       let next = nextDate(last, s.every);
       for (let i = 0; i < 60 && next < today && state === 'running'; i++) next = nextDate(next, s.every);
       items.push({
-        who: group[group.length - 1].who, every: s.every, cents: now, currency: group[0].currency, basis: s.basis, state, times: s.paid.length, first: s.paid[0].on, last, next,
+        who: group[group.length - 1].who, every: s.every, cents: now, currency: group[0].currency, basis: byLetter ? 'named' : s.basis, state: stale && !byLetter && state === 'running' ? 'quiet' : state, times: s.paid.length, first: s.paid[0].on, last, next,
         before: kinds === 2 && other ? { cents: other.cents, until: other.on } : null,
         varies: kinds > 2 ? { from: Math.min(...known.map((k) => k.cents)), to: Math.max(...known.map((k) => k.cents)) } : null,
         saving: group.some((n) => n.saving), account: group[group.length - 1].account, refs: lastPaid.refs.slice(-2), months,
@@ -283,6 +302,14 @@ export function recurringPayments(notes: readonly PaymentNote[], today: string):
   }
   // One receiver with a plan in two currencies is one plan: the price list next to it is no second payment.
   for (const i of items) if (i.basis === 'stated' && items.some((o) => o !== i && counterpartyKey(o.who) === counterpartyKey(i.who) && o.currency !== i.currency && (o.basis === 'seen' || o.basis === 'stated') && (o.last > i.last || (o.last === i.last && o.currency === 'EUR')))) i.basis = 'maybe';
+  // The shop and the service that collects both write: PayPal says "Google", Google says "YouTube". Same amount, same rhythm, same days = one payment.
+  for (let i = 0; i < items.length; i++) for (let j = items.length - 1; j > i; j--) {
+    const [a, b] = [items[i], items[j]];
+    if (a.cents === null || a.cents !== b.cents || a.currency !== b.currency || a.every !== b.every || Math.abs(day(a.last) - day(b.last)) > 4 || counterpartyKey(a.who) === counterpartyKey(b.who) && a.account === b.account) continue;
+    if (a.times < b.times) items[i] = b;
+    items[i].also = [...(items[i].also ?? []), a.times < b.times ? a.who : b.who];
+    items.splice(j, 1);
+  }
   items.sort((a, b) => (b.cents ?? 0) * PER_MONTH[b.every] - (a.cents ?? 0) * PER_MONTH[a.every] || a.who.localeCompare(b.who));
   const sums = new Map<string, { exact: number; items: number; named: number }>();
   for (const i of items) if (i.state === 'running' && i.basis !== 'maybe' && !i.saving && i.cents !== null) {
@@ -303,7 +330,7 @@ export function recurringText(result: RecurringResult, options: { source: string
     i.state === 'running' ? `last ${i.last}, next about ${i.next}` : `last ${i.last}`,
     i.basis === 'named' ? 'named in a letter' : i.basis === 'stated' ? 'the bill or receipt names the rhythm' : `${i.times} payments found since ${i.first}`,
     ...(i.before ? [`before: ${money(i.before.cents, i.currency)} until ${i.before.until}`] : []),
-    ...(i.saving ? ['savings, not in the total'] : []), ...(options.severalAccounts ? [i.account] : []), `source ${i.refs.join(', ')}`,
+    ...(i.also ? [`also reported by ${i.also.join(', ')}`] : []), ...(i.saving ? ['savings, not in the total'] : []), ...(options.severalAccounts ? [i.account] : []), `source ${i.refs.join(', ')}`,
   ].join(' | ');
   const part = (title: string, rows: RecurringPayment[]) => (rows.length ? [`\n${title}`, ...rows.map((r) => `- ${line(r)}`)] : []);
   const { items } = result;
@@ -315,7 +342,7 @@ export function recurringText(result: RecurringResult, options: { source: string
     ...part('MAYBE (too little to be sure: say so)', items.filter((i) => i.state === 'running' && i.basis === 'maybe')),
     ...part('LAST PAYMENT FAILED', items.filter((i) => i.state === 'failed')),
     ...part('QUIET (a payment should have come and was not found: ended, or without a mail)', items.filter((i) => i.state === 'quiet')),
-    ...part('CANCELLED', items.filter((i) => i.state === 'cancelled')),
+    ...part('CANCELLED OR PAID OFF', items.filter((i) => i.state === 'cancelled')),
     ...(items.length ? [] : ['\nNo payment that repeats was found.']),
     ...(result.totals.length ? [`\nTOTAL of RUNNING: ${result.totals.map((t) => `${money(t.perMonth, t.currency)} a month (${money(t.perYear, t.currency)} a year, ${t.items} payments; yearly ones spread over twelve months)${t.withNamed !== t.perMonth ? `, with those named in a letter ${money(t.withNamed, t.currency)} a month` : ''}`).join('; ')}.`] : []),
   ];

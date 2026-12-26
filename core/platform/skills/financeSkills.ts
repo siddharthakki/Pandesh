@@ -22,8 +22,8 @@ export const FINANCE_SKILLS: readonly SkillText[] = [
       + '4. Everything for the job together in ONE "work_costs" call: it takes one way, not the round trip, and only what is above the flat amount counts. If it stays below, say so.\n'
       + '5. What it brings: "deduction_worth", never deduction × top rate.\n'
       + '6. Answer as a table: item, amount, counted, rule, proof, open question. Mark every estimate.\n'
-      + '7. The deadline only from "figures" (topic "filing deadline"), never from memory; none for that year: say so. Offer a reminder.\n'
-      + 'Nothing is filed and no receipt invented. Self-employment, foreign income, inheritance or a house sale: say what a tax adviser or Lohnsteuerhilfeverein must check.',
+      + '7. The deadline only from "filing_deadline" with the tax year, never from memory. Offer a reminder.\n'
+      + 'Nothing is filed and no receipt invented. Self-employment, foreign income, inheritance or a house sale: say what a tax adviser must check (a Lohnsteuerhilfeverein may not help with self-employment). A rule that no tool result shows is left out, not remembered.',
   },
   {
     id: 'tax-assessment-check', name: 'Check a tax assessment',

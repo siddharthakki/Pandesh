@@ -259,6 +259,18 @@ export function localEngineName(s: ModelSnapshot | null): string {
   return engineId === 'ollama' ? 'Ollama' : engineId;
 }
 
+/**
+ * A model's name as people say it: "llama-swap#strata-qwen4-35b-a3b-iq3xxs" -> "Qwen4 35B". The full name stays in the tooltip and in Settings.
+ * A name this does not understand is shown as it is.
+ */
+export function shortModelName(ref: string): string {
+  const name = ref.split('#').pop()!.split('/').pop()!.replace(/^strata-/i, '');
+  const size = /(?:^|[-:_])(\d+(?:\.\d+)?)b(?=$|[-:_])/i.exec(name);
+  if (!size) return name.length > 28 ? `${name.slice(0, 27)}…` : name;
+  const family = name.slice(0, size.index).split(':')[0].replace(/[-_]+/g, ' ').trim();
+  return `${family.replace(/\b[a-z]/g, (c) => c.toUpperCase())} ${size[1]}B`.trim();
+}
+
 export function modelLabel(s: ModelSnapshot | null): string {
   if (!s) return 'model not chosen';
   if (s.modelIsAuto) {

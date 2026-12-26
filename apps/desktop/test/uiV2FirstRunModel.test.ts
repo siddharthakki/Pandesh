@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { commandOf, findingRows, type SetupFinding, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterQuery, initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, modelOffers, nextStep, noEngineHelp, prevStep,  readyRows, shouldShowWizard, speedNote, type SetupReadiness,
+import { commandOf, findingRows, type SetupFinding, canDownloadStarter, connectNotice, connectableEngines, downloadActions, downloadText, firstTaskGoal, judgeFirstTask, starterQuery, initialStep, PRIVACY_POINTS, STEPS, canFinish, engineSummaries, modelOffers, nextStep, noEngineHelp, prevStep,  readyRows, shouldShowWizard, lookAgainFirst, speedNote, type SetupReadiness,
   DEFERRED_PERMISSIONS_NOTE, micCheckResultText, voiceCheckLine, type MicCheckState } from '../renderer-v2/src/firstRunModel';
 import { engineRoute, scanRows } from '../renderer-v2/src/firstrun/unboxingModel';
 
@@ -21,6 +21,8 @@ describe('first-run wizard model', () => {
     const usable = base({ model: { selected: 'qwen3:4b', usable: true, auto: false } });
     expect(shouldShowWizard(null, null, true)).toBe(false);
     expect(shouldShowWizard(base(), '2026-12-14T00:00:00Z', false)).toBe(true);
+    expect(shouldShowWizard(base({ usableModels: [{ ref: 'a', engine: 'ollama', engineLabel: 'Ollama', model: 'a' }] }), '2026-12-14T00:00:00Z', false)).toBe(false); // the chosen one is not up yet, others are
+    expect([lookAgainFirst('2026-12-14T00:00:00Z', false), lookAgainFirst(null, false), lookAgainFirst(null, true)]).toEqual([true, true, false]);
     expect(shouldShowWizard(usable, null, true)).toBe(true); // new profile
     expect(shouldShowWizard(usable, null, false)).toBe(false); // existing, working, no record yet
     expect(shouldShowWizard(usable, '2026-12-14T00:00:00Z', true)).toBe(false);
