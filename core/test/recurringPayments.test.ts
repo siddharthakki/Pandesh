@@ -1,3 +1,6 @@
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { nextDate, plainMail, readPaymentMail, recurringPayments, recurringText, rhythmOf, statedRhythm, type PaymentNote } from '../domain/recurringPayments';
 import { extractAmount } from '../domain/obligationExtraction';
@@ -86,6 +89,34 @@ describe('what repeats is worked out from dates and amounts', () => {
     expect(recurringPayments(notes, TODAY)).toMatchObject({ items: [{ basis: 'maybe', every: 'month' }], totals: [] });
   });
 
+  // Seen on the owner's real mail on 25 Dec 2026, retold with made-up names.
+  it('takes the part that was paid, not the order total, and ends with the last part', () => {
+    const part = (on: string) => mail('Shop <pay@shop.example>', 'Payment for your product was successfully processed', 'Payment plan summary Order total 999,99 € Amount paid 200,00 €', on);
+    const plan = [part('2026-09-08'), part('2026-10-07'), part('2026-11-08'), part('2026-12-07')];
+    expect(recurringPayments(read(...plan), TODAY).items[0]).toMatchObject({ cents: 20000, state: 'running' });
+    const { items, totals } = recurringPayments(read(...plan, mail('Shop <pay@shop.example>', 'Payments complete for your order', 'Order total 999,99 € Remaining balance 0,00 €', '2026-12-07')), TODAY);
+    expect(items[0].state).toBe('cancelled'); expect(totals).toEqual([]);
+  });
+
+  it('never takes a date for a company, and names what the store sold', () => {
+    const store = months(8, 12).map((m) => mail('Google Play <googleplay-noreply@google.com>', `Your Google Play Order Receipt from Aug 27, 2026`, 'Order number 1 Item Price Video Premium (Video) €10.99/month Total €10.99/month', `${m}-27`));
+    const { items } = recurringPayments(read(...store), TODAY);
+    expect(items).toHaveLength(1);
+    expect(items[0].who).toMatch(/Video Premium/);
+  });
+
+  it('counts a payment once when the shop and the collecting service both write', () => {
+    const notes = read(...months(8, 12).flatMap((m) => [mail('PayPal <service@paypal.de>', 'Beleg für Ihre Zahlung an Store Ireland', 'Sie haben 10,99 € an Store Ireland gezahlt', `${m}-10`, 'b@example.com'), mail('Streamly <x@streamly.example>', 'Your receipt', 'Total €10.99', `${m}-11`, 'a@example.com')]));
+    const { items, totals } = recurringPayments(notes, TODAY);
+    expect(items).toHaveLength(1); expect(items[0].also).toHaveLength(1); expect(totals[0].perMonth).toBe(1099);
+  });
+
+  it('a single old receipt does not run for ever, an old supplier agreement is only named', () => {
+    const { items, totals } = recurringPayments(read(mail('Socks <x@socks.example>', 'Your receipt', 'Amount paid €5.99 monthly plan', '2026-04-26'), mail('Power <x@power.example>', 'Ihre Rechnung', 'Ihr neuer Abschlag beträgt 149,45 € monatlich', '2026-04-29')), TODAY);
+    expect(Object.fromEntries(items.map((i) => [i.who, `${i.basis}/${i.state}`]))).toEqual({ Socks: 'stated/quiet', Power: 'named/running' });
+    expect(totals[0]).toMatchObject({ perMonth: 0, withNamed: 14945 });
+  });
+
   it('does not depend on the order the mails arrive in', () => {
     const notes = read(...months(1, 12).map((m, i) => mail('Net <a@net.example>', 'Invoice', `Total €${i < 6 ? 20 : 25}.00`, `${m}-02`)));
     const text = (x: PaymentNote[]) => recurringText(recurringPayments(x, TODAY), { source: 's', coverage: 'c' });
@@ -120,18 +151,30 @@ describe('one list out of every mailbox', () => {
   });
 
   it('reads the mailbox with the same two searches every time', async () => {
-    const asked: string[] = [];
+    const asked: string[] = []; let opened = 0; const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pay-'));
     const msg = (id: string) => ({ id, internalDate: String(Date.parse('2026-12-02')), snippet: '', payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: 'Net <a@net.example>' }, { name: 'Subject', value: 'Invoice' }], body: { data: Buffer.from('Your invoice. Total €20.00 for this month, thank you.').toString('base64url') } } });
     const runGwsFn = async ({ args }: { args: string[] }) => {
       const p = JSON.parse(args[args.indexOf('--params') + 1]);
       if (args.includes('list')) { asked.push(p.q); return { stdout: JSON.stringify({ messages: [{ id: 'x1' }, { id: 'x2' }] }), stderr: '', exitCode: 0 }; }
+      opened++;
       return { stdout: JSON.stringify(msg(p.id)), stderr: '', exitCode: 0 };
     };
-    const r = await readPaymentNotes({}, { binaryPath: 'gws', accessToken: 't', configDir: '.', runGwsFn: runGwsFn as never }, 'a@example.com');
+    const r = await readPaymentNotes({}, { binaryPath: 'gws', accessToken: 't', configDir, runGwsFn: runGwsFn as never }, 'a@example.com');
+    const again = await readPaymentNotes({}, { binaryPath: 'gws', accessToken: 't', configDir, runGwsFn: runGwsFn as never }, 'a@example.com');
+    expect(again.output).toBe(r.output); expect(opened).toBe(2); // every mail is opened once
+    fs.rmSync(configDir, { recursive: true, force: true });
     const body = JSON.parse(r.output) as AccountNotes;
-    expect(asked).toEqual(paymentQueries(13));
+    expect(asked).toEqual([...paymentQueries(13), ...paymentQueries(13)]);
     expect(body).toMatchObject({ read: 2, failed: 0, more: false });
     expect(body.notes).toHaveLength(2);
+  });
+
+  it('opens the PDF of a bill that has no amount in the mail', async () => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pay-'));
+    const runGwsFn = async ({ args }: { args: string[] }) => ({ stdout: JSON.stringify(args.includes('list') ? { messages: [{ id: 'p1' }] } : { id: 'p1', internalDate: String(Date.parse('2026-12-09')), snippet: '', payload: { mimeType: 'multipart/mixed', headers: [{ name: 'From', value: 'Music School <a@school.example>' }, { name: 'Subject', value: 'Rechnung' }], parts: [{ mimeType: 'text/plain', body: { data: Buffer.from('Guten Tag, anbei erhalten Sie die Rechnung als Anlage zu dieser Mail.').toString('base64url') } }, { mimeType: 'application/pdf', filename: 'r.pdf', body: { attachmentId: 'A', size: 9 } }] } }), stderr: '', exitCode: 0 });
+    const r = await readPaymentNotes({}, { binaryPath: 'gws', accessToken: 't', configDir, runGwsFn: runGwsFn as never }, 'a@example.com', async () => 'Unterrichtsgebühr 72,50 € monatlich, fällig am 15.');
+    fs.rmSync(configDir, { recursive: true, force: true });
+    expect((JSON.parse(r.output) as AccountNotes).notes[0]).toMatchObject({ cents: 7250, every: 'month', kind: 'due' });
   });
 });
 

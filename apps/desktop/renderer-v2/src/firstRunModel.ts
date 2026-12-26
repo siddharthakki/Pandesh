@@ -29,11 +29,21 @@ export const STEPS: ReadonlyArray<{ id: StepId; label: string }> = [
   { id: 'pc', label: 'This PC' }, { id: 'engine', label: 'Model engine' }, { id: 'starter', label: 'Get a starter model' }, { id: 'workspace', label: 'Workspace and privacy' }, { id: 'ready', label: 'Ready check' }, { id: 'try', label: 'Try it' },
 ];
 
-/** Opens on start when no usable model is chosen, or a brand-new profile has not done setup. A working existing install is never interrupted. */
+/**
+ * Opens on start for a brand-new profile that has not done setup, and when no model on this PC can answer. A working existing install is
+ * never interrupted: after the restart of 25 Dec 2026 the owner, set up for days, got the setup again because the engine was not up yet in
+ * that second. So with another model there it stays closed, and "nothing there at all" must still hold after SETTLE_MS.
+ */
 export function shouldShowWizard(r: SetupReadiness | null, setupCompletedAt: string | null, isNewProfile: boolean): boolean {
   if (!r) return false;
-  return !r.model.usable || (setupCompletedAt === null && isNewProfile);
+  if (setupCompletedAt === null && isNewProfile) return true;
+  return !r.model.usable && r.usableModels.length === 0;
 }
+
+/** How long engines may take to come up after the start of the PC or of the app. */
+export const SETTLE_MS = [15_000, 30_000, 45_000];
+/** True when the first look may be too early: the setup was done before, only the model does not answer yet. */
+export function lookAgainFirst(setupCompletedAt: string | null, isNewProfile: boolean): boolean { return setupCompletedAt !== null || !isNewProfile; }
 
 /** An existing profile whose model does not work goes straight to the engine step; everyone else starts with This PC. */
 export function initialStep(r: SetupReadiness | null, isNewProfile: boolean): StepId {

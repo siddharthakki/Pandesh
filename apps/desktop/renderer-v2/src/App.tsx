@@ -22,7 +22,7 @@ import { Connections } from './Connections';
 import { Settings } from './Settings';
 import { FirstRun } from './FirstRun';
 import { readConsent } from './firstrun/EasySetup';
-import { initialStep, shouldShowWizard, type SetupReadiness, type StepId } from './firstRunModel';
+import { initialStep, lookAgainFirst, SETTLE_MS, shouldShowWizard, type SetupReadiness, type StepId } from './firstRunModel';
 import { Bots } from './Bots';
 import { Room } from './Room';
 import { StopAll } from './StopAll';
@@ -70,7 +70,15 @@ export function App() {
   useEffect(() => {
     if (snapshot?.coreState !== 'connected' || firstRunChecked.current) return;
     firstRunChecked.current = true;
-    Promise.resolve().then(() => api.getSetupReadiness()).then(({ readiness, setupCompletedAt, isNewProfile }) => { if (shouldShowWizard(readiness, setupCompletedAt, isNewProfile) || readConsent()) setFirstRun({ readiness, step: initialStep(readiness, isNewProfile) }); }).catch(() => undefined);
+    void (async () => {
+      for (const wait of [...SETTLE_MS, 0]) {
+        const { readiness, setupCompletedAt, isNewProfile } = await api.getSetupReadiness();
+        const show = shouldShowWizard(readiness, setupCompletedAt, isNewProfile);
+        if (readConsent() || (show && (!wait || !lookAgainFirst(setupCompletedAt, isNewProfile)))) { setFirstRun({ readiness, step: initialStep(readiness, isNewProfile) }); return; }
+        if (!show) return;
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    })().catch(() => undefined);
   }, [snapshot?.coreState]);
   const [stageWake, setStageWake] = useState<{ id: number } | null>(null);
   const stageOpenRef = useRef(false); stageOpenRef.current = stageOpen;

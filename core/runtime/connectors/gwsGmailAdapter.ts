@@ -963,7 +963,10 @@ export function createGwsGmailExecutor(config: GwsGmailAdapterConfig): Connector
         case 'gmail_collect_documents':
           return await runGmailCollectDocuments(args, deps);
         case 'gmail_recurring_payments':
-          return await readPaymentNotes(args, deps, accountEmail);
+          return await readPaymentNotes(args, deps, accountEmail, async (messageId, a) => {
+            const read = await runGmailReadAttachment({ messageId, attachmentId: a.id, filename: a.filename, mimeType: a.mimeType, maxChars: 12_000 }, deps);
+            try { return read.status === 'succeeded' ? (JSON.parse(read.output) as { extractedText?: string | null }).extractedText ?? null : null; } catch { return null; }
+          });
         case 'gmail_create_draft':
           return await runGmailCreateDraft(args, deps, accountEmail, config.bindings);
         case 'gmail_send_draft':

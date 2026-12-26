@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { filingDeadline } from '../domain/germanMoney';
 import { findFigures } from '../domain/germanFigures';
 import { GERMAN_FIGURES } from '../domain/germanFiguresData';
 import { FINANCE_SKILLS } from '../platform/skills/financeSkills';
@@ -21,7 +22,7 @@ describe('money_calculator', () => {
   });
   it('every sum answers with its needed fields, and says what is missing without them', () => {
     const good: Record<string, Record<string, unknown>> = {
-      figures: { topic: 'home office' }, objection_deadline: { letter_date: '2026-12-01' },
+      figures: { topic: 'home office' }, objection_deadline: { letter_date: '2026-12-01' }, filing_deadline: { year: 2023 },
       income_tax: { taxable_income: 50_000 }, net_pay: { gross: 60_000 }, work_costs: { km_one_way: 23, office_days: 110, home_days: 90, taxable_income: 55_000 }, deduction_worth: { taxable_income: 50_000, deduction: 1_000 }, gains_tax: { profit: 2_000, fund: 'equity_fund' },
       fund_advance: { value_start: 10_000, value_end: 11_000, fund: 'equity_fund' }, loan: { amount: 300_000, interest_percent: 3.6, repayment_percent: 2, years: 10 },
       savings_plan: { monthly: 200, years: 20 }, trade_size: { account: 10_000, risk_percent: 1, entry: 50, stop: 45, target: 65, fee: 1 },
@@ -103,5 +104,15 @@ describe('when it is offered and which method is opened', () => {
   });
   it('the texts carry no yearly figure, and two of them fit in one turn uncut', () => {
     for (const s of [...FINANCE_SKILLS, ...RESEARCH_SKILLS]) { expect(s.body.match(/\d[\d.,]*\s*(?:€|EUR|euros?)\b/i), s.id).toBeNull(); expect(s.body.length, s.id).toBeLessThan(1_490); }
+  });
+});
+
+describe('until when a tax return can be handed in', () => {
+  it.each([[2022, '2026-12-31', '2023-10-02', '2024-07-31'], [2023, '2027-12-31', '2024-09-02', '2025-06-02'], [2024, '2029-01-02', '2025-07-31', '2026-04-30'], [2025, '2029-12-31', '2026-07-31', '2027-03-01'], [2026, '2030-12-31', '2027-08-02', '2028-02-29']])('%i', (year, voluntary, alone, withAdviser) => {
+    expect(filingDeadline(year)).toEqual({ voluntary, alone, withAdviser });
+  });
+  it('says both cases and who may help', () => {
+    const t = moneyAnswer({ what: 'filing_deadline', year: 2023 }, new Date('2026-12-26T10:00:00Z')).text;
+    expect(t).toMatch(/until 2027-12-31 \(still open/); expect(t).toMatch(/2024-09-02 without help \(over\)/); expect(t).toMatch(/may not help anyone with income from self-employment/);
   });
 });

@@ -14,7 +14,7 @@ const OWN_DATA = `api/companionServer api/toolHubRoutes attachments/parakeetEngi
 domain/workshops platform/hostVoicePreference platform/logRotation platform/renameRetry platform/repo/graphStore platform/skills/practiceSkill platform/skills/skillAdmin
 platform/skills/skillCatalog platform/skills/skillExam platform/skills/skillWorkflow runtime/academy runtime/academyExerciseKit runtime/academyPractice
 runtime/academyPracticeRunner runtime/aiRadar runtime/bots/botStore runtime/bots/hermesBotRuntime runtime/browserInspection runtime/browserCapability runtime/browserSession
-runtime/companionVault runtime/confinedRunner runtime/executor runtime/fileWriteStyle runtime/freeModelRegistryService runtime/fusion runtime/intelligenceScout
+runtime/companionVault runtime/confinedRunner runtime/connectors/gmailPayments runtime/executor runtime/fileWriteStyle runtime/freeModelRegistryService runtime/fusion runtime/intelligenceScout
 runtime/jugaad/households runtime/jugaad/uploads runtime/kandev/devStories runtime/kandev/pandaBridge runtime/kandev/storyAcceptance runtime/kandev/workerProfile
 runtime/kandev/workspaceSweep runtime/launchLedger runtime/mail/outlookConnector runtime/missionList runtime/multiverse runtime/officeCom runtime/personalApps
 runtime/pageContrast runtime/pageMoments runtime/pictures/comfyMask runtime/pictures/findThing runtime/portManager runtime/processOwnership runtime/proofVision runtime/setup/connectEngine

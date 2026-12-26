@@ -29,7 +29,7 @@ import { useComposerControls } from './ComposerControls';
 import { AttachmentChips, useAttachments } from './Attachments';
 import { canSend, goalFor } from './attachmentModel';
 import { useFolderControl } from './FolderControl';
-import { AUTO_MODEL, isLoadFailure, LOAD_FAILURE, localEngineName, modelLabel as describeModel, modelMenu } from './composerModel';
+import { AUTO_MODEL, isLoadFailure, LOAD_FAILURE, localEngineName, modelLabel as describeModel, modelMenu, shortModelName } from './composerModel';
 import { useDialogFocus } from './dialogFocus';
 import { replyToAnnounce } from './announce';
 import { approvalBelongsHere, cardGoneNotice, carryAcross, coreStateLine, endsVisibleTurn, notSentNotice, restoreAfterFailedSend, visibleIn, type Scoped } from './chatModel';
@@ -703,7 +703,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     <div className="route-wrap">
       <button type="button" ref={routeBtn} className="route-btn" aria-expanded={routeOpen} aria-haspopup="dialog" title={snapshot?.modelServerReachable === false ? `${routeLabel}: the model server is not answering` : `${routeLabel}: model and how this chat is routed`} onClick={() => setRouteOpen(!routeOpen)}>
         <span className="dot" style={{ width: 6, height: 6, background: snapshot?.modelServerReachable === false ? 'var(--danger)' : 'var(--pulse)' }} aria-hidden="true" />
-        <span>{routeLabel}</span>
+        <span>{snapshot?.model && !snapshot.modelIsAuto ? `${isLocal ? 'Local' : 'Cloud'} · ${shortModelName(snapshot.model)}` : routeLabel}</span>
       </button>
       {routeOpen && (
         <div ref={routePanel} className="popover route-pop" role="dialog" aria-label="How this chat is routed">

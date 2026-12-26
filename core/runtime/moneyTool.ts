@@ -8,13 +8,13 @@ import * as path from 'node:path';
 import { figureTopics, findFigures, type OfficialFigure } from '../domain/germanFigures';
 import { FIGURES_READ_ON } from '../domain/germanFiguresData';
 import {
-  deductionWorth, FUND_FREE_PERCENT, fundAdvance, gainsTax, incomeTax, loan, MoneyInputError, netPay, objectionDeadline, savingsPlan, TAX_YEARS, tradeSize, workCosts, yearNote,
+  deductionWorth, filingDeadline, FUND_FREE_PERCENT, fundAdvance, gainsTax, incomeTax, loan, MoneyInputError, netPay, objectionDeadline, savingsPlan, TAX_YEARS, tradeSize, workCosts, yearNote,
   type FundKind,
 } from '../domain/germanMoney';
 import { scanStatement } from '../domain/taxStatement';
 import { paymentsOfStatement, recurringPayments, recurringText } from '../domain/recurringPayments';
 
-export const MONEY_SUMS = ['figures', 'income_tax', 'net_pay', 'work_costs', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size', 'objection_deadline', 'bank_statement', 'recurring_payments'] as const;
+export const MONEY_SUMS = ['figures', 'income_tax', 'net_pay', 'work_costs', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size', 'objection_deadline', 'filing_deadline', 'bank_statement', 'recurring_payments'] as const;
 type Sum = (typeof MONEY_SUMS)[number];
 
 /** The fields each sum needs, in the words of the refusal. */
@@ -30,6 +30,7 @@ const NEEDS: Record<Sum, string> = {
   savings_plan: 'monthly, years (optional: amount as the start, return_percent, cost_percent, inflation_percent)',
   trade_size: 'account, risk_percent, entry, stop (optional: target, fee, spread_percent, max_part_percent)',
   objection_deadline: 'letter_date',
+  filing_deadline: 'year (the tax year of the return)',
   bank_statement: 'file',
   recurring_payments: 'file (optional: month_table)',
 };
@@ -166,6 +167,16 @@ export function moneyAnswer(args: Record<string, unknown>, today: Date = new Dat
     case 'objection_deadline': {
       const r = objectionDeadline(String(args.letter_date ?? '')); const left = Math.ceil((Date.parse(r.lastDay) - Date.parse(today.toISOString().slice(0, 10))) / 86_400_000);
       return { text: `Letter of ${String(args.letter_date)}: it counts as received on ${r.arrives}, the last day to object is ${r.lastDay} (${left >= 0 ? `${left} days left` : `${-left} days ago: too late, unless there is a special reason (section 110 AO)`}).\nRule: sections 108, 122 and 355 AO. The notice in the letter itself decides; the objection must be THERE on that day.`, details: { ...r, daysLeft: left } };
+    }
+    case 'filing_deadline': {
+      const year = must('year'); const d = filingDeadline(year); const now = today.toISOString().slice(0, 10); const left = (day: string) => (day >= now ? `still open, ${Math.ceil((Date.parse(day) - Date.parse(now)) / 86_400_000)} days` : 'over');
+      return { text: [
+        `Income tax return for ${year}:`,
+        `- Need not file (most employees in tax class I or IV with one job; the name for it is Antragsveranlagung, a voluntary return): until ${d.voluntary} (${left(d.voluntary)}). No fee for being late within that time.`,
+        `- Must file (for example tax classes III and V, two jobs at once, more than 410 EUR of wage replacement such as Elterngeld or Kurzarbeitergeld, other income above 410 EUR, or the tax office asked): until ${d.alone} without help (${left(d.alone)}), until ${d.withAdviser} with a tax adviser or Lohnsteuerhilfeverein (${left(d.withAdviser)}). If over: file soon, a surcharge is possible.`,
+        'Which one applies is not known here: say both and ask. A Lohnsteuerhilfeverein helps employees and pensioners; it may not help anyone with income from self-employment or a business (section 4 (3) StBerG).',
+        'Law: section 46 (2) EStG, sections 149 and 169 AO, article 97 section 36 EGAO. Say nothing about late fees or exceptions beyond these lines.',
+      ].join('\n'), details: { ...d } };
     }
     case 'bank_statement': case 'recurring_payments': throw new MoneyInputError(`file is missing. ${what} needs: file${what === 'recurring_payments' ? ' (the CSV export of the bank). Without one, gmail_recurring_payments reads the mails' : ''}`);
     case 'trade_size': {

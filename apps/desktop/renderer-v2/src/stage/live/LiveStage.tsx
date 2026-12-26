@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { VOICE_LABELS, VoiceToggle, keepListeningLabel } from '../../composer';
 import { api, errorText, onDesktopEvent, type Snapshot } from '../../bridge';
 import { pendingDecision } from '../../Chat';
-import { modelLabel } from '../../composerModel';
+import { modelLabel, shortModelName } from '../../composerModel';
 import { runFor, useRuns } from '../../runStore';
 import { useVoice } from '../../voice';
 import type { Overview } from '../../Board';
@@ -602,7 +602,7 @@ export function LiveStage({ snapshot, refresh, overview, wakeTurn, onGo, onOpen,
     }).catch(() => setHistory([]));
   };
   useEffect(loadHistory, [historyFor, run?.outcome, snapshot?.running]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { d({ type: 'model', label: modelLabel(snapshot) }); }, [snapshot?.model, snapshot?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { d({ type: 'model', label: snapshot?.model && !snapshot.modelIsAuto ? shortModelName(snapshot.model) : modelLabel(snapshot) }); }, [snapshot?.model, snapshot?.provider]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Open: awake. Space to talk; Esc closes (Stage). Leaving stops speech and listening.
   useEffect(() => {

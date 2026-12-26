@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   AUTO_MODEL, EXPIRY_CHOICES, STILL_ASKS_NOTE, WORKSPACE_PERMISSION_CATEGORIES,
-  cloudAvailability, cloudConfirmation, grantProblem, grantRows, isCloudValue, modelLabel, modelMenu, permissionChip, permissionStatus, type PermissionState,
+  cloudAvailability, cloudConfirmation, grantProblem, grantRows, isCloudValue, modelLabel, shortModelName, modelMenu, permissionChip, permissionStatus, type PermissionState,
 } from '../renderer-v2/src/composerModel';
 import { AUTHORIZATION_CATEGORIES, MAX_AUTHORIZATION_MINUTES, alwaysEscalateReason } from '../../../core/domain/permissionModes';
 import { AUTO_MODEL as HOST_AUTO_MODEL } from '../src/host/desktopSession';
@@ -186,4 +186,8 @@ describe('Auto window control needs the test window title (Build 290)', () => {
     expect(grantProblem(['desktop_test_window'], 60, 'PandeshTest Notepad')).toBeNull();
     expect(grantProblem(['web_search'], 60)).toBeNull();
   });
+});
+
+describe('a model is named as people say it', () => {
+  it.each([['llama-swap#strata-qwen4-35b-a3b-iq3xxs', 'Qwen4 35B'], ['gemma4:26b', 'Gemma4 26B'], ['qwen3.8:27b-mtp-q4_K_M', 'Qwen3.8 27B'], ['gpt-oss:20b', 'Gpt Oss 20B'], ['claude-opus', 'claude-opus'], ['openrouter/some-very-long-name-without-any-size-at-all', 'some-very-long-name-without…']])('%s', (ref, name) => { expect(shortModelName(ref)).toBe(name); });
 });
