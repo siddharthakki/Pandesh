@@ -841,6 +841,15 @@ export async function nextStrongerLocalModel(
  * The same step failed twice and never worked, for a reason the model could have avoided: not the form of the call (that has its own
  * repair), not a permission, not something this PC lacks. Only when nothing was done yet, so another model repeats nothing.
  */
+/**
+ * The calls that count for stepFailedTwice. A look-up that failed while others brought the answer is a missing extra, not a failed request, and another
+ * model gets the same error from it. 26 December 2026: the right answer about a booking stood there after 35 s; only the file would not open. Two more
+ * models were loaded, said the same again, and it ended with "This request is not done".
+ */
+export function callsThatDecide<T extends { tool: string; status: string }>(calls: readonly T[], isLookup: (tool: string) => boolean, answered: boolean): T[] {
+  const foundSomething = answered && calls.some((c) => c.status === 'completed' && isLookup(c.tool) && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|navigate_to)$/.test(c.tool));
+  return foundSomething ? calls.filter((c) => c.status === 'completed' || !isLookup(c.tool)) : [...calls];
+}
 export function stepFailedTwice(calls: ReadonlyArray<{ tool: string; status: string; text: string }>): boolean {
   if (calls.some((c) => c.status === 'completed' && isConsequentialTool(c.tool) && !/^(?:update_task_outcome|update_plan|request_tools)$/.test(c.tool))) return false;
   const count = new Map<string, number>();

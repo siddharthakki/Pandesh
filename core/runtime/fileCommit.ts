@@ -422,6 +422,25 @@ export const asksToUndo = (requestText: string): boolean => ASKS_UNDO.test(reque
  * turn only when the person asks for an undo, and then only of the latest turn that changed something. `reached` is what an earlier call of
  * this turn already went back to: a second call without an id never goes on to the turn before that.
  */
+const BARE_UNDO = /^(?:(?:no|nein|oh|ok(?:ay)?|please|bitte|bro|sorry|hey)[\s,!.]+)*(?:(?:undo|revert|roll\s*back|reverse)(?:\s+(?:that|this|it|them|all|everything|all\s+of\s+(?:it|that|them)|the\s+last\s+(?:step|change|changes|thing)|please))*|(?:take|put)\s+(?:that|it|them|everything)\s+back|(?:mach\w*\s+)?(?:das|es|alles)\s+(?:bitte\s+)?(?:wieder\s+)?rückgängig(?:\s+machen)?|rückgängig(?:\s+machen)?)(?:\s*,?\s*please|\s+bitte)?[\s.!]*$/i;
+/** "Undo that" with nothing named: the whole last step is meant, not one file of it. */
+export const undoesTheWholeStep = (text: string): boolean => BARE_UNDO.test(String(text ?? '').trim());
+
+/** Every file of the turn that is undone, newest first; what could not be put back is said beside it. */
+export function undoWholeTurn(input: Parameters<typeof undoForModel>[0]): ReturnType<typeof undoForModel> {
+  const first = undoForModel(input); if (!first.turn) return first;
+  const done = first.ok ? [first] : []; const kept = first.ok ? [] : [first]; const turn = first.turn;
+  // Every file of the turn, also one that cannot be put back (changed since): it is refused with its reason, not passed over in silence.
+  const seen = new Set([first.path ? path.resolve(first.path).toLowerCase() : '']);
+  for (const r of receiptsWhere(input.dataDir, (o) => o.attemptId === turn)) {
+    const file = path.resolve(r.to).toLowerCase(); if (seen.has(file) || r.status !== 'active') continue;
+    seen.add(file); const u = undoTurnFile(turn, r.id, input.dataDir); (u.ok ? done : kept).push({ ...u, turn });
+  }
+  if (done.length + kept.length === 1) return first;
+  const words = (r: { message: string }) => r.message.replace(/ Of the same turn can also be undone:.*$/, '');
+  return { ...(done[0] ?? first), ok: done.length > 0, turn: first.turn, message: [`${done.length} of ${done.length + kept.length} changes of that turn were undone.`, ...done.map((r) => `- ${words(r)}`), ...kept.map((r) => `- NOT UNDONE ${r.path ?? ''}: ${words(r)}`)].join('\n') };
+}
+
 export function undoForModel(input: { dataDir: string; attemptId: string; conversationId: string | null; requestText: string; undoId?: string | null; reached?: string | null }): TurnUndo & { turn?: string } {
   const { dataDir, conversationId } = input; const chat = (id: string | null) => (id || null) === (conversationId || null);
   const run = (turn: string, id: string) => {

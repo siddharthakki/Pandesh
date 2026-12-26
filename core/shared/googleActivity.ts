@@ -18,7 +18,8 @@ export function senderName(from: string): string {
 }
 
 function parse(output: string): Record<string, unknown> | null {
-  try { const v = JSON.parse(output); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
+  // With several accounts a "Google account: <label>" line stands in front.
+  try { const v = JSON.parse(output.replace(/^Google account: [^\n]*\n/, '')); return v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : null; } catch { return null; }
 }
 
 export function googleActivity(toolName: string, output: string): ToolActivity | undefined {
@@ -48,7 +49,7 @@ export function googleActivity(toolName: string, output: string): ToolActivity |
   }
   if (toolName === 'calendar_list_events') {
     const events = Array.isArray(o.events) ? o.events as Array<Record<string, unknown>> : [];
-    const items = events.map((e) => ({ title: str(e.summary) || '(no title)', meta: str(e.when), ...(str(e.id) ? { ref: { kind: 'event' as const, id: str(e.id), ...(str(e.htmlLink) ? { link: str(e.htmlLink) } : {}) } } : {}) }));
+    const items = events.map((e) => ({ title: str(e.title) || str(e.summary) || '(no title)', meta: str(e.when), ...(str(e.id) ? { ref: { kind: 'event' as const, id: str(e.id), ...(str(e.htmlLink) ? { link: str(e.htmlLink) } : {}) } } : {}) }));
     return { kind: 'tool', title: events.length === 1 ? '1 event' : `${events.length} events`, excerpt: items.slice(0, 3).map((i) => `${i.title}${i.meta ? ` (${i.meta})` : ''}`).join(' · ') || 'Nothing on the calendar in that range.', ...(items.length ? { items } : {}) };
   }
   // Build 284: Drive search results reach the Stage (before: no activity at all). Each file keeps its id and Google link.

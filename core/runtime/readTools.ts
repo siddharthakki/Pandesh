@@ -15,7 +15,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   'list_network_drives', 'list_system_drives', 'desktop_screenshot', 'desktop_windows_list', 'operate_read', 'operate_browser_read', 'browser_read', 'inspect_page',
   'ollama_list_models', 'comfyui_status', 'image_list_checkpoints', 'workshop_status',
   // the web
-  'money_calculator', 'web_research', 'governed_research', 'agent_reach', 'get_weather', 'get_city_time', 'github_read_issue',
+  'money_calculator', 'web_research', 'governed_research', 'agent_reach', 'get_weather', 'get_route', 'get_city_time', 'github_read_issue',
   // mail, calendar, drive, chats
   'gmail_search', 'gmail_read_thread', 'gmail_read_attachment', 'gmail_show_attachment', 'gmail_analyze_inbox', 'gmail_collect_documents', 'gmail_recurring_payments', 'gmail_task_status', 'calendar_list_events', 'calendar_check_availability',
   'drive_search', 'drive_read_file', 'google_tasks_list', 'whatsapp_list_conversations',

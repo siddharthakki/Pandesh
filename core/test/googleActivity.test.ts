@@ -19,6 +19,8 @@ describe('Build 271: Google results as Stage activity', () => {
     expect(s).toMatchObject({ title: 'Mail: 1 of 7 shown', excerpt: 'Please find attached', items: [{ title: 'Invoice', meta: 'Acme · Fri 09:12' }] });
     const c = googleActivity('calendar_list_events', JSON.stringify({ events: [{ summary: 'Dentist', when: 'Mon 10:00–10:30' }], count: 1 }))!;
     expect(c).toMatchObject({ title: '1 event', items: [{ title: 'Dentist', meta: 'Mon 10:00–10:30' }] });
+    // The calendar tool itself says "title"; with several accounts the name of the account stands in front.
+    expect(googleActivity('calendar_list_events', `Google account: Home (me@example.com)\n${JSON.stringify({ events: [{ title: 'Dentist', when: 'Mon 10:00–10:30' }] })}`)).toMatchObject({ items: [{ title: 'Dentist' }] });
     expect(googleActivity('gmail_send_draft', '{"ok":true}')).toBeUndefined();
     expect(googleActivity('gmail_search', 'not json')).toBeUndefined();
   });

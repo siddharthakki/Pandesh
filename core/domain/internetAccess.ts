@@ -17,7 +17,7 @@ export type InternetAccess = 'on' | 'off';
 
 /** Tools that always go online, besides the network tools every agent scope knows (agents.ts). */
 export const ALWAYS_ONLINE_TOOLS: ReadonlySet<string> = new Set([
-  'agent_reach', 'download_file', 'media_download', 'software_update', 'pc_install_utility', 'provider_readiness',
+  'agent_reach', 'get_route', 'download_file', 'media_download', 'software_update', 'pc_install_utility', 'provider_readiness',
   'drive_search', 'drive_read_file', 'google_tasks_list', 'google_tasks_create', 'google_tasks_complete',
   'github_read_issue', 'github_comment_on_issue', 'jugaad_send',
   'whatsapp_draft_message', 'whatsapp_list_conversations', 'whatsapp_send_message',

@@ -189,8 +189,9 @@ export const LEFT_EVENT = 'left_this_pc';
 /** What the specialists this turn called sent, and (with `conversationId`) what earlier turns of the chat did. */
 export function leftBefore(db: CoreDatabase, attemptId: string, conversationId: string | null | undefined): LeftThisPc[] {
   try {
-    const rows = db.all<{ metadata: string }>(`SELECT e.metadata AS metadata FROM runtime_events e JOIN attempts a ON a.id = e.entityId JOIN requests r ON r.id = a.requestId
-      WHERE e.domain = 'attempt' AND e.eventType = ? AND (r.id IN (SELECT childRequestId FROM agent_handoffs WHERE parentAttemptId = ?) OR r.conversationId = ?)`, [LEFT_EVENT, attemptId, conversationId ?? '']);
+    // From the chat to its events: the other way round every event ever recorded was read at the end of each answer (313 ms, 2 s when cold).
+    const rows = db.all<{ metadata: string }>(`SELECT e.metadata AS metadata FROM runtime_events e WHERE e.domain = 'attempt' AND e.eventType = ? AND e.entityId IN (SELECT id FROM attempts WHERE requestId IN
+      (SELECT childRequestId FROM agent_handoffs WHERE parentAttemptId = ? UNION SELECT id FROM requests WHERE conversationId = ?))`, [LEFT_EVENT, attemptId, conversationId ?? '']);
     return rows.flatMap((r) => { try { return (JSON.parse(r.metadata) as { left?: LeftThisPc[] }).left ?? []; } catch { return []; } });
   } catch { return []; }
 }

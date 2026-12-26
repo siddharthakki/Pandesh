@@ -3,6 +3,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { recordReceipt, undoReceipt } from '../runtime/undoReceipts';
+import { undoesTheWholeStep, undoForModel, undoWholeTurn } from '../runtime/fileCommit';
 
 let root: string;
 let data: string;
@@ -16,6 +17,24 @@ afterEach(() => { fs.rmSync(root, { recursive: true, force: true }); });
 const w = (...p: string[]) => path.join(root, 'work', ...p);
 const rec = (kind: 'created' | 'copied' | 'moved', to: string, from?: string) => recordReceipt(data, { attemptId: 'a1', conversationId: CONV, kind, to, from })!;
 
+describe('"undo that" after a turn that moved several files', () => {
+  const later = (requestText: string) => ({ dataDir: data, attemptId: 'a2', conversationId: CONV, requestText });
+  const three = () => { fs.mkdirSync(w('bills')); for (const n of ['1.txt', '2.txt', '3.txt']) { fs.writeFileSync(w('bills', n), n); rec('moved', w('bills', n), w(n)); } };
+  it('puts all of them back, and says it', () => {
+    three(); const r = undoWholeTurn(later('undo that'));
+    expect(r.ok).toBe(true); expect(r.message).toMatch(/^3 of 3 changes/); for (const n of ['1.txt', '2.txt', '3.txt']) { expect(fs.existsSync(w(n)), n).toBe(true); expect(fs.existsSync(w('bills', n)), n).toBe(false); }
+  });
+  it('a file that was changed since stays, and is named', () => {
+    three(); fs.writeFileSync(w('bills', '2.txt'), 'changed by the person'); const r = undoWholeTurn(later('undo that'));
+    expect(r.message).toMatch(/^2 of 3 changes/); expect(r.message).toMatch(/NOT UNDONE .*2\.txt/); expect(fs.readFileSync(w('bills', '2.txt'), 'utf8')).toBe('changed by the person'); expect(fs.existsSync(w('1.txt'))).toBe(true);
+  });
+  it('one that names a file undoes one', () => {
+    for (const all of ['undo that', 'Undo it please', 'no, undo everything', 'Mach das rückgängig', 'put them back']) expect(undoesTheWholeStep(all), all).toBe(true);
+    for (const one of ['undo the move of 2.txt', 'undo the last two', 'how do I undo in Word?', 'undo that but keep the first']) expect(undoesTheWholeStep(one), one).toBe(false);
+    three(); expect(undoForModel(later('undo the last one')).ok).toBe(true); expect(fs.readdirSync(w('bills'))).toHaveLength(2);
+    expect(undoWholeTurn({ ...later('undo that'), conversationId: 'another chat' }).ok).toBe(false);
+  });
+});
 describe('undo receipts', () => {
   it('create -> undo removes the new file', () => {
     fs.writeFileSync(w('notes.md'), 'hello');

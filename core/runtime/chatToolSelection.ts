@@ -25,6 +25,7 @@ export interface ToolGroup {
   pattern: RegExp;
 }
 
+import { THE_WAY } from './dayQuestion';
 import { onWorkbench, workbenchFor } from './drawnWork';
 import { asksAboutThings, changesSomething, thingToMake, toolsForMaking, type Making } from './makingThing';
 import { BUILD_WEB_REQUEST, asksToMakeSomething, remindsAtATime, suppliesItsOwnData } from './makeIntent';
@@ -107,7 +108,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:search|web|online|internet|google|look (?:it )?up|look for|tutorials?|guides?|latest|current|news|official|sources?|websites?|links?|urls?|jobs?|vacanc\w*|research|reddit|youtube|subtitles?|transcripts?|recommend\w*|compar(?:e|ison|ing)|alternatives?|which (?:one )?(?:should|do) (?:i|we)|what (?:would|do) (?:you|u) (?:go for|pick|choose|buy|use)|worth (?:it|buying|getting))\b|https?:\/\//i,
   },
   browser: {
-    short: 'open and inspect web pages, run built pages',
+    short: 'open and check web pages, run built ones',
     purpose: 'open a web page in the browser and inspect what it says; run a page or game you built and check that it works (verify_web_artifact)',
     pattern: /\b(?:browser|browse|web ?pages?|websites?|open (?:the |that |this )?(?:site|page|link|url)s?)\b|\bhttps?:\/\/\S+|\b(?:fill(?:\s+in)?|submit)\b[^.?!]{0,40}\b(?:web\s*)?forms?\b|\b(?:sign|log)\s*in\b[^.?!]{0,40}\b(?:page|site|portal|account)\b/i,
   },
@@ -146,7 +147,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:calendar|kalender|meetings?|events?|appointments?|termine?|besprechung\w*|availability|free (?:slot|time|on|for)|(?:am|are|is) i free|booked|double-booked|conflicts?|conflicting|clash(?:es|ing)?|overlap(?:s|ping)?|blocked|gap between|timetable|diary|agenda|schedule|invites?)\b/i,
   },
   memory: {
-    short: 'remember, correct, forget facts about the user',
+    short: 'remember and forget facts about the user',
     purpose: 'durable memory: remember, recall or forget facts about the user; decisions with their evidence (record_decision, recall_decisions: why something was chosen, whether its sources changed)',
     pattern: /\b(?:why did (?:we|i) (?:choose|pick|decide|buy)|decisions?|decided|record_decision|recall_decisions|remember|memor(?:y|ies|i[sz]e)|forget|recall|about me|preferences?|(?:store|save|note) (?:that|this|it)|keep (?:that|this) (?:for|about)|keep (?:that |this |it )?in mind|from now on|going forward|next time|in (?:the )?future|don'?t over-?engineer|stop (?:asking|explaining)|keep (?:it|answers|replies) (?:short|simple|brief)|future (?:chats?|conversations?|sessions?))\b/i,
   },
@@ -203,7 +204,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:phone|mobile|smartphone|android|iphone)\b/i,
   },
   skills: {
-    short: 'find, read or draft written procedures',
+    short: 'find, read or write procedures',
     purpose: 'skills: find a written procedure for a kind of work, read it, or save a draft of a better one for the owner to review',
     pattern: /\b(?:skills?|playbooks?|procedures?|checklists?|work ?flows?|best practices?|step[- ]by[- ]step (?:method|guide)|how (?:do|should) (?:we|i|you) usually|template for)\b/i,
   },
@@ -218,7 +219,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\b(?:delegate|hand (?:it|this|that) (?:off|over)|agents?|specialists?|(?:research|coding|operations|personal) (?:agent|team)|my team|ask (?:the )?(?:research|coding|operations)|have (?:the )?(?:research|coding|operations))\b/i,
   },
   workshop: {
-    short: '3D models, simulations, web pages, slideshow videos',
+    short: '3D models, simulations, web pages, slideshows',
     purpose: 'the Workshop: build an interactive 3D model, run a simulation, design a simple web page or make a video slideshow from pictures; change it (make it vertical), pull it apart, rotate it, play or pause it, preview it on a phone, export a GLB, show earlier versions',
     pattern: /\b(?:3-?d|three[- ]d|workshop|scenes?|assembl(?:y|ies)|gears?|gearbox|mechanism|mechanical|exploded?|explode|pull (?:it|them|this) apart|take (?:it|them) apart|put (?:it|them) back|reassembl\w*|rotate|turntable|label (?:the )?(?:components|parts)|components?|glb|gltf|export (?:the |this |it )?model|full[- ]?screen|previous version|undo that|simulat\w*|queues?|serving counters?|(?:another|second|extra) counter|arrival rate|waiting times?|pause (?:the |it)|speed (?:it |the simulation )?up|landing pages?|web ?pages?|home ?pages?|page design|mock-?ups?|headings?|contact button|hero section|call[- ]to[- ]action|(?:on|for) (?:a )?(?:phone|mobile|tablet)|show (?:me )?the code|slide ?shows?|promo(?:tional)? (?:video|clip|reel)s?|reels?|make it (?:vertical|square|landscape|portrait)|vertical|portrait|9:16)\b/i,
   },
@@ -234,6 +235,11 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     short: 'German tax, loans, investing',
     purpose: 'German tax and money sums with the official yearly figures: income tax, deductions, tax on gains and ETFs, loans, savings plans, size of a trade',
     pattern: /\b(?:tax(?:es|able|ed)?|vat|deductibles?|allowances?|etfs?|stocks?|shares of|dividends?|capital gains?|invest(?:ing|ments?|ors?|ed)?|portfolio|brokers?|mortgages?|loans?|savings? (?:plans?|rate)|pensions?|retire(?:ment)?|trad(?:e|es|ing) (?:idea|size|strateg\w*|plan|account)|(?:day|swing|paper)[- ]?trading|position siz\w*|stop[- ]loss|backtest\w*|gross (?:pay|salary)|net (?:pay|salary)|commut(?:e|ing) (?:allowance|costs?)|bank (?:statement|export|csv)s?)\b|(?<!\p{L})(?:\p{L}*steuer(?!(?:e|t|st)(?!\p{L})|ung|gerät)\p{L}*|(?:be|ver)steuert|finanzamt|werbungskosten|pendlerpauschale|freibetr\p{L}*|freistellungsauftr\p{L}*|vorabpauschale|aktien?|depot|sparpl\p{L}*|geldanlage|dividenden?|kredite?|darlehen\p{L}*|baufinanzierung|tilgung|rente|altersvorsorge|kindergeld|elterngeld|brutto|netto|krypto\p{L}*|kontoausz\p{L}*|kontobeweg\p{L}*)(?!\p{L})/iu,
+  },
+  route: {
+    short: 'routes',
+    purpose: 'how far it is between two places and how long it takes on foot, by bike or by car',
+    pattern: THE_WAY,
   },
   weather: {
     short: 'weather and forecast',
@@ -312,7 +318,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   get_project_context: 'files_more', search_recent_projects: 'files_more',
   list_system_drives: 'pc',
   set_voice_engine: 'voice',
-  money_calculator: 'finance',
+  money_calculator: 'finance', get_route: 'route',
   // Rarely used (production: revenue 2 calls, missions 16, media_inspect 0) and offered on every turn before. They stay executable: a call to
   // a hidden tool adds its group (piAgentEngine beforeToolCall), and request_tools lists them.
   revenue_list: 'revenue', revenue_record_draft: 'revenue', revenue_record_lead: 'revenue', revenue_record_offer: 'revenue',

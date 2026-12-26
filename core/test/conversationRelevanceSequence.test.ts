@@ -196,7 +196,7 @@ describe('P0 conversation relevance and real-action reliability (isolated sequen
     expect(printer.result.reply).toMatch(/cannot confirm paper/i);
 
     // 5. Evidence is recorded: device inventory and print submission.
-    const events = db.all<{ eventType: string; metadata: string }>(`SELECT eventType, metadata FROM runtime_events WHERE eventType IN ('printer_inventory','print_test_page_submitting','print_test_page_result')`);
+    const events = db.all<{ eventType: string; metadata: string }>(`SELECT eventType, metadata FROM runtime_events WHERE eventType IN ('printer_inventory','print_test_page_submitting','print_test_page_result') ORDER BY sequence`);
     expect(events.map((e) => e.eventType)).toEqual(['printer_inventory', 'print_test_page_submitting', 'print_test_page_result']);
     expect(db.all(`SELECT id FROM approvals WHERE summary LIKE '%print_test_page%'`).length).toBe(1);
   }, 60_000);

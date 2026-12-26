@@ -2144,9 +2144,13 @@ export function runMigrations(db: CoreDatabase): { applied: number[] } {
  * (idx_runtime_events_entity starts with `domain`), so each call read the whole table (105,024 rows there). The task
  * overview and the brief run it once per task, and the executor runs a dozen of them per attempt. Core's one thread did
  * nothing else for 2 to 9 s at a time: Stop everything took 3 s, and a local engine was reported "not answering".
+ *
+ * 26 December 2026: questions by kind alone ("every capability_tool_invocation_completed of this attempt") still read all
+ * 125,000 rows, several times per answer: 75 to 240 ms each, 2 s when cold. With the second index they take under 1 ms.
  */
 export const PERFORMANCE_INDEXES = `
 CREATE INDEX IF NOT EXISTS idx_runtime_events_entity_type ON runtime_events(entityId, eventType, sequence);
+CREATE INDEX IF NOT EXISTS idx_runtime_events_type ON runtime_events(eventType, sequence);
 `;
 
 function applyMigrations(db: CoreDatabase): { applied: number[] } {

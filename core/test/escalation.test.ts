@@ -14,7 +14,7 @@ import { getAttemptContext } from '../domain/attemptContext';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { stepFailedTwice, classifyOfferReply, coreRuleNotice, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
+import { callsThatDecide, stepFailedTwice, classifyOfferReply, coreRuleNotice, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
 import { getAttempt } from '../domain/attempts';
 import { createApproval, resolveApproval } from '../domain/approvals';
 import { startDelegation } from '../domain/delegation';
@@ -236,6 +236,15 @@ describe('maybeEscalate', () => {
     for (const text of ['Validation failed for tool "make_chart": x', 'NOT DONE: the user declined this', 'spawn blender ENOENT', 'Tool make_chart not found']) expect(stepFailedTwice([failed(text), failed(text)]), text).toBe(false);
     expect(stepFailedTwice([failed('bad'), { tool: 'make_chart', status: 'completed', text: 'ok' }, failed('bad')])).toBe(false);
     expect(stepFailedTwice([failed('bad'), failed('bad'), { tool: 'write_file', status: 'completed', text: 'ok' }])).toBe(false);
+  });
+
+  it('a look-up that failed beside others that brought the answer is an extra, not a failed request', () => {
+    const c = (tool: string, status: string) => ({ tool, status, text: 'could not be opened' }); const look = (t: string) => /^(?:gmail_|web_)/.test(t);
+    const calls = [c('gmail_search', 'completed'), c('gmail_show_attachment', 'failed'), c('gmail_show_attachment', 'failed')];
+    expect(stepFailedTwice(callsThatDecide(calls, look, true))).toBe(false);
+    // No answer, nothing found, or a step that makes something: as before.
+    expect(stepFailedTwice(callsThatDecide(calls, look, false))).toBe(true); expect(stepFailedTwice(callsThatDecide(calls.slice(1), look, true))).toBe(true);
+    expect(stepFailedTwice(callsThatDecide([c('gmail_search', 'completed'), c('make_chart', 'failed'), c('make_chart', 'failed')], look, true))).toBe(true);
   });
 
   it('a tool call written as text is described as such, not as "nothing was built"', () => {

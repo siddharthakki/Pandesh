@@ -6,6 +6,7 @@
  * every tool and inference boundary so GPU budget and conversation responsiveness
  * are fully preserved.
  */
+import { unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import type { CoreDatabase } from '../db/connection';
 import { isEverythingStopped } from '../security/kernel';
 import type { EventBroadcaster } from '../ws/broadcaster';
@@ -687,7 +688,7 @@ async function executeGmailContractExtraction(
     const searchArgs = { query: 'contract OR agreement OR lease OR rental OR "terms of service" OR NDA' };
     const searchRes = await invokeTool(db, attemptId, 'gmail_search', searchArgs, options, signal);
 
-    try { parsedSearch = JSON.parse(searchRes.output); } catch {}
+    try { parsedSearch = unwrapGoogleAccountText(searchRes.output) as typeof parsedSearch; } catch {}
 
     const isSearchFailed =
       searchRes.status !== 'succeeded' ||
@@ -834,7 +835,7 @@ async function executeGmailContractExtraction(
     const threadRes = await invokeTool(db, attemptId, 'gmail_read_thread', threadArgs, options, signal);
 
     let parsedThread: any = {};
-    try { parsedThread = JSON.parse(threadRes.output); } catch {}
+    try { parsedThread = unwrapGoogleAccountText(threadRes.output) as typeof parsedThread; } catch {}
 
     toolCallsRecorded.push({
       tool: 'gmail_read_thread',

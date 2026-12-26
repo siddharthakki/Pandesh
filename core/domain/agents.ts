@@ -360,7 +360,7 @@ export function effectiveEgress(scope: EffectiveScope): Egress {
 }
 
 /** Tools that reach the internet. A URL argument pointing at this machine is not egress. */
-const NETWORK_TOOLS = ['web_research', 'governed_research', 'browser_*', 'inspect_page', 'scout_*', 'gmail_*', 'calendar_*', 'advance_wish', 'weather_*', 'get_weather', 'send_to_phone', 'ollama_pull_model'];
+const NETWORK_TOOLS = ['web_research', 'governed_research', 'browser_*', 'inspect_page', 'scout_*', 'gmail_*', 'calendar_*', 'advance_wish', 'weather_*', 'get_weather', 'get_route', 'send_to_phone', 'ollama_pull_model'];
 const LOCAL_HOST = /^(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?|[\w-]+\.localhost)$/i;
 
 function urlHosts(args: Record<string, unknown>): string[] {

@@ -504,6 +504,10 @@ export function resolveReference(message: string, entries: JournalEntry[], forei
   // One file recorded under two spellings (a full path and the same path relative to the folder) is one item.
   const distinct = latest.filter((i, n) => !latest.slice(0, n).some((j) => sameFileId(i.id, j.id)));
   if (distinct.length === 1) return { status: 'resolved', cue, item: distinct[0], reason: 'the most recent one recorded' };
+  // "Undo that" after a turn that moved three files means the three files; asked "which one?", the person has to undo one by one.
+  if (cue === 'undo' && distinct.every((i) => /^(?:document|file|artifact)$/.test(i.kind))) {
+    return { status: 'resolved', cue, item: distinct[distinct.length - 1], reason: `the last turn that changed something changed ${distinct.length} files; all of them are meant, undo every one` };
+  }
   return { status: 'ambiguous', cue, candidates: distinct.slice(0, 6), action };
 }
 
