@@ -439,14 +439,14 @@ async function runGmailSearch(args: Record<string, unknown>, deps: CallDeps): Pr
   return succeeded('gmail_search_succeeded', { results, truncated: moreAvailable || listed > lookups.length, counts, ...(nextPageToken ? { nextPageToken } : {}), ...(retriedWith ? { retriedWith } : {}), note });
 }
 
-async function runGmailReadThread(args: Record<string, unknown>, deps: CallDeps): Promise<ToolExecutionResult> {
+async function runGmailReadThread(args: Record<string, unknown>, deps: CallDeps, account: string): Promise<ToolExecutionResult> {
   const threadId = trimmedNonEmptyString(args.threadId);
   if (!threadId) return invalidArgs('gmail_read_thread: "threadId" is required');
   const params = { userId: 'me', id: threadId, format: 'full' };
   const outcome = await callGws(deps, ['gmail', 'users', 'threads', 'get', '--params', JSON.stringify(params)], 'gmail_read_thread_failed');
   if (!outcome.ok) return outcome.result;
   const messages = summarizeGmailThread(outcome.data as GmailApiThread, deps.timeZone);
-  return succeeded('gmail_read_thread_succeeded', { threadId, messages });
+  return succeeded('gmail_read_thread_succeeded', { threadId, link: `https://mail.google.com/mail/?authuser=${encodeURIComponent(account)}#all/${encodeURIComponent(threadId)}`, messages });
 }
 
 /**
@@ -956,7 +956,7 @@ export function createGwsGmailExecutor(config: GwsGmailAdapterConfig): Connector
           return await runGmailSearch({ ...args, maxResults: Math.min(pageSize, MODEL_SEARCH_PAGE) }, deps);
         }
         case 'gmail_read_thread':
-          return await runGmailReadThread(args, deps);
+          return await runGmailReadThread(args, deps, accountEmail);
         case 'gmail_read_attachment':
           return await runGmailReadAttachment(args, deps);
         case 'gmail_fetch_attachment':

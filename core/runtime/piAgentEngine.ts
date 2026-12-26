@@ -63,6 +63,7 @@ import { carriedWork, goesOnNote, isJobRound } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
+import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
@@ -7205,6 +7206,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     const activeToolNames = new Set<string>();
     // "The attached PDF" with no document in the chat: it came by mail (missingAttachment.ts).
     const attachmentIsInTheMail = speaksOfAnAttachment(requestText) && !carriesADocument(prompt) && !ctx.images?.length && tools.some((t) => t.name === 'gmail_search');
+    const ownBooking = !attachmentIsInTheMail && asksForOwnBooking(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'gmail_search');
     // While Core itself asks the model to go on, and the person asked for no action: only lookups run (continuePush.ts).
     let lookupsOnly = false;
     // The tool_selection event is recorded once the system prompt is final (below), so it can carry the real prompt budget.
@@ -7232,7 +7234,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
         } catch { /* selection then rests on this request alone */ }
       }
       const allNames = tools.map((t) => t.name).concat('request_tools');
-      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
+      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking ? ['email', 'calendar'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       else selectedToolGroups = selection.groups.map((g) => g.group);
@@ -7940,6 +7942,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       else turnStateParts.push(part);
     };
     if (attachmentIsInTheMail) addTurnFact(LOOK_IN_THE_MAIL);
+    if (ownBooking) addTurnFact(OWN_BOOKING_FACT);
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
