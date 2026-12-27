@@ -81,6 +81,9 @@ function successorOf(db: CoreDatabase, attemptId: string): string | null {
   return db.get<{ id: string }>('SELECT id FROM attempts WHERE predecessorAttemptId = ? ORDER BY createdAt ASC, id ASC LIMIT 1', [attemptId])?.id ?? null;
 }
 
+/** True when a tool of this attempt has done something: the turn was at work, not only thinking about an answer. */
+const hadBegun = (db: CoreDatabase, attemptId: string): boolean => listEntriesForAttempt(db, attemptId).some((e) => e.status === 'succeeded');
+
 const decided = (db: CoreDatabase, attemptId: string): boolean => hasEvent(db, attemptId, JOB_CONTINUED_EVENT) || hasEvent(db, attemptId, JOB_ENDED_EVENT);
 
 /**
@@ -242,7 +245,9 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
       const over = cutOffEachTime(db, chain);
       return stop('restarts', `Pandesh restarted ${restarts} times while this job ran, which is more than it is taken up again by itself${over ? `. Stuck: ${stuckWords(over.command, over.cuts)}; look at what it does, then say "continue"` : ''}`);
     }
-    if (!already) return { action: 'none' };
+    // The first turn of a job that never came to its own limit (live 2026-12-27: 27 of 62 pieces done, Core gone, and nothing went on
+    // after the start). It is taken up when it had begun to work; one that had done nothing yet stays as it was, with Continue.
+    if (!already && !hadBegun(db, attemptId)) return { action: 'none' };
   }
 
   const blocked = mayNotGoOn(db, attemptId, chain, nowMs);
@@ -367,7 +372,8 @@ export function refuseLateStart(db: CoreDatabase, attemptId: string, nowMs = Dat
 
 /**
  * Rounds a restart left behind: a round Core had started as part of a job, or whose reply said that the job goes on, and
- * that has no decision of its own yet.
+ * that has no decision of its own yet; and a first turn that was cut off in the middle of its work, when it may go on
+ * (decideJob: only in the person's Auto folder, not after a newer message, and within the hours of one job).
  * Bounded (a time window and a row limit); reads only. The caller starts a round that never started and asks
  * nextRound / closeJob for one that has ended.
  */
@@ -382,6 +388,11 @@ export function roundsLeftBehind(db: CoreDatabase, nowMs = Date.now()): Array<{ 
     if (attempt.status === 'created') out.push({ attemptId: attempt.id, state: 'not_started' });
     else if (attempt.status === 'completed' || attempt.status === 'failed' || attempt.status === 'cancelled') out.push({ attemptId: attempt.id, state: 'ended' });
     // anything else is running or waiting for the person: it is alive, or the start-up settlement has not seen it yet
+  }
+  const cut = db.all<{ id: string }>("SELECT id FROM attempts WHERE status = 'failed' AND failureReason LIKE 'Interrupted:%' AND createdAt >= ? ORDER BY createdAt DESC LIMIT 50", [new Date(nowMs - JOB_MAX_MS).toISOString()]);
+  for (const { id } of cut) {
+    if (out.some((o) => o.attemptId === id) || decided(db, id)) continue;
+    if (decideJob(db, id, { nowMs, afterRestart: true }).action === 'continue') out.push({ attemptId: id, state: 'ended' });
   }
   return out;
 }
