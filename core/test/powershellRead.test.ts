@@ -41,10 +41,12 @@ describe('a PowerShell look into the folder', () => {
   it.each([
     "for($i=0;$i -lt $files.Count;$i++){ $sz=$files[$i].Length; if(($sum+$sz -gt 23000) -and $i -gt $start){ Write-Output ('BATCH '+$b+' skip='+$start+' count='+($i-$start)); $b++; $start=$i }; $sum+=$sz }; Write-Output ('BATCH '+$b+' skip='+$start+' count='+($files.Count-$start))",
     "for($i=0;$i -lt $files.Count;$i++){ $out += ('skip='+$start) ; $sum+=$files[$i].Length }; $out -join '; '", '$sum = $files.Count-1',
+    "$n=$files.Name; foreach($x in $n){ $p = 'D:\\work\\shop\\cards\\' + $x; $e = Test-Path $p; $x + ' ' + $e }",
   ])('counts: %s', (s) => { expect(reads(SET + s)).toBe(true); });
   it.each([
     'for($i=0;$i -lt 3;$i++){ Remove-Item $files[$i] }', 'for($i=0;$i -lt 3;$i++){ $files[$i].Delete() }', "for($i=0;$i -lt 3;$i++){ Get-Content ('..\\x'+$i) }", '$x++', '$true++', '$files[$i]=1', 'for($i=0;$i -lt 3;$i++){ $files[$i].Attributes=1 }',
     '$i++ | Remove-Item', 'for (;;) { calc }', 'for ($i=0; $(Remove-Item a); $i++) { 1 }', "$out += '..'; Get-Content $out[$i]", "$out = 'C:\\Windows'; Get-Content $out[$i]", 'Get-Content $files.Name-$b', 'Get-Content $files[$unknown]', '$files[$i]++',
+    "$p = 'D:\\work\\' + $out; Get-Content $p", "$x='a'+'b'; $p = 'D:\\work\\shop\\' + $x; Get-Content $p", "$p = 'D:\\work\\shop\\' + $out + '..'; Get-Content $p", "$p = 'D:\\work\\shop\\' + $out; $p += '..'; Get-Content $p", "$rows = Get-Content list.txt; $p = 'D:\\work\\shop\\' + $rows; Get-Content $p", "$rows = Get-Content list.txt; foreach ($r in $rows) { $p = 'D:\\work\\shop\\' + $r; Get-Content $p }",
   ])('counts and does more: %s', (s) => { expect(reads(SET + s)).toBe(false); });
 
   it('only the plain form of the call counts', () => {

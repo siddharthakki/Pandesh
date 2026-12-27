@@ -1567,6 +1567,8 @@ export function classifyChatToolCall(toolName: string, args: Record<string, unkn
  * (cmd.exe runs ./cat.exe before the real one), or an argument that leaves the folder (reading a file elsewhere is not "in this folder").
  */
 export function isWorkspaceReadCommand(command: string, dir: string): boolean {
+  // cmd /c type "D:\\work\\a.md": one file, one word, nothing cmd.exe would act on.
+  const shown = /^\s*cmd(?:\.exe)?\s+\/c\s+((?:type|dir)\s+"[^"&|<>^%\r\n]+")\s*$/i.exec(command); if (shown) return !isCredentialFilePath(shown[1].replace(/^\w+\s+"|"$/g, '')) && isWorkspaceReadCommand(shown[1], dir);
   if (classifyWorkspaceCommand(command, dir, {}).category === 'workspace_read_commands') return true;
   if (!shadowedInWorkspace('powershell', dir) && !shadowedInWorkspace('pwsh', dir) && onlyReadsWithPowerShell(command, dir, isCredentialFilePath)) return true;
   if (!isNonMutatingShellCommand(command)) return false;

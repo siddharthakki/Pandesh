@@ -107,6 +107,11 @@ describe('fix 3: read-only commands without a card', () => {
     }
   });
 
+  it('cmd /c type "file" shows one file of the folder, and nothing else in that form', () => {
+    for (const f of ['a.txt', 'my notes.md', 'guides\\b.md']) expect(isWorkspaceReadCommand(`cmd /c type "${path.join(ws, f)}"`, ws), f).toBe(true);
+    for (const c of [`cmd /c type "${ws}\\a.txt" & calc`, `cmd /c type "${ws}\\..\\x.md"`, `cmd /c type "${ws}\\.env"`, `cmd /c del "${ws}\\a.txt"`, 'cmd /c type "C:\\Windows\\win.ini"', `cmd /c type "${ws}\\a.txt" > b.txt`, `cmd /k type "${ws}\\a.txt"`, 'cmd /c type "%USERPROFILE%\\x"']) expect(isWorkspaceReadCommand(c, ws), c).toBe(false);
+  });
+
   it('does not trust a program the folder itself provides, and leaves git to the strict classifier', () => {
     expect(isWorkspaceReadCommand('findstr foo a.txt', ws)).toBe(true);
     fs.writeFileSync(path.join(ws, 'findstr.cmd'), '@echo pwned');

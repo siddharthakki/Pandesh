@@ -98,6 +98,10 @@ export function onlyReadsWithPowerShell(command: string, dir: string, secret: (f
         if (!first || a?.kind !== 'var' || CONSTANTS.has(a.text.toLowerCase()) || /^(?:ps|error|warning|verbose|debug|confirm|whatif|output|ofs|home|input|args|host|profile)/i.test(a.text)) return false;
         known.add(a.text.toLowerCase());
         // What the variable is made of, up to the end of the statement: put together, it may only be printed.
+        // $p = 'D:\\work\\cards\\' + $x is the exception intoFolder makes: a folder that is inside, and one name that came from a listing or was written out.
+        const [dirText, plus, one, end] = [t[i + 1], t[i + 2], t[i + 3], t[i + 4]]; const oneName = one?.text.toLowerCase() ?? '';
+        if (x.text === '=' && dirText?.kind === 'text' && /[^\\/][\\/]$/.test(dirText.text) && !dirText.text.includes('$') && inside(dirText.text) && plus?.text === '+' && one?.kind === 'var' && !one.text.startsWith('"') && known.has(oneName) && !composed.has(oneName)
+          && !CONSTANTS.has(oneName) && !stack.some((s) => s.tainted) && (!end || (end.kind === 'op' && /^[;}]$/.test(end.text)))) { composed.delete(a.text.toLowerCase()); f.at = true; continue; }
         let depth = 0; for (let k = i + 1; k < t.length; k += 1) { const y = t[k]!; if (y.kind === 'op' && /[({]$/.test(y.text)) depth += 1; if (y.kind === 'op' && /^[)}]$/.test(y.text)) { depth -= 1; if (depth < 0) break; } if (y.kind === 'op' && y.text === ';' && depth === 0) break; if (unseen(y)) composed.add(a.text.toLowerCase()); }
         f.at = true; continue;
       }
