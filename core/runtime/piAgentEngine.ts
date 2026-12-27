@@ -99,6 +99,8 @@ import { runWorkspacePageInspection } from './browserInspection';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
 import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
+import { saidWhileRunning } from '../domain/requestChanges';
+import { jobChain } from './jobHandover';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
@@ -9064,7 +9066,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       return { success: false, reply: `Error: ${err.message}` };
     }
 
+    // Said in the moment the run came to its end: it was accepted, so it is still answered. Not past the limit of a turn; there the next round has it.
+    for (let i = 0; i < 3 && !signal?.aborted && !stepCeiling && agent.hasQueuedMessages(); i += 1) {
+      try { await agent.continue(); await agent.waitForIdle(); } catch (err) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'late_instruction_failed', { error: String((err as Error)?.message ?? err).slice(0, 200) }, actor); break; }
+    }
     steerableAgents.delete(attemptId);
+    // What the person added or changed while it ran, in this round and in the ones before it: the checks below judge the request as it stands now.
+    const changes = saidWhileRunning(db, jobChain(db, attemptId));
+    const changedWords = changes.map((c) => c.text).join('\n');
     // The agent may resolve normally after an abort; a stopped turn never reports a reply as finished work.
     if (signal?.aborted) return settleCancelled();
 
@@ -9852,7 +9861,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const lookNow = async (): Promise<TurnNow> => {
       const local = cloudTarget ? null : selectedWorkspace; // what is on this PC is not told to a cloud model
       const writes = missionStartedThisTurn || Boolean(planNeverStarted) || agentScope?.agentId === 'reviewer';
-      const ledger = local ? deliverablesNow({ db, attemptId, requestText, workspace: local, calls: toolCallsRecorded, moved: movedThisTurn, startTime }) : null;
+      const ledger = local ? deliverablesNow({ db, attemptId, requestText, changes, workspace: local, calls: toolCallsRecorded, moved: movedThisTurn, startTime }) : null;
       if (ledger && wholeFolderRequest) for (const name of requestedOutputFiles(requestText)) {
         if (!ledger.expected.some((e) => path.basename(e).toLowerCase() === name.toLowerCase()) && !fs.existsSync(path.join(local!, name)) && !folderLedger.writtenFiles().some((f) => path.basename(f).toLowerCase() === name.toLowerCase())) { ledger.expected.push(name); ledger.missing.push(name); }
       }
@@ -10401,7 +10410,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const lastLook = lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:run_checks|read_file|inspect_page|verify_web_artifact|file_hash|download_file)$/.test(t.tool));
       // Values flagged at write time are checked again against everything the turn produced (F13d computed them with
       // calculate afterwards); what remains wrong is shown under the answer, whatever the model says.
-      const finalCorpus = [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', ...toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t)).map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
+      const finalCorpus = [requestText, ctx.currentMessage ?? '', changedWords, HANDOFF_FACTS.get(attemptId) ?? '', ...toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t)).map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
       for (const [file, c] of outputChecks) if (c.ungrounded.length) {
         const ungrounded = ungroundedValues(c.ungrounded.join(' '), finalCorpus);
         outputChecks.set(file, { ...c, ungrounded });
@@ -10473,7 +10482,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         try {
           const sources = researchSourcesForTurn(db, { attemptId, conversationId: conversationId || null, since: turnStartedIso });
           const corpus = [
-            requestText, ctx.currentMessage ?? '',
+            requestText, ctx.currentMessage ?? '', changedWords,
             ...sources.map((s) => `${s.title ?? ''} ${s.finalUrl} ${s.searchUrl ?? ''} ${s.content ?? ''}`),
             ...toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => `${JSON.stringify(t.args ?? '')} ${extractToolResultText(t.result)}`),
           ].join('\n');
@@ -10546,7 +10555,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const leftThisPc = [...provedLeft, ...leftBefore(db, attemptId, asksWhatWasSent(requestText) ? conversationId : null)];
       // The sentences of the reply against these records, one row after the other (wordChecks.ts).
       const fitted = await fitReply(finalReply, {
-        requestText, asked: [requestText, ctx.currentMessage ?? '', askedPrompt], calls: toolCallsRecorded, textOnly: chatTextOnlyRequest, files: proof,
+        requestText, asked: [requestText, ctx.currentMessage ?? '', changedWords, askedPrompt], calls: toolCallsRecorded, textOnly: chatTextOnlyRequest, files: proof,
         outward: { proved: leftThisPc, asked: aboutSending([requestText, ctx.currentMessage ?? '']), attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), commands: toolCallsRecorded.filter((t) => t.tool === 'run_checks' && t.status === 'completed').map((t) => String((t.args as { command?: unknown } | undefined)?.command ?? '')), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
         workbooks: workbooksMade(),
         tools: succeeded,
@@ -10627,7 +10636,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (finalReply && !signal?.aborted && !toolCallsRecorded.some((t) => t.tool === 'web_research' || t.tool === 'governed_research')) {
       const given = {
         tools: toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`).join('\n'),
-        other: [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', turnState, systemPrompt, JSON.stringify(priorMessages)].join('\n'),
+        other: [requestText, ctx.currentMessage ?? '', changedWords, HANDOFF_FACTS.get(attemptId) ?? '', turnState, systemPrompt, JSON.stringify(priorMessages)].join('\n'),
       };
       let missing = amountsWithoutSource(finalReply, given);
       // One correction by the model itself, text only, with the lines it had read; then the same check. What is left is named.

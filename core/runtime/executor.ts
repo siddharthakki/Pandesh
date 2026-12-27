@@ -26,6 +26,8 @@ import type { CoreDatabase } from '../db/connection';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import { maybeAutoReroute, type RerouteEnvironmentProvider } from './autoRerouteRuntime';
 import { closeJob, isJobRound, nextRound, refuseLateStart, roundsLeftBehind } from './keepGoing';
+import { changesForModel, saidWhileRunning } from '../domain/requestChanges';
+import { jobChain } from './jobHandover';
 import { FailureCooldowns } from '../platform/autoReroute';
 import { getAttempt, transitionAttempt, failAttempt, confirmAttemptCancelled, settleCancelledAttempt } from '../domain/attempts';
 import { settleOwnerGone } from '../domain/ownerSettlement';
@@ -5068,6 +5070,8 @@ export class RuntimeExecutor {
     // An escalated successor carries Core's account of the weaker model's turn (escalation.ts); the request itself
     // (`currentMessage`) is unchanged, so routing and checks still judge the user's words.
     if (context.retryGuidance && (isJobRound(this.db, attemptId) || this.db.get("SELECT 1 FROM runtime_events WHERE entityId = ? AND eventType = 'attempt_escalated' LIMIT 1", [attemptId]))) prompt = `${context.retryGuidance}\n\nThe request:\n${prompt}`;
+    // What the person said while an earlier attempt of this request ran. A round of a long job has it in its handover.
+    else { const said = changesForModel(saidWhileRunning(this.db, jobChain(this.db, attemptId).slice(0, -1))); if (said) prompt = `${prompt}\n\n[${said}]`; }
     const frozen = context.attachments ?? [];
     if (frozen.length > 0 || this.continuationAttachmentsFor(context, frozen).length > 0) {
       const probe: ModelChatMessage[] = [{ role: 'user', content: prompt }];
