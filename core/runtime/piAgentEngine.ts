@@ -6,7 +6,7 @@ import { conversationHandleRegistry, gmailScope, GMAIL_ATTACHMENT_HANDLE_PREFIX,
 import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, type CapabilityEvidence } from './selfAssessment';
 import { userFacingToolFailure, withoutModelDirectives } from './userFacingToolText';
 import { answerTaskStatusQuestion, isTaskStatusQuestion, listPriorTurns, renderTaskHistorySection } from '../domain/conversationTaskHistory';
-import { listEarlierReads, renderEarlierReadsSection } from '../domain/earlierReads';
+import { earlierFigures, listEarlierReads, renderEarlierReadsSection } from '../domain/earlierReads';
 import { listOpenGmailPlans, renderOpenGmailPlansSection } from '../domain/openGmailPlans';
 import { homeLocationFact, readHomeLocation } from '../domain/homeLocation';
 import { cloudRunProvenance, cloudSandbox, cloudSandboxFact, sandboxExport, sandboxImport, sandboxList, sandboxRead, sandboxWrite, type SandboxRef } from './cloudSandbox';
@@ -67,6 +67,7 @@ import { wholePcReadable } from './wholePcRead';
 import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
+import { draftsAText } from './draftText';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
@@ -5319,7 +5320,7 @@ export class PiAgentEngine implements EngineAdapter {
             let checkNote = '';
             try {
               const sources = toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t));
-              const corpus = !valuesHaveASource(ctx.currentMessage ?? requestText, sources.map((t) => t.tool)) ? '' : [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', ...sources.map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
+              const corpus = !valuesHaveASource(ctx.currentMessage ?? requestText, sources.map((t) => t.tool)) ? '' : [requestText, ctx.currentMessage ?? '', HANDOFF_FACTS.get(attemptId) ?? '', ...sources.map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`), conversationId ? earlierFigures(db, conversationId, { excludeRequestId: requestId, workspaceRoot: selectedWorkspace || undefined }) : ''].join('\n');
               const runner = (command: string, cmdArgs: string[]) => {
                 const r = cp.spawnSync(command, cmdArgs, { encoding: 'utf8', timeout: 15_000, windowsHide: true });
                 return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''), error: r.error };
@@ -10490,7 +10491,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         outward: { proved: leftThisPc, asked: aboutSending([requestText, ctx.currentMessage ?? '']), attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), commands: toolCallsRecorded.filter((t) => t.tool === 'run_checks' && t.status === 'completed').map((t) => String((t.args as { command?: unknown } | undefined)?.command ?? '')), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
         workbooks: workbooksMade(),
         tools: succeeded,
-        actions: { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope },
+        actions: { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, draft: !didRealWork() && draftsAText(ctx.currentMessage ?? requestText, before), skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope },
         abilities: signal?.aborted ? null : selfAssessment ?? null,
       }, (event, facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, facts, actor));
       finalReply = fitted.text; withheldCount = fitted.count; withheldChecking = fitted.checking;
