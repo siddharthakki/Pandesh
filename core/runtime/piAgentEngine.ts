@@ -60,7 +60,7 @@ const OWN_OUTPUT_TOOLS = /^(?:write_file|propose_file_change|propose_text_edit|u
 /** Wall-clock budget for one OpenCode delegation (Core then verifies whatever it changed). */
 const OPENCODE_BUDGET_MS = 6 * 60_000;
 import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
-import { carriedWork, goesOnNote, isJobRound } from './keepGoing';
+import { carriedWork, goesOnNote, isJobRound, roundProgress } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
@@ -403,6 +403,19 @@ export function stepCeilingsFor(db: CoreDatabase, attemptId: string, workspaceRo
   return workspaceInFrozenAutoFolder(db, [attemptId], workspaceRoot)
     ? { modelCalls: PI_MAX_MODEL_CALLS_IN_AUTO_FOLDER, toolCalls: PI_MAX_TOOL_CALLS_IN_AUTO_FOLDER }
     : { modelCalls: PI_MAX_MODEL_CALLS_PER_TURN, toolCalls: PI_MAX_TOOL_CALLS_PER_TURN };
+}
+/** New results (files, passing checks, completed actions) since the last look that move the limit of a turn on. */
+export const STEPS_GO_ON_AFTER_RESULTS = 3;
+/**
+ * A turn at its limit that is still getting things done works on: the limit moves by one more stretch, up to that of an Auto folder. A long
+ * order in ten stages was cut at 80 steps with 61 of 62 pieces done, and the person read "NOT done" (27 Dec 2026). A turn that only reads
+ * or repeats itself brings nothing new and stops where it always did.
+ */
+export function movedCeilings(now: { modelCalls: number; toolCalls: number }, used: { modelCalls: number; toolCalls: number }, fresh: number): { modelCalls: number; toolCalls: number } | null {
+  // In an Auto folder the turn already has the longest limit, and what goes beyond it is the next round of the job (keepGoing.ts).
+  if (fresh < STEPS_GO_ON_AFTER_RESULTS || now.toolCalls >= PI_MAX_TOOL_CALLS_IN_AUTO_FOLDER) return null;
+  const next = { modelCalls: Math.min(PI_MAX_MODEL_CALLS_IN_AUTO_FOLDER, now.modelCalls + PI_MAX_MODEL_CALLS_PER_TURN), toolCalls: Math.min(PI_MAX_TOOL_CALLS_IN_AUTO_FOLDER, now.toolCalls + PI_MAX_TOOL_CALLS_PER_TURN) };
+  return next.modelCalls > used.modelCalls && next.toolCalls > used.toolCalls ? next : null;
 }
 /**
  * Whether a finished tool call failed. pi-agent-core reports a tool that THREW as a plain error-text result with the failure flag
@@ -2016,11 +2029,21 @@ export class PiAgentEngine implements EngineAdapter {
     // Build 248: a hard ceiling per turn, enforced where every model call is recorded (and where tools finish). Production
     // 2026-12-01: one turn ran 221 model calls; the end-to-end test looped 2,641 times when only tool ends were checked.
     let toolExecutions = 0;
-    const turnCeilings = stepCeilingsFor(db, attemptId, selectedWorkspace);
+    let turnCeilings = stepCeilingsFor(db, attemptId, selectedWorkspace);
+    let resultsAtLimit = 0;
     let stepCeiling: { modelCalls: number; toolCalls: number; guard?: GuardStop } | null = null;
     let stopTurnForCeiling: (() => void) | null = null;
     const enforceStepCeiling = (): void => {
       if (stepCeiling || (modelCalls.length < turnCeilings.modelCalls && toolExecutions < turnCeilings.toolCalls)) return;
+      if (!cloudTarget) {
+        let results = resultsAtLimit; try { results = roundProgress(db, attemptId); } catch { /* not known: the limit stands */ }
+        const moved = movedCeilings(turnCeilings, { modelCalls: modelCalls.length, toolCalls: toolExecutions }, results - resultsAtLimit);
+        if (moved) {
+          turnCeilings = moved; const fresh = results - resultsAtLimit; resultsAtLimit = results;
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_moved', { ...moved, results: fresh }, actor);
+          return;
+        }
+      }
       stepCeiling = { modelCalls: modelCalls.length, toolCalls: toolExecutions };
       recordGuardJudgement({ cause: 'progress_guard_step_ceiling', reason: `the turn reached its limit of ${modelCalls.length} model steps / ${toolExecutions} tool calls` });
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reached', { ...stepCeiling, maxModelCalls: turnCeilings.modelCalls, maxToolCalls: turnCeilings.toolCalls }, actor);
@@ -2269,6 +2292,7 @@ export class PiAgentEngine implements EngineAdapter {
         }
         if (!stepCeiling && toolExecutions < turnCeilings.toolCalls) return null;
         enforceStepCeiling();
+        if (!stepCeiling) return null; // the turn is still getting things done: the limit has moved
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_refused_step_ceiling', { tool }, actor);
         return { text: 'Not run: this turn reached its step limit.' };
       },
