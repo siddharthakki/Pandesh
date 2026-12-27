@@ -94,6 +94,8 @@ const ROWS: readonly Row[] = [
   },
   // An ability the records do not back ("I can control your entire PC"). About ability, not about this turn: not counted.
   (r, f) => { const x = f.abilities ? withholdUnbackedCapabilityClaims(r, f.abilities) : null; return x?.withheld.length ? { text: x.text, event: 'unbacked_capability_claims_withheld', facts: { withheld: x.withheld } } : null; },
+  // How the bookkeeping of the turn went ("Beleg-Check: 315 € hat die Belegprüfung wegen Sonderzeichen nicht bestätigt") is no part of an answer.
+  (r) => { const kept = withoutBookkeeping(r); return kept === r ? null : { text: kept, event: 'bookkeeping_talk_left_out', facts: {} }; },
   // Build 240: what a failed tool told the model to do is not for the person.
   (r, f) => {
     const failed = texts(f.calls.filter((t) => t.status === 'failed' || (t.status === 'completed' && !succeeded([t]).length)));
@@ -101,6 +103,13 @@ const ROWS: readonly Row[] = [
     return x.removed.length ? { text: x.text || userFacingToolFailure(failed.at(-1) ?? '') || 'That was not done.', event: 'model_directives_removed', facts: { count: x.removed.length } } : null;
   },
 ];
+
+const BOOKKEEPING_TALK = /\bupdate_task_outcome\b|\b(?:evidence|receipt|task[- ]outcome) (?:check|checker|record)\b|(?<!\p{L})(?:Beleg-?Check|Belegprüfung|Nachweisprüfung)(?!\p{L})/iu;
+/** A closing paragraph about Pandesh's own records goes, when an answer is left without it. */
+export function withoutBookkeeping(reply: string): string {
+  const parts = reply.trimEnd().split(/\n[ \t]*\n/); const last = parts[parts.length - 1]!;
+  return parts.length > 1 && !/```/.test(last) && BOOKKEEPING_TALK.test(last) ? parts.slice(0, -1).join('\n\n').replace(/\n+[-*_]{3,}\s*$/, '') : reply;
+}
 
 export interface FittedReply { text: string; /** Kinds of the claims taken back. */ kinds: Set<string>; count: number; /** Of those, claims about checking only: the work itself is not in question. */ checking: number; /** Files said to be changed that are as they were. */ filesNotChanged: string[]; /** For the status of the turn. */ notes: string[] }
 

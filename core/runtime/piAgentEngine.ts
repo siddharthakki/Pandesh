@@ -24,6 +24,7 @@ import { moneyTool } from './moneyTool';
 import { readByProgram } from './readByProgram';
 import { withoutRepeatedOffer } from './repeatedOffer';
 import { coveredByRecord } from './secondLook';
+import { agreedTextNote } from './agreedText';
 import { PRACTICE_ORDERS, practiceAccountTool } from './practiceAccountTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
@@ -8085,6 +8086,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
     // A chosen folder is where the user's own words point: "the inbox folder", "data/sales.csv" are relative to it. Measured on a scratch instance (2026-11-29): models searched Documents/Downloads/Desktop for them instead and stopped at a consent card.
     if (selectedWorkspace && !cloudTarget && (has('list_directory') || has('read_file'))) addTurnFact(`WORKSPACE FIRST: folders and files named in the request ("the inbox folder", "data/sales.csv", "this folder") are inside ${selectedWorkspace}. Look there first with list_directory and read_file, elsewhere only if the name is not found in it, and do not ask for the path. search_files finds names only: "no match" from it says nothing about contents.`);
+    addTurnFact(agreedTextNote(ctx.currentMessage ?? requestText, listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content)).slice(0, -1)));
     // Sources, links, citations or official pages asked for: measured 2026-11-30 on scratch, 6 of 12 such questions were answered from memory with no search, so any named source was unchecked.
     if (asksForSources(requestText) && !suppliesItsOwnData(requestText) && tools.some((t) => t.name === 'web_research' || t.name === 'governed_research')) addTurnFact('SOURCES REQUESTED: the user asked for sources, links, citations or official pages. Search first with web_research (or governed_research) and cite only what the results show. Never write a URL or a source name from memory.');
     // A requested change in a chosen folder is asked for by calling the tool: Pandesh shows its own approval card. Asking "please approve this plan" in text leaves the work undone (scratch retest 2026-11-30: 3 of 6 file-change prompts ended that way and were escalated for nothing).
