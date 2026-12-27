@@ -45,8 +45,8 @@ export class ImprovementEnd {
   /** Said when the time is up and the changed script has not run yet, instead of "no more checks". */
   get note(): string { return this.notRun ? 'TIME: run the changed script now, once, so that the finished work shows your changes; then write the final answer.' : ''; }
 }
-/** The look that only says how it ended: the third one, or any once the time is up. */
-export const isLastLook = (looksBefore: number, turnMs: number, until = IMPROVE_UNTIL_MS): boolean => looksBefore >= 2 || turnMs > until;
+/** The look that only says how it ended: the third one, or any once the time is up. A page to use gets one round: a small score page was ready and tried after 70 s and handed over after 224 (27 Dec 2026). */
+export const isLastLook = (looksBefore: number, turnMs: number, until = IMPROVE_UNTIL_MS, pageToUse = false): boolean => looksBefore >= (pageToUse ? 1 : 2) || turnMs > until;
 const PICTURE = /\.(?:png|jpe?g|webp)$/i;
 export const DRAWING = /\.svg$/i;
 const SCENE = /\.blend$/i;
@@ -141,7 +141,15 @@ export function dimPicture(file: string): string | null {
   } catch { return null; }
 }
 
-export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it. What is wrong?`;
+/**
+ * "It does not show any mechanism for saving; there are no checkboxes" was said of an empty to-do page that saved and ticked, both tried in a browser a
+ * moment before (27 Dec 2026). A still picture of a page to use shows how it opens. What it does is tried, not looked at.
+ */
+export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it${isPageToUse(order, file) ? '. It is a page to use: it may be empty or hold a few entries of a trial, and what it does (saving, ticking off, buttons) was tried separately. Judge only how it is laid out' : ''}. What is wrong?`;
+export const isPageToUse = (order: string, file: string): boolean => /\.html?$/i.test(file) && !isDrawn(order);
+/** What a picture can show of such a page: how it is laid out. "There are no checkboxes", "it shows 450 ml though nobody has drunk" are about its state. */
+const LAID_OUT = /\b(?:overlap\w*|on top of each other|cut (?:off|short)|cropped|outside|runs? (?:out|over|off)|spills?|overflow\w*|cover(?:s|ed|ing)|unreadable|illegible|hard to read|too (?:small|tiny|large|big|narrow|wide|close|dark|bright|pale|light)|contrast|misaligned|crooked|squashed|stretched|blurr\w+|garbled|broken (?:image|picture|layout))\b/i;
+export const seenOnAPageToUse = (faults: readonly string[]): string[] => faults.filter((f) => LAID_OUT.test(f.replace(/\s*->.*$/, '')));
 
 /** The maker sees the work itself, not only what is said about it: at most two pictures, none too large to send. */
 export const picturesToShow = (looks: readonly Look[]): string[] => looks.flatMap((l) => (l.sheets?.length ? l.sheets : [l.picture])).filter((f) => { try { return PICTURE.test(f) && fs.statSync(f).size <= 4 * 1024 * 1024; } catch { return false; } }).slice(0, 2);
@@ -184,7 +192,7 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
     for (const v of views) {
       const r = await input.inspect({ path: v.picture, kind: 'own_work', onlyActive: true, question: v.question, signal: input.signal });
       if (!r.ok) continue;
-      answered = true; let found = faultsIn(r.text);
+      answered = true; let found = faultsIn(r.text); if (isPageToUse(input.requestText, s.file)) found = seenOnAPageToUse(found);
       // On a sheet it now and then just tells what is there ("2: the countdown number 2 is displayed"). A fault says what it should be instead.
       if (v.sheet) found = found.filter((f) => /->/.test(f) && !/->\s*(?:this is |it is )?(?:correct|fine|right|good|as (?:it should|ordered))\b/i.test(f));
       if (found.length) {

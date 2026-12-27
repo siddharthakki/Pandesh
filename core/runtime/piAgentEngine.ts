@@ -24,6 +24,7 @@ import { moneyTool } from './moneyTool';
 import { readByProgram } from './readByProgram';
 import { withoutRepeatedOffer } from './repeatedOffer';
 import { coveredByRecord } from './secondLook';
+import { asksAboutTheEnd, contractDatesNote } from '../domain/contractDates';
 import { agreedTextNote } from './agreedText';
 import { answerLanguageNote } from './answerLanguage';
 import { PRACTICE_ORDERS, practiceAccountTool } from './practiceAccountTool';
@@ -2698,6 +2699,7 @@ export class PiAgentEngine implements EngineAdapter {
     // Where the person is, not where the PC stands: "remind me at 5" on a trip means 5 there.
     const place = whereNow();
     const localTimeZone = place.zone;
+    const localToday = (): string => new Intl.DateTimeFormat('en-CA', { timeZone: localTimeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
     const utcOffsetLabel = () => zoneOffsetLabel(Date.now(), localTimeZone);
     /** Local wall-clock date+time in the user's zone to an ISO instant (DST-correct). */
     const localWallTimeToIso = (date: string, time: string) => zonedWallToIso(date, time, localTimeZone);
@@ -8095,6 +8097,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const personWrote = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
     addTurnFact(agreedTextNote(ctx.currentMessage ?? requestText, personWrote.slice(0, -1)));
     addTurnFact(answerLanguageNote(personWrote));
+    if (asksAboutTheEnd(requestText)) addTurnFact(contractDatesNote(ctx.currentMessage ?? requestText, localToday()));
     // Sources, links, citations or official pages asked for: measured 2026-11-30 on scratch, 6 of 12 such questions were answered from memory with no search, so any named source was unchecked.
     if (asksForSources(requestText) && !suppliesItsOwnData(requestText) && tools.some((t) => t.name === 'web_research' || t.name === 'governed_research')) addTurnFact('SOURCES REQUESTED: the user asked for sources, links, citations or official pages. Search first with web_research (or governed_research) and cite only what the results show. Never write a URL or a source name from memory.');
     // A requested change in a chosen folder is asked for by calling the tool: Pandesh shows its own approval card. Asking "please approve this plan" in text leaves the work undone (scratch retest 2026-11-30: 3 of 6 file-change prompts ended that way and were escalated for nothing).
@@ -8826,8 +8829,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const late = selectedWorkspace && !cloudTarget && !agentScope && isDrawn(requestText) ? handOverNow() && improvementEnd.note || handOverNote(Date.now() - startTime - turnTiming.permissionWaitMs, firstVersionMs !== null, improveUntil(firstVersionMs)) : '';
         const again = stuckRuns.after(toolName, toolArgs, toolStatus === 'failed', String(output?.content?.[0]?.text ?? ''));
         if (enough) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'improvement_ended', { afterMs: Date.now() - startTime - turnTiming.permissionWaitMs }, actor);
-        const notes = [afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
-        const shown = bounded ? `${bounded.text}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
+        const dates = toolStatus === 'completed' && /^(?:read_file|read_file_outside_workspace|document_read|document_ocr|gmail_read_thread|gmail_read_attachment)$/.test(toolName) && asksAboutTheEnd(requestText) ? contractDatesNote(written, localToday()) : null;
+        if (dates) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'contract_dates_worked_out', { toolName }, actor);
+        const notes = [dates ?? '', afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
+        const shown = bounded ? `${bounded.text}${dates ? `\n\n${dates}` : ''}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
         const eye = ownEyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await ownEyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
         if (eye) { modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image']; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'maker_saw_its_work', { look: ownEyes!.looks, toolName }, actor); }
         // A picture in the result stays with it.
@@ -9984,7 +9989,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     };
     const seen = async (now: TurnNow) => {
       const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt) return null;
-      eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime, improveUntil(firstVersionMs));
+      eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime, improveUntil(firstVersionMs), now.pages.length > 0 && !isDrawn(requestText));
       const pages = now.pages.flatMap((p) => { const shot = p.report?.screenshotPath ?? /^- Screenshot: (.+\.png)\s*$/m.exec(p.text)?.[1]; return p.file && shot ? [{ file: p.file, screenshot: shot, misfits: p.report?.misfits ?? misfitsIn(p.text) }] : []; });
       // A drawing is opened in the isolated browser to be seen; one that belongs to a page is seen on the page.
       const drawing = pages.length ? undefined : picturesMade(selectedWorkspace!, startTime, toolCallsRecorded, DRAWING)[0];

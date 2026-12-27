@@ -107,7 +107,13 @@ const ROWS: readonly Row[] = [
 
 const BOOKKEEPING_TALK = /\bupdate_task_outcome\b|\b(?:evidence|receipt|task[- ]outcome) (?:check|checker|record)\b|\b(?:automatic|automated)? ?proof (?:tool|check)\b|\bmachine[- ]verified\b|(?<!\p{L})(?:Beleg-?Check|Belegprüfung|Nachweisprüfung|Beleg-?Werkzeug)(?!\p{L})/iu;
 /** A paragraph about Pandesh's own records goes, when an answer is left without it: the first one stays, and so does code or a list. */
+/** "Just note I can't write to durable memory in this session's toolset": which tools a step was given is no news for the person, and it was not even true (27 Dec 2026). */
+const TOOLSET_TALK = /\b(?:tool ?set|tools (?:available|offered|given|provided) (?:in|for|to) (?:this|me)|(?:this|the current) (?:session|turn)(?:'s|’s) tools?)\b/i;
 export function withoutBookkeeping(reply: string): string {
+  if (TOOLSET_TALK.test(reply) && !reply.includes('```')) {
+    const told = reply.split('\n').map((line) => (TOOLSET_TALK.test(line) ? line.split(/(?<=[.!?])\s+/).filter((s) => !TOOLSET_TALK.test(s)).join(' ') : line)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (told.length > 40) reply = told;
+  }
   if (reply.includes('```')) return reply;
   const parts = reply.trimEnd().split(/\n[ \t]*\n/); const kept = parts.filter((p, i) => i === 0 || p.split('\n').length > 2 || !BOOKKEEPING_TALK.test(p));
   return kept.length < parts.length ? kept.join('\n\n').replace(/\n+[-*_]{3,}\s*$/, '') : reply;

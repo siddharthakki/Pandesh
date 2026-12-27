@@ -136,6 +136,10 @@ function resolvedAt(ms: number, timeZone: string, basis: string): ResolvedTime {
 const FIXED_DAYS: Record<string, string> = { 'new years day': '1 january', 'new year': '1 january', 'new years eve': '31 december', 'christmas eve': '24 december', christmas: '25 december', 'christmas day': '25 december' };
 
 const MONTH_WORDS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+/** "24 months from 15 March" and "one month before the end": the end was taken as the 15th and the last day for the notice came out one day late, twice (27 Dec 2026). */
+const termNote = (from: string, sign: string): string => (/^(?:-|minus)$/.test(sign)
+  ? `. For a notice before the end of a contract count from its LAST day: a term that began on the ${Number(from.slice(8))}. of a month ends the day before the ${Number(from.slice(8))}., so the last safe day may be one day earlier`
+  : `. A contract that begins on ${from} and lasts that long ends the day BEFORE this date`);
 /** Days counted from Easter Sunday, or a fixed MM-DD. */
 const MOVING_DAYS: ReadonlyArray<[RegExp, number | string]> = [
   [/^(?:easter|easter sunday|ostern|ostersonntag)$/, 0], [/^(?:good friday|karfreitag)$/, -2], [/^(?:easter monday|ostermontag)$/, 1], [/^(?:ascension(?: day)?|christi himmelfahrt|himmelfahrt|vatertag)$/, 39], [/^(?:pentecost|whit sunday|pfingsten|pfingstsonntag)$/, 49],
@@ -205,7 +209,7 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
     if (/^(?:mo|y)/.test(shift[4])) {
       const [y, m, d] = base.date.split('-').map(Number); const total = y * 12 + m - 1 + n * (shift[4].startsWith('y') ? 12 : 1);
       const yy = Math.floor(total / 12); const mm = total - yy * 12 + 1; const last = new Date(Date.UTC(yy, mm, 0)).getUTCDate();
-      return because(again(`${pad(yy, 4)}-${pad(mm)}-${pad(Math.min(d, last))}${base.time ? ` ${base.time}` : ''}`), `${how}${d > last ? ` (that month has ${last} days)` : ''}`);
+      return because(again(`${pad(yy, 4)}-${pad(mm)}-${pad(Math.min(d, last))}${base.time ? ` ${base.time}` : ''}`), `${how}${d > last ? ` (that month has ${last} days)` : ''}${termNote(base.date, shift[2])}`);
     }
     if (/^[dw]/.test(shift[4])) return because(again(`${addDaysYmd(base.date, n * (shift[4].startsWith('w') ? 7 : 1))}${base.time ? ` ${base.time}` : ''}`), how);
     if (!base.utc) return { error: `"${shift[1]}" has no time to count from; give one, for example "${shift[1]} 14:00"` };

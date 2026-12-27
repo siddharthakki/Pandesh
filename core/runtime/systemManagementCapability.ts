@@ -1,3 +1,4 @@
+import { folderSizesText, scanFolderSizes } from './folderSizesScan';
 import { PS_APOSTROPHES } from './psQuote';
 import { describeProcesses, PROCESS_SCRIPT, type ProcessRow } from './processMemory';
 import { sharedOrSystemProcessReason } from '../domain/processTerminationPolicy';
@@ -75,18 +76,9 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     const target = nonEmptyString(call.arguments.path, 260);
     if (!target || !/^[A-Za-z]:[\\/]/.test(target) || /[\u0000-\u001f"<>|*?;&`$]/.test(target)) return failure('path must be an absolute Windows folder such as D:\\ or C:\\Users', 'invalid_arguments');
     const top = Math.min(positiveInt(call.arguments.top) ?? 10, 30);
-    const script = `$ErrorActionPreference = 'SilentlyContinue'; $root = ${psQuote(target)}; if (-not (Test-Path -LiteralPath $root -PathType Container)) { 'NOT_A_FOLDER'; exit 0 }; `
-      + "Get-ChildItem -LiteralPath $root -Directory -Force | ForEach-Object { $size = (Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Force | Measure-Object Length -Sum).Sum; "
-      + "[pscustomobject]@{ Folder = $_.FullName; GB = [math]::Round(([double]$size) / 1GB, 2) } } | Sort-Object GB -Descending | "
-      + `Select-Object -First ${top} | ConvertTo-Json -Compress`;
-    const result = await run(script, { maxOutputChars: JSON_OUTPUT_CHARS, timeoutMs: 120_000 });
-    const text = result.output.trim();
-    if (text.startsWith('NOT_A_FOLDER')) return failure(`${target} is not a folder`, 'system_folder_sizes_not_a_folder');
-    if (!result.succeeded) return failure(`The scan did not finish (${text.slice(-120) || 'no output'}). Try a smaller folder.`, 'system_folder_sizes_incomplete');
-    let rows: Array<{ Folder?: string; GB?: number }>;
-    try { rows = asRows(JSON.parse(text || '[]')); } catch { return failure(`Could not read the scan result: ${text.slice(0, 200)}`, 'system_folder_sizes_unparseable'); }
-    const lines = rows.map((r) => `${(r.GB ?? 0).toFixed(2)} GB  ${r.Folder ?? '?'}`);
-    return { status: 'succeeded', exitCode: 0, output: lines.join('\n') || '(no subfolders)', resultCategory: 'system_folder_sizes_listed' };
+    const said = await scanFolderSizes(target);
+    if (!said) return failure(`${target} is not a folder`, 'system_folder_sizes_not_a_folder');
+    return { status: 'succeeded', exitCode: 0, output: folderSizesText(said, target, top), resultCategory: 'system_folder_sizes_listed' };
   }
 
   /** A read-only question to Windows (see readOnlyQuery.ts): displays, audio and USB devices, printers, drivers, disks, network adapters... */
@@ -599,7 +591,7 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
       },
       {
         name: 'system_folder_sizes',
-        description: 'Size of each folder directly under a path, biggest first (read-only; scans the whole tree, so a large drive can take a minute or two). Use it for "what is using my disk space" with a drive or folder such as D:\\ or C:\\Users.',
+        description: 'Size of each folder directly under a path, biggest first and the biggest places inside the biggest three (read-only; at most half a minute: what is not finished by then is given as "at least"). Use it for "what is using my disk space" with a drive or folder such as D:\\ or C:\\Users.',
         parameters: { type: 'object', properties: { path: { type: 'string', description: 'Absolute folder, e.g. D:\\' }, top: { type: 'number', description: 'How many folders to list (default 10, max 30).' } }, required: ['path'] },
       },
       {
