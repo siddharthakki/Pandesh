@@ -6,6 +6,8 @@
  * the mistake this file exists to prevent. The income tax is computed in whole hundredths, because the law cuts off to the euro and a
  * floating point sum can land just below it. Checked against 1:1 results of the Finance Ministry's own calculator (germanMoney.test.ts).
  */
+import { germanHolidays } from './workingDays';
+
 
 export interface TaxYear {
   /** Section 32a EStG. Coefficients in hundredths, so that every sum stays a whole number. */
@@ -179,15 +181,7 @@ export function workCosts(input: { year: number; kmOneWay?: number; officeDays?:
   return { km, commuting, capped, homeOffice, other, union, sum, flat: w.flat, above: cents(Math.max(0, sum - w.flat) + (w.unionExtra ? union : 0)), unionCounted: w.unionExtra };
 }
 
-/** Holidays in all of Germany; Easter by the usual rule of Gauss and Butcher. */
-function publicHoliday(day: Date): boolean {
-  const y = day.getUTCFullYear(); const a = y % 19; const b = Math.floor(y / 100); const c = y % 100;
-  const h = (19 * a + b - Math.floor(b / 4) - Math.floor((b - Math.floor((b + 8) / 25) + 1) / 3) + 15) % 30;
-  const l = (32 + 2 * (b % 4) + 2 * Math.floor(c / 4) - h - (c % 4)) % 7; const m = Math.floor((a + 11 * h + 22 * l) / 451);
-  const easter = Date.UTC(y, Math.floor((h + l - 7 * m + 114) / 31) - 1, ((h + l - 7 * m + 114) % 31) + 1);
-  const from = Math.round((day.getTime() - easter) / 86_400_000);
-  return [-2, 1, 39, 50].includes(from) || ['1-1', '5-1', '10-3', '12-25', '12-26'].includes(`${day.getUTCMonth() + 1}-${day.getUTCDate()}`);
-}
+const publicHoliday = (day: Date): boolean => germanHolidays(day.getUTCFullYear()).has(day.toISOString().slice(0, 10));
 function nextWorkingDay(day: Date): Date {
   const d = new Date(day); while (d.getUTCDay() % 6 === 0 || publicHoliday(d)) d.setUTCDate(d.getUTCDate() + 1); return d;
 }

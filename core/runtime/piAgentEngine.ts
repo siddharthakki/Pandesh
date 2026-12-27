@@ -2696,7 +2696,9 @@ export class PiAgentEngine implements EngineAdapter {
     const utcOffsetLabel = () => zoneOffsetLabel(Date.now(), localTimeZone);
     /** Local wall-clock date+time in the user's zone to an ISO instant (DST-correct). */
     const localWallTimeToIso = (date: string, time: string) => zonedWallToIso(date, time, localTimeZone);
-    const formatLocal = (iso: string) => new Date(iso).toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
+    // The year stands there when it is not this one: "Mon, 04 Jan" was told to the person as 4 January 2026, a year ago (27 Dec 2026).
+    const yearHere = (d: Date) => d.toLocaleDateString('en-GB', { timeZone: localTimeZone, year: 'numeric' });
+    const formatLocal = (iso: string) => { const d = new Date(iso); return d.toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'short', day: '2-digit', month: 'short', ...(yearHere(d) === yearHere(new Date()) ? {} : { year: 'numeric' as const }), hour: '2-digit', minute: '2-digit' }); };
 
     /** Read-only connector call for the briefing; returns parsed JSON or a plain reason. Never prompts. */
     async function briefingConnectorJson(toolName: string, args: Record<string, unknown>): Promise<{ ok: true; data: any; partialReason?: string } | { ok: false; reason: string }> {
@@ -3556,7 +3558,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'resolve_time',
         label: 'resolve_time',
-        description: 'Deterministically resolve a relative or natural date/time ("tomorrow 3pm", "next Friday", "in 8 days", "45 days after 2027-03-02", "days until Christmas", "now") against the real clock in the user time zone. Returns local date, weekday, calendar week, ISO 8601 with the correct UTC offset (DST-aware) and how it was derived. Always use this instead of calculating dates yourself.',
+        description: 'Deterministically resolve a relative or natural date/time ("tomorrow 3pm", "next Friday", "in 8 days", "45 days after 2027-03-02", "third working day of January 2027", "10 working days after 2027-01-04", "days until Christmas", "now") against the real clock in the user time zone. Returns local date, weekday, calendar week, ISO 8601 with the correct UTC offset (DST-aware) and how it was derived. Always use this instead of calculating dates yourself.',
         parameters: { type: 'object', properties: { expression: { type: 'string' }, timeZone: { type: 'string', description: 'Optional IANA zone; defaults to the user zone.' } }, required: ['expression'] },
         execute: async (_id: string, args: any) => {
           const tz = args.timeZone && isValidTimeZone(String(args.timeZone)) ? String(args.timeZone) : localTimeZone;
@@ -10311,7 +10313,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // this chat is not an unfinished turn.
       // An order stays one with "can you" in front and a question mark behind.
       const isQuestion = requestKind !== 'action' && (/\?\s*$/.test(requestText.trim()) || /^\s*(?:can|could|would|is|are|do|does|how|what|why|which|should)\b/i.test(requestText));
-      const asksUser = !replyCutOff && replyAsksUser(finalReply);
+      // A reply that offers answers to tap asks, whatever its sentence looks like: "Close the file in Excel | Make a new one" was thrown away for a report (27 Dec 2026).
+      const asksUser = !replyCutOff && (replyAsksUser(finalReply) || offered.choices.length > 0);
       const declinesOrWaits = replyDeclinesOrWaits(finalReply);
       replyAsksOrDeclines = asksUser || declinesOrWaits || coreRefusedSecret || nothingToForget;
       // Owner's chat 2026-12-18 (Room #488): a refused open (folder scope) was recorded as nothing_built and retried on another
