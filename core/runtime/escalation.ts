@@ -67,6 +67,12 @@ export interface InstalledModel {
   memory?: ModelMemoryProfile;
 }
 
+/** "llama-swap#strata-qwen4-35b-a3b-iq3xxs" -> 35; undefined when the name does not say. */
+export function sizeInName(ref: string): number | undefined {
+  const m = /(?<![\w.])(\d{1,3}(?:\.\d+)?)b(?![a-z0-9])/i.exec(ref.split('#').pop()!);
+  return m ? Number(m[1]) : undefined;
+}
+
 export type EscalationPlan =
   | { kind: 'escalate'; model: string; reason: string }
   | { kind: 'exhausted'; reason: string };
@@ -127,6 +133,13 @@ export function planEscalation(input: {
   order?: readonly string[];
   /** Build 242: models in this chain that could not run for a memory reason. No candidate may be bigger than the smallest of them. */
   resourceFailedModels?: readonly string[];
+  /**
+   * Take the size of a model that Ollama does not list from its name ("strata-qwen4-35b-a3b" -> 35). Set when the model worked and did not get the
+   * task done: without it a model on another engine counts as size 0, and every older one looks stronger. December 2026: from the main model
+   * (35B) work went to a 26B and a 27B three times, 130, 974 and 1,310 s more, and none of them got it done. Not for a model that gave
+   * no answer or cannot see: there another model is a way out.
+   */
+  sizeFromName?: boolean;
 }): EscalationPlan {
   if (input.escalationsSoFar >= MAX_ESCALATIONS) {
     return { kind: 'exhausted', reason: `${input.escalationsSoFar} stronger model${input.escalationsSoFar === 1 ? '' : 's'} already tried (the limit is ${MAX_ESCALATIONS})` };
@@ -134,7 +147,7 @@ export function planEscalation(input: {
   const approved = input.approved ?? APPROVED_LOCAL_MODELS;
   const smaller = input.direction === 'smaller';
   const used = new Set(input.usedModels);
-  const sizeOf = (name: string) => input.installed.find((m) => m.name === name)?.paramsB;
+  const sizeOf = (name: string) => input.installed.find((m) => m.name === name)?.paramsB ?? (input.sizeFromName ? sizeInName(name) : undefined);
   const floor = Math.max(0, ...input.usedModels.map((m) => sizeOf(m) ?? 0));
   const ceiling = Math.min(Number.POSITIVE_INFINITY, ...input.usedModels.map((m) => sizeOf(m) ?? Number.POSITIVE_INFINITY));
   // A model that could not run here for a memory reason caps every later pick at its size.
@@ -185,7 +198,7 @@ export function planEscalation(input: {
     // the strongest approved one that can do this task, say exactly that: nothing on this PC would do better.
     const tooBig = input.gpuBudgetBytes !== undefined && candidates.some((m) => !need(m).measured && m.estimatedBytes !== undefined && m.estimatedBytes > input.gpuBudgetBytes!);
     if (tooBig) return { kind: 'exhausted', reason: 'the other approved models on this PC that can do this task do not fit in its graphics memory' };
-    const strongestTried = input.usedModels.filter((m) => isApprovedLocalModel(m, approved) && sizeOf(m) === floor)[0];
+    const strongestTried = input.usedModels.filter((m) => (isApprovedLocalModel(m, approved) || input.sizeFromName) && sizeOf(m) === floor)[0];
     if (floor > 0 && strongestTried) return { kind: 'exhausted', reason: `${strongestTried} was already the strongest approved model on this PC that can do this task` };
     return { kind: 'exhausted', reason: 'no other approved model that can take this over is installed on this PC' };
   }
@@ -524,7 +537,7 @@ export function exhaustedReport(steps: ReadonlyArray<{ model: string; why: Unfin
     ? [`**This is not done.** I tried, but ${forAPerson(steps[0]!.why.detail)}. Nothing is running in the background.`]
     : ['**This is not done.** These models tried it:', '', ...steps.map((s) => `- **${shortModelName(s.model)}**: ${forAPerson(s.why.detail)}.`), '', 'Nothing is running in the background.'];
   // Why no other model took over is of use only when the person can do something about it.
-  if (!/could not list its models|^no stronger/i.test(reason)) lines.push('', `It stopped because ${reason}.`);
+  if (!/could not list its models|^no stronger|was already the strongest/i.test(reason)) lines.push('', `It stopped because ${reason}.`);
   if (offer) {
     lines.push('', cloudOfferText(offer));
   } else {
@@ -779,6 +792,7 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
         needsTools,
         // The routing estimate misses "what's on my screen" (owner test, 2026-11-12): a text-only model cannot answer it.
         needsVision,
+        sizeFromName: why.reason === 'nothing_built' && !needsVision,
         gpuBudgetBytes: gpuBudgetBytes((await detectGpuAsync())?.totalVramMb),
         direction,
         ...(resourceFailedModels.length ? { resourceFailedModels } : {}),

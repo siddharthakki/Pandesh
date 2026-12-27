@@ -14,7 +14,7 @@ import { getAttemptContext } from '../domain/attemptContext';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { callsThatDecide, stepFailedTwice, classifyOfferReply, coreRuleNotice, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
+import { callsThatDecide, stepFailedTwice, classifyOfferReply, coreRuleNotice, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, sizeInName, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
 import { getAttempt } from '../domain/attempts';
 import { createApproval, resolveApproval } from '../domain/approvals';
 import { startDelegation } from '../domain/delegation';
@@ -61,6 +61,15 @@ describe('planEscalation', () => {
     const onlyUnapproved = INSTALLED.filter((m) => m.name === 'gemma4:12b' || m.name === 'qwen3-coder:swift-27b');
     expect(planEscalation({ ...base, installed: onlyUnapproved, usedModels: ['gemma4:12b'], requestText: 'build it' }))
       .toMatchObject({ kind: 'exhausted', reason: expect.stringMatching(/approved/) });
+  });
+
+  it('a bigger model on another engine is not replaced by an older, smaller one that is called stronger only because the size was unknown', () => {
+    const main = 'llama-swap#strata-qwen4-35b-a3b-iq3xxs';
+    expect(sizeInName(main)).toBe(35); expect(sizeInName('llama-swap#strata-minimax')).toBeUndefined(); expect(sizeInName('x#gemma-4-12b-it')).toBe(12); expect(sizeInName('x#model-a4b')).toBeUndefined();
+    expect(planEscalation({ ...base, usedModels: [main], requestText: 'Write totals.csv', sizeFromName: true })).toEqual({ kind: 'exhausted', reason: `${main} was already the strongest approved model on this PC that can do this task` });
+    // A small one there still has bigger ones to hand over to, and a model that gave no answer at all is replaced as before.
+    expect(planEscalation({ ...base, usedModels: ['llama-swap#gemma-4-12b-it'], requestText: 'Write totals.csv', sizeFromName: true })).toMatchObject({ kind: 'escalate' });
+    expect(planEscalation({ ...base, usedModels: [main], requestText: 'Write totals.csv' })).toMatchObject({ kind: 'escalate' });
   });
 
   // P1 2026-12-01: the exhausted reason states the real cause, never graphics memory when the strongest model already failed.
