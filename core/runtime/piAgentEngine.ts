@@ -2077,7 +2077,7 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       // The model thinks as long as it wants, in every kind of work. Only thoughts that repeat themselves are ended.
-      fetchFn: withCircleGuard(fetch, { enabled: () => reasoningLane.lane === 'fast', building: () => drawnBuilding(), onCircle: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_in_circles', { ...facts, model: selectedModel }, actor) }),
+      fetchFn: withCircleGuard(fetch, { enabled: () => reasoningLane.lane === 'fast', building: () => drawnBuilding(), onSilence: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thought_ended_in_silence', { ...facts, model: selectedModel }, actor), onCircle: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_in_circles', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
