@@ -74,3 +74,24 @@ export async function proofread(deps: AnswerCheckDeps, text: string): Promise<{ 
   }
   return now;
 }
+
+/** It greets somebody: a letter, whatever the request called it ("add that I want a written confirmation"). */
+export const greets = (text: string): boolean => /^[\s#*]*(?:sehr geehrte\w*|liebe[rs]?|hallo|guten (?:tag|morgen|abend)|moin|dear|hi|hello)(?!\p{L})/imu.test(text);
+
+/** The words of a letter inside the arguments of a tool: a mail draft, a Word file, a PDF. Read as one text, put back part by part. */
+export async function proofreadArguments(deps: AnswerCheckDeps, tool: string, args: Record<string, unknown>, isLetter: boolean): Promise<{ found: number; corrected: number } | null> {
+  const parts: Array<{ text: string; put: (t: string) => void }> = [];
+  const field = (o: Record<string, unknown>, k: string) => { if (typeof o[k] === 'string' && (o[k] as string).trim()) parts.push({ text: o[k] as string, put: (t) => { o[k] = t; } }); };
+  if (tool === 'gmail_create_draft') { if (!args.bodyHtml) field(args, 'bodyText'); }
+  else if (tool === 'export_document_pdf') field(args, 'markdown');
+  else if (tool === 'create_office_document' && Array.isArray(args.blocks)) for (const b of args.blocks as Array<Record<string, unknown>>) {
+    if (!b || typeof b !== 'object') continue;
+    field(b, 'text'); if (Array.isArray(b.items)) { const items = b.items as unknown[]; items.forEach((it, i) => { if (typeof it === 'string' && it.trim()) parts.push({ text: it, put: (t) => { items[i] = t; } }); }); }
+  }
+  const whole = parts.map((p) => p.text).join('\n');
+  if (!parts.length || !(isLetter || tool === 'gmail_create_draft' || greets(whole))) return null;
+  const read = await proofread(deps, whole);
+  const lines = read.text.split('\n'); if (!read.corrected || lines.length !== whole.split('\n').length) return { found: read.found, corrected: 0 };
+  for (const p of parts) p.put(lines.splice(0, p.text.split('\n').length).join('\n'));
+  return { found: read.found, corrected: read.corrected };
+}

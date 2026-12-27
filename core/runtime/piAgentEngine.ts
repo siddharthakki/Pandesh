@@ -68,7 +68,7 @@ import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
 import { draftsAText, writesALetter } from './draftText';
-import { proofread } from './proofread';
+import { greets, proofread, proofreadArguments } from './proofread';
 import { inOneLanguage } from './oneLanguage';
 import { ACADEMY_ROUTINE } from './academyRoutine';
 import { talkedAboutFact } from './talkedAbout';
@@ -5256,7 +5256,7 @@ export class PiAgentEngine implements EngineAdapter {
           const foreign = commit.intent === 'create' ? fileLanguage.other(full, args.content) : null;
           if (foreign) return refuse(foreign, 'another language than the request');
           // A letter that goes into a file gets the same second look at its language as one shown in the chat, before anybody is asked.
-          if (commit.intent === 'create' && !cloudTarget && !signal?.aborted && /\.(?:txt|md)$/i.test(full) && writesALetter(ctx.currentMessage ?? requestText)) {
+          if (commit.intent === 'create' && !cloudTarget && !signal?.aborted && /\.(?:txt|md)$/i.test(full) && (writesALetter(ctx.currentMessage ?? requestText) || greets(args.content))) {
             const looked = await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, args.content);
             if (looked.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { found: looked.found, corrected: looked.corrected, file: true }, actor);
             args.content = looked.text;
@@ -6550,6 +6550,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         const merged = mergeActivities(parts.map((p) => ('details' in p ? (p.details as { activity?: ToolActivity } | undefined)?.activity : undefined)));
         return connectorText(texts.join('\n\n'), parts.every((p) => 'isError' in p && p.isError === true), merged);
       }
+      if (toolName === 'gmail_create_draft') await secondLook(toolName, args);
       if (toolName === 'gmail_read_attachment') {
         const resolved = resolveGmailAttachmentArgs(args, connectorAccount(args), attachmentHandles);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, resolved.ok ? 'attachment_handle_resolved' : 'attachment_handle_refused', resolved.ok ? { via: resolved.via } : { reason: resolved.reason }, actor);
@@ -6790,6 +6791,12 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     // the same governed fabric as the connectors and memory: read-only calls
     // run immediately, consequential calls wait for the operator's decision.
     let placeholdersReturned = false;
+    // A letter leaves the PC more often as a mail, a Word file or a PDF than as text in the chat: the same second look, before the card is shown.
+    const secondLook = async (tool: string, args: Record<string, unknown>) => {
+      if (cloudTarget || signal?.aborted) return;
+      const looked = await proofreadArguments({ baseUrl: this.defaultUrl, model: selectedModel }, tool, args, writesALetter(ctx.currentMessage ?? requestText)).catch(() => null);
+      if (looked?.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { ...looked, tool }, actor);
+    };
     const fileLanguage = new FileLanguage(ctx.currentMessage ?? requestText, () => toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:read_file|document_read|document_ocr)$/.test(t.tool)).map((t) => extractToolResultText(t.result)));
     let figuresReturned = false;
     async function runCapabilityTool(toolName: string, rawArgs: Record<string, unknown>) {
@@ -6835,6 +6842,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (!placeholdersReturned) { placeholdersReturned = true; return connectorText(placeholderReturn(gaps), true); }
         args.placeholders = placeholderCardLine(gaps);
       } else delete args.placeholders;
+      if (toolName === 'create_office_document' || toolName === 'export_document_pdf') await secondLook(toolName, args);
       // A sheet with figures from nowhere goes back once.
       if (toolName === 'create_office_document' && Array.isArray(args.sheets) && !figuresReturned) {
         const found = mentalFigures(args, toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && /^(?:read_file|document_read|document_ocr|calculate|run_checks|search_content)$/.test(t.tool)).map((t) => extractToolResultText(t.result)).join('\n'), requestText);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { plausible, proofread, wantsProofreading } from '../runtime/proofread';
+import { greets, plausible, proofread, proofreadArguments, wantsProofreading } from '../runtime/proofread';
 
 /** A model on another local engine is asked over HTTP: `slips` answers the first question, `pick` each choice between A and B. */
 function deps(slips: Array<{ wrong: string; right: string }> | string, pick: (a: string, b: string) => string) {
@@ -14,6 +14,21 @@ function deps(slips: Array<{ wrong: string; right: string }> | string, pick: (a:
   return { asked, d: { baseUrl: 'http://x', model: 'm', fetchImpl } };
 }
 const LETTER = 'Hallo Frau Beispiel,\n\nleider können wir leider nicht kommen. Der Zug fährt um 14:20 Uhr ab.\n\nViele Grüße';
+
+describe('a letter inside a tool call', () => {
+  const slip = [{ wrong: 'leider können wir leider nicht', right: 'leider können wir nicht' }]; const better = (a: string) => (a.includes('wir leider') ? 'B' : 'A');
+  it('a Word file is read as one text and put back part by part', async () => {
+    const args = { blocks: [{ type: 'heading', text: 'Absage' }, { type: 'paragraph', text: 'Hallo Frau Beispiel,' }, { type: 'paragraph', text: 'leider können wir leider nicht kommen.\nDer Zug fährt nicht.' }, { type: 'bullets', items: ['Samstag bleibt frei', 'Sonntag auch'] }] };
+    expect(await proofreadArguments(deps(slip, better).d, 'create_office_document', args, false)).toEqual({ found: 1, corrected: 1 });
+    expect(args.blocks[2]).toEqual({ type: 'paragraph', text: 'leider können wir nicht kommen.\nDer Zug fährt nicht.' }); expect(args.blocks[0].text).toBe('Absage'); expect(args.blocks[3].items).toEqual(['Samstag bleibt frei', 'Sonntag auch']);
+  });
+  it('a mail draft as well; one with HTML beside it, or a file that is no letter, is left alone', async () => {
+    const mail: Record<string, unknown> = { bodyText: LETTER }; await proofreadArguments(deps(slip, better).d, 'gmail_create_draft', mail, false); expect(mail.bodyText).not.toContain('wir leider');
+    const both = { bodyText: LETTER, bodyHtml: '<p>x</p>' }; expect(await proofreadArguments(deps(slip, better).d, 'gmail_create_draft', both, false)).toBeNull(); expect(both.bodyText).toBe(LETTER);
+    expect(await proofreadArguments(deps(slip, better).d, 'create_office_document', { blocks: [{ type: 'paragraph', text: 'leider können wir leider nicht kommen, sagt das Protokoll.' }] }, false)).toBeNull();
+    expect(greets('Sehr geehrte Damen und Herren,')).toBe(true); expect(greets('# Protokoll\nHallensport')).toBe(false);
+  });
+});
 
 describe('a second look at a text for somebody else', () => {
   it('takes a correction that the blind choice confirms, and changes nothing else', async () => {
