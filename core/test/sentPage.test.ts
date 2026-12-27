@@ -12,7 +12,7 @@ describe('an address the person sent', () => {
     const n = net('<div id="app"></div>'); const opened: string[] = [];
     const r = await createResearchEvidenceRunner({ fetchFn: n.fetchFn, region: null, readPage: async (url) => { opened.push(url); return { finalUrl: url, text: words, title: 'Works notice' }; } })('rail works', [NOTICE]);
     expect(opened).toEqual([NOTICE]); const out = String(r.output);
-    expect(out).toMatch(/^Answer from the page the person sent/); expect(out).toMatch(/\[S1\]\nTHE PAGE THE PERSON SENT\nTitle: Works notice\nURL: https:\/\/rail\.example\.org\/notice\/works\n[\s\S]*Disruption is expected on 8 and 9 March[\s\S]*\[S2\]\nTitle: Works news/);
+    expect(out).toMatch(/^Answer from the page the person sent/); expect(out).toMatch(/\[S1\]\nTitle: Works notice\nURL: https:\/\/rail\.example\.org\/notice\/works\nTHE PAGE THE PERSON SENT\n[\s\S]*Disruption is expected on 8 and 9 March[\s\S]*\[S2\]\nTitle: Works news/);
     expect(r.researchProvenance!.sources.map((s) => [s.marker, s.finalUrl])).toEqual([['S1', NOTICE], ['S2', 'https://news.example.com/a']]);
   });
   it('needs no browser when the page has its text, and is enough when the search brings nothing', async () => {
