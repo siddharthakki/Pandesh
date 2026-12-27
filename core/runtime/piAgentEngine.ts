@@ -25,6 +25,7 @@ import { readByProgram } from './readByProgram';
 import { withoutRepeatedOffer } from './repeatedOffer';
 import { coveredByRecord } from './secondLook';
 import { agreedTextNote } from './agreedText';
+import { answerLanguageNote } from './answerLanguage';
 import { PRACTICE_ORDERS, practiceAccountTool } from './practiceAccountTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
@@ -176,7 +177,7 @@ import { createApp } from './personalApps';
 import { PERSONAL_APP_DESCRIPTION } from './personalAppTool';
 import { castSpell, forgeSpell, getSpell, previewSpell, rehearseSpell } from './spellForge';
 import { FORGE_SPELL_DESCRIPTION } from './spellForgeTool';
-import { proveClaims, validateClaims } from './proofVision';
+import { documentsAmong, proveClaims, validateClaims } from './proofVision';
 import { commitAlternative, decisionForCommit, getUniverse, previewAlternatives, rollbackAlternative } from './multiverse';
 import { recallDecisions, recordDecision } from './timeMachine';
 import { createLink, listLinks as listFusionLinks, propagate as propagateFusion } from './fusion';
@@ -3956,6 +3957,8 @@ export class PiAgentEngine implements EngineAdapter {
           if (!ctx.workspaceRoot) return { content: [{ type: 'text', text: 'NOT DONE: no folder is selected, so there are no sources to read. Ask the person to select the folder with the files.' }], isError: true };
           const v = validateClaims(args?.claims);
           if (!v.ok) return { content: [{ type: 'text', text: `NOT DONE: the claims were not checked.\n- ${v.errors.join('\n- ')}` }], isError: true };
+          const documents = documentsAmong(ctx.workspaceRoot, v.claims);
+          if (documents.length) return { content: [{ type: 'text', text: `NOT NEEDED: ${documents.join(', ')} is a document, not a text file with lines. What you read in it is its text and can be stated as it stands. This step is for text and CSV files; leave it out of the answer.` }] };
           const proof = proveClaims(ctx.dataDir, ctx.workspaceRoot, String(args?.title ?? 'Figures'), v.claims);
           const lines = proof.claims.map((c) => `${c.status.toUpperCase()} "${c.text}" (${c.claimed}${c.unit ? ' ' + c.unit : ''}): ${c.detail}; sources: ${c.sources.map((s) => s.display).join('; ') || 'none read'}`);
           const bad = proof.claims.filter((c) => c.status !== 'verified').length;
@@ -4535,7 +4538,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'schedule_task',
         label: 'schedule_task',
-        description: 'Schedule an instruction for Pandesh to carry out automatically: every day at dailyTime (HH:MM, local time), on some weekdays, every few days, every few hours or minutes, until a last day if wanted, or once. Also for "when this happens, do that", "tell me as soon as" and "before each appointment": give whenMail, whenFolder, minutesBeforeEvent or whenCalendarChanges and say in the instruction what to do then; Core looks every few minutes and runs it only when it happened. For anything else to wait for (a price, a web page) run it every few hours with onlyNews. The schedule is durable (survives restarts) and the result appears as a conversation in Panda. Call it ONCE per request: an identical schedule is not created twice. Setting up the schedule does NOT do the job now: do not perform the scheduled work yourself in this turn unless the user also asked for it now.',
+        description: 'Schedule an instruction for Pandesh to carry out automatically: every day at dailyTime (HH:MM, local time), on some weekdays, on a day or a weekday of the month ("the 1st", "every second Monday of the month", "the last Friday"), once a year, every few days, every few hours or minutes, until a last day if wanted, or once. Also for "when this happens, do that", "tell me as soon as" and "before each appointment": give whenMail, whenFolder, minutesBeforeEvent or whenCalendarChanges and say in the instruction what to do then; Core looks every few minutes and runs it only when it happened. For anything else to wait for (a price, a web page) run it every few hours with onlyNews. The schedule is durable (survives restarts) and the result appears as a conversation in Panda. Call it ONCE per request: an identical schedule is not created twice. Setting up the schedule does NOT do the job now: do not perform the scheduled work yourself in this turn unless the user also asked for it now.',
         parameters: {
           type: 'object',
           properties: {
@@ -4543,6 +4546,9 @@ export class PiAgentEngine implements EngineAdapter {
             instruction: { type: 'string', description: 'What to do when it fires, written as a request to Pandesh, e.g. "Give me my daily briefing."' },
             dailyTime: { type: 'string', description: 'HH:MM 24-hour local time, for a schedule that runs once a day (every day, on weekdays, every few days)' },
             weekdays: { type: 'array', items: { type: 'string' }, description: 'Only on these days: Mon, Tue, Wed, Thu, Fri, Sat, Sun, or "weekdays", "weekend"' },
+            monthDay: { type: 'number', description: 'Every month on this day, 1 to 31; -1 is the last day of the month' },
+            weekOfMonth: { type: 'number', description: 'With ONE weekday in weekdays: only the 1st, 2nd, 3rd or 4th of it in each month (1 to 4), -1 for the last. "Every second Monday of the month" = weekdays ["Mon"], weekOfMonth 2' },
+            months: { type: 'array', items: { type: 'number' }, description: 'With monthDay or weekOfMonth: only in these months, 1 to 12. Once a year on 3 May = monthDay 3, months [5]' },
             everyDays: { type: 'number', description: 'Every so many days (2 or more), at dailyTime' },
             everyHours: { type: 'number', description: 'Several times a day: every so many hours. No dailyTime then' },
             everyMinutes: { type: 'number', description: 'Several times a day: every so many minutes, 15 at least. No dailyTime then' },
@@ -8021,7 +8027,7 @@ ${needsWorkspaceRules ? `WORK IN A FOLDER:
    - What a project or a file does, you say from files you read with 'read_file' (README, manifest, entry point, source), and you name them. Never claim to have looked into a file without reading it.
    - A follow-up about what you already read is answered from this conversation, without a new scan.
 ${has('request_search_permission') || has('find_project_roots') ? `   - Projects or files outside it: 'request_search_permission' or 'find_project_roots' with the places the user named, then 'read_file' there. The selected folder stays the same.\n` : ''}${has('delegate_to_opencode') ? `   - 'delegate_to_opencode' gets the selected folder as its directory.\n` : ''}` : ''}
-ANSWERS: be concise unless the user asked for more detail or has a standing instruction for longer answers. Distinguish verified evidence from inference.
+ANSWERS: be concise unless the user asked for more detail or has a standing instruction for longer answers. Distinguish verified evidence from inference. Help with planning something in daily life fits on one or two phone screens: the way that fits best, what to do when, what it costs, and the one or two things you need to know; more when it is asked for. Say what a thing costs or when it is, never how your tools or calculations came to it.
 ${needsWorkspaceRules ? `DO THE WORK, THEN SHOW THE RESULT:
    - Asked to create, write, build, add, fix or organize something in the selected folder, do it with tools; do not print code or instructions in the chat instead. With no folder selected, say so and offer to write it once one is chosen.
    - What you make is in the language of the request and of the texts given for it, also when a name in it is foreign: goods, headings and opening hours stay in that language and are not translated, unless another language was asked for.
@@ -8086,7 +8092,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
     // A chosen folder is where the user's own words point: "the inbox folder", "data/sales.csv" are relative to it. Measured on a scratch instance (2026-11-29): models searched Documents/Downloads/Desktop for them instead and stopped at a consent card.
     if (selectedWorkspace && !cloudTarget && (has('list_directory') || has('read_file'))) addTurnFact(`WORKSPACE FIRST: folders and files named in the request ("the inbox folder", "data/sales.csv", "this folder") are inside ${selectedWorkspace}. Look there first with list_directory and read_file, elsewhere only if the name is not found in it, and do not ask for the path. search_files finds names only: "no match" from it says nothing about contents.`);
-    addTurnFact(agreedTextNote(ctx.currentMessage ?? requestText, listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content)).slice(0, -1)));
+    const personWrote = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
+    addTurnFact(agreedTextNote(ctx.currentMessage ?? requestText, personWrote.slice(0, -1)));
+    addTurnFact(answerLanguageNote(personWrote));
     // Sources, links, citations or official pages asked for: measured 2026-11-30 on scratch, 6 of 12 such questions were answered from memory with no search, so any named source was unchecked.
     if (asksForSources(requestText) && !suppliesItsOwnData(requestText) && tools.some((t) => t.name === 'web_research' || t.name === 'governed_research')) addTurnFact('SOURCES REQUESTED: the user asked for sources, links, citations or official pages. Search first with web_research (or governed_research) and cite only what the results show. Never write a URL or a source name from memory.');
     // A requested change in a chosen folder is asked for by calling the tool: Pandesh shows its own approval card. Asking "please approve this plan" in text leaves the work undone (scratch retest 2026-11-30: 3 of 6 file-change prompts ended that way and were escalated for nothing).
@@ -10353,7 +10361,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // The reply asks the user something ("try again?") but the work the request named was not done because a tool it needed
         // failed (M0 E01: Image Studio down, status 'completed'). Not a model failure, so no escalation (a stronger model would
         // not help), but the task is BLOCKED, not complete. The reason is the tool's own error, from the ledger.
-        const failedTool = toolCallsRecorded.find((t) => t.status === 'failed' || (t.result as { isError?: boolean } | undefined)?.isError);
+        // A step that worked on the next try stops nothing: one date in other words marked a whole plan as blocked (27 Dec 2026).
+        const failedStep = (t: (typeof toolCallsRecorded)[number]) => t.status === 'failed' || Boolean((t.result as { isError?: boolean } | undefined)?.isError);
+        const failedTool = toolCallsRecorded.find((t, i) => failedStep(t) && !toolCallsRecorded.slice(i + 1).some((u) => u.tool === t.tool && !failedStep(u)));
         if (failedTool) {
           const why = extractToolResultText(failedTool.result).replace(/\s+/g, ' ').slice(0, 160) || 'the tool failed';
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_blocked', { tool: failedTool.tool, reason: why }, actor);

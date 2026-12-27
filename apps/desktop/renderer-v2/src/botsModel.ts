@@ -5,7 +5,7 @@
  */
 export type BotSourceId = 'gmail_inbox' | 'outlook_mail' | 'pc_software' | 'ai_radar' | 'engineering';
 export interface BotSourceInfo { id: BotSourceId; label: string; reads: string; privateData: boolean; needsApproval: string }
-export interface Routine { id: string; title: string; purpose: string | null; enabled: boolean; dailyTime: string; timezone: string; nextRunAt: string | null; lastRunAt: string | null; recurrence: (({ kind: 'weekly'; weekdays: number[] } | { kind: 'interval_days'; every: number; anchor: string } | { kind: 'minutes'; every: number; from: string; to: string; weekdays?: number[] }) & { until?: string }) | null }
+export interface Routine { id: string; title: string; purpose: string | null; enabled: boolean; dailyTime: string; timezone: string; nextRunAt: string | null; lastRunAt: string | null; recurrence: (({ kind: 'weekly'; weekdays: number[] } | { kind: 'interval_days'; every: number; anchor: string } | { kind: 'minutes'; every: number; from: string; to: string; weekdays?: number[] } | { kind: 'monthly'; day?: number; nth?: number; weekday?: number; months?: number[] }) & { until?: string }) | null }
 export interface BotRun {
   id: string; trigger: 'schedule' | 'catch_up' | 'manual' | 'chat'; question: string | null; startedAt: string; finishedAt: string | null;
   status: 'running' | 'completed' | 'failed' | 'skipped' | 'interrupted'; reason: string; report: string | null; proposals: string[]; notified: boolean;
@@ -38,6 +38,11 @@ const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 export function scheduleWords(r: Pick<Routine, 'dailyTime' | 'recurrence' | 'enabled'>): string {
   const until = r.recurrence?.until ? ` until ${r.recurrence.until}` : '';
   if (r.recurrence?.kind === 'minutes') { const m = r.recurrence; return `${r.enabled ? '' : 'Off · '}every ${m.every % 60 ? `${m.every} min` : m.every === 60 ? 'hour' : `${m.every / 60} hours`}${m.from === '00:00' && m.to === '23:59' ? '' : ` ${m.from}–${m.to}`}${m.weekdays ? ` · ${m.weekdays.map((d) => DAYS[d] ?? '?').join(', ')}` : ''}${until}`; }
+  if (r.recurrence?.kind === 'monthly') {
+    const m = r.recurrence; const place = (n: number) => (n === -1 ? 'last' : `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`);
+    const when = m.weekday === undefined ? `${place(m.day ?? 1)}${m.day === -1 ? ' day' : ''}` : `${place(m.nth ?? 1)} ${DAYS[m.weekday] ?? '?'}`;
+    return `${r.enabled ? '' : 'Off · '}${when} of ${m.months ? m.months.map((x) => ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][x - 1]).join(', ') : 'the month'} at ${r.dailyTime}${until}`;
+  }
   const every = r.recurrence?.kind === 'interval_days' ? `every ${r.recurrence.every} days` : r.recurrence?.kind === 'weekly' && r.recurrence.weekdays.length < 7 ? r.recurrence.weekdays.map((d) => DAYS[d] ?? '?').join(', ') : 'every day';
   return `${r.enabled ? '' : 'Off · '}${every} at ${r.dailyTime}${until}`;
 }

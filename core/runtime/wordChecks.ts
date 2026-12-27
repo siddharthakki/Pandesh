@@ -6,7 +6,7 @@
 import * as path from 'node:path';
 import { ABOUT_CHECKING, withholdUnsupportedActionClaims, type ActionClaimOptions } from './actionClaims';
 import { checkStatedTotals } from './arithmeticCheck';
-import { correctWeekdayDates } from './dateConsistency';
+import { correctComingWeekdays, correctWeekdayDates } from './dateConsistency';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { changesTheFile, lostLines, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { withholdOutwardClaims, type OutwardFacts } from './outwardClaims';
@@ -60,6 +60,7 @@ const ROWS: readonly Row[] = [
   (r) => { const x = checkStatedTotals(r); return x.corrections.length ? { text: x.text, event: 'stated_total_corrected', facts: { corrections: x.corrections } } : null; },
   // Re-run C2: a weekday and a date that do not belong together.
   (r, f) => { const x = correctWeekdayDates(r, texts(completed(f))); return x.corrections.length ? { text: x.text, event: 'weekday_date_corrected', facts: { corrections: x.corrections } } : null; },
+  (r, f) => { const x = correctComingWeekdays(r, f.asked, texts(completed(f))); return x.corrections.length ? { text: x.text, event: 'weekday_date_corrected', facts: { corrections: x.corrections } } : null; },
   // Audit D13/F3: a declined approval is the person's choice, never a protection rule.
   (r, f) => { const x = enforceDeclineWording(r, notCompleted(f), { otherActionsDone: completed(f).some((t) => !LOOKED_ONLY.test(t.tool)) }); return x.corrected ? { text: x.text, event: 'decline_wording_corrected', facts: {} } : null; },
   // Web access was declined and nothing searched: links no tool returned are not findings.
@@ -104,11 +105,12 @@ const ROWS: readonly Row[] = [
   },
 ];
 
-const BOOKKEEPING_TALK = /\bupdate_task_outcome\b|\b(?:evidence|receipt|task[- ]outcome) (?:check|checker|record)\b|(?<!\p{L})(?:Beleg-?Check|Belegprüfung|Nachweisprüfung)(?!\p{L})/iu;
-/** A closing paragraph about Pandesh's own records goes, when an answer is left without it. */
+const BOOKKEEPING_TALK = /\bupdate_task_outcome\b|\b(?:evidence|receipt|task[- ]outcome) (?:check|checker|record)\b|\b(?:automatic|automated)? ?proof (?:tool|check)\b|\bmachine[- ]verified\b|(?<!\p{L})(?:Beleg-?Check|Belegprüfung|Nachweisprüfung|Beleg-?Werkzeug)(?!\p{L})/iu;
+/** A paragraph about Pandesh's own records goes, when an answer is left without it: the first one stays, and so does code or a list. */
 export function withoutBookkeeping(reply: string): string {
-  const parts = reply.trimEnd().split(/\n[ \t]*\n/); const last = parts[parts.length - 1]!;
-  return parts.length > 1 && !/```/.test(last) && BOOKKEEPING_TALK.test(last) ? parts.slice(0, -1).join('\n\n').replace(/\n+[-*_]{3,}\s*$/, '') : reply;
+  if (reply.includes('```')) return reply;
+  const parts = reply.trimEnd().split(/\n[ \t]*\n/); const kept = parts.filter((p, i) => i === 0 || p.split('\n').length > 2 || !BOOKKEEPING_TALK.test(p));
+  return kept.length < parts.length ? kept.join('\n\n').replace(/\n+[-*_]{3,}\s*$/, '') : reply;
 }
 
 export interface FittedReply { text: string; /** Kinds of the claims taken back. */ kinds: Set<string>; count: number; /** Of those, claims about checking only: the work itself is not in question. */ checking: number; /** Files said to be changed that are as they were. */ filesNotChanged: string[]; /** For the status of the turn. */ notes: string[] }

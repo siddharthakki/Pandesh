@@ -63,7 +63,16 @@ function parseCsv(text: string): string[][] {
   return rows;
 }
 
-function readOne(root: string, ref: SourceRef, cache: Map<string, Buffer>): ReadSource | string {
+const NUMBERS = /[-(]?\d+(?:[.,']\d+|[  ]\d{3}(?!\d))*/g;
+/** Files of the claims that are no plain text (a PDF, an office file, a picture): their lines on the disk are not what the person reads. */
+export function documentsAmong(root: string, claims: readonly ClaimInput[]): string[] {
+  const out = new Set<string>();
+  for (const s of claims.flatMap((c) => c.sources)) { const file = path.resolve(root, s.file); if (!inside(path.resolve(root), file)) continue;
+    try { const fd = fs.openSync(file, 'r'); const b = Buffer.alloc(1024); const n = fs.readSync(fd, b, 0, 1024, 0); fs.closeSync(fd); if (b.subarray(0, n).includes(0) || b.subarray(0, 5).toString('latin1') === '%PDF-') out.add(s.file); } catch { /* said by the check itself */ } }
+  return [...out];
+}
+
+function readOne(root: string, ref: SourceRef, cache: Map<string, Buffer>, claimed?: number): ReadSource | string {
   const file = path.resolve(root, ref.file);
   if (!inside(root, file)) return `${ref.file} is outside the selected folder`;
   let buf = cache.get(file);
@@ -77,7 +86,9 @@ function readOne(root: string, ref: SourceRef, cache: Map<string, Buffer>): Read
     const lines = text.split(/\r?\n/);
     if (!Number.isInteger(ref.line) || ref.line < 1 || ref.line > lines.length) return `${rel} has no line ${ref.line}`;
     const raw = lines[ref.line - 1]!.trim();
-    return { ref, display: `${rel}, line ${ref.line}`, raw: raw.slice(0, 300), number: parseNumber(raw.replace(/^.*?:\s*/, '')) ?? parseNumber(raw), sha256: sha(buf) };
+    // A line of running text holds several numbers ("the first 75 euro of each case, within 7 days"): the one that is claimed counts when it stands there.
+    const all = (raw.match(NUMBERS) ?? []).map((n) => parseNumber(n)); const number = parseNumber(raw.replace(/^.*?:\s*/, '')) ?? parseNumber(raw);
+    return { ref, display: `${rel}, line ${ref.line}`, raw: raw.slice(0, 300), number: claimed !== undefined && all.includes(claimed) ? claimed : number, sha256: sha(buf) };
   }
   const rows = parseCsv(text);
   const header = rows[0]?.map((h) => h.trim().toLowerCase()) ?? [];
@@ -132,7 +143,7 @@ export function proveClaims(dataDir: string, root: string, title: string, inputs
   const cache = new Map<string, Buffer>();
   const claims: ProvenClaim[] = inputs.map((c, i) => {
     const read: ReadSource[] = []; const problems: string[] = [];
-    for (const ref of c.sources) { const r = readOne(absRoot, ref, cache); if (typeof r === 'string') problems.push(r); else read.push(r); }
+    for (const ref of c.sources) { const r = readOne(absRoot, ref, cache, c.sources.length === 1 && (c.op ?? 'value') === 'value' ? c.value : undefined); if (typeof r === 'string') problems.push(r); else read.push(r); }
     const op = c.op ?? 'value';
     const base = { id: `c${i + 1}`, text: c.text, claimed: c.value, unit: c.unit ?? '', op, sources: read, tolerance: PROOF_TOLERANCE };
     if (problems.length) return { ...base, computed: null, status: 'unreadable' as const, detail: problems.join('; ') };

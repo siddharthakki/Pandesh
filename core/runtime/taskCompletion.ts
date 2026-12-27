@@ -49,7 +49,7 @@ export function unfinishedRequestedSteps(request: string, reply: string, succeed
 }
 
 const READ_VERB = /\b(?:summari[sz]e|summary of|read|open|analy[sz]e|review|describe|extract|translate|proofread|check|explain|look at|go through|parse|convert)\b/i;
-const MISSING_WORDING = /not found|doesn'?t exist|does not exist|no such|could not find|couldn'?t find|can'?t find|cannot find|isn'?t (?:in|present)|not (?:present|in this)|no file|missing/i;
+const MISSING_WORDING = /not found|doesn'?t exist|does not exist|no such|could not find|couldn'?t find|can'?t find|cannot find|isn['’]?t (?:in|present|there)|not (?:present|in this|there)|no file|there(?:['’]s| is| are) no\b|missing|nicht (?:gefunden|da|vorhanden)|gibt es (?:hier |dort )?nicht|finde \S+ nicht/i;
 
 /**
  * Live evaluation 2026-11-28 (E02): "Summarize quarterly-report.pdf in this folder" in an empty folder was answered with

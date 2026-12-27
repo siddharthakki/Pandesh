@@ -45,6 +45,8 @@ export type Recurrence = (
   | { kind: 'weekly'; weekdays: number[] }
   | { kind: 'interval_days'; every: number; anchor: string }
   | { kind: 'minutes'; every: number; from: string; to: string; weekdays?: number[] }
+  /** On a day of the month (-1 = the last), or on the n-th weekday of it (-1 = the last). `months` (1-12): only in these, so once a year or a quarter. */
+  | { kind: 'monthly'; day?: number; nth?: number; weekday?: number; months?: number[] }
 ) & { until?: string };
 
 /** More often keeps the graphics card busy with looking instead of working. A job that waits for something is looked after by Core itself, more often. */
@@ -139,7 +141,27 @@ export function validateRecurrence(r: Recurrence | null | undefined): Recurrence
     if (!/^\d{4}-\d{2}-\d{2}$/.test(String(r.anchor))) throw new CoreError('invalid_request', 'an interval routine needs an anchor date YYYY-MM-DD');
     return { kind: 'interval_days', every, anchor: r.anchor };
   }
-  throw new CoreError('invalid_request', 'recurrence kind must be weekly, interval_days or minutes');
+  if (r.kind === 'monthly') {
+    const months = [...new Set((r.months ?? []).map(Number))].filter((m) => Number.isInteger(m) && m >= 1 && m <= 12).sort((a, b) => a - b);
+    const only = months.length && months.length < 12 ? { months } : {};
+    if (r.weekday !== undefined || r.nth !== undefined) {
+      const nth = Number(r.nth); const weekday = Number(r.weekday);
+      if (!(nth === -1 || (Number.isInteger(nth) && nth >= 1 && nth <= 4)) || !(Number.isInteger(weekday) && weekday >= 0 && weekday <= 6)) throw new CoreError('invalid_request', 'a weekday of the month is the 1st to 4th or the last (-1) one, with one weekday');
+      return { kind: 'monthly', nth, weekday, ...only };
+    }
+    const day = Number(r.day);
+    if (!(day === -1 || (Number.isInteger(day) && day >= 1 && day <= 31))) throw new CoreError('invalid_request', 'a day of the month is 1 to 31, or -1 for the last');
+    return { kind: 'monthly', day, ...only };
+  }
+  throw new CoreError('invalid_request', 'recurrence kind must be weekly, interval_days, minutes or monthly');
+}
+
+/** The 31st of a month that has 30 days is its last day. */
+function isDayOfMonth(rec: Extract<Recurrence, { kind: 'monthly' }>, day: Date): boolean {
+  const d = day.getUTCDate(); const last = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth() + 1, 0)).getUTCDate();
+  if (rec.months && !rec.months.includes(day.getUTCMonth() + 1)) return false;
+  if (rec.weekday === undefined) return rec.day === -1 ? d === last : d === Math.min(rec.day!, last);
+  return day.getUTCDay() === rec.weekday && (rec.nth === -1 ? d + 7 > last : Math.ceil(d / 7) === rec.nth);
 }
 
 /** Next occurrence strictly after `after`: daily when there is no recurrence, else on its weekdays or interval days. */
@@ -162,10 +184,10 @@ export function nextOccurrence(task: { dailyTime: string; timezone: string; recu
   if (!match) throw new CoreError('invalid_request', 'dailyTime must be HH:MM (24-hour)');
   const start = localYmd(after, task.timezone);
   const anchorMs = rec.kind === 'interval_days' ? Date.UTC(+rec.anchor.slice(0, 4), +rec.anchor.slice(5, 7) - 1, +rec.anchor.slice(8, 10)) : 0;
-  for (let offset = 0; offset <= 370; offset++) {
+  for (let offset = 0; offset <= 400; offset++) {
     const day = new Date(Date.UTC(start.y, start.m - 1, start.d + offset));
     const sinceAnchor = Math.round((day.getTime() - anchorMs) / 86_400_000);
-    const ok = rec.kind === 'weekly' ? rec.weekdays.includes(day.getUTCDay()) : sinceAnchor >= 0 && sinceAnchor % rec.every === 0;
+    const ok = rec.kind === 'monthly' ? isDayOfMonth(rec, day) : rec.kind === 'weekly' ? rec.weekdays.includes(day.getUTCDay()) : sinceAnchor >= 0 && sinceAnchor % rec.every === 0;
     if (!ok) continue;
     const candidate = zonedToUtc(day.getUTCFullYear(), day.getUTCMonth() + 1, day.getUTCDate(), +match[1], +match[2], task.timezone);
     if (candidate.getTime() > after.getTime()) return candidate;
@@ -185,7 +207,7 @@ export function catchUpWindowMs(task: { recurrence?: Recurrence | null }): numbe
   const rec = task.recurrence ?? null;
   if (!rec) return SCHEDULE_CATCH_UP_MS;
   if (rec.kind === 'minutes') return Math.min(rec.every * 60_000, SCHEDULE_CATCH_UP_MS);
-  if (rec.kind === 'weekly') return 3 * 86_400_000;
+  if (rec.kind === 'weekly' || rec.kind === 'monthly') return 3 * 86_400_000;
   return Math.min(rec.every, 7) * 12 * 3_600_000;
 }
 
