@@ -233,7 +233,7 @@ describe('maybeEscalate', () => {
   it('the same step failed twice: only for a reason that is not its form, a permission or this PC', () => {
     const failed = (text: string, tool = 'make_chart') => ({ tool, status: 'failed', text });
     expect(stepFailedTwice([failed('series 2 has 3 values, 4 expected'), failed('series 2 has 5 values, 4 expected')])).toBe(true);
-    for (const text of ['Validation failed for tool "make_chart": x', 'NOT DONE: the user declined this', 'spawn blender ENOENT', 'Tool make_chart not found']) expect(stepFailedTwice([failed(text), failed(text)]), text).toBe(false);
+    for (const text of ['Validation failed for tool "make_chart": x', 'NOT DONE: the user declined this', 'spawn blender ENOENT', 'Tool make_chart not found', 'NOT DONE: trip.xlsx is open in Excel. Ask the person to save and close it there, then try again.']) expect(stepFailedTwice([failed(text), failed(text)]), text).toBe(false);
     expect(stepFailedTwice([failed('bad'), { tool: 'make_chart', status: 'completed', text: 'ok' }, failed('bad')])).toBe(false);
     expect(stepFailedTwice([failed('bad'), failed('bad'), { tool: 'write_file', status: 'completed', text: 'ok' }])).toBe(false);
   });

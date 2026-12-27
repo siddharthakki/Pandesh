@@ -233,8 +233,8 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   // mean something else in most requests.
   finance: {
     short: 'German tax, loans, investing',
-    purpose: 'German tax and money sums with the official yearly figures: income tax, deductions, tax on gains and ETFs, loans, savings plans, size of a trade, a trading rule tested against holding',
-    pattern: /\b(?:tax(?:es|able|ed)?|vat|deductibles?|allowances?|etfs?|stocks?|shares of|dividends?|capital gains?|invest(?:ing|ments?|ors?|ed)?|portfolio|brokers?|mortgages?|loans?|savings? (?:plans?|rate)|pensions?|retire(?:ment)?|trad(?:e|es|ing) (?:idea|size|strateg\w*|plan|account)|(?:day|swing|paper)[- ]?trading|position siz\w*|stop[- ]loss|backtest\w*|\d+[- ]day (?:moving )?averages?|moving averages?|golden cross|buy[- ]and[- ]hold|(?:beats?|better than|versus|vs\.?) (?:just |simply |only )?holding|trading rules?|gross (?:pay|salary)|net (?:pay|salary)|commut(?:e|ing) (?:allowance|costs?)|bank (?:statement|export|csv)s?)\b|(?<!\p{L})(?:\p{L}*steuer(?!(?:e|t|st)(?!\p{L})|ung|gerät)\p{L}*|(?:be|ver)steuert|finanzamt|werbungskosten|pendlerpauschale|freibetr\p{L}*|freistellungsauftr\p{L}*|vorabpauschale|aktien?|depot|sparpl\p{L}*|geldanlage|dividenden?|kredite?|darlehen\p{L}*|baufinanzierung|tilgung|rente|altersvorsorge|kindergeld|elterngeld|brutto|netto|krypto\p{L}*|kontoausz\p{L}*|kontobeweg\p{L}*|handelsstrateg\p{L}*|gleitende[rn]? durchschnitt\p{L}*|\d+[- ]tage[- ](?:linie|durchschnitt))(?!\p{L})/iu,
+    purpose: 'German tax and money sums with the official yearly figures: income tax, deductions, tax on gains and ETFs, loans, savings plans, size of a trade, a trading rule tested against holding, a practice account with play money',
+    pattern: /\b(?:tax(?:es|able|ed)?|vat|deductibles?|allowances?|etfs?|stocks?|shares of|dividends?|capital gains?|invest(?:ing|ments?|ors?|ed)?|portfolio|brokers?|mortgages?|loans?|savings? (?:plans?|rate)|pensions?|retire(?:ment)?|trad(?:e|es|ing) (?:idea|size|strateg\w*|plan|account)|(?:day|swing|paper)[- ]?trading|(?:practice|paper|demo) (?:account|trades?|money|portfolio)|play[- ]money|gold (?:bars?|coins?|price)|position siz\w*|stop[- ]loss|backtest\w*|\d+[- ]day (?:moving )?averages?|moving averages?|golden cross|buy[- ]and[- ]hold|(?:beats?|better than|versus|vs\.?) (?:just |simply |only )?holding|trading rules?|gross (?:pay|salary)|net (?:pay|salary)|commut(?:e|ing) (?:allowance|costs?)|bank (?:statement|export|csv)s?)\b|(?<!\p{L})(?:\p{L}*steuer(?!(?:e|t|st)(?!\p{L})|ung|gerät)\p{L}*|(?:be|ver)steuert|finanzamt|werbungskosten|pendlerpauschale|freibetr\p{L}*|freistellungsauftr\p{L}*|vorabpauschale|aktien?|depot|sparpl\p{L}*|geldanlage|dividenden?|kredite?|darlehen\p{L}*|baufinanzierung|tilgung|rente|altersvorsorge|kindergeld|elterngeld|brutto|netto|krypto\p{L}*|kontoausz\p{L}*|kontobeweg\p{L}*|handelsstrateg\p{L}*|(?:übungs|muster|demo)(?:depot|konto)\p{L}*|spielgeld|gold(?:barren|münzen?|preis)|gleitende[rn]? durchschnitt\p{L}*|\d+[- ]tage[- ](?:linie|durchschnitt))(?!\p{L})/iu,
   },
   route: {
     short: 'routes',
@@ -318,7 +318,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   get_project_context: 'files_more', search_recent_projects: 'files_more',
   list_system_drives: 'pc',
   set_voice_engine: 'voice',
-  money_calculator: 'finance', get_route: 'route',
+  money_calculator: 'finance', practice_account: 'finance', get_route: 'route',
   // Rarely used (production: revenue 2 calls, missions 16, media_inspect 0) and offered on every turn before. They stay executable: a call to
   // a hidden tool adds its group (piAgentEngine beforeToolCall), and request_tools lists them.
   revenue_list: 'revenue', revenue_record_draft: 'revenue', revenue_record_lead: 'revenue', revenue_record_offer: 'revenue',

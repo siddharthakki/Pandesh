@@ -4,11 +4,12 @@
  * resolved here against the real clock and an IANA zone, DST-correct.
  */
 
+import { workingDay } from './workingDays';
+
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 /** Default clock times for a part of the day when the user gives no time ("tomorrow morning"). */
 const DAY_PART_TIMES = { morning: '09:00', afternoon: '14:00', evening: '18:00', night: '20:00' } as const;
 const WEEKDAY_SHORT: Record<string, number> = { sun: 0, mon: 1, tue: 2, tues: 2, wed: 3, thu: 4, thur: 4, thurs: 4, fri: 5, sat: 6 };
-
 const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
 /** A full or standard abbreviated English month name (not an arbitrary word that merely starts with one). */
 const MONTH_NAME = /^(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$/;
@@ -156,6 +157,10 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
   const text = inEnglish(expression.toLowerCase().replace(/[’']/g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim());
   const again = (e: string, zone = timeZone) => resolveTimeExpression(e, nowMs, zone);
   const because = (r: ResolvedTime | { error: string }, how: string) => ('error' in r ? r : { ...r, basis: `${how}; ${r.basis}` });
+
+  // "third working day of January", "last Werktag of March", "10 working days after 4 January" (workingDays.ts).
+  const nowDay = zonedParts(nowMs, timeZone); const work = workingDay(text, `${pad(nowDay.year, 4)}-${pad(nowDay.month)}-${pad(nowDay.day)}`, /^Europe\/(?:Berlin|Busingen)$/.test(timeZone), (d) => { const r = again(d); return 'error' in r ? null : r.date; });
+  if (work) return 'error' in work ? work : because(again(`${work.date}${work.time ? ` ${work.time}` : ''}`), work.basis);
 
   // A full timestamp: 2026-12-28T12:00:00, with or without an offset.
   const stamp = /^(\d{4}-\d{2}-\d{2})t(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(z|[+-]\d{2}:?\d{2})?$/.exec(text);

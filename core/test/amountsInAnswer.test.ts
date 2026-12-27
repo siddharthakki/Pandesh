@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { amountsNote, amountsWithoutSource } from '../runtime/amountsInAnswer';
+import { amountsNote, amountsWithoutSource, saidInGerman } from '../runtime/amountsInAnswer';
 
 const mail = 'Invoice March: rent 640.00 EUR, power 71,50 EUR, streaming 9.99 EUR\nInsurance, once a year: 1.236,00 EUR';
 const missing = (answer: string, other = '') => amountsWithoutSource(answer, { tools: mail, other });
@@ -17,6 +17,14 @@ describe('amounts in an answer that nobody read, told or calculated', () => {
   it('leaves what the person said, and what the answer itself calls a guess', () => {
     expect(missing('With your 455 € you can pay the power bill of 71.50 €.', 'I have 455 euros left')).toEqual([]);
     expect(missing('Next month it will be **about 777 €**, or ~812.30 €.')).toEqual([]);
+  });
+  it('a figure rounded in its own words counts when it lies near a real one, and only then (27 Dec 2026)', () => {
+    const given = { tools: 'at 5 percent: 53,205.18 EUR\nat 2 percent: 41,998.70 EUR', other: '' };
+    for (const said of ['Bei 5 % rund 53.200 €, bei 2 % rund 42.000 €: die Differenz sind gut 11.000 €.', 'At 5 % about 53,200 €, at 2 % about 42,000 €, a difference of more than 11,000 €.']) expect(amountsWithoutSource(said, given), said).toEqual([]);
+    expect(amountsWithoutSource('Die Differenz sind gut 15.000 €.', given)).toEqual(['15.000 €']); expect(amountsWithoutSource('The difference is 11,000 €.', given)).toEqual(['11,000 €']);
+  });
+  it('speaks German under a German answer', () => {
+    expect(amountsNote(['23,40 €'], true)).toContain('23,40 € steht in nichts, was ich gelesen habe'); expect(saidInGerman('Die Miete ist 640 € und der Strom kostet 71,50 €.')).toBe(true); expect(saidInGerman('The rent for Müller is 640 € and the power is 71.50 €.')).toBe(false);
   });
   it('is silent where the tools returned no amounts, and about code', () => {
     expect(amountsWithoutSource('A good bike costs 899 €.', { tools: 'opened the page', other: '' })).toEqual([]);

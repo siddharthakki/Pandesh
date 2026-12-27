@@ -150,6 +150,15 @@ A real run with a 35B model on one graphics card (Build 389, an invented house s
 
 Afterwards it used the rule by itself in an ordinary chat that asked in other words, and left it out for a list it did not fit. An earlier attempt that reached 1 of 8 was refused. That is one kind of habit, tested once, and not a promise for every habit.
 
+### It finishes long jobs, even when something breaks
+
+A job that needs hours goes on by itself: after a crash, after a restart, and when the model is gone for a while. Nothing is done twice, and the report at the end says what is there and what is not. Two runs of the installed app with the same 35B model on one graphics card, invented or public material, nobody at the PC. In both, Pandesh was killed in the middle and the model taken away for two minutes:
+
+| Job | Result | Time |
+|---|---|---|
+| 260 service reports in English and German into one register, 16 customer pages and a summary; a quarter of the reports correct their own amount near the end (Build 396) | every line, page and sum right | 8 minutes |
+| 450 guides of software packages, a card for each, an overview and a list of doubtful ones (Build 393) | 450 of 450 cards; 59 long guides were read only in part, and the report said so | 95 minutes |
+
 **Also included**
 
 | Area | What you get |
@@ -159,6 +168,8 @@ Afterwards it used the rule by itself in an ordinary chat that asked in other wo
 | Daily routine | Reminders and a morning briefing |
 | Pictures and video | Local image generation with ComfyUI, and short narrated videos |
 | Voice | Speech in and out, on your PC |
+| Money, for Germany | Income tax, net pay, loans, savings plans and tax on gains, worked out to the cent with the official figures and their source; bank exports read on your PC |
+| Trading, without real money | A practice account with order costs, tax and stops, always beside the same money simply held; a trading rule tested on past prices against holding. Pandesh never places a real order |
 
 The full list is in [docs/CAPABILITIES.md](docs/CAPABILITIES.md). Recorded runs are in [docs/media](docs/media/README.md).
 

@@ -24,7 +24,8 @@ describe('resolveTimeExpression', () => {
     expect(ok('90 minutes after 2026-10-20 14:00').time).toBe('15:30');
     expect(ok('days between 2026-03-03 and 2026-04-17')).toMatchObject({ date: '2026-04-17', basis: expect.stringMatching(/^45 day\(s\) from 2026-03-03 to 2026-04-17/) });
     expect(ok('how many days until Christmas').basis).toMatch(/^67 day\(s\)/);
-    for (const e of ['the third workday following 2026-03-03', '2026-03-03 to 2026-03-09', '45 working days after 2026-03-03']) expect(resolveTimeExpression(e, MON, LA), e).toHaveProperty('error');
+    for (const e of ['the third workday following 2026-03-03', '2026-03-03 to 2026-03-09']) expect(resolveTimeExpression(e, MON, LA), e).toHaveProperty('error');
+    expect(resolveTimeExpression('45 working days after 2026-03-03', MON, LA)).toMatchObject({ date: '2026-05-05' }); // workingDays.ts, holidays of another country not known
   });
   it('calendar weeks as in Germany', () => {
     for (const [d, w] of [['2026-03-03', 10], ['2026-03-24', 13], ['2026-01-01', 1], ['2027-01-01', 53], ['2027-01-04', 1], ['2024-12-30', 1], ['2026-12-31', 53]] as const) expect(calendarWeek(d), d).toBe(w);
@@ -93,4 +94,18 @@ describe('German words for days and times (27 December 2026)', () => {
     ['Donnerstag 31.12.2026', '2026-12-31 thursday'], ['Donnerstag, 14.01.2027', '2027-01-14 thursday'], ['am 14.01.2027', '2027-01-14 thursday'], ['morgen', '2026-12-28 monday'],
     ['morgen um 9:30 Uhr', '2026-12-28 09:30 monday'], ['heute + 3 Wochen', '2027-01-17 sunday'], ['nächsten Freitag', at('next friday')], ['9:00 am 28 December 2026', at('28 December 2026 9:00')],
   ])('%s', (e, wanted) => expect(at(e)).toBe(wanted));
+});
+
+describe('working days (27 December 2026)', () => {
+  const NOW = Date.parse('2026-12-27T12:00:00Z'); const at = (e: string, zone = 'Europe/Berlin') => { const r = resolveTimeExpression(e, NOW, zone); return 'error' in r ? r.error : `${r.date}${r.time ? ` ${r.time}` : ''}`; };
+  const how = (e: string, zone = 'Europe/Berlin') => { const r = resolveTimeExpression(e, NOW, zone); return 'error' in r ? r.error : r.basis; };
+  it.each([
+    ['first working day of January 2027', '2027-01-04'], ['first working day in January at 9:00', '2027-01-04 09:00'], ['third Werktag of January 2027', '2027-01-05'], ['dritter Werktag im Januar 2027', '2027-01-05'], ['3. Werktag Januar 2027', '2027-01-05'],
+    ['third working day of January 2027', '2027-01-06'], ['last working day of December', '2026-12-31'], ['letzter Arbeitstag im März 2027', '2027-03-31'], ['first working day of next month', '2027-01-04'], ['first working day of May 2027', '2027-05-03'],
+    ['10 working days after 2027-01-04', '2027-01-18'], ['2 working days before 2027-01-04', '2026-12-30'], ['next working day', '2026-12-28'], ['in 5 working days', '2027-01-04'], ['3 working days after 2027-03-25', '2027-04-01'], ['first working day of April 2027', '2027-04-01'],
+  ])('%s', (e, wanted) => expect(at(e)).toBe(wanted));
+  it('says what Saturday does to it, and which holiday holds in some states only', () => {
+    expect(how('third working day of January 2027')).toMatch(/EARLIER: Tuesday 2027-01-05[\s\S]*Epiphany/); expect(how('dritter Werktag im Januar 2027')).toMatch(/Monday to Friday only it would be Wednesday 2027-01-06[\s\S]*unless the last day itself/);
+    expect(how('third working day of January 2027', 'America/Toronto')).toMatch(/holidays are NOT considered/); expect(at('third working day of January 2027', 'America/Toronto')).toBe('2027-01-05'); expect(at('working day')).toMatch(/write it as/);
+  });
 });

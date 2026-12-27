@@ -231,7 +231,7 @@ function describeReminders(db: CoreDatabase, nowMs: number, request: string, tim
   const local = (iso: string, zone: string) => {
     const ms = Date.parse(iso);
     if (!Number.isFinite(ms)) return iso;
-    return new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
+    return new Intl.DateTimeFormat('en-GB', { timeZone: zone, weekday: 'short', day: 'numeric', month: 'short', ...(new Date(ms).getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' as const }), hour: '2-digit', minute: '2-digit' }).format(new Date(ms));
   };
   const line = (r: { title: string; dueAt: string; timezone: string | null }) => `- ${local(r.dueAt, zoneOf(r))}${zones.length === 1 ? '' : ` (${zoneOf(r)})`}: ${r.title}`;
   const zoneNote = zones.length === 1 ? ` (times in ${zones[0]})` : '';

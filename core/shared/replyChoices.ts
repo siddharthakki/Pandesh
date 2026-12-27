@@ -6,7 +6,8 @@
 export const REPLY_CHOICES_EVENT = 'reply_choices';
 const MAX_CHOICES = 4;
 const MAX_CHARS = 90;
-const LINE = /(?:^|\n)[ \t]*>>[ \t]*([^\n]+?)[ \t]*$/;
+/** On its own line, or right behind the question it belongs to. */
+const LINE = /(?:^|\n|(?<=[?!.:)*"”])(?=[ \t]+>>[^\n]*\|))[ \t]*>>[ \t]*([^\n]+?)[ \t]*$/;
 
 /** The reply without its line of answers, and the answers. Answers that make no buttons (too long, too many) stand in the reply as a list; the line itself is never shown. */
 export function takeChoices(reply: string): { text: string; choices: string[] } {
@@ -21,4 +22,4 @@ export function takeChoices(reply: string): { text: string; choices: string[] } 
 }
 
 /** While a reply is still being written: the line of answers, or its beginning, is not shown. */
-export const withoutChoicesLine = (partial: string): string => partial.replace(/\n[ \t]*>>?[^\n]*$/, '');
+export const withoutChoicesLine = (partial: string): string => partial.replace(/(?:\n[ \t]*>>?|(?<=[?!.:)*"”])[ \t]+>>?(?=[^\n]*\||[ \t]*$))[^\n]*$/, '');

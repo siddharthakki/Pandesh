@@ -384,7 +384,7 @@ export function permissionBlockOf(db: CoreDatabase, attemptId: string): string |
  * dependency is missing or not running, and no tool succeeded after it. A stronger model meets the same PC (owner
  * directive 2026-12-19: "do not escalate when the problem is a missing dependency or unavailable application").
  */
-export const ENVIRONMENT_FAILURE = /\b(?:is not installed|not installed on this PC|could not be found on this PC|is not available on this PC|is not running|not configured|no such program|ENOENT|ECONNREFUSED|refused (?:the )?connection|missing dependency|was not found in PATH)\b/i;
+export const ENVIRONMENT_FAILURE = /\b(?:is not installed|not installed on this PC|could not be found on this PC|is not available on this PC|is not running|not configured|no such program|ENOENT|ECONNREFUSED|refused (?:the )?connection|missing dependency|was not found in PATH|is open in (?:excel|word|powerpoint|another program)|is open on the screen|is write-protected|save and close it)\b/i;
 export function environmentBlockOf(db: CoreDatabase, attemptId: string): string | null {
   const rows = db.all<{ status: string; evidence: string }>(
     "SELECT status, evidence FROM tool_invocations WHERE attemptId = ? AND status IN ('succeeded','completed','failed') ORDER BY startedAt DESC, rowid DESC LIMIT 20",

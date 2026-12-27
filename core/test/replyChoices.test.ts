@@ -17,6 +17,7 @@ describe('the line of answers', () => {
   it.each([
     'Which one?\n>> Only one', '>> Yes | No',
     'Use it like this: cat a.txt >> b.txt | sort', 'Is this right?\n>> Yes | No\nBy the way, it rains.', '> quoted | text?', '',
+    'Run a << 2 | b >> 1', 'It is (a) >> 3',
   ])('stays as it is: %j', (reply) => expect(takeChoices(reply)).toEqual({ text: reply, choices: [] }));
 
   it('answers that make no buttons stand in the reply as a list', () => {
@@ -26,6 +27,8 @@ describe('the line of answers', () => {
 
   it('is not shown while it is being written', () => {
     for (const part of ['Which one?\n>', 'Which one?\n>>', 'Which one?\n>> May | Ju']) expect(withoutChoicesLine(part)).toBe('Which one?');
+    // Written right behind the question, the line stood in the reply as it was (27 Dec 2026).
+    expect(takeChoices('Soll ich? >> Ja, beides | Nur Text')).toEqual({ text: 'Soll ich?', choices: ['Ja, beides', 'Nur Text'] }); for (const part of ['Soll ich? >', 'Soll ich? >>', 'Soll ich? >> Ja | N']) expect(withoutChoicesLine(part)).toBe('Soll ich?');
     expect(withoutChoicesLine('a > b\nand more')).toBe('a > b\nand more');
   });
 });

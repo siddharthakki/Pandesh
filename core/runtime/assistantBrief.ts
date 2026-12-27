@@ -484,14 +484,15 @@ export function renderAssistantBriefMarkdown(brief: AssistantBrief): string {
   return lines.join('\n');
 }
 
-/** A readable local timestamp, never a bare ISO string. */
+/** A readable local timestamp, never a bare ISO string. The year stands there when it is not the present one. */
 export function formatInstant(iso: string, timezone: string): string {
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return iso;
   try {
+    const year = (at: number) => new Date(at).toLocaleDateString('en-GB', { timeZone: timezone, year: 'numeric' });
     return new Intl.DateTimeFormat('en-GB', {
       timeZone: timezone,
-      weekday: 'short', day: '2-digit', month: 'short',
+      weekday: 'short', day: '2-digit', month: 'short', ...(year(ms) === year(Date.now()) ? {} : { year: 'numeric' as const }),
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     }).format(new Date(ms));
   } catch {
