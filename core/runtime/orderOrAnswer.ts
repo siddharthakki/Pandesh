@@ -28,7 +28,12 @@ export function orderInDoubt(q: OrderDoubt): boolean {
   return !(announcesWorkStarting(q.reply) || announcesNextStep(tail) || endsOnAnnouncingColon(q.reply) || replyAsksUser(q.reply) || replyDeclinesOrWaits(q.reply));
 }
 
+/** "Make a small table of these costs": the table stands in the reply, so it was the answer. */
+const WANTS_A_TABLE = /(?<!\p{L})(?:table|tabelle|overview|übersicht|timetable|plan|comparison|vergleich)(?!\p{L})/iu;
+const HAS_A_TABLE = /^\|.+\|\s*\n\|[\s:|-]+\|\s*\n\|.+\|/m;
+
 export async function wasAnOrder(deps: AnswerCheckDeps, request: string, reply: string): Promise<boolean> {
+  if (WANTS_A_TABLE.test(request) && HAS_A_TABLE.test(reply)) return false;
   const said = await askLoadedModel(deps, [
     { role: 'system', content: 'You read one message of a person and the reply of an assistant. Answer with exactly one word: CHANGE or ANSWER.' },
     { role: 'user', content: `The person wrote:\n<<<\n${request.trim().slice(0, 1_500)}\n>>>\n\nThe assistant replied:\n<<<\n${reply.trim().slice(0, 1_500)}\n>>>\n\nDid the person want something made, changed, sent or opened on the PC, which this text alone does not do (CHANGE)? Or is this reply the answer they wanted (ANSWER)?` },

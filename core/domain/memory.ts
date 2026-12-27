@@ -126,6 +126,17 @@ export function redactMemoryArguments(args: Record<string, unknown>): Record<str
 /** Canonical, deterministic normalization used for subject/predicate/value.
  * Contradiction detection compares normalized values only — never model
  * judgement. */
+/** Wishes, likes and dislikes come in numbers under one name: "no bananas" does not contradict "no mushrooms". A favourite game is one. */
+const HOLDS_MANY = /\b(?:working[ _-]?style|standing[ _-]?instructions?|preferences?|prefers?|(?:dis)?likes?|hates?|allerg\w*|avoids?|routines?|vorlieben?|abneigung\w*)\b/i;
+const holdsMany = (subject: string, predicate: string): boolean => HOLDS_MANY.test(`${subject} ${predicate}`);
+const FILLERS = new Set(['with', 'that', 'this', 'from', 'when', 'then', 'they', 'them', 'user', 'always', 'never', 'wants', 'please', 'should', 'only', 'also', 'immer', 'nicht', 'ohne', 'eine', 'einen', 'keine', 'keinen', 'oder', 'aber', 'wird', 'bitte', 'nutzer']);
+/** Two values about one and the same thing: at least half of what the shorter one names is in the other ("Answer in German" and "Answer in English"). */
+export function aboutTheSame(a: string, b: string): boolean {
+  const names = (t: string) => new Set((t.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter((w) => !FILLERS.has(w)).map((w) => w.slice(0, 5)));
+  const [x, y] = [names(a), names(b)].sort((p, q) => p.size - q.size);
+  return x.size === 0 || [...x].filter((w) => y.has(w)).length * 2 >= x.size;
+}
+
 export function normalizeMemoryText(value: string): string {
   return String(value ?? '').normalize('NFKC').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
@@ -617,7 +628,7 @@ export function rememberMemory(db: CoreDatabase, input: RememberMemoryInput): Re
       `SELECT * FROM memory_facts WHERE scopeType = ? AND scopeId = ? AND subject = ? AND predicate = ?
          AND normalizedValue <> ? AND state = 'active' AND id <> ? ORDER BY createdAt, id`,
       [scopeType, scopeId, subject, predicate, normalizedValue, memoryId],
-    ).map(asFact);
+    ).map(asFact).filter((earlier) => !holdsMany(subject, predicate) || aboutTheSame(earlier.displayValue ?? '', valueRedaction.text));
     for (const earlier of conflicting) {
       const contradictionId = newId('mcon');
       db.run(
