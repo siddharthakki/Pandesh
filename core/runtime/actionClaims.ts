@@ -478,11 +478,18 @@ export function unsupportedActionClaim(sentence: string, succeededTools: readonl
   return null;
 }
 
+/** Kinds whose rule can misread a sentence. Not: what was sent or checked, and what is remembered. */
+const SECOND_LOOK: ReadonlySet<string> = new Set(['file', 'open', 'navigation']);
+
 /**
  * Replaces each sentence that claims a completed action no succeeded tool supports. `succeededTools` must be the
  * names of tool invocations recorded as succeeded for this attempt (never model text).
  */
 export interface ActionClaimOptions {
+  /** Sentences that a second look at the record gave back (secondLook.ts): they stand. */
+  stands?: ReadonlySet<string>;
+  /** Gets each sentence that only the reading of its words puts in doubt. */
+  doubted?: string[];
   /** The closing note comes back beside the text, for the status of the turn. */
   noteApart?: boolean;
   /**
@@ -578,6 +585,8 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
       }
       const category = unsupportedActionClaim(sentence, succeededTools, options);
       if (!category || (options.draft && !SAYS_SENT.test(sentence)) || (options.fileExists && isListSavedAsFile(sentence, message, category.kind, succeededTools, options.fileExists))) return sentence;
+      if (options.stands?.has(sentence)) return sentence;
+      if (SECOND_LOOK.has(category.kind)) options.doubted?.push(sentence);
       changed = true;
       // Nobody asked for a memory change: the wrong claim is put right in a few words ("Keep these details in mind" for a trip,
       // answered "I have updated your preferences", became two notices and nothing else, 22 Dec 2026).

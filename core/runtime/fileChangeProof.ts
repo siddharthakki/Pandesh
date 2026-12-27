@@ -103,7 +103,7 @@ const FROM_TO = /\bfrom\b.+\bto\b|\bwith\b|→|->|(?<!\p{L})von(?!\p{L}).+(?<!\p
 
 export interface FileClaimResult { text: string; withheld: Array<{ kind: 'file_unchanged'; claim: string }>; /** Files a sentence was wrong about. */ files: string[]; /** Files that did change, but hold something else than the reply shows. */ misshown: string[] }
 
-export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, opts: { /** Only file and app tools ran, so "it" can only be the file. */ onlyFiles: boolean; /** The request orders its one named file to be changed: "the file" is that one, and "saved" means with the change. */ changeAsked: boolean }): FileClaimResult {
+export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, opts: { /** Only file and app tools ran, so "it" can only be the file. */ onlyFiles: boolean; /** The request orders its one named file to be changed: "the file" is that one, and "saved" means with the change. */ changeAsked: boolean; /** Sentences a second look gave back, and where the doubted ones go (secondLook.ts). */ stands?: ReadonlySet<string>; doubted?: string[] }): FileClaimResult {
   const withheld: FileClaimResult['withheld'] = []; const files = new Set<string>(); const misshown = new Set<string>();
   const existing = ctx.watched.filter((w) => w.hash !== null);
   const single = ctx.watched.length === 1 && existing.length === 1 && opts.onlyFiles && opts.changeAsked
@@ -182,7 +182,8 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
     let changed = false;
     const kept = line.split(/(?<=[.!?])\s+/).map((sentence) => {
       const wrong = wrongAbout(sentence);
-      if (!wrong) return sentence;
+      if (!wrong || opts.stands?.has(sentence)) return sentence;
+      opts.doubted?.push(sentence);
       changed = true; shows = wrong.file; files.add(wrong.file);
       withheld.push({ kind: 'file_unchanged', claim: sentence.replace(/\s+/g, ' ').trim().slice(0, 160) });
       const key = wrong.file.toLowerCase(); if (said.has(key)) return ''; said.add(key);

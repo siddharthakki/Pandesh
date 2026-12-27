@@ -16,6 +16,7 @@ import { withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './sel
 import { withholdRecalcClaims } from './sheetRecalc';
 import { succeeded, type Call } from './turnFacts';
 import { userFacingToolFailure, withoutEchoedToolDirectives } from './userFacingToolText';
+import { sentencesThatStand } from './secondLook';
 
 /** What the sentences are compared with. */
 export interface WordFacts {
@@ -34,6 +35,14 @@ export interface WordFacts {
   tools: string[];
   actions: ActionClaimOptions;
   abilities: CapabilityEvidence | null;
+  /** Whether the record carries this sentence, asked of the loaded model; absent when none may be asked (secondLook.ts). */
+  look?: (sentence: string) => Promise<boolean>;
+}
+
+/** Runs a check whose rule may misread a sentence; what a second look gives back stands. */
+async function lookedAtTwice<T>(f: WordFacts, check: (o: { stands?: ReadonlySet<string>; doubted?: string[] }) => T): Promise<{ x: T; back: number }> {
+  const doubted: string[] = []; const x = check({ doubted }); if (!f.look || !doubted.length) return { x, back: 0 };
+  const stands = await sentencesThatStand(f.look, doubted); return stands.size ? { x: check({ stands }), back: stands.size } : { x, back: 0 };
 }
 
 interface Fitted { text: string; event: string; facts: Record<string, unknown>; /** Kinds of claims about this turn that had nothing behind them. */ kinds?: string[]; /** Claims about checking only. */ checking?: number; files?: string[]; /** For the status, not for the text. */ note?: string }
@@ -59,9 +68,10 @@ const ROWS: readonly Row[] = [
   (r, f) => (f.calls.some((t) => t.tool === 'update_task_outcome' && t.status !== 'completed' && /can only be satisfied with evidence/i.test(extractToolResultText(t.result))) && !completed(f).some((t) => !RECORD_ONLY.test(t.tool))
     ? { text: `${r.trimEnd()}\n\nCorrection: nothing was saved or changed in this turn — no tool carried this out, so it is not done.`, event: 'unbacked_completion_corrected', facts: {} } : null),
   // "I updated the file": the disk decides.
-  (r, f) => {
-    if (!f.files || f.textOnly) return null;
-    const x = withholdUnprovenFileChanges(r, f.files, { onlyFiles: completed(f).every((t) => FILE_TOOLS.test(t.tool)), changeAsked: changesTheFile(f.requestText, f.files.watched) });
+  async (r, f) => {
+    const files = f.files; if (!files || f.textOnly) return null;
+    const { x, back } = await lookedAtTwice(f, (o) => withholdUnprovenFileChanges(r, files, { onlyFiles: completed(f).every((t) => FILE_TOOLS.test(t.tool)), changeAsked: changesTheFile(f.requestText, files.watched), ...o }));
+    if (back && !x.withheld.length) return { text: r, event: 'sentence_given_back', facts: { count: back, check: 'file_change' } };
     return x.withheld.length ? { text: x.text, event: 'file_change_claims_withheld', facts: { files: x.files, withheld: x.withheld }, kinds: x.withheld.map(() => 'file_unchanged'), files: x.files.map((p) => path.basename(p)) } : null;
   },
   // A file that was only to be added to lost what it held.
@@ -76,8 +86,9 @@ const ROWS: readonly Row[] = [
   // "Change a price and the total follows": tried out in a copy of the workbook.
   async (r, f) => { const x = await withholdRecalcClaims(r, f.workbooks); return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld.map((claim) => ({ kind: 'recalculates', claim })) }, kinds: x.withheld.map(() => 'recalculates') } : null; },
   // Every other "I have done": a tool of that kind has to have succeeded.
-  (r, f) => {
-    const x = withholdUnsupportedActionClaims(r, f.tools, { ...f.actions, noteApart: true });
+  async (r, f) => {
+    const { x, back } = await lookedAtTwice(f, (o) => withholdUnsupportedActionClaims(r, f.tools, { ...f.actions, noteApart: true, ...o }));
+    if (back && !x.withheld.length) return { text: r, event: 'sentence_given_back', facts: { count: back, check: 'action' } };
     const missed = x.withheld.filter((w) => !w.putRight);
     return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld }, kinds: missed.map((w) => w.kind), checking: missed.filter((w) => ABOUT_CHECKING.has(w.kind)).length, ...(x.note ? { note: x.note } : {}) } : null;
   },

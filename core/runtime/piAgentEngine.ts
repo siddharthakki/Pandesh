@@ -23,6 +23,7 @@ import { whereNow } from './whereabouts';
 import { moneyTool } from './moneyTool';
 import { readByProgram } from './readByProgram';
 import { withoutRepeatedOffer } from './repeatedOffer';
+import { coveredByRecord } from './secondLook';
 import { PRACTICE_ORDERS, practiceAccountTool } from './practiceAccountTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
@@ -10610,6 +10611,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         tools: succeeded,
         actions: { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, draft: !didRealWork() && draftsAText(ctx.currentMessage ?? requestText, before), skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope },
         abilities: signal?.aborted ? null : selfAssessment ?? null,
+        ...(cloudTarget || signal?.aborted ? {} : { look: (sentence: string) => coveredByRecord({ baseUrl: this.defaultUrl, model: selectedModel, timeoutMs: 15_000 }, toolCallsRecorded, sentence) }),
       }, (event, facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, facts, actor));
       finalReply = fitted.text; withheldCount = fitted.count; withheldChecking = fitted.checking;
       statusNotes.push(...fitted.notes);
