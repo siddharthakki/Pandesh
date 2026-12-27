@@ -131,7 +131,7 @@ import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTo
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { createReadRoom, fairShare, isWhole, readFileResult } from './filePage';
 import { SeenContent, unseenRewrite } from './seenContent';
-import { FolderReadLedger, partsUnread, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
+import { FolderReadLedger, namedSubfolder, partsUnread, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
 import { confinedLauncherForUse, launcherFailed, prepareConfinedFolder, spawnConfined } from './confinedRunner';
 import { createCredentialFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
@@ -2185,7 +2185,8 @@ export class PiAgentEngine implements EngineAdapter {
     const toolCallsRecorded: Array<{ tool: string; args?: unknown; status: string; result?: unknown; callId?: string }> = [];
     drawnBuilding = () => drawnHere && firstVersionMs === null;
     // Audit C1: which files this turn listed, read and wrote, for questions about a folder's files as a set.
-    const folderLedger = new FolderReadLedger(requestText);
+    const evidenceFolder = namedSubfolder(requestText, selectedWorkspace) ?? selectedWorkspace;
+    const folderLedger = new FolderReadLedger(requestText, evidenceFolder === selectedWorkspace ? null : evidenceFolder);
     /** The file contents the model has seen in full in this conversation: only those may be replaced as a whole. */
     const seenContent = new SeenContent(db, conversationId);
     /** Audit D12: Core-verified reports of this turn's coding delegations, appended to the final reply. */
@@ -2264,7 +2265,7 @@ export class PiAgentEngine implements EngineAdapter {
       if (wholeFolderRequest) {
         missing = folderLedger.unread(target ?? undefined);
       } else if (sourceEvidenceRequest && folderLedger.readCount() === 0 && selectedWorkspace) {
-        if (!folderLedger.hasListed(selectedWorkspace)) await coreRunTool('list_directory', { dirPath: selectedWorkspace });
+        if (!folderLedger.hasListed(evidenceFolder!)) await coreRunTool('list_directory', { dirPath: evidenceFolder });
         missing = folderLedger.unread(target ?? undefined);
       } else if (sourceEvidenceRequest) missing = folderLedger.unfinished(target ?? undefined); // one page or one line is not the source
       // After a restart in the middle of fourteen files, the seven that were there already were taken for documents of the person (27 Dec 2026).
@@ -9753,7 +9754,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // A comparison of a whole folder rests on every document in it: what the model did not open, Core reads.
     const evidenceLimits: string[] = [];
     if (wholeFolderRequest && !signal?.aborted && !planNeverStarted) {
-      if (selectedWorkspace && !folderLedger.hasListed(selectedWorkspace)) await coreRunTool('list_directory', { dirPath: selectedWorkspace });
+      if (evidenceFolder && !folderLedger.hasListed(evidenceFolder)) await coreRunTool('list_directory', { dirPath: evidenceFolder });
       const unread = folderLedger.unread();
       const reads = unread.length ? await coreReadDocuments(unread, Math.floor(stepReadRoom() * 0.6)) : [];
       for (const r of reads.filter((x) => !x.ok)) evidenceLimits.push(`${path.basename(r.file)} could not be read (${r.text.replace(/^Error:\s*/i, '').slice(0, 160)})`);

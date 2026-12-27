@@ -13,6 +13,7 @@
  *   - not files over a size cap, and not at all when a folder holds more documents than a small cap
  *     (reading a large folder is a task of its own; the reply must then state its coverage instead).
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { coalesce, type LineRange } from './readEvidence';
 
@@ -33,6 +34,20 @@ export function namesAnotherSource(requestText: string): boolean {
 /** The request is about the folder's documents as a set, so every relevant one has to be examined. */
 /** "Which files are in this folder?" asks for the names: they were listed, and then all of them read and compared (packaged app, 27 Dec 2026). */
 const ONLY_NAMES = /^\s*(?:(?:please|can you|could you)\s+)?(?:(?:which|what|how\s+many|list|show(?:\s+me)?)\s+(?:all\s+)?(?:the\s+|my\s+)?(?:files?|documents?|folders?|things?|photos?|pictures?|pdfs?)(?:\s+(?:are|is|do\s+(?:i|we)\s+have|exist))?(?:\s+there)?|what(?:'s|\s+is))\s+(?:in|inside)\s+(?:this|the|my|that)\s+(?:[\w-]+\s+)?folder\s*(?:please)?\s*[?.!]*\s*$/i;
+
+/**
+ * The folder inside the workspace that the request names: "in the folder power are two offers" is about that one. The other documents of the workspace
+ * were read too, and the answer told the person about a parcel letter and a to-do list (packaged app, 27 Dec 2026).
+ */
+export function namedSubfolder(requestText: string, workspace: string | null | undefined): string | null {
+  if (!workspace) return null;
+  const names = new Set<string>();
+  for (const m of requestText.matchAll(/(?<!\p{L})(?:folder|directory|ordner|verzeichnis)s?\s+(?:called\s+|named\s+|namens\s+)?["'`„“]?([\p{L}\p{N}][\p{L}\p{N}._-]*)/giu)) names.add(m[1].replace(/[.]+$/, ''));
+  for (const m of requestText.matchAll(/["'`„“]?([\p{L}\p{N}][\p{L}\p{N}._-]*)["'`“”]?[\s-]+(?:folder|directory|ordner|verzeichnis)(?!\p{L})/giu)) names.add(m[1]);
+  const there: string[] = [];
+  for (const n of names) try { if (fs.statSync(path.join(workspace, n)).isDirectory()) there.push(path.join(workspace, n)); } catch { /* no folder of that name */ }
+  return there.length === 1 ? there[0] : null;
+}
 
 export function requiresWholeFolder(requestText: string): boolean {
   if (namesAnotherSource(requestText) || ONLY_NAMES.test(requestText)) return false;
@@ -95,7 +110,8 @@ export class FolderReadLedger {
   private readonly writtenPaths = new Map<string, string>();
   private readonly outputStems: string[];
 
-  constructor(requestText = '') {
+  /** With `within`, only the documents of that folder are asked for. */
+  constructor(requestText = '', private readonly within: string | null = null) {
     this.outputStems = requestedOutputStems(requestText);
   }
 
@@ -179,9 +195,11 @@ export class FolderReadLedger {
   unread(except?: string): string[] {
     const skip = except ? key(except) : null;
     const out: string[] = [];
+    const inside = this.within ? key(this.within) + path.sep : null;
     for (const files of this.listed.values()) {
       for (const file of files) {
         const k = key(file);
+        if (inside && !k.startsWith(inside)) continue;
         if (k !== skip && !this.written.has(k) && !this.read.get(k)?.settled && this.unseenFrom(file) !== null) out.push(file);
       }
     }

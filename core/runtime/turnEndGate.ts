@@ -284,6 +284,8 @@ export function bansOf(request: string): string[] {
 }
 
 const SHOWN = 600;
+/** "I re-checked the two files", "unchanged", "now that I have opened everything": said to somebody who never saw a first answer (packaged app, 27 Dec 2026). */
+const AS_THE_FIRST = 'The user never sees your last answer, so write the new one as the first and only one: nothing about having checked again, and a document only where it matters to what they asked.';
 /** The one message of a round. */
 export function gateMessage(open: readonly Finding[], t: TurnNow): string {
   const asked = t.requestText.replace(/\s+/g, ' ').trim();
@@ -297,8 +299,8 @@ export function gateMessage(open: readonly Finding[], t: TurnNow): string {
   ].join('\n\n');
   const list = open.length === 1 ? open[0].say : open.map((f, i) => `${i + 1}. ${f.say}`).join('\n');
   const how = t.actionWanted
-    ? 'Do this now with your tools, and nothing that is already done a second time. Then write the complete final answer for the user, with what really happened; if something cannot be done, say which and why. Do not mention this check.'
-    : 'Their message reads as a question or a remark, not as an order, so create, change, run, open and send nothing; you may look something up. Then write the complete answer to their message in the chat, and do not mention this check.';
+    ? 'Do this now with your tools, and nothing that is already done a second time. Then write the complete final answer for the user, with what really happened; if something cannot be done, say which and why. Do not mention this check. ' + AS_THE_FIRST
+    : 'Their message reads as a question or a remark, not as an order, so create, change, run, open and send nothing; you may look something up. Then write the complete answer to their message in the chat, and do not mention this check. ' + AS_THE_FIRST;
   return [
     `Check by Pandesh: the request is not finished.\n${list}`,
     ...(open.some((f) => f.id === 'evidence_unread') ? t.evidence.map((e) => `[${e.what}]\n${e.text}`) : []),
