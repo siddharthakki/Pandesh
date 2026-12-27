@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 import { resolveHostBrowserBin } from '../runtime/hostBrowserBin';
-import { momentsOf, timesFor, nextButton, screenKey, sheetOf, sheetQuestion, writeSheets, type Moment } from '../runtime/pageMoments';
+import { momentsOf, ScriptErrors, timesFor, nextButton, screenKey, sheetOf, sheetQuestion, writeSheets, type Moment } from '../runtime/pageMoments';
 import { decodePng, type Rgba } from '../runtime/visualTarget';
 
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-moments-'));
@@ -30,6 +30,15 @@ describe('the moments of a page', () => {
     const sheets = writeSheets(ws, 'a.html', Array.from({ length: 8 }, (_, i) => moment(`m${i}`)));
     expect(sheets.map((x) => x.moments.length)).toEqual([6, 2]); expect(decodePng(fs.readFileSync(sheets[0].file)).width).toBe(136); expect(decodePng(fs.readFileSync(sheets[0].close!.file)).width).toBe(128);
     expect(sheetQuestion('a story', 'a.html', sheets[1])).toMatch(/2 numbered moments of a\.html[\s\S]*1: m6\. The page says: "m6"\n2: m7/);
+  });
+  it('a script error is said once, with how often and where; without one nothing is said', () => {
+    const e = new ScriptErrors(); expect(e.lines()).toEqual([]);
+    const thrown = (description: string, line: number, functionName = '') => ({ exceptionDetails: { exception: { description: `${description}\n    at x` }, stackTrace: { callFrames: [{ functionName, lineNumber: line }] } } });
+    for (let i = 0; i < 556; i++) e.add(thrown("TypeError: Cannot read properties of undefined (reading 'x')", 411, 'animate')); e.add(thrown('ReferenceError: boat is not defined', 9));
+    expect(e.lines()).toEqual(["the script stops with an error again and again (556 times): TypeError: Cannot read properties of undefined (reading 'x') (line 412, in animate). What stands after that line does not run", 'the script stops with an error: ReferenceError: boat is not defined (line 10). What stands after that line does not run']);
+    const lib = new ScriptErrors(); lib.add({ exceptionDetails: { exception: { description: 'TypeError: x' }, stackTrace: { callFrames: [{ functionName: 'copy', lineNumber: 0, url: 'http://127.0.0.1:1/three.js' }, { functionName: 'moveBoat', lineNumber: 87, url: 'http://127.0.0.1:1/bar.html' }] } } });
+    expect(lib.lines()[0]).toContain('(line 88, in moveBoat)');
+    for (const odd of [{}, { exceptionDetails: { text: 'Uncaught' } }, { exceptionDetails: { exception: { value: 'stop' } } }]) expect(() => e.add(odd)).not.toThrow();
   });
   it('a film is looked at from its title to after its end, and what comes every ten seconds twice', () => {
     const film = timesFor('a little silent film, about one minute long, text cards between the scenes'); expect(film).toHaveLength(12); expect(film[0]).toBe(1_500); expect(film.at(-1)).toBe(72_000);
