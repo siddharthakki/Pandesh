@@ -77,6 +77,7 @@ import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { factorNote, factorRepairPrompt, wrongFactor } from './scaleFactor';
+import { FileLanguage } from './fileLanguage';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
@@ -5252,6 +5253,8 @@ export class PiAgentEngine implements EngineAdapter {
             const csvProblem = csvShapeProblem(args.content);
             if (csvProblem) return refuse(`NOT WRITTEN: ${path.basename(full)} would not open as one table: ${csvProblem}. Write one header row and give every row the same columns, with no separator, blank or title lines (put a total on its own row with the same columns). Nothing was written; call write_file again with the corrected content.`, 'csv not one table');
           }
+          const foreign = commit.intent === 'create' ? fileLanguage.other(full, args.content) : null;
+          if (foreign) return refuse(foreign, 'another language than the request');
           // A letter that goes into a file gets the same second look at its language as one shown in the chat, before anybody is asked.
           if (commit.intent === 'create' && !cloudTarget && !signal?.aborted && /\.(?:txt|md)$/i.test(full) && writesALetter(ctx.currentMessage ?? requestText)) {
             const looked = await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, args.content);
@@ -6787,6 +6790,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     // the same governed fabric as the connectors and memory: read-only calls
     // run immediately, consequential calls wait for the operator's decision.
     let placeholdersReturned = false;
+    const fileLanguage = new FileLanguage(ctx.currentMessage ?? requestText, () => toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:read_file|document_read|document_ocr)$/.test(t.tool)).map((t) => extractToolResultText(t.result)));
     let figuresReturned = false;
     async function runCapabilityTool(toolName: string, rawArgs: Record<string, unknown>) {
       const bridge = ctx.capabilities;
