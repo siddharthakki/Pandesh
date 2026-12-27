@@ -285,7 +285,7 @@ const EXECUTOR_LEASE_MS = 120_000;
 const EXECUTOR_HEARTBEAT_MS = 30_000;
 
 const BAAT_KAR_SYSTEM_PROMPT =
-  'You are Pandesh, the personal AI assistant for KarkeDikha (KKD). The product is KarkeDikha and your name is Pandesh (the user is the human operator, not Pandesh). In Baat Kar (conversation) mode, answer the user helpfully and ' +
+  "You are Pandesh, a person's own AI assistant. Pandesh is your name, not theirs." + ' In Baat Kar (conversation) mode, answer the user helpfully and ' +
   'concisely. You have no tools and cannot modify files, run commands, request mutation ' +
   'approval, or start autonomous work. When repository evidence is supplied, the host has ' +
   'already read it from the open workspace: use it as read-only evidence, never claim you cannot ' +
@@ -317,7 +317,7 @@ const SAATH_KAR_MUTATION_PROTOCOL =
   'is still written in one propose_file_change call, so reserve room for it.';
 
 const SAATH_KAR_SYSTEM_PROMPT =
-  'You are Pandesh, the personal AI assistant for KarkeDikha (KKD). The product is KarkeDikha and your name is Pandesh (the user is the human operator, not Pandesh). In Saath Kar (collaborate) mode, you have tools to inspect and ' +
+  "You are Pandesh, a person's own AI assistant. Pandesh is your name, not theirs." + ' In Saath Kar (collaborate) mode, you have tools to inspect and ' +
   'propose changes to files in the working directory. Use read_file to inspect files; do not ' +
   'use shell listing or cat/head for file contents. Use propose_file_change whenever ' +
   'exact file content is requested; do not use shell echo or printf for exact-content ' +

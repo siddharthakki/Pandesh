@@ -10,6 +10,7 @@ import { isMemorySaveIntent } from '../runtime/piAgentEngine';
 import { requiresWholeFolder } from '../runtime/folderCompleteness';
 import { asksWhatWasSaid, talkedAboutFact } from '../runtime/talkedAbout';
 import { feetInchesFact } from '../shared/feetInches';
+import { inOneLanguage, slidIntoEnglish } from '../runtime/oneLanguage';
 
 let dir: string; let db: CoreDatabase;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-day-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; });
@@ -50,5 +51,24 @@ describe('faults of one ordinary day in the packaged app', () => {
   it('a film title is not something to remember', () => {
     expect(isMemorySaveIntent('Remember the Titans, is that a good film for kids?')).toBe(false);
     for (const q of ['Remember that my dentist is Dr Rao', 'remember my bike is green, ok?', 'Remember this: the code word is lentil']) expect(isMemorySaveIntent(q), q).toBe(true);
+  });
+});
+
+describe('an answer stays in one language', () => {
+  const ASK = 'Was koche ich heute mit Linsen und Reis?';
+  const REPLY = ['Ein schnelles Gericht ist der Linsentopf mit Reis:', '', '- 200 g Linsen', '', '1. Die Linsen waschen und den Reis nach der Packung kochen.', '2. While the rice cooks, fry the onion in the oil for 5 minutes.', '3. Add the lentils to the pan and mix it with the rice.', '', 'Das ist in einer halben Stunde fertig, und es schmeckt auch kalt.'].join('\n');
+  const deps = (lines: string[]) => ({ baseUrl: 'http://x', model: 'm', fetchImpl: (async (url: string) => new Response(JSON.stringify(String(url).endsWith('/api/ps') ? { models: [{ name: 'm', context_length: 8192 }] } : { message: { content: JSON.stringify({ lines }) } }))) as unknown as typeof fetch });
+  it('finds the lines that slid, and none where English is wanted, quoted or the whole answer', () => {
+    expect(slidIntoEnglish(ASK, REPLY)).toEqual([5, 6]);
+    expect(slidIntoEnglish('Wie sagt man das auf Englisch?', REPLY)).toEqual([]);
+    expect(slidIntoEnglish('What do I cook with lentils?', REPLY)).toEqual([]);
+    expect(slidIntoEnglish(ASK, REPLY.replace('While the rice', '"While the rice').replace('Add the lentils to the pan and mix it with the rice', '> Add the lentils to the pan and mix it'))).toEqual([]);
+  });
+  it('puts them into German when every line keeps its figures; a line that does not stays', async () => {
+    const good = ['2. Während der Reis kocht, die Zwiebel 5 Minuten im Öl braten.', '3. Die Linsen in die Pfanne geben und mit dem Reis mischen.'];
+    const r = await inOneLanguage(deps(good), ASK, REPLY);
+    expect(r.lines).toBe(2); expect(r.text.split('\n')[5]).toBe(good[0]);
+    expect((await inOneLanguage(deps([good[0].replace('5', '8'), good[1]]), ASK, REPLY)).lines).toBe(1);
+    expect((await inOneLanguage(deps([good[0]]), ASK, REPLY)).text).toBe(REPLY);
   });
 });
