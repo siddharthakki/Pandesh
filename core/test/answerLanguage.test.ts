@@ -44,5 +44,5 @@ it('an answer keeps to the matter: nothing about the proof tool, and a missing f
   expect(withoutBookkeeping(`Yes, it is covered.\n\n${note}\n\nWant me to add a reminder?`)).toBe('Yes, it is covered.\n\nWant me to add a reminder?');
   expect(withoutBookkeeping(note)).toBe(note);
   const missing = (reply: string) => unreportedMissingInputs('Summarise report-final.docx for me.', reply, () => false, false);
-  expect(missing("There's no `report-final.docx` in the folder. I checked there and it isn't there.")).toEqual([]); expect(missing('Hier gibt es keine solche Datei: report-final.docx wurde nicht gefunden.')).toEqual([]); expect(missing('The report is about bees.')).toEqual(['report-final.docx']);
+  expect(missing("There's no `report-final.docx` in the folder. I checked there and it isn't there.")).toEqual([]); expect(missing('Hier gibt es keine solche Datei: report-final.docx wurde nicht gefunden.')).toEqual([]); expect(missing('Ich konnte die Datei nicht finden. Auf dem Desktop liegt kein `report-final.docx`.')).toEqual([]); expect(missing('The report is about bees.')).toEqual(['report-final.docx']);
 });

@@ -10179,7 +10179,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const absent = unreportedMissingInputs(requestText, finalReply, exists, readOk);
       if (absent.length) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'named_input_missing_reported', { files: absent }, actor);
-        finalReply = `I could not find ${absent.join(', ')} in the selected folder, so I did not read or summarize ${absent.length > 1 ? 'them' : 'it'}. Tell me where the file is, or attach it, and I will do it.\n\n${finalReply}`;
+        if (/(?<!\p{L})(?:ich|nicht|und|der|die|das|ist)(?!\p{L})/iu.test(finalReply) && !/\b(?:the|and|is|not|you)\b/i.test(finalReply)) finalReply = `${absent.join(', ')} habe ich im gewählten Ordner nicht gefunden und darum nicht gelesen. Sag mir, wo die Datei liegt, oder hänge sie an, dann mache ich es.\n\n${finalReply}`;
+        else finalReply = `I could not find ${absent.join(', ')} in the selected folder, so I did not read or summarize ${absent.length > 1 ? 'them' : 'it'}. Tell me where the file is, or attach it, and I will do it.\n\n${finalReply}`;
       }
     }
 
