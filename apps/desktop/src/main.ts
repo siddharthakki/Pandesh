@@ -2613,8 +2613,9 @@ async function startUpdate(testPackagePath?: string): Promise<DesktopUpdateStart
       filters: [{ name: 'Pandesh update', extensions: ['pdupdate'] }],
       properties: ['openFile'],
     });
-    if (picked.canceled || !picked.filePaths[0]) return { status: 'cancelled', message: 'No update package was chosen.' };
-    packagePath = picked.filePaths[0];
+    const chosen: string | undefined = picked.filePaths[0];
+    if (picked.canceled || !chosen) return { status: 'cancelled', message: 'No update package was chosen.' };
+    packagePath = String(chosen);
   }
 
   let summary;
