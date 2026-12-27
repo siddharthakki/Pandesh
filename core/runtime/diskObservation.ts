@@ -89,11 +89,24 @@ export function readCoversTarget(args: unknown, target: string, base?: string | 
   });
 }
 
+/**
+ * A file is also seen by a search in it, by a command that names it, and by a search that showed lines of it. "What did the roof cost?" was answered from
+ * the four lines that say so, all right, and "must not be trusted" stood over it because the file itself was not opened (27 Dec 2026).
+ */
+function seenOtherwise(read: DiskRead, target: string): boolean {
+  const name = target.split('/').pop() ?? ''; if (!/\.[a-z0-9]{1,5}$/.test(name)) return false; // folders: only a listing shows what is in one
+  const a = (read.args ?? {}) as { glob?: unknown; command?: unknown }; const named = (text: unknown) => typeof text === 'string' && new RegExp(`(?<![\\p{L}\\p{N}._-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])`, 'iu').test(text);
+  if (read.tool === 'search_content') return named(read.found) && (!a.glob || named(a.glob) || /[*?]/.test(String(a.glob)));
+  return read.tool === 'run_checks' && named(a.command);
+}
+
+export interface DiskRead { args?: unknown; tool?: string; /** What a search found. */ found?: string }
+
 /** Whether the successful reads of this turn cover every folder or file the request names. */
-export function observationCoversRequest(requestText: string, reads: ReadonlyArray<{ args?: unknown }>, base?: string | null): { covered: boolean; missing: string[] } {
+export function observationCoversRequest(requestText: string, reads: ReadonlyArray<DiskRead>, base?: string | null): { covered: boolean; missing: string[] } {
   const targets = namedDiskTargets(requestText);
   if (targets.length === 0) return { covered: reads.length > 0, missing: [] };
-  const missing = targets.filter((tg) => !reads.some((r) => readCoversTarget(r.args, tg, base)));
+  const missing = targets.filter((tg) => !reads.some((r) => readCoversTarget(r.args, tg, base) || seenOtherwise(r, tg)));
   return { covered: missing.length === 0, missing };
 }
 

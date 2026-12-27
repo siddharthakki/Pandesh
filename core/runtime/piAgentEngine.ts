@@ -10219,7 +10219,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
       // A file written in this turn is known to its last letter ("put it into todo.md" was called not observed, 27 Dec 2026).
       const wrote = toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:write_file|create_office_document|export_document_pdf)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
-      const coverage = observationCoversRequest(requestText, reads.length ? [...reads, ...wrote] : reads, selectedWorkspace);
+      const coverage = observationCoversRequest(requestText, (reads.length ? [...reads, ...wrote] : reads).map((t) => ({ tool: t.tool, args: t.args, ...(t.tool === 'search_content' ? { found: extractToolResultText(t.result) } : {}) })), selectedWorkspace);
       const observed = coverage.covered;
       if (!observed) {
         const note = reads.length === 0
