@@ -499,7 +499,7 @@ export function xmlText(xml: string): string {
 }
 
 /** Not content: how something is written, where, or a formula (its result is recomputed). */
-const NOT_CONTENT = new Set(['output', 'type', 'level', 'formula', 'overwrite', 'card', 'placeholders', 'columnWidths']);
+const NOT_CONTENT = new Set(['output', 'type', 'level', 'formula', 'overwrite', 'card', 'placeholders', 'columnWidths', 'replacesSha256']);
 /**
  * Every text a call sent as content, wherever it stands in the arguments and whatever its field is called, one line each and
  * without the marks of a list or a table. The saved file is compared with these and not with what was left after reading them.

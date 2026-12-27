@@ -233,3 +233,16 @@ describe('folders that were made only for a move', () => {
     expect(left()).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'mine']);
   });
 });
+
+// Packaged app, 27 Dec 2026: "add that I want a written confirmation" wrote the letter four times; each save was right and called failed, because the
+// hash of the file it replaces was looked for in the text.
+describe('an Office file that is written again', () => {
+  it('is checked by its texts, not by what Pandesh adds to the call', async () => {
+    const tool = createDocumentToolsAdapter({ dataDir: data }); const ctx = { cwd: ws, correlationId: conv, attemptId: 'anchor', turnAttemptId: 'turn-1' };
+    const make = (args: Record<string, unknown>) => tool.run({ name: 'create_office_document', arguments: args }, ctx);
+    const first = { output: at('Kündigung.docx'), blocks: [{ type: 'paragraph', text: 'I cancel at the end of March.' }] }; expect((await make(first)).status).toBe('succeeded');
+    noteRequest(conv, 'Add that I want a written confirmation.');
+    const again = { ...first, overwrite: true, replacesSha256: sha(fs.readFileSync(at('Kündigung.docx'))), blocks: [...first.blocks, { type: 'paragraph', text: 'Please confirm in writing.' }] };
+    const r = await make(again); expect(r.output ?? r.error).toMatch(/Saved and verified/); expect(r.status).toBe('succeeded');
+  });
+});

@@ -205,6 +205,9 @@ export function protectedProblem(file: string): string | null {
   return `${path.basename(file)}: ${/\.xls[xm]$/i.test(file) ? PASSWORD_PROTECTED : 'the file is protected with a password. Open it in its app, save a copy without the password, then try that copy'}`;
 }
 
+/** "Food is only 380 now" is about the sheet that is there; a second file beside it was made instead (packaged app, 27 Dec 2026). */
+const CHANGE_ITSELF = (source: string) => `to change ${path.basename(source)} itself, read it and write it again with create_office_document: the same "output" and overwrite: true (the version before is kept and can be undone).`;
+
 /** Checks a job before anything runs: the problem, or null. Paths must be absolute (the caller resolves relative ones). */
 export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } = {}): string | null {
   if (job.inspect) {
@@ -212,7 +215,7 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
     if (!SOURCE_EXT[job.app].test(job.source)) return `"${path.basename(job.source)}" is not a ${job.app} file`;
     return protectedProblem(job.source);
   }
-  if (!job.output || !path.isAbsolute(job.output)) return 'give the full path of the new file ("output")';
+  if (!job.output || !path.isAbsolute(job.output)) return job.source ? `${CHANGE_ITSELF(job.source)} For a changed copy give the full path of the new file ("output")` : 'give the full path of the new file ("output")';
   if (!EXT[job.app].test(job.output)) return `the ${job.app} result must be a ${EXT_NAME[job.app]} file`;
   // Macros are kept, never run; a workbook without them cannot become a macro workbook, and the other way round they are lost.
   if (/\.xlsm$/i.test(job.output) && !/\.xlsm$/i.test(job.source ?? '')) return 'only a copy of a .xlsm workbook can be a .xlsm file; save this one as .xlsx';
@@ -226,7 +229,7 @@ export function officeJobProblem(job: OfficeJob, opts: { overwrite?: boolean } =
     if (!SOURCE_EXT[job.app].test(job.source)) return `"${path.basename(job.source)}" is not a ${job.app} file`;
     const locked = protectedProblem(job.source);
     if (locked) return locked;
-    if (path.resolve(job.source).toLowerCase() === path.resolve(job.output).toLowerCase()) return 'the result must be a new file: the source is opened read-only and never changed';
+    if (path.resolve(job.source).toLowerCase() === path.resolve(job.output).toLowerCase()) return `the result must be a new file: the source is opened read-only and never changed. ${CHANGE_ITSELF(job.source)}`;
   }
   if (!Array.isArray(job.operations) || job.operations.length === 0) return 'give at least one operation';
   if (job.app === 'excel') return excelOpsProblem(job.operations);
@@ -273,7 +276,7 @@ export function changesFile(requestText: string, name: string): boolean {
 export function officeRebuildRefusal(requestText: string, workspace: string | null, outputPath?: string | null): string | null {
   const edits = /\b(?:open|opens|edit|change|update|modify|add|insert|replace|(?:set|changed|raised|lowered) to|in (?:microsoft )?(?:word|excel|powerpoint))\b/i.test(requestText);
   const found: string[] = [];
-  for (const m of requestText.matchAll(/[A-Za-z]:[\\/][^\n"'<>|?*:]*?\.(?:docx|xlsx|pptx)\b|(?<![\w.\\/:-])[\w.\\/-]+\.(?:docx|xlsx|pptx)\b/gi)) {
+  for (const m of requestText.matchAll(/[A-Za-z]:[\\/][^\n"'<>|?*:]*?\.(?:docx|xlsx|pptx)\b|(?<![\p{L}\p{M}\w.\\/:-])[\p{L}\p{M}\w.\\/-]+\.(?:docx|xlsx|pptx)\b/giu)) {
     const raw = m[0].trim();
     const full = path.isAbsolute(raw) ? path.resolve(raw) : workspace ? path.resolve(workspace, raw) : '';
     if (full && fs.existsSync(full) && !found.includes(full)) found.push(full);

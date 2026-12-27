@@ -57,7 +57,7 @@ const DOCUMENT_EXTENSIONS =new Set(['.md', '.markdown', '.txt', '.csv', '.tsv', 
 export const MAX_DOCUMENTS_PER_FOLDER = 12;
 export const MAX_DOCUMENT_BYTES = 1024 * 1024;
 /** A file the request asks to PRODUCE: "a note called rice_order.txt", "save it as summary.md". Input files are not matched. */
-const OUTPUT_FILE = /\b(?:called|named|save[sd]?\s+(?:it\s+|this\s+|that\s+)?(?:as|to|into)|write\s+(?:it\s+)?(?:to|into))\s+[`"']?([\w-]+(?:\.[\w-]+)*\.(?:md|markdown|txt|csv|tsv|json|pdf|docx?|odt|rtf|xlsx?|ods|html?))\b/gi;
+const OUTPUT_FILE = /\b(?:called|named|save[sd]?\s+(?:it\s+|this\s+|that\s+)?(?:as|to|into)|write\s+(?:it\s+)?(?:to|into))\s+[`"']?([\p{L}\p{M}\w-]+(?:\.[\p{L}\p{M}\w-]+)*\.(?:md|markdown|txt|csv|tsv|json|pdf|docx?|odt|rtf|xlsx?|ods|html?))\b/giu;
 
 export function requestedOutputFiles(requestText: string): string[] {
   return [...new Set([...requestText.matchAll(OUTPUT_FILE)].map((m) => m[1]))];
