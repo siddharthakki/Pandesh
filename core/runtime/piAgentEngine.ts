@@ -69,6 +69,8 @@ import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
 import { draftsAText } from './draftText';
 import { proofread } from './proofread';
+import { talkedAboutFact } from './talkedAbout';
+import { feetInchesFact } from '../shared/feetInches';
 import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
@@ -1319,6 +1321,8 @@ export function isMemorySaveIntent(userText: string): boolean {
   if (!text) return false;
   if (/^(?:what|do\s+you|can\s+you|did\s+you|have\s+you|will\s+you|tell\s+me|how)\b[^.!?]*\bremember\b/i.test(text)) return false;
   if (/\b(?:remember|don'?t\s+forget)\s+to\b/i.test(text)) return false;
+  // "Remember the Titans, is that a good film for kids?" asks; "remember that ..., ok?" does not.
+  if (/\?\s*$/.test(text) && !/\b(?:remember|note|mind|forget)\s+(?:that|this)\b|:|[,.]\s*(?:ok(?:ay)?|please|alright|will\s+you|can\s+you|yes)\s*\?\s*$/i.test(text)) return false;
   return MEMORY_SAVE_LEAD.test(text) || MEMORY_SAVE_EXPLICIT.test(text);
 }
 
@@ -8017,6 +8021,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (ownBooking) addTurnFact(OWN_BOOKING_FACT);
     if (theirDay) addTurnFact(DAY_FACT);
     if (tripCosts) addTurnFact(TRIP_COSTS_FACT);
+    addTurnFact(feetInchesFact(ctx.currentMessage ?? requestText));
+    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) addTurnFact(talkedAboutFact(db, ctx.currentMessage ?? requestText, conversationId || null));
     if (asksForAVersion(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'read_file')) addTurnFact(VERSION_FACT);
     { const kind = kindToSort(ctx.currentMessage ?? requestText); if (kind && tools.some((t) => t.name === 'move_file')) addTurnFact(kindFact(kind)); }
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
@@ -10723,7 +10729,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Build 262: a looping sentence is kept once in the stored reply.
     if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
     // A letter, a message, a translation: one more look at its language (proofread.ts). Only what is shown as text, on a model of this PC.
-    if (finalReply && !cloudTarget && !signal?.aborted && !isUnanswered && !agentScope && draftsAText(ctx.currentMessage ?? requestText, before)) {
+    // An answer in another language than English made of words alone has the same slips ("mürben, gutThrough zu backenden Boden").
+    if (finalReply && !cloudTarget && !signal?.aborted && !isUnanswered && !agentScope && (draftsAText(ctx.currentMessage ?? requestText, before)
+      || (toolCallsRecorded.every((t) => /^(?:request_tools|memory_\w+|resolve_time)$/.test(t.tool)) && finalReply.length <= 2_500 && !finalReply.includes('```')))) {
       const read = await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, finalReply);
       if (read.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { found: read.found, corrected: read.corrected }, actor);
       finalReply = read.text;
