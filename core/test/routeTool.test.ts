@@ -36,8 +36,21 @@ describe('get_route', () => {
     const down = routeTool({ fetchImpl: (async () => { throw new Error('offline'); }) as unknown as typeof fetch, wait: async () => undefined }); expect((await down.execute('1', { from: 'Star Tower', to: 'Pier 2' })).content[0].text).toMatch(/could not be reached/);
     expect((await net({ routes: [] }).run({ from: 'Star Tower, Harbour', to: 'Pier 2' })).text).toMatch(/found no way/);
   });
+  it('a little-known namesake far away is looked for again near the other place; a journey between two towns stays one', async () => {
+    const big = (name: string, lat: number, lon: number) => ({ ...place(name, lat, lon), importance: 0.7 }); const asked: string[] = [];
+    const fetchImpl = (async (url: string) => { asked.push(url); const u = new URL(url); const q = u.searchParams.get('q'); const near = u.searchParams.has('viewbox');
+      const rows = q === 'Old Mill' ? (near ? [{ ...place('Old Mill, Harbour', 10.01, 20.01), importance: 0.1 }] : [{ ...place('Old Mill, Elsewhere', 50, -70), importance: 0.1 }]) : q === 'Harbour' ? [big('Harbour', 10, 20)] : q === 'Farport' ? (near ? [place('Farport Garage, Harbour', 10.01, 20)] : [big('Farport', 14, 20)]) : [];
+      return { ok: true, json: async () => (q !== null ? rows : { routes: [{ distance: 1_500, duration: 300 }] }) }; }) as unknown as typeof fetch;
+    const tool = routeTool({ fetchImpl, wait: async () => undefined }); const say = async (from: string, to: string) => (await tool.execute('1', { from, to, by: 'car' })).content[0].text;
+    expect(await say('Old Mill', 'Harbour')).toContain('From: Old Mill, Harbour');
+    asked.length = 0; expect(await say('Farport', 'Harbour')).toContain('From: Farport\n'); expect(asked.some((u) => u.includes('viewbox'))).toBe(false);
+  });
   it('writes an address the way the map knows it', () => {
     expect(waysToWrite('Corner Cafe, Quay Road 84-92, Harbour')).toEqual(['Corner Cafe, Quay Road 84-92, Harbour', 'Corner Cafe, Quay Road 84, Harbour', 'Quay Road 84-92, Harbour', 'Quay Road 84, Harbour', 'Corner Cafe, Harbour']);
+    // The middle of a town is the town; a station is found with or without its kind; names that only sound like it stay.
+    expect(waysToWrite('Harbour city centre')[0]).toBe('Harbour'); expect(waysToWrite('centre of Harbour')[0]).toBe('Harbour'); expect(waysToWrite('Harbour Innenstadt')[0]).toBe('Harbour');
+    expect(waysToWrite('Harbour train station')).toEqual(['Harbour train station', 'Harbour railway station', 'Harbour station', 'Harbour']);
+    for (const name of ['City of London', 'Kansas City', 'Centre Pompidou, Paris', 'Arndale Centre']) expect(waysToWrite(name)).toEqual([name]);
     const p = (name: string, lat: number) => ({ name, lat, lon: 0, weight: 0 }); expect(nearestPair([p('a', 0)], [p('a', 0)])).toBeNull();
   });
 });

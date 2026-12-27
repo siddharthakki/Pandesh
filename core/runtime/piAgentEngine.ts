@@ -100,7 +100,7 @@ import { createLocalVisionInspector, type ImageInspector } from './localVisionIn
 import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { saidWhileRunning } from '../domain/requestChanges';
-import { jobChain } from './jobHandover';
+import { jobChain, madeByEarlierRounds } from './jobHandover';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
@@ -157,6 +157,7 @@ import { restOfWorkbook } from '../attachments/spreadsheetText';
 import { isPictureFile, readFileTextForModel } from './readFileText';
 import { isCredentialFilePath, redactSecrets as redactCredentialShapes } from '../platform/credentialStore';
 import { createResearchEvidenceRunner } from './researchCapability';
+import { addressesIn, readPublicPage } from './publicPage';
 import { isBlockedPage, linksFromToolError, pickPricePage } from './priceLookup';
 import { advanceWish, buildWebsiteDeliverable, renderWishStatus } from './wishPipeline';
 import { fulfilWishOrder, invoiceWishOrder, markWishOrderDelivered, normalizeSiteBrief } from './wishFulfilment';
@@ -2264,6 +2265,8 @@ export class PiAgentEngine implements EngineAdapter {
         if (!folderLedger.hasListed(selectedWorkspace)) await coreRunTool('list_directory', { dirPath: selectedWorkspace });
         missing = folderLedger.unread(target ?? undefined);
       } else if (sourceEvidenceRequest) missing = folderLedger.unfinished(target ?? undefined); // one page or one line is not the source
+      // After a restart in the middle of fourteen files, the seven that were there already were taken for documents of the person (27 Dec 2026).
+      if (missing.length) { const mine = madeByEarlierRounds(db, attemptId); if (mine.size) missing = missing.filter((f) => !mine.has(path.resolve(f).toLowerCase()) && !mine.has(path.resolve(f))); }
       if (!missing.length) return null;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'write_held_for_source_evidence', { tool: toolName, unread: missing.map((f) => path.basename(f)) }, actor);
       writeHeldAt = toolCallsRecorded.length;
@@ -2756,7 +2759,9 @@ export class PiAgentEngine implements EngineAdapter {
     let webResearchCount = 0;
     const seenResearchQueries = new Set<string>();
     const MAX_RESEARCH_QUERIES = 3;
-    const runWebResearch = createResearchEvidenceRunner();
+    const runWebResearch = createResearchEvidenceRunner({ readPage: (url) => readPublicPage(url, signal) });
+    /** Addresses in the person's own message: the first search of the turn reads them before anything else. */
+    let sentAddresses = addressesIn(ctx.currentMessage ?? '');
 
     /**
      * The outcome of one approval request, as a fact rather than a boolean.
@@ -4600,7 +4605,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'web_research',
         label: 'web_research',
-        description: 'Search the public web and return readable excerpts from up to 3 retrieved pages, each with its URL, as numbered evidence [S1].. for citation. Use for current events, recent developments, market comparisons, or anything needing real sources. Not for what the conversation already answers: figures, prices or options the user gave, arithmetic on them, advice, wording or translation. Call again with a different query to gather more sources.',
+        description: 'Search the public web and return readable excerpts from up to 3 retrieved pages (an address in the message of the user is opened and read first), each with its URL, as numbered evidence [S1].. for citation. Use for current events, recent developments, market comparisons, or anything needing real sources. Not for what the conversation already answers: figures, prices or options the user gave, arithmetic on them, advice, wording or translation. Call again with a different query to gather more sources.',
         parameters: {
           type: 'object',
           properties: { query: { type: 'string', description: 'Search query' } },
@@ -4670,7 +4675,7 @@ export class PiAgentEngine implements EngineAdapter {
             }
             if (!judgedOneByOne(decision.category)) webResearchApproved = true;
           }
-          const result = await runWebResearch(query);
+          const result = await runWebResearch(query, sentAddresses); sentAddresses = [];
           if (result.status !== 'succeeded') {
             return { content: [{ type: 'text', text: `Web research failed (${result.resultCategory}): ${String(result.output).slice(0, 1200)}` }], isError: true };
           }

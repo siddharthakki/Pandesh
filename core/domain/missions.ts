@@ -49,7 +49,7 @@ export interface MissionStepEvidence {
   cloud?: { provider: string; model: string };
 }
 
-export interface MissionArtifact { path: string; bytes: number | null; kind: string; exists: boolean }
+export interface MissionArtifact { /** Written by this item, not only read by it. */ made?: boolean; path: string; bytes: number | null; kind: string; exists: boolean }
 
 /** Why a list item is open. `item`: the reason lies in the item itself; the others would stop the next item too. `unknown`: something it did may or may not have happened. `parked`: nobody answered its card. */
 export interface OpenCause { kind: 'item' | 'model' | 'disk' | 'permission' | 'no_progress' | 'unknown'; text: string; parked?: true }

@@ -70,7 +70,8 @@ export function closeItem(receipt: Pick<TurnReceipt, 'state' | 'dimensions'> | n
 /** The agent's own last line about what it left out, kept apart from Core's findings by its label. */
 function withNote(open: string[], answer: string): string[] {
   const said = [...answer.matchAll(/^[\s>*_-]*still open:?[\s*_]*(.+)$/gim)].pop()?.[1]?.replace(/[*_\s]+$/, '').trim() ?? '';
-  const nothing = !said || /^(?:nothing|none|no(?:ne)? open points?|n\/a|-)\b[.!]?$/i.test(said);
+  // "The overview is not written (item 4 of the list, not part of this item)" is about another item, which has its own line.
+  const nothing = !said || /\bitem \d+ of the list\b|\bnot part of this item\b/i.test(said) || /^(?:nothing|none|no(?:ne)? open points?|n\/a|-)\b[.!]?$/i.test(said);
   return [...new Set(nothing ? open : [...open, `The agent's own note: ${clip(said, 240)}`])].slice(0, 12);
 }
 
@@ -230,7 +231,8 @@ export function listSummary(m: Mission): string {
   return [`${c.done + c.unchecked} of ${c.total} done`, c.unchecked ? `${c.unchecked} of them not checked` : '', c.open ? `${c.open} open` : '', c.waiting ? `${c.waiting} not started` : ''].filter(Boolean).join(', ');
 }
 
-const files = (s: MissionStep) => s.artifacts.filter((a) => a.exists).map((a) => a.path);
+/** What the item made; when that is not known, every file it touched. In the folder of the list a file goes by its name there. */
+const files = (s: MissionStep, root?: string | null) => { const there = s.artifacts.filter((a) => a.exists); const made = there.filter((a) => a.made); return (made.length ? made : there).map((a) => { const inside = root ? path.relative(root, a.path) : ''; return inside && !inside.startsWith('..') && !path.isAbsolute(inside) ? inside : a.path; }); };
 function proofOf(s: MissionStep): string {
   return s.evidence?.checked ? `Checked: ${s.evidence.checked}` : '';
 }
@@ -243,7 +245,7 @@ export function renderList(m: Mission, agentName: (id: string) => string, note: 
     out.push('', `**${title}**`);
     for (const s of items) out.push(`${s.idx + 1}. ${s.title}`, ...body(s).filter(Boolean).map((l) => `   - ${l}`));
   };
-  const made = (s: MissionStep) => (files(s).length ? [`Files: ${files(s).slice(0, 6).map((f) => `\`${f}\``).join(', ')}${files(s).length > 6 ? ` and ${files(s).length - 6} more` : ''}`] : []);
+  const made = (s: MissionStep) => { const f = files(s, m.workspaceRoot); return f.length ? [`File${f.length > 1 ? 's' : ''}: ${f.slice(0, 6).map((x) => `\`${x}\``).join(', ')}${f.length > 6 ? ` and ${f.length - 6} more` : ''}`] : []; };
   if (note) out.push('', note);
   section('Open', m.steps.filter(isOpen), (s) => [s.cause?.text ?? s.error ?? 'it did not finish', ...s.open, ...made(s)]);
   section('Done, but not checked', m.steps.filter((s) => s.status === 'unverified'), (s) => [...s.open, proofOf(s), ...made(s)]);
@@ -255,7 +257,7 @@ export function renderList(m: Mission, agentName: (id: string) => string, note: 
 
 export function renderListReport(m: Mission, agentName: (id: string) => string, note: string | null): string {
   const c = listCounts(m);
-  const head = m.status === 'completed' ? 'List finished, every item checked' : m.status === 'cancelled' ? 'List stopped at your request' : m.status === 'paused' ? 'List paused' : m.status === 'failed' ? 'List stopped before its end' : 'List worked through, with points left';
+  const head = m.status === 'completed' ? 'List finished, every item checked' : m.status === 'cancelled' ? 'List stopped at your request' : m.status === 'paused' ? 'List paused' : m.status === 'failed' ? 'List stopped before its end' : c.open || c.waiting ? 'List worked through, with points left' : 'List worked through';
   const worked = m.steps.reduce((n, s) => n + s.workMs, 0);
   return [`**${head}: ${m.objective.slice(0, 200)}**`, '', `${listSummary(m)}. Worked for ${durationWords(worked)}.`, '', renderList(m, agentName, note),
     ...(c.open || c.waiting ? ['', m.status === 'paused' ? 'Say "continue the list" to go on from here.' : 'Say "continue the list" to try the open items again and do the rest.'] : [])].join('\n');

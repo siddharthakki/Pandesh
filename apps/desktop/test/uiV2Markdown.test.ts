@@ -34,6 +34,16 @@ describe('v2 Markdown', () => {
     expect(html).toContain('<button');
   });
 
+  it('a point below a numbered item stays below it, and the numbers go on', () => {
+    const html = (text: string) => renderToStaticMarkup(React.createElement(Markdown, { text })).replace(/ style="[^"]*"/g, '');
+    expect(html('1. Anna\n   - checked\n   - file\n2. Boris\n   - checked')).toContain('<ol><li>Anna<ul><li>checked</li><li>file</li></ul></li><li>Boris<ul><li>checked</li></ul></li></ol>');
+    expect(html('- a\n  - b\n    - c\n- d')).toContain('<ul><li>a<ul><li>b<ul><li>c</li></ul></li></ul></li><li>d</li></ul>');
+    expect(html('1. a\n2. b\n3. c')).toContain('<ol><li>a</li><li>b</li><li>c</li></ol>'); expect(html('3. c\n4. d')).toContain('<ol start="3">');
+    expect(html('- a\n- b\n1. c')).toContain('<ul><li>a</li><li>b</li></ul><ol><li>c</li></ol>');
+    // One space more or less is no level of its own.
+    expect(html('- a\n - b\n- c')).toContain('<ul><li>a</li><li>b</li><li>c</li></ul>');
+  });
+
   it('a malformed artifact address stays plain text (never a button that opens something else)', () => {
     const html = renderToStaticMarkup(React.createElement(Markdown, { text: '![x](artifact:../../secret)' }));
     expect(html).not.toContain('<button');

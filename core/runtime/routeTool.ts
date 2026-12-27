@@ -20,14 +20,20 @@ const metres = (a: Place, b: Place): number => {
   return 12_742_000 * Math.asin(Math.sqrt(s));
 };
 
+const MIDDLE_OF = /\b(?:the\s+)?(?:(?:city|town|old\s+town)\s+)?(?:cent(?:re|er)|middle)\s+of\b|\b(?:city|town)\s+cent(?:re|er)\b|\b(?:downtown|innenstadt|stadtzentrum|stadtmitte|zentrum\s+von)\b/giu;
+const STATION = /\b(?:(?:main|central)\s+)?(?:train|railway|rail)\s+station(?:\s+(?:of|in))?\b|\bbahnhof(?:\s+(?:von|in))?\b/iu;
 /** How a place may be written in the map: as given, without the name in front of the address, the name with the town only. */
 export function waysToWrite(place: string): string[] {
   const parts = place.split(',').map((p) => p.trim()).filter(Boolean); const last = parts[parts.length - 1];
-  const out = [place];
+  // "<town> city centre" was a hotel of that name on another continent: the middle of a town is the town itself for the map.
+  const town = place.replace(MIDDLE_OF, ' ').replace(/\s+/g, ' ').replace(/\s+,/g, ',').replace(/^[\s,]+|[\s,]+$/g, '');
+  const out = town.length >= 3 && town !== place ? [town, place] : [place];
+  // "<town> train station" is in the map as the station of the town, or only as the town.
+  const station = STATION.exec(place); if (station) { const where = place.replace(STATION, ' ').replace(/\s+/g, ' ').replace(/\s+,/g, ',').replace(/^[\s,]+|[\s,]+$/g, ''); if (where.length >= 3) out.push(`${where} railway station`, `${where} station`, where); }
   if (parts.length > 2) out.push(parts.slice(1).join(', '));
   if (parts.length > 2) out.push(`${parts[0]}, ${last}`);
   // "84-92" is a range the map does not know.
-  return [...new Set(out.flatMap((w) => (/\d+\s*[-–]\s*\d+/.test(w) ? [w, w.replace(/(\d+)\s*[-–]\s*\d+/, '$1')] : [w])))].slice(0, 5);
+  return [...new Set(out.flatMap((w) => (/\d+\s*[-–]\s*\d+/.test(w) ? [w, w.replace(/(\d+)\s*[-–]\s*\d+/, '$1')] : [w])))].slice(0, 6);
 }
 
 /** Of the places that carry the names, the two that belong together: "Pier 2" is the one near the tower, not the one in another country. */
@@ -51,11 +57,12 @@ export function routeTool(deps: RouteDeps = {}) {
     if (!res.ok) throw new Error(`the map service answered ${res.status}`);
     return res.json();
   };
-  const find = async (place: string, signal?: AbortSignal): Promise<Place[]> => {
+  const find = async (place: string, signal?: AbortSignal, near?: Place): Promise<Place[]> => {
+    const around = near ? `&bounded=1&viewbox=${near.lon - 1.2},${near.lat + 0.9},${near.lon + 1.2},${near.lat - 0.9}` : '';
     for (const written of waysToWrite(place)) {
       const pause = lastAsked + GAP_MS - Date.now(); if (pause > 0) await wait(pause);
       lastAsked = Date.now();
-      const rows = await json(`https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(written)}`, signal) as Array<Record<string, unknown>>;
+      const rows = await json(`https://nominatim.openstreetmap.org/search?format=json&limit=5${around}&q=${encodeURIComponent(written)}`, signal) as Array<Record<string, unknown>>;
       const found = (Array.isArray(rows) ? rows : []).map((r) => ({ name: oneLine(r.display_name), lat: Number(r.lat), lon: Number(r.lon), weight: Number(r.importance) || 0 })).filter((p) => p.name && Number.isFinite(p.lat) && Number.isFinite(p.lon));
       if (found.length) return found;
     }
@@ -76,7 +83,13 @@ export function routeTool(deps: RouteDeps = {}) {
       try {
         const starts = await find(from, signal); if (!starts.length) return failed(`the map does not know "${from}"; try it with its street and town`);
         const ends = await find(to, signal); if (!ends.length) return failed(`the map does not know "${to}"; try it with its street and town`);
-        const pair = nearestPair(starts, ends); if (!pair) return failed('both names lead to the same place on the map');
+        let pair = nearestPair(starts, ends); if (!pair) return failed('both names lead to the same place on the map');
+        // Far apart: a real journey between towns, or a little-known namesake elsewhere. Only the little-known end is looked for once more near the other.
+        if (metres(pair[0], pair[1]) > 150_000) {
+          const small = (p: Place) => p.weight < 0.3;
+          const closer = (small(pair[0]) ? nearestPair(await find(from, signal, pair[1]), [pair[1]]) : null) ?? (small(pair[1]) ? nearestPair([pair[0]], await find(to, signal, pair[0])) : null);
+          if (closer) pair = closer;
+        }
         const [a, b] = pair;
         if (by === 'walk' && metres(a, b) > 40_000) return failed(`the map puts these places ${lengthInWords(metres(a, b))} apart (${a.name} / ${b.name}); that is no walk, or one of them is the wrong place`);
         const data = await json(`https://routing.openstreetmap.de/routed-${PROFILE[by]}/route/v1/driving/${a.lon},${a.lat};${b.lon},${b.lat}?overview=false&steps=true`, signal) as { routes?: Array<{ distance: number; duration: number; legs?: Array<{ steps?: Array<{ name?: string; distance?: number }> }> }> };

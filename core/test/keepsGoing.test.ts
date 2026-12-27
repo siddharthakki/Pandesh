@@ -395,7 +395,7 @@ describe('a restart in the middle', () => {
 describe('a restart in the first turn, before it came to any limit', () => {
   const freshRun = () => new Executor(db, new EventBroadcaster(), { defaultModel: 'fake-model', dataDir: dir, defaultWorkingDirectory: ws });
   /** Core goes away at this model step of the first turn. */
-  async function cutAt(at: number, inAuto = true, extra?: (step: number) => ScriptedReply | void) {
+  async function cutAt(at: number, inAuto = true, extra?: (step: number) => ScriptedReply | void, ask = 'Write the 6 part files part-01.txt to part-06.txt into this folder.') {
     if (inAuto) auto();
     let cut = false;
     script = partsScript(6, (step) => {
@@ -406,7 +406,7 @@ describe('a restart in the first turn, before it came to any limit', () => {
       }
       return extra?.(step);
     });
-    const job = submit('Write the 6 part files part-01.txt to part-06.txt into this folder.');
+    const job = submit(ask);
     await executor.execute(job.attemptId);
     for (let i = 0; i < 100 && executor.activeCount() > 0; i += 1) await new Promise((r) => setTimeout(r, 50));
     setQuiescing(false);
@@ -444,6 +444,15 @@ describe('a restart in the first turn, before it came to any limit', () => {
     expect(told).toContain('put the word blue into the last one');
     expect(allParts(6)).toBe(true);
   }, 240_000);
+
+  // Packaged app, 27 Dec 2026: seven of fourteen files were there, and the eighth was held back until the seven "documents of the user" had been read.
+  it('what it had written before the restart is its own work, no document it must read first', async () => {
+    const job = await cutAt(35, true, (step) => (step === 36 ? { tool: { name: 'list_directory', args: { dirPath: ws } } } : undefined), 'Write the 6 part files part-01.txt to part-06.txt into this folder. Every file in this folder has one line with its number.');
+    const run = freshRun(); expect(run.keepGoingTick()).toHaveLength(1); await settled(run, job.requestId);
+    expect(allParts(6)).toBe(true);
+    expect(db.all("SELECT id FROM runtime_events WHERE eventType = 'write_held_for_source_evidence'")).toEqual([]);
+    expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tool_invocations WHERE toolName = 'write_file' AND status = 'succeeded'")!.n).toBe(6);
+  });
 
   it('it is left alone outside an Auto folder', async () => {
     const job = await cutAt(6, false); // at work, and before the first step that needs a card
