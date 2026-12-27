@@ -43,7 +43,7 @@ const MAX_FOR_PAIRS = 120;
 
 export function amountsWithoutSource(answer: string, given: { tools: string; other: string }): string[] {
   const read = amountsIn(given.tools);
-  if (read.length < 2) return [];
+  if (read.length < 2) return changesThatDoNotAddUp(answer, given.other);
   const known = new Set<number>();
   for (const m of `${given.tools}\n${given.other}`.matchAll(NUMBER)) for (const n of readings(m[0])) known.add(cents(n));
   const base = [...new Set(read.flatMap((a) => readings(a.numberText)))];
@@ -73,6 +73,30 @@ export function amountsWithoutSource(answer: string, given: { tools: string; oth
     const ok = values.some((v) => v === 0 || known.has(cents(v)) || steps.has(cents(v)) || (isWhole && whole.has(v)) || isSumOf(said, v, isWhole) || (isWhole && [...steps].some((s) => Math.round(s / 100) === v)));
     if (!ok && !ESTIMATE.test(text.slice(Math.max(0, a.index - 24), a.index))) out.push(a.raw.trim());
     said.push(...values.slice(0, 1));
+  }
+  return [...new Set(out)];
+}
+/**
+ * "Your fixed costs drop from 364.88 € to ~334.88 € without the 12.99 € one", in a turn that read nothing: worked out in the head, and wrong. Only a
+ * change to the cent is looked at, from an amount that was said before, and only where the difference is no sum of amounts in the same answer.
+ */
+export function changesThatDoNotAddUp(answer: string, before: string): string[] {
+  const text = answer.replace(/```[\s\S]*?```/g, ' '); const all = amountsIn(text);
+  const known = new Set([...before.matchAll(NUMBER)].flatMap((m) => readings(m[0])).map(cents));
+  const base = [...new Set(all.flatMap((a) => readings(a.numberText)).map(cents))];
+  if (base.length > 12) return [];
+  const out: string[] = [];
+  for (let i = 1; i < all.length; i += 1) {
+    const a = all[i - 1]!; const b = all[i]!;
+    if (!/[.,]\d{2}$/.test(b.numberText.trim())) continue;
+    if (!/^[\s*_]*(?:(?:a|per|pro|im)?\s*\/?\s*(?:month|monat|year|jahr)[\s*_]*)?(?:down |up )?(?:to|auf|→|->)[\s*_~≈]*(?:about |around |roughly |etwa |rund )?[\s*_~≈€$£]*$/i.test(text.slice(a.index + a.raw.length, b.index))) continue;
+    const from = readings(a.numberText).map(cents); const to = readings(b.numberText).map(cents);
+    if (!from.some((n) => known.has(n)) || to.some((n) => known.has(n))) continue;
+    const rest = base.filter((n) => !to.includes(n) && !from.includes(n)); const reach = new Set<number>([0]);
+    for (const n of rest) for (const r of [...reach]) reach.add(r + n);
+    const percents = [...`${text}\n${before.slice(-4_000)}`.matchAll(/(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:%|percent|per cent|prozent)/gi)].map((m) => Number(m[1]!.replace(',', '.')));
+    const fits = from.some((f) => to.some((t) => [...reach].some((r) => r && Math.abs(Math.abs(f - t) - r) <= 1) || percents.some((p) => Math.abs(Math.abs(f - t) - (f * p) / 100) <= 1) || [2, 3, 4, 12].some((n) => Math.abs(f - t * n) <= n || Math.abs(t - f * n) <= n)));
+    if (!fits) out.push(b.raw.trim());
   }
   return [...new Set(out)];
 }
