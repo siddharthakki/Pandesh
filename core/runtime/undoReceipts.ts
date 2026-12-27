@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as crypto from 'node:crypto';
 import { renameWithRetrySync } from '../platform/renameRetry';
+import { dropLeftFolders } from './madeFolders';
 
 export type ReceiptKind = 'created' | 'copied' | 'moved' | 'replaced';
 
@@ -458,7 +459,7 @@ export function undoReceipt(dataDir: string, conversationId: string | null, rece
   if (!caseOnly && fs.existsSync(r.from)) return refuse(`${path.basename(r.from)} exists again at the original path, and nothing is overwritten.`);
   try {
     fs.mkdirSync(path.dirname(r.from), { recursive: true });
-    if (caseOnly) fs.renameSync(r.to, r.from); else moveExclusive(r.to, r.from);
+    if (caseOnly) fs.renameSync(r.to, r.from); else { moveExclusive(r.to, r.from); dropLeftFolders(path.dirname(r.to)); }
   } catch (err: any) { return refuse(`the move back failed (${isLockError(err) ? `${name} is open in another program` : String(err?.message ?? err)}).`); }
   return done(`Moved ${name} back to ${path.basename(r.from)} at its original place.`);
 }

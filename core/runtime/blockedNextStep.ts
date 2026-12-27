@@ -47,6 +47,7 @@ const PATH_ARG = /path|file|source|dest|target|^from$|^to$/i;
 /**
  * Build 306: files the REQUEST named that this turn's tools reported as not found, and that no later successful call of the
  * turn found or created (same file name). Built only from the journal: the request text and the recorded tool results.
+ * "What has to be done after meeting.txt?": a word of the sentence was taken into the name ("after meeting.txt") and meeting.txt read next: not missing.
  * "Create notes.md" that first tries to read notes.md and then writes it is not a missing input.
  */
 export function requestedInputsNotFound(
@@ -75,7 +76,7 @@ export function requestedInputsNotFound(
         && !(c.result as { isError?: boolean } | undefined)?.isError
         && !/^(?:search_files|find_files|glob_files)$/.test(c.tool)
         && Object.entries((c.args ?? {}) as Record<string, unknown>).some(([k, v]) => PATH_ARG.test(k) && typeof v === 'string' && v.length < 500
-          && (baseOf(v) === name || v.replace(/\\/g, '/').toLowerCase().split('/').includes(name))));
+          && (baseOf(v) === name || name.endsWith(` ${baseOf(v)}`) || v.replace(/\\/g, '/').toLowerCase().split('/').includes(name))));
       if (!foundLater) missing.add(base);
     }
   });

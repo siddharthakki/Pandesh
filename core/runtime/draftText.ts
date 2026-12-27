@@ -12,6 +12,12 @@ const MORE_THAN_TEXT = /\b(?:send|schick\w*|sende\w*|abschicken|calendar|kalende
 /** A few words on the text of the message before: "shorter", "actually Thursday", "now in German". */
 const ON_IT_MAX = 90;
 
+/** A letter, a message or a translation that goes into a file. Words that must stay exactly as given are not ours to correct. */
+export function writesALetter(text: string): boolean {
+  const t = String(text ?? '');
+  return (WRITES_A_TEXT.test(t) || WRITES_TO.test(t)) && !/\b(?:word for word|verbatim|exactly (?:this|these|as|the)|with this (?:exact )?text|wörtlich|wortwörtlich|genau (?:so|diesen|dieser|den)|unverändert|mit (?:dem|diesem) text)\b/i.test(t);
+}
+
 export function draftsAText(text: string, before = ''): boolean {
   const t = String(text ?? '').trim();
   if (!t || MORE_THAN_TEXT.test(t)) return false;

@@ -67,7 +67,7 @@ import { wholePcReadable } from './wholePcRead';
 import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
-import { draftsAText } from './draftText';
+import { draftsAText, writesALetter } from './draftText';
 import { proofread } from './proofread';
 import { inOneLanguage } from './oneLanguage';
 import { ACADEMY_ROUTINE } from './academyRoutine';
@@ -76,6 +76,7 @@ import { feetInchesFact } from '../shared/feetInches';
 import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
+import { factorNote, factorRepairPrompt, wrongFactor } from './scaleFactor';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
@@ -5251,6 +5252,12 @@ export class PiAgentEngine implements EngineAdapter {
             const csvProblem = csvShapeProblem(args.content);
             if (csvProblem) return refuse(`NOT WRITTEN: ${path.basename(full)} would not open as one table: ${csvProblem}. Write one header row and give every row the same columns, with no separator, blank or title lines (put a total on its own row with the same columns). Nothing was written; call write_file again with the corrected content.`, 'csv not one table');
           }
+          // A letter that goes into a file gets the same second look at its language as one shown in the chat, before anybody is asked.
+          if (commit.intent === 'create' && !cloudTarget && !signal?.aborted && /\.(?:txt|md)$/i.test(full) && writesALetter(ctx.currentMessage ?? requestText)) {
+            const looked = await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, args.content);
+            if (looked.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { found: looked.found, corrected: looked.corrected, file: true }, actor);
+            args.content = looked.text;
+          }
           // Audit C1: a note that answers a question about the folder's files may only be written once every listed
           // document has been read; otherwise it is built on part of the evidence.
           const held = await evidenceGate(full, 'write_file');
@@ -5393,7 +5400,7 @@ export class PiAgentEngine implements EngineAdapter {
         // Everyday tasks 2026-11-24: "Rename draft.txt to final.txt" had no tool; the model wrote a junk final.txt instead.
         name: 'move_file',
         label: 'move_file',
-        description: 'Rename a file, or move it to another folder, inside the selected folder; several files in ONE call with items. Use it for "rename X to Y" and "move X into Z"; never use write_file for that. It creates the destination folder when it does not exist yet, so no separate "create folder" step is needed. It never overwrites (the new name must be free), the file\'s contents are untouched, and the user approves it. One file per call; not for folders.',
+        description: 'Rename a file, or move it to another folder, inside the selected folder; several files in ONE call with items. Use it for "rename X to Y" and "move X into Z"; never use write_file for that. It creates the destination folder when it does not exist yet, so no separate "create folder" step is needed. It never overwrites (the new name must be free), the file\'s contents are untouched, and the user approves it. Sorting or tidying many files is ONE call with all of them in items, also when they go to different folders. Files only, not folders.',
         parameters: {
           type: 'object',
           properties: {
@@ -10182,7 +10189,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const readsFile = (t: { tool: string; args?: unknown }) => DISK_READ.test(t.tool) || (t.tool === 'money_calculator' && Boolean((t.args as { file?: unknown } | undefined)?.file));
       const reads = toolCallsRecorded.filter((t) => t.status === 'completed' && readsFile(t) && !(t.result as { isError?: boolean } | undefined)?.isError);
       // The evidence must be about what was asked: a read of another folder does not observe the one the request names.
-      const coverage = observationCoversRequest(requestText, reads, selectedWorkspace);
+      // A file written in this turn is known to its last letter ("put it into todo.md" was called not observed, 27 Dec 2026).
+      const wrote = toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:write_file|create_office_document|export_document_pdf)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
+      const coverage = observationCoversRequest(requestText, reads.length ? [...reads, ...wrote] : reads, selectedWorkspace);
       const observed = coverage.covered;
       if (!observed) {
         const note = reads.length === 0
@@ -10649,6 +10658,19 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         tools: toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`).join('\n'),
         other: [requestText, ctx.currentMessage ?? '', changedWords, HANDOFF_FACTS.get(attemptId) ?? '', turnState, systemPrompt, JSON.stringify(priorMessages)].join('\n'),
       };
+      // "For 5, the recipe is for 2": scaled by 1.5 instead of 2.5. The one factor is worked out by Core, the amounts by the model once more.
+      let scaled = wrongFactor(finalReply, ctx.currentMessage ?? requestText, given.tools);
+      if (scaled) try {
+        const answer = await models.streamSimple(models.getModel(piProviderId, engineModel), {
+          systemPrompt: 'You are Pandesh, a precise local assistant. You correct the amounts in an answer of yours.',
+          messages: [{ role: 'user', content: [{ type: 'text', text: factorRepairPrompt(ctx.currentMessage ?? requestText, finalReply, scaled, given.tools) }] }], tools: [],
+        } as never, { fetch: piFetch, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000) } as never).result();
+        const rewritten = (answer.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim().replace(/^<<<\s*|\s*>>>$/g, '');
+        const taken = !isTruncationArtifact(rewritten) && rewritten.length > finalReply.length * 0.5 && rewritten.length < finalReply.length * 2 && !wrongFactor(rewritten, ctx.currentMessage ?? requestText, given.tools);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'scale_factor_corrected', { used: scaled.used, right: scaled.right, taken }, actor);
+        if (taken) { finalReply = rewritten; scaled = null; }
+      } catch { /* the answer stands and its factor is named */ }
+      if (scaled) coreNotes.push(factorNote(scaled));
       let missing = amountsWithoutSource(finalReply, given);
       // One correction by the model itself, text only, with the lines it had read; then the same check. What is left is named.
       if (missing.length) try {

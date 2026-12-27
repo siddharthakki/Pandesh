@@ -26,7 +26,7 @@ export type InspectResult =
 export type VisionKind = 'screenshot' | 'generated' | 'render' | 'document' | 'video_frame' | 'image' | 'ui_target' | 'own_work' | 'own_work_check' | 'own_work_blind';
 /** `signal`: the user's Stop. Aborting it ends the request to the local model at once; it is joined with the request's own timeout. */
 /** `not`: models that have looked at it already; another one is asked, or none (`model` of their answers). */
-export interface InspectArgs { path: string; question: string; kind?: VisionKind; signal?: AbortSignal; not?: readonly string[]; /** Only the model that runs the turn: no second model is loaded for this look. */ onlyActive?: boolean }
+export interface InspectArgs { path: string; question: string; kind?: VisionKind; signal?: AbortSignal; not?: readonly string[]; /** Only the model that runs the turn: no second model is loaded for this look. */ onlyActive?: boolean; /** Room for the answer; a page of text needs more than a description. */ maxTokens?: number }
 export type ImageInspector = (args: InspectArgs) => Promise<InspectResult>;
 
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
@@ -85,7 +85,7 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
   const fetchFn = options.fetchFn ?? fetch;
   const timeout = options.timeoutMs ?? 180_000;
   const engineUrl = options.engineUrl ?? ((id: string) => getActiveEngineConfig().entries.find((e) => e.id === id)?.baseUrl ?? null);
-  return async ({ path: imagePath, question, kind = 'screenshot', signal: stopSignal, not, onlyActive }) => {
+  return async ({ path: imagePath, question, kind = 'screenshot', signal: stopSignal, not, onlyActive, maxTokens }) => {
     if (stopSignal?.aborted) return { ok: false, reason: 'stopped by the user before the picture was sent to the local model' };
     const abortable = (ms: number): AbortSignal => (stopSignal ? AbortSignal.any([AbortSignal.timeout(ms), stopSignal]) : AbortSignal.timeout(ms));
     let bytes: Buffer;
@@ -116,7 +116,7 @@ export function createLocalVisionInspector(options: VisionInspectorOptions = {})
             method: 'POST',
             headers: { 'content-type': 'application/json' },
             body: JSON.stringify({
-              model, stream: false, max_tokens: 700, temperature: 0.1,
+              model, stream: false, max_tokens: maxTokens ?? 700, temperature: 0.1,
               // Pointing at a control is a quick look: with thinking on, Qwen4 took over a minute per answer and sometimes spent
               // its whole budget thinking (empty answer); without it, 1-2 s and closer points (measured 2026-12-14).
               // The same for every other look (23 December 2026: "low" changes nothing on Strata; 1,300 of 700 allowed tokens were thought).

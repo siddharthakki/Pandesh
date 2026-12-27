@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import { extractDocument } from '../attachments/documentExtraction';
 import { detectContent } from '../attachments/mime';
 import { keptFilesRule, ruleCovers } from './keptFiles';
+import { dropLeftFolders, noteMadeFolders } from './madeFolders';
 import { dropBeforeImage, getReceipt, isLockError, moveExclusive, receiptsWhere, recordReceipt, saveBeforeBytes, saveBeforeImage, sha256OfFile, stillAsLeft, strictIo, undoReceipt, writeFileWithUndo, type BeforeImage, type StrictIo, type UndoReceipt, type UndoResult } from './undoReceipts';
 
 export { dropBeforeImage, moveExclusive, saveBeforeImage, type BeforeImage } from './undoReceipts';
@@ -336,11 +337,13 @@ export function moveFile(input: { from: string; to: string; believed?: { sha256:
   const now = diskState(to);
   const there = now.kind === 'file' && now.sha256 === state.sha256 && (caseOnly ? fs.readdirSync(path.dirname(to)).includes(path.basename(to)) : !fs.existsSync(from));
   if (!there) return refused(to, 'unverified', `${path.basename(to)} is not the same file after the move, or the old one is still there.`, 'Look at the folder and tell the person what is there.', true);
+  noteMadeFolders(made);
+  const left = dropLeftFolders(path.dirname(from));
   const dataDir = undoDir(input.undo);
   const undoId = dataDir ? recordReceipt(dataDir, { attemptId: (input.undo && input.undo.attemptId) || '', conversationId: input.undo ? input.undo.conversationId : null, kind: 'moved', from, to })?.id ?? null : null;
   if (!caseOnly) note({ path: from, before: state.sha256, after: null, undoId, how: 'move' }, input.undo);
   note({ path: to, before: null, after: state.sha256, undoId, how: 'move' }, input.undo);
-  return { ok: true, path: to, before: null, after: state.sha256, bytes: state.size, changed: true, undoId };
+  return { ok: true, path: to, before: null, after: state.sha256, bytes: state.size, changed: true, undoId, ...(left.length ? { note: `The folder ${left.map((d) => path.basename(d)).join(', ')} that had been made for it is empty now and was removed.` } : {}) };
 }
 
 /** Undo of one change, on the same record: what was put back does not count as changed any more. */

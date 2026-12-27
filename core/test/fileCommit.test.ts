@@ -221,3 +221,15 @@ describe('a save that a real app makes', () => {
     const g = snapshot(at('c.txt'), undo()); put('c.txt', 'one\r\ntwo\r\n'); expect(await verify(g, { file: 'new', text: 'one\ntwo' })).toMatchObject({ ok: true, problems: [] });
   });
 });
+
+describe('folders that were made only for a move', () => {
+  it('go again with the last file in them; a folder of the person, or one that holds anything, stays', () => {
+    put('a.jpg', 'a'); put('b.jpg', 'b'); fs.mkdirSync(at('mine')); put('mine/c.jpg', 'c');
+    for (const f of ['a.jpg', 'b.jpg']) expect(moveFile({ from: at(f), to: at(`pics/new/${f}`), undo: undo() }).ok).toBe(true);
+    const first = moveFile({ from: at('pics/new/a.jpg'), to: at('a.jpg'), undo: undo() }); expect(first.ok && first.note).toBeFalsy(); expect(fs.existsSync(at('pics/new/b.jpg'))).toBe(true);
+    const last = moveFile({ from: at('pics/new/b.jpg'), to: at('b.jpg'), undo: undo() }); expect(last.ok && last.note).toMatch(/new, pics .*was removed/); expect(left()).toEqual(['a.jpg', 'b.jpg', 'mine']);
+    expect(moveFile({ from: at('mine/c.jpg'), to: at('c.jpg'), undo: undo() }).ok).toBe(true); expect(left()).toContain('mine');
+    expect(moveFile({ from: at('a.jpg'), to: at('pics/a.jpg'), undo: undo('turn-2') }).ok).toBe(true); expect(undoForModel({ dataDir: data, attemptId: 'turn-2', conversationId: conv, requestText: 'undo that', undoId: null, reached: null } as never).ok).toBe(true);
+    expect(left()).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'mine']);
+  });
+});
