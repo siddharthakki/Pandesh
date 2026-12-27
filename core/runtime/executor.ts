@@ -25,7 +25,7 @@ import { EngineRegistry } from './adapters/EngineAdapter';
 import type { CoreDatabase } from '../db/connection';
 import type { EventBroadcaster } from '../ws/broadcaster';
 import { maybeAutoReroute, type RerouteEnvironmentProvider } from './autoRerouteRuntime';
-import { closeJob, isJobRound, nextRound, refuseLateStart, roundsLeftBehind } from './keepGoing';
+import { closeJob, endWaiting, isJobRound, jobsWaiting, nextRound, refuseLateStart, roundsLeftBehind } from './keepGoing';
 import { changesForModel, saidWhileRunning } from '../domain/requestChanges';
 import { jobChain } from './jobHandover';
 import { FailureCooldowns } from '../platform/autoReroute';
@@ -679,6 +679,7 @@ export class RuntimeExecutor {
   /** Build 236 (F3): Core is shutting down. Nothing new starts here, not even an Auto reroute successor. */
   beginShutdown(): void {
     this.shuttingDown = true;
+    if (this.waitingTimer) { clearTimeout(this.waitingTimer); this.waitingTimer = null; }
     this.missionRunner?.beginShutdown();
   }
 
@@ -880,7 +881,7 @@ export class RuntimeExecutor {
     }
     // A job that went on by itself ends here with its one report. Nothing below may take it over: that would be another
     // model, and it would go on after a Stop, a "no" or the end of the permission.
-    if (this.mutate(() => closeJob(this.db, attemptId))) return;
+    if (this.mutate(() => closeJob(this.db, attemptId))) { this.wakeForWaitingJobs(); return; }
     const sequenceBefore = latestRuntimeSequence(this.db);
     const successor = await maybeAutoReroute({
       db: this.db, actor: CORE_ACTOR, environment: this.rerouteEnvironment, cooldowns: this.rerouteCooldowns,
@@ -932,6 +933,35 @@ export class RuntimeExecutor {
       started.push(next);
       void this.execute(next).catch(() => { /* the round's end is on record */ });
     }
+    this.wakeForWaitingJobs();
+    return started;
+  }
+
+  private waitingTimer: ReturnType<typeof setTimeout> | null = null;
+  /** One timer for the next job whose model was away. The time is on record, so a restart sets it again (keepGoingTick). */
+  private wakeForWaitingJobs(): void {
+    if (this.waitingTimer) clearTimeout(this.waitingTimer);
+    this.waitingTimer = null;
+    if (this.shuttingDown) return;
+    let next: number | null = null;
+    try { for (const j of jobsWaiting(this.db)) if (!this.active.has(j.attemptId)) next = Math.min(next ?? Infinity, j.untilMs); } catch { return; }
+    if (next === null) return;
+    this.waitingTimer = setTimeout(() => { this.waitingTimer = null; this.waitingJobsTick(); }, Math.min(Math.max(next - Date.now(), 0) + 500, 3_600_000));
+    this.waitingTimer.unref?.();
+  }
+  /** Takes up the jobs whose time has come. Every round has one decision on record: called again with nothing changed it starts and writes nothing. */
+  waitingJobsTick(nowMs = Date.now()): string[] {
+    if (this.shuttingDown) return [];
+    const started: string[] = [];
+    for (const j of jobsWaiting(this.db, nowMs)) {
+      if (j.untilMs > nowMs || this.active.has(j.attemptId)) continue;
+      const next = this.mutate(() => nextRound(this.db, j.attemptId, { afterRestart: true, nowMs }))?.id;
+      // Whatever comes of it, the wait has its end on record: a time that has passed is never looked at twice.
+      if (!next) { this.mutate(() => { closeJob(this.db, j.attemptId, { afterRestart: true, nowMs }); endWaiting(this.db, j.attemptId); }); continue; }
+      started.push(next);
+      void this.execute(next).catch(() => { /* the round's end is on record */ });
+    }
+    this.wakeForWaitingJobs();
     return started;
   }
 

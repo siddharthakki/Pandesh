@@ -29,7 +29,8 @@ import { drainAndSettle } from '../runtime/gracefulShutdown';
 import { setQuiescing } from '../runtime/updateGate';
 import { startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
 import type { RuntimeExecutor } from '../runtime/executor';
-import { JOB_CONTINUED_EVENT, JOB_ENDED_EVENT, JOB_MAX_MS, JOB_MAX_ROUNDS, JOB_ROUND_EVENT, asksToGoOn, carriedWork, closeJob, decideJob, nextRound, refuseLateStart, repeatedCommandRefusal, roundProgress, roundsLeftBehind } from '../runtime/keepGoing';
+import { MODEL_AWAY_MINUTES, JOB_WAITING_EVENT, jobsWaiting, JOB_CONTINUED_EVENT, JOB_ENDED_EVENT, JOB_MAX_MS, JOB_MAX_ROUNDS, JOB_ROUND_EVENT, asksToGoOn, carriedWork, closeJob, decideJob, nextRound, refuseLateStart, repeatedCommandRefusal, roundProgress, roundsLeftBehind } from '../runtime/keepGoing';
+import { callFailedByOutage } from '../runtime/modelAway';
 import { HANDOVER_MAX_CHARS, collectHandover, jobChain, renderHandover } from '../runtime/jobHandover';
 
 const { getAttemptContext } = attemptContexts;
@@ -966,4 +967,102 @@ describe('ordinary chats', () => {
     for (const yes of ['continue', 'Continue.', 'ok, go on please', 'keep going', 'please continue with it', 'carry on where you left off', 'finish the rest', 'weiter', 'mach weiter bitte', 'continue until it is done']) expect(asksToGoOn(yes), yes).toBe(true);
     for (const no of ['resume for a nurse', 'continue the story with a dragon', 'go ahead and delete the folder', 'finish my essay about Rome', 'Do not continue', 'what does continue do in C?', '']) expect(asksToGoOn(no), no).toBe(false);
   });
+});
+
+describe('the local model goes away in the middle of a job', () => {
+  const WAITS = /The local model is not answering/;
+  /** Ten good steps (one part file is written), then the server refuses every call while `away.now` is true. */
+  const away = { now: false };
+  const awayAfter = (steps: number) => { away.now = false; return partsScript(3, (step) => { if (step === steps + 1) away.now = true; return away.now ? { status: 503 } : undefined; }); };
+  const waiting = (now?: number) => jobsWaiting(db, now);
+  const quiet = async (run: RuntimeExecutor) => { for (let i = 0; i < 600 && run.activeCount() > 0; i += 1) await new Promise((r) => setTimeout(r, 25)); };
+
+  it('waits, says so once, writes nothing while it waits (also after a restart), and goes on when the model is back', async () => {
+    auto();
+    script = awayAfter(12);
+    const job = submit('Write the 3 part files part-01.txt to part-03.txt into this folder.');
+    await executor.execute(job.attemptId);
+    expect(getAttempt(db, job.attemptId).status).toBe('failed');
+    expect(roundsOf(job.requestId)).toHaveLength(1);
+    expect(jobEnd(job.requestId)).toHaveLength(0);
+    expect(eventsOf(job.attemptId, JOB_WAITING_EVENT)).toHaveLength(1);
+    const said = chatOf(job.conversationId);
+    expect(said.filter((m) => WAITS.test(m))).toHaveLength(1);
+    expect(said.join('\n')).toContain('Pandesh goes on with it by itself when the model answers again.');
+    expect(said.join('\n')).not.toContain('Ask me to continue');
+
+    executor.beginShutdown();
+    const run = freshExecutor();
+    const before = tableCounts();
+    for (let i = 0; i < 300; i += 1) { expect(run.keepGoingTick()).toEqual([]); expect(run.waitingJobsTick()).toEqual([]); }
+    expect(tableCounts()).toBe(before);
+
+    away.now = false;
+    script = partsScript(3);
+    const later = waiting()[0].untilMs + 1_000;
+    expect(run.waitingJobsTick(later)).toHaveLength(1);
+    expect(run.waitingJobsTick(later)).toEqual([]); // it is running: not started twice
+    await settled(run, job.requestId);
+    expect(roundsOf(job.requestId)).toHaveLength(2);
+    expect(allParts(3)).toBe(true);
+    expect(jobEnd(job.requestId)).toHaveLength(1);
+    expect(jobEnd(job.requestId)[0]).toMatchObject({ cause: 'finished' });
+    expect(waiting(later)).toEqual([]);
+    const after = tableCounts();
+    for (let i = 0; i < 300; i += 1) { run.keepGoingTick(); run.waitingJobsTick(later + 86_400_000 * (i % 2)); }
+    expect(tableCounts()).toBe(after);
+    run.beginShutdown();
+  }, 120_000);
+
+  it('gives up after the last try, with one report and one notice', async () => {
+    auto();
+    script = awayAfter(12);
+    const job = submit('Write the 3 part files part-01.txt to part-03.txt into this folder.');
+    await executor.execute(job.attemptId);
+    let tries = 1;
+    for (; tries < 20 && waiting().length; tries += 1) { executor.waitingJobsTick(waiting()[0].untilMs + 1_000); await quiet(executor); }
+    expect(tries).toBe(MODEL_AWAY_MINUTES.length + 1);
+    expect(roundsOf(job.requestId)).toHaveLength(MODEL_AWAY_MINUTES.length + 1);
+    expect(jobEnd(job.requestId)).toHaveLength(1);
+    expect(jobEnd(job.requestId)[0]).toMatchObject({ cause: 'model_away' });
+    const chat = chatOf(job.conversationId);
+    expect(chat.filter((m) => WAITS.test(m))).toHaveLength(1);
+    expect(chat.filter((m) => m.startsWith('**Job report**'))).toHaveLength(1);
+    executor.beginShutdown();
+  }, 120_000);
+
+  it.each([
+    ['a new message', (j: { conversationId: string }) => { submit('Leave it, thanks.', { conversationId: j.conversationId }); }],
+    ['Auto switched off', () => { auto(false); }],
+  ])('%s ends the waiting: nothing starts, and it is not looked at again', async (_name, change) => {
+    auto();
+    script = awayAfter(12);
+    const job = submit('Write the 3 part files part-01.txt to part-03.txt into this folder.');
+    await executor.execute(job.attemptId);
+    const later = waiting()[0].untilMs + 1_000;
+    change(job);
+    expect(executor.waitingJobsTick(later)).toEqual([]);
+    expect(waiting(later)).toEqual([]);
+    const before = tableCounts();
+    for (let i = 0; i < 300; i += 1) { expect(executor.waitingJobsTick(later)).toEqual([]); expect(executor.keepGoingTick()).toEqual([]); }
+    expect(tableCounts()).toBe(before);
+    expect(roundsOf(job.requestId)).toHaveLength(1);
+    executor.beginShutdown();
+  }, 60_000);
+
+  it('only a server that is gone counts, not a call it could not do', () => {
+    for (const gone of ['scripted 503', 'fetch failed', 'connect ECONNREFUSED 127.0.0.1:18080', 'no healthy upstream', 'terminated']) expect(callFailedByOutage(gone)).toBe(true);
+    for (const other of ['', undefined, '400 request exceeds the available context size', 'model "x" not found', 'HTTP 500 invalid tool call']) expect(callFailedByOutage(other)).toBe(false);
+  });
+
+  it('outside an Auto folder nothing waits: the turn ends as before', async () => {
+    let n = 0;
+    script = () => (++n > 5 ? { status: 503 } : calc(n));
+    const job = submit('Keep adding one to numbers, one at a time.');
+    await executor.execute(job.attemptId);
+    expect(waiting()).toEqual([]);
+    const said = chatOf(job.conversationId).join('\n');
+    expect(said).not.toMatch(WAITS);
+    expect(said).toContain('Ask me to continue, or to try again.');
+  }, 60_000);
 });

@@ -56,7 +56,7 @@ function inner(command: string): string | null {
   if (!m) return null;
   const src = m[2]!;
   // A quote that is not \" ends the text for cmd.exe, and what follows is a command of its own.
-  return /(?<!\\)"/.test(src) || /%\w+%/.test(src) || /[`^#]/.test(src) || /--%/.test(src) ? null : src;
+  return /(?<!\\)"/.test(src) || /%\w+%/.test(src) || /`/.test(src) || /--%/.test(src) ? null : src;
 }
 
 export function onlyReadsWithPowerShell(command: string, dir: string, secret: (file: string) => boolean = () => false): boolean {
@@ -76,6 +76,11 @@ export function onlyReadsWithPowerShell(command: string, dir: string, secret: (f
   type Frame = { close: string; cmd: string | null; at: boolean; composed: boolean; tainted: boolean; hash: boolean; statement: number };
   const top: Frame = { close: '', cmd: null, at: true, composed: false, tainted: false, hash: false, statement: 0 };
   const unseen = (y: Token) => COMPOSES.test(y.text) || (y.kind === 'text' && y.text.includes('$')) || (y.kind === 'word' && GIVES_CONTENT.test(y.text)) || (y.kind === 'var' && composed.has(y.text.replace(/^"/, '').toLowerCase())); const stack: Frame[] = [top];
+  /** ('D:\\work\\code\\' + $names[3]): a folder that is inside, its slash, and one name that came from a listing or was written out: no way leads up. */
+  const intoFolder = (i: number): boolean => {
+    const a = t[i - 1]; const b = t[i + 1]; const name = b?.text.toLowerCase() ?? '';
+    return a?.kind === 'text' && /[^\\/][\\/]$/.test(a.text) && t[i - 2]?.text === '(' && b?.kind === 'var' && known.has(name) && !composed.has(name) && !((name === '_' || name === 'psitem') && stack.some((s) => s.tainted));
+  };
   for (let i = 0; i < t.length; i += 1) {
     const x = t[i]!; const f = stack[stack.length - 1]!; const next = t[i + 1];
     if (x.kind === 'op') {
@@ -96,8 +101,9 @@ export function onlyReadsWithPowerShell(command: string, dir: string, secret: (f
         let depth = 0; for (let k = i + 1; k < t.length; k += 1) { const y = t[k]!; if (y.kind === 'op' && /[({]$/.test(y.text)) depth += 1; if (y.kind === 'op' && /^[)}]$/.test(y.text)) { depth -= 1; if (depth < 0) break; } if (y.kind === 'op' && y.text === ';' && depth === 0) break; if (unseen(y)) composed.add(a.text.toLowerCase()); }
         f.at = true; continue;
       }
+      if (x.text === '+' && f.cmd?.startsWith('(') && intoFolder(i)) continue;
       if (x.text === '+') { if (!f.at) f.composed = true; if ([...stack].some((s) => READS_A_PATH.has((s.cmd ?? '').replace('(', '')))) return false; continue; }
-      if (x.text === '[') { if (!x.glued || !(next?.kind === 'word' && /^-?\d+$/.test(next.text)) || t[i + 2]?.text !== ']') return false; i += 2; continue; }
+      if (x.text === '[') { if (!x.glued || !(next?.kind === 'word' && /^-?\d+(?:\.\.-?\d+)?$/.test(next.text)) || t[i + 2]?.text !== ']') return false; i += 2; continue; }
       if (x.text === '?' || x.text === '%') { if (!f.at) return false; if (x.text === '%' && !(next?.kind === 'op' && next.text === '{')) return false; f.cmd = x.text; f.at = false; continue; }
       if (x.text === ',' || x.text === '!') continue;
       return false;
@@ -114,8 +120,14 @@ export function onlyReadsWithPowerShell(command: string, dir: string, secret: (f
       f.at = false; continue;
     }
     if (x.kind === 'text') {
+      // What is searched for or compared with is no path: '^export', '\.ts$'.
+      if (t[i - 1]?.kind === 'word' && /^-(?:Pattern|c?i?(?:not)?(?:match|like)|c?i?(?:eq|ne)|c?i?replace|Delimiter)$/i.test(t[i - 1]!.text) && !x.text.includes('$(')) { f.at = false; continue; }
       const dollar = x.text.includes('$'); if (dollar && READS_A_PATH.has((f.cmd ?? '').replace('(', '')) && !/^\$\w+(?:[\\/][^$]*)?$/.test(x.text)) return false; if (dollar) f.composed = true;
-      if (x.glued && f.at === false && t[i - 1]?.kind === 'word') return false; if (!inside(x.text)) return false; f.at = false; continue; }
+      if (x.glued && f.at === false && t[i - 1]?.kind === 'word') return false;
+      // 'total: ' + $c.Count is put together to be printed, and nothing put together is ever taken as a path.
+      const joined = (next?.kind === 'op' && next.text === '+') || (t[i - 1]?.kind === 'op' && t[i - 1]!.text === '+');
+      if (joined && !stack.some((s) => READS_A_PATH.has((s.cmd ?? '').replace('(', '')))) { f.composed = true; f.at = false; continue; }
+      if (!inside(x.text)) return false; f.at = false; continue; }
     // A word: a cmdlet where one can stand, else a parameter, a property, a number or a path.
     if (f.hash && next?.kind === 'op' && next.text === '=') continue;
     if (f.at && !/^-?\d+(?:\.\d+)?$/.test(x.text)) {
@@ -126,6 +138,8 @@ export function onlyReadsWithPowerShell(command: string, dir: string, secret: (f
         if (cmd === 'foreach' && next?.kind === 'op' && next.text === '(' && t[i + 2]?.kind === 'var' && t[i + 3]?.text.toLowerCase() === 'in') {
           const v = t[i + 2]!.text.toLowerCase(); if (CONSTANTS.has(v)) return false; known.add(v); let depth = 1; for (let k = i + 4; k < t.length && depth; k += 1) { const y = t[k]!; if (y.kind === 'op' && /[({]$/.test(y.text)) depth += 1; if (y.kind === 'op' && /^[)}]$/.test(y.text)) depth -= 1; if (unseen(y)) composed.add(v); }
           stack.push({ close: ')', cmd: null, at: true, composed: false, tainted: f.tainted, hash: false, statement: i + 4 }); f.cmd = 'if'; f.at = false; i += 3; continue; }
+        // ForEach-Object Name reads a property; any other word could be a method (Delete).
+        if (next?.kind === 'word' && /^(?:Name|FullName|BaseName|Extension|Length|Line|LineNumber|Filename)$/i.test(next.text)) { f.cmd = cmd; f.at = false; i += 1; continue; }
         if (!(next?.kind === 'op' && next.text === '{')) return false;
         f.cmd = cmd; f.at = false; continue;
       }
