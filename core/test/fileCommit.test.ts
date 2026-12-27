@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { anchoredWriteContent } from '../runtime/anchoredWrite';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 import { proofFor } from '../runtime/fileChangeProof';
+import { printsTitle } from '../runtime/officeDocuments';
 import { believedNow, checkCommit, commitFile, commitUnderFreeName, diskState, moveFile, noteRequest, numbered, provenChange, snapshot, undoForModel, undoInWords, undoOffers, undoTurnFile, verify, type CommitInput } from '../runtime/fileCommit';
 import { beforeImagesDir, listReceipts, undoReceipt } from '../runtime/undoReceipts';
 
@@ -244,5 +245,9 @@ describe('an Office file that is written again', () => {
     noteRequest(conv, 'Add that I want a written confirmation.');
     const again = { ...first, overwrite: true, replacesSha256: sha(fs.readFileSync(at('Kündigung.docx'))), blocks: [...first.blocks, { type: 'paragraph', text: 'Please confirm in writing.' }] };
     const r = await make(again); expect(r.output ?? r.error).toMatch(/Saved and verified/); expect(r.status).toBe('succeeded');
+    // A letter begins with who writes to whom: its title is the title of the file, and a first line that says the same is not said twice.
+    const letter = [{ type: 'paragraph', text: 'Robin Vale' }, { type: 'paragraph', text: 'Dear Sir or Madam,' }, { type: 'paragraph', text: 'I cancel.' }]; const plain = [{ type: 'heading', text: 'Rules' }, { type: 'paragraph', text: 'No shoes.' }];
+    expect([printsTitle('Cancellation', letter as never), printsTitle('Rules ', plain as never), printsTitle('House rules', plain as never), printsTitle(undefined, plain as never)]).toEqual([false, false, true, false]);
+    expect((await make({ output: at('letter.docx'), title: 'Cancellation', blocks: letter })).status).toBe('succeeded'); expect((await make({ output: at('rules.docx'), title: 'House rules', blocks: plain })).status).toBe('succeeded');
   });
 });
