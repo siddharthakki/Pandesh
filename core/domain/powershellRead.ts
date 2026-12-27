@@ -42,7 +42,7 @@ function tokens(src: string): Token[] | null {
       out.push({ kind: 'text', text, glued }); i += m[0].length; continue;
     }
     const v = /^\$(?:\w+)(?![\w:])/.exec(rest); if (v) { out.push({ kind: 'var', text: v[0].slice(1), glued }); i += v[0].length; continue; }
-    const op = /^(?:@\(|@\{|\+=|[|;(){},=+!?%[\]])/.exec(rest);
+    const op = /^(?:@\(|@\{|\+\+|\+=|[|;(){},=+!?%[\]])/.exec(rest);
     if (op) { out.push({ kind: 'op', text: op[0], glued }); i += op[0].length; continue; }
     const w = /^[\p{L}\p{N}_.\\/:*?~-]+/u.exec(rest); if (!w) return null; // & > < ` $( $env: # " and everything else
     out.push({ kind: 'word', text: w[0], glued }); i += w[0].length;
@@ -101,8 +101,11 @@ export function onlyReadsWithPowerShell(command: string, dir: string, secret: (f
         let depth = 0; for (let k = i + 1; k < t.length; k += 1) { const y = t[k]!; if (y.kind === 'op' && /[({]$/.test(y.text)) depth += 1; if (y.kind === 'op' && /^[)}]$/.test(y.text)) { depth -= 1; if (depth < 0) break; } if (y.kind === 'op' && y.text === ';' && depth === 0) break; if (unseen(y)) composed.add(a.text.toLowerCase()); }
         f.at = true; continue;
       }
+      // $i++ counts: a variable that has a value here, and nothing else in its statement.
+      if (x.text === '++') { const a = t[i - 1]; if (!x.glued || i - 1 !== f.statement || a?.kind !== 'var' || !known.has(a.text.toLowerCase()) || CONSTANTS.has(a.text.toLowerCase()) || (next && !(next.kind === 'op' && /^[;)}]$/.test(next.text)))) return false; continue; }
       if (x.text === '+' && f.cmd?.startsWith('(') && intoFolder(i)) continue;
       if (x.text === '+') { if (!f.at) f.composed = true; if ([...stack].some((s) => READS_A_PATH.has((s.cmd ?? '').replace('(', '')))) return false; continue; }
+      if (x.text === '[' && x.glued && t[i - 1]?.kind === 'var' && next?.kind === 'var' && !next.text.startsWith('"') && known.has(next.text.toLowerCase()) && t[i + 2]?.text === ']') { i += 2; continue; } // $files[$i]: one of them
       if (x.text === '[') { if (!x.glued || !(next?.kind === 'word' && /^-?\d+(?:\.\.-?\d+)?$/.test(next.text)) || t[i + 2]?.text !== ']') return false; i += 2; continue; }
       if (x.text === '?' || x.text === '%') { if (!f.at) return false; if (x.text === '%' && !(next?.kind === 'op' && next.text === '{')) return false; f.cmd = x.text; f.at = false; continue; }
       if (x.text === ',' || x.text === '!') continue;
@@ -133,6 +136,11 @@ export function onlyReadsWithPowerShell(command: string, dir: string, secret: (f
     if (f.at && !/^-?\d+(?:\.\d+)?$/.test(x.text)) {
       const cmd = x.text.toLowerCase();
       if (WORDS.has(cmd)) { f.cmd = cmd; if (cmd === 'else') f.at = true; else f.at = false; continue; }
+      // for ($i = 0; $i -lt $files.Count; $i++) { }: three statements in brackets, each looked at like any other.
+      if (cmd === 'for') {
+        if (!(next?.kind === 'op' && next.text === '(')) return false;
+        stack.push({ close: ')', cmd: null, at: true, composed: false, tainted: f.tainted, hash: false, statement: i + 2 }); f.cmd = 'if'; f.at = false; i += 1; continue;
+      }
       if (LOOPS.has(cmd)) {
         // foreach ($f in ...) { } names its variable; ForEach-Object takes a block, never the name of a method.
         if (cmd === 'foreach' && next?.kind === 'op' && next.text === '(' && t[i + 2]?.kind === 'var' && t[i + 3]?.text.toLowerCase() === 'in') {
@@ -151,7 +159,7 @@ export function onlyReadsWithPowerShell(command: string, dir: string, secret: (f
     f.at = false;
     if (COMPOSES.test(x.text)) { if (stack.some((s) => READS_A_PATH.has((s.cmd ?? '').replace('(', '')))) return false; f.composed = true; continue; }
     if (x.text.startsWith('-')) { if (/:./.test(x.text) || /^-(?:OutFile|FilePath|Destination|PipelineVariable|pv|OutVariable|ov|ErrorVariable|ev|WarningVariable|InformationVariable|Wait|Credential|Stream|AsJob|ComputerName)\b/i.test(x.text)) return false; continue; }
-    if (x.glued && t[i - 1]?.kind === 'var') { if (!/^(?:\.\w+)+$/.test(x.text) && (!/^[\\/]/.test(x.text) || /[\\/]\.\.(?:[\\/]|$)|:/.test(x.text))) return false; continue; } // $r\001.txt, $_.Name
+    if (x.glued && t[i - 1]?.kind === 'var') { if (!/^(?:\.\w+)+(?:-\d*)?$/.test(x.text) && (!/^[\\/]/.test(x.text) || /[\\/]\.\.(?:[\\/]|$)|:/.test(x.text))) return false; continue; } // $r\001.txt, $_.Name
     if (x.glued && x.text.startsWith('.') && t[i - 1]?.kind === 'op') continue; // (...).Count
     if (!inside(x.text)) return false;
   }
