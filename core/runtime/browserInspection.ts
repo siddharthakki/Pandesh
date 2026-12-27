@@ -3,11 +3,12 @@
  *
  * Serves only files under the governed workspace, launches a host browser
  * already on disk (never npm-installs), and writes screenshots under
- * `<workspace>/.tmp/karkedikha-browser`.
+ * a folder of their own outside it (browserOutputDir).
  */
 import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
 import * as net from 'node:net';
@@ -117,8 +118,15 @@ export function removeBrowserProfileDir(profileDir: string): void {
   }
 }
 
+/**
+ * Pictures of a page that Pandesh takes for itself. They stood in the person's folder as ".tmp" (packaged app, 27 Dec 2026); what the person is to
+ * see is copied into the chat. One place per folder, and what is older than two days goes.
+ */
 export function browserOutputDir(workspaceRoot: string): string {
-  return path.join(path.resolve(workspaceRoot), ...BROWSER_OUTPUT_DIR.split('/'));
+  const root = path.join(os.tmpdir(), 'pandesh-pages'); const now = Date.now();
+  const mine = path.join(root, crypto.createHash('sha256').update(path.resolve(workspaceRoot).toLowerCase()).digest('hex').slice(0, 16));
+  try { for (const f of fs.readdirSync(mine)) { const p = path.join(mine, f); const st = fs.statSync(p); if (st.isFile() && now - st.mtimeMs > 2 * 86_400_000) fs.rmSync(p, { force: true }); } } catch { /* nothing there yet */ }
+  return mine;
 }
 
 export function isInsideWorkspace(workspaceRoot: string, target: string): boolean {
@@ -610,8 +618,8 @@ export async function withInspectedPage<T>(
   beforeNavigate?: (cdp: CdpSession, sessionId: string) => Promise<void>,
 ): Promise<T> {
   fs.mkdirSync(request.outputDir, { recursive: true });
-  if (!isInsideWorkspace(request.workspaceRoot, request.outputDir)) {
-    throw new Error('browser output directory must stay inside the workspace');
+  if (!isInsideWorkspace(request.workspaceRoot, request.outputDir) && !isInsideWorkspace(browserOutputDir(request.workspaceRoot), request.outputDir)) {
+    throw new Error('browser output directory must stay inside the workspace or the place Pandesh keeps for it');
   }
 
   // A live page needs no workspace file server; a workspace file does.
@@ -687,7 +695,7 @@ export async function pictureOfPage(cdp: CdpSession, sessionId: string, width: n
 
 export const defaultBrowserInspectionRunner: BrowserInspectionRunner = async (request, signal) => {
   const screenshotPath = path.join(request.outputDir, request.screenshotName);
-  if (!isInsideWorkspace(request.workspaceRoot, screenshotPath)) {
+  if (!isInsideWorkspace(request.outputDir, screenshotPath)) {
     throw new Error('screenshot path must stay inside the workspace');
   }
   return withInspectedPage(request, signal, async (cdp, sessionId, pageUrl) => {

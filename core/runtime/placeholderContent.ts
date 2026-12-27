@@ -13,6 +13,11 @@ const BRACKETED = new RegExp(String.raw`(?:\[\s*(?:(?:your|the|ihr|ihre|dein|dei
 const FILLER = /\blorem\s+ipsum\b|^\W*(?:(?:your|some|sample|placeholder|dummy)\s+(?:text|content)(?:\s+(?:goes\s+)?here)?|(?:text|content|description|details)\s+(?:goes\s+)?here|(?:hier\s+)?(?:beispiel|platzhalter|muster)text(?:\s+hier)?|text\s+hier(?:\s+einfügen)?)\W*$/gim;
 const WANTED = /\b(?:templates?|forms?|placeholders?|blank|empty|skeleton|scaffold|fill(?:[- ]?in|able)?|sample|dummy|mock-?up|lorem|vorlagen?|formular\w*|muster\w*|platzhalter\w*|leere?[nmrs]?|blanko|ausfüll\w*|gerüst)\b/i;
 
+/** What only the person can fill in: their own name and address, and who the letter goes to. */
+const THEIR_OWN = /^\[\s*(?:(?:your|ihr|ihre|dein|deine|landlord'?s?|company|recipient'?s?|street|postcode|zip|eure?|sender'?s?)\b[^\]]*|city|ort|stadt|address|adresse|anschrift|signature|unterschrift|phone(?:\s+number)?|telefon\w*|e-?mail(?:\s+address)?)\s*\]$/i;
+/** A letter with real sentences keeps its gaps for these: left out, it was saved without a name under "Yours sincerely" (packaged app, 27 Dec 2026). */
+const MIN_REAL_WORDS = 40;
+
 /** The scaffold parts of a text, at most four, as they stand there; empty when it is real content or the person asked for a scaffold. */
 export function placeholdersIn(text: string, request: string): string[] {
   const body = String(text ?? ''); const asked = String(request ?? '');
@@ -24,7 +29,8 @@ export function placeholdersIn(text: string, request: string): string[] {
     ...(numbered.length >= 2 && numbered.length * 2 >= lines.length && new Set(numbered.map((l) => l.replace(/\d+$/, '').trim().toLowerCase())).size === 1 ? numbered : []),
     ...[...body.matchAll(BRACKETED)].map((m) => m[0]), ...[...body.matchAll(FILLER)].map((m) => m[0].trim()),
   ];
-  return [...new Set(found)].filter((f) => !asked.toLowerCase().includes(f.toLowerCase())).slice(0, 4);
+  const real = (body.replace(BRACKETED, ' ').match(/\p{L}{2,}/gu) ?? []).length;
+  return [...new Set(found)].filter((f) => !(real >= MIN_REAL_WORDS && THEIR_OWN.test(f))).filter((f) => !asked.toLowerCase().includes(f.toLowerCase())).slice(0, 4);
 }
 
 const TODAY_HOLE = /\[\s*(?:insert\s+|enter\s+)?(?:(?:today'?s|current)\s+date|(?:aktuelles|heutiges)\s+datum)(?:\s+(?:here|hier|einfügen|eintragen|einsetzen))?\s*\]/gi;

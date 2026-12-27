@@ -9,6 +9,23 @@
  */
 import { amountsIn } from './arithmeticCheck';
 
+/**
+ * Every value on the way of a calculation: "(420 + 11 * 52 + 60) * 1.19" went through 572 and 1052, and the tax in it is 1251.88 - 1052. The net
+ * price of an offer was said to be "in nothing I read, and I did not calculate it" (packaged app, 27 Dec 2026).
+ */
+export function stepsOf(expression: string): number[] {
+  const src = expression.replace(/[×x]/g, '*').replace(/[÷:]/g, '/').replace(/[−–]/g, '-').replace(/\s+/g, ''); let i = 0; const out: number[] = [];
+  if (!/^[\d.+\-*/()]+$/.test(src) || src.length > 400) return [];
+  const keep = (n: number) => { if (Number.isFinite(n)) out.push(n); return n; };
+  const factor = (): number => {
+    if (src[i] === '-') { i += 1; return -factor(); }
+    if (src[i] === '(') { i += 1; const v = sum(); if (src[i] !== ')') throw new Error('open'); i += 1; return v; }
+    const m = /^\d+(?:\.\d+)?/.exec(src.slice(i)); if (!m) throw new Error('number'); i += m[0].length; return Number(m[0]);
+  };
+  const product = (): number => { let v = factor(); while (src[i] === '*' || src[i] === '/') { const op = src[i]; i += 1; const r = factor(); v = keep(op === '*' ? v * r : v / r); } return v; };
+  const sum = (): number => { let v = product(); while (src[i] === '+' || src[i] === '-') { const op = src[i]; i += 1; const r = product(); v = keep(op === '+' ? v + r : v - r); } return v; };
+  try { sum(); return i === src.length ? out : []; } catch { return []; }
+}
 const NUMBER = /(?<![\w.,])\d{1,3}(?:[.,' \u00a0]\d{3})+(?:[.,]\d{1,2})?(?![\d])|(?<![\w.,])\d+(?:[.,]\d{1,4})?(?!\d)/g;
 /** Every reading of a written number: "1.250" may be 1250 or 1.25. */
 function readings(raw: string): number[] {
@@ -34,6 +51,8 @@ export function amountsWithoutSource(answer: string, given: { tools: string; oth
   const steps = new Set<number>();
   for (const n of base) for (const f of [12, 1 / 12, 4, 0.25, 3, 1 / 3, 2, 0.5]) steps.add(cents(n * f));
   if (base.length <= MAX_FOR_PAIRS) for (const a of base) for (const b of base) { steps.add(cents(a + b)); steps.add(cents(Math.abs(a - b))); }
+  const onTheWay = [...new Set([...given.tools.matchAll(/(?<![\w.])[\d(][\d\s.+\-*/()×÷−]{4,300}(?=\s*=|")/g)].slice(0, 40).flatMap((m) => stepsOf(m[0])))].slice(0, 80);
+  for (const a of onTheWay) { steps.add(cents(a)); for (const b of [...onTheWay, ...(base.length <= MAX_FOR_PAIRS ? base : [])]) { steps.add(cents(a + b)); steps.add(cents(Math.abs(a - b))); } }
   const small = [...known].map((c) => c / 100).filter((n) => Number.isInteger(n) && n > 1 && n <= 400).slice(0, 200);
   if (base.length <= MAX_FOR_PAIRS) for (const a of base) for (const n of small) { steps.add(cents(a * n)); steps.add(cents(a / n)); steps.add(cents((a * n) / 100)); }
   const out: string[] = [];

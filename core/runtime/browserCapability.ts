@@ -3,7 +3,7 @@
  *
  * Inspects a workspace HTML page through a host-managed browser already on
  * disk. Never installs packages, never accepts an arbitrary URL, and writes
- * screenshots only under `<workspace>/.tmp/karkedikha-browser`.
+ * screenshots only under a folder of Pandesh's own (browserOutputDir).
  */
 import type { ModelToolDefinition, ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
