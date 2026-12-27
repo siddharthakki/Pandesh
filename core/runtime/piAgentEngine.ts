@@ -68,6 +68,7 @@ import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
 import { draftsAText } from './draftText';
+import { proofread } from './proofread';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
@@ -10696,6 +10697,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     });
     // Build 262: a looping sentence is kept once in the stored reply.
     if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
+    // A letter, a message, a translation: one more look at its language (proofread.ts). Only what is shown as text, on a model of this PC.
+    if (finalReply && !cloudTarget && !signal?.aborted && !isUnanswered && !agentScope && draftsAText(ctx.currentMessage ?? requestText, before)) {
+      const read = await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, finalReply);
+      if (read.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { found: read.found, corrected: read.corrected }, actor);
+      finalReply = read.text;
+    }
     // P0: the first line may not claim success the ledger does not support (T12: "successfully built… all tests passed"
     // on a failed turn).
     // What Pandesh found on the page or in the file belongs to the answer. How the turn went is stored beside it, in the receipt.
