@@ -15,6 +15,7 @@
  * Only local picks escalate: a cloud model the user picked is exact (it never silently falls back), and a stopped task
  * or one with a side effect already applied is never re-run.
  */
+import { shortModelName } from '../shared/plainWords';
 import type { CoreDatabase } from '../db/connection';
 import type { AttemptRecord } from '../shared/wireTypes';
 import { getAttempt, rerouteAttempt } from '../domain/attempts';
@@ -64,6 +65,12 @@ export interface InstalledModel {
   estimatedBytes?: number;
   /** The same estimate in its parts (weights, context cache at several sizes), for the capability explorer. */
   memory?: ModelMemoryProfile;
+}
+
+/** "llama-swap#strata-qwen4-35b-a3b-iq3xxs" -> 35; undefined when the name does not say. */
+export function sizeInName(ref: string): number | undefined {
+  const m = /(?<![\w.])(\d{1,3}(?:\.\d+)?)b(?![a-z0-9])/i.exec(ref.split('#').pop()!);
+  return m ? Number(m[1]) : undefined;
 }
 
 export type EscalationPlan =
@@ -126,6 +133,13 @@ export function planEscalation(input: {
   order?: readonly string[];
   /** Build 242: models in this chain that could not run for a memory reason. No candidate may be bigger than the smallest of them. */
   resourceFailedModels?: readonly string[];
+  /**
+   * Take the size of a model that Ollama does not list from its name ("strata-qwen4-35b-a3b" -> 35). Set when the model worked and did not get the
+   * task done: without it a model on another engine counts as size 0, and every older one looks stronger. December 2026: from the main model
+   * (35B) work went to a 26B and a 27B three times, 130, 974 and 1,310 s more, and none of them got it done. Not for a model that gave
+   * no answer or cannot see: there another model is a way out.
+   */
+  sizeFromName?: boolean;
 }): EscalationPlan {
   if (input.escalationsSoFar >= MAX_ESCALATIONS) {
     return { kind: 'exhausted', reason: `${input.escalationsSoFar} stronger model${input.escalationsSoFar === 1 ? '' : 's'} already tried (the limit is ${MAX_ESCALATIONS})` };
@@ -133,7 +147,7 @@ export function planEscalation(input: {
   const approved = input.approved ?? APPROVED_LOCAL_MODELS;
   const smaller = input.direction === 'smaller';
   const used = new Set(input.usedModels);
-  const sizeOf = (name: string) => input.installed.find((m) => m.name === name)?.paramsB;
+  const sizeOf = (name: string) => input.installed.find((m) => m.name === name)?.paramsB ?? (input.sizeFromName ? sizeInName(name) : undefined);
   const floor = Math.max(0, ...input.usedModels.map((m) => sizeOf(m) ?? 0));
   const ceiling = Math.min(Number.POSITIVE_INFINITY, ...input.usedModels.map((m) => sizeOf(m) ?? Number.POSITIVE_INFINITY));
   // A model that could not run here for a memory reason caps every later pick at its size.
@@ -184,7 +198,7 @@ export function planEscalation(input: {
     // the strongest approved one that can do this task, say exactly that: nothing on this PC would do better.
     const tooBig = input.gpuBudgetBytes !== undefined && candidates.some((m) => !need(m).measured && m.estimatedBytes !== undefined && m.estimatedBytes > input.gpuBudgetBytes!);
     if (tooBig) return { kind: 'exhausted', reason: 'the other approved models on this PC that can do this task do not fit in its graphics memory' };
-    const strongestTried = input.usedModels.filter((m) => isApprovedLocalModel(m, approved) && sizeOf(m) === floor)[0];
+    const strongestTried = input.usedModels.filter((m) => (isApprovedLocalModel(m, approved) || input.sizeFromName) && sizeOf(m) === floor)[0];
     if (floor > 0 && strongestTried) return { kind: 'exhausted', reason: `${strongestTried} was already the strongest approved model on this PC that can do this task` };
     return { kind: 'exhausted', reason: 'no other approved model that can take this over is installed on this PC' };
   }
@@ -471,20 +485,27 @@ function counted(tools: readonly string[]): string {
   return [...counts.entries()].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(', ');
 }
 
+/** The same reason for a person: no tool names, and nothing about how a model works. */
+function forAPerson(detail: string): string {
+  if (/^the same step failed twice/.test(detail)) return 'the same step failed twice';
+  if (/wrote its tool call as text/.test(detail)) return 'it described a step instead of carrying it out';
+  if (/produced no reply/.test(detail)) return 'no answer came';
+  return detail;
+}
+
 /** The chat line that announces the switch. */
 export function escalationNotice(failedModel: string, why: UnfinishedTurn, nextModel: string): string {
-  const ran = why.toolsRun.length ? ` (it only ran ${counted(why.toolsRun)})` : '';
-  return `**${failedModel} did not finish this:** ${why.detail}${ran}. Continuing with **${nextModel}**, a stronger model on this PC — same request, nothing to do on your side.`;
+  return `**${shortModelName(failedModel)} did not finish this:** ${forAPerson(why.detail)}. Continuing with **${shortModelName(nextModel)}**, a stronger model on this PC. Nothing to do on your side.`;
 }
 
 /** Build 242: the chat line when a resource failure hands the request to a smaller model that fits (Auto only). */
 export function stepDownNotice(failedModel: string, why: UnfinishedTurn, nextModel: string): string {
-  return `**${failedModel} could not run here:** ${why.detail}. Continuing with **${nextModel}**, a smaller model that fits this PC's graphics memory — same request, nothing to do on your side.`;
+  return `**${shortModelName(failedModel)} could not run here:** ${why.detail}. Continuing with **${shortModelName(nextModel)}**, a smaller model that fits this PC's graphics memory. Nothing to do on your side.`;
 }
 
 /** The chat line when an engine that timed out loading hands the request to a model on another local engine. */
 export function engineSwitchNotice(failedModel: string, why: UnfinishedTurn, nextModel: string, ready: boolean): string {
-  return `**${failedModel} could not load here:** ${why.detail}. Continuing with **${nextModel}**, ${ready ? 'already loaded on' : 'on'} another local engine — same request, nothing to do on your side.`;
+  return `**${shortModelName(failedModel)} could not load here:** ${why.detail}. Continuing with **${shortModelName(nextModel)}**${ready ? ', which is ready' : ''}. Nothing to do on your side.`;
 }
 
 /** Causes where the model never got to work: the person is told why no other model was tried. */
@@ -512,13 +533,15 @@ export function cloudOfferText(offer: PreferredCloudModel): string {
 
 /** The final report once no stronger model is left; with `offer`, it ends by asking before any cloud use. */
 export function exhaustedReport(steps: ReadonlyArray<{ model: string; why: UnfinishedTurn }>, reason: string, offer?: PreferredCloudModel): string {
-  const lines = ['**This request is not done.** Here is what really happened (from the records):', ''];
-  for (const s of steps) lines.push(`- **${s.model}**: ${s.why.detail}${s.why.toolsRun.length ? ` — ran ${counted(s.why.toolsRun)}` : ''}.`);
-  lines.push('', `It stopped because ${reason}. Nothing is running in the background.`);
+  const lines = steps.length === 1
+    ? [`**This is not done.** I tried, but ${forAPerson(steps[0]!.why.detail)}. Nothing is running in the background.`]
+    : ['**This is not done.** These models tried it:', '', ...steps.map((s) => `- **${shortModelName(s.model)}**: ${forAPerson(s.why.detail)}.`), '', 'Nothing is running in the background.'];
+  // Why no other model took over is of use only when the person can do something about it.
+  if (!/could not list its models|^no stronger|was already the strongest/i.test(reason)) lines.push('', `It stopped because ${reason}.`);
   if (offer) {
     lines.push('', cloudOfferText(offer));
   } else {
-    lines.push('A cloud model is never used without your OK. To offer one here, choose a free cloud model in Settings → Cloud; otherwise you can rephrase the request, split it into smaller steps, or pick another model and ask again.');
+    lines.push('', 'You can say it in other words, ask for one part of it first, or pick another model. A cloud model is never used without your OK; to allow one, choose a free cloud model in Settings → Cloud.');
   }
   return lines.join('\n');
 }
@@ -769,6 +792,7 @@ export async function maybeEscalate(deps: EscalationDeps, attemptId: string): Pr
         needsTools,
         // The routing estimate misses "what's on my screen" (owner test, 2026-11-12): a text-only model cannot answer it.
         needsVision,
+        sizeFromName: why.reason === 'nothing_built' && !needsVision,
         gpuBudgetBytes: gpuBudgetBytes((await detectGpuAsync())?.totalVramMb),
         direction,
         ...(resourceFailedModels.length ? { resourceFailedModels } : {}),

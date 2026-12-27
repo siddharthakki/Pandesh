@@ -96,12 +96,14 @@ const DENIED = /\b(?:not|never|unable|failed|cannot|couldn|nothing|no longer|wit
 const NOT_NOW = /\b(?:if|once|until|unless|yesterday|previously|earlier|last\s+(?:week|month|year|time|night)|ago|before\s+(?:this|today))\b|\b(?:19|20)\d\d-\d\d-\d\d\b|(?<!\p{L})(?:falls|sobald|bevor|gestern|früher|vorhin|zuletzt|damals)(?!\p{L})/iu;
 /** A name behind these words is where something came from. */
 const SOURCE = /(?:\b(?:from|using|based on|according to|found in|read|opened|open|instead of|beside|besides|next to|than|unlike)|(?<!\p{L})(?:aus|laut|anhand|geöffnet|statt|anstatt|neben|anstelle von))\s+(?:the\s+|der\s+|die\s+)?(?:file\s+|Datei\s+)?[`"'“„*]*$/iu;
+/** The same with words between: "aus den Protokollen in minutes.md". It counts only beside a file that did change in the same sentence. */
+const SOURCE_BEFORE = /(?:\b(?:from|using|based on|according to|out of)\b|(?<!\p{L})(?:aus|laut|anhand|basierend auf|auf (?:der )?(?:Basis|Grundlage)|nach)(?!\p{L}))[^,;]*$/iu;
 const ABOUT_A_FILE = /\b(?:files?|documents?|notes?|it|changes?|content|text)\b|(?<!\p{L})(?:Datei|Dokument|Notiz|Änderung(?:en)?|Inhalt|Text|sie|es)(?!\p{L})/iu;
 const FROM_TO = /\bfrom\b.+\bto\b|\bwith\b|→|->|(?<!\p{L})von(?!\p{L}).+(?<!\p{L})(?:auf|zu|in)(?!\p{L})|(?<!\p{L})durch(?!\p{L})/iu;
 
 export interface FileClaimResult { text: string; withheld: Array<{ kind: 'file_unchanged'; claim: string }>; /** Files a sentence was wrong about. */ files: string[]; /** Files that did change, but hold something else than the reply shows. */ misshown: string[] }
 
-export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, opts: { /** Only file and app tools ran, so "it" can only be the file. */ onlyFiles: boolean; /** The request orders its one named file to be changed: "the file" is that one, and "saved" means with the change. */ changeAsked: boolean }): FileClaimResult {
+export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, opts: { /** Only file and app tools ran, so "it" can only be the file. */ onlyFiles: boolean; /** The request orders its one named file to be changed: "the file" is that one, and "saved" means with the change. */ changeAsked: boolean; /** Sentences a second look gave back, and where the doubted ones go (secondLook.ts). */ stands?: ReadonlySet<string>; doubted?: string[] }): FileClaimResult {
   const withheld: FileClaimResult['withheld'] = []; const files = new Set<string>(); const misshown = new Set<string>();
   const existing = ctx.watched.filter((w) => w.hash !== null);
   const single = ctx.watched.length === 1 && existing.length === 1 && opts.onlyFiles && opts.changeAsked
@@ -131,6 +133,7 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
         if (!kind || wrong) continue;
         const at = clause.replace(/\\/g, '/').indexOf(name);
         if (at > 0 && SOURCE.test(clause.slice(0, at))) continue;
+        if (at > 0 && SOURCE_BEFORE.test(clause.slice(0, at)) && fileNamesIn(sentence).some((o) => { const f = o === name ? null : resolve(o); return f !== null && proofFor(f, ctx) === 'changed'; })) continue;
         if (/^[`"'”“*]*\s+(?:(?:is|was|had|has|already|still|ist|war|gab|existiert\p{L}*|bereits|schon|noch)\s+)*(?:already|still|exist\p{L}*|there|taken|as before|bereits|schon|vorhanden|da|vergeben)(?!\p{L})/iu.test(clause.replace(/\\/g, '/').slice(at + name.length))) continue;
         const file = resolve(name); if (!file) continue;
         const proof = proofFor(file, ctx);
@@ -179,7 +182,8 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
     let changed = false;
     const kept = line.split(/(?<=[.!?])\s+/).map((sentence) => {
       const wrong = wrongAbout(sentence);
-      if (!wrong) return sentence;
+      if (!wrong || opts.stands?.has(sentence)) return sentence;
+      opts.doubted?.push(sentence);
       changed = true; shows = wrong.file; files.add(wrong.file);
       withheld.push({ kind: 'file_unchanged', claim: sentence.replace(/\s+/g, ' ').trim().slice(0, 160) });
       const key = wrong.file.toLowerCase(); if (said.has(key)) return ''; said.add(key);

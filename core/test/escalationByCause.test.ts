@@ -111,7 +111,7 @@ describe('maybeEscalate / maybeAutoReroute by cause (Build 242)', () => {
     fail(auto, `${G26} was not loaded: does not fit beside the other GPU users (oom)`);
     const next = await maybeEscalate(deps(), auto);
     expect(getAttemptContext(db, next!.id).selectedModel).toBe(G12);
-    expect(chat().at(-1)).toMatch(/could not run here:.*Continuing with \*\*gemma4:12b\*\*, a smaller model/);
+    expect(chat().at(-1)).toMatch(/could not run here:.*Continuing with \*\*Gemma4 12B\*\*, a smaller model/);
 
     // A different request: the same text would return the step-down successor that is still active (duplicate protection).
     const pick = submit('Write the agenda to agenda.md', G26, true);

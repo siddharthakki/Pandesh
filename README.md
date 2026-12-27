@@ -165,7 +165,7 @@ A job that needs hours goes on by itself: after a crash, after a restart, and wh
 |---|---|
 | Background work | Missions that keep running while you keep chatting |
 | Google | Gmail, Calendar, Drive and Tasks for several accounts |
-| Daily routine | Reminders and a morning briefing |
+| Daily routine | A morning briefing, reminders, and jobs that run by themselves: on some weekdays, on the last Friday of the month, once a year, every few hours, or when a certain mail or file arrives |
 | Pictures and video | Local image generation with ComfyUI, and short narrated videos |
 | Voice | Speech in and out, on your PC |
 | Money, for Germany | Income tax, net pay, loans, savings plans and tax on gains, worked out to the cent with the official figures and their source; bank exports read on your PC |

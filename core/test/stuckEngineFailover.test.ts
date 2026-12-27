@@ -72,7 +72,7 @@ describe('a stuck engine is not asked to load a second model', () => {
       const ctx = getAttemptContext(db, next!.id);
       expect(ctx.selectedModel).toBe(QWEN4);
       expect(ctx.selectedProvider).toBe('ollama'); // an engine ref runs under the local provider, never a cloud one
-      expect(chat().at(-1)).toMatch(/already loaded on another local engine/);
+      expect(chat().at(-1)).toMatch(/could not load here:.*Continuing with \*\*Qwen4 35B\*\*, which is ready/);
     });
   }
 

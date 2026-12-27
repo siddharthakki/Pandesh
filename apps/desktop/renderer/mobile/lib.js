@@ -103,6 +103,21 @@
 
   var URL_START = /^https?:\/\//i;
 
+  /** A long path by its last part (core/shared/plainWords.ts has the same rule for the desktop). */
+  function shortPath(text) {
+    var t = String(text || '').trim();
+    if (!/^(?:[A-Za-z]:|\\\\[^\\/:*?"<>|]+)[\\/](?:[^\\/:*?"<>|\n]+[\\/]){2,}[^\\/:*?"<>|\n]*$/.test(t)) return null;
+    var parts = t.split(/[\\/]/).filter(Boolean); var last = parts[parts.length - 1];
+    return /[\\/]$/.test(t) ? last + '\\' : last;
+  }
+
+  /** Core's status line in front of an answer, in a person's words. */
+  var LEADS = { 'NOT DONE': 'Not done', 'PARTLY DONE': 'Partly done', 'NOT COMPLETE': 'Not finished', 'OUTCOME UNKNOWN': 'Not clear whether it was done' };
+  function plainStatus(content) {
+    return String(content || '').replace(/^\*\*(NOT DONE|PARTLY DONE|NOT COMPLETE|OUTCOME UNKNOWN)\*\* \(checked by Pandesh Core\): (?:(?:Not|Partly) done: )?/, function (_all, lead) { return '**' + LEADS[lead] + ':** '; })
+      .replace(/ The model's draft below says [^.\n]*\./, '');
+  }
+
   function parseInline(src) {
     var out = [];
     var text = '';
@@ -240,6 +255,8 @@
     encodeWav: encodeWav,
     rms: rms,
     parseInline: parseInline,
+    shortPath: shortPath,
+    plainStatus: plainStatus,
     parseMarkdown: parseMarkdown,
     plainForSpeech: plainForSpeech,
   };

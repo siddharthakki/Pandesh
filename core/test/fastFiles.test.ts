@@ -63,7 +63,7 @@ for (const e of engines) {
 
     it('says that a file has more hits than are shown, and shows all of them when only that file is searched', async () => {
       const p = path.join(dir, 'many.txt');
-      fs.writeFileSync(p, 'one bridge\n'.repeat(30));
+      fs.writeFileSync(p, Array.from({ length: 30 }, (_, i) => `bridge ${i}`).join('\n'));
       try {
         const folder = await searchContent({ pattern: 'bridge', roots: [dir], forceNode: e.forceNode });
         expect([folder.matches.length, folder.truncated]).toEqual([20, true]);
@@ -81,6 +81,20 @@ for (const e of engines) {
       expect(both.note).toContain('there is no');
     });
 
+    // "Schlüssel|key|Lorenz" was looked for bar and all, and the answer said that it stands nowhere (27 Dec 2026).
+    it('takes words written like a pattern as one when they are not there word for word, and says so', async () => {
+      fs.writeFileSync(path.join(dir, 'keys.md'), 'Jens Pohl keeps the keys.\nThe Keys are now with Ada Lorenz.\n'); fs.writeFileSync(path.join(dir, 'bar.txt'), 'a literal x|y here\nx alone\n');
+      const r = await searchContent({ pattern: 'Schlüssel|key|Lorenz', glob: 'keys.md', roots: [dir], forceNode: e.forceNode }); expect(r.matches.map((m) => m.line)).toEqual([1, 2]); expect(r.note).toContain('searched as a pattern');
+      const bar = await searchContent({ pattern: 'x|y', roots: [dir], forceNode: e.forceNode }); expect(bar.matches).toHaveLength(1); expect(bar.note).toBeUndefined();
+      const none = await searchContent({ pattern: 'unicorn|dragon', roots: [dir], forceNode: e.forceNode }); expect(none.matches).toEqual([]); expect((await searchContent({ pattern: '(open|', roots: [dir], forceNode: e.forceNode })).matches).toEqual([]);
+      fs.rmSync(path.join(dir, 'keys.md')); fs.rmSync(path.join(dir, 'bar.txt'));
+    });
+    it('tells a line that is repeated once, so that it takes no place of another; one file named by the glob is shown whole', async () => {
+      fs.writeFileSync(path.join(dir, 'log.md'), Array.from({ length: 200 }, (_, i) => (i === 150 ? 'the key is with Jens' : i % 2 ? 'the key list was checked' : 'nothing')).join('\n'));
+      const r = await searchContent({ pattern: 'key', roots: [dir], glob: '*.md', forceNode: e.forceNode }); expect(r.matches.map((m) => [m.line, m.also?.length ?? 0])).toEqual([[2, 99], [151, 0]]); expect(r.truncated).toBe(false);
+      fs.writeFileSync(path.join(dir, 'log.md'), Array.from({ length: 40 }, (_, i) => `key ${i}`).join('\n')); expect((await searchContent({ pattern: 'key', roots: [dir], glob: 'log.md', forceNode: e.forceNode })).matches).toHaveLength(40); expect((await searchContent({ pattern: 'key', roots: [dir], glob: '*.md', forceNode: e.forceNode })).matches).toHaveLength(20);
+      fs.rmSync(path.join(dir, 'log.md'));
+    });
     it('caps results and says so', async () => {
       const r = await searchContent({ pattern: 'a', roots: [dir], maxResults: 1, forceNode: e.forceNode });
       expect(r.matches).toHaveLength(1);

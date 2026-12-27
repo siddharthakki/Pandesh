@@ -42,6 +42,11 @@ describe('a sentence that a file was changed', () => {
     expect(r.text).toBe('I could not click the line.\n\n[Not done: contacts.txt was saved, but with the same content as before.]\n\nAnything else?');
     expect(r.text).not.toContain('0151 9876');
   });
+  it('stands for the file the new one was made from, whatever stands between "from" and its name (27 Dec 2026)', () => {
+    const made = path.join(ws, 'dach.md'); fs.writeFileSync(made, 'Das Dach'); const c = { ...ctx(ASK, [made]), touched: [made] };
+    for (const said of ['Ich habe die Geschichte aus den Protokollen in contacts.txt zusammengefasst und in dach.md gespeichert.', 'I have written dach.md from the notes in contacts.txt.', 'Auf Grundlage der Zeilen in contacts.txt wurde dach.md geschrieben.']) expect(judge(said, c).withheld, said).toEqual([]);
+    expect(judge('I have updated contacts.txt and written dach.md.', c).withheld).toHaveLength(1); expect(judge('I have updated the numbers from yesterday in contacts.txt.').withheld.length + judge('Taken from the letter, contacts.txt has been updated.').withheld.length).toBeGreaterThan(0);
+  });
   it('stands when the content changed, or a write confirmed it', () => {
     const c = ctx(); touch('Mia 0170 1111\nJonas 0151 9876\n');
     expect(judge('I have updated the file contacts.txt and saved it.', c).withheld).toEqual([]);

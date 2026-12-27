@@ -14,7 +14,7 @@ import { getAttemptContext } from '../domain/attemptContext';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { callsThatDecide, stepFailedTwice, classifyOfferReply, coreRuleNotice, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
+import { callsThatDecide, stepFailedTwice, classifyOfferReply, coreRuleNotice, INVENTORY_MAX_STALE_MS, invalidateLocalModelInventory, localInstalledModels, maybeEscalate, parseParamsB, sizeInName, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, planEscalation, startAcceptedCloudOffer, unfinishedTurnOf, withoutWrongRemedy, type InstalledModel } from '../runtime/escalation';
 import { getAttempt } from '../domain/attempts';
 import { createApproval, resolveApproval } from '../domain/approvals';
 import { startDelegation } from '../domain/delegation';
@@ -61,6 +61,15 @@ describe('planEscalation', () => {
     const onlyUnapproved = INSTALLED.filter((m) => m.name === 'gemma4:12b' || m.name === 'qwen3-coder:swift-27b');
     expect(planEscalation({ ...base, installed: onlyUnapproved, usedModels: ['gemma4:12b'], requestText: 'build it' }))
       .toMatchObject({ kind: 'exhausted', reason: expect.stringMatching(/approved/) });
+  });
+
+  it('a bigger model on another engine is not replaced by an older, smaller one that is called stronger only because the size was unknown', () => {
+    const main = 'llama-swap#strata-qwen4-35b-a3b-iq3xxs';
+    expect(sizeInName(main)).toBe(35); expect(sizeInName('llama-swap#strata-minimax')).toBeUndefined(); expect(sizeInName('x#gemma-4-12b-it')).toBe(12); expect(sizeInName('x#model-a4b')).toBeUndefined();
+    expect(planEscalation({ ...base, usedModels: [main], requestText: 'Write totals.csv', sizeFromName: true })).toEqual({ kind: 'exhausted', reason: `${main} was already the strongest approved model on this PC that can do this task` });
+    // A small one there still has bigger ones to hand over to, and a model that gave no answer at all is replaced as before.
+    expect(planEscalation({ ...base, usedModels: ['llama-swap#gemma-4-12b-it'], requestText: 'Write totals.csv', sizeFromName: true })).toMatchObject({ kind: 'escalate' });
+    expect(planEscalation({ ...base, usedModels: [main], requestText: 'Write totals.csv' })).toMatchObject({ kind: 'escalate' });
   });
 
   // P1 2026-12-01: the exhausted reason states the real cause, never graphics memory when the strongest model already failed.
@@ -281,7 +290,7 @@ describe('maybeEscalate', () => {
     const ctx2 = getAttemptContext(db, second!.id);
     expect(ctx2.selectedModel).toBe('hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
     expect(ctx2.retryGuidance).toMatch(/gemma4:12b did not finish it: the same step failed twice.*It ran: navigate_to, web_research ×2/);
-    expect(chat().at(-1)).toMatch(/\*\*gemma4:12b did not finish this:\*\* the same step failed twice.*Continuing with \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*/);
+    expect(chat().at(-1)).toMatch(/\*\*Gemma4 12B did not finish this:\*\* the same step failed twice\. Continuing with \*\*Gemma 4 26B\*\*/);
     // Asking again for the same attempt does not start a second successor.
     expect(await maybeEscalate(deps(), first)).toBeUndefined();
 
@@ -292,8 +301,8 @@ describe('maybeEscalate', () => {
     endUnfinished(third!.id);
     expect(await maybeEscalate(deps(), third!.id)).toBeUndefined();
     const report = chat().at(-1)!;
-    expect(report).toMatch(/^\*\*This request is not done\.\*\*/);
-    expect(report).toMatch(/\*\*gemma4:12b\*\*: the same step failed twice.*\n- \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*.*\n- \*\*qwen3.8:27b-mtp-q4_K_M\*\*/);
+    expect(report).toMatch(/^\*\*This is not done\.\*\*/);
+    expect(report).toMatch(/\*\*Gemma4 12B\*\*: the same step failed twice\.\n- \*\*Gemma 4 26B\*\*.*\n- \*\*Qwen3.8 27B\*\*/);
     expect(report).toMatch(/A cloud model is never used without your OK/);
   });
 
@@ -529,6 +538,6 @@ describe('maybeEscalate', () => {
     const a = submit('build it');
     endUnfinished(a);
     expect(await maybeEscalate({ ...deps(), installedModels: async () => undefined }, a)).toBeUndefined();
-    expect(chat().at(-1)).toMatch(/Ollama\) could not list its models/);
+    expect(chat().at(-1)).toMatch(/^\*\*This is not done\.\*\* I tried, but the same step failed twice\. Nothing is running in the background\./); expect(chat().at(-1)).not.toMatch(/Ollama|navigate_to|gemma4:/); // not a word of how it works inside
   });
 });

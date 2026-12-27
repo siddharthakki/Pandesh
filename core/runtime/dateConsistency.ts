@@ -38,6 +38,37 @@ function weekdayOf(y: number, m: number, d: number): number {
   return new Date(Date.UTC(y, m, d, 12)).getUTCDay();
 }
 
+const DE_DAYS = ['Sonntag', 'Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag'];
+const DE_MONTHS = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const EN_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const PAIRS: ReadonlyArray<{ re: RegExp; day: number; month: number; months: string[]; days: string[] }> = [
+  { re: new RegExp(`\\b(${EN_DAYS.join('|')})(,?\\s+(?:the\\s+)?)(\\d{1,2})((?:st|nd|rd|th)?\\s+(?:of\\s+)?)(${MONTHS.join('|')})\\b(?:,?\\s+(20\\d\\d))?`, 'gi'), day: 3, month: 5, months: MONTHS, days: EN_DAYS },
+  { re: new RegExp(`\\b(${EN_DAYS.join('|')})(,?\\s+)(${MONTHS.join('|')})(\\s+)(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(20\\d\\d))?`, 'gi'), day: 5, month: 3, months: MONTHS, days: EN_DAYS },
+  { re: new RegExp(`(?<!\\p{L})(${DE_DAYS.join('|')}|Sonnabend)(,?\\s+(?:de[nmr]\\s+)?)(\\d{1,2})(\\.\\s*)(${DE_MONTHS.join('|')})(?!\\p{L})(?:\\s+(20\\d\\d))?`, 'giu'), day: 3, month: 5, months: DE_MONTHS, days: DE_DAYS },
+];
+
+/**
+ * "The next open day would be Monday, 5 January": in January 2027 the 5th is a Tuesday; the model had the calendar of the year that is ending
+ * (packaged app, 27 Dec 2026). A coming date gets its own weekday. Left alone: a date that is past, one the person or a source writes with
+ * that weekday, and one whose weekday the person named while the date came from nobody: there the date may be the slip.
+ */
+export function correctComingWeekdays(reply: string, asked: readonly string[], sources: readonly string[], now: Date = new Date()): DateFix {
+  const corrections: Array<{ from: string; to: string }> = []; const squeeze = (s: string) => s.replace(/[\s,]+/g, ' ').toLowerCase();
+  const said = squeeze(asked.join('\n')); const all = squeeze([...asked, ...sources].join('\n')); let text = reply;
+  for (const p of PAIRS) text = text.replace(p.re, (whole: string, ...g: string[]) => {
+    const name = g[0]; const d = Number(g[p.day - 1]); const mi = p.months.findIndex((m) => m.toLowerCase() === g[p.month - 1].toLowerCase()); const stated = g[5];
+    const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+    let at = Date.UTC(stated ? Number(stated) : now.getUTCFullYear(), mi, d); if (!stated && at < today - 60 * 86_400_000) at = Date.UTC(now.getUTCFullYear() + 1, mi, d);
+    const right = new Date(at); if (mi < 0 || right.getUTCDate() !== d || at < today || at > today + 300 * 86_400_000) return whole;
+    const wd = name.toLowerCase() === 'sonnabend' ? 6 : p.days.findIndex((x) => x.toLowerCase() === name.toLowerCase());
+    if (wd === right.getUTCDay() || all.includes(squeeze(whole))) return whole;
+    const dateSaid = all.includes(squeeze(whole.slice(name.length).replace(/^[,\s]+(?:the|de[nmr])?\s*/i, ''))) || sources.some((s) => s.includes(right.toISOString().slice(0, 10)));
+    if (said.includes(name.toLowerCase()) && !dateSaid) return whole;
+    const to = p.days[right.getUTCDay()] + whole.slice(name.length); corrections.push({ from: whole, to }); return to;
+  });
+  return { text, corrections };
+}
+
 export interface DateFix { text: string; corrections: Array<{ from: string; to: string }> }
 
 export function correctWeekdayDates(reply: string, toolTexts: string[], now: Date = new Date()): DateFix {

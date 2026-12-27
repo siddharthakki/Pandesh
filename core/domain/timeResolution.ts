@@ -4,7 +4,7 @@
  * resolved here against the real clock and an IANA zone, DST-correct.
  */
 
-import { workingDay } from './workingDays';
+import { easter, workingDay } from './workingDays';
 
 const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 /** Default clock times for a part of the day when the user gives no time ("tomorrow morning"). */
@@ -135,16 +135,28 @@ function resolvedAt(ms: number, timeZone: string, basis: string): ResolvedTime {
 
 const FIXED_DAYS: Record<string, string> = { 'new years day': '1 january', 'new year': '1 january', 'new years eve': '31 december', 'christmas eve': '24 december', christmas: '25 december', 'christmas day': '25 december' };
 
+const MONTH_WORDS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+/** Days counted from Easter Sunday, or a fixed MM-DD. */
+const MOVING_DAYS: ReadonlyArray<[RegExp, number | string]> = [
+  [/^(?:easter|easter sunday|ostern|ostersonntag)$/, 0], [/^(?:good friday|karfreitag)$/, -2], [/^(?:easter monday|ostermontag)$/, 1], [/^(?:ascension(?: day)?|christi himmelfahrt|himmelfahrt|vatertag)$/, 39], [/^(?:pentecost|whit sunday|pfingsten|pfingstsonntag)$/, 49],
+  [/^(?:whit monday|pfingstmontag)$/, 50], [/^(?:corpus christi|fronleichnam)$/, 60], [/^(?:ash wednesday|aschermittwoch)$/, -46], [/^(?:rosenmontag|carnival monday)$/, -48],
+  [/^(?:weihnachten)$/, '12-25'], [/^(?:heiligabend|heiliger abend)$/, '12-24'], [/^(?:silvester)$/, '12-31'], [/^(?:neujahr)$/, '01-01'], [/^(?:tag der (?:deutschen )?einheit|german unity day)$/, '10-03'],
+];
+
 /** The everyday German words for days and times; a model that speaks German with the person asks in German too ("Donnerstag 31.12.2026", 27 Dec 2026). */
 const GERMAN: ReadonlyArray<[RegExp, string]> = [
   [/(?<!\p{L})übermorgen(?!\p{L})/gu, 'day after tomorrow'], [/(?<!\p{L})vorgestern(?!\p{L})/gu, 'day before yesterday'], [/(?<!\p{L})heute morgen(?!\p{L})/gu, 'this morning'], [/(?<!\p{L})heute(?!\p{L})/gu, 'today'], [/(?<!\p{L})gestern(?!\p{L})/gu, 'yesterday'],
   [/(?<!\p{L})morgen(?!\p{L})/gu, 'tomorrow'], [/(?<!\p{L})jetzt(?!\p{L})/gu, 'now'],
   ...(['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'] as const).map((d, i): [RegExp, string] => [new RegExp(`(?<!\\p{L})${d}(?!\\p{L})`, 'gu'), WEEKDAYS[i]]), [/(?<!\p{L})sonnabend(?!\p{L})/gu, 'saturday'],
   [/(?<!\p{L})nächste[nrms]?(?!\p{L})/gu, 'next'], [/(?<!\p{L})(?:letzte|vorige)[nrms]?(?!\p{L})/gu, 'last'], [/(?<![\p{L}]|\d\s?)(?:am|den|der)(?!\p{L})(?=\s+(?:\d|(?:sun|mon|tues|wednes|thurs|fri|satur)day))/gu, 'on'],
+  ...(['januar', 'februar', 'märz', 'april', 'mai', 'juni', 'juli', 'august', 'september', 'oktober', 'november', 'dezember'] as const).map((m, i): [RegExp, string] => [new RegExp(`(\\d)\\.\\s*${m}(?!\\p{L})|(?<!\\p{L})${m}(?!\\p{L})`, 'gu'), `$1 ${MONTH_WORDS[i]}`]),
+  [/(?<!\p{L})ende(?!\p{L})/gu, 'end of'], [/(?<!\p{L})anfang(?!\p{L})/gu, 'beginning of'], [/(?<!\p{L})mitte(?!\p{L})/gu, 'middle of'],
   [/(?<!\p{L})(?:tagen|tage)(?!\p{L})/gu, 'days'], [/(?<!\p{L})tag(?!\p{L})/gu, 'day'], [/(?<!\p{L})wochen(?!\p{L})/gu, 'weeks'], [/(?<!\p{L})woche(?!\p{L})/gu, 'week'], [/(?<!\p{L})monaten?(?!\p{L})/gu, 'months'], [/(?<!\p{L})stunden(?!\p{L})/gu, 'hours'], [/(?<!\p{L})stunde(?!\p{L})/gu, 'hour'], [/(?<!\p{L})minuten(?!\p{L})/gu, 'minutes'],
   [/\b(\d{1,2})[:.](\d{2})\s*uhr(?!\p{L})/gu, '$1:$2'], [/\b(\d{1,2})\s*uhr(?!\p{L})/gu, '$1:00'], [/(?<!\p{L})um(?=\s+\d)/gu, 'at'],
 ];
-const inEnglish = (text: string): string => GERMAN.reduce((t, [from, to]) => t.replace(from, to), text);
+const COUNT_WORDS: Record<string, string> = { a: '1', an: '1', one: '1', two: '2', three: '3', four: '4', five: '5', six: '6', seven: '7', eight: '8', ten: '10', einem: '1', einer: '1', zwei: '2', drei: '3', vier: '4', fünf: '5', sechs: '6', acht: '8', zehn: '10' };
+const inEnglish = (text: string): string => GERMAN.reduce((t, [from, to]) => t.replace(from, to), text).replace(/\s+/g, ' ').trim()
+  .replace(/^(.*?)\s*\bin ([a-zäöü]+) (days?|weeks?|months?|hours?|minutes?)$/u, (m, before: string, n: string, unit: string) => (COUNT_WORDS[n] ? `${before ? `${before} + ` : 'in '}${COUNT_WORDS[n]} ${unit}` : m));
 
 /**
  * Resolve a natural relative date/time expression against `nowMs` in `timeZone`.
@@ -215,11 +227,31 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
   if (dotTime && (dotTime[1] || dotTime[4])) return again(`${dotTime[1] ?? dotTime[4]} ${dotTime[2]}:${dotTime[3]}`);
 
   const now = zonedParts(nowMs, timeZone); const today = `${pad(now.year, 4)}-${pad(now.month)}-${pad(now.day)}`;
+  // Feast days that move, and the German names of the fixed ones: "Easter", "Ostern 2027", "Good Friday". Without a year the next one.
+  const feast = /^(?:(?:on|next|the)\s+)?([\p{L} ]+?)(?:\s+(\d{4}))?$/u.exec(text); const moving = feast ? MOVING_DAYS.find(([re]) => re.test(feast[1])) : undefined;
+  if (feast && moving) {
+    const on = (y: number) => (typeof moving[1] === 'number' ? addDaysYmd(easter(y), moving[1]) : `${pad(y, 4)}-${moving[1]}`);
+    const y = feast[2] ? Number(feast[2]) : on(now.year) >= today ? now.year : now.year + 1;
+    return because(again(on(y)), `${feast[1]} ${y}`);
+  }
   const fixed = /^(new years day|new year|new years eve|christmas eve|christmas day|christmas)(?:\s+(\d{4}))?$/.exec(text);
   if (fixed) return again(`${FIXED_DAYS[fixed[1]]}${fixed[2] ? ` ${fixed[2]}` : ''}`);
 
   // A date with no year is the next one: "4 January", "next January 4th at 10:00".
   const clock = parseClock(text); const day = 'error' in clock ? '' : clock.rest;
+  // "Saturday 23 January": the weekday beside a date is checked and not only dropped.
+  const both = /^(?:on\s+)?(?:(sun|mon|tue|wed|thu|fri|sat)[a-z]*\s+(?:the\s+)?(.*\d.*[a-z]{3,}.*|[a-z]{3,}.*\d.*)|(.*[a-z]{3,}.*\d.*|.*\d.*[a-z]{3,}.*?)\s+(sun|mon|tue|wed|thu|fri|sat)[a-z]*)$/.exec(day);
+  if (both && !('error' in clock)) {
+    const plain = again(`${both[2] ?? both[3]}${clock.time ? ` ${clock.time}` : ''}`); const named = both[1] ?? both[4];
+    if (!('error' in plain)) return plain.weekday.startsWith(named) ? plain : { error: `${plain.date} is a ${plain.weekday}, not a ${WEEKDAYS.find((w) => w.startsWith(named))}. Ask the person which of the two is meant, or say it` };
+  }
+  // "next second Monday", "first Monday of every month", "the last Friday of each month": the next one that comes.
+  const coming = /^(?:the\s+)?(?:next\s+(first|second|third|fourth|last)\s+([a-z]+day)(?:\s+(?:of|in)\s+(?:the|a)\s+month)?|(?:next\s+)?(first|second|third|fourth|last)\s+([a-z]+day)\s+(?:of|in)\s+(?:every|each)\s+month)$/.exec(day);
+  if (coming && !('error' in clock)) {
+    const which = `${coming[1] ?? coming[3]} ${coming[2] ?? coming[4]}`; const at = clock.time ? ` ${clock.time}` : '';
+    const here = again(`${which} of this month${at}`); if ('error' in here || (here.utc ? Date.parse(here.utc) > nowMs : here.date >= today)) return here;
+    return again(`${which} of next month${at}`);
+  }
   const noYear = /^(?:(?:on|the|next)\s+)*(?:(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?([a-z]{3,9})|([a-z]{3,9})\.?\s+(\d{1,2})(?:st|nd|rd|th)?)$/.exec(day);
   if (noYear && MONTH_NAME.test(noYear[2] ?? noYear[3])) {
     const md = `${pad(MONTHS.indexOf((noYear[2] ?? noYear[3]).slice(0, 3)) + 1)}-${pad(Number(noYear[1] ?? noYear[4]))}`;
@@ -239,12 +271,19 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
   }
 
   // "February 2028", "Q4 2026", "end of Q4 2026": the first day (or the last one), with both ends named.
-  const period = /^(?:(?:the\s+)?(beginning|start|end)\s+of\s+)?(?:q([1-4])|([a-z]{3,9}))\s+(\d{4})$/.exec(day);
-  if (period && !('error' in clock) && (period[2] || MONTH_NAME.test(period[3]))) {
-    const y = Number(period[4]); const m = period[2] ? (Number(period[2]) - 1) * 3 : MONTHS.indexOf(period[3].slice(0, 3));
+  const period = /^(?:(?:the\s+)?(beginning|start|middle|mid|end)(?:\s+of)?\s+)?(?:q([1-4])|([a-z]{3,9}))(?:\s+(\d{4}))?$/.exec(day);
+  // Without a year only "end of January" is meant as a time ("may", "march" alone are words), and it is the next one.
+  if (period && !('error' in clock) && (period[4] || period[1]) && (period[2] || MONTH_NAME.test(period[3]))) {
+    const m = period[2] ? (Number(period[2]) - 1) * 3 : MONTHS.indexOf(period[3].slice(0, 3)); const y = period[4] ? Number(period[4]) : m + (period[2] ? 2 : 0) + 1 >= now.month ? now.year : now.year + 1;
     const first = new Date(Date.UTC(y, m, 1)).toISOString().slice(0, 10); const last = new Date(Date.UTC(y, m + (period[2] ? 3 : 1), 0)).toISOString().slice(0, 10);
-    return because(again(`${period[1] === 'end' ? last : first}${clock.time ? ` ${clock.time}` : ''}`), `"${day}": ${first} to ${last}; its ${period[1] === 'end' ? 'last' : 'first'} day is given`);
+    return because(again(`${period[1] === 'end' ? last : /^mid/.test(period[1] ?? '') && !period[2] ? `${first.slice(0, 8)}15` : first}${clock.time ? ` ${clock.time}` : ''}`), `"${day}": ${first} to ${last}; its ${period[1] === 'end' ? 'last day' : /^mid/.test(period[1] ?? '') && !period[2] ? 'middle' : 'first day'} is given`);
   }
+
+  // "1st of next month", "15th of this month".
+  const inMonth = /^(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)\s+of\s+(?:(the|this|next)\s+)?month$/.exec(day);
+  if (inMonth && !('error' in clock)) { const f = new Date(Date.UTC(now.year, now.month - 1 + (inMonth[2] === 'next' ? 1 : 0), 1)).toISOString().slice(0, 8); return again(`${f}${pad(Number(inMonth[1]))}${clock.time ? ` ${clock.time}` : ''}`); }
+  const weekend = /^(?:(?:on|at)\s+)?(?:(this|the|next)\s+)?weekend$/.exec(day);
+  if (weekend && !('error' in clock)) { const sat = addDaysYmd(today, now.weekday === 0 ? -1 : 6 - now.weekday); const d = addDaysYmd(sat, weekend[1] === 'next' ? 7 : 0); return because(again(`${d}${clock.time ? ` ${clock.time}` : ''}`), `the weekend is ${d} and ${addDaysYmd(d, 1)}; its Saturday is given`); }
 
   // A whole week or month: its first day, with the last one named.
   const span = /^(this|next|last)\s+(week|month)$/.exec(day);

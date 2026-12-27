@@ -196,6 +196,7 @@ export function editHouseholdRoutine(db: CoreDatabase, id: string, input: { dail
   return getScheduledTask(db, id);
 }
 
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 export function describeSchedule(task: Pick<ScheduledTaskRecord, 'dailyTime' | 'timezone' | 'recurrence' | 'repeat'>): string {
@@ -205,6 +206,10 @@ export function describeSchedule(task: Pick<ScheduledTaskRecord, 'dailyTime' | '
   const days = (d: number[]) => (d.length === 7 ? 'day' : d.map((x) => WEEKDAYS[x]).join(', ')); const end = `${r.until ? ` until ${r.until}` : ''} (${task.timezone})`;
   if (r.kind === 'weekly') return `every ${days(r.weekdays)} at ${task.dailyTime}${end}`;
   if (r.kind === 'minutes') return `every ${r.every % 60 ? `${r.every} minutes` : r.every === 60 ? 'hour' : `${r.every / 60} hours`}${r.from === '00:00' && r.to === '23:59' ? '' : ` from ${r.from} to ${r.to}`}${r.weekdays ? ` on ${days(r.weekdays)}` : ''}${end}`;
+  if (r.kind === 'monthly') {
+    const place = (n: number) => (n === -1 ? 'last' : `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`);
+    return `on the ${r.weekday === undefined ? `${place(r.day!)}${r.day === -1 ? ' day' : ''}` : `${place(r.nth!)} ${WEEKDAYS[r.weekday]}`} of ${r.months ? r.months.map((m) => MONTHS[m - 1]).join(', ') : 'every month'} at ${task.dailyTime}${end}`;
+  }
   return `every ${r.every} days from ${r.anchor} at ${task.dailyTime}${end}`;
 }
 

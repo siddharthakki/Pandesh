@@ -109,3 +109,14 @@ describe('working days (27 December 2026)', () => {
     expect(how('third working day of January 2027', 'America/Toronto')).toMatch(/holidays are NOT considered/); expect(at('third working day of January 2027', 'America/Toronto')).toBe('2027-01-05'); expect(at('working day')).toMatch(/write it as/);
   });
 });
+
+describe('words for days that a model really used (day 10, 27 Dec 2026)', () => {
+  const at = (e: string) => { const r = resolveTimeExpression(e, Date.parse('2026-12-27T18:00:00Z'), 'Europe/Berlin'); return 'error' in r ? 'error' : `${r.date}${r.time ? ` ${r.time}` : ''}`; };
+  it.each([
+    ['Saturday 23 January', '2027-01-23'], ['Samstag, den 23. Januar um 10 Uhr', '2027-01-23 10:00'], ['January 23 Saturday', '2027-01-23'], ['next first Monday', '2027-01-04'], ['first Monday of every month', '2027-01-04'], ['next second Monday', '2027-01-11'],
+    ['Easter', '2027-03-28'], ['Ostern 2027', '2027-03-28'], ['days until Easter', '2027-03-28'], ['Karfreitag', '2027-03-26'], ['Pfingsten 2028', '2028-06-04'], ['Weihnachten', '2027-12-25'],
+    ['end of January', '2027-01-31'], ['Mitte März', '2027-03-15'], ['mid January', '2027-01-15'], ['in two weeks', '2027-01-10'], ['in zwei Wochen', '2027-01-10'], ['1st of next month', '2027-01-01'], ['next weekend', '2027-01-02'],
+  ])('%s', (e, d) => { expect(at(e)).toBe(d); });
+  it('a weekday that is not the one of the date is said, not dropped', () => { const r = resolveTimeExpression('Sunday 23 January', Date.parse('2026-12-27T18:00:00Z'), 'Europe/Berlin'); expect('error' in r && r.error).toMatch(/2027-01-23 is a saturday, not a sunday/); });
+  it.each(['may', 'null', '31 February', 'some day in January'])('%s stays not understood', (e) => { expect(at(e)).toBe('error'); });
+});

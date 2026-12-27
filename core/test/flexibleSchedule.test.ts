@@ -23,7 +23,23 @@ describe('what the model says becomes a plan', () => {
     [{ weekdays: ['weekdays'], dailyTime: '08:00' }, { kind: 'weekly', weekdays: [1, 2, 3, 4, 5] }], [{ weekdays: 'Monday, Thu' }, { kind: 'weekly', weekdays: [1, 4] }], [{ everyDays: 3 }, { kind: 'interval_days', every: 3, anchor: TODAY }],
     [{ everyHours: 6 }, { kind: 'minutes', every: 360, from: '00:00', to: '23:59' }], [{ everyMinutes: 30, from: '8:00', to: '18:00', weekdays: ['weekdays'] }, { kind: 'minutes', every: 30, from: '08:00', to: '18:00', weekdays: [1, 2, 3, 4, 5] }],
     [{ everyMinutes: 1 }, { kind: 'minutes', every: 15, from: '00:00', to: '23:59' }], [{ dailyTime: '07:00', until: '2027-01-01' }, { kind: 'weekly', weekdays: [0, 1, 2, 3, 4, 5, 6], until: '2027-01-01' }], [{ dailyTime: '07:00' }, null], [{ everyHours: 24, dailyTime: '07:00' }, null],
+    [{ weekdays: ['Mon'], weekOfMonth: 2 }, { kind: 'monthly', nth: 2, weekday: 1 }], [{ weekdays: 'Friday', weekOfMonth: -1 }, { kind: 'monthly', nth: -1, weekday: 5 }], [{ monthDay: 1 }, { kind: 'monthly', day: 1 }], [{ monthDay: 3, months: [5] }, { kind: 'monthly', day: 3, months: [5] }],
   ])('%j', (args, plan) => { expect(recurrenceFrom(args, TODAY)).toEqual(plan); });
+  it('a day or a weekday of the month, once a year, and the last day of short months', () => {
+    const days = (recurrence: Recurrence, n: number) => { let at = new Date('2026-12-27T18:00:00Z'); return Array.from({ length: n }, () => { at = nextOccurrence({ dailyTime: '08:00', timezone: zone, recurrence }, at); return at.toISOString().slice(0, 10); }); };
+    expect(days({ kind: 'monthly', nth: 2, weekday: 1 }, 3)).toEqual(['2027-01-11', '2027-02-08', '2027-03-08']);
+    expect(days({ kind: 'monthly', nth: -1, weekday: 5 }, 3)).toEqual(['2027-01-29', '2027-02-26', '2027-03-26']);
+    expect(days({ kind: 'monthly', day: 31 }, 4)).toEqual(['2026-12-31', '2027-01-31', '2027-02-28', '2027-03-31']);
+    expect(days({ kind: 'monthly', day: -1, months: [2] }, 2)).toEqual(['2027-02-28', '2028-02-29']);
+    expect(days({ kind: 'monthly', day: 3, months: [5] }, 2)).toEqual(['2027-05-03', '2028-05-03']);
+    expect(describeSchedule({ repeat: 'daily', dailyTime: '08:00', timezone: zone, recurrence: { kind: 'monthly', nth: 2, weekday: 1 } })).toBe('on the 2nd Monday of every month at 08:00 (Europe/Berlin)');
+    expect(describeSchedule({ repeat: 'daily', dailyTime: '08:00', timezone: zone, recurrence: { kind: 'monthly', day: 3, months: [5] } })).toBe('on the 3rd of May at 08:00 (Europe/Berlin)');
+    expect(() => createScheduledTask(db, { title: 'x', instruction: 'x', dailyTime: '08:00', timezone: zone, recurrence: { kind: 'monthly', nth: 6, weekday: 1 } })).toThrow(/1st to 4th/);
+    // The tick a thousand times in the same minute, and again after a restart: it fires once.
+    const t = createScheduledTask(db, { title: 'cleaner', instruction: 'pay', dailyTime: '08:00', timezone: zone, recurrence: { kind: 'monthly', nth: 2, weekday: 1 }, now: new Date('2026-12-27T18:00:00Z') });
+    let fired = 0; for (let i = 0; i < 1000; i++) fired += claimDueScheduledTasks(db, new Date('2027-01-11T07:00:30Z')).length;
+    expect(fired).toBe(1); expect(getScheduledTask(db, t.id).nextRunAt.slice(0, 10)).toBe('2027-02-08');
+  });
 });
 
 describe('when it runs', () => {

@@ -6,7 +6,7 @@
 import * as path from 'node:path';
 import { ABOUT_CHECKING, withholdUnsupportedActionClaims, type ActionClaimOptions } from './actionClaims';
 import { checkStatedTotals } from './arithmeticCheck';
-import { correctWeekdayDates } from './dateConsistency';
+import { correctComingWeekdays, correctWeekdayDates } from './dateConsistency';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { changesTheFile, lostLines, withholdUnprovenFileChanges, type ProofContext } from './fileChangeProof';
 import { withholdOutwardClaims, type OutwardFacts } from './outwardClaims';
@@ -16,6 +16,7 @@ import { withholdUnbackedCapabilityClaims, type CapabilityEvidence } from './sel
 import { withholdRecalcClaims } from './sheetRecalc';
 import { succeeded, type Call } from './turnFacts';
 import { userFacingToolFailure, withoutEchoedToolDirectives } from './userFacingToolText';
+import { sentencesThatStand } from './secondLook';
 
 /** What the sentences are compared with. */
 export interface WordFacts {
@@ -34,6 +35,14 @@ export interface WordFacts {
   tools: string[];
   actions: ActionClaimOptions;
   abilities: CapabilityEvidence | null;
+  /** Whether the record carries this sentence, asked of the loaded model; absent when none may be asked (secondLook.ts). */
+  look?: (sentence: string) => Promise<boolean>;
+}
+
+/** Runs a check whose rule may misread a sentence; what a second look gives back stands. */
+async function lookedAtTwice<T>(f: WordFacts, check: (o: { stands?: ReadonlySet<string>; doubted?: string[] }) => T): Promise<{ x: T; back: number }> {
+  const doubted: string[] = []; const x = check({ doubted }); if (!f.look || !doubted.length) return { x, back: 0 };
+  const stands = await sentencesThatStand(f.look, doubted); return stands.size ? { x: check({ stands }), back: stands.size } : { x, back: 0 };
 }
 
 interface Fitted { text: string; event: string; facts: Record<string, unknown>; /** Kinds of claims about this turn that had nothing behind them. */ kinds?: string[]; /** Claims about checking only. */ checking?: number; files?: string[]; /** For the status, not for the text. */ note?: string }
@@ -51,6 +60,7 @@ const ROWS: readonly Row[] = [
   (r) => { const x = checkStatedTotals(r); return x.corrections.length ? { text: x.text, event: 'stated_total_corrected', facts: { corrections: x.corrections } } : null; },
   // Re-run C2: a weekday and a date that do not belong together.
   (r, f) => { const x = correctWeekdayDates(r, texts(completed(f))); return x.corrections.length ? { text: x.text, event: 'weekday_date_corrected', facts: { corrections: x.corrections } } : null; },
+  (r, f) => { const x = correctComingWeekdays(r, f.asked, texts(completed(f))); return x.corrections.length ? { text: x.text, event: 'weekday_date_corrected', facts: { corrections: x.corrections } } : null; },
   // Audit D13/F3: a declined approval is the person's choice, never a protection rule.
   (r, f) => { const x = enforceDeclineWording(r, notCompleted(f), { otherActionsDone: completed(f).some((t) => !LOOKED_ONLY.test(t.tool)) }); return x.corrected ? { text: x.text, event: 'decline_wording_corrected', facts: {} } : null; },
   // Web access was declined and nothing searched: links no tool returned are not findings.
@@ -59,9 +69,10 @@ const ROWS: readonly Row[] = [
   (r, f) => (f.calls.some((t) => t.tool === 'update_task_outcome' && t.status !== 'completed' && /can only be satisfied with evidence/i.test(extractToolResultText(t.result))) && !completed(f).some((t) => !RECORD_ONLY.test(t.tool))
     ? { text: `${r.trimEnd()}\n\nCorrection: nothing was saved or changed in this turn — no tool carried this out, so it is not done.`, event: 'unbacked_completion_corrected', facts: {} } : null),
   // "I updated the file": the disk decides.
-  (r, f) => {
-    if (!f.files || f.textOnly) return null;
-    const x = withholdUnprovenFileChanges(r, f.files, { onlyFiles: completed(f).every((t) => FILE_TOOLS.test(t.tool)), changeAsked: changesTheFile(f.requestText, f.files.watched) });
+  async (r, f) => {
+    const files = f.files; if (!files || f.textOnly) return null;
+    const { x, back } = await lookedAtTwice(f, (o) => withholdUnprovenFileChanges(r, files, { onlyFiles: completed(f).every((t) => FILE_TOOLS.test(t.tool)), changeAsked: changesTheFile(f.requestText, files.watched), ...o }));
+    if (back && !x.withheld.length) return { text: r, event: 'sentence_given_back', facts: { count: back, check: 'file_change' } };
     return x.withheld.length ? { text: x.text, event: 'file_change_claims_withheld', facts: { files: x.files, withheld: x.withheld }, kinds: x.withheld.map(() => 'file_unchanged'), files: x.files.map((p) => path.basename(p)) } : null;
   },
   // A file that was only to be added to lost what it held.
@@ -76,13 +87,16 @@ const ROWS: readonly Row[] = [
   // "Change a price and the total follows": tried out in a copy of the workbook.
   async (r, f) => { const x = await withholdRecalcClaims(r, f.workbooks); return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld.map((claim) => ({ kind: 'recalculates', claim })) }, kinds: x.withheld.map(() => 'recalculates') } : null; },
   // Every other "I have done": a tool of that kind has to have succeeded.
-  (r, f) => {
-    const x = withholdUnsupportedActionClaims(r, f.tools, { ...f.actions, noteApart: true });
+  async (r, f) => {
+    const { x, back } = await lookedAtTwice(f, (o) => withholdUnsupportedActionClaims(r, f.tools, { ...f.actions, noteApart: true, ...o }));
+    if (back && !x.withheld.length) return { text: r, event: 'sentence_given_back', facts: { count: back, check: 'action' } };
     const missed = x.withheld.filter((w) => !w.putRight);
     return x.withheld.length ? { text: x.text, event: 'unsupported_action_claims_withheld', facts: { withheld: x.withheld }, kinds: missed.map((w) => w.kind), checking: missed.filter((w) => ABOUT_CHECKING.has(w.kind)).length, ...(x.note ? { note: x.note } : {}) } : null;
   },
   // An ability the records do not back ("I can control your entire PC"). About ability, not about this turn: not counted.
   (r, f) => { const x = f.abilities ? withholdUnbackedCapabilityClaims(r, f.abilities) : null; return x?.withheld.length ? { text: x.text, event: 'unbacked_capability_claims_withheld', facts: { withheld: x.withheld } } : null; },
+  // How the bookkeeping of the turn went ("Beleg-Check: 315 € hat die Belegprüfung wegen Sonderzeichen nicht bestätigt") is no part of an answer.
+  (r) => { const kept = withoutBookkeeping(r); return kept === r ? null : { text: kept, event: 'bookkeeping_talk_left_out', facts: {} }; },
   // Build 240: what a failed tool told the model to do is not for the person.
   (r, f) => {
     const failed = texts(f.calls.filter((t) => t.status === 'failed' || (t.status === 'completed' && !succeeded([t]).length)));
@@ -90,6 +104,14 @@ const ROWS: readonly Row[] = [
     return x.removed.length ? { text: x.text || userFacingToolFailure(failed.at(-1) ?? '') || 'That was not done.', event: 'model_directives_removed', facts: { count: x.removed.length } } : null;
   },
 ];
+
+const BOOKKEEPING_TALK = /\bupdate_task_outcome\b|\b(?:evidence|receipt|task[- ]outcome) (?:check|checker|record)\b|\b(?:automatic|automated)? ?proof (?:tool|check)\b|\bmachine[- ]verified\b|(?<!\p{L})(?:Beleg-?Check|Belegprüfung|Nachweisprüfung|Beleg-?Werkzeug)(?!\p{L})/iu;
+/** A paragraph about Pandesh's own records goes, when an answer is left without it: the first one stays, and so does code or a list. */
+export function withoutBookkeeping(reply: string): string {
+  if (reply.includes('```')) return reply;
+  const parts = reply.trimEnd().split(/\n[ \t]*\n/); const kept = parts.filter((p, i) => i === 0 || p.split('\n').length > 2 || !BOOKKEEPING_TALK.test(p));
+  return kept.length < parts.length ? kept.join('\n\n').replace(/\n+[-*_]{3,}\s*$/, '') : reply;
+}
 
 export interface FittedReply { text: string; /** Kinds of the claims taken back. */ kinds: Set<string>; count: number; /** Of those, claims about checking only: the work itself is not in question. */ checking: number; /** Files said to be changed that are as they were. */ filesNotChanged: string[]; /** For the status of the turn. */ notes: string[] }
 
