@@ -18,12 +18,31 @@ const NAMES_A_FILE = /(?<![\w.])[\w-]+\.(?:[a-z][a-z0-9]{1,4})\b(?!\.\w)|\b[A-Za
  */
 const AIDS = /^(?:update_task_outcome|update_plan|request_tools|calculate|money_calculator|resolve_time|get_route|web_research)$/;
 
+/** Looking at a file changes nothing either, and a question about it needs just that. */
+const LOOKS = /^(?:read_file|document_read|document_ocr|list_directory|search_files|find_files|search_content)$/;
+/**
+ * "I want to make the pancakes from recipe.txt for 7 people. How much of everything?" - the person cooks, Pandesh reads and reckons. "Make" and a file
+ * name made it an order, and the right amounts were marked NOT DONE (27 Dec 2026). A question whose named files were all read is in doubt as well.
+ */
+function asksAboutWhatWasRead(q: OrderDoubt): boolean {
+  if (!/\?/.test(q.requestText)) return false;
+  const read = q.calls.filter((c) => LOOKS.test(c.tool) && c.status === 'completed').map((c) => JSON.stringify(c.args ?? {}).toLowerCase()).join(' ');
+  const named = q.requestText.match(new RegExp(NAMES_A_FILE.source, 'gi')) ?? [];
+  return named.every((f) => read.includes(f.toLowerCase().replace(/^.*[\\/]/, '')));
+}
+
 export interface OrderDoubt { requestText: string; reply: string; calls: readonly Call[]; /** Reminder, note, memory: said in so many words. */ needs: readonly string[]; /** Files the request asks for. */ files: readonly string[]; incomplete: boolean; claimsWithoutTool: boolean }
 
 /** Whether the rule's "order" is in doubt: a real reply, nothing done, and nothing in the request that only an order has. */
-export function orderInDoubt(q: OrderDoubt): boolean {
-  if (q.incomplete || q.claimsWithoutTool || q.needs.length || q.files.length || NAMES_A_FILE.test(q.requestText)) return false;
-  if (q.calls.some((c) => !AIDS.test(c.tool) || (c.tool === 'web_research' && c.status !== 'completed'))) return false; // something ran or was refused: the records decide
+export function orderInDoubt(asked: OrderDoubt): boolean {
+  // The record holds a step twice: when it began ("running") and how it ended. One that never ended is no plain case.
+  const ended = asked.calls.filter((c) => c.status !== 'running'); if (asked.calls.length - ended.length > ended.length) return false;
+  const q = { ...asked, calls: ended };
+  if (q.incomplete || q.claimsWithoutTool || q.needs.length) return false;
+  const aboutRead = asksAboutWhatWasRead(q); // then the files it names are what it is about, not what it wants made
+  if (q.files.length && !aboutRead) return false;
+  if (NAMES_A_FILE.test(q.requestText) && !aboutRead) return false;
+  if (q.calls.some((c) => !(AIDS.test(c.tool) || (aboutRead && LOOKS.test(c.tool) && c.status === 'completed')) || (c.tool === 'web_research' && c.status !== 'completed'))) return false; // something ran or was refused: the records decide
   const tail = q.reply.trim().split(/\n\s*\n/).pop() ?? '';
   return !(announcesWorkStarting(q.reply) || announcesNextStep(tail) || endsOnAnnouncingColon(q.reply) || replyAsksUser(q.reply) || replyDeclinesOrWaits(q.reply));
 }

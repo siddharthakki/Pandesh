@@ -97,6 +97,7 @@ export function withoutPastedData(text: string): string {
 
 export function asksToMakeSomething(requestText: string): boolean {
   const original = withoutPastedData(String(requestText ?? ''));
+  if (plansAndAsks(original)) return false;
   const text = original.replace(ARITHMETIC_ADD, ' sum ').replace(NEGATED_ACTION, ' ').replace(SAVE_MONEY, ' ').replace(MODIFIER_OF_TEXT, ' text ');
   if (!ACTION_VERB.test(text)) return false;
   if (REPLY_DESTINATION.test(original)) return false;
@@ -172,7 +173,7 @@ export function ordersWork(text: string, options: { aboutFiles?: boolean } = {})
   const file = WORKS_ON_A_FILE.test(said); const making = thingToMake(said, { folderOpen: options.aboutFiles === true });
   if (['page', 'game', 'app', 'slides', 'video'].some((k) => making.kinds.has(k as ThingKind))) return true;
   if (making.kinds.size) return making.kinds.has('script') && !file && options.aboutFiles !== true ? false : file || (options.aboutFiles === true && (making.change || making.kinds.has('script')));
-  if (!file && tellsAndAsks(said)) return false;
+  if ((!file || PERSON_PLANS.test(said)) && tellsAndAsks(said)) return false;
   const sentences = said.split(/[!?\n]+|\.(?=\s|$)/).map((s) => s.trim()).filter(Boolean);
   return (file || options.aboutFiles === true) && sentences.some((s) => (changesSomething(s) && (file || THAT_ONE.test(s))) || TO_BEHAVE.test(s));
 }
@@ -194,6 +195,13 @@ function tellsAndAsks(text: string): boolean {
   });
 }
 
+/**
+ * The person says what they themselves are going to do, and asks something about it: "I want to make the pancakes from recipe.txt for 7 people. How much
+ * of everything?". The file is what they read from; a right answer was stamped NOT DONE because of it. "I want you to ..." is an order.
+ */
+const PERSON_PLANS = /(?:^|[.!?\n,]\s*)\W*(?:(?:i|we)(?:\s*['’](?:d|m|re|ll))?\s+(?:(?:would|am|are|will)\s+)?(?:want|like|need|plan|planning|going|have|hope|love)\s+to|(?:ich|wir)\s+(?:will|möchten?|muss|wollen|müssen|werden?|würden?))\s/iu;
+const plansAndAsks = (text: string): boolean => PERSON_PLANS.test(text) && tellsAndAsks(text);
+
 export interface RequestKindOptions {
   /** The chat works on files in a folder (see ordersWork). */
   aboutFiles?: boolean;
@@ -211,6 +219,7 @@ export interface RequestKindOptions {
 export function classifyRequestKind(text: string, options: RequestKindOptions = {}): 'action' | 'answer' {
   if (remindsAtATime(text) || ordersWork(text, options)) return 'action';
   if (options.memorySave) return 'action';
+  if (plansAndAsks(withoutPastedData(String(text ?? '')))) return 'answer';
   for (const clause of requestClauses(text)) {
     if (HOW_TO_QUESTION.test(clause) || RECALL_QUESTION.test(clause)) continue;
     if (HYPOTHETICAL_QUESTION.test(clause)) continue;

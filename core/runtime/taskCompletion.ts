@@ -244,6 +244,8 @@ export function expectedOutputFiles(brief: string): string[] {
   for (const sentence of String(brief ?? '').split(/(?<=[.!?])\s+|\n+/)) {
     if (!PRODUCE_VERB.test(sentence)) continue;
     for (const m of sentence.matchAll(/(?<![\w.])[\w-]+\.(?:html?|py|js|ts|md|csv|json|txt)\b/gi)) {
+      // "The waffles from recipe.txt": what something is made from is not what is made.
+      if (/(?<!\p{L})(?:from|using|based\s+on|according\s+to|aus|laut|gemäß)\s+(?:(?:the|my|our|der|dem|den|meiner|meinem)\s+)?(?:file\s+|datei\s+)?["'`(]?$/iu.test(sentence.slice(0, m.index))) continue;
       if (!TECH_NAMES.test(m[0])) out.add(m[0]);
     }
   }
