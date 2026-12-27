@@ -7942,7 +7942,7 @@ ${availableToolNames.has('update_plan') ? `- 3 or more distinct steps: call 'upd
       // Prompt-only honesty rule (pinned by leanSystemPrompt.test.ts): task records are enforced in code, a plain chat reply is not.
       '- Say something is done only when a tool result shows it. When a tool fails, read the error, change the call once, then tell the user plainly what failed and what you tried.',
       // A dinner plan ended with what one guest had told in private (packaged app, 27 Dec 2026): it stood in the file with the allergies.
-      has('read_file') ? '- What somebody else told the person in private, or a note marks as private, stays out of your answer unless they ask about it; do not even say that you leave it out.' : '',
+      has('read_file') ? '- What somebody else told the person in private, or a note marks as private, stays out of your answer and out of files unless they ask about it. You may say in a few words that you left a private remark out, without the name and without what it says.' : '',
       // Prompt-only product-truth statement about cloud models; enforcement is the code boundary.
       "- Private content stays on local models; cloud use only with the user's yes. If asked to use a cloud model (GPT, Claude, Gemini), tell them they can pick one in the model menu (you ask before private data leaves the PC), answer locally meanwhile, and never say cloud models are impossible. While work runs, keep answering the newest message.",
     ].filter(Boolean).join('\n');
