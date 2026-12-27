@@ -133,6 +133,23 @@ Scenes in Blender, animated pages, films, picture stories and parts for the 3D p
 - **It looks at its own work.** Pictures and pages are compared with what you asked for, films from the first second to the end, and once more without knowing the order, because fresh eyes see more.
 - **It says what is not right.** What it could not put right stands under the answer in plain words.
 
+### It learns from practice, and keeps only what passes an exam
+
+Correct Pandesh once, and it can turn the correction into a rule. The rule is written by the model on your PC, and it counts for nothing until it has been tested:
+
+1. **Practice.** The model writes down what it understood, in its own words.
+2. **Exam.** Fresh tasks it has not seen, once with the rule and once without. A program checks the results, not the model.
+3. **Confirmation.** A second set of fresh tasks. Only then is the rule switched on, and you can switch it off again.
+
+A real run with a 35B model on one graphics card (Build 389, an invented house style for a cash sheet):
+
+| | Without the rule | With the rule |
+|---|---|---|
+| Exam | 0 of 10 | 10 of 10 |
+| Confirmation, new tasks | 0 of 10 | 10 of 10 |
+
+Afterwards it used the rule by itself in an ordinary chat that asked in other words, and left it out for a list it did not fit. An earlier attempt that reached 1 of 8 was refused. That is one kind of habit, tested once, and not a promise for every habit.
+
 **Also included**
 
 | Area | What you get |
