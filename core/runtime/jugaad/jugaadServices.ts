@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { BridgeService, ServiceOutput } from '../kandev/bridgeServices';
 import { upsertCompanionRecord } from '../../domain/companionSync';
+import { eyesIfLoaded } from '../pictureReading';
 import { ingestDocument, reprocessDocument } from './documentIntake';
 import { HOUSEHOLD_ID, householdDirs, jugaadRoot } from './households';
 
@@ -32,7 +33,7 @@ export function jugaadServices(defaultDataDir: string): BridgeService[] {
       const file = path.join(householdDirs(dataDir, hid).inbox, name);
       if (!fs.existsSync(file)) throw new Error('the document is not in the household inbox');
       try {
-        const r = await ingestDocument(db, dataDir, hid, file, { signal, source: 'phone', displayName: name.replace(/^[0-9a-f]{8}-/, '') });
+        const r = await ingestDocument(db, dataDir, hid, file, { signal, look: await eyesIfLoaded(), source: 'phone', displayName: name.replace(/^[0-9a-f]{8}-/, '') });
         publishStatus(db, hid, taskId, 'completed', { documentId: r.document.id, duplicate: !r.created });
         const f = r.receipt && r.receipt.matchedBy.length ? r.receipt : null;
         return {
@@ -58,7 +59,7 @@ export function jugaadServices(defaultDataDir: string): BridgeService[] {
       const documentId = String(args.documentId ?? '');
       if (!/^doc_[\w-]{8,64}$/.test(documentId)) throw new Error('args.documentId is required');
       try {
-        const r = await reprocessDocument(db, dataDir, hid, documentId, { by: String(args.by ?? 'host'), reason: typeof args.reason === 'string' ? args.reason : null, signal });
+        const r = await reprocessDocument(db, dataDir, hid, documentId, { by: String(args.by ?? 'host'), reason: typeof args.reason === 'string' ? args.reason : null, signal, look: await eyesIfLoaded() });
         publishStatus(db, hid, taskId, 'completed', { documentId, workflow: 'document-reprocess', outcome: r.outcome });
         return {
           summary: r.outcome === 'updated' ? `Reprocessed: ${r.changes.length} field(s) changed` : r.outcome === 'unchanged' ? 'Reprocessed: nothing changed' : 'Reprocessed: the new run found no text, so the previous result was kept',

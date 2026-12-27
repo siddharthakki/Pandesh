@@ -11,6 +11,7 @@
  */
 import * as path from 'node:path';
 import * as vm from 'node:vm';
+import { NUMBER, readings } from './amountsInAnswer';
 
 /** Runs a parser synchronously; injected by the engine (process spawning stays in allowlisted modules). */
 export type SyncRunner = (command: string, args: string[]) => { status: number | null; stdout: string; stderr: string; error?: unknown };
@@ -122,9 +123,12 @@ export function ungroundedValues(text: string, corpus: string): string[] {
     const target = Number(plain);
     return corpusNumbers.some((n) => Math.abs(Number(n.toFixed(decimals)) - target) < 1e-9);
   };
+  // 11.250,00 in a German letter is 11,250.00 in its translation (packaged app, 27 Dec 2026: called unverified).
+  const written = new Set([...corpus.matchAll(NUMBER)].flatMap((m) => readings(m[0])));
   const out = new Set<string>();
   for (const m of text.matchAll(DECIMAL_OR_VERSION)) {
     const value = m[0];
+    if (/^\d{1,3}(?:,\d{3})*\.\d{1,3}$/.test(value) && readings(value).some((n) => written.has(n))) continue;
     // "29.12.–02.01." are days of a calendar, no decimals: a plan with dates was called unverified (packaged app, 27 Dec 2026).
     if (/^(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])(?:\.(?:19|20)\d\d)?$/.test(value) && (value.split('.').length === 3 || /^\.(?!\d)/.test(text.slice(m.index + value.length)))) continue;
     const around = text.slice(Math.max(0, m.index - 14), m.index); const next = text.slice(m.index + value.length, m.index + value.length + 14);

@@ -26,9 +26,9 @@ export function stepsOf(expression: string): number[] {
   const sum = (): number => { let v = product(); while (src[i] === '+' || src[i] === '-') { const op = src[i]; i += 1; const r = product(); v = keep(op === '+' ? v + r : v - r); } return v; };
   try { sum(); return i === src.length ? out : []; } catch { return []; }
 }
-const NUMBER = /(?<![\w.,])\d{1,3}(?:[.,' \u00a0]\d{3})+(?:[.,]\d{1,2})?(?![\d])|(?<![\w.,])\d+(?:[.,]\d{1,4})?(?!\d)/g;
+export const NUMBER = /(?<![\w.,])\d{1,3}(?:[.,' \u00a0]\d{3})+(?:[.,]\d{1,2})?(?![\d])|(?<![\w.,])\d+(?:[.,]\d{1,4})?(?!\d)/g;
 /** Every reading of a written number: "1.250" may be 1250 or 1.25. */
-function readings(raw: string): number[] {
+export function readings(raw: string): number[] {
   const t = raw.replace(/[' \u00a0]/g, ''); const out = new Set<number>();
   const comma = t.lastIndexOf(','); const dot = t.lastIndexOf('.');
   if (comma < 0 && dot < 0) out.add(Number(t));

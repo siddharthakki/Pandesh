@@ -1,0 +1,37 @@
+import { describe, expect, it } from 'vitest';
+import { onlyReadsWithPowerShell } from '../domain/powershellRead';
+
+const DIR = 'D:\\work\\shop';
+const ps = (s: string) => `powershell -NoProfile -Command "${s}"`;
+const reads = (s: string) => onlyReadsWithPowerShell(ps(s), DIR, (f) => /\.env\b/.test(f));
+
+describe('a PowerShell look into the folder', () => {
+  it.each([
+    "Get-ChildItem 'D:\\work\\shop\\mails\\*.txt' | Sort-Object Name | ForEach-Object { Write-Output ('===== ' + $_.Name); Get-Content $_.FullName -Raw }",
+    "$r='D:\\work\\shop\\replies'; (Get-ChildItem $r\\*.txt).Count; Get-Content $r\\001.txt; '-----'; Get-Content 'D:\\work\\shop\\overview.csv' -TotalCount 6; Import-Csv 'D:\\work\\shop\\overview.csv' -Delimiter ';' | Group-Object topic | Select-Object Name,Count; Import-Csv overview.csv -Delimiter ';' | Where-Object {$_.order -eq ''} | Select-Object -ExpandProperty file",
+    'Get-ChildItem -Recurse -File | Measure-Object -Property Length -Sum',
+    "Get-ChildItem | Select-Object Name,@{n='KB';e={$_.Length}} | Format-Table",
+    "foreach ($f in Get-ChildItem *.md) { Write-Output $f.Name; Get-Content $f.FullName -TotalCount 3 }",
+    "Get-ChildItem notes | Where-Object { $_.Name.StartsWith('a') } | Sort-Object Length",
+    "Get-Content a.txt | Select-String 'total'",
+    "if (Test-Path index.md) { Get-Content index.md } else { 'not there' }",
+    "(Get-ChildItem)[0].Name",
+  ])('reads: %s', (s) => { expect(reads(s)).toBe(true); });
+
+  it.each([
+    'Remove-Item a.txt', 'Get-ChildItem | Remove-Item', 'Get-ChildItem | ForEach-Object { $_.Delete() }', 'Get-ChildItem | ForEach-Object Delete', 'Get-ChildItem | % Delete', "(Get-Item a.txt).MoveTo('b.txt')", '(Get-ChildItem)[0].Delete()',
+    'Get-ChildItem | ForEach-Object { $_.IsReadOnly = $true }', "Get-Content a.txt > b.txt", 'Get-Content a.txt | Out-File b.txt', 'Get-Content a.txt | Set-Content b.txt', '& calc.exe', '. .\\x.ps1', '.\\x.exe', 'python x.py', 'Invoke-Expression (Get-Content a.txt)', 'iex x', 'Start-Process x',
+    "[IO.File]::Delete('a.txt')", '$env:PATH', 'Get-ChildItem env:', 'Get-ChildItem Env:\\', 'Get-ChildItem HKLM:\\', 'Get-Content $HOME\\x', 'Get-Content $PROFILE', 'if (1) {} Remove-Item a.txt', "foreach ($f in Get-ChildItem) { 'x' } Remove-Item a.txt", "$x = Remove-Item a.txt", "Get-ChildItem | Where-Object { Remove-Item $_ }", "Select-Object @{n='x';e={Remove-Item a}}",
+    "$_.('Del'+'ete')()", 'Get-Item a.txt | ForEach-Object { $_.Directory.Delete() }', 'Get-Content a.txt -Wait', 'Write-Output $(Remove-Item a)', 'Write-Output \\"$(Remove-Item a)\\"', 'Write-Output \\"a | calc\\"', 'Write-Output %PATH%', 'Get-Date; curl http://x.example', 'Get-ChildItem | ForEach-Object -Process Delete',
+  ])('is no read: %s', (s) => { expect(reads(s)).toBe(false); });
+
+  it.each([
+    "Get-Content 'C:\\Users\\x\\secret.txt'", 'Get-Content ..\\other\\a.txt', "Get-ChildItem 'D:\\work'", "Get-ChildItem 'D:\\work\\shop2'", 'Get-Content \\\\server\\share\\a.txt', 'Get-Content -Path:C:\\x.txt', 'Get-Content D:x.txt', "Get-Content (Join-Path 'D:\\' 'x')", "Get-Content ('.' + '.\\x')", "$a='.'; $b='.\\x'; Get-Content $a$b", "$a='.'; Get-Content \\\"$a.\\x\\\"", "$a='.'; $b='.\\x'; $c=$a+$b; Get-Content $c",
+    "Import-Csv list.csv | ForEach-Object { Get-Content $_.file }", 'Get-Content list.txt | Get-ChildItem', '$rows = Get-Content list.txt; Get-ChildItem $rows', 'foreach ($f in Get-Content list.txt) { Get-Content $f }', "Get-Content ('{0}{0}/x' -f '.')", "Write-Output ('..'+'x') | Get-ChildItem", 'Get-Content .env', 'Get-Content FileSystem::C:\\x', 'Get-Content ~\\x', "$r='C:\\x'; Get-Content $r\\a.txt",
+  ])('leaves the folder, or may: %s', (s) => { expect(reads(s)).toBe(false); });
+
+  it('only the plain form of the call counts', () => {
+    const ok = 'Get-ChildItem'; expect(onlyReadsWithPowerShell(`pwsh.exe -NoLogo -NoProfile -c "${ok}" 2>&1`, DIR)).toBe(true);
+    for (const c of [`powershell -File x.ps1`, `powershell -EncodedCommand abc`, `powershell -Command "${ok}" & calc`, `powershell -Command "${ok}" "x" & calc "`, `powershell -Command '${ok}'`, `powershell ${ok}`, `calc & powershell -Command "${ok}"`, ok, `powershell -Command "${ok}" > a.txt`]) expect(onlyReadsWithPowerShell(c, DIR)).toBe(false);
+  });
+});

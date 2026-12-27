@@ -138,7 +138,7 @@ export class FileActions {
     const title = tool === 'copy_file' ? `Copied ${plan.relFrom} to ${plan.relTo}` : plan.kind === 'rename' ? `Renamed ${path.basename(plan.from)} to ${path.basename(plan.to)}` : `Moved ${plan.relFrom} to ${plan.relTo}`;
     const seen = tool === 'copy_file' ? ` and ${plan.relFrom} is still in place` : plan.caseOnly ? '' : `, ${plan.relFrom} is gone`;
     return {
-      content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${seen}).${done.undoId ? ` ${title} — undo available (receipt ${done.undoId}).` : ''}` }],
+      content: [{ type: 'text', text: `${title} (checked on disk: ${plan.relTo} is there with the same ${done.bytes} bytes${seen}).${done.undoId ? ` ${title} — undo available (receipt ${done.undoId}).` : ''}${tool === 'move_file' && done.note ? ` ${done.note}` : ''}` }],
       details: { success: true, output: plan.to, activity: { kind: 'tool', title, path: plan.relTo }, verification: tool === 'copy_file' ? verifyFileCopy(plan, host.requestText) : host.verified(verifyFileMove(plan, { bytes: done.bytes, sha256: done.after }, host.requestText), plan) },
     };
   }

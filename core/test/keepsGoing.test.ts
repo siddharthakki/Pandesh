@@ -454,6 +454,16 @@ describe('a restart in the first turn, before it came to any limit', () => {
     expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tool_invocations WHERE toolName = 'write_file' AND status = 'succeeded'")!.n).toBe(6);
   });
 
+  // Packaged app, 27 Dec 2026: 120 of 120 pieces done, a last look waited for a yes, Core went away, and the job stayed dead.
+  it('a card that the restart took away does not end it; one the person left unanswered does', async () => {
+    const job = await cutAt(35);
+    const card = (actor: string) => { const id = `appr_${actor.replace(/\W/g, '_')}`; const at = new Date().toISOString();
+      db.run("INSERT INTO approvals (id, attemptId, kind, status, summary, requestedAt, resolvedAt, revision) VALUES (?, ?, 'mutation', 'expired', '{}', ?, ?, 2)", [id, job.attemptId, at, at]);
+      recordRuntimeEvent(db, { domain: 'approval', entityId: id, eventType: 'approval_expired', actor }); return id; };
+    card('core:shutdown'); card('core:boot-reconciliation'); expect(decideJob(db, job.attemptId, { afterRestart: true })).toMatchObject({ action: 'continue' }); expect(roundsLeftBehind(db)).toHaveLength(1);
+    card('karkedikha:pi'); expect(decideJob(db, job.attemptId, { afterRestart: true })).toMatchObject({ action: 'none' }); expect(roundsLeftBehind(db)).toEqual([]);
+  }, 240_000);
+
   it('it is left alone outside an Auto folder', async () => {
     const job = await cutAt(6, false); // at work, and before the first step that needs a card
     const before = tableCounts();

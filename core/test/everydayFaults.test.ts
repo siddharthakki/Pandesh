@@ -6,6 +6,9 @@ import { reminderSubject } from '../runtime/callVerifiers';
 import { withholdUnsupportedActionClaims } from '../runtime/actionClaims';
 import { messageGroups, selectChatTools } from '../runtime/chatToolSelection';
 import { carriesADocument, noSuchDocument, speaksOfAnAttachment } from '../runtime/missingAttachment';
+import { requestedInputsNotFound } from '../runtime/blockedNextStep';
+import { ungroundedValues } from '../runtime/outputChecks';
+import { writesALetter } from '../runtime/draftText';
 import * as os from 'node:os';
 
 // What an everyday round of 48 plain requests found on 2026-12-23. The wordings here are others than the ones asked there.
@@ -90,5 +93,23 @@ describe('"the attached PDF" with nothing attached is looked for in the mail', (
     expect(noSuchDocument({ path: 'the attached document' }, null)).toMatch(/no approval was asked/);
     expect(noSuchDocument({ path: 'my bill' }, os.tmpdir())).toMatch(/no file on this PC/);
     for (const p of ['bill.pdf', 'C:\\x\\bill', os.tmpdir()]) expect(noSuchDocument({ path: p }, null), p).toBeNull();
+  });
+});
+
+describe('day 6 (27 December 2026)', () => {
+  const text = (r: unknown) => String((r as { t?: string } | undefined)?.t ?? '');
+  it('a word of the sentence in the file name is no missing file when the right one is read next', () => {
+    const gone = { tool: 'read_file', status: 'failed', args: { filePath: 'after meeting.txt' }, result: { t: 'Error: File not found: D:\\x\\after meeting.txt' } };
+    const ask = 'Who has to do what after meeting.txt? Put it into todo.md.';
+    expect(requestedInputsNotFound(ask, [gone, { tool: 'read_file', status: 'completed', args: { filePath: 'meeting.txt' } }], text)).toEqual([]);
+    expect(requestedInputsNotFound(ask, [gone, { tool: 'read_file', status: 'completed', args: { filePath: 'other.txt' } }], text)).toEqual(['after meeting.txt']);
+  });
+  it('an amount in the spelling of the other language was read', () => {
+    expect(ungroundedValues('It costs 11,250.00 EUR, 2,500.00 EUR down, 82.50 a day', 'kostet 11.250,00 EUR, davon 2.500,00 EUR; 82,50 am Tag')).toEqual([]);
+    expect(ungroundedValues('It costs 11,350.00 EUR', 'kostet 11.250,00 EUR')).toEqual(['11,350.00']); expect(ungroundedValues('version 1.2.4', 'version 1.2.3')).toEqual(['1.2.4']);
+  });
+  it('a letter for a file is one, unless its words are given', () => {
+    for (const t of ['Übersetze brief.txt ins Englische und speichere es als letter-en.txt.', 'Schreib einen Brief an den Vermieter in brief.txt', 'Write a letter to the bank, save it as bank.md']) expect(writesALetter(t)).toBe(true);
+    for (const t of ['Write a letter with exactly this text: Hallo', 'Make list.txt from recipe.txt', 'Schreib den Brief wörtlich ab']) expect(writesALetter(t)).toBe(false);
   });
 });

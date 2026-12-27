@@ -33,6 +33,8 @@ import { restOfWorkbook } from '../attachments/spreadsheetText';
 import { readFileTextForModel } from './readFileText';
 import { nowIso } from '../domain/ids';
 import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore';
+import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
+import { isPicture, readWithEyes, twoReadings } from './pictureReading';
 import { OcrError, ocrFile, resolveOcrTools, runLocalTool, type OcrTools } from './documentOcr';
 import { isNonPublicAddress } from './browserHostPolicy';
 import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProxy';
@@ -168,6 +170,8 @@ export interface DocumentToolsOptions {
   dataDir?: string;
   /** Test seam: the binaries to use. */
   tools?: OcrTools;
+  /** Test seam: the eyes of the model that runs the turn. */
+  look?: ImageInspector;
   /** Test seam: how download_file vets a host (the real one refuses this PC, which is where a test server runs). */
   downloadVet?: (host: string) => Promise<import('./browserEgressProxy').VettedAddress>;
   /** Test seam: the yt-dlp binary. */
@@ -282,6 +286,16 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     return state.kind === 'file' ? { ...given, replacesSha256: state.sha256, ...(toolName === 'create_office_document' ? {} : { card: `${REPLACES}\n${file}\n\n${toolName === 'download_file' ? `with the download from ${String(args.url ?? '')}` : String(args.markdown ?? `the PDF of ${String(args.source ?? '')}`).slice(0, 1500)}` }) } : given;
   }
 
+  /** A picture: the model's own eyes and OCR at the same time. Null when nothing here can see it; then OCR alone decides, as before. */
+  async function pictureText(file: string, language: string | undefined, signal?: AbortSignal): Promise<DocumentReadResult | null> {
+    if (!isPicture(file)) return null;
+    const [eyes, ocr] = await Promise.all([
+      readWithEyes(options.look ?? createLocalVisionInspector(), file, signal),
+      ocrFile(file, { tools: toolsFor(), language, maxChars: MAX_OCR_CHARS, signal }).then((r) => r.sections.map((s) => s.text).join('\n').trim() || null, () => null),
+    ]);
+    return eyes ? { ...twoReadings(eyes, ocr), pageCount: null, truncated: false } : null;
+  }
+
   async function runOcr(call: ModelToolCall, signal?: AbortSignal): Promise<ToolExecutionResult> {
     const args = call.arguments ?? {};
     const resolved = resolveDocumentPath(args.path);
@@ -289,6 +303,8 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const firstPage = args.firstPage === undefined ? undefined : Number(args.firstPage);
     const lastPage = args.lastPage === undefined ? undefined : Number(args.lastPage);
     try {
+      const seen = await pictureText(resolved.path!, typeof args.language === 'string' ? args.language : undefined, signal);
+      if (seen) return { status: 'succeeded', exitCode: 0, output: redactSecrets(renderDocumentRead(seen)), resultCategory: 'document_ocr_completed', normalizedArguments: { path: resolved.path } };
       const result = await ocrFile(resolved.path!, {
         tools: toolsFor(),
         language: typeof args.language === 'string' ? args.language : undefined,
@@ -323,7 +339,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     const resolved = resolveDocumentPath(args.path);
     if (resolved.error) return resolved.error;
     try {
-      const result = await readDocument(resolved.path!, { tools: toolsFor(), signal });
+      const result = await pictureText(resolved.path!, undefined, signal) ?? await readDocument(resolved.path!, { tools: toolsFor(), signal });
       if (result.sections.every((section) => !section.text.trim())) {
         return failure(
           `"${path.basename(resolved.path!)}" produced no text. ${result.notes.join('; ') || 'The file may be empty or unreadable.'}`,
