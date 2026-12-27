@@ -27,6 +27,8 @@ import { getAttemptContext } from './attemptContext';
 import { classifyPrivacy } from './operatorPlan';
 import { assertPersonDecision, approvalDecidedByPerson } from './personDecision';
 import { isNonMutatingShellCommand } from './mutationPolicy';
+import { onlyReadsWithPowerShell } from './powershellRead';
+import { isCredentialFilePath } from '../platform/credentialStore';
 import { fullAccessVerdict, modelLeavesThisPc, type BoundFile } from './fullAccess';
 import { newPictureCopy, PICTURE_COPY_TOOLS } from './pictureCopies';
 import { PUBLIC_WEB_AUTHORIZATION_ID, PUBLIC_WEB_CATEGORY, publicWebVerdict, type PublicWebFacts } from './publicWebRead';
@@ -1566,6 +1568,7 @@ export function classifyChatToolCall(toolName: string, args: Record<string, unkn
  */
 export function isWorkspaceReadCommand(command: string, dir: string): boolean {
   if (classifyWorkspaceCommand(command, dir, {}).category === 'workspace_read_commands') return true;
+  if (!shadowedInWorkspace('powershell', dir) && !shadowedInWorkspace('pwsh', dir) && onlyReadsWithPowerShell(command, dir, isCredentialFilePath)) return true;
   if (!isNonMutatingShellCommand(command)) return false;
   const segments = command.replace(/\d?>&\d/g, ' ').split(/[;|&\n]/).map((s) => s.trim()).filter(Boolean);
   if (segments.length === 0) return false;

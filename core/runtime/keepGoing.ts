@@ -141,13 +141,15 @@ const stoppedByPerson = (db: CoreDatabase, chain: string[]): boolean =>
 
 /**
  * A card of the job, whoever carries it: the rounds themselves, work they own (a delegated child, a capability anchor), or
- * the chat's own capability anchor. Only cards asked since `since`.
+ * the chat's own capability anchor. Only cards asked since `since`. A card that a restart took away was not left unanswered by the person: a job
+ * that stood at one stayed dead after the start, with 120 of 120 pieces done (packaged app, 27 Dec 2026). The next round asks again.
  */
 function cardOf(db: CoreDatabase, attemptIds: string[], conversationId: string | null | undefined, statuses: string[], since: string): string | null {
   const ids = attemptIds.map(() => '?').join(',');
   return db.get<{ status: string }>(
     `SELECT p.status AS status FROM approvals p JOIN attempts a ON a.id = p.attemptId JOIN requests r ON r.id = a.requestId
       WHERE p.status IN (${statuses.map(() => '?').join(',')}) AND p.requestedAt >= ?
+        AND NOT (p.status = 'expired' AND EXISTS (SELECT 1 FROM runtime_events e WHERE e.entityId = p.id AND e.eventType = 'approval_expired' AND e.actor IN ('core:boot-reconciliation', 'core:shutdown')))
         AND (a.id IN (${ids}) OR a.parentAttemptId IN (${ids}) OR (r.routeReason = 'm38_capability_dispatch' AND r.correlationId = ?))
       ORDER BY p.requestedAt DESC LIMIT 1`,
     [...statuses, since, ...attemptIds, ...attemptIds, conversationId ?? ''],
