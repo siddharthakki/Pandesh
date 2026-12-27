@@ -19,7 +19,7 @@ import { HELPER_TOOLS } from './missionRunner';
 import { saveRecoveryLesson } from '../platform/skills/practiceSkill';
 import { jobEvents, recoveryOf, type Job, type Recovery } from './recoveryLessons';
 import { isConsequentialTool } from './turnOutcome';
-import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
+import { getTurnReceipt, provenByCheck, type TurnReceipt } from './turnReceipt';
 
 /** Tools that only help Pandesh work: never a step of a procedure. */
 export const NOT_A_STEP: ReadonlySet<string> = new Set([...HELPER_TOOLS, ...PLAN_RECORD_TOOL_NAMES]); // Build 326: shared lists (bookkeepingTools.ts)
@@ -150,7 +150,7 @@ const inside = (root: string, file: string): boolean => {
  * must have left at least one recorded file, and each recorded file must lie inside the selected folder.
  */
 export function isLowRisk(steps: readonly WorkflowStep[], receipt: TurnReceipt, workspaceRoot: string | null | undefined): boolean {
-  if (receipt.state !== 'VERIFIED' || receipt.dimensions.scope.result !== 'within' || receipt.dimensions.correctness?.notCompared) return false;
+  if (!provenByCheck(receipt) || receipt.dimensions.scope.result !== 'within') return false;
   if (receipt.evidence.externalActions.length) return false;
   let fileSteps = 0;
   for (const s of steps) {
@@ -376,5 +376,5 @@ export function learnLastVerified(input: { db: CoreDatabase; dataDir: string | u
     const already = out.save && out.save.action === 'counted' ? out.save : null;
     return already ? { ok: true, id: already.id, version: already.version, message: `That task is already saved as "${already.id}".` } : { ok: false, message: `I did not save it: ${out.reason}.` };
   }
-  return { ok: true, id: out.save.id, version: out.save.version, steps: out.steps?.length ?? 0, message: `Saved as a draft "${out.save.id}" with ${out.steps?.length ?? 0} step${out.steps?.length === 1 ? '' : 's'}.` };
+  return { ok: true, id: out.save.id, version: out.save.version, steps: out.steps?.length ?? 0, message: `Saved as a draft "${out.save.id}" with ${out.steps?.length ?? 0} step${out.steps?.length === 1 ? '' : 's'}.${provenByCheck(receipt) ? '' : ` Not checked: ${receipt.dimensions.correctness.notCompared}. Look at the result before you turn it on.`}` };
 }

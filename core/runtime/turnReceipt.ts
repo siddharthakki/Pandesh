@@ -501,6 +501,12 @@ export function saveTurnReceipt(db: CoreDatabase, receipt: TurnReceipt, messageI
   );
 }
 
+/**
+ * The one question before anything is called checked, taught or built on: did a check look at the result itself? "The file was stored as written"
+ * is VERIFIED too, while nobody compared the figures in it with their sources.
+ */
+export const provenByCheck = (receipt: { state: string; dimensions: { correctness?: { notCompared?: string } } } | null | undefined): boolean => receipt?.state === 'VERIFIED' && !receipt.dimensions.correctness?.notCompared;
+
 export function getTurnReceipt(db: CoreDatabase, attemptId: string): (TurnReceipt & { messageId: string | null }) | null {
   const row = db.get<{ attemptId: string; requestId: string | null; conversationId: string | null; messageId: string | null; state: ReceiptState; dimensionsJson: string; evidenceJson: string; schemaVersion: number; judgedAt: string }>(
     'SELECT attemptId, requestId, conversationId, messageId, state, dimensionsJson, evidenceJson, schemaVersion, judgedAt FROM attempt_receipts WHERE attemptId = ?', [attemptId]);

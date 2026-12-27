@@ -29,7 +29,7 @@ import { plainWords } from '../platform/skills/lessonWords';
 import { generalizeRequest, type LessonEvent } from '../platform/skills/skillWorkflow';
 import { tokens } from '../platform/skills/skillRuntime';
 import { otherCause, type FileUse } from './lessonConditions';
-import { getTurnReceipt, type TurnReceipt } from './turnReceipt';
+import { getTurnReceipt, provenByCheck, type TurnReceipt } from './turnReceipt';
 
 export type CallError = 'not_found' | 'arguments' | 'exists' | 'size' | 'check_failed' | 'refused' | 'technical' | 'unknown';
 /** First match wins; refusals come first, so an error that is both ("not found or not allowed") counts as a refusal. */
@@ -203,7 +203,7 @@ export interface Recovery { events: LessonEvent[]; tags: string[]; attemptIds: s
 
 /** What this verified turn, and an earlier one that went wrong on the same request, can teach. */
 export function recoveryOf(input: { db: CoreDatabase; attemptId: string; requestText: string; receipt: TurnReceipt } & Tools): Recovery | { none: string } {
-  if (input.receipt.state !== 'VERIFIED') return { none: 'this turn is not verified' };
+  if (!provenByCheck(input.receipt)) return { none: input.receipt.state === 'VERIFIED' ? 'nothing compared the result of this turn' : 'this turn is not verified' };
   const calls = callsOf(input.db, input.attemptId); if (!calls) return { none: 'delegated work is not compared' };
   const c = conditions(input.db, [input.attemptId], calls); const here = repairsIn(calls, refusalTimes(input.db, [input.attemptId]), input, c.cause); const before = earlierFailure(input, calls);
   const events = once([...here, ...('none' in before ? [] : before.findings)]).slice(0, 6);
@@ -225,7 +225,7 @@ function earlierFailure(input: { db: CoreDatabase; attemptId: string; receipt: T
     line.unshift(e.id); next = e.before;
     if (e.requestId !== me.requestId && e.message !== me.message) return { none: 'the attempt before had another objective' };
     const bad = getTurnReceipt(db, e.id); if (!bad) continue;
-    if (bad.state === 'VERIFIED') return { none: 'the same request was already verified before' };
+    if (provenByCheck(bad)) return { none: 'the same request was already verified before' };
     if (!FAILED_STATES.has(bad.state) && !contradicted(bad)) continue;
     if (e.broke) return { none: 'the earlier turn broke off for a technical reason' };
     const badCalls = callsOf(db, e.id); if (!badCalls) return { none: 'delegated work is not compared' };

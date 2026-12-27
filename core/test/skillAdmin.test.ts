@@ -9,7 +9,8 @@ import { createRequest } from '../domain/requests';
 import { createAttempt } from '../domain/attempts';
 import { setSkillLearningMode } from '../domain/skillLearningMode';
 import { acceptPromotion, learnFromAttempt, learnLastVerified, settleSkillUses } from '../runtime/skillLearning';
-import { saveTurnReceipt, type TurnReceipt } from '../runtime/turnReceipt';
+import { recoveryOf } from '../runtime/recoveryLessons';
+import { saveTurnReceipt, type TurnReceipt, provenByCheck } from '../runtime/turnReceipt';
 import { demoteLearned, listLearned, promoteLearned, readWorkflowFile } from '../platform/skills/skillWorkflow';
 import { NEXT_TURN_TTL_MS, exportSkill, inspectSkill, lastUsedSkill, listCatalog, listRecycled, recycleSkill, restoreSkill, setEnabled, setNextTurnSkill, takeNextTurnSkill } from '../platform/skills/skillAdmin';
 import { recordSkillUses } from '../platform/skills/skillLedger';
@@ -205,6 +206,15 @@ describe('"save this as a skill" (learnLastVerified)', () => {
     // A second ask for the same task does not write another one.
     expect(learnLastVerified({ db, dataDir: dir, conversationId: t.conversationId })).toMatchObject({ ok: true, id: r.id });
     expect(listLearned(dir)).toHaveLength(1);
+  });
+  it('says what nobody compared when it saves such a task, and learns no lesson from it', () => {
+    const t = turn('Write the quarterly figures to report.md', [['write_file', 'succeeded', 'created', { filePath: 'report.md', content: 'x' }]]);
+    const r = receipt(t.attemptId, t.conversationId); r.dimensions.correctness.notCompared = 'whether the figures are right';
+    saveTurnReceipt(db, { ...r, requestId: t.requestId }, null);
+    expect(learnLastVerified({ db, dataDir: dir, conversationId: t.conversationId }).message).toMatch(/Saved as a draft.*Not checked: whether the figures are right\. Look at the result before you turn it on\./);
+    expect(fs.existsSync(path.join(dir, 'skills'))).toBe(false);
+    expect(recoveryOf({ db, attemptId: t.attemptId, requestText: 'Write the quarterly figures to report.md', receipt: r, helper: new Set(), safe: new Set() } as never)).toEqual({ none: 'nothing compared the result of this turn' });
+    expect([provenByCheck(r), provenByCheck(receipt(t.attemptId, null)), provenByCheck(null)]).toEqual([false, true, false]);
   });
   it('looks at the LAST task of the conversation: an older verified one does not count', () => {
     const a = turn(REQ, THREE);

@@ -8499,7 +8499,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const maker = Boolean(makerBench && (makerBench.page || makerBench.solid) && !readProjectNotes(selectedWorkspace!, 200));
     if (maker) {
       const facts = [...makerFacts(turnStateParts), tableOfFiles(selectedWorkspace!)]; turnStateParts.splice(0, turnStateParts.length, ...facts);
-      ownEyes = new OwnEyes({ root: selectedWorkspace!, inspect: ctx.inspectImage ?? createLocalVisionInspector(), signal: signal ?? undefined });
+      ownEyes = new OwnEyes({ root: selectedWorkspace!, inspect: ctx.inspectImage ?? createLocalVisionInspector(), signal: signal ?? undefined,
+        ...(makerBench!.page ? { page: async (f: string, s?: AbortSignal) => writeSheets(selectedWorkspace!, f, await momentsOf({ workspaceRoot: selectedWorkspace!, relativePath: path.relative(selectedWorkspace!, path.resolve(selectedWorkspace!, f)), signal: s, times: timesFor(requestText) })) } : {}) });
       systemPrompt = makerPrompt({ blender: makerBench!.solid ? findBlenderExecutable() : null, folder: selectedWorkspace!, model: engineModel, engine: otherEngine ? `engine ${otherEngine.id}` : 'Ollama', stateRule: TURN_STATE_PROMPT_RULE, page: makerBench!.page, solid: makerBench!.solid });
     }
 
@@ -8781,7 +8782,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const eye = ownEyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await ownEyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
         if (eye) { modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image']; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'maker_saw_its_work', { look: ownEyes!.looks, toolName }, actor); }
         // A picture in the result stays with it.
-        return shown === written && !eye ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: eye ? `${shown}\n\n${eye.note}` : shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text'), ...(eye ? [eye.image] : [])] };
+        return shown === written && !eye ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: eye ? `${shown}\n\n${eye.note}` : shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text'), ...(eye?.images ?? [])] };
       },
     });
     stopTurnForCeiling = () => agent.abort();

@@ -12,6 +12,8 @@ import { cents, CONFIRM, HOLDOUT, get, int, names, put, rng, shuffled, verdict, 
 import { messyReport } from './academyReportExercise';
 import { sourceIndex } from './academyIndexExercise';
 
+import { houseSheet } from './academyHouseExercise';
+
 export type { Exercise, ExerciseCheck, ExerciseFamily } from './academyExerciseKit';
 
 /** Rows of a comma-separated answer file, cells trimmed, header removed. */
@@ -163,5 +165,5 @@ const reconcile: ExerciseFamily = {
   },
 };
 
-export const EXERCISE_FAMILIES: readonly ExerciseFamily[] = [messyReport, sourceIndex, compareFolders, renameByContent, invoiceTotals, reconcile];
+export const EXERCISE_FAMILIES: readonly ExerciseFamily[] = [messyReport, sourceIndex, compareFolders, renameByContent, invoiceTotals, reconcile, houseSheet];
 export const exerciseFamily = (id: string): ExerciseFamily | undefined => EXERCISE_FAMILIES.find((f) => f.id === id);

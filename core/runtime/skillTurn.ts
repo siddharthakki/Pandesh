@@ -7,7 +7,7 @@ import { assessSkillText, formatAssessment } from '../platform/skills/skillCandi
 import { findSkills, proposeSkill, readBuiltinSkill } from '../platform/skills/skillCatalog';
 import { readSkill } from '../platform/skills/skillService';
 import { acceptPromotion, learnFromAttempt, promotionCardText, recordOffer, settleSkillUses, skillLifecycle } from './skillLearning';
-import type { TurnReceipt } from './turnReceipt';
+import { provenByCheck, type TurnReceipt } from './turnReceipt';
 
 const text = (value: string, isError = false) => ({ content: [{ type: 'text', text: value }], ...(isError ? { isError: true } : {}) });
 const str = { type: 'string' };
@@ -60,7 +60,7 @@ export function skillTools(o: { dataDir: string | undefined; local: boolean; wor
 }
 
 /** What a turn says about the skills it used. Checks that passed while nobody compared the figures or facts are no success: they say nothing. */
-export const learntAs = (receipt: Pick<TurnReceipt, 'state' | 'dimensions'>): string => (receipt.state === 'VERIFIED' && receipt.dimensions.correctness?.notCompared ? 'UNVERIFIED' : receipt.state);
+export const learntAs = (receipt: Pick<TurnReceipt, 'state' | 'dimensions'>): string => (receipt.state === 'VERIFIED' && !provenByCheck(receipt) ? 'UNVERIFIED' : receipt.state);
 
 /**
  * The end of a turn, once its receipt is final and stored: how the skills it was given fared, then what the turn itself teaches when

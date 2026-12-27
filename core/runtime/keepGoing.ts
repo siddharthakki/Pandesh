@@ -38,7 +38,7 @@ import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { heldAndLocal } from './heldCommand';
 import { argsHash } from './replayGuard';
 import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
-import { getTurnReceipt } from './turnReceipt';
+import { getTurnReceipt, provenByCheck } from './turnReceipt';
 import { collectHandover, jobChain, renderHandover, renderJobReport, tokensOf } from './jobHandover';
 
 /** Rounds of one job, the first turn included. 16 is also as far back as the replay guard looks, so no earlier action is forgotten. */
@@ -340,7 +340,7 @@ export function closeJob(db: CoreDatabase, attemptId: string, options: DecideOpt
     const facts = collectHandover(db, attemptId);
     let checked = '';
     if (decision.cause === 'finished') {
-      try { const state = getTurnReceipt(db, attemptId)?.state; if (state) checked = state === 'VERIFIED' ? ' Pandesh checked the last part, and it holds.' : state === 'FAILED' || state === 'PARTIAL' ? ' Not everything in the last part is right; see below.' : ' The last part is not checked by Pandesh.'; } catch { /* no receipt: nothing to add */ }
+      try { const receipt = getTurnReceipt(db, attemptId); const state = receipt?.state; if (state) checked = provenByCheck(receipt) ? ' Pandesh checked the last part, and it holds.' : state === 'VERIFIED' ? ` In the last part not checked: ${receipt!.dimensions.correctness.notCompared}.` : state === 'FAILED' || state === 'PARTIAL' ? ' Not everything in the last part is right; see below.' : ' The last part is not checked by Pandesh.'; } catch { /* no receipt: nothing to add */ }
     }
     const ended = `${decision.reason.charAt(0).toUpperCase()}${decision.reason.slice(1)}.${checked}`;
     const report = renderJobReport(facts, ended, options.nowMs ?? Date.now());
