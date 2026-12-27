@@ -53,7 +53,7 @@ import {
 } from './googleOAuthClientStore';
 import { classifyGoogleError } from './googleErrorGuide';
 import { GOOGLE_CALENDAR_SCOPE, GMAIL_MODIFY_SCOPE, googleServicesOf, type GoogleService } from './gmailOAuth';
-import { routeSendWhileRunning } from './composerRouting';
+import { routeSendWhileRunning, wordForCard } from './composerRouting';
 import { AttachmentStaging, type StagedAttachmentView } from './desktopAttachments';
 import { chooseVisionModel, fetchOllamaVisionModels, visionSelectionEvidence } from './desktopVision';
 import { readSelectedModel, writeSelectedModel } from './desktopModelSelection';
@@ -3574,6 +3574,11 @@ export class DesktopSession {
     if (isStopIntent(text)) {
       await this.cancel();
       return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'stopped' };
+    }
+    const openCard = this.pending?.envelope.approvalId; const word = openCard ? wordForCard(text) : null;
+    if (openCard && word) {
+      if (word === 'no') await this.resolveAssistantApproval(openCard, 'rejected');
+      return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: word === 'no' ? 'card_declined' : 'card_waits' };
     }
     // An identical resend (double-click, repeated Enter) must not start or queue a second expensive job.
     const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();

@@ -60,6 +60,17 @@ export function isExplicitCorrection(text: string): boolean {
   return true;
 }
 
+const POLITE = /(?:[\s,.!]+(?:thanks?|thank you|please|danke|bitte|pandesh))*[\s.!]*$/i;
+/**
+ * A bare "no" or "yes" typed while a card is open is about that card. It used to be queued as a request of its own. "No" declines, as a click does.
+ * "Yes" approves nothing: what a card allows is shown on it, and the click on it stays the one way to allow it.
+ */
+export function wordForCard(text: string): 'no' | 'yes' | null {
+  const value = String(text ?? '').replace(/\s+/g, ' ').trim().replace(POLITE, '');
+  if (/^(?:no|nope|nah|nein|nee|don'?t|do not|better not|lieber nicht|bitte nicht|nicht machen|decline|reject|ablehnen)$/i.test(value)) return 'no';
+  return /^(?:yes|yeah|yep|yup|ok(?:ay)?|sure|go ahead|do it|approve|ja|jo|klar|passt|mach(?: das| es)?)$/i.test(value) ? 'yes' : null;
+}
+
 export function routeSendWhileRunning(text: string): RunningSendRoute {
   const value = String(text ?? '').replace(/\s+/g, ' ').trim();
   if (!value) return 'queue';

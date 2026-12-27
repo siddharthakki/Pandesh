@@ -62,6 +62,8 @@
     corrected_queued: 'Corrected: your queued request now says this.',
     corrected_restarted: 'Corrected: it restarted with your correction.',
     corrected_steered: 'Corrected: the running task has your correction.',
+    card_declined: 'Declined. That step is not done.',
+    card_waits: 'One step waits for you: press the button on its card to allow it.',
   };
 
   var S = {

@@ -88,6 +88,8 @@ const ROUTED: Record<string, string> = {
   corrected_queued: 'Corrected — your queued request now says what you just asked for.',
   corrected_restarted: 'Corrected — it had not answered yet, so it restarted on your correction.',
   corrected_steered: 'Corrected — the running task has your correction.',
+  card_declined: 'Declined. That step is not done.',
+  card_waits: 'One step waits for you: press the button on its card to allow it.',
 };
 
 const AGENT_NAMES: Record<string, string> = { personal: 'Personal', coding: 'Coding', research: 'Research', operations: 'Operations', voice: 'Voice' };

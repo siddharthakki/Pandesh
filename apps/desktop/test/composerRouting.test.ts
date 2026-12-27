@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { routeSendWhileRunning } from '../src/host/composerRouting';
+import { routeSendWhileRunning, wordForCard } from '../src/host/composerRouting';
 
 describe('a message typed while a task works', () => {
   it.each([
@@ -82,4 +82,10 @@ describe('opening a place in the window while a task works', () => {
   ] as const)('real work still waits its turn: %s', (text, expected) => {
     expect(routeSendWhileRunning(text)).toBe(expected);
   });
+});
+
+describe('a word for an open card', () => {
+  it.each(['no', 'No.', 'nein danke', 'nope!', "don't", 'lieber nicht'])('%s declines', (t) => expect(wordForCard(t)).toBe('no'));
+  it.each(['yes', 'Ja!', 'ok', 'go ahead', 'yes please'])('%s approves nothing and points at the card', (t) => expect(wordForCard(t)).toBe('yes'));
+  it.each(['no, put it in the other folder', 'yes but use the green one', 'no idea', 'what does it do?', 'not now, later', ''])('%j goes its own way', (t) => expect(wordForCard(t)).toBeNull());
 });

@@ -1656,6 +1656,7 @@ export function buildRouter(
         if (careLook(ctx.db, request.conversationId, text)) return { status: 200, body: { accepted: false, ownTurn: true, reason: 'This message gets an answer of its own.' } };
         const result = steerPiAttempt(match.params.id, text, { correction });
         if (!result.accepted) return { status: 200, body: result };
+        if (correction) approvals.replaceCardsByWords(ctx.db, match.params.id, request.conversationId, { actor: ctx.actor, clientId: ctx.clientId });
         const said = request.conversationId ? conversations.appendMessage(ctx.db, request.conversationId, { role: 'user', content: text, actor: ctx.actor, clientId: ctx.clientId }) : null;
         // A correction changes what the task is for: the durable task record says so, on the same task identity.
         if (correction) {
