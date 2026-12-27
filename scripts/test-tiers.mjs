@@ -153,6 +153,7 @@ async function tierUnit() {
     selected = impact.files.filter((rel) => !slow.includes(rel)).map((rel) => path.join(repoRoot, rel));
     console.log(`Changed source files: ${changed.length}`);
     console.log(`Directly impacted test files: ${selected.length} (governance surface touched: ${impact.governanceTouched ? 'yes' : 'no'})`);
+    if (impact.wholeTurn.length > 0) console.log(`Of these, tests that run a whole turn: ${impact.wholeTurn.length} (the change is loaded by the engine)`);
     if (slow.length > 0) console.log(`Deferred to the full tier (slow, >10 s each; KARKEDIKHA_INCLUDE_SLOW=1 runs them): ${slow.join(', ')}`);
   }
   const shard = arg('shard', '');

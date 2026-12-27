@@ -98,13 +98,14 @@ jobs:
           node esbuild.core.js
           node apps/desktop/esbuild.mjs
       # The full Core and Desktop suites take ~25 minutes on a hosted runner. CI runs the unit tier only: the tests that import
-      # a file this change touched (scripts/test-tiers.mjs unit). The full sweep, regression and acceptance tiers run locally
+      # a file this change touched, and those that run a whole turn when the engine loads it (scripts/test-tiers.mjs unit). The full sweep, regression and acceptance tiers run locally
       # before a release (npm run test:full, test:regression, test:acceptance).
       - name: Unit tests (tests impacted by this change)
         shell: bash
         run: |
           base="origin/${{ github.base_ref || 'main' }}"
-          if [ "${{ github.event_name }}" = "push" ]; then base="HEAD^"; fi
+          # What a pull request leaves out (scripts/lib/slow-tests.json) runs once it is on main.
+          if [ "${{ github.event_name }}" = "push" ]; then base="HEAD^"; export KARKEDIKHA_INCLUDE_SLOW=1; fi
           node scripts/ci/ollama-tags-stub.mjs &
           node scripts/test-tiers.mjs unit --no-typecheck --shard "${{ matrix.part }}/4" --base "$base"
 

@@ -11,7 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { discoverTestFiles } from '../../scripts/lib/test-impact.mjs';
+import { buildImportGraph, discoverSourceFiles, discoverTestFiles, impactedTestFiles } from '../../scripts/lib/test-impact.mjs';
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 
@@ -29,6 +29,23 @@ function configExcludeGlobs(): string[] {
 
 /** The file names the discovery rules deliberately leave out. */
 const EXCLUDED_NAMES = ['agentPromptLive.test.ts', 'physicalDogfoodAcceptance.test.ts'];
+
+describe('a change deep in the engine reaches the tests that run a whole turn', () => {
+  const importers = buildImportGraph(repoRoot, discoverSourceFiles(repoRoot));
+  const pick = (changed: string[]) => impactedTestFiles(changed, discoverTestFiles(repoRoot), importers, repoRoot, { oneHop: false }).files as string[];
+
+  it('a rule that only the engine loads selects its own test and the whole-turn tests (missed for five builds, 2026-12-27)', () => {
+    const files = pick(['core/runtime/orderOrAnswer.ts']);
+    for (const file of ['core/test/turnStatus.test.ts', 'core/test/folderLook.test.ts', 'core/test/keepsGoing.test.ts']) expect(files).toContain(file);
+  });
+
+  it('a change outside the engine does not', () => { expect(pick(['apps/desktop/src/main.ts'])).not.toContain('core/test/folderLook.test.ts'); });
+
+  it('a changed test, and a test whose helper changed, run too', () => {
+    expect(pick(['core/test/testDiscoveryConsistency.test.ts'])).toContain('core/test/testDiscoveryConsistency.test.ts');
+    expect(pick(['core/test/support/piHarness.ts'])).toContain('core/test/folderLook.test.ts');
+  });
+});
 
 describe('the full sweep and the impacted tier discover the same tests', () => {
   it('covers every test folder the repository owns', () => {
