@@ -60,7 +60,7 @@ export const FINANCE_SKILLS: readonly SkillText[] = [
     minTags: 2, taskClasses: ['general'], requires: { capabilities: ['money_calculator'] },
     body: '1. The idea in one sentence: why should it earn, and who loses? No answer: stop here and say so.\n'
       + '2. Rules without judgement: what, when in, when out, stop, size.\n'
-      + '3. Test on at least five years and 100 trades, with fees and twice the usual slippage, and on a part of the data the rules never saw. Next price only: no rule may use a price it could not know.\n'
+      + '3. Test on at least five years and 100 trades, with fees and twice the usual slippage, and on a part of the data the rules never saw. Next price only: no rule may use a price it could not know. With a CSV of daily prices "strategy_test" does all of this and step 4 and 5 for the usual rules; for another rule write a small program that keeps to the same terms.\n'
       + '4. Compare with simply holding the same thing. Not better after cost and tax: say it plainly.\n'
       + '5. Try the settings around the chosen ones. If only one works, it is luck. Write down EVERY try, also the bad ones: the best of fifty tries proves little.\n'
       + '6. Size with trade_size, one percent at risk or less.\n'
