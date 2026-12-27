@@ -53,6 +53,15 @@ export function amountsWithoutSource(answer: string, given: { tools: string; oth
   if (base.length <= MAX_FOR_PAIRS) for (const a of base) for (const b of base) { steps.add(cents(a + b)); steps.add(cents(Math.abs(a - b))); }
   const onTheWay = [...new Set([...given.tools.matchAll(/(?<![\w.])[\d(][\d\s.+\-*/()×÷−]{4,300}(?=\s*=|")/g)].slice(0, 40).flatMap((m) => stepsOf(m[0])))].slice(0, 80);
   for (const a of onTheWay) { steps.add(cents(a)); for (const b of [...onTheWay, ...(base.length <= MAX_FOR_PAIRS ? base : [])]) { steps.add(cents(a + b)); steps.add(cents(Math.abs(a - b))); } }
+  // At most nine: with twelve amounts one in sixteen random figures was the sum of some of them and got through.
+  // Several of the bills together, a part of what the person named less some of them, a rise by the percentage in the question.
+  const all = [...new Set([...base, ...amountsIn(given.other).flatMap((a) => readings(a.numberText))])];
+  if (all.length <= 9) {
+    let sums = [0]; for (const n of base) sums = [...sums, ...sums.map((s) => s + n)];
+    for (const s of sums) { steps.add(cents(s)); for (const n of all) steps.add(cents(Math.abs(n - s))); }
+  }
+  const percents = [...`${given.other}\n${given.tools}`.matchAll(/(\d{1,3}(?:[.,]\d{1,2})?)\s*(?:%|percent|per cent|prozent)/gi)].map((m) => Number(m[1].replace(',', '.'))).slice(0, 20);
+  for (const a of all.slice(0, MAX_FOR_PAIRS)) for (const p of percents) { steps.add(cents(a * (1 + p / 100))); steps.add(cents(a * (1 - p / 100))); steps.add(cents((a * p) / 100)); steps.add(cents(a / (1 + p / 100))); }
   const small = [...known].map((c) => c / 100).filter((n) => Number.isInteger(n) && n > 1 && n <= 400).slice(0, 200);
   if (base.length <= MAX_FOR_PAIRS) for (const a of base) for (const n of small) { steps.add(cents(a * n)); steps.add(cents(a / n)); steps.add(cents((a * n) / 100)); }
   const out: string[] = [];

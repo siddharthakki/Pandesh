@@ -127,6 +127,11 @@ export function ungroundedValues(text: string, corpus: string): string[] {
     const value = m[0];
     // "29.12.–02.01." are days of a calendar, no decimals: a plan with dates was called unverified (packaged app, 27 Dec 2026).
     if (/^(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])(?:\.(?:19|20)\d\d)?$/.test(value) && (value.split('.').length === 3 || /^\.(?!\d)/.test(text.slice(m.index + value.length)))) continue;
+    const around = text.slice(Math.max(0, m.index - 14), m.index); const next = text.slice(m.index + value.length, m.index + value.length + 14);
+    // "Open 8.30 to 17.15" is the clock.
+    if (/^(?:[01]?\d|2[0-3])\.[0-5]\d$/.test(value) && (/^\s*(?:uhr|a\.?m|p\.?m|o'clock|h\b)/i.test(next) || (/\b(?:open\w*|from|to|till|until|at|von|bis|um|ab)\s*$/i.test(around) && !/^\s*(?:€|\$|£|eur|usd|%|percent|prozent|k[gm]|m\b|cm)/i.test(next) && /\b(?:open\w*|hours?|clos\w*|uhr|öffn\w*|geöffnet|starts?|begins?|beginn\w*)\b/i.test(text.slice(Math.max(0, m.index - 60), m.index + 60))))) continue;
+    // A share of two figures that were read: 346 of 406 is 85.2 percent.
+    if (/^\s*(?:%|percent|per cent|prozent)/i.test(next) && corpusNumbers.length <= 400 && corpusNumbers.some((a) => corpusNumbers.some((b) => b !== 0 && [a / b, (a - b) / b].some((q) => Math.abs(Number((q * 100).toFixed(value.split('.')[1]?.length ?? 0)) - Number(value)) < 1e-9)))) continue;
     if (norm(value).some((v) => new RegExp(`(?<![\\d.])${v.replace(/\./g, '\\.')}(?![\\d])`).test(hay))) continue;
     if (roundsTo(value)) continue;
     out.add(value);

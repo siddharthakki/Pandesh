@@ -22,4 +22,25 @@ describe('amounts in an answer that nobody read, told or calculated', () => {
     expect(amountsWithoutSource('A good bike costs 899 €.', { tools: 'opened the page', other: '' })).toEqual([]);
     expect(missing('```\nprice = 55.55 €\n```')).toEqual([]);
   });
+  it('knows several of the amounts together, what is left of the person\'s own money, and a rise by the percentage in the question', () => {
+    const list = 'Rent 640.00 EUR\nPower 71.30 EUR\nPhone 24.99 EUR\nInsurance 118.40 EUR per quarter';
+    const none = (answer: string, other = '') => amountsWithoutSource(answer, { tools: list, other });
+    expect(none('Rent, power and phone are 736.29 € a month.')).toEqual([]);
+    expect(none('Rent, power and phone are 763.29 € a month.')).toEqual(['763.29 €']);
+    expect(none('You keep 1,263.71 € of your 2,000 €.', 'I earn 2,000 € a month, what is left after rent, power and phone?')).toEqual([]);
+    expect(none('With 3 percent more the rent would be 659.20 €.', 'and if the rent goes up by 3 percent?')).toEqual([]);
+    expect(none('With 3 percent more the rent would be 668.20 €.', 'and if the rent goes up by 3 percent?')).toEqual(['668.20 €']);
+  });
+  it('lets hardly any wrong figure through by chance, however many amounts were read', () => {
+    let seed = 7; const next = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
+    for (const n of [4, 9, 12]) {
+      let through = 0;
+      for (let k = 0; k < 100; k += 1) {
+        const amounts = Array.from({ length: n }, () => (5 + next() * 700).toFixed(2));
+        const wrong = (20 + next() * amounts.reduce((s, x) => s + Number(x), 0)).toFixed(2);
+        if (!amountsWithoutSource(`It costs ${wrong} EUR.`, { tools: amounts.map((x) => `Item ${x} EUR`).join('\n'), other: '' }).length) through += 1;
+      }
+      expect(through, `${n} amounts`).toBeLessThanOrEqual(3);
+    }
+  });
 });
