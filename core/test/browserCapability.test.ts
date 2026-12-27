@@ -45,7 +45,8 @@ describe('host-managed browser capability', () => {
     const adapter = createBrowserCapabilityAdapter({
       browserBin: path.join(root, 'msedge.exe'),
       runner: async (request) => {
-        expect(isInsideWorkspace(root, request.outputDir)).toBe(true);
+        expect(request.outputDir).toBe(browserOutputDir(root));
+        expect(isInsideWorkspace(root, request.outputDir)).toBe(false); // the person's folder stays as it is
         expect(request.relativePath).toBe('index.html');
         expect(request.viewportWidth).toBe(390);
         fs.mkdirSync(request.outputDir, { recursive: true });
@@ -74,7 +75,7 @@ describe('host-managed browser capability', () => {
     expect(result.status).toBe('succeeded');
     expect(result.resultCategory).toBe('browser_inspect_succeeded');
     expect(result.output).toMatch(/Tip/);
-    expect(String(result.normalizedArguments?.screenshotPath ?? screenshotPath)).toContain(path.join('.tmp', 'karkedikha-browser'));
+    expect(String(result.normalizedArguments?.screenshotPath ?? screenshotPath)).toContain('pandesh-pages');
   });
 
   it('reports unavailable when no host browser is pinned or present', () => {

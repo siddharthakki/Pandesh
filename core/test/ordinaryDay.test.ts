@@ -11,6 +11,9 @@ import { requiresWholeFolder } from '../runtime/folderCompleteness';
 import { asksWhatWasSaid, talkedAboutFact } from '../runtime/talkedAbout';
 import { feetInchesFact } from '../shared/feetInches';
 import { ungroundedValues } from '../runtime/outputChecks';
+import { amountsWithoutSource, stepsOf } from '../runtime/amountsInAnswer';
+import { parseNumber, proveClaims } from '../runtime/proofVision';
+import { placeholdersIn } from '../runtime/placeholderContent';
 import { inOneLanguage, slidIntoEnglish, strayScript } from '../runtime/oneLanguage';
 
 let dir: string; let db: CoreDatabase;
@@ -82,5 +85,26 @@ describe('an answer stays in one language', () => {
     expect(r.lines).toBe(2); expect(r.text.split('\n')[5]).toBe(good[0]);
     expect((await inOneLanguage(deps([good[0].replace('5', '8'), good[1]]), ASK, REPLY)).lines).toBe(1);
     expect((await inOneLanguage(deps([good[0]]), ASK, REPLY)).text).toBe(REPLY);
+  });
+});
+
+describe('checks that called right things wrong', () => {
+  it('a value on the way of a calculation was calculated', () => {
+    expect(stepsOf('(420 + 11 * 52 + 60) * 1.19').map((n) => Math.round(n * 100) / 100)).toEqual([572, 992, 1052, 1251.88]);
+    expect(stepsOf('rm -rf (1')).toEqual([]);
+    const tools = 'material 420 EUR, 11 hours at 52 EUR, disposal 60 EUR plus 19 percent\n(420 + 11 * 52 + 60) * 1.19 = 1251.88 (no unit)\nPrice 1,290 EUR';
+    expect(amountsWithoutSource('Net 1,052 €, tax 199.88 €, all in 1,251.88 €.', { tools, other: '' })).toEqual([]);
+    expect(amountsWithoutSource('It costs 1,077.35 €.', { tools, other: '' })).toEqual(['1,077.35 €']);
+  });
+  it('a figure in a line with several numbers is found', () => {
+    expect(parseNumber('Unit 14, 9 square metres')).toBe(14); expect(parseNumber('1 234,50 €')).toBe(1234.5); expect(parseNumber('EUR 1,240.00')).toBe(1240);
+    fs.writeFileSync(path.join(dir, 'lease.txt'), 'LEASE\nUnit 14, 9 square metres. Monthly fee 74.50 EUR, due on the 3rd.\n');
+    const prove = (value: number) => proveClaims(path.join(dir, 'data'), dir, 't', [{ text: 'fee', value, unit: 'EUR', op: 'value', sources: [{ kind: 'line', file: 'lease.txt', line: 2 }] }]).claims[0].status;
+    expect(prove(74.5)).toBe('verified'); expect(prove(75)).toBe('mismatch');
+  });
+  it('a letter keeps the gaps that only the person can fill; a scaffold goes back', () => {
+    const letter = `[Your name]\n[Your address]\n[City]\n\nDear Sir or Madam,\n${'I hereby end the agreement for the storage unit with four weeks notice to the end of the month. '.repeat(3)}\nYours sincerely,\n[Your name]`;
+    expect(placeholdersIn(letter, 'write the cancellation letter')).toEqual([]);
+    expect(placeholdersIn('Dear Sir,\n[insert reason here]\n[Your name]', 'write the cancellation letter')).toEqual(['[insert reason here]', '[Your name]']);
   });
 });

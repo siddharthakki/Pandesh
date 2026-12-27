@@ -10733,11 +10733,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
     // A letter, a message, a translation: one more look at its language (proofread.ts). Only what is shown as text, on a model of this PC.
     // An answer in another language than English made of words alone has the same slips ("mürben, gutThrough zu backenden Boden").
-    if (finalReply && !cloudTarget && !signal?.aborted && !isUnanswered && !agentScope && (draftsAText(ctx.currentMessage ?? requestText, before)
-      || (toolCallsRecorded.every((t) => /^(?:request_tools|memory_\w+|resolve_time)$/.test(t.tool)) && finalReply.length <= 2_500 && !finalReply.includes('```')))) {
+    // Whatever tools ran: an answer about the weather had "thermische基础schicht" in it.
+    if (finalReply && !cloudTarget && !signal?.aborted && !isUnanswered && !agentScope) {
       const one = await inOneLanguage({ baseUrl: this.defaultUrl, model: selectedModel }, ctx.currentMessage ?? requestText, finalReply);
       if (one.lines) { finalReply = one.text; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'answer_language_mended', { lines: one.lines }, actor); }
-      const read = await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, finalReply);
+      const lookedAt = draftsAText(ctx.currentMessage ?? requestText, before) || (finalReply.length <= (toolCallsRecorded.length ? 1_500 : 2_500) && !finalReply.includes('```'));
+      const read = !lookedAt ? { text: finalReply, found: 0, corrected: 0 } : await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, finalReply);
       if (read.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { found: read.found, corrected: read.corrected }, actor);
       finalReply = read.text;
     }

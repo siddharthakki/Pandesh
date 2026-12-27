@@ -37,7 +37,8 @@ const inside = (root: string, p: string): boolean => { const rel = path.relative
 
 /** "1.234,50 €", "EUR 1,240.00", "(12)" -> number; null when the text holds no single number. */
 export function parseNumber(raw: string): number | null {
-  const m = raw.match(/[-(]?\d[\d.,' ]*\d|[-(]?\d/);
+  // "Unit 14, 9 square metres" are two numbers, not 14.9 (packaged app, 27 Dec 2026: a right fee was called a mismatch).
+  const m = raw.match(/[-(]?\d+(?:[.,']\d+|[  ]\d{3}(?!\d))*/);
   if (!m) return null;
   const neg = m[0].startsWith('-') || m[0].startsWith('(');
   let t = m[0].replace(/[-()' ]/g, '');
@@ -48,6 +49,8 @@ export function parseNumber(raw: string): number | null {
   const n = Number(t);
   return Number.isFinite(n) ? (neg ? -n : n) : null;
 }
+
+const numbersIn = (raw: string): number[] => (raw.match(/[-(]?\d+(?:[.,']\d+|[  ]\d{3}(?!\d))*/g) ?? []).map(parseNumber).filter((n): n is number => n !== null);
 
 function parseCsv(text: string): string[][] {
   const rows: string[][] = []; let row: string[] = []; let cell = ''; let q = false;
@@ -135,6 +138,8 @@ export function proveClaims(dataDir: string, root: string, title: string, inputs
     if (problems.length) return { ...base, computed: null, status: 'unreadable' as const, detail: problems.join('; ') };
     const nums = read.map((r) => r.number);
     if (op !== 'count' && nums.some((n) => n === null)) return { ...base, computed: null, status: 'unreadable' as const, detail: `no number in ${read.filter((r) => r.number === null).map((r) => r.display).join(', ')}` };
+    // A line of a contract holds several numbers: the figure stands in it when one of them is the one claimed.
+    if (op === 'value' && read.length === 1 && read[0]!.ref.kind === 'line' && numbersIn(read[0]!.raw).some((n) => Math.abs(n - c.value) <= PROOF_TOLERANCE)) nums[0] = c.value;
     const computed = compute(op, nums as number[]);
     if (computed === null) return { ...base, computed: null, status: 'unreadable' as const, detail: `${op} cannot be computed from ${read.length} value(s)` };
     const ok = Math.abs(computed - c.value) <= PROOF_TOLERANCE;
