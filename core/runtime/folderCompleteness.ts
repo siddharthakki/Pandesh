@@ -31,8 +31,11 @@ export function namesAnotherSource(requestText: string): boolean {
 }
 
 /** The request is about the folder's documents as a set, so every relevant one has to be examined. */
+/** "Which files are in this folder?" asks for the names: they were listed, and then all of them read and compared (packaged app, 27 Dec 2026). */
+const ONLY_NAMES = /^\s*(?:(?:please|can you|could you)\s+)?(?:(?:which|what|how\s+many|list|show(?:\s+me)?)\s+(?:all\s+)?(?:the\s+|my\s+)?(?:files?|documents?|folders?|things?|photos?|pictures?|pdfs?)(?:\s+(?:are|is|do\s+(?:i|we)\s+have|exist))?(?:\s+there)?|what(?:'s|\s+is))\s+(?:in|inside)\s+(?:this|the|my|that)\s+(?:[\w-]+\s+)?folder\s*(?:please)?\s*[?.!]*\s*$/i;
+
 export function requiresWholeFolder(requestText: string): boolean {
-  if (namesAnotherSource(requestText)) return false;
+  if (namesAnotherSource(requestText) || ONLY_NAMES.test(requestText)) return false;
   return FOLDER_SCOPE.test(requestText) && ACROSS_FILES.test(requestText);
 }
 
