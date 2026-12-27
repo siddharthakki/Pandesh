@@ -391,6 +391,73 @@ describe('a restart in the middle', () => {
   }, 240_000);
 });
 
+describe('a restart in the first turn, before it came to any limit', () => {
+  const freshRun = () => new Executor(db, new EventBroadcaster(), { defaultModel: 'fake-model', dataDir: dir, defaultWorkingDirectory: ws });
+  /** Core goes away at this model step of the first turn. */
+  async function cutAt(at: number, inAuto = true, extra?: (step: number) => ScriptedReply | void) {
+    if (inAuto) auto();
+    let cut = false;
+    script = partsScript(6, (step) => {
+      if (step === at && !cut) {
+        cut = true;
+        executor.beginShutdown();
+        void drainAndSettle({ db, executor, graceMs: 0, unwindMs: 4_000, capabilityInFlight: () => false, gmailInFlight: () => 0 }).finally(() => setQuiescing(false));
+      }
+      return extra?.(step);
+    });
+    const job = submit('Write the 6 part files part-01.txt to part-06.txt into this folder.');
+    await executor.execute(job.attemptId);
+    for (let i = 0; i < 100 && executor.activeCount() > 0; i += 1) await new Promise((r) => setTimeout(r, 50));
+    setQuiescing(false);
+    expect(getAttempt(db, job.attemptId).failureReason ?? '').toMatch(/^Interrupted:/);
+    return job;
+  }
+
+  it('it is taken up once by the tick, goes on from where it was, and ends with one report', async () => {
+    const job = await cutAt(35);
+    expect(roundsOf(job.requestId)).toHaveLength(1);
+    expect(allParts(6)).toBe(false);
+    const run = freshRun();
+    expect(run.keepGoingTick()).toHaveLength(1);
+    expect(run.keepGoingTick()).toEqual([]);
+    await settled(run, job.requestId);
+    expect(roundsOf(job.requestId)).toHaveLength(2);
+    expect(allParts(6)).toBe(true);
+    expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM tool_invocations WHERE toolName = 'write_file' AND status = 'succeeded'")!.n).toBe(6);
+    expect(jobEnd(job.requestId)).toEqual([expect.objectContaining({ cause: 'finished', rounds: 2 })]);
+    const before = tableCounts();
+    for (let i = 0; i < 300; i += 1) { expect(run.keepGoingTick()).toEqual([]); expect(freshRun().keepGoingTick()).toEqual([]); }
+    expect(tableCounts()).toBe(before);
+  }, 240_000);
+
+  it('it is left alone outside an Auto folder', async () => {
+    const job = await cutAt(6, false); // at work, and before the first step that needs a card
+    const before = tableCounts();
+    for (let i = 0; i < 50; i += 1) expect(freshRun().keepGoingTick()).toEqual([]);
+    expect(tableCounts()).toBe(before);
+    expect(roundsOf(job.requestId)).toHaveLength(1);
+  }, 240_000);
+
+  it('a turn that had done nothing yet stays as it was', async () => {
+    const job = await cutAt(1);
+    db.run("UPDATE tool_invocations SET status = 'failed' WHERE attemptId = ?", [job.attemptId]);
+    expect(freshRun().keepGoingTick()).toEqual([]);
+    expect(roundsOf(job.requestId)).toHaveLength(1);
+  }, 240_000);
+
+  it('a job whose hours are over, or that the person wrote after, is not taken up', async () => {
+    const job = await cutAt(35);
+    const createdAt = getAttempt(db, job.attemptId).createdAt;
+    db.run('UPDATE attempts SET createdAt = ? WHERE id = ?', [new Date(Date.now() - JOB_MAX_MS - 1_000).toISOString(), job.attemptId]);
+    expect(roundsLeftBehind(db)).toEqual([]);
+    db.run('UPDATE attempts SET createdAt = ? WHERE id = ?', [createdAt, job.attemptId]);
+    expect(roundsLeftBehind(db)).toHaveLength(1);
+    const again = submit('Leave the files, tell me the time.', { conversationId: job.conversationId });
+    db.run('UPDATE requests SET createdAt = ? WHERE id = ?', [new Date(Date.now() + 1_000).toISOString(), again.requestId]);
+    expect(roundsLeftBehind(db)).toEqual([]);
+  }, 240_000);
+});
+
 /** One round up to the limit, and Core stops before it decides about the next one: the state between two rounds. */
 async function endedBetweenRounds() {
   auto();
