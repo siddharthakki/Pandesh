@@ -245,6 +245,30 @@ export interface TotalCorrection { stated: string; computed: string; items: stri
  * the total is left as it is.
  */
 const HEADING = /^\s*(?:#{1,6}\s|\*\*|__)|:\s*$/;
+/** A table with one amount per line and one total at its end. Any other line for a sum, a price per piece or a cell with more in it: none of its business. */
+function correctTable(lines: string[], from: number, to: number): TotalCorrection[] {
+  const cells = (l: string) => l.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+  const rows = lines.slice(from, to).map((l, k) => ({ at: from + k, cells: cells(l) }));
+  if (rows.length < 5 || !/^[\s:|-]+$/.test(lines[from + 1])) return [];
+  const head = rows[0].cells; const body = rows.slice(2, -1); const last = rows[rows.length - 1];
+  const isSum = (r: { cells: string[] }) => TOTAL_LINE.test(r.cells.join(' ')) || /\bsubtotal|zwischensumme\b/i.test(r.cells.join(' '));
+  if (!isSum(last) || NOT_A_SUM.test(last.cells.join(' ')) || body.some((r) => isSum(r) || NOT_A_SUM.test(r.cells.join(' ')) || r.cells.length !== head.length) || last.cells.length !== head.length) return [];
+  const out: TotalCorrection[] = [];
+  head.forEach((name, c) => {
+    if (NOT_A_SUM.test(name) || /\b(?:unit|piece|stück|einzel\w*|qty|quantity|menge)\b/i.test(name)) return;
+    const only = (cell: string): ParsedAmount | null => { const t = cell.replace(/[*_`]/g, ''); const a = amountsIn(t); return a.length === 1 && t.replace(a[0].raw, '').trim() === '' ? a[0] : null; };
+    const parts = body.map((r) => only(r.cells[c])); const stated = only(last.cells[c]);
+    if (!stated || parts.length < 2 || parts.some((p) => !p || p.currency !== stated.currency)) return;
+    const sum = parts.reduce((acc, p) => add(acc, p!.value), { n: 0n, d: 1n } as Rational); const diff = sub(sum, stated.value);
+    // Rounded lines may be a few cents off.
+    if (Math.abs(Number(toDecimal(diff))) <= 0.01 * parts.length) return;
+    const fixed = stated.raw.replace(stated.numberText, formatLike(sum, stated.numberText));
+    lines[last.at] = lines[last.at].replace(new RegExp(`${stated.raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!.*${stated.raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`), fixed);
+    out.push({ stated: stated.raw, computed: fixed, items: parts.map((p) => p!.raw) });
+  });
+  return out;
+}
+
 const plain = (line: string) => line.replace(/\*\*|__|`/g, '');
 export function checkStatedTotals(reply: string): { text: string; corrections: TotalCorrection[] } {
   const lines = reply.split('\n');
@@ -252,11 +276,15 @@ export function checkStatedTotals(reply: string): { text: string; corrections: T
   let inFence = false;
   let run: Array<{ amount: ParsedAmount }> = [];
   let sinceRun = 0; let unclear = false; let otherParts = false;
-  const drop = () => { if (run.length || unclear) otherParts = true; run = []; unclear = false; };
+  // The sums of the lists above that had no total of their own; null once something stood there that cannot be placed.
+  let parts: Rational[] | null = []; let doubt: string | null = null;
+  const total = (of: typeof run) => of.reduce((acc, r) => add(acc, r.amount.value), { n: 0n, d: 1n } as Rational);
+  const drop = () => { if (run.length || unclear) otherParts = true; if (unclear) parts = null; else if (run.length) parts?.push(total(run)); run = []; unclear = false; };
+  for (let i = 0; i < lines.length; i += 1) if (/^\s*\|/.test(lines[i])) { let end = i; while (end < lines.length && /^\s*\|/.test(lines[end])) end += 1; corrections.push(...correctTable(lines, i, end)); i = end; }
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     if (/^\s*```/.test(line)) { inFence = !inFence; drop(); continue; }
-    if (inFence || /^\s*\|/.test(line)) { drop(); if (/\d/.test(line)) otherParts = true; continue; }
+    if (inFence || /^\s*\|/.test(line)) { drop(); if (/\d/.test(line)) { otherParts = true; parts = null; } continue; }
     const amounts = amountsIn(line);
     const isTotal = TOTAL_LINE.test(line) && !NOT_A_SUM.test(line);
     if (isTotal && amounts.length === 1 && !NOT_A_PART.test(plain(line).replace(LIST_ITEM, '')) && run.length >= 2 && !unclear && !otherParts && sinceRun <= 2) {
@@ -275,6 +303,12 @@ export function checkStatedTotals(reply: string): { text: string; corrections: T
       run = []; unclear = false;
       continue;
     }
+    // One total under several lists: it may stand for all of them or for the last ones. When it is none of these, it is said, not changed.
+    if (isTotal && amounts.length === 1 && otherParts && parts?.length && run.length && !unclear && sinceRun <= 2 && !NOT_A_PART.test(plain(line).replace(LIST_ITEM, '')) && run.every((r) => r.amount.currency === amounts[0].currency)) {
+      const sums: Rational[] = []; let sum = total(run); sums.push(sum); for (const p of [...parts].reverse()) { sum = add(sum, p); sums.push(sum); }
+      if (!sums.some((s) => sub(s, amounts[0].value).n === 0n)) doubt = `the lists above add up to ${amounts[0].raw.replace(amounts[0].numberText, formatLike(sum, amounts[0].numberText))}, not ${amounts[0].raw}`;
+      run = []; parts = null; continue;
+    }
     if (LIST_ITEM.test(line)) {
       // A list that starts after other text is a new one.
       if (sinceRun > 0) drop();
@@ -284,13 +318,13 @@ export function checkStatedTotals(reply: string): { text: string; corrections: T
       else if (amounts.length || /\d/.test(text)) unclear = true;
       continue;
     }
-    if (HEADING.test(line) && amounts.length) otherParts = true;
+    if (HEADING.test(line) && amounts.length) { otherParts = true; parts = null; }
     if ((run.length || unclear) && line.trim()) {
       sinceRun += 1;
       if (sinceRun > 2) drop();
     }
   }
-  if (!corrections.length) return { text: reply, corrections };
+  if (!corrections.length) return { text: doubt ? `${reply.trimEnd()}\n\n**Checked by Pandesh:** ${doubt}.` : reply, corrections };
   const note = corrections.map((c) => `the reply stated ${c.stated}, but ${c.items.join(' + ')} = ${c.computed}`).join('; ');
   return { text: `${lines.join('\n').trimEnd()}\n\n**Corrected by Pandesh:** ${note} (added up exactly by Pandesh, not by the model).`, corrections };
 }
