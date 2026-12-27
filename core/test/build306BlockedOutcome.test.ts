@@ -110,3 +110,12 @@ describe('a sentence in a tool result is not a missing file (Build 334 run, T6)'
     expect(requestedInputsNotFound(request, [read] as never, extractToolResultText)).toEqual(['wc.test.mjs']);
   });
 });
+
+describe('a file the request itself calls missing', () => {
+  const calls = [{ tool: 'read_file', status: 'failed', args: { filePath: 'letters/dora.txt' }, result: { content: [{ type: 'text', text: 'File does not exist: letters/dora.txt' }] } }, { tool: 'write_file', status: 'completed', args: { filePath: 'overview.md' }, result: {} }];
+  const text = (r: unknown) => String((r as { content?: Array<{ text: string }> })?.content?.[0]?.text ?? '');
+  it('is no input that was not found; one it wants used still is', () => {
+    expect(requestedInputsNotFound('Write overview.md with one line per letter. Include a line that dora.txt was requested but does not exist in the letters folder.', calls, text)).toEqual([]);
+    expect(requestedInputsNotFound('Summarise letters/dora.txt in overview.md. The other letters do not exist yet.', calls, text)).toEqual(['dora.txt']);
+  });
+});

@@ -41,6 +41,18 @@ export function timesFor(order: string): number[] {
   // It mostly turns out a little longer than ordered; the last look is after the end.
   return evenly(Math.max(...lengths) * 1.2);
 }
+/** Script errors of a page while it was looked at: each once, how often, and where. */
+export class ScriptErrors {
+  private readonly seen = new Map<string, { times: number; where: string }>();
+  add(p: Record<string, unknown>): void {
+    const d = p.exceptionDetails as { exception?: { description?: string; value?: unknown }; text?: string; lineNumber?: number; url?: string; stackTrace?: { callFrames?: Array<{ functionName?: string; lineNumber?: number; url?: string }> } } | undefined;
+    const what = String(d?.exception?.description?.split('\n')[0] ?? d?.exception?.value ?? d?.text ?? 'unknown error').replace(/\s+/g, ' ').slice(0, 180); const frames = d?.stackTrace?.callFrames ?? []; const top = frames.find((f) => /\.html?(?:[?#]|$)/i.test(f.url ?? '')) ?? frames[0]; /* the line of the page, not that of the library it called */ const line = top?.lineNumber ?? d?.lineNumber;
+    const was = this.seen.get(what); if (was) { was.times += 1; return; }
+    if (this.seen.size < 4) this.seen.set(what, { times: 1, where: typeof line === 'number' ? ` (line ${line + 1}${top?.functionName ? `, in ${top.functionName}` : ''})` : '' });
+  }
+  /** A picture does not show them: a sushi bar in 3D looked lovely and threw the same error 556 times, and what came after that line never ran. */
+  lines(): string[] { return [...this.seen].map(([what, e]) => `the script stops with an error${e.times > 1 ? ` again and again (${e.times} times)` : ''}: ${what}${e.where}. What stands after that line does not run`); }
+}
 const MAX_CLICKS = 40;
 const WALK_MS = 25_000;
 const GAP = 8;
@@ -79,6 +91,7 @@ async function shot(cdp: CdpSession, sessionId: string): Promise<Buffer> {
 export async function momentsOf(input: { workspaceRoot: string; relativePath: string; signal?: AbortSignal; browserBin?: string | null; times?: readonly number[] }): Promise<Moment[]> {
   const browserBin = input.browserBin ?? resolveHostBrowserBin(); if (!browserBin) return [];
   const root = path.resolve(input.workspaceRoot);
+  const errors = new ScriptErrors();
   return withInspectedPage({ workspaceRoot: root, relativePath: input.relativePath, outputDir: browserOutputDir(root), browserBin, viewportWidth: 1280, viewportHeight: 800 } as never, input.signal, async (cdp, sessionId) => {
     const moments: Moment[] = []; const covered: Array<{ when: string; covers: Cover[] }> = []; let passed = 0; let slow = false;
     const look = async (): Promise<Screen> => (await evaluate(cdp, sessionId, SCREEN).catch(() => null) as Screen | null) ?? { text: '', buttons: [] };
@@ -110,11 +123,12 @@ export async function momentsOf(input: { workspaceRoot: string; relativePath: st
       if (known.has(screenKey(here.text))) continue;
       known.add(screenKey(here.text)); await sleep(500); await keep(`after pressing "${name}"`, here.text);
     }
-    const behind = coverLines(covered); if (behind.length) moments[0].hidden = [...(moments[0].hidden ?? []), ...behind];
+    const behind = coverLines(covered); const broken = errors.lines(); if (moments[0] && broken.length + behind.length) moments[0].hidden = [...broken, ...(moments[0].hidden ?? []), ...behind];
     return moments;
   }, async (cdp, sessionId) => {
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: PAGE_GUARD }, sessionId);
     await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: SCENE_HOOK }, sessionId);
+    cdp.on('Runtime.exceptionThrown', (p, sid) => { if (sid === sessionId) errors.add(p); });
     // Nothing leaves the PC: only the page and its own files are loaded.
     cdp.on('Fetch.requestPaused', (p, sid) => {
       if (sid !== sessionId) return;

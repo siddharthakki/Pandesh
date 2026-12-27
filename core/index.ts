@@ -66,6 +66,7 @@ import type { CoreDatabase } from './db/connection';
 import { LocalAutonomySecurityKernel } from './security/kernel';
 import { GovernedCapabilityRegistry, createWorkspaceCapabilityAdapter } from './runtime/governedCapability';
 import { createGithubCapabilityAdapter, type GithubCommandExecutor } from './runtime/githubCapability';
+import { readPublicPage } from './runtime/publicPage';
 import { createResearchCapabilityAdapter } from './runtime/researchCapability';
 import { createMemoryCapabilityAdapter } from './runtime/memoryCapability';
 import { createBrowserCapabilityAdapter } from './runtime/browserCapability';
@@ -381,7 +382,7 @@ function buildConnectorRegistry(dataDir: string, db: CoreDatabase): Map<Connecto
 }
 
 function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: Map<ConnectorId, ConnectorAdapter>, scout: IntelligenceScout, broadcaster?: EventBroadcaster): GovernedCapabilityRegistry {
-  const research = createResearchCapabilityAdapter();
+  const research = createResearchCapabilityAdapter({ readPage: (url) => readPublicPage(url) });
   const githubRepository = process.env.KARKEDIKHA_GITHUB_REPOSITORY;
   const github = githubRepository
     ? createGithubCapabilityAdapter({ repository: githubRepository, cwd: dataDir, executor: testGithubExecutorOverride() })

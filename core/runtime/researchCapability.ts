@@ -238,7 +238,8 @@ function createResearchCapabilityAdapterInternal(options: ResearchCapabilityOpti
       if (call.name !== 'governed_research') return { status: 'failed', exitCode: null, output: `unknown research tool '${call.name}'`, resultCategory: 'research_invalid_arguments' };
       const query = String(call.arguments.query ?? '').trim();
       if (!query) return { status: 'failed', exitCode: null, output: 'governed_research requires a non-empty query', resultCategory: 'research_invalid_arguments' };
-      return run(query);
+      // `sent` is set by Core (piAgentEngine), never by the model: the addresses in the person's message.
+      return run(query, Array.isArray(call.arguments.sent) ? call.arguments.sent.map(String).slice(0, 2) : []);
     },
   };
   return { adapter, run };

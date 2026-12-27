@@ -79,5 +79,7 @@ export function requestedInputsNotFound(
       if (!foundLater) missing.add(base);
     }
   });
-  return [...missing];
+  // "Note that dora.txt was requested but does not exist": who writes so knows it, and the overview that said exactly this was called not done.
+  const saidMissing = (base: string) => new RegExp(`${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'\`]?(?:\\s+(?!for\\b|that\\b|which\\b|with\\b|für\\b|das\\b|die\\b|der\\b)[\\p{L}']+){0,5}?\\s+(?:do(?:es)?(?: not|n't) exist|(?:is|was)(?: not|n't) (?:there|in|found)|(?:is|was) missing|could not be found|gibt es nicht|existiert nicht|fehlt)`, 'iu').test(asked);
+  return [...missing].filter((base) => !saidMissing(base));
 }
