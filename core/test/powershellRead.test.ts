@@ -16,6 +16,9 @@ describe('a PowerShell look into the folder', () => {
     "Get-Content a.txt | Select-String 'total'",
     "if (Test-Path index.md) { Get-Content index.md } else { 'not there' }",
     "(Get-ChildItem)[0].Name",
+    "$c=Get-ChildItem 'D:\\work\\shop\\code' -Name; $c.Count; $c[0..2]; $c[-3..-1]; Get-Content ('D:\\work\\shop\\code\\'+$c[134]) -TotalCount 40",
+    "$f='D:\\work\\shop\\code'; $c=Get-ChildItem $f -Name; $c[129..132] | ForEach-Object { '===== '+$_; Get-Content (Join-Path $f $_) }",
+    "$code=Get-ChildItem code -File | Sort-Object Name | ForEach-Object Name; $cards=Get-ChildItem cards -File | ForEach-Object { $_.Name -replace '\\.md$','' }; $missing=$code | Where-Object { $cards -notcontains $_ }; Write-Output ('missing: '+$missing.Count); $missing | Select-Object -First 10",
     "Select-String -Path 'D:\\work\\shop\\code\\01*.tsx','D:\\work\\shop\\code\\01*.ts' -Pattern '^export' | ForEach-Object { $_.Filename + ':' + $_.Line } | Out-String -Width 300",
     "Get-ChildItem | Where-Object { $_.Name -match '\\.tsx?$' -and $_.Name -notlike '..*' }",
     "$f='D:\\work\\shop\\code'; foreach($n in '015-Revenue.tsx','016-RoutineGrants.tsx'){ '===== '+$n; Get-Content (Join-Path $f $n) }",
@@ -30,7 +33,7 @@ describe('a PowerShell look into the folder', () => {
 
   it.each([
     "Get-Content 'C:\\Users\\x\\secret.txt'", 'Get-Content ..\\other\\a.txt', "Get-ChildItem 'D:\\work'", "Get-ChildItem 'D:\\work\\shop2'", 'Get-Content \\\\server\\share\\a.txt', 'Get-Content -Path:C:\\x.txt', 'Get-Content D:x.txt', "Get-Content (Join-Path 'D:\\' 'x')", "Get-Content ('.' + '.\\x')", "$a='.'; $b='.\\x'; Get-Content $a$b", "$a='.'; Get-Content \\\"$a.\\x\\\"", "$a='.'; $b='.\\x'; $c=$a+$b; Get-Content $c",
-    "Import-Csv list.csv | ForEach-Object { Get-Content $_.file }", 'Get-Content list.txt | Get-ChildItem', '$rows = Get-Content list.txt; Get-ChildItem $rows', 'foreach ($f in Get-Content list.txt) { Get-Content $f }', "Get-Content ('{0}{0}/x' -f '.')", "Write-Output ('..'+'x') | Get-ChildItem", 'Get-Content .env', 'Get-Content FileSystem::C:\\x', 'Get-Content ~\\x', "$r='C:\\x'; Get-Content $r\\a.txt", "Select-String -Pattern 'x' -Path 'C:\\x\\a.txt'", "Select-String 'x' 'C:\\x\\a.txt'", "foreach($n in '..\\a.txt'){ Get-Content (Join-Path 'x' $n) }",
+    "Import-Csv list.csv | ForEach-Object { Get-Content $_.file }", 'Get-Content list.txt | Get-ChildItem', '$rows = Get-Content list.txt; Get-ChildItem $rows', 'foreach ($f in Get-Content list.txt) { Get-Content $f }', "Get-Content ('{0}{0}/x' -f '.')", "Write-Output ('..'+'x') | Get-ChildItem", 'Get-Content .env', 'Get-Content FileSystem::C:\\x', 'Get-Content ~\\x', "$r='C:\\x'; Get-Content $r\\a.txt", "Select-String -Pattern 'x' -Path 'C:\\x\\a.txt'", "$c='x'; Get-Content ('C:\\'+$c)", "('C:\\'+'x') | Get-ChildItem", "$p='C:\\'+'x'; Get-Content $p", "$p='env:'+''; Get-ChildItem $p", "('C:\\'+'x') | ForEach-Object { Get-Content $_ }", "foreach($p in 'C:\\'+'x'){ Get-Content $p }", "$c='.\\x'; Get-Content ('.'+$c)", "$c='x'; Get-Content ('a\\'+$c+'\\..\\..\\y')", "$c=Get-Content list.txt; Get-Content ('a\\'+$c[0])", "$c='x'; Get-Content ('\\'+$c)", "$c = 'a' -replace 'a','..'; Get-Content (Join-Path b $c)", "Get-Content list.txt | ForEach-Object { Get-Content ('a\\'+$_) }", "Select-String 'x' 'C:\\x\\a.txt'", "foreach($n in '..\\a.txt'){ Get-Content (Join-Path 'x' $n) }",
   ])('leaves the folder, or may: %s', (s) => { expect(reads(s)).toBe(false); });
 
   it('only the plain form of the call counts', () => {
