@@ -6,7 +6,9 @@
  * So its reading is the text. Where OCR has other figures, that is said, because a model can also imagine what it cannot read. Without a
  * model that sees, OCR stays what it was; without OCR on the PC, the model alone is enough.
  */
-import type { ImageInspector } from './localVisionInspector';
+import { getActiveEngineConfig, isNonOllamaLocalRef, parseLocalModelRef } from './inference/engineRegistry';
+import { createLocalVisionInspector, isLoopbackUrl, type ImageInspector } from './localVisionInspector';
+import { activeModel } from './modelAwareness';
 
 export const isPicture = (file: string): boolean => /\.(?:png|jpe?g|webp|bmp|gif)$/i.test(file);
 
@@ -18,6 +20,23 @@ export async function readWithEyes(look: ImageInspector, file: string, signal?: 
   if (!seen?.ok) return null;
   const text = seen.text.replace(/^```\w*\n|\n```$/g, '').trim();
   return !text || /^\W*no text\W*$/i.test(text) ? null : text;
+}
+
+/**
+ * Eyes for work outside a chat (a letter photographed with the phone): only when the model of the last chat is in memory right now. A picture
+ * that comes in is no reason to load a model of 20 GB; then OCR reads it, and it can be read again later.
+ */
+export async function eyesIfLoaded(deps: { active?: typeof activeModel; fetchFn?: typeof fetch; engineUrl?: (id: string) => string | null } = {}): Promise<ImageInspector | null> {
+  const active = (deps.active ?? activeModel)();
+  if (!active || active.kind !== 'local' || !isNonOllamaLocalRef(active.name)) return null;
+  const { engine, model } = parseLocalModelRef(active.name);
+  const base = (deps.engineUrl ?? ((id: string) => getActiveEngineConfig().entries.find((e) => e.id === id)?.baseUrl ?? null))(engine)?.replace(/\/+$/, '').replace(/\/v1$/, '');
+  if (!base || !isLoopbackUrl(base)) return null;
+  try {
+    const r = await (deps.fetchFn ?? fetch)(`${base}/running`, { signal: AbortSignal.timeout(1_500) });
+    const running = (await r.json()) as { running?: Array<{ model?: string; state?: string }> };
+    return r.ok && running.running?.some((m) => m.model === model && m.state === 'ready') ? createLocalVisionInspector({ active: () => active, ...(deps.engineUrl ? { engineUrl: deps.engineUrl } : {}), ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}), timeoutMs: 60_000 }) : null;
+  } catch { return null; }
 }
 
 const figures = (t: string): string[] => [...new Set((t.match(/\d[\d.,:]*/g) ?? []).map((n) => n.replace(/[.,:]+$/, '')))];

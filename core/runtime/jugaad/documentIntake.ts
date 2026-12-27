@@ -16,6 +16,8 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../../db/connection';
+import type { ImageInspector } from '../localVisionInspector';
+import { isPicture, readWithEyes, twoReadings } from '../pictureReading';
 import { extractPdfTextLayer, hasPdfMagic, ocrFile, resolveOcrTools, type OcrTools } from '../documentOcr';
 import { detectFileType, mergeDetections } from '../kandev/bridgeCoreServices';
 import { runMagika } from '../kandev/magikaEngine';
@@ -42,6 +44,8 @@ export interface IntakeResult {
 
 export interface IntakeOptions {
   signal?: AbortSignal; ocrTools?: OcrTools; magikaExe?: string | null; source?: 'phone' | 'host'; displayName?: string;
+  /** The eyes of a local model that is in memory anyway (pictureReading.ts); without it OCR alone reads a photo. */
+  look?: ImageInspector | null;
 }
 
 function sha256File(file: string): string {
@@ -104,8 +108,13 @@ async function analyzeFile(real: string, opts: IntakeOptions, steps: IntakeStep[
       if (ocr) { text = ocr.sections.map(s => s.text).join('\n\n'); textSource = text.trim() ? 'ocr' : 'none'; }
     }
   } else if (IMAGE_MIME.test(type.mime)) {
-    const ocr = await timed('text', 'tesseract', () => ocrFile(real, { tools, signal: opts.signal }));
-    if (ocr) { text = ocr.sections.map(s => s.text).join('\n\n'); textSource = text.trim() ? 'ocr' : 'none'; }
+    const look = opts.look;
+    const [ocr, eyes] = await Promise.all([
+      timed('text', 'tesseract', () => ocrFile(real, { tools, signal: opts.signal })),
+      look && isPicture(real) ? timed('text', 'local-model', () => readWithEyes(look, real, opts.signal)) : null,
+    ]);
+    if (eyes) { text = twoReadings(eyes, ocr?.sections.map(s => s.text).join('\n') ?? null).sections.map(s => s.text).join('\n\n'); textSource = 'ocr'; }
+    else if (ocr) { text = ocr.sections.map(s => s.text).join('\n\n'); textSource = text.trim() ? 'ocr' : 'none'; }
   } else if (type.mime.startsWith('text/') || type.mime === 'application/json' || type.mime === 'application/xml' || TEXT_EXT.has(path.extname(real).toLowerCase())) {
     // Fields are parsed from the whole text (a total sits at the END of a long statement); only the search index is capped.
     // A statement longer than that is read as its beginning and its END, so a total or a due date at the bottom is never cut off.
@@ -173,7 +182,7 @@ function diffFields(before: Record<string, unknown>, after: Record<string, unkno
  * The result replaces the document's CURRENT text and fields; every run, including this one, stays in the history with a field-by-field diff.
  * A run that loses the text the previous run had (for example an OCR that failed this time) is recorded but does not replace it.
  */
-export async function reprocessDocument(db: CoreDatabase, dataDir: string, householdId: string, documentId: string, ctx: { by: string; reason?: string | null; signal?: AbortSignal; ocrTools?: OcrTools; magikaExe?: string | null }): Promise<ReprocessResult> {
+export async function reprocessDocument(db: CoreDatabase, dataDir: string, householdId: string, documentId: string, ctx: { by: string; reason?: string | null; signal?: AbortSignal; ocrTools?: OcrTools; magikaExe?: string | null; look?: ImageInspector | null }): Promise<ReprocessResult> {
   const dirs = householdDirs(dataDir, householdId);
   const index = openHouseholdIndex(dataDir, householdId);
   const doc = getDocument(index, documentId);
@@ -183,7 +192,7 @@ export async function reprocessDocument(db: CoreDatabase, dataDir: string, house
   if (sha256File(original) !== doc.sha256) throw new Error('the original file no longer matches the hash it was accepted with; nothing was changed');
 
   const steps: IntakeStep[] = [];
-  const a = await analyzeFile(original, { signal: ctx.signal, ocrTools: ctx.ocrTools, magikaExe: ctx.magikaExe }, steps);
+  const a = await analyzeFile(original, { signal: ctx.signal, look: ctx.look, ocrTools: ctx.ocrTools, magikaExe: ctx.magikaExe }, steps);
   const newFields: Record<string, unknown> = a.receipt ? { ...a.receipt } : {};
   const changes = diffFields(doc.fields, newFields);
   const typeChanged = a.typeLabel !== doc.typeLabel || a.mime !== doc.mime;
