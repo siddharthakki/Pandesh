@@ -69,6 +69,8 @@ import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
 import { draftsAText } from './draftText';
 import { proofread } from './proofread';
+import { inOneLanguage } from './oneLanguage';
+import { ACADEMY_ROUTINE } from './academyRoutine';
 import { talkedAboutFact } from './talkedAbout';
 import { feetInchesFact } from '../shared/feetInches';
 import { lastingWishOf, mayHoldLater } from './lastingWish';
@@ -3573,7 +3575,7 @@ export class PiAgentEngine implements EngineAdapter {
                   dependsOn: { type: 'array', items: { type: 'string' } },
                   acceptanceChecks: {
                     type: 'array',
-                    description: 'Independent checks KarkeDikha runs on the worker\'s result; the worker never sees or edits them. Write them from the criteria, NOT from what the worker produced. Prefer kind "examples" for a pure function: {kind:"examples", name, module:"src/x.js" (relative path), export:"fnName", cases:[{args:[...], expected:...}]}. Cover edge cases (empty input, repeated whitespace, tabs/newlines, punctuation, boundaries). Without any check the story ends in "worker completed, awaiting human review". Other kinds: {kind:"script", name, sourceFile:"<absolute path of a prepared file under the trusted-checks folder the user names>"} (pass the path exactly; never paste or invent script text), and {kind:"device", name, instructions} for a step only a person can verify on a physical device (the story then shows "awaiting device verification" until the user confirms).',
+                    description: 'Independent checks Pandesh runs on the worker\'s result; the worker never sees or edits them. Write them from the criteria, NOT from what the worker produced. Prefer kind "examples" for a pure function: {kind:"examples", name, module:"src/x.js" (relative path), export:"fnName", cases:[{args:[...], expected:...}]}. Cover edge cases (empty input, repeated whitespace, tabs/newlines, punctuation, boundaries). Without any check the story ends in "worker completed, awaiting human review". Other kinds: {kind:"script", name, sourceFile:"<absolute path of a prepared file under the trusted-checks folder the user names>"} (pass the path exactly; never paste or invent script text), and {kind:"device", name, instructions} for a step only a person can verify on a physical device (the story then shows "awaiting device verification" until the user confirms).',
                     items: { type: 'object' },
                   },
                 },
@@ -3617,7 +3619,7 @@ export class PiAgentEngine implements EngineAdapter {
               }
             }
             const dispatched = await dispatchDevStories(db, new KandevClient(), { projectId, storyIds, conversationId: conversationId || null });
-            return { content: [{ type: 'text', text: dispatched.length ? `Dispatched ${dispatched.length} stories (KarkeDikha posts progress and a final report into this chat by itself; the user can watch them in Tasks): ${JSON.stringify(dispatched)}` : 'Nothing to dispatch: no ready stories in that project.' }], details: dispatched };
+            return { content: [{ type: 'text', text: dispatched.length ? `Dispatched ${dispatched.length} stories (Pandesh posts progress and a final report into this chat by itself; the user can watch them in Tasks): ${JSON.stringify(dispatched)}` : 'Nothing to dispatch: no ready stories in that project.' }], details: dispatched };
           } catch (err: any) { return { content: [{ type: 'text', text: `NOT started: ${err.message}` }], isError: true }; }
         },
       },
@@ -3641,7 +3643,7 @@ export class PiAgentEngine implements EngineAdapter {
         execute: async (_id: string, args: any) => {
           try {
             await approveDevStoryReview(db, new KandevClient(), String(args.storyId), 'Approved from chat.');
-            return { content: [{ type: 'text', text: 'Approved; KarkeDikha re-checked and is integrating it (see the chat report).' }] };
+            return { content: [{ type: 'text', text: 'Approved; Pandesh re-checked and is integrating it (see the chat report).' }] };
           } catch (err: any) { return { content: [{ type: 'text', text: `NOT approved: ${err.message}` }], isError: true }; }
         },
       },
@@ -3665,7 +3667,7 @@ export class PiAgentEngine implements EngineAdapter {
         execute: async (_id: string, args: any) => {
           try {
             await retryDevStory(db, new KandevClient(), String(args.storyId), args.note ? String(args.note) : undefined);
-            return { content: [{ type: 'text', text: 'Resumed; KarkeDikha will verify its next finished turn.' }] };
+            return { content: [{ type: 'text', text: 'Resumed; Pandesh will verify its next finished turn.' }] };
           } catch (err: any) { return { content: [{ type: 'text', text: `NOT resumed: ${err.message}` }], isError: true }; }
         },
       },
@@ -3737,7 +3739,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'create_note',
         label: 'create_note',
-        description: 'Save a note in KarkeDikha.',
+        description: 'Save a note in Pandesh.',
         parameters: { type: 'object', properties: { title: { type: 'string' }, body: { type: 'string' } }, required: ['body'] },
         execute: async (_id: string, args: any) => {
           // The same secret refusal as Core's own note and memory writes, so a model-made note is covered too (Build 240).
@@ -4568,7 +4570,8 @@ export class PiAgentEngine implements EngineAdapter {
         description: 'List active scheduled tasks with their next run time.',
         parameters: { type: 'object', properties: {} },
         execute: async () => {
-          const list = listScheduledTasks(db);
+          // Pandesh's own upkeep at night is none of the person's appointments ("what have i got coming up?", packaged app, 27 Dec 2026).
+          const list = listScheduledTasks(db).filter((t) => t.routine !== ACADEMY_ROUTINE);
           const waiting = waitingRunLines(db, formatLocal);
           return { content: [{ type: 'text', text: list.length || waiting.length ? [...list.map((t) => `- ${t.title} — ${(t.scope as { trigger?: Parameters<typeof describeTrigger>[0] } | null)?.trigger ? `${describeTrigger((t.scope as { trigger: Parameters<typeof describeTrigger>[0] }).trigger)}, ` : ''}${describeSchedule(t)}, next ${formatLocal(t.nextRunAt)}${t.lastRunAt ? `, last ran ${formatLocal(t.lastRunAt)}` : ''} [${t.id}]`), ...waiting].join('\n') : 'No scheduled tasks.' }] };
         },
@@ -7907,7 +7910,7 @@ ${availableToolNames.has('update_plan') ? `- 3 or more distinct steps: call 'upd
       console.warn('[piAgentEngine] permission prompt section unavailable:', err);
     }
 
-    const simpleSystemPrompt = `You are Pandesh, the personal AI assistant for KarkeDikha (KKD). Assistant Name: Pandesh. Active model: ${engineModel} via ${runtimeProvider}. Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${engineModel}' via ${runtimeProvider}. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.\n\n${CARE_FIRST_RULE}`;
+    const simpleSystemPrompt = `You are Pandesh, a person's own AI assistant. Pandesh is your name, not theirs. Active model: ${engineModel} via ${runtimeProvider}. Running on ${process.platform}. Current local time: ${new Date().toLocaleString('en-GB', { timeZone: localTimeZone, weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' })} in time zone ${localTimeZone}. Answer only the user's most recent message; never repeat or re-deliver an earlier answer unless asked. Answer simple conversational questions directly and concisely. When asked what model you are running or what model is active, state that you are running on '${engineModel}' via ${runtimeProvider}. Pandesh never sends anything to a cloud model on its own; the user can pick a cloud model from the model menu, and is asked before any private data would leave this PC. If asked to use a cloud model (GPT, Claude, Gemini), say that, answer locally meanwhile, and never claim cloud models are impossible. If the user asks you to perform an action, search emails or files, or access tools, offer to do so directly. Never expose secrets or perform destructive actions.\n\n${CARE_FIRST_RULE}`;
 
     // Build 310 (lean context): each rule block below is emitted only when the tool it governs is offered in this call, so a
     // chat turn does not pay for rules about tools it does not have (and the model is not told to call tools it cannot see).
@@ -7955,7 +7958,7 @@ ${[...authorizedSearchRoots].some((r) => r !== selectedWorkspace) ? `- Task-Auth
 `
       : '';
 
-    let systemPrompt = simpleInteractive ? simpleSystemPrompt : `You are Pandesh, the personal AI assistant for KarkeDikha (KKD).
+    let systemPrompt = simpleInteractive ? simpleSystemPrompt : `You are Pandesh, a person's own AI assistant.
 Pandesh is your name, not the user's.
 Where you run: ${cloudTarget ? `Pandesh and its tools run on the user's own PC, inside the Pandesh desktop app; the model that writes your answers runs at ${cloudTarget.label}, a cloud provider the user picked for this chat.` : "on the user's own PC, inside the Pandesh desktop app, with a local model. You are not a cloud or remote service; never say you are."}
 Running on: ${process.platform}. TIME: the current local time, time zone and reference days are in the Pandesh state block at the start of the user's newest message. Interpret every time the user mentions in that zone. NEVER calculate dates or weekdays yourself: call 'resolve_time' for any relative expression (tomorrow, next Friday, in 8 days, 3pm on Thursday) and use its date/time/iso verbatim.
@@ -10732,6 +10735,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // An answer in another language than English made of words alone has the same slips ("mürben, gutThrough zu backenden Boden").
     if (finalReply && !cloudTarget && !signal?.aborted && !isUnanswered && !agentScope && (draftsAText(ctx.currentMessage ?? requestText, before)
       || (toolCallsRecorded.every((t) => /^(?:request_tools|memory_\w+|resolve_time)$/.test(t.tool)) && finalReply.length <= 2_500 && !finalReply.includes('```')))) {
+      const one = await inOneLanguage({ baseUrl: this.defaultUrl, model: selectedModel }, ctx.currentMessage ?? requestText, finalReply);
+      if (one.lines) { finalReply = one.text; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'answer_language_mended', { lines: one.lines }, actor); }
       const read = await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, finalReply);
       if (read.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { found: read.found, corrected: read.corrected }, actor);
       finalReply = read.text;

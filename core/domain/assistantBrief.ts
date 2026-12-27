@@ -203,7 +203,7 @@ export function buildAssistantHomeItems(db: CoreDatabase, options: AssistantBrie
         .join(' · '),
       state: 'pending',
       at: approval.requestedAt,
-      source: source('core_approval', 'KarkeDikha approval', approval.id, checkedAt),
+      source: source('core_approval', 'Pandesh approval', approval.id, checkedAt),
       actions: [
         { kind: 'resolve_approval', label: 'Approve', approvalId: approval.id, attemptId: approval.attemptId, conversationId: ctx.conversationId ?? undefined },
         { kind: 'resolve_approval', label: 'Reject', approvalId: approval.id, attemptId: approval.attemptId, conversationId: ctx.conversationId ?? undefined },
@@ -293,7 +293,7 @@ function brokenTaskItem(
     detail: `${briefTitle(task.title)} — ${reason} (${describeAge(at, nowMs)})`,
     state: interrupted ? 'interrupted' : 'failed',
     at,
-    source: source('core_attempt', 'KarkeDikha task', task.attemptId, checkedAt),
+    source: source('core_attempt', 'Pandesh task', task.attemptId, checkedAt),
     actions,
   };
 }
@@ -308,7 +308,7 @@ function runningTaskItem(task: TaskOverviewRow, checkedAt: string, nowMs: number
     detail: `${briefTitle(task.title)} — ${task.activity} (${describeAge(at, nowMs)})`,
     state: 'running',
     at,
-    source: source('core_attempt', 'KarkeDikha task', task.attemptId, checkedAt),
+    source: source('core_attempt', 'Pandesh task', task.attemptId, checkedAt),
     actions: [
       ...conversationActions(task.conversationId),
       ...(task.cancellable ? [{ kind: 'stop_task' as const, label: 'Stop', attemptId: task.attemptId }] : []),
@@ -337,7 +337,7 @@ function completedTaskItem(db: CoreDatabase, task: TaskOverviewRow, checkedAt: s
     detail: `${briefTitle(task.title)} — ${resultText} (${describeAge(at, nowMs)})`,
     state: 'completed',
     at,
-    source: source('core_attempt', 'KarkeDikha task', task.attemptId, checkedAt),
+    source: source('core_attempt', 'Pandesh task', task.attemptId, checkedAt),
     actions,
   };
 }
@@ -390,7 +390,7 @@ export function buildAssistantTodaySections(db: CoreDatabase, options: Assistant
       detail: `${item.title || item.instruction}`,
       state: item.status === 'confirming' ? 'awaiting confirmation' : 'queued',
       at: item.createdAt,
-      source: source('core_attempt', 'KarkeDikha queue', item.id, checkedAt),
+      source: source('core_attempt', 'Pandesh queue', item.id, checkedAt),
       actions: [],
     });
   }
@@ -413,7 +413,7 @@ export function buildAssistantTodaySections(db: CoreDatabase, options: Assistant
           .join(' · '),
         state: 'pending',
         at: approval.requestedAt,
-        source: source('core_approval', 'KarkeDikha approval', approval.id, checkedAt),
+        source: source('core_approval', 'Pandesh approval', approval.id, checkedAt),
         actions: [
           { kind: 'resolve_approval', label: 'Approve', approvalId: approval.id, attemptId: approval.attemptId, conversationId: ctx.conversationId ?? undefined },
           { kind: 'resolve_approval', label: 'Reject', approvalId: approval.id, attemptId: approval.attemptId, conversationId: ctx.conversationId ?? undefined },
@@ -460,7 +460,7 @@ export function buildAssistantTodaySections(db: CoreDatabase, options: Assistant
       detail: `Runs ${schedule.dailyTime} (${schedule.timezone}) · next ${describeTimeUntil(schedule.nextRunAt, nowMs)}`,
       state: schedule.enabled ? 'scheduled' : 'disabled',
       at: schedule.nextRunAt,
-      source: source('core_schedule', 'KarkeDikha schedule', schedule.id, checkedAt),
+      source: source('core_schedule', 'Pandesh schedule', schedule.id, checkedAt),
       actions: [],
     });
   }
@@ -479,7 +479,7 @@ export function buildAssistantTodaySections(db: CoreDatabase, options: Assistant
       detail: `${briefTitle(task.title)} (${describeAge(at, nowMs)})`,
       state: 'completed',
       at,
-      source: source('core_attempt', 'KarkeDikha task', task.attemptId, checkedAt),
+      source: source('core_attempt', 'Pandesh task', task.attemptId, checkedAt),
       actions: conversationActions(task.conversationId),
     });
   }
@@ -495,7 +495,7 @@ export function buildAssistantTodaySections(db: CoreDatabase, options: Assistant
       detail: 'Approve or reject them from Home — nothing proceeds until you decide.',
       state: 'suggested',
       at: checkedAt,
-      source: source('core_approval', 'KarkeDikha approvals', null, checkedAt),
+      source: source('core_approval', 'Pandesh approvals', null, checkedAt),
       actions: [{ kind: 'refresh_brief', label: 'Refresh' }],
     });
   }
@@ -508,7 +508,7 @@ export function buildAssistantTodaySections(db: CoreDatabase, options: Assistant
       detail: 'Their worker stopped. Stop them to settle them, or open the task to see what it reached.',
       state: 'suggested',
       at: checkedAt,
-      source: source('core_attempt', 'KarkeDikha tasks', null, checkedAt),
+      source: source('core_attempt', 'Pandesh tasks', null, checkedAt),
       actions: [{ kind: 'refresh_brief', label: 'Refresh' }],
     });
   }
@@ -526,7 +526,7 @@ export function buildAssistantTodaySections(db: CoreDatabase, options: Assistant
       detail: `Oldest ${compactAge(oldest, nowMs)}${searches ? `; ${searches} read-only folder search permission${searches === 1 ? '' : 's'}` : ''}. None was approved, rejected or expired — Review them when convenient.`,
       state: 'stale',
       at: staleApprovals[0].requestedAt,
-      source: source('core_approval', 'KarkeDikha approvals', staleApprovals[0].id, checkedAt),
+      source: source('core_approval', 'Pandesh approvals', staleApprovals[0].id, checkedAt),
       actions: [
         ...conversationActions(approvalContext(db, staleApprovals[0]).conversationId).map((a) => ({ ...a, label: 'Review oldest' })),
         { kind: 'refresh_brief', label: 'Refresh' },
@@ -564,7 +564,7 @@ function reminderItem(reminder: EverydayReminderView, checkedAt: string, nowMs: 
     detail: reminder.overdueExplanation ?? `Due ${describeAge(reminder.dueAt, nowMs)}`,
     state: reminder.overdue ? 'overdue' : 'scheduled',
     at: reminder.dueAt,
-    source: source('core_reminder', 'KarkeDikha reminder', reminder.id, checkedAt),
+    source: source('core_reminder', 'Pandesh reminder', reminder.id, checkedAt),
     actions: [],
   };
 }
