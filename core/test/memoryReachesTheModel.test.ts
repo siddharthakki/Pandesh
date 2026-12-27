@@ -51,6 +51,13 @@ describe('memory reaches the model', () => {
     for (const ask of ['compare a train and a bus for a 300 km trip', 'What is 12 percent of 250?', 'list the files here']) expect(shown(ask), ask).toBe('');
     expect(shown('milo comes for dinner', false)).not.toContain('walnuts');
   });
+  it('what the person cannot eat goes along quietly, since no list knows every dish; how they want things goes along too', () => {
+    save(db, 'my brother Milo is allergic to walnuts'); save(db, 'Cannot eat mushrooms.', 'mushrooms'); save(db, 'Always wants distances in miles.', 'distances');
+    const text = shown('any idea for a quick risotto?');
+    expect(text).toMatch(/- distances: Always wants distances in miles\.\n- only for food, drink or medicine[^\n]*Cannot eat mushrooms/);
+    expect(text).not.toMatch(/walnuts|KEEP TO THIS/);
+    expect(shown('any idea for a quick risotto?', false)).toBe('');
+  });
   it('two facts in one breath are two saved facts, and that is not "partly done"', async () => {
     let real = createMemoryCapabilityAdapter({ db });
     const memory = new Proxy({} as typeof real, { get: (_t, p) => { const v = (real as unknown as Record<PropertyKey, unknown>)[p]; return typeof v === 'function' ? v.bind(real) : v; } });

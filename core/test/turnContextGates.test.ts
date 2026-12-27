@@ -61,8 +61,14 @@ describe('E7: standing instructions', () => {
   } as PersonalFact);
 
   it(`keeps at most ${STANDING_MAX}, newest first, and ignores ordinary facts`, () => {
-    const facts = [f('a'), { ...f('lives in Ulm'), subject: 'home', predicate: 'location' }, f('b'), f('c'), f('d')];
-    expect(pickStandingInstructions(facts).map((x) => x.value)).toEqual(['a', 'b', 'c']);
+    const facts = [f('a'), { ...f('lives in Ulm'), subject: 'home', predicate: 'location' }, ...'bcdefghij'.split('').map((v) => f(v))];
+    expect(pickStandingInstructions(facts).map((x) => x.value).join('')).toBe('abcdefgh');
+    expect(pickStandingInstructions([...facts, f('Recipes for two people')], new Set(['recipes'])).map((x) => x.value).join('')).toBe('Recipes for two peopleabcdefg');
+  });
+  it('a wish is one whatever it was called; a goal, a fact about health and a plain fact are not', () => {
+    const w = (subject: string, predicate: string, value: string) => ({ ...f(value), subject, predicate });
+    expect(pickStandingInstructions([w('distance units', 'fact', 'Always wants distances in miles'), w('Briefe', 'fact', 'möchte Briefe ohne Betreff')])).toHaveLength(2);
+    expect(pickStandingInstructions([w('goal', 'goal', 'wants to run a marathon'), w('nuts', 'allergy', 'allergic to nuts, never give any'), w('bike', 'owns', 'has a red bike')])).toEqual([]);
   });
   it('when two contradict, only the newer one is used', () => {
     const older = f('Answer in German.');
@@ -70,9 +76,15 @@ describe('E7: standing instructions', () => {
     const olderMarked = { ...older, conflict: `conflicts with "Answer in English." (${newer.id})` };
     expect(pickStandingInstructions([newer, olderMarked]).map((x) => x.value)).toEqual(['Answer in English.']);
   });
-  it('stays within about 120 tokens, but the newest is kept whatever its length', () => {
-    const long = f('x'.repeat(600));
-    expect(pickStandingInstructions([long, f('short')]).map((x) => x.value.length)).toEqual([600]);
-    expect(pickStandingInstructions([f('y'.repeat(300)), f('z'.repeat(300))])).toHaveLength(1);
+  it('two wishes about different things both stay, also when an older version noted them as a contradiction', () => {
+    const older = f('When translating, add a pronunciation hint in brackets.');
+    const newer = f('Keep answers short, one sentence for facts.', { conflict: `conflicts with "x" (${older.id})` });
+    const marked = { ...older, conflict: `conflicts with "y" (${newer.id})` };
+    expect(pickStandingInstructions([newer, marked])).toHaveLength(2);
+  });
+  it('stays within about 250 tokens, but the newest is kept whatever its length', () => {
+    const long = f('x'.repeat(1_200));
+    expect(pickStandingInstructions([long, f('short')]).map((x) => x.value.length)).toEqual([1_200]);
+    expect(pickStandingInstructions([f('y'.repeat(600)), f('z'.repeat(600))])).toHaveLength(1);
   });
 });

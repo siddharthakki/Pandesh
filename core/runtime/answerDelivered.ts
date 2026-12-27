@@ -73,7 +73,7 @@ export interface AnswerCheckDeps {
  * exactly the window the loaded model has (/api/ps context_length), and is skipped when that is unknown or the model is
  * not loaded. null = no answer.
  */
-export async function askLoadedModel(deps: AnswerCheckDeps, messages: Array<{ role: 'system' | 'user'; content: string }>): Promise<string | null> {
+export async function askLoadedModel(deps: AnswerCheckDeps, messages: Array<{ role: 'system' | 'user'; content: string }>, how: { maxTokens?: number; format?: object } = {}): Promise<string | null> {
   const root = deps.baseUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
   const doFetch = deps.fetchImpl ?? fetch;
   const controller = new AbortController();
@@ -99,7 +99,8 @@ export async function askLoadedModel(deps: AnswerCheckDeps, messages: Array<{ ro
         messages,
         stream: false,
         think: false,
-        options: { temperature: 0, num_predict: 8, ...(numCtx ? { num_ctx: numCtx } : {}) },
+        ...(how.format ? { format: how.format } : {}),
+        options: { temperature: 0, num_predict: how.maxTokens ?? 8, ...(numCtx ? { num_ctx: numCtx } : {}) },
       }),
     });
     if (!res.ok) return null;

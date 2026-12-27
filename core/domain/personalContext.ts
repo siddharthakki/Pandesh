@@ -22,7 +22,7 @@
  *   - A specialist agent and any non-local model receive none of this.
  */
 import type { CoreDatabase } from '../db/connection';
-import { listMemoryContradictions, listMemoryEvidence } from './memory';
+import { aboutTheSame, listMemoryContradictions, listMemoryEvidence } from './memory';
 import { allTasks, formatTask, type TaskView } from './personalTasks';
 import type { MemoryFactRecord } from '../shared/wireTypes';
 
@@ -65,21 +65,23 @@ const IDENTITY_PREDICATE = /\b(?:name|home|lives?|live in|city|location|language
 /** How the user wants to be worked with ("don't overengineer it"): an ongoing instruction, shown on every turn, not only on personal ones. */
 const STANDING_PREDICATE = /\b(?:working[ _-]?style|standing[ _-]?instruction)\b/i;
 /** Build 320 (W3 E7): standing instructions travel with every turn, so they are kept short: at most this many ... */
-export const STANDING_MAX = 3;
-/** ... and about 120 tokens of text in all (the first one is always kept, whatever its length). */
-export const STANDING_MAX_CHARS = 480;
+export const STANDING_MAX = 8;
+/** ... and about 250 tokens of text in all (the first one is always kept, whatever its length). Three were too few: "distances in miles" was
+ *  stored, and the next chat answered in kilometres (27 Dec 2026). */
+export const STANDING_MAX_CHARS = 1_000;
 
 /**
  * The standing instructions shown with a turn. `facts` come newest first (userFacts orders by createdAt DESC). When two
- * contradict each other, only the newer one is used: the older one is skipped, not shown next to it. Then the newest
- * STANDING_MAX are kept, within STANDING_MAX_CHARS.
+ * contradict each other, only the newer one is used: the older one is skipped, not shown next to it. Then the ones that share a
+ * word with the message, then the newest, STANDING_MAX in all, within STANDING_MAX_CHARS.
  */
-export function pickStandingInstructions(facts: readonly PersonalFact[]): PersonalFact[] {
+export function pickStandingInstructions(facts: readonly PersonalFact[], said: ReadonlySet<string> = new Set()): PersonalFact[] {
   const kept: PersonalFact[] = [];
   let chars = 0;
-  for (const f of facts) {
-    if (!STANDING_PREDICATE.test(`${f.subject} ${f.predicate}`)) continue;
-    if (f.conflict && kept.some((k) => f.conflict!.includes(`(${k.id})`))) continue;
+  const fits = (f: PersonalFact) => wordsOf(`${f.subject} ${f.value}`).some((w) => w.length > 3 && said.has(w));
+  for (const f of [...facts.filter(fits), ...facts.filter((x) => !fits(x))]) {
+    if (!isStanding(f)) continue;
+    if (f.conflict && kept.some((k) => f.conflict!.includes(`(${k.id})`) && aboutTheSame(k.value, f.value))) continue;
     if (kept.length >= STANDING_MAX) break;
     if (kept.length && chars + f.value.length > STANDING_MAX_CHARS) break;
     kept.push(f);
@@ -87,6 +89,11 @@ export function pickStandingInstructions(facts: readonly PersonalFact[]): Person
   }
   return kept;
 }
+
+/** ('preference or fact' is the name every fact gets when nobody named one.) A standing instruction by name, or a wish worded as one ("always wants distances in miles"), whatever the model called it. What concerns health has its own rule. */
+const WORDED_AS_WISH = /(?<!\p{L})(?:prefer\p{L}*|always|never|wants?|dislikes?|hates?|immer|nie|niemals|möchte|lieber|bevorzugt?|mag)(?!\p{L})/iu;
+export const isStanding = (f: Pick<PersonalFact, 'subject' | 'predicate' | 'value'>): boolean => STANDING_PREDICATE.test(`${f.subject} ${f.predicate}`)
+  || (WORDED_AS_WISH.test(`${f.predicate.replace(/preference[ _]or[ _]fact/i, '')} ${f.value}`) && f.value.length <= 240 && !GOAL_PREDICATE.test(`${f.subject} ${f.predicate}`) && !CARE_FACT.test(`${f.predicate} ${f.value}`));
 
 const HIGH_IMPORTANCE = /\b(?:top|highest|most important|number one|#1|critical|urgent|main|high)\b/i;
 
@@ -356,6 +363,7 @@ const PLANNING_WORDS = /\b(?:priorit\w*|focus|today|tomorrow|this week|next week
 const PERSONAL_WORDS = /\b(?:i|i'm|i've|my|me|mine|myself|we|our|us|ich|mich|mir|mein\w*|wir|uns|unser\w*)\b/i;
 /** What must not be got wrong about a person: it is shown whenever food or that person comes up, whatever the wording. */
 const CARE_FACT = /\b(?:allerg\w*|intoleran\w*|unverträglich\w*|c(?:o)?eliac|zöliakie|anaphyla\w*|diabet\w*|epilep\w*|asthma\w*|pregnan\w*|schwanger\w*|vegetaria?n\w*|vegetarier\w*|vegan\w*|halal|kosher|koscher|gluten\w*|la[ck]tose\w*|medication|medicine|medikament\w*|(?:does not|doesn't|cannot|can't|must not|mustn't|never) (?:eat|drink|take)s?|(?:isst|trinkt|verträgt) (?:kein\w*|nicht))\b/i;
+const SOMEBODY_ELSE = /(?<!\p{L})(?:brother|sister|mother|father|mum|mom|dad|parents?|son|daughter|child|kids?|wife|husband|partner|friend|guests?|colleague|neighbou?r|bruder|schwester|mutter|vater|mama|papa|eltern|sohn|tochter|kind(?:er)?|frau|mann|freund\p{L}*|gäste|kolleg\p{L}*|nachbar\p{L}*)(?!\p{L})/iu;
 const FOOD_OR_MEDICINE = /\b(?:eat\w*|food\w*|dinner|lunch|breakfast|brunch|supper|meals?|desserts?|snacks?|recipes?|cook\w*|bak(?:e|ing)|cakes?|cookies?|menus?|restaurants?|cafe|catering|barbecue|bbq|picnic|groceries|drinks?|chocolates?|sweets|candy|ingredients?|medicines?|medication|tablets?|pills?|painkillers?|essen|abendessen|mittagessen|frühstück\w*|kuchen|rezept\w*|koch\w*|back(?:e|en)|nachtisch|speise\w*|getränk\w*|süßigkeit\w*|medikament\w*|tabletten?)\b/i;
 const CARE_RULE = 'KEEP TO THIS WITHOUT BEING ASKED: the facts marked (!) concern health or what someone may eat. Whatever you suggest must be safe for them, close relatives included (with an allergy to one nut, no nut of any kind). Say in one short clause that you kept to it.';
 const wordsOf = (t: string): string[] => t.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -376,6 +384,9 @@ export interface PersonalContextResult { section: string; facts: number; dated: 
  * notice (no personal content). Relevance-gated: facts are chosen by overlap with the message (plus a few stable
  * identity facts when the message is personal), and the deadline/goal lines appear only for planning-type messages.
  */
+/** "cost tables: sorted by date, with a total": the kind of thing it is about, when the subject names one. */
+const standingLine = (f: PersonalFact): string => (/^(?:working[ _-]?style|standing[ _-]?instruction|preferences?)$/i.test(f.subject.trim()) ? `- ${f.value}` : `- ${f.subject}: ${f.value}`);
+
 export function buildPersonalContextSection(db: CoreDatabase, opts: PersonalContextOptions): PersonalContextResult {
   const empty = { section: '', facts: 0, dated: 0, withheld: false, chars: 0 };
   if (opts.agentId && opts.agentId !== 'chief') return empty;
@@ -384,18 +395,21 @@ export function buildPersonalContextSection(db: CoreDatabase, opts: PersonalCont
   const personal = PERSONAL_WORDS.test(msg) || planning;
   let state: PersonalState;
   try { state = collectPersonalState(db, { now: opts.now }); } catch { return empty; }
-  const standing = pickStandingInstructions(state.facts);
-  // A standing instruction that was not picked (an older, contradicted or surplus one) is not shown as an ordinary fact either.
-  const otherFacts = state.facts.filter((f) => !STANDING_PREDICATE.test(`${f.subject} ${f.predicate}`));
   const said = new Set(wordsOf(msg).filter((w) => w.length > 2 && !STOP.has(w)));
+  const standing = pickStandingInstructions(state.facts, said);
+  // A standing instruction that was not picked (an older, contradicted or surplus one) is not shown as an ordinary fact either.
+  const otherFacts = state.facts.filter((f) => !isStanding(f));
   const names = (f: PersonalFact) => `${f.subject} ${f.value}`.match(/(?<=[\p{Ll},:"] ?"?)\p{Lu}\p{Ll}{2,}/gu) ?? [];
   const care = new Set(otherFacts.filter((f) => CARE_FACT.test(`${f.predicate} ${f.value}`) && (FOOD_OR_MEDICINE.test(msg) || names(f).some((n) => said.has(n.toLowerCase())))));
   // A message without "I" or "my" may still be about something remembered ("milo comes for dinner on sunday").
   const touched = personal ? [] : otherFacts.filter((f) => !care.has(f) && (names(f).some((n) => said.has(n.toLowerCase())) || wordsOf(f.value).filter((w) => w.length > 3 && !STOP.has(w) && said.has(w)).length >= 2)).slice(0, 5);
   if (!personal && !care.size && !touched.length) {
-    if (!standing.length || !opts.localModel) return empty;
-    const section = `HOW THE USER WANTS TO BE WORKED WITH (standing instructions, keep following them in every reply):\n${standing.map((f) => `- ${f.value}`).join('\n')}`;
-    return { section, facts: standing.length, dated: 0, withheld: false, chars: section.length };
+    // What someone may not eat matters for "any idea for a quick risotto?" too, and no list knows every dish: it goes along quietly.
+    // Only what the person cannot have themselves: the allergy of somebody else comes with that person or with food by name, as above.
+    const quiet = otherFacts.filter((f) => CARE_FACT.test(`${f.predicate} ${f.value}`) && !/\p{Ll} \p{Lu}\p{Ll}{2,} (?:is|has|cannot|can't|ist|hat|darf)\b/u.test(`x ${f.value}`) && !SOMEBODY_ELSE.test(`${f.subject} ${f.value}`)).slice(0, 5);
+    if ((!standing.length && !quiet.length) || !opts.localModel) return empty;
+    const section = `HOW THE USER WANTS TO BE WORKED WITH (standing instructions; keep to each one wherever it fits what is asked now, without saying so, and leave the others unmentioned):\n${[...standing.map(standingLine), ...quiet.map((f) => `- only for food, drink or medicine, there without fail: ${f.subject}: ${f.value}`)].join('\n')}`;
+    return { section, facts: standing.length + quiet.length, dated: 0, withheld: false, chars: section.length };
   }
   const hasAnything = state.facts.length || state.dated.length || state.goals.length || state.pandeshFailed.length || state.pendingApprovals.length;
   if (!hasAnything) return empty;

@@ -68,6 +68,8 @@ import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
 import { draftsAText } from './draftText';
+import { proofread } from './proofread';
+import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
@@ -9388,6 +9390,23 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       }
     }
 
+    // How the person wants something in general, said in passing or promised by the reply, and nothing stored (lastingWish.ts). Only while
+    // the person has learning switched on: then the same tool stores it without a card, and refuses what it always refuses.
+    if (!cloudTarget && !signal?.aborted && ctx.memory && finalReply.trim() && (!agentScope || agentScope.agentId === 'chief') && conversationId
+      && !toolCallsRecorded.some((t) => /^(?:memory_(?!recall)|create_reminder|schedule_|create_automation|create_commitment)/.test(t.tool))
+      && getMemoryLearningPolicy(db).enabled && !looksLikeSecret(ctx.currentMessage ?? requestText) && mayHoldLater(ctx.currentMessage ?? requestText, finalReply)) {
+      const earlier = String(db.get<{ content: string }>("SELECT content FROM conversation_messages WHERE conversationId = ? AND role = 'user' ORDER BY rowid DESC LIMIT 1 OFFSET 1", [conversationId])?.content ?? '');
+      const wish = await lastingWishOf({ baseUrl: this.defaultUrl, model: selectedModel }, ctx.currentMessage ?? requestText, earlier);
+      if (wish) {
+        try {
+          const stored = await runMemoryTool('memory_remember', { memoryType: 'user', scopeType: 'user', scopeId: 'user_profile', subject: wish.about, predicate: 'standing_instruction', value: wish.rule, sensitivity: 'internal' });
+          const savedOk = !stored.isError && /"memoryId"\s*:\s*"[^"]+"/.test(stored.content?.[0]?.text ?? '');
+          if (savedOk) toolCallsRecorded.push({ tool: 'memory_remember', status: 'completed', result: stored });
+          safeRecordRuntimeEvent(db, broadcaster, attemptId, 'lasting_wish', { stored: savedOk }, actor);
+        } catch { /* nothing was stored; a promise of the reply is then judged like any other */ }
+      }
+    }
+
     // Verified completion A6: "Remember that my dentist is Dr Rao." answered with only a memory_recall and "I'll remember
     // that" stored nothing. An explicit save request whose turn only looked things up gets Core's own write; its result is
     // appended to the reply. Any acting call (a note written, a write attempted or declined) rules it out: nothing is
@@ -9942,7 +9961,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       stopped: () => Boolean(signal?.aborted) || isUnanswered || toolCallAsTextRefused || Boolean(planNeverStarted) || (drawnHere && firstVersionMs !== null && Boolean(finalReply.trim()) && Date.now() - startTime - turnTiming.permissionWaitMs > improveUntil(firstVersionMs) + 30_000),
       // Build 318: a short answer without any tool may only acknowledge the message. The loaded model judges it, in any language.
       lastLook: async (now) => {
-        if (!answerCheckApplies({ requestKind, toolCalls: toolCallsRecorded.length, reply: finalReply, cloud: Boolean(cloudTarget || otherEngine), aborted: Boolean(signal?.aborted) })) return null;
+        // After a wish was stored the reply is easily only about the storing ("saved; the draft above is as you want it") and the changed text is missing.
+        const onlyRemembered = toolCallsRecorded.length > 0 && toolCallsRecorded.every((t) => /^(?:memory_\w+|request_tools)$/.test(t.tool)) && !isMemorySaveIntent(requestText) && Boolean(previousAnswer(db, conversationId));
+        if (!answerCheckApplies({ requestKind: onlyRemembered ? 'answer' : requestKind, toolCalls: onlyRemembered ? 0 : toolCallsRecorded.length, reply: finalReply, cloud: Boolean(cloudTarget || (otherEngine && !onlyRemembered)), aborted: Boolean(signal?.aborted) })) return null;
         const verdict = await checkAnswerDelivered({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, now.reply, previousAnswer(db, conversationId));
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'answer_delivered_check', { verdict: verdict ?? 'unknown' }, actor);
         return verdict === 'acknowledges' ? { id: 'not_done', reason: 'acknowledged_without_answer', say: ANSWER_CONTINUATION_PROMPT } : null;
@@ -10696,6 +10717,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     });
     // Build 262: a looping sentence is kept once in the stored reply.
     if (finalReply) finalReply = collapseRepeatedSentences(finalReply);
+    // A letter, a message, a translation: one more look at its language (proofread.ts). Only what is shown as text, on a model of this PC.
+    if (finalReply && !cloudTarget && !signal?.aborted && !isUnanswered && !agentScope && draftsAText(ctx.currentMessage ?? requestText, before)) {
+      const read = await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, finalReply);
+      if (read.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { found: read.found, corrected: read.corrected }, actor);
+      finalReply = read.text;
+    }
     // P0: the first line may not claim success the ledger does not support (T12: "successfully built… all tests passed"
     // on a failed turn).
     // What Pandesh found on the page or in the file belongs to the answer. How the turn went is stored beside it, in the receipt.
