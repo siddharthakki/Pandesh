@@ -13,6 +13,7 @@ import type { CoreDatabase } from '../db/connection';
 import { getAttempt } from '../domain/attempts';
 import { getAttemptContext } from '../domain/attemptContext';
 import { getRequest } from '../domain/requests';
+import { changesForModel, saidWhileRunning, type RequestChange } from '../domain/requestChanges';
 import { listEntriesForAttempt, type JournalEntry } from '../domain/toolJournal';
 import { getTurnReceipt } from './turnReceipt';
 import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
@@ -33,6 +34,8 @@ export interface HandoverFailure { what: string; times: number; why: string; sto
 
 export interface HandoverFacts {
   goal: string;
+  /** What the person said while it ran: it belongs to the goal. */
+  changes: RequestChange[];
   folder: string | null;
   rounds: number;
   modelSteps: number;
@@ -243,6 +246,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
   const modelSteps = chain.reduce((sum, id) => sum + (db.get<{ n: number }>("SELECT COUNT(*) AS n FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'model_call'", [id])?.n ?? 0), 0);
   return {
     goal: String(request.currentMessage ?? ''),
+    changes: saidWhileRunning(db, chain),
     folder,
     rounds: chain.length,
     modelSteps,
@@ -327,6 +331,7 @@ export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions)
     ? `HANDOVER (written by Pandesh Core from its own records, not by a model). This job reached the limit of one working round, or a restart cut it off, so it goes on here in a fresh context${options.round ? `: round ${options.round}${options.maxRounds ? ` of at most ${options.maxRounds}` : ''}` : ''}. So far: ${f.rounds} round${f.rounds === 1 ? '' : 's'}, ${f.modelSteps} model steps, ${f.toolCalls} tool calls.`
     : `HANDOVER (written by Pandesh Core from its own records, not by a model). The person asks to go on with the job below, which stopped unfinished after ${f.modelSteps} model steps and ${f.toolCalls} tool calls.`);
   lines.push(`GOAL, in the person's own words:\n${one(f.goal, 1_200)}`);
+  if (f.changes.length) lines.push(clampTo(changesForModel(f.changes), 2_000));
   if (f.decisions.length) lines.push(`DECISIONS AND LIMITS OF THE PERSON:\n- ${decisionLines(f.decisions).join('\n- ')}\n- Every permission is as before: nothing wider. What needed a card still needs its card.`);
   const proven = provenLines(f, 30);
   lines.push(proven.length ? `DONE AND PROVEN (do not do it again):\n${proven.join('\n')}` : 'DONE AND PROVEN: nothing yet. No file was written and no check passed.');

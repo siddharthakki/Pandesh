@@ -1648,15 +1648,15 @@ export function buildRouter(
         if (isTerminalAttemptStatus(attempt.status)) {
           return { status: 200, body: { accepted: false, reason: 'That task has already finished.' } };
         }
+        // Stop was pressed and the run is winding down: what is written now would go into a run that nobody hears any more.
+        if (attempt.cancelRequestedAt) return { status: 200, body: { accepted: false, reason: 'That task is being stopped.' } };
         const correction = body.correction === true;
         const request = requests.getRequest(ctx.db, attempt.requestId);
         // The person before the question (careTurn.ts): such a message is never fed into a running task. The caller sends it as a turn of its own.
         if (careLook(ctx.db, request.conversationId, text)) return { status: 200, body: { accepted: false, ownTurn: true, reason: 'This message gets an answer of its own.' } };
         const result = steerPiAttempt(match.params.id, text, { correction });
         if (!result.accepted) return { status: 200, body: result };
-        if (request.conversationId) {
-          conversations.appendMessage(ctx.db, request.conversationId, { role: 'user', content: text, actor: ctx.actor, clientId: ctx.clientId });
-        }
+        const said = request.conversationId ? conversations.appendMessage(ctx.db, request.conversationId, { role: 'user', content: text, actor: ctx.actor, clientId: ctx.clientId }) : null;
         // A correction changes what the task is for: the durable task record says so, on the same task identity.
         if (correction) {
           try {
@@ -1667,7 +1667,8 @@ export function buildRouter(
         }
         recordRuntimeEvent(ctx.db, {
           domain: 'attempt', entityId: match.params.id, eventType: correction ? 'attempt_corrected' : 'attempt_steered', actor: ctx.actor, clientId: ctx.clientId,
-          metadata: { chars: text.length, ...(correction ? { mode: result.mode ?? 'steered' } : {}) },
+          // The words belong to the task from now on (requestChanges.ts): a later round and the checks at the end read them from here.
+          metadata: { chars: text.length, ...(said ? { messageId: said.id } : { text: text.slice(0, 2_000) }), ...(correction ? { mode: result.mode ?? 'steered' } : {}) },
         });
         return { status: 200, body: { accepted: true, ...(correction ? { mode: result.mode ?? 'steered' } : {}) } };
       }),

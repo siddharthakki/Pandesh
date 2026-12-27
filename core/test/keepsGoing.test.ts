@@ -431,6 +431,20 @@ describe('a restart in the first turn, before it came to any limit', () => {
     expect(tableCounts()).toBe(before);
   }, 240_000);
 
+  it('what the person changed before the restart is still known after it', async () => {
+    const job = await cutAt(35);
+    const said = appendMessage(db, job.conversationId, { role: 'user', content: 'actually put the word blue into the last one', actor: 'user' });
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: job.attemptId, eventType: 'attempt_corrected', actor: 'user', metadata: { chars: 44, messageId: said.id, mode: 'steered' } });
+    const before = model.calls.length;
+    const run = freshRun();
+    expect(run.keepGoingTick()).toHaveLength(1);
+    await settled(run, job.requestId);
+    const told = userTextOf(model.calls[before]);
+    expect(told).toContain('SAID BY THE PERSON WHILE IT RAN');
+    expect(told).toContain('put the word blue into the last one');
+    expect(allParts(6)).toBe(true);
+  }, 240_000);
+
   it('it is left alone outside an Auto folder', async () => {
     const job = await cutAt(6, false); // at work, and before the first step that needs a card
     const before = tableCounts();

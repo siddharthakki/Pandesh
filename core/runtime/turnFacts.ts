@@ -9,7 +9,8 @@ import { listMessages } from '../domain/conversations';
 import { claimedOutputFiles } from './actionClaims';
 import { changesSince } from './fileCommit';
 import { snapshotFiles } from './delegationVerification';
-import { deliverableLedger, missingTaskDates, missingTaskDependency, missingTaskPriorities, type LedgerResult } from './deliverableLedger';
+import { mayTakeBack, type RequestChange } from '../domain/requestChanges';
+import { deliverableLedger, fileNamesIn, namedOutputFiles, missingTaskDates, missingTaskDependency, missingTaskPriorities, type LedgerResult } from './deliverableLedger';
 import { findLeftovers, replacedValues, type Leftover } from './folderLook';
 import { operatorSavePaths } from './operatorCapability';
 import { predecessorChain } from './replayGuard';
@@ -48,7 +49,29 @@ export const filesUnchanged = (calls: readonly Call[], workspace: string): strin
   .map((t) => path.resolve(workspace, arg(t, 'filePath')));
 
 /** The files and folders the request asks for, against the disk. A schedule set up in this turn makes its own files later. */
-export function deliverablesNow(q: { db: CoreDatabase; attemptId: string; requestText: string; workspace: string; calls: readonly Call[]; moved: readonly string[]; startTime: number }): LedgerResult {
+/**
+ * The request as it stands at the end. What the person named while it ran is wanted too. What only the first wording names and is not there may be
+ * exactly what they took back ("call it damsons instead"): then nobody says that it is missing.
+ */
+function withChanges(first: LedgerResult, requestText: string, changes: readonly RequestChange[], ledgerOf: (text: string) => LedgerResult): LedgerResult {
+  if (!changes.length) return first;
+  const stem = (f: string) => path.posix.basename(f).replace(/\.[^.]+$/, '').toLowerCase(); const ext = (f: string) => path.extname(f).toLowerCase();
+  // Taken back: by words that rename or leave out, by its own name, or because another file of the same kind is named instead.
+  const takenBack = (file: string, by: readonly RequestChange[]): boolean => by.some((c) => mayTakeBack(c.text) || (stem(file).length > 2 && c.text.toLowerCase().includes(stem(file))) || (c.correction && fileNamesIn(c.text).some((n) => ext(n) === ext(file))));
+  const named = namedOutputFiles(requestText);
+  const gone = new Set(first.missing.filter((m) => { const file = named.find((n) => m === n || m.startsWith(`${n} holds exactly`)); return file ? takenBack(file, changes) : /output files, one for each/.test(m) && changes.some((c) => mayTakeBack(c.text)); }));
+  const out: LedgerResult = { expected: first.expected.filter((e) => !gone.has(e)), missing: first.missing.filter((m) => !gone.has(m)), present: [...first.present] };
+  changes.forEach((c, i) => {
+    const l = ledgerOf(c.text); const later = changes.slice(i + 1);
+    for (const e of l.expected) {
+      if (out.expected.includes(e) || (l.missing.includes(e) && takenBack(e, later))) continue;
+      out.expected.push(e); (l.missing.includes(e) ? out.missing : out.present).push(e);
+    }
+  });
+  return out;
+}
+
+export function deliverablesNow(q: { db: CoreDatabase; attemptId: string; requestText: string; changes?: readonly RequestChange[]; workspace: string; calls: readonly Call[]; moved: readonly string[]; startTime: number }): LedgerResult {
   const chain = predecessorChain(q.db, q.attemptId);
   let since = q.startTime; let before: string[] = [];
   if (chain.length) {
@@ -61,7 +84,8 @@ export function deliverablesNow(q: { db: CoreDatabase; attemptId: string; reques
       .filter((p) => /\.[a-z0-9]{1,5}$/i.test(p)).map((p) => path.resolve(q.workspace, p));
   }
   const same = [...filesUnchanged(q.calls, q.workspace), ...q.moved];
-  const ledger = deliverableLedger({ requestText: q.requestText, workspace: q.workspace, writtenFiles: [...before, ...filesWritten(q.calls, q.workspace), ...committedFiles(q.attemptId, q.startTime), ...same], unchangedFiles: same, turnStartMs: since });
+  const facts = { workspace: q.workspace, writtenFiles: [...before, ...filesWritten(q.calls, q.workspace), ...committedFiles(q.attemptId, q.startTime), ...same], unchangedFiles: same, turnStartMs: since };
+  const ledger = withChanges(deliverableLedger({ requestText: q.requestText, ...facts }), q.requestText, q.changes ?? [], (requestText) => deliverableLedger({ requestText, ...facts }));
   const scheduled = q.calls.filter((t) => t.tool === 'schedule_task' && t.status === 'completed').map((t) => arg(t, 'instruction'));
   if (!scheduled.length) return ledger;
   const holds = (text: string, name: string): boolean => text.split('\\').join('/').toLowerCase().includes(name);
