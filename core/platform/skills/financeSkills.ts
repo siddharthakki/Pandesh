@@ -64,7 +64,7 @@ export const FINANCE_SKILLS: readonly SkillText[] = [
       + '4. Compare with simply holding the same thing. Not better after cost and tax: say it plainly.\n'
       + '5. Try the settings around the chosen ones. If only one works, it is luck. Write down EVERY try, also the bad ones: the best of fifty tries proves little.\n'
       + '6. Size with trade_size, one percent at risk or less.\n'
-      + '7. Then a practice account for three months: the reason written down before each trade, the result after it. After a loss a pause, never a larger trade.\n'
+      + '7. Then a practice account for three months (tool practice_account: play money, costs, tax, stops, beside the same money held): the reason written down before each trade, the result after it. After a loss a pause, never a larger trade.\n'
       + '8. A loss limit counts only after it was made to fire once.\n'
       + 'Never place an order, never open a key file. Real orders are the person\'s own.',
   },

@@ -21,6 +21,7 @@ import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, rec
 import { findPlaces } from './findPlace';
 import { whereNow } from './whereabouts';
 import { moneyTool } from './moneyTool';
+import { PRACTICE_ORDERS, practiceAccountTool } from './practiceAccountTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
 import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
@@ -6323,6 +6324,8 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       },
     });
 
+    // Trading with play money under real conditions; no order leaves this PC (practiceAccount.ts).
+    if (ctx.dataDir) tools.push(practiceAccountTool(ctx.dataDir));
     // How long the way between two places takes (routeTool.ts).
     tools.push(routeTool());
     // German tax, gains, loans, trade sizes and the official yearly figures: to the cent, with the rule (moneyTool.ts).
@@ -10596,7 +10599,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // The sentences of the reply against these records, one row after the other (wordChecks.ts).
       const fitted = await fitReply(finalReply, {
         requestText, asked: [requestText, ctx.currentMessage ?? '', changedWords, askedPrompt], calls: toolCallsRecorded, textOnly: chatTextOnlyRequest, files: proof,
-        outward: { proved: leftThisPc, asked: aboutSending([requestText, ctx.currentMessage ?? '']), attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), commands: toolCallsRecorded.filter((t) => t.tool === 'run_checks' && t.status === 'completed').map((t) => String((t.args as { command?: unknown } | undefined)?.command ?? '')), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
+        outward: { proved: leftThisPc, asked: aboutSending([requestText, ctx.currentMessage ?? '']), attempted: toolCallsRecorded.some((t) => actedOutsideUnproved(t, extractToolResultText(t.result))), onlyRead: answeredFromLookups() && !ordersSomethingOut(requestText), commands: toolCallsRecorded.filter((t) => t.status === 'completed' && (t.tool === 'run_checks' || t.tool === 'practice_account')).map((t) => (t.tool === 'practice_account' ? PRACTICE_ORDERS : String((t.args as { command?: unknown } | undefined)?.command ?? ''))), ...(chatTextOnlyRequest ? { textAsked: requestText } : {}) },
         workbooks: workbooksMade(),
         tools: succeeded,
         actions: { fileExists, madeDocuments, ...(proof ? { fileProven: (f: string) => proofFor(path.resolve(selectedWorkspace ?? '.', f), proof) === 'changed' } : {}), testsVerified, outputsVerified, draft: !didRealWork() && draftsAText(ctx.currentMessage ?? requestText, before), skipKinds: [...(chatTextOnlyRequest ? ['file'] : []), ...(leftThisPc.length ? ['message'] : [])], memoryOperationInScope },
