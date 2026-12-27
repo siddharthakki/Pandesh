@@ -1,6 +1,6 @@
 import { withLaunchLedger, withWindowLedger } from './launchLedger';
 import { asksAboutOfficeFile, officeLook, onlySaysProtected } from './officeLook';
-import { extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
+import { asksForTheWeather, extractWeatherComparison, extractWeatherLocation as extractSharedWeatherLocation } from '../shared/weatherLocation';
 import { isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INSTALL, WROTE_NOTHING_NEW } from './actionClaims';
 import { conversationHandleRegistry, gmailScope, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
 import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, type CapabilityEvidence } from './selfAssessment';
@@ -1364,7 +1364,9 @@ export function extractMemoryFact(userText: string): string {
 }
 
 export function isMemoryRecallIntent(userText: string): boolean {
-  return /\b(?:memory[_\s]+recall|recall(?:\s+memories|\s+memory|\s+what|\s+my|\s+the|\s+about)?|do\s+you\s+(?:remember|know|have\s+anything\s+in\s+memory)|stored\s+in\s+(?:your\s+)?memory)\b/i.test(userText)
+  return /\b(?:memory[_\s]+recall|recall(?:\s+memories|\s+memory|\s+what|\s+my|\s+the|\s+about)?|do\s+you\s+(?:remember|have\s+anything\s+in\s+memory)|stored\s+in\s+(?:your\s+)?memory)\b/i.test(userText)
+    // "What do you know about Norway?" is a question about Norway, not about what was remembered.
+    || /\bdo\s+you\s+(?:still\s+)?know\s+(?:(?:anything|something|what|who|where|when|which|how)\s+)?(?:about\s+)?(?:me|my|i|us|our|we)\b/i.test(userText)
     || /\bwhat\s+(?:do\s+you\s+remember|did\s+I\s+(?:tell|say|mention|ask\s+you\s+to\s+remember))\b/i.test(userText)
     || /\bwhat\s+(?:is|was|are|were)\s+(?:the\s+name\s+of\s+my|my\s+(?:name|city|employer|company|project|preference|favorite|home)|the\s+(?:fact|preference|detail)\s+(?:I|you)|stored\s+in\s+(?:your\s+)?memory)\b/i.test(userText);
 }
@@ -7740,7 +7742,7 @@ ${memoryWriteRulesText}` : '';
       if (/\b(?:don'?t|do not|stop|no more|never|not)\b[^.!?]{0,40}\b(?:weather|forecast)\b/i.test(text)) return false;
       // "Explain how to forecast cash flow" is not about the weather.
       if (/\b(?:cash ?flow|revenue|sales|budget|financ\w*|income|expenses?|demand|growth|scenarios?)\b/i.test(text) && !/\b(?:weather|rain|snow|sunny|umbrella)\b/i.test(text)) return false;
-      if (/\b(?:weather|forecast|temperature|rain|snow|sunny|umbrella)\b/i.test(text)) return true;
+      if (/\b(?:weather|forecast|temperature|rain|snow|sunny|umbrella)\b/i.test(text)) return asksForTheWeather(text);
       if (conversationId && /\b(?:tomorrow|evening|morning|tonight|this afternoon|weekend)\b/i.test(text)) {
         try {
           const dbMsgs = listMessages(db, conversationId);
@@ -9536,7 +9538,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           });
           const textOut = memResult.content?.[0]?.text ?? '';
           toolCallsRecorded.push({ tool: 'memory_recall', status: memResult.isError ? 'failed' : 'completed', result: textOut });
-          finalReply = formatMemoryOutputToNaturalLanguage('memory_recall', textOut);
+          // "Do you remember the film with the talking pig?": nothing is stored, and the answer of the model stands. When it is about the person
+          // themselves, "nothing is stored" is the answer, whatever the model made up.
+          const nothingStored = /"entries"\s*:\s*\[\s*\]/.test(textOut);
+          if (!(nothingStored && finalReply.trim() && !isGenericRecall && !/\b(?:i|i've|my|me|mine|we|us|our)\b/i.test(userText))) finalReply = formatMemoryOutputToNaturalLanguage('memory_recall', textOut);
         } catch (err: any) {
           safeRecordRuntimeEvent(db, broadcaster, attemptId, 'memory_fallback_failed', { error: err?.message ?? String(err) }, actor);
         }

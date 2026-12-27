@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { extractWeatherComparison, extractWeatherLocation } from '../shared/weatherLocation';
+import { asksForTheWeather, extractWeatherComparison, extractWeatherLocation } from '../shared/weatherLocation';
 
 describe('extractWeatherLocation (Build 293, shared by host and Core)', () => {
   it.each([
@@ -36,6 +36,15 @@ describe('extractWeatherLocation (Build 293, shared by host and Core)', () => {
     '',
   ])('returns null rather than guessing: %s', (text) => {
     expect(extractWeatherLocation(text)).toBeNull();
+  });
+});
+
+describe('asksForTheWeather: a weather word alone is no weather question', () => {
+  it.each(['yo hows weather in ulm tomorow ?', 'What is the temperature in Ulm right now?', 'Is it going to rain in Munich on Saturday?', 'should I take an umbrella in Hamburg tmrw', 'wie ist das Wetter in Köln morgen?', 'what temperature is it outside', 'Wird es heute in Ulm regnen?', 'how does the weather look in Ulm'])('asks: %s', (t) => { expect(asksForTheWeather(t)).toBe(true); });
+  it.each(['At what temperature do I bake a potato gratin?', 'At what temperature do I roast carrots?', 'What temperature for chicken?', 'Write a poem about rain in Paris', 'How does snow form in clouds?', 'What is the average temperature in Oslo in March?', 'Convert the temperature 20 in Fahrenheit', 'Room temperature butter for the cake?', 'Which month has the best weather in May or June, usually?'])('does not: %s', (t) => { expect(asksForTheWeather(t)).toBe(false); });
+  it('a question word or a unit is no town', () => {
+    expect(extractWeatherLocation('At what temperature do I bake a potato gratin?')).toBeNull();
+    expect(extractWeatherLocation('What is the temperature in Fahrenheit?')).toBeNull();
   });
 });
 

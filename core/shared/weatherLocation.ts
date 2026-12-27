@@ -25,7 +25,21 @@ const BEFORE_WEATHER = new RegExp(String.raw`\b(?:in|for|at)\s+(\p{L}[\p{L} .'-]
 const NAME_THEN_WEATHER = /(?:^|[\s,])(\p{Lu}[\p{L}'-]+(?:\s+\p{Lu}[\p{L}'-]+){0,3})\s+(?:weather|forecast|wetter)\b/u;
 
 /** Words that are not a place on their own ("in my area", "for here"): the caller falls back to the home location. */
-const NOT_A_PLACE = /^(?:here|there|me|my (?:area|city|town|place)|this (?:city|town|area|place)|town|the area|my location|home|outside)$/i;
+const NOT_A_PLACE = /^(?:here|there|me|my (?:area|city|town|place)|this (?:city|town|area|place)|town|the area|my location|home|outside|what|which|celsius|fahrenheit|kelvin|degrees|winter|summer|spring|autumn|fall)$/i;
+
+/**
+ * Whether a message really asks how the weather is somewhere. A weather word alone is not that: "At what temperature do I bake a gratin?" was
+ * looked up as the town "What", and the right answer of the model was thrown away for it (packaged app, 27 Dec 2026). A text about rain, how snow
+ * forms, or how warm it usually is in May is for the model; it has the weather tool too.
+ */
+const ABOUT_SOMETHING_ELSE = /\b(?:poem|story|song|haiku|jokes?|essay|lyrics|slogan|explain|why|what causes|how (?:do|does|is|are)\b[^.?!]{0,20}\b(?:form(?:ed)?|made|work|measured|calculated)|defin(?:e|ition)|meaning|translate|average|usual(?:ly)?|typical(?:ly)?|normally|climate|histor\w+|in (?:january|february|march|april|may|june|july|august|september|october|november|december)|warmest|coldest|app|widget|code|script|website|gedicht|geschichte|erklär\w*|warum|durchschnitt\w*)\b/i;
+const RAIN_OR_SNOW_NOW = /\b(?:will|is|does|going to|gonna|any|chance of|expect\w*|wird|gibt)\b[^.?!]{0,25}\b(?:rain\w*|snow\w*|regn\w*|schnei\w*|schnee)\b|\b(?:rain|snow)(?:ing|y)?\s+(?:in|at|on|today|tomorrow|tonight|now|this)\b/i;
+const TEMPERATURE_OUTSIDE = /\b(?:temperatures?|humidity)\b[^.?!]{0,16}\s(?:in|at|for)\s+(?!(?:Celsius|Fahrenheit|Kelvin)\b)\p{Lu}|\b(?:temperatures?|humidity)\s+(?:is it\s+)?(?:outside|outdoors|today|tomorrow|tonight|now|right now)\b|\b(?:outside|outdoors?)\b[^.?!]{0,20}\btemperature\b|\b(?:in|at)\s+\p{Lu}[\p{L}-]+\s+temperature\b/u;
+export function asksForTheWeather(text: string): boolean {
+  const t = String(text ?? '');
+  if (ABOUT_SOMETHING_ELSE.test(t)) return false;
+  return /\b(?:weather|forecast|wetter\w*|umbrella|regenschirm|sunny)\b/i.test(t) || RAIN_OR_SNOW_NOW.test(t) || TEMPERATURE_OUTSIDE.test(t);
+}
 
 function clean(raw: string): string | null {
   let s = raw.replace(CLAUSE_END, '');
