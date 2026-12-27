@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs'; import * as os from 'node:os'; import * as path from 'node:path';
 import { listMessages } from '../domain/conversations';
 import { asksWhichFolder } from '../runtime/folderLook';
+import { expectedOutputFiles } from '../runtime/taskCompletion';
 import { orderInDoubt, wasAnOrder } from '../runtime/orderOrAnswer';
 import { brokenValue } from '../runtime/pageValues';
 import { pagesOf } from '../runtime/turnFacts';
@@ -43,6 +44,16 @@ describe('an order or an answer', () => {
     for (const tool of ['calculate', 'resolve_time', 'money_calculator', 'get_route', 'web_research']) expect(doubt('When am I done with the book?', { calls: [{ tool, status: 'completed' }] }), tool).toBe(true);
     for (const tool of ['read_file', 'write_file', 'run_command']) expect(doubt('x', { calls: [{ tool: 'calculate', status: 'completed' }, { tool, status: 'completed' }] }), tool).toBe(false);
     expect(doubt('x', { reply: 'Which one do you mean?' })).toBe(false); expect(doubt('x', { reply: 'I will create it now.' })).toBe(false); expect(doubt('x', { calls: [{ tool: 'web_research', status: 'failed' }] })).toBe(false);
+  });
+  it('a question about a file that was read is in doubt as well; an order, or a file nobody read, is not', () => {
+    const read = (f: string) => ({ tool: 'read_file', status: 'completed', args: { filePath: `D:\\x\\${f}` } }); const sum = { tool: 'calculate', status: 'completed' };
+    const ask = 'I want to make the pancakes from recipe.txt for 7 people. How much of everything?';
+    expect(doubt(ask, { calls: [read('recipe.txt'), sum] })).toBe(true); expect(doubt('I want to build two of the beds in bed.txt. What do I have to buy?', { calls: [read('bed.txt')], files: ['bed.txt'] })).toBe(true);
+    expect(expectedOutputFiles('I want to make the waffles from recipe.txt. How much?')).toEqual([]); expect(expectedOutputFiles('Make list.txt from the file recipe.txt.')).toEqual(['list.txt']); expect(expectedOutputFiles('Write it into recipe.txt')).toEqual(['recipe.txt']); expect(doubt(ask, { calls: [sum] })).toBe(false);
+    const twice = (c: { tool: string }) => [{ ...c, status: 'running' }, c]; expect(doubt(ask, { calls: [...twice(read('recipe.txt')), ...twice(sum)] })).toBe(true); expect(doubt('Which film is on?', { calls: twice({ tool: 'web_research', status: 'completed' } as never) })).toBe(true);
+    expect(doubt(ask, { calls: [read('recipe.txt'), { tool: 'calculate', status: 'running' }, { tool: 'calculate', status: 'running' }] })).toBe(false); expect(doubt(ask, { calls: [read('other.txt')] })).toBe(false);
+    expect(doubt(ask, { calls: [read('recipe.txt'), { tool: 'write_file', status: 'completed', args: {} }] })).toBe(false); expect(doubt(ask, { calls: [{ ...read('recipe.txt'), status: 'failed' }] })).toBe(false);
+    expect(doubt('Double the amounts in recipe.txt.', { calls: [read('recipe.txt')] })).toBe(false); expect(doubt('Can you make list.txt from recipe.txt?', { calls: [read('recipe.txt')], files: ['list.txt'] })).toBe(false);
   });
   it('one word of the loaded model decides; silence or a muddle is an answer', async () => {
     const say = (content: string | null) => wasAnOrder({ baseUrl: 'http://127.0.0.1:9', model: 'm', fetchImpl: (async (u: string) => (String(u).endsWith('/api/ps') ? new Response(JSON.stringify({ models: content === null ? [] : [{ name: 'm', context_length: 4096 }] })) : new Response(JSON.stringify({ message: { content } })))) as unknown as typeof fetch }, 'a', 'b');

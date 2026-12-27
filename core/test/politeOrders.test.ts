@@ -5,6 +5,11 @@ import { TALKING, TWO_SENTENCES, UNSEEN_TALK } from './support/makingWordings';
 import { createPiHarness, type PiHarness } from './support/piHarness';
 
 const kind = (t: string, aboutFiles = false) => classifyRequestKind(t, { aboutFiles });
+describe('what the person is going to do, and a question about it', () => {
+  it.each(['I want to make the pancakes from recipe.txt for 7 people. How much of everything?', 'We are going to build the bed in bed.md twice. How many screws do we need?', 'Ich möchte die Waffeln aus rezept.txt für 6 machen, wie viel Mehl brauche ich?', "I'd like to write to the landlord about lease.txt. What should I watch out for?"])('is a question: %s', (t) => { expect(kind(t, true)).toBe('answer'); });
+  it.each(['I want you to make list.txt from recipe.txt. Ok?', 'Make list.txt from recipe.txt, will you?', 'I want to bake on Sunday. Can you write the amounts from recipe.txt into list.txt?', 'I need to send this today. Please fix the date in letter.txt?', 'Rename the photos in the folder pics, ok?'])('stays an order: %s', (t) => { expect(kind(t, true)).toBe('action'); });
+});
+
 describe('orders', () => {
   it.each(['Can you make me a game with falling leaves?', 'Could you please build us a little website for the choir?', 'Would you turn these photos into a slideshow video?', 'I would love a page for our street party.', 'Can you make the export in tool.py use semicolons?', 'Could you make the report print the week number when I add --week?',
     'Can you take out the last column in list.xlsx? Please remove the second sheet as well.', 'Kannst du mir eine Seite für den Chor machen?', 'Mach bitte, dass rechnung.py auch Cent anzeigt.', 'Kannst du in logo.svg die Schrift größer machen?'])('without any context: %s', (t) => expect(kind(t)).toBe('action'));
