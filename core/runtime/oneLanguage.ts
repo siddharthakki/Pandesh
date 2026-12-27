@@ -27,19 +27,30 @@ export function slidIntoEnglish(message: string, reply: string): number[] {
   return german >= 2 && english.length && english.length <= 40 ? english : [];
 }
 
+/** Letters of another script that nobody asked for ("最长是 3 Minuten am Stück"): the model has read much Chinese. */
+const OTHER_SCRIPT = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
+const SCRIPT_WANTED = /\b(?:chines\w*|mandarin|cantonese|japan\w*|kanji|korea\w*|hangul|china|translat\w*|übersetz\w*|character|zeichen)\b/i;
+export function strayScript(message: string, reply: string): number[] {
+  if (OTHER_SCRIPT.test(message) || SCRIPT_WANTED.test(message) || reply.includes('```')) return [];
+  const at = reply.split('\n').map((l, i) => ({ l, i })).filter(({ l }) => OTHER_SCRIPT.test(l) && !/https?:|`/.test(l)).map(({ i }) => i);
+  return at.length <= 10 ? at : [];
+}
+
 export async function inOneLanguage(deps: AnswerCheckDeps, message: string, reply: string): Promise<{ text: string; lines: number }> {
-  const at = slidIntoEnglish(message, reply);
+  const slid = slidIntoEnglish(message, reply);
+  const stray = slid.length ? [] : strayScript(message, reply);
+  const at = slid.length ? slid : stray;
   if (!at.length) return { text: reply, lines: 0 };
   const lines = reply.split('\n');
   const said = await askLoadedModel({ ...deps, timeoutMs: deps.timeoutMs ?? 20_000 }, [
-    { role: 'system', content: 'An answer in German slid into English in some lines. Give each of these lines in natural German, in the same order and the same number. Keep figures, names, list marks such as "2." or "-" and marks such as ** exactly.' },
+    { role: 'system', content: stray.length ? 'Some lines of an answer hold a few words in another script by mistake. Give each line again, fully in the language the rest of the line is in, in the same order and the same number. Keep everything else, figures and marks such as "-" and ** exactly.' : 'An answer in German slid into English in some lines. Give each of these lines in natural German, in the same order and the same number. Keep figures, names, list marks such as "2." or "-" and marks such as ** exactly.' },
     { role: 'user', content: JSON.stringify({ lines: at.map((i) => lines[i]) }) },
   ], { maxTokens: Math.min(1_600, 100 + Math.ceil(at.reduce((n, i) => n + lines[i].length, 0) / 2)), format: LINES });
   try {
     const german = (JSON.parse(said ?? '') as { lines: string[] }).lines;
     if (!Array.isArray(german) || german.length !== at.length) return { text: reply, lines: 0 };
     let changed = 0;
-    at.forEach((i, k) => { const g = german[k]; if (typeof g === 'string' && g.trim() && !g.includes('\n') && figures(g) === figures(lines[i]) && languageOf(g) !== 'en') { lines[i] = g; changed += 1; } });
+    at.forEach((i, k) => { const g = german[k]; if (typeof g === 'string' && g.trim() && !g.includes('\n') && figures(g) === figures(lines[i]) && !OTHER_SCRIPT.test(g) && (stray.length || languageOf(g) !== 'en')) { lines[i] = g; changed += 1; } });
     return { text: lines.join('\n'), lines: changed };
   } catch { return { text: reply, lines: 0 }; }
 }

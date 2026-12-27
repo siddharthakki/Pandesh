@@ -86,7 +86,9 @@ describe('checkStatedTotals (audit D11)', () => {
 
   it('still adds up a plain list of parts, and each list by itself', () => {
     expect(checkStatedTotals('- Food: €175\n- Packaging: €30\n- **Total cost:** €215').corrections).toEqual([{ stated: '€215', computed: '€205', items: ['€175', '€30'] }]);
-    expect(checkStatedTotals('- Price: €10\n\nThe costs:\n- Food: €175\n- Packaging: €30\n\nTotal: €215').corrections).toHaveLength(1);
+    // 10 + 175 + 30 is 215: with an amount above that belongs to no total, nobody can say that it is wrong.
+    expect(checkStatedTotals('- Price: €10\n\nThe costs:\n- Food: €175\n- Packaging: €30\n\nTotal: €215').corrections).toHaveLength(0);
+    expect(checkStatedTotals('The costs:\n- Food: €175\n- Packaging: €30\n\nTotal: €215').corrections).toHaveLength(1);
   });
 
   it('corrects a German-format total in the same style', () => {
@@ -100,5 +102,19 @@ describe('a calculate result without a unit says so (Build 311, holdout 2026-12-
     expect(calculationUnitNote('10000 / 1000')).toMatch(/no unit/);
     expect(calculationUnitNote('8.75 * 40')).toMatch(/unit the question asks for/);
     expect(calculationUnitNote('16:25 + 2:35')).toBe('');
+  });
+});
+
+describe('a total under several parts is not the sum of the last one (packaged app, 27 Dec 2026)', () => {
+  const extras = '- Charcoal — €5\n- Plates — €9\n- Ice — €3\n- Decor — €12\n- Heater — €25\n- Reserve — €9';
+  const untouched = (text: string) => expect(checkStatedTotals(text)).toEqual({ text, corrections: [] });
+  it('parts in a table, in headings, in lists before it', () => {
+    untouched(`**Food — €93**\n\n| Item | Price |\n|---|---|\n| Bread | €93 |\n\n**Drinks — €44**\n- Beer — €14\n- Wine — €30\n\n**Extras — €63**\n${extras}\n\n**Total: €200**`);
+    untouched(`Food\n- Bread — €50\n- Cheese — €43\n\nExtras\n${extras}\n\nTotal: €156`);
+    untouched(`| Rent | €700 |\n\n${extras}\n\nTotal: €763`);
+  });
+  it('one list with its own wrong total is still put right, also after another one with a right total', () => {
+    expect(checkStatedTotals(`${extras}\n\nTotal: €60`).corrections).toHaveLength(1);
+    expect(checkStatedTotals(`- a — €1\n- b — €2\nTotal: €3\n\nOther costs:\n${extras}\nTotal: €60`).corrections).toHaveLength(1);
   });
 });

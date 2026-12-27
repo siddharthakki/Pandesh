@@ -10,7 +10,8 @@ import { isMemorySaveIntent } from '../runtime/piAgentEngine';
 import { requiresWholeFolder } from '../runtime/folderCompleteness';
 import { asksWhatWasSaid, talkedAboutFact } from '../runtime/talkedAbout';
 import { feetInchesFact } from '../shared/feetInches';
-import { inOneLanguage, slidIntoEnglish } from '../runtime/oneLanguage';
+import { ungroundedValues } from '../runtime/outputChecks';
+import { inOneLanguage, slidIntoEnglish, strayScript } from '../runtime/oneLanguage';
 
 let dir: string; let db: CoreDatabase;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-day-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; });
@@ -63,6 +64,17 @@ describe('an answer stays in one language', () => {
     expect(slidIntoEnglish('Wie sagt man das auf Englisch?', REPLY)).toEqual([]);
     expect(slidIntoEnglish('What do I cook with lentils?', REPLY)).toEqual([]);
     expect(slidIntoEnglish(ASK, REPLY.replace('While the rice', '"While the rice').replace('Add the lentils to the pan and mix it with the rice', '> Add the lentils to the pan and mix it'))).toEqual([]);
+  });
+  it('a few letters of another script are put right, unless they were asked for', async () => {
+    const reply = '- **Woche 1–3:**最长是 3 Minuten am Stück\n- Woche 4: 20 Minuten';
+    expect(strayScript('Wann laufe ich 5 Minuten?', reply)).toEqual([0]);
+    expect(strayScript('Was heißt das auf Chinesisch?', reply)).toEqual([]);
+    expect((await inOneLanguage(deps(['- **Woche 1–3:** höchstens 3 Minuten am Stück']), 'Wann laufe ich 5 Minuten?', reply)).text).toBe('- **Woche 1–3:** höchstens 3 Minuten am Stück\n- Woche 4: 20 Minuten');
+    expect((await inOneLanguage(deps(['- **Woche 1–3:**最 3 Minuten']), 'Wann laufe ich 5 Minuten?', reply)).text).toBe(reply);
+  });
+  it('days of a calendar in a written plan are no unverified decimals', () => {
+    expect(ungroundedValues('Woche 1: 29.12.–02.01., Woche 2 ab 05.01.2027', 'nothing')).toEqual([]);
+    expect(ungroundedValues('Der Preis ist 29.12 Euro', 'nothing')).toEqual(['29.12']);
   });
   it('puts them into German when every line keeps its figures; a line that does not stays', async () => {
     const good = ['2. Während der Reis kocht, die Zwiebel 5 Minuten im Öl braten.', '3. Die Linsen in die Pfanne geben und mit dem Reis mischen.'];
