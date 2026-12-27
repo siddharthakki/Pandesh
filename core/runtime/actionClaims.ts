@@ -418,7 +418,9 @@ const OPENED_FILE = /\b(?:opened|launched|displayed)\s+(?:up\s+|again\s+)?(?:the
 
 /** Claims about checking, not about work: taken out of the reply, they leave what was done as it is. */
 export const ABOUT_CHECKING: ReadonlySet<string> = new Set(['verified', 'tests_passed']);
-const DONE_TO_A_FILE = /\b(?:moved|renamed|copied|deleted|removed|printed|organi[sz]ed|updated|modified|edited|rewritten|rewrote)\b/i;
+const DONE_TO_A_FILE = /\b(?:moved|renamed|copied|deleted|removed|printed|organi[sz]ed)\b/i;
+/** Counts for a document that the sentence names: made anew over the old one and read back, "class.xlsx is updated" was called not done (27 Dec 2026). */
+const CHANGED_A_FILE = /\b(?:updated|modified|edited|rewritten|rewrote)\b/i;
 /** The change an existing file is said to have had. A write that found the same text there already does not back it. */
 const CHANGED_IT = /\b(?:updated|modified|edited|changed|rewritten|rewrote|corrected|fixed)\b/i;
 /** The name a write_file counts under when the file already held exactly this text. */
@@ -443,7 +445,7 @@ function saysDocumentWasMade(sentence: string, made: readonly string[] | undefin
   const names = [...sentence.matchAll(OUTPUT_FILE)].map((m) => (m[0].split(/[\\/]/).pop() ?? '').toLowerCase());
   const have = new Set(made.map((m) => m.toLowerCase()));
   if (names.length) return /\bconverted\b/i.test(sentence) ? have.has(names[names.length - 1]) : names.every((n) => have.has(n));
-  return !/\bfolders?\b/i.test(sentence) && filesSpokenOf(sentence) <= have.size;
+  return !CHANGED_A_FILE.test(sentence) && !/\bfolders?\b/i.test(sentence) && filesSpokenOf(sentence) <= have.size;
 }
 
 export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'fileProven' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {

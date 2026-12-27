@@ -21,6 +21,7 @@ import { normalizedSignature } from './progressGuard';
 import { applyPlanUpdate, type PlanItem } from './turnPlan';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { isWorkspaceReadCommand } from '../domain/permissionModes';
+import { snapshotFiles } from './delegationVerification';
 
 /** The most attempts one job chain is followed over (rounds, plus a resume after a restart). */
 export const CHAIN_LIMIT = 64;
@@ -44,6 +45,8 @@ export interface HandoverFacts {
   toolCalls: number;
   startedAt: string;
   files: HandoverFile[];
+  /** What stands in the work folder since the job began and no file tool wrote: a program of the job made it. By folder, with how many. */
+  byCommands: string[];
   /** Checks and commands that ended without an error the last time they ran. */
   checksPassed: string[];
   checksFailing: Array<{ what: string; why: string }>;
@@ -62,6 +65,16 @@ export interface HandoverFacts {
   noteConflicts: string[];
   /** Many files, several in each step: how many. A fresh context fell back to one file at a time and took three times as long (packaged app, 27 Dec 2026). */
   perStep: number | null;
+}
+
+/** New files that no file tool wrote. More than three in one folder are counted, not listed. */
+function madeByCommands(folder: string, since: number, known: readonly string[]): string[] {
+  const own = new Set(known.map((f) => path.resolve(f).toLowerCase())); const byFolder = new Map<string, string[]>();
+  for (const [rel, stamp] of snapshotFiles(folder)) {
+    if (!(Number(stamp.split(':')[1]) >= since) || own.has(path.resolve(folder, rel).toLowerCase()) || /(?:^|\/)(?:__pycache__|\.[^/]+)(?:\/|$)|\.pyc$/.test(rel)) continue;
+    const at = rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : ''; byFolder.set(at, [...(byFolder.get(at) ?? []), rel]);
+  }
+  return [...byFolder].flatMap(([at, list]) => (at && list.length > 3 ? [`${at}/ (${list.length} files)`] : list)).sort().slice(0, 40);
 }
 
 /** How many calls the fuller steps of the job held, when it writes many files; null when there is no such rhythm. */
@@ -281,6 +294,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
     toolCalls,
     startedAt: first.createdAt,
     files: [...files.values()],
+    byCommands: folder && [...checks.values()].some((c) => c.passed) ? madeByCommands(folder, Date.parse(first.createdAt), [...files.values()].map((f) => f.path)) : [],
     checksPassed: [...checks.values()].filter((c) => c.passed).map((c) => (c.at < lastWrite ? `${c.what} (files were written after it: run it again before relying on it)` : c.what)),
     checksFailing: [...checks.values()].filter((c) => !c.passed).map((c) => ({ what: c.what, why: c.why })),
     actions: [...actions.values()],
@@ -364,6 +378,7 @@ export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions)
   if (f.decisions.length) lines.push(`DECISIONS AND LIMITS OF THE PERSON:\n- ${decisionLines(f.decisions).join('\n- ')}\n- Every permission is as before: nothing wider. What needed a card still needs its card.`);
   const proven = provenLines(f, 30);
   lines.push(proven.length ? `DONE AND PROVEN (do not do it again):\n${proven.join('\n')}` : 'DONE AND PROVEN: nothing yet. No file was written and no check passed.');
+  if (f.byCommands.length) lines.push(`ALSO NEW IN THE FOLDER, made by programs of this job (not checked): ${few(f.byCommands, 20)}`);
   const open = openLines(f);
   if (open.length) lines.push(`OPEN:\n${open.join('\n')}`);
   if (f.unknown.length) lines.push(`UNVERIFIED (started, and its end is not on record: it may or may not have happened. Look at the real state first. What is there is done; what is missing you do with a new call that does only that. A command that works only inside this folder may simply be run again):\n${unknownLines(f).join('\n')}`);
@@ -399,7 +414,8 @@ export function renderJobReport(f: HandoverFacts, ended: string, nowMs: number):
   lines.push(`**Ended:** ${ended} It took ${durationWords(nowMs - Date.parse(f.startedAt))}${f.rounds > 1 ? `, in ${f.rounds} rounds` : ''}.`);
   const there = f.files.filter((x) => x.onDisk).map((x) => inFolder(x.path, f.folder));
   const done: string[] = [];
-  if (there.length) done.push(`- ${there.length} file${there.length === 1 ? '' : 's'}: ${few(there, 12)}`);
+  if (f.byCommands.length) done.push(`- made by its programs: ${few(f.byCommands, 12)}`);
+  if (there.length) done.push(`- ${f.byCommands.length ? 'written directly' : `${there.length} file${there.length === 1 ? '' : 's'}`}: ${few(there, 12)}`);
   const stale = f.checksPassed.filter((c) => c.includes('(files were written after it'));
   const holds = f.checksPassed.filter((c) => !stale.includes(c));
   if (holds.length) done.push(`- ran without an error: ${few(holds.map(plainly), 4)}`);

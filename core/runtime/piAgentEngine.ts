@@ -21,6 +21,7 @@ import { queryPrivacySummary, queryPrivacyWarning, readQueryPrivacySettings, rec
 import { findPlaces } from './findPlace';
 import { whereNow } from './whereabouts';
 import { moneyTool } from './moneyTool';
+import { readByProgram } from './readByProgram';
 import { PRACTICE_ORDERS, practiceAccountTool } from './practiceAccountTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
@@ -9769,8 +9770,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const reads = unread.length ? await coreReadDocuments(unread, Math.floor(stepReadRoom() * 0.6)) : [];
       for (const r of reads.filter((x) => !x.ok)) evidenceLimits.push(`${path.basename(r.file)} could not be read (${r.text.replace(/^Error:\s*/i, '').slice(0, 160)})`);
       if (reads.some((r) => r.ok)) evidence.push({ what: `the documents of the folder you had not opened: ${reads.filter((r) => r.ok).map((r) => path.basename(r.file)).join(', ')}`, text: reads.filter((r) => r.ok).map((r) => r.text).join('\n\n'), use: 'take every document into account, those you read earlier too, show the comparison briefly, and correct a file you wrote if it is now wrong' });
-      const parts = partsUnread(folderLedger.partlyRead()); if (parts) evidenceLimits.push(parts);
-      for (const folder of folderLedger.oversizedFolders()) evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents and ${folder.unopened === folder.documents ? 'none of them was' : `${folder.unopened} of them were not`} opened one by one, so the answer may not cover all of them`);
+      const byProgram = readByProgram(toolCallsRecorded, selectedWorkspace ?? evidenceFolder ?? null);
+      const parts = partsUnread(folderLedger.partlyRead().filter((r) => !byProgram(r.file))); if (parts) evidenceLimits.push(parts);
+      for (const folder of folderLedger.oversizedFolders()) if (!byProgram(folder.directory)) evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents and ${folder.unopened === folder.documents ? 'none of them was' : `${folder.unopened} of them were not`} opened one by one, so the answer may not cover all of them`);
     }
 
     finalReply = finalReply.replace(/\[earlier message(?:s)? truncated\]/gi, '').trim();

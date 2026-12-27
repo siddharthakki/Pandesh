@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { withholdUnsupportedActionClaims } from '../runtime/actionClaims';
+import { unsupportedActionClaim, withholdUnsupportedActionClaims } from '../runtime/actionClaims';
 
 // Replies are verbatim from the Build 159 independent audit (acceptance/claude-independent-audit/evidence/M5),
 // where gemma4:12b made zero tool calls and the persisted timer state did not change.
@@ -119,6 +119,9 @@ describe('a file that was made, and the file it was made from (holiday budget, 2
   const made = { madeDocuments: ['holiday_costs.xlsx'] };
   it.each(["I've created the Excel file for your holiday costs based on `costs.csv`.", 'I have created holiday_costs.xlsx from costs.csv.', 'I generated the file using the data in costs.csv.'])('stands: %s', (s) => {
     expect(withholdUnsupportedActionClaims(s, ['read_file', 'create_office_document'], made).withheld).toEqual([]);
+  });
+  it.each(['holiday_costs.xlsx is updated in your folder (the first save attempt failed because Excel had the file locked, so I rewrote it).', 'I have updated holiday_costs.xlsx to 25 people.'])('stands, made anew over the old one: %s', (s) => {
+    expect(unsupportedActionClaim(s, ['create_office_document'], made)).toBeNull();
   });
   it.each(['I have updated costs.csv.', 'I have created holiday_costs.xlsx and saved notes.txt.'])('does not: %s', (s) => {
     expect(withholdUnsupportedActionClaims(s, ['read_file', 'create_office_document'], made).withheld).toHaveLength(1);

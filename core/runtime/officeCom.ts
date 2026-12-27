@@ -389,6 +389,8 @@ try {
   if ($new.Count -eq 1) { $owned = $true; $ownedPid = $new[0] }
   $res.instance = [ordered]@{ owned = $owned; pid = $ownedPid; sharedWithUser = (-not $owned) }
   Save-Status @{ owned = $owned; pid = $ownedPid }
+  # A cold start refuses calls while Excel still loads: wait until it says it is ready, ten seconds at most.
+  if ($job.app -eq 'excel') { for ($k = 0; $k -lt 20; $k++) { try { [void]$app.Workbooks.Count; if ($app.Ready) { break } } catch {}; Start-Sleep -Milliseconds 500 } }
   # Macros of a file opened here never run (3 = disabled without asking). Started this way, Office runs them without asking
   # (checked 2026-12-22 with a workbook whose Workbook_Open writes a file).
   $security = $app.AutomationSecurity; $app.AutomationSecurity = 3
@@ -751,7 +753,21 @@ function killOwnedInstance(statusPath: string, app: OfficeApp): string | null {
 }
 
 /** Runs one job through the COM worker; the instance Pandesh started is always released, also on timeout and on stop. */
-export async function runOfficeJob(job: OfficeJob, opts: { signal?: AbortSignal; timeoutMs?: number; env?: NodeJS.ProcessEnv } = {}): Promise<OfficeRunOutcome> {
+type OfficeRunOptions = { signal?: AbortSignal; timeoutMs?: number; env?: NodeJS.ProcessEnv };
+const WAITS = 'is waiting for an answer in a window of its own';
+/**
+ * One more try when a hidden instance Pandesh started itself refused every call and is gone again: after a pause the first start of Excel is slow, its
+ * calls are refused while it loads, and the person was told to answer a window that never was (27 Dec 2026: 2 of 8 starts). A real question is still
+ * there the second time.
+ */
+export async function runOfficeJob(job: OfficeJob, opts: OfficeRunOptions = {}, once: typeof runOfficeOnce = runOfficeOnce, pauseMs = 3_000): Promise<OfficeRunOutcome> {
+  const wasThere = Boolean(job.output) && fs.existsSync(job.output); const first = await once(job, opts);
+  if (first.ok || opts.signal?.aborted || !first.output.includes(WAITS) || !first.result?.instance?.owned || first.result.released === false) return first;
+  if (job.output && !wasThere) { try { fs.rmSync(job.output, { force: true }); } catch { /* the second try says so */ } }
+  await new Promise((r) => setTimeout(r, pauseMs)); return opts.signal?.aborted ? first : once(job, opts);
+}
+
+async function runOfficeOnce(job: OfficeJob, opts: OfficeRunOptions = {}): Promise<OfficeRunOutcome> {
   if (process.platform !== 'win32') return { ok: false, output: 'Word, Excel and PowerPoint are driven only on Windows', category: 'office_app_unavailable', result: null };
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-office-'));
   const scriptPath = path.join(dir, 'officeCom.ps1');
