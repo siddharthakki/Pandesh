@@ -117,6 +117,10 @@ describe('words for days that a model really used (day 10, 27 Dec 2026)', () => 
     ['Easter', '2027-03-28'], ['Ostern 2027', '2027-03-28'], ['days until Easter', '2027-03-28'], ['Karfreitag', '2027-03-26'], ['Pfingsten 2028', '2028-06-04'], ['Weihnachten', '2027-12-25'],
     ['end of January', '2027-01-31'], ['Mitte März', '2027-03-15'], ['mid January', '2027-01-15'], ['in two weeks', '2027-01-10'], ['in zwei Wochen', '2027-01-10'], ['1st of next month', '2027-01-01'], ['next weekend', '2027-01-02'],
   ])('%s', (e, d) => { expect(at(e)).toBe(d); });
+  it('months and years say what they mean for a contract', () => {
+    const basis = (e: string) => { const r = resolveTimeExpression(e, Date.parse('2026-12-27T18:00:00Z'), 'Europe/Berlin'); return 'error' in r ? r.error : `${r.date} ${r.basis}`; };
+    expect(basis('2025-03-15 plus 24 months')).toMatch(/^2027-03-15 .*ends the day BEFORE this date/); expect(basis('2027-03-15 minus 1 month')).toMatch(/^2027-02-15 .*LAST day.*began on the 15\. .*one day earlier/); expect(basis('2027-03-15 + 10 days')).not.toMatch(/contract/);
+  });
   it('a weekday that is not the one of the date is said, not dropped', () => { const r = resolveTimeExpression('Sunday 23 January', Date.parse('2026-12-27T18:00:00Z'), 'Europe/Berlin'); expect('error' in r && r.error).toMatch(/2027-01-23 is a saturday, not a sunday/); });
   it.each(['may', 'null', '31 February', 'some day in January'])('%s stays not understood', (e) => { expect(at(e)).toBe('error'); });
 });

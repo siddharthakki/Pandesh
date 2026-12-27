@@ -141,7 +141,15 @@ export function dimPicture(file: string): string | null {
   } catch { return null; }
 }
 
-export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it. What is wrong?`;
+/**
+ * "It does not show any mechanism for saving; there are no checkboxes" was said of an empty to-do page that saved and ticked, both tried in a browser a
+ * moment before (27 Dec 2026). A still picture of a page to use shows how it opens. What it does is tried, not looked at.
+ */
+export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it${isPageToUse(order, file) ? ', as it opens, before anybody has used it. Lists are still empty then, and what it does (saving, ticking off, buttons) cannot be seen; that was tried separately. Judge only how it looks' : ''}. What is wrong?`;
+export const isPageToUse = (order: string, file: string): boolean => /\.html?$/i.test(file) && !isDrawn(order);
+/** Something that is said not to be there, on a page that has not been used yet. */
+const NOT_THERE = /\b(?:no|not|without|missing|lacks?|absen\w+|nothing|empty|only)\b|n['’]t\b/i;
+export const seenOnAPageToUse = (faults: readonly string[]): string[] => faults.filter((f) => !NOT_THERE.test(f.replace(/\s*->.*$/, '')));
 
 /** The maker sees the work itself, not only what is said about it: at most two pictures, none too large to send. */
 export const picturesToShow = (looks: readonly Look[]): string[] => looks.flatMap((l) => (l.sheets?.length ? l.sheets : [l.picture])).filter((f) => { try { return PICTURE.test(f) && fs.statSync(f).size <= 4 * 1024 * 1024; } catch { return false; } }).slice(0, 2);
@@ -184,7 +192,7 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
     for (const v of views) {
       const r = await input.inspect({ path: v.picture, kind: 'own_work', onlyActive: true, question: v.question, signal: input.signal });
       if (!r.ok) continue;
-      answered = true; let found = faultsIn(r.text);
+      answered = true; let found = faultsIn(r.text); if (isPageToUse(input.requestText, s.file)) found = seenOnAPageToUse(found);
       // On a sheet it now and then just tells what is there ("2: the countdown number 2 is displayed"). A fault says what it should be instead.
       if (v.sheet) found = found.filter((f) => /->/.test(f) && !/->\s*(?:this is |it is )?(?:correct|fine|right|good|as (?:it should|ordered))\b/i.test(f));
       if (found.length) {

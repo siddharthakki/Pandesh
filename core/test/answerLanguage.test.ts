@@ -43,6 +43,7 @@ it('an answer keeps to the matter: nothing about the proof tool, and a missing f
   const note = 'One note on verification: I read those figures directly from insurance.pdf, but the automatic proof tool couldn\'t match them, so treat them as read from the document rather than machine-verified.';
   expect(withoutBookkeeping(`Yes, it is covered.\n\n${note}\n\nWant me to add a reminder?`)).toBe('Yes, it is covered.\n\nWant me to add a reminder?');
   expect(withoutBookkeeping(note)).toBe(note);
+  expect(withoutBookkeeping("She is 6 and gets bored quickly.\n\nTell me more and I'll remember it. Just note I can't write to durable memory in this session's toolset, so it may not stick.")).toBe("She is 6 and gets bored quickly.\n\nTell me more and I'll remember it.");
   const missing = (reply: string) => unreportedMissingInputs('Summarise report-final.docx for me.', reply, () => false, false);
   expect(missing("There's no `report-final.docx` in the folder. I checked there and it isn't there.")).toEqual([]); expect(missing('Hier gibt es keine solche Datei: report-final.docx wurde nicht gefunden.')).toEqual([]); expect(missing('Ich konnte die Datei nicht finden. Auf dem Desktop liegt kein `report-final.docx`.')).toEqual([]); expect(missing('The report is about bees.')).toEqual(['report-final.docx']);
 });
