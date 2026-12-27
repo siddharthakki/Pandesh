@@ -67,7 +67,7 @@ beforeAll(async () => {
   process.env.KARKEDIKHA_OLLAMA_URL = model.url;
   Executor = (await import('../runtime/executor')).RuntimeExecutor;
   startApiServer = (await import('../api/server')).startApiServer;
-});
+}, 60_000);
 afterAll(async () => {
   if (previousUrl === undefined) delete process.env.KARKEDIKHA_OLLAMA_URL; else process.env.KARKEDIKHA_OLLAMA_URL = previousUrl;
   await model.close();

@@ -55,7 +55,7 @@ export function branchConversation(db: CoreDatabase, input: { parentConversation
     const point = listMessages(db, parent.id).find(message => message.id === input.branchPointMessageId);
     if (!point) throw new CoreError('not_found', 'branch point message is not available in the selected conversation');
     const id = newId('conv'); const now = nowIso();
-    const title = input.title?.trim() || (parent.title ? `${parent.title} (branch)` : 'Conversation branch');
+    const title = input.title?.trim() || (parent.title ? (/ \(edited\)$/.test(parent.title) ? parent.title : `${parent.title} (edited)`) : 'Edited chat');
     db.run(
       `INSERT INTO conversations (id, mode, projectId, repositoryId, title, createdAt, updatedAt, archivedAt, revision)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, 1)`,

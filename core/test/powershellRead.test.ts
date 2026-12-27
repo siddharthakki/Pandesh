@@ -36,6 +36,19 @@ describe('a PowerShell look into the folder', () => {
     "Import-Csv list.csv | ForEach-Object { Get-Content $_.file }", 'Get-Content list.txt | Get-ChildItem', '$rows = Get-Content list.txt; Get-ChildItem $rows', 'foreach ($f in Get-Content list.txt) { Get-Content $f }', "Get-Content ('{0}{0}/x' -f '.')", "Write-Output ('..'+'x') | Get-ChildItem", 'Get-Content .env', 'Get-Content FileSystem::C:\\x', 'Get-Content ~\\x', "$r='C:\\x'; Get-Content $r\\a.txt", "Select-String -Pattern 'x' -Path 'C:\\x\\a.txt'", "$c='x'; Get-Content ('C:\\'+$c)", "('C:\\'+'x') | Get-ChildItem", "$p='C:\\'+'x'; Get-Content $p", "$p='env:'+''; Get-ChildItem $p", "('C:\\'+'x') | ForEach-Object { Get-Content $_ }", "foreach($p in 'C:\\'+'x'){ Get-Content $p }", "$c='.\\x'; Get-Content ('.'+$c)", "$c='x'; Get-Content ('a\\'+$c+'\\..\\..\\y')", "$c=Get-Content list.txt; Get-Content ('a\\'+$c[0])", "$c='x'; Get-Content ('\\'+$c)", "$c = 'a' -replace 'a','..'; Get-Content (Join-Path b $c)", "Get-Content list.txt | ForEach-Object { Get-Content ('a\\'+$_) }", "Select-String 'x' 'C:\\x\\a.txt'", "foreach($n in '..\\a.txt'){ Get-Content (Join-Path 'x' $n) }",
   ])('leaves the folder, or may: %s', (s) => { expect(reads(s)).toBe(false); });
 
+  // Packaged app, 27 Dec 2026: Qwen worked out how many guides fit in one read, and the job stood at a card.
+  const SET = "$files = Get-ChildItem 'D:\\work\\shop\\guides' -File | Sort-Object Name; $sum=0; $b=0; $start=0; $sz=1; $i=0; $out=@(); ";
+  it.each([
+    "for($i=0;$i -lt $files.Count;$i++){ $sz=$files[$i].Length; if(($sum+$sz -gt 23000) -and $i -gt $start){ Write-Output ('BATCH '+$b+' skip='+$start+' count='+($i-$start)); $b++; $start=$i }; $sum+=$sz }; Write-Output ('BATCH '+$b+' skip='+$start+' count='+($files.Count-$start))",
+    "for($i=0;$i -lt $files.Count;$i++){ $out += ('skip='+$start) ; $sum+=$files[$i].Length }; $out -join '; '", '$sum = $files.Count-1',
+    "$n=$files.Name; foreach($x in $n){ $p = 'D:\\work\\shop\\cards\\' + $x; $e = Test-Path $p; $x + ' ' + $e }",
+  ])('counts: %s', (s) => { expect(reads(SET + s)).toBe(true); });
+  it.each([
+    'for($i=0;$i -lt 3;$i++){ Remove-Item $files[$i] }', 'for($i=0;$i -lt 3;$i++){ $files[$i].Delete() }', "for($i=0;$i -lt 3;$i++){ Get-Content ('..\\x'+$i) }", '$x++', '$true++', '$files[$i]=1', 'for($i=0;$i -lt 3;$i++){ $files[$i].Attributes=1 }',
+    '$i++ | Remove-Item', 'for (;;) { calc }', 'for ($i=0; $(Remove-Item a); $i++) { 1 }', "$out += '..'; Get-Content $out[$i]", "$out = 'C:\\Windows'; Get-Content $out[$i]", 'Get-Content $files.Name-$b', 'Get-Content $files[$unknown]', '$files[$i]++',
+    "$p = 'D:\\work\\' + $out; Get-Content $p", "$x='a'+'b'; $p = 'D:\\work\\shop\\' + $x; Get-Content $p", "$p = 'D:\\work\\shop\\' + $out + '..'; Get-Content $p", "$p = 'D:\\work\\shop\\' + $out; $p += '..'; Get-Content $p", "$rows = Get-Content list.txt; $p = 'D:\\work\\shop\\' + $rows; Get-Content $p", "$rows = Get-Content list.txt; foreach ($r in $rows) { $p = 'D:\\work\\shop\\' + $r; Get-Content $p }",
+  ])('counts and does more: %s', (s) => { expect(reads(SET + s)).toBe(false); });
+
   it('only the plain form of the call counts', () => {
     const ok = 'Get-ChildItem'; expect(onlyReadsWithPowerShell(`pwsh.exe -NoLogo -NoProfile -c "${ok}" 2>&1`, DIR)).toBe(true);
     for (const c of [`powershell -File x.ps1`, `powershell -EncodedCommand abc`, `powershell -Command "${ok}" & calc`, `powershell -Command "${ok}" "x" & calc "`, `powershell -Command '${ok}'`, `powershell ${ok}`, `calc & powershell -Command "${ok}"`, ok, `powershell -Command "${ok}" > a.txt`]) expect(onlyReadsWithPowerShell(c, DIR)).toBe(false);

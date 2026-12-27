@@ -46,6 +46,8 @@ interface Props {
   refresh: () => void;
   narrow: boolean;
   openConversationId: string | null;
+  /** Shows another chat in this window (an edited message goes on in a chat of its own). */
+  onOpenChat?(id: string): void;
   onOpenPalette: () => void;
   onOpenBoard: () => void;
   /** Build 263: tasks started from each chat that are still open (needs you, running, queued, stuck), by conversation id. */
@@ -146,7 +148,7 @@ export function pendingDecision(s: Snapshot | null, convId?: string | null): nul
   return null;
 }
 
-export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenSettings, draft, onDraftUsed, aboveComposer, onBeforeSend, onSent, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy, workspace = 'main' }: Props) {
+export function Chat({ snapshot, snapshotError, refresh, narrow, openConversationId, onOpenPalette, onOpenBoard, openTasksByChat, onToggleHistory, historyOpen, briefInShell, onNewChat, onOpenChat, onOpenSettings, draft, onDraftUsed, aboveComposer, onBeforeSend, onSent, wake, wakeTurn, onWakeTurnTaken, onVoiceBusy, workspace = 'main' }: Props) {
   const [messages, setMessages] = useState<TranscriptMessage[]>([]);
   const [loadedFor, setLoadedFor] = useState<string | null | undefined>(undefined);
   const [live, setLive] = useState<{ attemptId: string | null; text: string }>({ attemptId: null, text: '' });
@@ -159,6 +161,8 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
   const [pendingFiles, setPendingFiles] = useState<NonNullable<Snapshot['stagedAttachments']>>([]);
   const [noticeS, setNoticeS] = useState<Scoped<{ text: string; error?: boolean }> | null>(null);
   const [text, setText] = useState('');
+  /** An earlier message of the person is being changed: the chat goes on from the message before it (`after`), or from nothing. */
+  const [editing, setEditing] = useState<{ after: string | null; chat: string | null } | null>(null);
   const textNow = useRef('');
   textNow.current = text;
   const [busy, setBusy] = useState(false);
@@ -464,7 +468,17 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
       // A capsule may put its selection in front of the message; the bubble and a restored draft keep what was typed.
       const goal = onBeforeSend ? await onBeforeSend(typed) : typed;
       if (goal !== typed) setPendingUser(goal); // the saved transcript holds the full text, so the bubble must match it to give way
-      const r = await api.submitTask(goal, undefined, turnId, undefined, convId);
+      // The old chat stays as it is, with everything that came after the message; the changed one starts a chat of its own from there.
+      let chat = convId;
+      if (editing && editing.chat === convId) {
+        if (editing.after) {
+          chat = (await api.household('chatFromHere', { id: convId, after: editing.after }) as { id: string }).id;
+          await api.openConversation(chat, true);
+          onOpenChat?.(chat);
+        } else { await api.newConversation(); onNewChat?.(); setMessages([]); setLoadedFor(null); chat = null; }
+        setEditing(null);
+      }
+      const r = await api.submitTask(goal, undefined, turnId, undefined, chat);
       onSent?.();
       if (r?.routed && ROUTED[r.routed]) setNotice({ text: ROUTED[r.routed] });
       refresh();
@@ -690,6 +704,9 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
     return <ResultLine view={view} lang={lang} note={receiptNote[rc.attemptId]} busy={busy} handlers={{ onOpen: h.onOpen, onUndo: h.onUndo, onNext: next, onDetails: () => openActivity(m.id) }} />;
   };
 
+  const editNote = editing && editing.chat === convId ? (
+    <div className="notice" role="status">Sending goes on from this message in a new chat. The old one stays as it is, and files already changed stay changed. <button type="button" className="btn link small" onClick={() => { setEditing(null); setText(''); }}>Cancel</button></div>
+  ) : null;
   const composer = (
     <div className={`composer${canSend(text, attach.staged) ? ' has-text' : ''}`} onPaste={attach.onPaste}>
       {attach.button}
@@ -824,7 +841,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                     ? <div className="day-sep" aria-hidden="true"><span>{dayLabelOf(m.createdAt)}</span></div>
                     : null}
                   {m.role === 'user'
-                    ? <div className="msg-user">{m.content}{m.attachments?.length ? <AttachmentChips items={m.attachments} /> : null}<span className="msg-time">{timeOf(m.createdAt)}</span></div>
+                    ? <div className="msg-user">{m.content}{m.attachments?.length ? <AttachmentChips items={m.attachments} /> : null}<span className="msg-time">{!snapshot?.running && !m.attachments?.length && onOpenChat ? <button type="button" className="btn link small msg-edit" title="Change this message and go on from here" onClick={() => { setEditing({ after: messages[i - 1]?.id ?? null, chat: convId }); setText(m.content); textarea.current?.focus(); }}>Edit</button> : null}{timeOf(m.createdAt)}</span></div>
                     : (
                   <div key={m.id} className="msg-assistant" data-msg={m.id}>
                     <Mark />
@@ -956,6 +973,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                 )}
                 {aboveComposer}
                 {attach.strip}
+                {editNote}
                 {composer}
               </>
             )}

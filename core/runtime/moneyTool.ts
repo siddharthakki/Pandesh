@@ -13,8 +13,9 @@ import {
 } from '../domain/germanMoney';
 import { scanStatement } from '../domain/taxStatement';
 import { paymentsOfStatement, recurringPayments, recurringText } from '../domain/recurringPayments';
+import { readPrices, RULE_SETTINGS, STRATEGY_RULES, testStrategy, type StrategyInput, type StrategyRule } from '../domain/strategyTest';
 
-export const MONEY_SUMS = ['figures', 'income_tax', 'net_pay', 'work_costs', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size', 'objection_deadline', 'filing_deadline', 'bank_statement', 'recurring_payments'] as const;
+export const MONEY_SUMS = ['figures', 'income_tax', 'net_pay', 'work_costs', 'deduction_worth', 'gains_tax', 'fund_advance', 'loan', 'savings_plan', 'trade_size', 'objection_deadline', 'filing_deadline', 'bank_statement', 'recurring_payments', 'strategy_test'] as const;
 type Sum = (typeof MONEY_SUMS)[number];
 
 /** The fields each sum needs, in the words of the refusal. */
@@ -33,6 +34,7 @@ const NEEDS: Record<Sum, string> = {
   filing_deadline: 'year (the tax year of the return)',
   bank_statement: 'file',
   recurring_payments: 'file (optional: month_table)',
+  strategy_test: 'file, rule (optional: setting_a, setting_b, cost_percent for each purchase and sale, fee, amount, fund)',
 };
 
 const number = (description: string) => ({ type: 'number', description });
@@ -69,6 +71,8 @@ export const MONEY_PARAMETERS = {
     max_part_percent: number('Largest part of the account in one position, 20 when left out.'),
     letter_date: { type: 'string', description: 'Date printed on the tax assessment (Steuerbescheid), YYYY-MM-DD.' },
     file: { type: 'string', description: 'bank_statement: full path of the CSV export of the bank. Lists payments that may be deductible. recurring_payments: the same file, lists what repeats and the total per month.' },
+    rule: { type: 'string', enum: [...STRATEGY_RULES], description: `strategy_test: the trading rule, tested on the daily prices in the file against simply holding. ${STRATEGY_RULES.map((r) => `${r}: ${RULE_SETTINGS[r].says(...RULE_SETTINGS[r].defaults)}`).join('; ')}.` },
+    setting_a: number('strategy_test: the first number of the rule (the days, or the RSI to buy at).'), setting_b: number('strategy_test: the second number of the rule, when it has two.'),
     month_table: { type: 'boolean', description: 'recurring_payments: also a table with the months as columns.' },
   },
   required: ['what'],
@@ -96,6 +100,34 @@ export function recurringAnswer(csv: string, name: string, monthTable = false, t
     text: recurringText(result, { source: name, coverage: `${notes.length} payments from ${days[0] ?? '-'} to ${last}${s.unread ? `, ${s.unread} lines without an amount left out` : ''}. Yearly payments are only sure when the file covers more than a year.`, monthTable, statement: true }),
     details: { items: result.items.length, totals: result.totals },
   };
+}
+
+/** What the test says, the verdict first. Every number a model could turn into a promise comes with what stands against it. */
+export function strategyAnswer(csv: string, name: string, args: Record<string, unknown>): MoneyAnswer {
+  const { prices, unread } = readPrices(csv); const n = (key: string) => (typeof args[key] === 'number' ? args[key] as number : undefined);
+  if (!args.rule) throw new MoneyInputError(`rule is missing: ${STRATEGY_RULES.join(', ')}`);
+  const r = testStrategy(prices, { rule: args.rule as StrategyRule, a: n('setting_a'), b: n('setting_b'), costPercent: n('cost_percent'), fee: n('fee'), capital: n('amount'), fund: args.fund as StrategyInput['fund'] });
+  const start = n('amount') ?? 10_000; const pc = (x: number) => `${(x * 100).toFixed(1)} %`; const perYear = (end: number) => pc((end / start) ** (1 / r.years) - 1);
+  const better = r.rule.end > r.hold.end, laterBetter = r.laterRule.end > r.laterHold.end; const calmer = r.rule.worstFall < r.hold.worstFall - 0.02;
+  const doubts = [
+    ...(r.rule.trades < 30 ? [`only ${r.rule.trades} trades: far too few to tell a good rule from luck`] : []),
+    ...(r.years < 5 ? [`only ${r.years.toFixed(1)} years of prices`] : []),
+    ...(better && r.luck > 0.05 ? [`${pc(r.luck)} of the copies with the same days moved to other dates did as well`] : []),
+    ...(better && !laterBetter ? ['in the last part of the prices it was worse than holding'] : []),
+    ...(better && r.beside.tried && r.beside.betterThanHolding < r.beside.tried / 2 ? [`of ${r.beside.tried} settings beside this one only ${r.beside.betterThanHolding} beat holding`] : []),
+  ];
+  return { text: [
+    `Verdict: ${better ? (doubts.length ? 'better than holding in this file, but not proven' : 'better than holding in this file, also in its last part and with most settings beside it') : `NOT better than simply holding, after cost and tax${calmer ? '; its falls were smaller' : ''}`}.`,
+    `Rule: ${r.says}. ${name}, ${r.rule.from} to ${r.rule.to} (${r.years.toFixed(1)} years), start ${euro(start)}.`,
+    `- Rule: ${euro(r.rule.end)} after cost and tax (${perYear(r.rule.end)} a year; before tax ${euro(r.ruleUntaxed)}), largest fall ${pc(r.rule.worstFall)}, ${r.rule.trades} trades, ${r.rule.won} with a gain, in the market ${pc(r.rule.daysIn / r.rule.days)} of the days.`,
+    `- Holding: ${euro(r.hold.end)} after cost and tax (${perYear(r.hold.end)} a year; before tax ${euro(r.holdUntaxed)}), largest fall ${pc(r.hold.worstFall)}.`,
+    `- Last 30 % of the days (from ${r.laterRule.from}): rule ${euro(r.laterRule.end)}, holding ${euro(r.laterHold.end)}, each from ${euro(start)}.`,
+    ...(r.beside.tried ? [`- Settings beside this one: ${r.beside.tried} tried, ${r.beside.betterThanHolding} beat holding; from ${euro(r.beside.worst)} to ${euro(r.beside.best)}.`] : []),
+    `- Luck: ${pc(r.luck)} of the copies with the same days in the market on other dates did at least as well.`,
+    ...(doubts.length ? [`Against it: ${doubts.join('; ')}.`] : []),
+    `How: signal at the close, carried out at the next ${prices.some((p) => p.open !== null) ? 'opening' : 'close (the file has no opening prices)'}; ${n('cost_percent') ?? 0.1} % cost${n('fee') ? ` and ${euro(n('fee')!)}` : ''} for each purchase and sale; German tax 26.375 % with 1,000 EUR free a year, losses carried forward, holding taxed at the end. Not in it: interest on idle money, church tax, the yearly fund advance${csv.toLowerCase().includes('adj') ? '' : ', dividends (the file has no adjusted price)'}.${unread ? ` ${unread} lines without a price left out.` : ''}`,
+    'Past prices promise nothing. Say the verdict first and leave none of the doubts out; no advice to buy or sell.',
+  ].join('\n'), details: { ...r } };
 }
 
 export interface MoneyAnswer { text: string; details: Record<string, unknown> }
@@ -178,6 +210,7 @@ export function moneyAnswer(args: Record<string, unknown>, today: Date = new Dat
         'Law: section 46 (2) EStG, sections 149 and 169 AO, article 97 section 36 EGAO. Say nothing about late fees or exceptions beyond these lines.',
       ].join('\n'), details: { ...d } };
     }
+    case 'strategy_test': throw new MoneyInputError(`file is missing. strategy_test needs: ${NEEDS.strategy_test}. The file is a CSV with daily prices (date and close), from a broker or a price site`);
     case 'bank_statement': case 'recurring_payments': throw new MoneyInputError(`file is missing. ${what} needs: file${what === 'recurring_payments' ? ' (the CSV export of the bank). Without one, gmail_recurring_payments reads the mails' : ''}`);
     case 'trade_size': {
       const r = tradeSize({ account: must('account'), riskPercent: must('risk_percent'), entry: must('entry'), stop: must('stop'), target: n('target'), feePerOrder: n('fee'), spreadPercent: n('spread_percent'), maxPartPercent: n('max_part_percent') });
@@ -209,16 +242,16 @@ export function moneyTool(dataDir?: string, open?: OpenText) {
   return {
     name: 'money_calculator',
     label: 'money_calculator',
-    description: `German tax and money sums to the cent, and the official yearly figures with their source: income tax, gross to net, work costs (commuting, home office), what a deduction brings back, tax on gains, dividends and ETFs, the yearly fund advance (Vorabpauschale), loans, savings plans, and the size of a trade, the last day to object to a tax assessment, and which payments in a bank statement may be deductible. Use it for EVERY such number instead of your own knowledge, which is a year old: allowances and tariffs change each January. "figures" finds allowances, rates, limits, notice periods and deadlines by topic. Read-only; it files, buys and moves nothing.`,
+    description: `German tax and money sums to the cent, and the official yearly figures with their source: income tax, gross to net, work costs (commuting, home office), what a deduction brings back, tax on gains, dividends and ETFs, the yearly fund advance (Vorabpauschale), loans, savings plans, the size of a trade, a trading rule tested on past prices against holding, the last day to object to a tax assessment, and which payments in a bank statement may be deductible. Use it for EVERY such number instead of your own knowledge, which is a year old: allowances and tariffs change each January. "figures" finds allowances, rates, limits, notice periods and deadlines by topic. Read-only; it files, buys and moves nothing.`,
     parameters: MONEY_PARAMETERS,
     execute: async (_id: string, args: any) => {
       try {
-        if ((args?.what === 'bank_statement' || args?.what === 'recurring_payments') && args.file) {
+        if ((args?.what === 'bank_statement' || args?.what === 'recurring_payments' || args?.what === 'strategy_test') && args.file) {
           const got = open ? await open(String(args.file)) : { refused: 'files cannot be read in this turn' };
           if ('refused' in got) return { content: [{ type: 'text', text: got.refused }], isError: true };
           const utf8 = got.data.toString('utf8');
           const csv = utf8.includes('\uFFFD') ? got.data.toString('latin1') : utf8;
-          const scan = args.what === 'bank_statement' ? statementAnswer(csv, got.name) : recurringAnswer(csv, got.name, args.month_table === true);
+          const scan = args.what === 'strategy_test' ? strategyAnswer(csv, got.name, args) : args.what === 'bank_statement' ? statementAnswer(csv, got.name) : recurringAnswer(csv, got.name, args.month_table === true);
           return { content: [{ type: 'text', text: scan.text }], details: scan.details };
         }
         const answer = moneyAnswer((args ?? {}) as Record<string, unknown>, new Date(), privateFigures(dataDir));

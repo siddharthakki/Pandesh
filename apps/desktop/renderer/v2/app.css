@@ -94,6 +94,9 @@ kbd { font-family: var(--font-mono); font-size: 12px; color: var(--muted); borde
 .msg-assistant { display: flex; gap: 12px; }
 .msg-assistant .content { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .msg-assistant .text { margin: 0; font-size: 16px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg-user .msg-edit { opacity: 0; margin-inline-end: 8px; font-size: inherit; }
+.msg-user:hover .msg-edit, .msg-user:focus-within .msg-edit { opacity: 1; }
+@media (hover: none) { .msg-user .msg-edit { opacity: 1; } }
 /* Answers to tap under a question: the person's words, so they stand where the next message would. */
 .reply-choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
 .reply-choices .btn { height: auto; min-height: 34px; padding: 6px 14px; border-radius: 999px; border-color: var(--pulse); white-space: normal; text-align: start; }
