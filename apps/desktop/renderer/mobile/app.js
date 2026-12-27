@@ -478,7 +478,7 @@
       return h('div', { class: 'msg msg-user' }, h('div', { class: 'bubble', text: m.content }));
     }
     var body = h('div', { class: 'md' });
-    body.append(markdown(m.content));
+    body.append(markdown(L.plainStatus(m.content)));
     var speakBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Read this reply aloud', onclick: function () { speak(m.content, true); } }, icon('speaker'));
     var meta = h('div', { class: 'meta' }, h('span', { text: 'Pandesh' }), h('span', { text: timeLabel(m.createdAt) }), speakBtn);
     var el = h('div', { class: 'msg msg-assistant' }, body, meta);
@@ -494,7 +494,14 @@
     nodes.forEach(function (n) {
       if (n.t === 'text') parent.append(n.v);
       else if (n.t === 'br') parent.append(h('br'));
-      else if (n.t === 'code') parent.append(h('code', { text: n.v }));
+      else if (n.t === 'code') {
+        // A long path by its last part; a tap shows the whole of it.
+        var short = L.shortPath ? L.shortPath(n.v) : null;
+        if (!short) { parent.append(h('code', { text: n.v })); return; }
+        var name = h('button', { class: 'path-name', type: 'button', title: n.v, text: short }); var full = n.v;
+        name.addEventListener('click', function () { name.textContent = name.textContent === full ? short : full; });
+        parent.append(name);
+      }
       else if (n.t === 'b') parent.append(inline(n.c, h('strong')));
       else if (n.t === 'i') parent.append(inline(n.c, h('em')));
       else if (n.t === 'a') parent.append(inline(n.c, h('a', { href: n.href, target: '_blank', rel: 'noopener noreferrer' })));

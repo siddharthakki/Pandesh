@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from './bridge';
 import { CopyButton } from './copyButton';
+import { shortPath } from '../../../../core/shared/plainWords';
 
 /**
  * Minimal, safe Markdown for assistant answers: paragraphs, headings, bullet
@@ -31,6 +32,13 @@ function ArtifactPicture({ id, alt }: { id: string; alt: string }) {
   return <button type="button" className="btn link" title={label} style={{ minHeight: 0, padding: 0, font: 'inherit' }} onClick={() => void api.openArtifactFile(id)}>Open the picture</button>;
 }
 
+const CODE: React.CSSProperties = { fontFamily: 'var(--font-mono)', fontSize: '0.9em', padding: '1px 5px', borderRadius: 5, background: 'var(--raised)' };
+/** A long path is shown by its last part; a click shows the whole of it, and another one hides it again. */
+function PathName({ full, short }: { full: string; short: string }) {
+  const [open, setOpen] = useState(false);
+  return <button type="button" title={full} aria-expanded={open} onClick={() => setOpen(!open)} style={{ ...CODE, border: 0, color: 'inherit', cursor: 'pointer', overflowWrap: 'anywhere', textAlign: 'left' }}>{open ? full : short}</button>;
+}
+
 function inline(text: string, key: string): React.ReactNode[] {
   const out: React.ReactNode[] = [];
   const re = /(!?\[[^\]\n]*\]\(artifact:[A-Za-z0-9_-]{1,80}\)|`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|https?:\/\/[^\s)<>\]]+)/g;
@@ -38,8 +46,9 @@ function inline(text: string, key: string): React.ReactNode[] {
   while ((m = re.exec(text))) {
     if (m.index > last) out.push(text.slice(last, m.index));
     const t = m[0];
-    if (t.startsWith('`')) out.push(<code key={`${key}-${i++}`} style={{ fontFamily: 'var(--font-mono)', fontSize: '0.9em', padding: '1px 5px', borderRadius: 5, background: 'var(--raised)' }}>{t.slice(1, -1)}</code>);
-    else if (t.startsWith('**')) out.push(<strong key={`${key}-${i++}`}>{t.slice(2, -2)}</strong>);
+    if (t.startsWith('`')) { const body = t.slice(1, -1); const short = shortPath(body); out.push(short ? <PathName key={`${key}-${i++}`} full={body} short={short} /> : <code key={`${key}-${i++}`} style={CODE}>{body}</code>); }
+    // "**`plan.md`**": what stands inside is drawn as well, or its marks are shown.
+    else if (t.startsWith('**')) { const n = i++; out.push(<strong key={`${key}-${n}`}>{inline(t.slice(2, -2), `${key}-${n}`)}</strong>); }
     else if (t.startsWith('![') || (t.startsWith('[') && /\]\(artifact:/.test(t))) {
       const am = t.match(/^(!?)\[([^\]\n]*)\]\((.+)\)$/);
       const id = am ? artifactIdOf(am[3]) : null;

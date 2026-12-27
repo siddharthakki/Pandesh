@@ -266,13 +266,7 @@ export function localEngineName(s: ModelSnapshot | null): string {
  * A model's name as people say it: "llama-swap#strata-qwen4-35b-a3b-iq3xxs" -> "Qwen4 35B". The full name stays in the tooltip and in Settings.
  * A name this does not understand is shown as it is.
  */
-export function shortModelName(ref: string): string {
-  const name = ref.split('#').pop()!.split('/').pop()!.replace(/^(?:strata|llamacpp(?:-gpu)?|localai|ninfer|tqllm|ollama)-/i, '');
-  const size = /(?:^|[-:_])(\d+(?:\.\d+)?)b(?=$|[-:_])/i.exec(name);
-  if (!size) return name.length > 28 ? `${name.slice(0, 27)}…` : name;
-  const family = name.slice(0, size.index).split(':')[0].replace(/[-_]+/g, ' ').trim();
-  return `${family.replace(/\b[a-z]/g, (c) => c.toUpperCase())} ${size[1]}B`.trim();
-}
+export { shortModelName };
 
 export function modelLabel(s: ModelSnapshot | null): string {
   if (!s) return 'model not chosen';
@@ -401,4 +395,5 @@ export function modelPaletteEntries(s: ModelSnapshot | null): ModelPaletteEntry[
   out.push({ group: 'MODEL', label: 'Model: switch back to the previous model', words: 'previous undo restore last', action: { kind: 'say', text: 'switch back to the previous model' } });
   out.push({ group: 'MODEL', label: 'Model: status (which model, memory)', words: 'which what using loaded gpu memory ram', action: { kind: 'say', text: 'model status' } });
   return out;
-}
+}import { shortModelName } from '../../../../core/shared/plainWords';
+

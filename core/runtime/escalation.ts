@@ -15,6 +15,7 @@
  * Only local picks escalate: a cloud model the user picked is exact (it never silently falls back), and a stopped task
  * or one with a side effect already applied is never re-run.
  */
+import { shortModelName } from '../shared/plainWords';
 import type { CoreDatabase } from '../db/connection';
 import type { AttemptRecord } from '../shared/wireTypes';
 import { getAttempt, rerouteAttempt } from '../domain/attempts';
@@ -471,20 +472,27 @@ function counted(tools: readonly string[]): string {
   return [...counts.entries()].map(([t, n]) => (n > 1 ? `${t} ×${n}` : t)).join(', ');
 }
 
+/** The same reason for a person: no tool names, and nothing about how a model works. */
+function forAPerson(detail: string): string {
+  if (/^the same step failed twice/.test(detail)) return 'the same step failed twice';
+  if (/wrote its tool call as text/.test(detail)) return 'it described a step instead of carrying it out';
+  if (/produced no reply/.test(detail)) return 'no answer came';
+  return detail;
+}
+
 /** The chat line that announces the switch. */
 export function escalationNotice(failedModel: string, why: UnfinishedTurn, nextModel: string): string {
-  const ran = why.toolsRun.length ? ` (it only ran ${counted(why.toolsRun)})` : '';
-  return `**${failedModel} did not finish this:** ${why.detail}${ran}. Continuing with **${nextModel}**, a stronger model on this PC — same request, nothing to do on your side.`;
+  return `**${shortModelName(failedModel)} did not finish this:** ${forAPerson(why.detail)}. Continuing with **${shortModelName(nextModel)}**, a stronger model on this PC. Nothing to do on your side.`;
 }
 
 /** Build 242: the chat line when a resource failure hands the request to a smaller model that fits (Auto only). */
 export function stepDownNotice(failedModel: string, why: UnfinishedTurn, nextModel: string): string {
-  return `**${failedModel} could not run here:** ${why.detail}. Continuing with **${nextModel}**, a smaller model that fits this PC's graphics memory — same request, nothing to do on your side.`;
+  return `**${shortModelName(failedModel)} could not run here:** ${why.detail}. Continuing with **${shortModelName(nextModel)}**, a smaller model that fits this PC's graphics memory. Nothing to do on your side.`;
 }
 
 /** The chat line when an engine that timed out loading hands the request to a model on another local engine. */
 export function engineSwitchNotice(failedModel: string, why: UnfinishedTurn, nextModel: string, ready: boolean): string {
-  return `**${failedModel} could not load here:** ${why.detail}. Continuing with **${nextModel}**, ${ready ? 'already loaded on' : 'on'} another local engine — same request, nothing to do on your side.`;
+  return `**${shortModelName(failedModel)} could not load here:** ${why.detail}. Continuing with **${shortModelName(nextModel)}**${ready ? ', which is ready' : ''}. Nothing to do on your side.`;
 }
 
 /** Causes where the model never got to work: the person is told why no other model was tried. */
@@ -512,13 +520,15 @@ export function cloudOfferText(offer: PreferredCloudModel): string {
 
 /** The final report once no stronger model is left; with `offer`, it ends by asking before any cloud use. */
 export function exhaustedReport(steps: ReadonlyArray<{ model: string; why: UnfinishedTurn }>, reason: string, offer?: PreferredCloudModel): string {
-  const lines = ['**This request is not done.** Here is what really happened (from the records):', ''];
-  for (const s of steps) lines.push(`- **${s.model}**: ${s.why.detail}${s.why.toolsRun.length ? ` — ran ${counted(s.why.toolsRun)}` : ''}.`);
-  lines.push('', `It stopped because ${reason}. Nothing is running in the background.`);
+  const lines = steps.length === 1
+    ? [`**This is not done.** I tried, but ${forAPerson(steps[0]!.why.detail)}. Nothing is running in the background.`]
+    : ['**This is not done.** These models tried it:', '', ...steps.map((s) => `- **${shortModelName(s.model)}**: ${forAPerson(s.why.detail)}.`), '', 'Nothing is running in the background.'];
+  // Why no other model took over is of use only when the person can do something about it.
+  if (!/could not list its models|^no stronger/i.test(reason)) lines.push('', `It stopped because ${reason}.`);
   if (offer) {
     lines.push('', cloudOfferText(offer));
   } else {
-    lines.push('A cloud model is never used without your OK. To offer one here, choose a free cloud model in Settings → Cloud; otherwise you can rephrase the request, split it into smaller steps, or pick another model and ask again.');
+    lines.push('', 'You can say it in other words, ask for one part of it first, or pick another model. A cloud model is never used without your OK; to allow one, choose a free cloud model in Settings → Cloud.');
   }
   return lines.join('\n');
 }

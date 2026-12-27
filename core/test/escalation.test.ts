@@ -281,7 +281,7 @@ describe('maybeEscalate', () => {
     const ctx2 = getAttemptContext(db, second!.id);
     expect(ctx2.selectedModel).toBe('hf.co/unsloth/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL');
     expect(ctx2.retryGuidance).toMatch(/gemma4:12b did not finish it: the same step failed twice.*It ran: navigate_to, web_research ×2/);
-    expect(chat().at(-1)).toMatch(/\*\*gemma4:12b did not finish this:\*\* the same step failed twice.*Continuing with \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*/);
+    expect(chat().at(-1)).toMatch(/\*\*Gemma4 12B did not finish this:\*\* the same step failed twice\. Continuing with \*\*Gemma 4 26B\*\*/);
     // Asking again for the same attempt does not start a second successor.
     expect(await maybeEscalate(deps(), first)).toBeUndefined();
 
@@ -292,8 +292,8 @@ describe('maybeEscalate', () => {
     endUnfinished(third!.id);
     expect(await maybeEscalate(deps(), third!.id)).toBeUndefined();
     const report = chat().at(-1)!;
-    expect(report).toMatch(/^\*\*This request is not done\.\*\*/);
-    expect(report).toMatch(/\*\*gemma4:12b\*\*: the same step failed twice.*\n- \*\*hf\.co\/unsloth\/gemma-4-26B-A4B-it-qat-GGUF:UD-Q4_K_XL\*\*.*\n- \*\*qwen3.8:27b-mtp-q4_K_M\*\*/);
+    expect(report).toMatch(/^\*\*This is not done\.\*\*/);
+    expect(report).toMatch(/\*\*Gemma4 12B\*\*: the same step failed twice\.\n- \*\*Gemma 4 26B\*\*.*\n- \*\*Qwen3.8 27B\*\*/);
     expect(report).toMatch(/A cloud model is never used without your OK/);
   });
 
@@ -529,6 +529,6 @@ describe('maybeEscalate', () => {
     const a = submit('build it');
     endUnfinished(a);
     expect(await maybeEscalate({ ...deps(), installedModels: async () => undefined }, a)).toBeUndefined();
-    expect(chat().at(-1)).toMatch(/Ollama\) could not list its models/);
+    expect(chat().at(-1)).toMatch(/^\*\*This is not done\.\*\* I tried, but the same step failed twice\. Nothing is running in the background\./); expect(chat().at(-1)).not.toMatch(/Ollama|navigate_to|gemma4:/); // not a word of how it works inside
   });
 });
