@@ -96,6 +96,8 @@ const DENIED = /\b(?:not|never|unable|failed|cannot|couldn|nothing|no longer|wit
 const NOT_NOW = /\b(?:if|once|until|unless|yesterday|previously|earlier|last\s+(?:week|month|year|time|night)|ago|before\s+(?:this|today))\b|\b(?:19|20)\d\d-\d\d-\d\d\b|(?<!\p{L})(?:falls|sobald|bevor|gestern|früher|vorhin|zuletzt|damals)(?!\p{L})/iu;
 /** A name behind these words is where something came from. */
 const SOURCE = /(?:\b(?:from|using|based on|according to|found in|read|opened|open|instead of|beside|besides|next to|than|unlike)|(?<!\p{L})(?:aus|laut|anhand|geöffnet|statt|anstatt|neben|anstelle von))\s+(?:the\s+|der\s+|die\s+)?(?:file\s+|Datei\s+)?[`"'“„*]*$/iu;
+/** The same with words between: "aus den Protokollen in minutes.md". It counts only beside a file that did change in the same sentence. */
+const SOURCE_BEFORE = /(?:\b(?:from|using|based on|according to|out of)\b|(?<!\p{L})(?:aus|laut|anhand|basierend auf|auf (?:der )?(?:Basis|Grundlage)|nach)(?!\p{L}))[^,;]*$/iu;
 const ABOUT_A_FILE = /\b(?:files?|documents?|notes?|it|changes?|content|text)\b|(?<!\p{L})(?:Datei|Dokument|Notiz|Änderung(?:en)?|Inhalt|Text|sie|es)(?!\p{L})/iu;
 const FROM_TO = /\bfrom\b.+\bto\b|\bwith\b|→|->|(?<!\p{L})von(?!\p{L}).+(?<!\p{L})(?:auf|zu|in)(?!\p{L})|(?<!\p{L})durch(?!\p{L})/iu;
 
@@ -131,6 +133,7 @@ export function withholdUnprovenFileChanges(reply: string, ctx: ProofContext, op
         if (!kind || wrong) continue;
         const at = clause.replace(/\\/g, '/').indexOf(name);
         if (at > 0 && SOURCE.test(clause.slice(0, at))) continue;
+        if (at > 0 && SOURCE_BEFORE.test(clause.slice(0, at)) && fileNamesIn(sentence).some((o) => { const f = o === name ? null : resolve(o); return f !== null && proofFor(f, ctx) === 'changed'; })) continue;
         if (/^[`"'”“*]*\s+(?:(?:is|was|had|has|already|still|ist|war|gab|existiert\p{L}*|bereits|schon|noch)\s+)*(?:already|still|exist\p{L}*|there|taken|as before|bereits|schon|vorhanden|da|vergeben)(?!\p{L})/iu.test(clause.replace(/\\/g, '/').slice(at + name.length))) continue;
         const file = resolve(name); if (!file) continue;
         const proof = proofFor(file, ctx);

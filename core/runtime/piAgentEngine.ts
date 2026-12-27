@@ -3518,7 +3518,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, unauthorized) }], isError: true };
           }
           const r = await searchContent({ pattern, roots, glob: args?.glob ? String(args.glob) : undefined, regex: args?.regex === true, caseSensitive: args?.caseSensitive === true, maxResults: Number(args?.maxResults ?? 50), signal, exclude: (p) => isCredentialFilePath(p) });
-          const lines = r.matches.map((m) => `${m.path}:${m.line}: ${redactCredentialShapes(m.text)}`);
+          const lines = r.matches.map((m) => `${m.path}:${m.line}: ${redactCredentialShapes(m.text)}${m.also?.length ? ` (the same line again: ${m.also.slice(0, 5).join(', ')}${m.also.length > 5 ? ` and ${m.also.length - 5} more` : ''})` : ''}`);
           const head = r.matches.length === 0
             ? `No matches for ${JSON.stringify(pattern)} in ${roots.join(', ')}${r.note ? ` (${r.note})` : ''}.`
             : `${r.matches.length} matching line(s) in ${r.files} file(s)${r.truncated ? ' (more exist; narrow the pattern, glob or folder)' : ''}${r.note ? ` (${r.note})` : ''}:`;

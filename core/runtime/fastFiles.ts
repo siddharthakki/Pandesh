@@ -24,6 +24,8 @@ const MAX_LINE_CHARS = 300;
 const MAX_FILE_BYTES = 4 * 1024 * 1024;
 /** Lines shown of one file when a folder is searched; a search in named files only is bounded by maxResults. */
 const LINES_PER_FILE = 20;
+/** Lines looked at in one file. Repeated ones are told once, so this may be many more than are shown. */
+const RAW_LINES_PER_FILE = 3_000;
 
 let ripgrepPath: string | null | undefined;
 
@@ -51,7 +53,7 @@ export function findRipgrep(env: NodeJS.ProcessEnv = process.env, refresh = fals
   return ripgrepPath;
 }
 
-export interface ContentMatch { path: string; line: number; text: string }
+export interface ContentMatch { path: string; line: number; text: string; /** The same line again further down: it takes no place of another one. */ also?: number[] }
 export interface ContentSearchResult {
   matches: ContentMatch[];
   /** Files with at least one match (may exceed matches.length when capped). */
@@ -166,8 +168,21 @@ function relForGlob(root: string, file: string): string {
   return (path.relative(root, file) || path.basename(file)).replace(/\\/g, '/');
 }
 
-/** Content search over authorized roots. Plain text by default; `regex: true` for a regular expression. */
+const LOOKS_LIKE_A_PATTERN = /\S\s*\|\s*\S|\.[*+]|\\[bdsw]|^\^|\$$|\[[^\]\s]+\]/;
+/**
+ * Content search over authorized roots. Plain text by default; `regex: true` for a regular expression. "key|Lorenz" as plain text is in no file: when
+ * nothing is found and the words are written like a pattern, they are taken as one, and the result says so. A question about the keys of a club got
+ * "stands nowhere in the minutes" because of that bar (27 Dec 2026).
+ */
 export async function searchContent(input: ContentSearchInput): Promise<ContentSearchResult> {
+  const plain = await searchOnce(input);
+  if (input.regex || plain.matches.length || plain.truncated || !LOOKS_LIKE_A_PATTERN.test(input.pattern)) return plain;
+  try { new RegExp(input.pattern); } catch { return plain; }
+  const again = await searchOnce({ ...input, regex: true, ignoreCase: !input.caseSensitive });
+  return again.matches.length ? { ...again, durationMs: plain.durationMs + again.durationMs, note: [`not there word for word; searched as a pattern`, again.note].filter(Boolean).join('; ') } : plain;
+}
+
+async function searchOnce(input: ContentSearchInput & { ignoreCase?: boolean }): Promise<ContentSearchResult> {
   const started = Date.now();
   const maxResults = Math.max(1, Math.min(Number(input.maxResults ?? 50), 200));
   const timeoutMs = Math.max(500, Math.min(Number(input.timeoutMs ?? 15_000), 60_000));
@@ -175,15 +190,19 @@ export async function searchContent(input: ContentSearchInput): Promise<ContentS
   const matches: ContentMatch[] = [];
   const files = new Set<string>();
   let truncated = false;
-  const perFileLimit = input.roots.every(isFile) ? maxResults : LINES_PER_FILE;
+  // One file, by its path or by its name as the glob: all of its lines may be shown.
+  const perFileLimit = input.roots.every(isFile) || (input.glob && !/[*?{[]/.test(input.glob)) ? maxResults : LINES_PER_FILE;
+  const told = new Map<string, ContentMatch>(); // a line that stands there word for word again
+  const again = (file: string, line: number, text: string): boolean => { const m = told.get(`${file}\u0000${text.trim()}`); if (m) (m.also ??= []).push(line); return Boolean(m); };
+  const add = (file: string, line: number, text: string, at: number) => { const m: ContentMatch = { path: file, line, text: clipAround(text, at) }; told.set(`${file}\u0000${text.trim()}`, m); matches.push(m); };
   const ofFile = new Map<string, number>();
   const unlooked = notLookedAt(input.roots);
   const noteOf = (more?: string): { note?: string } => { const all = [...unlooked, ...(more ? [more] : [])]; return all.length ? { note: all.join('; ') } : {}; };
   const rg = input.forceNode ? null : findRipgrep();
   if (rg) {
-    const args = ['--json', '--max-columns', String(MAX_LINE_CHARS), '--max-filesize', '4M', '--max-count', String(perFileLimit + 1)];
+    const args = ['--json', '--max-columns', String(MAX_LINE_CHARS), '--max-filesize', '4M', '--max-count', String(RAW_LINES_PER_FILE)];
     if (!input.regex) args.push('--fixed-strings');
-    args.push(input.caseSensitive ? '--case-sensitive' : '--smart-case');
+    args.push(input.caseSensitive ? '--case-sensitive' : input.ignoreCase ? '--ignore-case' : '--smart-case');
     for (const d of SEARCH_SKIP_DIRS) args.push('--glob', `!${d}`);
     if (input.glob) args.push('--glob', input.glob);
     args.push('--regexp', input.pattern, '--', ...input.roots.filter((r) => fs.existsSync(r)));
@@ -194,12 +213,12 @@ export async function searchContent(input: ContentSearchInput): Promise<ContentS
       if (evt?.type !== 'match') return true;
       const file = evt.data?.path?.text;
       if (!file || exclude(file)) return true;
-      files.add(file);
+      files.add(file); const text = String(evt.data.lines?.text ?? '').replace(/\r?\n$/, ''); const line_ = Number(evt.data.line_number ?? 0);
+      if (again(file, line_, text)) return true;
       if (matches.length >= maxResults) { truncated = true; return files.size < maxResults * 4; }
       const n = (ofFile.get(file) ?? 0) + 1; ofFile.set(file, n);
       if (n > perFileLimit) { truncated = true; return true; }
-      const text = String(evt.data.lines?.text ?? '').replace(/\r?\n$/, '');
-      matches.push({ path: file, line: Number(evt.data.line_number ?? 0), text: clipAround(text, Math.max(0, text.indexOf(String(evt.data.submatches?.[0]?.match?.text ?? '')))) });
+      add(file, line_, text, Math.max(0, text.indexOf(String(evt.data.submatches?.[0]?.match?.text ?? ''))));
       return true;
     });
     return { matches, files: files.size, truncated: truncated || run.timedOut, engine: 'ripgrep', durationMs: Date.now() - started, ...noteOf(run.timedOut ? `stopped after ${timeoutMs} ms` : run.error) };
@@ -229,10 +248,10 @@ export async function searchContent(input: ContentSearchInput): Promise<ContentS
       for (let i = 0; i < lines.length; i++) {
         const at = test(lines[i]);
         if (at < 0) continue;
-        files.add(file);
+        files.add(file); if (again(file, i + 1, lines[i])) continue;
         if (matches.length >= maxResults) { truncated = true; break; }
         if (++perFile > perFileLimit) { truncated = true; break; }
-        matches.push({ path: file, line: i + 1, text: clipAround(lines[i], at) });
+        add(file, i + 1, lines[i], at);
       }
       if (truncated && files.size >= maxResults * 4) break outer;
     }
