@@ -60,7 +60,7 @@ const OWN_OUTPUT_TOOLS = /^(?:write_file|propose_file_change|propose_text_edit|u
 /** Wall-clock budget for one OpenCode delegation (Core then verifies whatever it changed). */
 const OPENCODE_BUDGET_MS = 6 * 60_000;
 import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
-import { carriedWork, goesOnNote, isJobRound, roundProgress } from './keepGoing';
+import { carriedWork, goesOnNote, isJobRound, roundProgress, waitsForModel } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
@@ -936,13 +936,13 @@ export function declaredInProgressWithoutAction(
 }
 
 /** What the person reads under a reply the model did not finish. States what happened and what was not done. */
-export function cutOffReplyCorrection(error: string, producedSomething: boolean): string {
+export function cutOffReplyCorrection(error: string, producedSomething: boolean, goesOnByItself = false): string {
   const why = /^no output from Ollama/.test(error)
     ? 'the local model stopped producing output and the call was stopped'
     : error ? `the model call failed (${error.slice(0, 160)})` : 'the model call failed';
   return `Correction: this reply was cut off — ${why}. ${producedSomething
     ? 'The step it was about to take was not carried out; what the tools above report is all that was done.'
-    : 'The step it announced was not carried out: nothing was built or changed in this turn.'} Ask me to continue, or to try again.`;
+    : 'The step it announced was not carried out: nothing was built or changed in this turn.'} ${goesOnByItself ? 'Pandesh goes on with it by itself when the model answers again.' : 'Ask me to continue, or to try again.'}`;
 }
 
 /** What a scheduled run is told when its search needs the person's OK and nobody gave it. */
@@ -10294,7 +10294,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         } catch { /* the reply stands as it is */ }
       }
       if (replyCutOff) {
-        finalReply += "\n\n" + cutOffReplyCorrection(String(lastModelCall?.error ?? ''), producedSomething);
+        finalReply += "\n\n" + cutOffReplyCorrection(String(lastModelCall?.error ?? ''), producedSomething, waitsForModel(db, attemptId, String(lastModelCall?.error ?? '')));
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_cut_off', { error: String(lastModelCall?.error ?? '').slice(0, 300), producedSomething }, actor);
       }
       // The durable signal for escalation (executor → stronger model): a request to build something that ended with

@@ -39,6 +39,7 @@ import { heldAndLocal } from './heldCommand';
 import { argsHash } from './replayGuard';
 import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
 import { getTurnReceipt, provenByCheck } from './turnReceipt';
+import { callFailedByOutage, modelWasUnavailable } from './modelAway';
 import { collectHandover, jobChain, renderHandover, renderJobReport, tokensOf } from './jobHandover';
 
 /** Rounds of one job, the first turn included. 16 is also as far back as the replay guard looks, so no earlier action is forgotten. */
@@ -49,6 +50,24 @@ export const JOB_MAX_MS = 8 * 60 * 60_000;
 export const JOB_NO_PROGRESS_ROUNDS = 2;
 /** Times a job is taken up again after a restart of Core. */
 export const JOB_MAX_RESTARTS = 2;
+/**
+ * The model went away for two minutes and a job of 600 files ended at 362 (packaged app, 27 Dec 2026). So the job waits and tries again: minutes after
+ * each failed try in a row. When the last one fails too, about an hour and a half later, it ends with its report.
+ */
+export const MODEL_AWAY_MINUTES: readonly number[] = [1, 2, 5, 10, 15, 30, 30];
+export const JOB_WAITING_EVENT = 'job_waits_for_model';
+/**
+ * Gone before the round could begin, or in the middle of it. Then the round ends as "partly done", or even as done, and the cut reply says why.
+ * A failed round is also judged by its last model call; a completed one is not, since a check after a whole reply may be what failed.
+ */
+function modelAway(db: CoreDatabase, a: AttemptRecord): boolean {
+  if ((a.status !== 'failed' && a.status !== 'completed') || /^Interrupted:/.test(a.failureReason ?? '')) return false;
+  if (callFailedByOutage(eventMeta<{ error?: string }>(db, a.id, 'reply_cut_off')?.error)) return true;
+  if (a.status !== 'failed') return false;
+  if (modelWasUnavailable(a.failureReason)) return true;
+  const last = eventMeta<{ status?: string | number; error?: string }>(db, a.id, 'model_call');
+  return last?.status === 502 || last?.status === 503 || last?.status === 504 || callFailedByOutage(last?.error);
+}
 /** How far back the tick looks for a round that a restart left behind. */
 const TICK_WINDOW_MS = 48 * 60 * 60_000;
 
@@ -121,6 +140,8 @@ export function roundProgress(db: CoreDatabase, attemptId: string): number {
 export type JobDecision =
   | { action: 'none' }
   | { action: 'continue'; round: number; progress: number }
+  /** The model is away: nothing is decided yet, and nobody else takes the job over. */
+  | { action: 'wait'; untilMs: number; tries: number }
   | { action: 'end'; reason: string; cause: string; progress: number };
 
 interface StopReason { cause: string; reason: string }
@@ -128,7 +149,9 @@ interface StopReason { cause: string; reason: string }
 export interface DecideOptions {
   nowMs?: number;
   /** The engine asks before the turn has ended, to word its reply: how the turn is about to end. */
-  ending?: 'step_limit' | 'guard';
+  ending?: 'step_limit' | 'guard' | 'failed';
+  /** With `ending`: why the last model call of the turn failed. */
+  modelError?: string;
   /** Only the tick, after a restart, takes up a round that was interrupted. */
   afterRestart?: boolean;
 }
@@ -224,20 +247,30 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
   if (successorOf(db, attemptId)) return { action: 'none' };
 
   const chain = jobChain(db, attemptId);
-  const already = chain.some((id) => hasEvent(db, id, JOB_ROUND_EVENT)) || hasEvent(db, attemptId, JOB_ANNOUNCED_EVENT);
+  const already = chain.some((id) => hasEvent(db, id, JOB_ROUND_EVENT)) || hasEvent(db, attemptId, JOB_ANNOUNCED_EVENT) || hasEvent(db, attemptId, JOB_WAITING_EVENT);
   const end: RoundEnd = options.ending ?? roundEndOf(db, attempt);
   if (end === 'running') return { action: 'none' };
+  const away = end !== 'cancelled' && end !== 'interrupted' && (options.modelError !== undefined ? callFailedByOutage(options.modelError) : modelAway(db, attempt)) && (already || hadBegun(db, attemptId));
   // Only what can become a job is measured: an ordinary turn that ended pays for nothing.
-  if (end === 'finished' && !already) return { action: 'none' };
+  if (end === 'finished' && !already && !away) return { action: 'none' };
   const progress = roundProgress(db, attemptId) || (ownedWorkRuns(db, chain) ? 1 : 0);
   const stop = (cause: string, reason: string): JobDecision => (already ? { action: 'end', cause, reason, progress } : { action: 'none' });
 
-  if (end === 'finished') return stop('finished', `the work came to its own end in round ${chain.length}; its last reply stands above`);
+  if (end === 'finished' && !away) return stop('finished', `the work came to its own end in round ${chain.length}; its last reply stands above`);
   if (end === 'cancelled' || stoppedByPerson(db, chain.slice(chain.indexOf(jobStart(db, chain))))) return stop(STOPPED.cause, STOPPED.reason);
   if (end === 'failed' && already) {
     // "The person said no" is the reason, not the failure that followed from it.
     const blocked = mayNotGoOn(db, attemptId, chain, nowMs);
     if (blocked?.cause === 'card') return stop(blocked.cause, blocked.reason);
+  }
+  if (away) {
+    const blockedNow = mayNotGoOn(db, attemptId, chain, nowMs);
+    if (blockedNow) return stop(blockedNow.cause, blockedNow.reason);
+    let tries = 1; for (let i = chain.length - 2; i >= 0 && modelAway(db, getAttempt(db, chain[i])); i -= 1) tries += 1;
+    const minutes = MODEL_AWAY_MINUTES[tries - 1];
+    if (minutes === undefined || chain.length >= JOB_MAX_ROUNDS) return already ? stop('model_away', `the local model did not answer, ${tries} times in a row over ${MODEL_AWAY_MINUTES.slice(0, tries - 1).reduce((a, b) => a + b, 0)} minutes. What is done stays done; say "continue" when the model runs again`) : { action: 'none' };
+    const untilMs = Date.parse(attempt.completedAt ?? attempt.updatedAt) + minutes * 60_000;
+    return nowMs < untilMs ? { action: 'wait', untilMs, tries } : { action: 'continue', round: chain.length + 1, progress };
   }
   if (end === 'failed') return stop('failed', `round ${chain.length} failed: ${String(attempt.failureReason ?? 'no reason recorded').replace(/\s+/g, ' ').slice(0, 240)}`);
   if (end === 'interrupted') {
@@ -256,7 +289,7 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
   if (blocked) return stop(blocked.cause, blocked.reason);
   if (chain.length >= JOB_MAX_ROUNDS) return stop('rounds', `it used all ${JOB_MAX_ROUNDS} rounds a job may take`);
   // A round that a restart cut off had no chance to bring anything: it is not one "without progress" (JOB_MAX_RESTARTS bounds it).
-  const wasCut = (id: string) => { try { return /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''); } catch { return false; } };
+  const wasCut = (id: string) => { try { const a = getAttempt(db, id); return /^Interrupted:/.test(a.failureReason ?? '') || modelAway(db, a); } catch { return false; } };
   if (progress === 0 && end !== 'interrupted') {
     // The round before this one: its own decision holds what it had added.
     let quiet = 1;
@@ -285,6 +318,11 @@ export function goesOnNote(db: CoreDatabase, attemptId: string, guard: boolean):
     if (!hasEvent(db, attemptId, JOB_ANNOUNCED_EVENT)) recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_ANNOUNCED_EVENT, actor: ACTOR, metadata: { round: decision.round, maxRounds: JOB_MAX_ROUNDS } });
     return ` Pandesh goes on with it by itself in a fresh context (round ${decision.round} of at most ${JOB_MAX_ROUNDS}); nothing is needed from you. Press Stop to end it.`;
   } catch { return null; }
+}
+
+/** The last call of this turn failed because the model is gone: does the job wait for it and go on? Reads only; asked while the reply is written. */
+export function waitsForModel(db: CoreDatabase, attemptId: string, error: string): boolean {
+  try { return decideJob(db, attemptId, { ending: 'failed', modelError: error }).action === 'wait'; } catch { return false; }
 }
 
 /**
@@ -335,6 +373,7 @@ export function closeJob(db: CoreDatabase, attemptId: string, options: DecideOpt
   try {
     if (decided(db, attemptId) || successorOf(db, attemptId)) return null;
     const asked = options.because ? { action: 'end' as const, ...options.because } : decideJob(db, attemptId, options);
+    if (asked.action === 'wait') return waitForModel(db, attemptId, asked);
     const decision = asked.action === 'continue' ? { action: 'end' as const, ...NOT_MADE } : asked;
     if (decision.action !== 'end') return null;
     const attempt = getAttempt(db, attemptId);
@@ -356,6 +395,28 @@ export function closeJob(db: CoreDatabase, attemptId: string, options: DecideOpt
     console.warn(`[keep-going] ${attemptId}: closing report not written (${err instanceof Error ? err.message : String(err)})`);
     return null;
   }
+}
+
+/** Said once when the model goes away, and recorded once for each try. Asked again, it writes nothing. */
+function waitForModel(db: CoreDatabase, attemptId: string, w: { untilMs: number; tries: number }): { reportMessageId: string | null } {
+  if (hasEvent(db, attemptId, JOB_WAITING_EVENT)) return { reportMessageId: null };
+  const request = getRequest(db, getAttempt(db, attemptId).requestId);
+  return db.transaction(() => {
+    const said = w.tries === 1 && request.conversationId ? appendMessage(db, request.conversationId, { role: 'assistant', content: `**The local model is not answering.** What is done stays done. Pandesh tries again by itself in a minute, then after longer pauses, for about an hour and a half; nothing is needed from you. A new message here ends the waiting.`, actor: ACTOR }).id : null;
+    recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_WAITING_EVENT, actor: ACTOR, metadata: { untilMs: w.untilMs, tries: w.tries } });
+    return { reportMessageId: said };
+  });
+}
+
+/** After its time a wait is over, also when nothing came of it. */
+export function endWaiting(db: CoreDatabase, attemptId: string): void {
+  if (!decided(db, attemptId) && !successorOf(db, attemptId)) recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_ENDED_EVENT, actor: ACTOR, metadata: { cause: 'wait_over' } });
+}
+
+/** Jobs that wait for the model, with the time of their next try. Reads only; bounded like roundsLeftBehind. */
+export function jobsWaiting(db: CoreDatabase, nowMs = Date.now()): Array<{ attemptId: string; untilMs: number }> {
+  return db.all<{ entityId: string; metadata: string }>("SELECT entityId, metadata FROM runtime_events WHERE domain = 'attempt' AND eventType = ? AND createdAt >= ? ORDER BY sequence DESC LIMIT 50", [JOB_WAITING_EVENT, new Date(nowMs - JOB_MAX_MS).toISOString()])
+    .filter((r) => !decided(db, r.entityId) && !successorOf(db, r.entityId)).map((r) => ({ attemptId: r.entityId, untilMs: Number((JSON.parse(r.metadata) as { untilMs?: number }).untilMs ?? 0) }));
 }
 
 /**
@@ -381,7 +442,7 @@ export function refuseLateStart(db: CoreDatabase, attemptId: string, nowMs = Dat
  */
 export function roundsLeftBehind(db: CoreDatabase, nowMs = Date.now()): Array<{ attemptId: string; state: 'not_started' | 'ended' }> {
   const since = new Date(nowMs - TICK_WINDOW_MS).toISOString();
-  const rows = db.all<{ entityId: string }>("SELECT DISTINCT entityId FROM runtime_events WHERE domain = 'attempt' AND eventType IN (?, ?) AND createdAt >= ? ORDER BY sequence DESC LIMIT 200", [JOB_ROUND_EVENT, JOB_ANNOUNCED_EVENT, since]);
+  const rows = db.all<{ entityId: string }>("SELECT DISTINCT entityId FROM runtime_events WHERE domain = 'attempt' AND eventType IN (?, ?, ?) AND createdAt >= ? ORDER BY sequence DESC LIMIT 200", [JOB_ROUND_EVENT, JOB_ANNOUNCED_EVENT, JOB_WAITING_EVENT, since]);
   const out: Array<{ attemptId: string; state: 'not_started' | 'ended' }> = [];
   for (const row of rows) {
     let attempt: AttemptRecord;

@@ -25,6 +25,7 @@ import { inShort } from './noticeText';
 import type { ConnectorId } from '../shared/wireTypes';
 import type { ConnectorAdapter } from './connectors/connectorCapability';
 import { look, LOOK_FAILURES_TOLD, saveTriggerState, triggerState, type Happened, type Trigger, type TriggerState } from './scheduleTriggers';
+import { modelWasUnavailable } from './modelAway';
 import { saysNothingNew, scheduledRunMessage } from './scheduledRequest';
 
 const ACTOR = SCHEDULER_CLIENT_ID;
@@ -34,10 +35,7 @@ export const MODEL_WAIT_TRIES = 2;
 /** After a restart the desktop and the model server come up first. */
 const RESTART_WAIT_MS = 60_000;
 
-/** The run failed before it began because the local model could not be used (the reasons Core itself writes). */
-export function modelWasUnavailable(reason: string | null): boolean {
-  return /timed out loading|ECONNREFUSED|local engine .* is not answering|local model \([^)]*\) stopped responding before a reply|Lost the connection to the local model server/i.test(reason ?? '');
-}
+export { modelWasUnavailable };
 
 /**
  * Build 326: a task that names no model of its own runs on the model the person has selected NOW (Core's model selection
