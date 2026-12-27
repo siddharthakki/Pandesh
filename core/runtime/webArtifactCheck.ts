@@ -213,7 +213,7 @@ const LIST_ELEMENTS = `(() => {
       : data ? (cls ? '.' + CSS.escape(cls) : el.tagName.toLowerCase()) + '[' + data.name + '="' + quoted(data.value) + '"]'
       : /^(?:BUTTON|INPUT|SELECT|TEXTAREA)$/.test(el.tagName) ? el.tagName.toLowerCase() + (el.name ? '[name="' + quoted(el.name) + '"]' : cls ? '.' + CSS.escape(cls) : '') : '';
     if (!css || document.querySelectorAll(css).length !== 1) continue;
-    const shows = (el.tagName === 'CANVAS' ? 'canvas' : ('value' in el && el.value) || el.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
+    const shows = (el.tagName === 'CANVAS' ? 'canvas' : el.type === 'checkbox' || el.type === 'radio' ? (el.checked ? 'checked' : 'unchecked') : ('value' in el && el.value) || el.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 40);
     out.push(css + (shows ? ': "' + shows + '"' : ' (empty)'));
   }
   return out;
@@ -347,7 +347,7 @@ export function parseWebChecks(raw: unknown): WebCheck[] {
     // Live 2026-12-23 (gemma 26B): {"action": "click", "locator": …, "expect": {…}}, one step and one expectation without the lists.
     // Dropping it told the model "no checks were given", five times.
     const given = Array.isArray(r.steps) ? r.steps : r.steps && typeof r.steps === 'object' ? [r.steps] : typeof r.action === 'string' ? [{ action: r.action, locator: r.locator, selector: r.selector, value: r.value, key: r.key, ms: r.ms }] : [];
-    const steps = given.slice(0, 40).filter((s): s is BrowserInspectStep => !!s && typeof s === 'object' && ['click', 'fill', 'wait', 'focus', 'key'].includes(String((s as { action?: unknown }).action)));
+    const steps = given.slice(0, 40).filter((s): s is BrowserInspectStep => !!s && typeof s === 'object' && ['click', 'fill', 'wait', 'focus', 'key', 'reload'].includes(String((s as { action?: unknown }).action)));
     const expect = (Array.isArray(r.expect) ? r.expect : [r.expect]).map(asExpectation).filter((e): e is WebExpectation => !!e).slice(0, 8);
     if (!expect.length) continue;
     out.push({ name: String(r.name ?? r.description ?? r.title ?? `check ${out.length + 1}`).slice(0, 120), steps, expect });
@@ -360,6 +360,15 @@ export function unreadWebChecks(raw: unknown): number {
   return Array.isArray(raw) ? Math.min(raw.length, MAX_CHECKS) - parseWebChecks(raw).length : 0;
 }
 
+/** A tick box always has the value "on": "has value on, expected off" was said about a box that worked, for three minutes (27 Dec 2026). */
+const VALUE_OF = "(el.type === 'checkbox' || el.type === 'radio') ? (el.checked ? 'checked' : 'unchecked') : 'value' in el ? String(el.value) : ''";
+/** "on", "true" and "checked" mean the same for a tick box. */
+export function sameValue(now: string, wanted: string): boolean {
+  if (now === wanted) return true;
+  const w = wanted.trim().toLowerCase();
+  return now === 'checked' ? /^(?:on|true|yes|1|ticked)$/.test(w) : now === 'unchecked' ? /^(?:off|false|no|0|unticked|)$/.test(w) : false;
+}
+
 async function readTarget(cdp: CdpSession, sessionId: string, locator?: PageLocator): Promise<{ found: boolean; text: string; value: string; visible: boolean }> {
   const raw = await evaluate(cdp, sessionId, `(() => {
     ${PAGE_LOCATOR_RUNTIME}
@@ -368,7 +377,7 @@ async function readTarget(cdp: CdpSession, sessionId: string, locator?: PageLoca
     const el = kdkFindByLocator(loc);
     if (!el) return { found: false, text: '', value: '', visible: false };
     const st = getComputedStyle(el); const r = el.getBoundingClientRect();
-    return { found: true, text: (el.innerText || el.textContent || '').slice(0, 5000), value: 'value' in el ? String(el.value) : '', visible: !el.hidden && st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) > 0 && r.width > 0 && r.height > 0 };
+    return { found: true, text: (el.innerText || el.textContent || '').slice(0, 5000), value: ${VALUE_OF}, visible: !el.hidden && st.display !== 'none' && st.visibility !== 'hidden' && Number(st.opacity) > 0 && r.width > 0 && r.height > 0 };
   })()`).catch(() => null);
   const t = (raw ?? {}) as { found?: boolean; text?: string; value?: string; visible?: boolean };
   return { found: !!t.found, text: String(t.text ?? ''), value: String(t.value ?? ''), visible: !!t.visible };
@@ -394,7 +403,7 @@ async function runCheck(cdp: CdpSession, sessionId: string, check: WebCheck): Pr
     const shown = now.value || now.text;
     if (e.textIncludes !== undefined && !`${now.text}\n${now.value}`.toLowerCase().includes(e.textIncludes.toLowerCase())) problems.push(`${where} does not show "${e.textIncludes}" (shows "${shown.replace(/\s+/g, ' ').slice(0, 120)}")`);
     if (e.textExcludes !== undefined && `${now.text}\n${now.value}`.toLowerCase().includes(e.textExcludes.toLowerCase())) problems.push(`${where} still shows "${e.textExcludes}"`);
-    if (e.valueIs !== undefined && now.value !== e.valueIs) problems.push(`${where} has value "${now.value.slice(0, 80)}", expected "${e.valueIs}"`);
+    if (e.valueIs !== undefined && !sameValue(now.value, e.valueIs)) problems.push(`${where} has value "${now.value.slice(0, 80)}", expected "${e.valueIs}"`);
     if (e.changes) {
       const changed = e.locator ? (now.text !== before[i].text || now.value !== before[i].value) : pageAfter !== pageBefore;
       if (!changed) problems.push(`${where} did not change`);
@@ -407,6 +416,16 @@ async function reload(cdp: CdpSession, sessionId: string): Promise<void> {
   await cdp.send('Page.reload', { ignoreCache: true }, sessionId);
   await sleep(150);
   await waitForPageReady(cdp, sessionId, { timeoutMs: 10_000 });
+}
+
+/**
+ * The page as somebody opens it for the first time. A reload alone keeps what the page stored: Pandesh had ticked the first box while trying the page
+ * out, the page remembered it, and the check that ticks it "failed" on a page without a fault.
+ */
+async function fresh(cdp: CdpSession, sessionId: string): Promise<void> {
+  const source = 'try { localStorage.clear(); sessionStorage.clear(); indexedDB.databases && indexedDB.databases().then((l) => l.forEach((d) => indexedDB.deleteDatabase(d.name))); } catch (e) { /* no storage here */ }';
+  const added = await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source }, sessionId).catch(() => null) as { identifier?: string } | null;
+  try { await reload(cdp, sessionId); } finally { if (added?.identifier) await cdp.send('Page.removeScriptToEvaluateOnNewDocument', { identifier: added.identifier }, sessionId).catch(() => undefined); }
 }
 
 /** Local script files the page loads, so their source is scanned too. */
@@ -533,7 +552,7 @@ export async function checkWebArtifact(input: {
 
     // Keyboard: only judged when the page has key handlers and is otherwise still.
     phase = 'while reloading';
-    await reload(cdp, sessionId);
+    await fresh(cdp, sessionId);
     phase = 'after pressing arrows/space/Enter';
     let keyboard: WebArtifactReport['keyboard'] = 'none';
     const hasKeys = [...listens.kinds].some((kind) => kind.startsWith('key')) || /\.onkey(?:down|up|press)\s*=|on(?:keydown|keyup|keypress)\s*=/.test(html);
@@ -555,7 +574,7 @@ export async function checkWebArtifact(input: {
     for (const check of input.checks ?? []) {
       if (input.signal?.aborted) break;
       phase = 'while reloading';
-      await reload(cdp, sessionId);
+      await fresh(cdp, sessionId);
       await settle(cdp, sessionId, 200);
       phase = `during check "${check.name}"`;
       let outcome = await runCheck(cdp, sessionId, check);
@@ -563,7 +582,7 @@ export async function checkWebArtifact(input: {
       // can only fail, and a working page was mended for four rounds (sushi bar, 25 December 2026). So it is tried after those before it, too.
       const before = (input.checks ?? []).slice(0, checks.length).filter((c) => c.steps?.some((s) => (s as { action?: string }).action !== 'wait'));
       if (!outcome.passed && before.length) {
-        await reload(cdp, sessionId); await settle(cdp, sessionId, 200);
+        await fresh(cdp, sessionId); await settle(cdp, sessionId, 200);
         for (const c of before) await runCheck(cdp, sessionId, c);
         const again = await runCheck(cdp, sessionId, check); if (again.passed) outcome = again;
       }

@@ -38,6 +38,21 @@ describe.skipIf(!live)('build checks in a real browser', () => {
     expect(r.controlsTried).toBe(6);
   }, 60_000);
 
+  // Packaged app, 27 Dec 2026: three tick boxes that worked at once were mended for four minutes, because the check found its own tick in the storage.
+  it('a page that remembers is tried from the first visit, a tick box is checked or not, and remembering can be tried', async () => {
+    const boxes = (store: string) => `<!doctype html><html><body>${['dishes', 'laundry', 'bins'].map((n) => `<label><input type="checkbox" id="${n}"> ${n}</label>`).join('')}
+      <script>const all = [...document.querySelectorAll('input')]; const old = JSON.parse(localStorage.getItem('chores') || '{}'); all.forEach((b) => { b.checked = !!old[b.id]; b.onchange = () => { ${store} }; });</script></body></html>`;
+    const checks = parseWebChecks([
+      { name: 'tick', steps: [{ action: 'click', locator: { css: '#dishes' } }], expect: [{ locator: { css: '#dishes:checked' } }, { locator: { css: '#dishes' }, valueIs: 'on', changes: true }] },
+      { name: 'tick and untick', steps: [{ action: 'click', locator: { css: '#laundry' } }, { action: 'click', locator: { css: '#laundry' } }], expect: [{ locator: { css: '#laundry' }, valueIs: 'unchecked' }] },
+      { name: 'remembers', steps: [{ action: 'click', locator: { css: '#bins' } }, { action: 'reload' }], expect: [{ locator: { css: '#bins' }, valueIs: 'checked' }] },
+    ]);
+    const good = await checkWebArtifact({ workspaceRoot: ws, relativePath: page('chores.html', boxes("localStorage.setItem('chores', JSON.stringify(Object.fromEntries(all.map((x) => [x.id, x.checked]))))")), checks });
+    expect(good.checks.map((c) => [c.name, c.detail])).toEqual([['tick', 'passed'], ['tick and untick', 'passed'], ['remembers', 'passed']]); expect(good.passed).toBe(true);
+    const forgets = await checkWebArtifact({ workspaceRoot: ws, relativePath: page('forgets.html', boxes('')), checks });
+    expect(forgets.checks[2]).toMatchObject({ passed: false, detail: expect.stringMatching(/has value "unchecked", expected "checked"/) });
+  }, 90_000);
+
   it('the picture shows all of a long page, a short page as the window, and a drawing without the empty window', async () => {
     const size = (file: string) => { const b = fs.readFileSync(file); return [b.readUInt32BE(16), b.readUInt32BE(20)]; };
     const long = page('long.html', '<!doctype html><html><body style="margin:0"><div style="height:1600px">comic</div></body></html>');

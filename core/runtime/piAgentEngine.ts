@@ -85,7 +85,7 @@ import { buildNote, PageLooks, pageIsAtFault, passes } from './webCheckRounds';
 import { fileOpener } from './fileOpener';
 import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { fitReply, turnStatus } from './wordChecks';
-import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
+import { alreadyThere, orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { freshCase, freshMessage, lookWithFreshEyes } from './freshEyes';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
@@ -9851,7 +9851,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       && toolCallsRecorded.some((t) => t.status === 'completed' && LOOKUP_ONLY_TOOL.test(t.tool) && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|navigate_to)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
     const requestNeedList = readOnlySpecialist ? [] : requestNeeds(requestText, kindOptions);
     // Only the plain cases are decided by words; in doubt the loaded model says whether the reply is the answer (orderOrAnswer.ts).
-    if ((requestKind === 'action' || asksToBuildOutsideChat) && !agentScope && !signal?.aborted && !isUnanswered && orderInDoubt({
+    if (requestKind === 'action' && !agentScope && !signal?.aborted && alreadyThere(finalReply, toolCallsRecorded, extractToolResultText)) {
+      requestKind = 'answer'; asksToBuildOutsideChat = false; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'order_or_answer', { order: false, alreadyThere: true }, actor);
+    } else if ((requestKind === 'action' || asksToBuildOutsideChat) && !agentScope && !signal?.aborted && !isUnanswered && orderInDoubt({
       requestText, reply: finalReply, calls: toolCallsRecorded, needs: requestNeedList, files: expectedOutputFiles(requestText), incomplete: isIncompleteReply(finalReply, isPublicResearch),
       claimsWithoutTool: toolCallsRecorded.length === 0 && claimsWork(ctx.currentMessage ?? prompt, finalReply, learningCheck),
     })) {
