@@ -100,7 +100,7 @@ import { createLocalVisionInspector, type ImageInspector } from './localVisionIn
 import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { saidWhileRunning } from '../domain/requestChanges';
-import { jobChain } from './jobHandover';
+import { jobChain, madeByEarlierRounds } from './jobHandover';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
@@ -157,6 +157,7 @@ import { restOfWorkbook } from '../attachments/spreadsheetText';
 import { isPictureFile, readFileTextForModel } from './readFileText';
 import { isCredentialFilePath, redactSecrets as redactCredentialShapes } from '../platform/credentialStore';
 import { createResearchEvidenceRunner } from './researchCapability';
+import { addressesIn, readPublicPage, sentToBeRead } from './publicPage';
 import { isBlockedPage, linksFromToolError, pickPricePage } from './priceLookup';
 import { advanceWish, buildWebsiteDeliverable, renderWishStatus } from './wishPipeline';
 import { fulfilWishOrder, invoiceWishOrder, markWishOrderDelivered, normalizeSiteBrief } from './wishFulfilment';
@@ -2264,6 +2265,8 @@ export class PiAgentEngine implements EngineAdapter {
         if (!folderLedger.hasListed(selectedWorkspace)) await coreRunTool('list_directory', { dirPath: selectedWorkspace });
         missing = folderLedger.unread(target ?? undefined);
       } else if (sourceEvidenceRequest) missing = folderLedger.unfinished(target ?? undefined); // one page or one line is not the source
+      // After a restart in the middle of fourteen files, the seven that were there already were taken for documents of the person (27 Dec 2026).
+      if (missing.length) { const mine = madeByEarlierRounds(db, attemptId); if (mine.size) missing = missing.filter((f) => !mine.has(path.resolve(f).toLowerCase()) && !mine.has(path.resolve(f))); }
       if (!missing.length) return null;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'write_held_for_source_evidence', { tool: toolName, unread: missing.map((f) => path.basename(f)) }, actor);
       writeHeldAt = toolCallsRecorded.length;
@@ -2756,7 +2759,9 @@ export class PiAgentEngine implements EngineAdapter {
     let webResearchCount = 0;
     const seenResearchQueries = new Set<string>();
     const MAX_RESEARCH_QUERIES = 3;
-    const runWebResearch = createResearchEvidenceRunner();
+    const runWebResearch = createResearchEvidenceRunner({ readPage: (url) => readPublicPage(url, signal) });
+    /** Addresses in the person's own message: the first search of the turn reads them before anything else. */
+    let sentAddresses = addressesIn(ctx.currentMessage ?? '');
 
     /**
      * The outcome of one approval request, as a fact rather than a boolean.
@@ -4600,7 +4605,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'web_research',
         label: 'web_research',
-        description: 'Search the public web and return readable excerpts from up to 3 retrieved pages, each with its URL, as numbered evidence [S1].. for citation. Use for current events, recent developments, market comparisons, or anything needing real sources. Not for what the conversation already answers: figures, prices or options the user gave, arithmetic on them, advice, wording or translation. Call again with a different query to gather more sources.',
+        description: 'Search the public web and return readable excerpts from up to 3 retrieved pages (an address in the message of the user is opened and read first), each with its URL, as numbered evidence [S1].. for citation. Use for current events, recent developments, market comparisons, or anything needing real sources. Not for what the conversation already answers: figures, prices or options the user gave, arithmetic on them, advice, wording or translation. Call again with a different query to gather more sources.',
         parameters: {
           type: 'object',
           properties: { query: { type: 'string', description: 'Search query' } },
@@ -4670,7 +4675,7 @@ export class PiAgentEngine implements EngineAdapter {
             }
             if (!judgedOneByOne(decision.category)) webResearchApproved = true;
           }
-          const result = await runWebResearch(query);
+          const result = await runWebResearch(query, sentAddresses); sentAddresses = [];
           if (result.status !== 'succeeded') {
             return { content: [{ type: 'text', text: `Web research failed (${result.resultCategory}): ${String(result.output).slice(0, 1200)}` }], isError: true };
           }
@@ -5821,6 +5826,7 @@ export class PiAgentEngine implements EngineAdapter {
           required: ['kind'],
         },
         execute: async (_id: string, args: any) => {
+          if (sentToBeRead(ctx.currentMessage ?? '', args?.url)) return { content: [{ type: 'text', text: 'NOT OPENED: the user sent this address and did not ask to see it in the browser of this PC; they may not even sit there. Read the page with web_research (it opens the address in the message first) and tell them what it says.' }], details: { success: false }, isError: true };
           const built = buildOpenInMyBrowserUrl(args ?? {}, listGoogleAccounts().map((a) => a.accountEmail));
           if (!built.ok) return { content: [{ type: 'text', text: built.error }], details: { success: false, error: built.error }, isError: true };
           try {
@@ -7942,7 +7948,7 @@ ${availableToolNames.has('update_plan') ? `- 3 or more distinct steps: call 'upd
       // Prompt-only honesty rule (pinned by leanSystemPrompt.test.ts): task records are enforced in code, a plain chat reply is not.
       '- Say something is done only when a tool result shows it. When a tool fails, read the error, change the call once, then tell the user plainly what failed and what you tried.',
       // A dinner plan ended with what one guest had told in private (packaged app, 27 Dec 2026): it stood in the file with the allergies.
-      has('read_file') ? '- What somebody else told the person in private, or a note marks as private, stays out of your answer unless they ask about it; do not even say that you leave it out.' : '',
+      has('read_file') ? '- What somebody else told the person in private, or a note marks as private, stays out of your answer and out of files unless they ask about it. You may say in a few words that you left a private remark out, without the name and without what it says.' : '',
       // Prompt-only product-truth statement about cloud models; enforcement is the code boundary.
       "- Private content stays on local models; cloud use only with the user's yes. If asked to use a cloud model (GPT, Claude, Gemini), tell them they can pick one in the model menu (you ask before private data leaves the PC), answer locally meanwhile, and never say cloud models are impossible. While work runs, keep answering the newest message.",
     ].filter(Boolean).join('\n');

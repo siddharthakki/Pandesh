@@ -39,7 +39,7 @@ describe('a new workbook in an unattended list', () => {
     const r = await run(`Pandesh wants to work through a list. ${NEW_DOCUMENTS_LINE}`);
     expect(r.cards).toBe(0); expect(r.size).toBeGreaterThan(1000);
     expect(r.step.artifacts.map((x) => path.basename(x.path))).toEqual(['costs.xlsx']);
-    expect(r.report).toMatch(/Files: `[^`]*costs\.xlsx`/);
+    expect(r.report).toMatch(/Files?: `[^`]*costs\.xlsx`/);
   }, 120_000);
 
   it('asks under a permission from before, and never replaces a workbook that is there', async () => {

@@ -359,6 +359,13 @@ describe('practise, decide, reuse', () => {
     const tags = practiceTags(GOOD, FAMILY.train.map((s) => FAMILY.draw(s).prompt));
     expect(tags).toContain('compare'); expect(tags).not.toContain('file');
   });
+  // Packaged app, 27 Dec 2026: the first real lesson was refused because it was offered for ten other tasks.
+  it('words that other kinds of task use as well are no tags when enough stay', () => {
+    const lesson: Lesson = { ...GOOD, title: 'Formatting a petty cash sheet from a source file', appliesWhen: ['creating a formatted output from raw data', 'house rules apply'] };
+    const own = ['Make the petty cash sheet from till.csv, the way petty cash sheets are kept in this house.', 'Make the petty cash sheet from box.csv, the way petty cash sheets are kept in this house.'];
+    const tags = practiceTags(lesson, own, ['Clean the raw data of the source and write the output.', 'Creating a formatted report from the source data, the rules are in rules.md.']);
+    expect(tags).toEqual(expect.arrayContaining(['petty', 'cash'])); for (const w of ['source', 'data', 'output', 'raw', 'formatted']) expect(tags).not.toContain(w);
+  });
 });
 
 describe('GPU gate', () => {

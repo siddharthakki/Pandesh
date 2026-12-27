@@ -64,6 +64,23 @@ export function plainArrows(text: string): string {
   return text.replace(/\$\s*\\(?:rightarrow|to|longrightarrow)\s*\$/g, '→').replace(/\$\s*\\(?:Rightarrow|implies)\s*\$/g, '⇒');
 }
 
+const ITEM = /^(\s*)([-*]|(\d+)[.)])\s+(.*)$/;
+/** Lines of a list, each with its own points below it. Before, "1. Letter / - checked / - file" was drawn as 1, 2, 3 (packaged app, 27 Dec 2026). */
+function listsOf(lines: string[], key: string): React.ReactNode[] {
+  const rows = lines.map((l) => { const m = ITEM.exec(l)!; return { depth: m[1]!.replace(/\t/g, '  ').length, ordered: m[3] !== undefined, n: Number(m[3] ?? 1), text: m[4]! }; });
+  const out: React.ReactNode[] = []; let i = 0;
+  while (i < rows.length) {
+    const { depth, ordered, n } = rows[i]!; const items: React.ReactNode[] = []; const at = i;
+    while (i < rows.length && rows[i]!.ordered === ordered && rows[i]!.depth <= depth + 1) {
+      const row = rows[i++]!; const from = i;
+      while (i < rows.length && rows[i]!.depth > Math.max(row.depth, depth) + 1) i++;
+      items.push(<li key={items.length} style={{ overflowWrap: 'anywhere' }}>{inline(row.text, `${key}-${from}`)}{from < i ? listsOf(lines.slice(from, i), `${key}-${from}`) : null}</li>);
+    }
+    out.push(ordered ? <ol key={`${key}-${at}`} start={n === 1 ? undefined : n} style={{ margin: 0, paddingLeft: 22 }}>{items}</ol> : <ul key={`${key}-${at}`} style={{ margin: 0, paddingLeft: 22 }}>{items}</ul>);
+  }
+  return out;
+}
+
 export function Markdown({ text }: { text: string }) {
   const blocks: React.ReactNode[] = [];
   const lines = plainArrows(text).replace(/\r\n/g, '\n').split('\n');
@@ -87,10 +104,9 @@ export function Markdown({ text }: { text: string }) {
     const h = line.match(/^(#{1,4})\s+(.*)$/);
     if (h) { blocks.push(<p key={k++} style={{ margin: 0, fontWeight: 600 }}>{inline(h[2], `h${k}`)}</p>); i++; continue; }
     if (/^\s*([-*]|\d+[.)])\s+/.test(line)) {
-      const ordered = /^\s*\d+[.)]\s+/.test(line);
-      const items: React.ReactNode[] = [];
-      while (i < lines.length && /^\s*([-*]|\d+[.)])\s+/.test(lines[i])) { items.push(<li key={items.length}>{inline(lines[i].replace(/^\s*([-*]|\d+[.)])\s+/, ''), `li${k}-${items.length}`)}</li>); i++; }
-      blocks.push(ordered ? <ol key={k++} style={{ margin: 0, paddingLeft: 22 }}>{items}</ol> : <ul key={k++} style={{ margin: 0, paddingLeft: 22 }}>{items}</ul>);
+      const own: string[] = [];
+      while (i < lines.length && /^\s*([-*]|\d+[.)])\s+/.test(lines[i])) own.push(lines[i++]);
+      blocks.push(...listsOf(own, `li${k++}`));
       continue;
     }
     if (/^\s*\|.*\|\s*$/.test(line) && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) {

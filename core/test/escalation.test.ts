@@ -242,8 +242,10 @@ describe('maybeEscalate', () => {
     const c = (tool: string, status: string) => ({ tool, status, text: 'could not be opened' }); const look = (t: string) => /^(?:gmail_|web_)/.test(t);
     const calls = [c('gmail_search', 'completed'), c('gmail_show_attachment', 'failed'), c('gmail_show_attachment', 'failed')];
     expect(stepFailedTwice(callsThatDecide(calls, look, true))).toBe(false);
-    // No answer, nothing found, or a step that makes something: as before.
-    expect(stepFailedTwice(callsThatDecide(calls, look, false))).toBe(true); expect(stepFailedTwice(callsThatDecide(calls.slice(1), look, true))).toBe(true);
+    // "When should I leave?": the map failed twice, nothing else was found, and there is an answer.
+    expect(stepFailedTwice(callsThatDecide([c('gmail_search', 'failed'), c('gmail_search', 'failed')], look, true))).toBe(false);
+    // No answer (or one that says it is not done), or a step that makes something: as before.
+    expect(stepFailedTwice(callsThatDecide(calls, look, false))).toBe(true); expect(stepFailedTwice(callsThatDecide(calls.slice(1), look, false))).toBe(true);
     expect(stepFailedTwice(callsThatDecide([c('gmail_search', 'completed'), c('make_chart', 'failed'), c('make_chart', 'failed')], look, true))).toBe(true);
   });
 

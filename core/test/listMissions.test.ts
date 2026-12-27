@@ -13,7 +13,7 @@ import { appendMessage, createConversation, listMessages } from '../domain/conve
 import { newId, nowIso } from '../domain/ids';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, reopenMission, requestMissionCancel, MAX_LIST_ITEMS, type MissionStepInput, type OpenCause } from '../domain/missions';
 import { interactiveLane, PATIENT_MAX_YIELD_MS } from '../runtime/interactiveLane';
-import { closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, stopAfterOpen } from '../runtime/missionList';
+import { closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, renderListReport, stopAfterOpen } from '../runtime/missionList';
 import { itemsNamedIn, needsOf } from '../runtime/itemNeeds';
 import { groupsForText } from '../runtime/chatToolSelection';
 import { MissionRunner } from '../runtime/missionRunner';
@@ -299,6 +299,15 @@ describe('how an item closes', () => {
   it('names what was not checked, and keeps the agent\'s own note apart', () => {
     const c = closeItem(r('UNVERIFIED', { correctness: { result: 'not_checked', checks: [{ tool: 't', name: 'time_as_requested', ok: true, detail: 'could not be judged' }] } }), '- **Still open:** page 3 was unreadable');
     expect(c.open).toEqual(['Not checked: time as requested', 'The agent\'s own note: page 3 was unreadable']);
+    // What another item will do is no open point of this one.
+    expect(closeItem(r('VERIFIED', { correctness: { result: 'passed', checks: [{ tool: 't', name: 'x', ok: true }] } }), 'Still open: overview.md is not written (item 4 of the list, not part of this item).').open).toEqual([]);
+  });
+  it('the report names what was made, by its place in the folder, and speaks of points left only when an item is open', () => {
+    const root = path.join(os.tmpdir(), 'letters-list'); const file = (f: string, made?: true) => ({ path: path.join(root, f), bytes: 5, kind: 'document', exists: true, ...(made ? { made } : {}) });
+    const step = (over: object) => ({ idx: 0, title: 'Answer anna.txt', status: 'unverified', cause: null, error: null, open: ['Not checked: x'], evidence: null, artifacts: [file('letters/anna.txt'), file('answers/anna.txt', true)], workMs: 1, agentId: 'a', ...over });
+    const report = (steps: object[]) => renderListReport({ status: 'completed_with_issues', objective: 'Answer the letters', workspaceRoot: root, steps } as never, () => 'A', null);
+    expect(report([step({})])).toContain('**List worked through: Answer the letters**'); expect(report([step({})])).toContain(`   - File: \`${path.join('answers', 'anna.txt')}\``); expect(report([step({})])).not.toContain(path.join('letters', 'anna.txt'));
+    expect(report([step({}), step({ idx: 1, status: 'failed', error: 'no such file' })])).toContain('with points left');
   });
 });
 

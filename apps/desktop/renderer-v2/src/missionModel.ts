@@ -69,7 +69,7 @@ export function canContinue(m: MissionView): boolean {
 export function missionHeadline(m: MissionView): string {
   if (m.list) {
     if (m.status === 'running') return m.pendingApprovals.length ? 'List · waiting for your OK' : m.cancelRequestedAt ? 'List · stopping' : m.list.pauseRequested ? 'List · pausing' : 'List · working';
-    return { completed: 'List finished · every item checked', completed_with_issues: 'List worked through · points left', cancelled: 'List stopped by you', interrupted: 'List interrupted', paused: 'List paused', failed: 'List stopped' }[m.status];
+    return { completed: 'List finished · every item checked', completed_with_issues: m.steps.some(isOpenItem) ? 'List worked through · points left' : 'List worked through · not everything checked', cancelled: 'List stopped by you', interrupted: 'List interrupted', paused: 'List paused', failed: 'List stopped' }[m.status];
   }
   if (m.status === 'running') {
     if (m.pendingApprovals.length) return 'Mission · waiting for your OK';

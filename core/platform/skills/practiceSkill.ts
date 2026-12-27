@@ -82,11 +82,16 @@ export function checkLesson(raw: unknown, input: { literals: readonly string[]; 
 /** Words that say how the answer is written, not what the task is: a skill must not match on them. */
 const FORM_WORDS = new Set(['header', 'row', 'line', 'column', 'name', 'named', 'each', 'every', 'same', 'different', 'two', 'one', 'first', 'other', 'when', 'have', 'there', 'leave', 'out', 'keep', 'csv', 'txt', 'content', 'contents', 'result', 'file', 'files', 'folder', 'folders', 'write', 'document', 'number', 'task', 'must', 'multiple']);
 
-/** What a later request is matched on: the task words that the lesson and the practised requests share. */
-export function practiceTags(lesson: Lesson, prompts: readonly string[]): string[] {
+/**
+ * What a later request is matched on: the task words that the lesson and the practised requests share. Words that other kinds of task use as
+ * well (`others`) are left out when enough stay: "source", "data" and "output" offered the lesson about a petty cash sheet for ten other tasks.
+ */
+export function practiceTags(lesson: Lesson, prompts: readonly string[], others: readonly string[] = []): string[] {
   const common = prompts.map((p) => new Set(tokens(p))).reduce<Set<string> | null>((a, b) => (a ? new Set([...a].filter((x) => b.has(x))) : b), null) ?? new Set<string>();
   const ok = (t: string) => /^[a-z]{3,16}$/.test(t) && !FORM_WORDS.has(t);
   const spoken = tokens([lesson.title, ...lesson.appliesWhen].join(' ')).filter(ok);
+  const elsewhere = new Set(others.flatMap((o) => tokens(o))); const own = [...new Set(spoken.filter((t) => common.has(t) && !elsewhere.has(t)))];
+  if (others.length && own.length >= 2) return own.slice(0, 8);
   return [...new Set([...spoken.filter((t) => common.has(t)), ...spoken])].slice(0, 8);
 }
 
@@ -96,7 +101,7 @@ function render(l: Lesson): string {
     ...part('Pitfalls', l.pitfalls.map((x) => `${x.mistake.replace(/[.;]+$/, '')}. Way out: ${x.fix}`)), ...part('When it does not apply', l.excludes.length ? l.excludes : ['Any other kind of task.'])].join('\n');
 }
 
-export interface PracticeSkillInput { family: string; lesson: Lesson; prompts: string[]; steps: WorkflowStep[]; attemptIds: string[]; model: string; nowIso: string; evidence: string }
+export interface PracticeSkillInput { family: string; lesson: Lesson; prompts: string[]; /** Requests of other kinds of task. */ others?: readonly string[]; steps: WorkflowStep[]; attemptIds: string[]; model: string; nowIso: string; evidence: string }
 export interface PracticeSkillSaved { ok: boolean; id: string; version: number; dir: string; supersedes: string | null; detail: string }
 
 /** The skill this family already has: the active one, else the newest draft. */
@@ -112,7 +117,7 @@ export function savePracticeSkill(dataDir: string, input: PracticeSkillInput): P
   const version = mine.reduce((n, l) => Math.max(n, l.workflow.version), 0) + 1;
   const draft = active ? null : mine.find((l) => l.location === 'draft') ?? null;
   const id = draft?.id ?? `practice-${input.family}${version > 1 ? `-v${version}` : ''}`;
-  const tags = practiceTags(input.lesson, input.prompts);
+  const tags = practiceTags(input.lesson, input.prompts, input.others);
   const workflow: SkillWorkflow = {
     schema: WORKFLOW_SCHEMA, id, version, signature: signatureOf(input.steps), tags, steps: input.steps,
     provenance: { origin: 'practice', attemptIds: input.attemptIds.slice(-20), models: [input.model].filter(Boolean), firstLearnedAt: draft?.workflow.provenance.firstLearnedAt ?? input.nowIso, lastLearnedAt: input.nowIso },

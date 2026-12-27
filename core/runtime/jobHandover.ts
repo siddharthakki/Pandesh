@@ -73,6 +73,13 @@ export function jobChain(db: CoreDatabase, attemptId: string): string[] {
   return chain.reverse();
 }
 
+/** Files that earlier rounds of this job made: the job's own work, no document of the person. */
+export function madeByEarlierRounds(db: CoreDatabase, attemptId: string): Set<string> {
+  const key = (f: string) => (process.platform === 'win32' ? path.resolve(f).toLowerCase() : path.resolve(f));
+  if (jobChain(db, attemptId).length < 2) return new Set();
+  try { return new Set(collectHandover(db, attemptId).files.filter((f) => f.state === 'created').map((f) => key(f.path))); } catch { return new Set(); }
+}
+
 const one = (text: unknown, max: number): string => { const t = String(text ?? '').replace(/\s+/g, ' ').trim(); return t.length > max ? `${t.slice(0, max - 1)}…` : t; };
 
 function callInShort(e: Pick<JournalEntry, 'toolName' | 'args'>): string {

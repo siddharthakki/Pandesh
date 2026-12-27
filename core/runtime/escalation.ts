@@ -845,10 +845,11 @@ export async function nextStrongerLocalModel(
  * The calls that count for stepFailedTwice. A look-up that failed while others brought the answer is a missing extra, not a failed request, and another
  * model gets the same error from it. 26 December 2026: the right answer about a booking stood there after 35 s; only the file would not open. Two more
  * models were loaded, said the same again, and it ended with "This request is not done".
+ * "When should I leave?" in the packaged app: map and calendar failed, so nothing was found at all, and the answer the model gave from what it
+ * knows was thrown away for the same words. An answer that does not itself say "not done" stays, whichever look-ups failed on the way.
  */
 export function callsThatDecide<T extends { tool: string; status: string }>(calls: readonly T[], isLookup: (tool: string) => boolean, answered: boolean): T[] {
-  const foundSomething = answered && calls.some((c) => c.status === 'completed' && isLookup(c.tool) && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|navigate_to)$/.test(c.tool));
-  return foundSomething ? calls.filter((c) => c.status === 'completed' || !isLookup(c.tool)) : [...calls];
+  return answered ? calls.filter((c) => c.status === 'completed' || !isLookup(c.tool)) : [...calls];
 }
 export function stepFailedTwice(calls: ReadonlyArray<{ tool: string; status: string; text: string }>): boolean {
   if (calls.some((c) => c.status === 'completed' && isConsequentialTool(c.tool) && !/^(?:update_task_outcome|update_plan|request_tools)$/.test(c.tool))) return false;

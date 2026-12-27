@@ -55,6 +55,7 @@ import { interactiveLane } from './interactiveLane';
 import { holdAwaitedApproval } from './cancellationRecovery';
 import { leadModelPicked, modelsLine } from './missionModels';
 import { proofOfSteps } from '../shared/receiptView';
+import { collectHandover } from './jobHandover';
 import { checkedIn, closeItem, NOTHING_COMPARED, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
@@ -869,7 +870,8 @@ ${change.lesson}` : '';
       const altered = reviewed ? changedArtifacts(reviewed) : [];
       if (altered.length) { caveats.push(`this review changed the files it was reviewing (${altered.map((f) => f.split(/[\\/]/).pop()).slice(0, 5).join(', ')}), so its verdict is not trusted`); this.event(mission, 'mission_review_altered_artifacts', { step: step.idx, files: altered.slice(0, 10) }); }
       const evidence: MissionStepEvidence = { ...ledger, modelCalls, seconds, ...(caveats.length ? { caveats } : {}), ...(change.cloudTarget ? { cloud: change.cloudTarget } : {}) };
-      const artifacts = existingPathsIn(`${out.answer}\n${toolText}`);
+      const written = new Set<string>(); try { for (const f of collectHandover(db, childAttemptId).files) written.add(path.resolve(f.path).toLowerCase()); } catch { /* then all are named */ }
+      const artifacts = existingPathsIn(`${out.answer}\n${toolText}`).map((a) => (written.has(path.resolve(a.path).toLowerCase()) ? { ...a, made: true } : a));
       // Build 326 (audit C1): the child's own judged outcome and own tool results, not just that its lifecycle ended.
       let receiptState: string | null = null;
       try { receiptState = getTurnReceipt(db, childAttemptId)?.state ?? null; } catch { receiptState = null; }
