@@ -18,6 +18,7 @@ import { getTurnReceipt } from './turnReceipt';
 import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
 import { normalizedSignature } from './progressGuard';
 import { applyPlanUpdate, type PlanItem } from './turnPlan';
+import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 
 /** The most attempts one job chain is followed over (rounds, plus a resume after a restart). */
 export const CHAIN_LIMIT = 64;
@@ -149,6 +150,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
       toolCalls += 1;
       const signature = normalizedSignature(e.toolName, e.args);
       const ok = e.status === 'succeeded' && !nothingHappened(e);
+      if (PLAN_RECORD_TOOL_NAMES.includes(e.toolName)) continue; // the model's own notes: neither work done nor something that failed
       steps.push(`${callInShort(e)} → ${ok ? 'ok' : e.status === 'succeeded' ? 'not run' : e.status}`);
       if (CHECK_TOOLS.has(e.toolName)) {
         if (nothingHappened(e)) continue; // held back by Core or the person: the last real result stands
@@ -263,8 +265,9 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
   };
 }
 
+const inFolder = (file: string, folder: string | null): string => (folder && file.toLowerCase().startsWith(folder.toLowerCase()) ? file.slice(folder.length).replace(/^[\\/]+/, '') : file);
 function fileLine(f: HandoverFile, folder: string | null): string {
-  const shown = folder && f.path.toLowerCase().startsWith(folder.toLowerCase()) ? f.path.slice(folder.length).replace(/^[\\/]+/, '') : f.path;
+  const shown = inFolder(f.path, folder);
   return f.onDisk ? `${shown}${f.bytes !== null ? ` (${f.bytes} bytes${f.writes > 1 ? `, written ${f.writes} times` : ''})` : ''}` : `${shown} (written, but NOT on disk now)`;
 }
 
@@ -321,7 +324,7 @@ export interface HandoverRenderOptions {
 export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions): string {
   const lines: string[] = [];
   lines.push(options.purpose === 'round'
-    ? `HANDOVER (written by Pandesh Core from its own records, not by a model). This job reached the limit of one working round, so it goes on here in a fresh context${options.round ? `: round ${options.round}${options.maxRounds ? ` of at most ${options.maxRounds}` : ''}` : ''}. So far: ${f.rounds} round${f.rounds === 1 ? '' : 's'}, ${f.modelSteps} model steps, ${f.toolCalls} tool calls.`
+    ? `HANDOVER (written by Pandesh Core from its own records, not by a model). This job reached the limit of one working round, or a restart cut it off, so it goes on here in a fresh context${options.round ? `: round ${options.round}${options.maxRounds ? ` of at most ${options.maxRounds}` : ''}` : ''}. So far: ${f.rounds} round${f.rounds === 1 ? '' : 's'}, ${f.modelSteps} model steps, ${f.toolCalls} tool calls.`
     : `HANDOVER (written by Pandesh Core from its own records, not by a model). The person asks to go on with the job below, which stopped unfinished after ${f.modelSteps} model steps and ${f.toolCalls} tool calls.`);
   lines.push(`GOAL, in the person's own words:\n${one(f.goal, 1_200)}`);
   if (f.decisions.length) lines.push(`DECISIONS AND LIMITS OF THE PERSON:\n- ${decisionLines(f.decisions).join('\n- ')}\n- Every permission is as before: nothing wider. What needed a card still needs its card.`);
@@ -348,16 +351,31 @@ export function durationWords(ms: number): string {
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${String(minutes % 60).padStart(2, '0')} min`;
 }
 
-/** The one closing report of a job that went on by itself: done, not done and why, how long, how many rounds. */
+/** One command or call for a person: without the name of the tool, and short. */
+const few = (items: string[], limit: number): string => `${items.slice(0, limit).join(', ')}${items.length > limit ? ` and ${items.length - limit} more` : ''}`;
+const plainly = (what: string): string => one(what.replace(/^(?:run_checks|run_command)\s+/, ''), 70);
+
+/**
+ * The one closing report of a job that went on by itself: how it ended, how long, what is there, what is open. For a person who was away
+ * (live 2026-12-27: it listed the size of every file, the model's own notes as "completed actions", and one failed note as "not done").
+ */
 export function renderJobReport(f: HandoverFacts, ended: string, nowMs: number): string {
-  const lines: string[] = [`**Job report** (written by Pandesh Core from its own records)`];
-  lines.push(`**Ended:** ${ended}`);
-  lines.push(`**Time and size:** ${durationWords(nowMs - Date.parse(f.startedAt))} in ${f.rounds} round${f.rounds === 1 ? '' : 's'} (${f.modelSteps} model steps, ${f.toolCalls} tool calls).`);
-  const proven = provenLines(f, 40);
-  lines.push(proven.length ? `**Done and proven:**\n${proven.join('\n')}` : '**Done and proven:** nothing. No file was written and no check passed.');
-  if (f.unknown.length) lines.push(`**Unverified** (started, end not on record; please look):\n${unknownLines(f).join('\n')}`);
-  const notDone = [...openLines(f), ...failureLines(f)];
-  lines.push(notDone.length ? `**Not done, and why:**\n${notDone.join('\n')}` : '**Not done:** Core has nothing open on record. A plan step or a check that was never written down is not covered by this.');
+  const lines: string[] = ['**Job report**'];
+  lines.push(`**Ended:** ${ended} It took ${durationWords(nowMs - Date.parse(f.startedAt))}${f.rounds > 1 ? `, in ${f.rounds} rounds` : ''}.`);
+  const there = f.files.filter((x) => x.onDisk).map((x) => inFolder(x.path, f.folder));
+  const done: string[] = [];
+  if (there.length) done.push(`- ${there.length} file${there.length === 1 ? '' : 's'}: ${few(there, 12)}`);
+  const stale = f.checksPassed.filter((c) => c.includes('(files were written after it'));
+  const holds = f.checksPassed.filter((c) => !stale.includes(c));
+  if (holds.length) done.push(`- ran without an error: ${few(holds.map(plainly), 4)}`);
+  if (stale.length) done.push(`- ${stale.length} earlier command${stale.length === 1 ? '' : 's'} ran without an error too, but files were changed after that`);
+  if (f.actions.length) done.push(`- also: ${few(f.actions.map((a) => `${plainly(a.what)}${a.times > 1 ? ` ×${a.times}` : ''}`), 6)}`);
+  lines.push(done.length ? `**There now:**\n${done.join('\n')}` : '**There now:** nothing. No file was written and no check passed.');
+  if (f.unknown.length) lines.push(`**Please look at this** (it was started, and whether it happened is not on record):\n${unknownLines(f).join('\n')}`);
+  const open = openLines(f);
+  lines.push(open.length ? `**Still open:**\n${open.join('\n')}` : '**Still open:** nothing that Pandesh knows of.');
+  const failed = failureLines(f);
+  if (failed.length) lines.push(`**Did not work on the way:**\n${failed.join('\n')}`);
   return clampTo(lines.join('\n\n'), 12_000);
 }
 

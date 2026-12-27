@@ -149,8 +149,9 @@ describe('a long job in an Auto folder goes on by itself', () => {
     // One closing report, from the records.
     const reports = chat.filter((m) => m.startsWith('**Job report**'));
     expect(reports).toHaveLength(1);
-    expect(reports[0]).toMatch(/in 3 rounds \(\d+ model steps, \d+ tool calls\)/);
-    expect(reports[0]).toContain('files on disk now (29)');
+    expect(reports[0]).toMatch(/It took [^.]+, in 3 rounds\./);
+    expect(reports[0]).toContain('- 29 files: part-');
+    expect(reports[0]).not.toMatch(/bytes|OUT_OF_SCOPE|ANSWERED|UNVERIFIED|update_plan|tool calls/);
     expect(chat[chat.length - 1]).toBe(reports[0]);
     expect(jobEnd(requestId)).toHaveLength(1);
     expect(jobEnd(requestId)[0]).toMatchObject({ cause: 'finished', rounds: 3 });
@@ -216,7 +217,7 @@ describe('the job stops when it should', () => {
     const report = chat[chat.length - 1];
     expect(report).toMatch(/^\*\*Job report\*\*/);
     expect(report).toContain('2 rounds in a row brought nothing new');
-    expect(report).toContain('**Done and proven:** nothing.');
+    expect(report).toContain('**There now:** nothing.');
     // The second round did not promise to go on.
     expect(chat.filter((m) => /goes on with it by itself/.test(m))).toHaveLength(1);
     expect(model.calls.length).toBeLessThanOrEqual(2 * engine.PI_MAX_MODEL_CALLS_IN_AUTO_FOLDER);

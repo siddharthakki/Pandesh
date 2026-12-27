@@ -340,7 +340,7 @@ export function closeJob(db: CoreDatabase, attemptId: string, options: DecideOpt
     const facts = collectHandover(db, attemptId);
     let checked = '';
     if (decision.cause === 'finished') {
-      try { const state = getTurnReceipt(db, attemptId)?.state; if (state) checked = ` Core's own check of that last round: ${state}.`; } catch { /* no receipt: nothing to add */ }
+      try { const state = getTurnReceipt(db, attemptId)?.state; if (state) checked = state === 'VERIFIED' ? ' Pandesh checked the last part, and it holds.' : state === 'FAILED' || state === 'PARTIAL' ? ' Not everything in the last part is right; see below.' : ' The last part is not checked by Pandesh.'; } catch { /* no receipt: nothing to add */ }
     }
     const ended = `${decision.reason.charAt(0).toUpperCase()}${decision.reason.slice(1)}.${checked}`;
     const report = renderJobReport(facts, ended, options.nowMs ?? Date.now());
