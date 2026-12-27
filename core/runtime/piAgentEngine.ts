@@ -24,7 +24,7 @@ import { moneyTool } from './moneyTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
 import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
-import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, checkAnswerDelivered } from './answerDelivered';
+import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, askLoadedModel, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, offeredDefinitions, selectChatTools, toolDefinitionBudget, toolsInGroups } from './chatToolSelection';
@@ -77,7 +77,7 @@ import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { factorNote, factorRepairPrompt, wrongFactor } from './scaleFactor';
-import { FileLanguage } from './fileLanguage';
+import { FileLanguage, inTheirLanguage } from './fileLanguage';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
@@ -131,7 +131,7 @@ import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTo
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { createReadRoom, fairShare, isWhole, readFileResult } from './filePage';
 import { SeenContent, unseenRewrite } from './seenContent';
-import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
+import { FolderReadLedger, partsUnread, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
 import { confinedLauncherForUse, launcherFailed, prepareConfinedFolder, spawnConfined } from './confinedRunner';
 import { createCredentialFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
@@ -9758,7 +9758,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const reads = unread.length ? await coreReadDocuments(unread, Math.floor(stepReadRoom() * 0.6)) : [];
       for (const r of reads.filter((x) => !x.ok)) evidenceLimits.push(`${path.basename(r.file)} could not be read (${r.text.replace(/^Error:\s*/i, '').slice(0, 160)})`);
       if (reads.some((r) => r.ok)) evidence.push({ what: `the documents of the folder you had not opened: ${reads.filter((r) => r.ok).map((r) => path.basename(r.file)).join(', ')}`, text: reads.filter((r) => r.ok).map((r) => r.text).join('\n\n'), use: 'take every document into account, those you read earlier too, show the comparison briefly, and correct a file you wrote if it is now wrong' });
-      for (const p of folderLedger.partlyRead()) evidenceLimits.push(`${path.basename(p.file)} was read only in part (${p.seen} of ${p.total} lines)`);
+      const parts = partsUnread(folderLedger.partlyRead()); if (parts) evidenceLimits.push(parts);
       for (const folder of folderLedger.oversizedFolders()) evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents and ${folder.unopened === folder.documents ? 'none of them was' : `${folder.unopened} of them were not`} opened one by one, so the answer may not cover all of them`);
     }
 
@@ -10789,6 +10789,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // An answer in another language than English made of words alone has the same slips ("mürben, gutThrough zu backenden Boden").
     // Whatever tools ran: an answer about the weather had "thermische基础schicht" in it.
     if (finalReply && !cloudTarget && !signal?.aborted && !isUnanswered && !agentScope) {
+      const theirs = await inTheirLanguage((system, user, maxTokens) => askLoadedModel({ baseUrl: this.defaultUrl, model: selectedModel, timeoutMs: 45_000 }, [{ role: 'system', content: system }, { role: 'user', content: user }], { maxTokens }), ctx.currentMessage ?? requestText, finalReply);
+      if (theirs) { finalReply = theirs; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'answer_in_their_language', { chars: theirs.length }, actor); }
       const one = await inOneLanguage({ baseUrl: this.defaultUrl, model: selectedModel }, ctx.currentMessage ?? requestText, finalReply);
       if (one.lines) { finalReply = one.text; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'answer_language_mended', { lines: one.lines }, actor); }
       const lookedAt = draftsAText(ctx.currentMessage ?? requestText, before) || (finalReply.length <= (toolCallsRecorded.length ? 1_500 : 2_500) && !finalReply.includes('```'));

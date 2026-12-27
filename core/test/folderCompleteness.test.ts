@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { FolderReadLedger, MAX_DOCUMENTS_PER_FOLDER, requestedOutputFiles, requestedOutputStems, requiresSourceEvidence, requiresWholeFolder } from '../runtime/folderCompleteness';
+import { FolderReadLedger, partsUnread, MAX_DOCUMENTS_PER_FOLDER, requestedOutputFiles, requestedOutputStems, requiresSourceEvidence, requiresWholeFolder } from '../runtime/folderCompleteness';
 
 // Verbatim C1 prompt from the Build 159 independent audit.
 const C1 = "I've put my suppliers' price lists in this folder. Which one is cheapest for basmati rice if I need 20 kg? Write me a short note called rice_order.txt saying who to order from and what it will cost in total.";
@@ -143,5 +143,15 @@ describe('a mail request is not a disk observation (production failure 2026-11-2
     const mail = 'Use gmail_search for the newest invoice email, then call gmail_read_attachment for its invoice PDF and tell me the invoice number, the date and the total amount exactly as printed in the PDF.';
     expect(asksForDiskObservation(mail)).toBe(false);
     expect(asksForDiskObservation('How many files are in rw/inbox?')).toBe(true); // a real disk question still is one
+  });
+});
+
+describe('what was read only in part', () => {
+  it('is never a file this turn wrote itself, and the person gets three names and a number', () => {
+    const l = new FolderReadLedger(); const f = (n: string) => `C:\\x\\${n}`;
+    for (const n of ['notes/a.md', 'notes/b.md']) { l.noteCreated(f(n)); l.noteRead(f(n), { start: 1, end: 3, total: 10 }); }
+    expect(l.partlyRead()).toEqual([]); expect(partsUnread(l.partlyRead())).toBeNull();
+    for (const [n, end] of [['1.md', 5], ['2.md', 20], ['3.md', 40], ['4.md', 60], ['5.md', 99]] as const) l.noteRead(f(n), { start: 1, end, total: 100 });
+    expect(partsUnread(l.partlyRead())).toBe('read only in part: 1.md (5 of 100 lines), 2.md (20 of 100 lines), 3.md (40 of 100 lines) and 1 more');
   });
 });

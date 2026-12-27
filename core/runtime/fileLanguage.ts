@@ -5,7 +5,7 @@
  */
 type Language = 'German' | 'English';
 const DE = /(?<!\p{L})(?:der|die|das|den|dem|des|ein|eine|einen|einem|einer|eines|und|oder|ist|sind|war|mit|von|vom|für|auf|im|zu|zum|zur|nicht|als|auch|wird|werden|wurde|bei|nach|über|aus|sich|kein|keine|noch|aber|wenn|dass|sie|ich|wir)(?!\p{L})/giu;
-const EN = /(?<!\p{L})(?:the|a|an|and|or|is|are|was|were|with|of|for|on|to|not|as|also|will|be|by|at|from|it|its|this|that|which|no|but|when|if|they|we|i|you|has|have)(?!\p{L})/giu;
+const EN = /(?<!\p{L})(?:the|a|an|and|or|is|are|were|with|of|for|on|to|not|as|will|be|by|at|from|it|its|this|that|which|no|but|when|if|they|we|i|you|has|have)(?!\p{L})/giu;
 
 /** Null when it is short, mixed or something else. */
 export function proseLanguage(text: string): Language | null {
@@ -18,7 +18,7 @@ export function proseLanguage(text: string): Language | null {
 
 /** The request speaks of a language, of a translation, or of a text for somebody: then the model decides. */
 const LANGUAGE_NAMED = /(?<!\p{L})(?:german|english|deutsch\w*|englisch\w*|french|spanish|language|sprache|bilingual|zweisprachig|translat\w*|übersetz\w*|same (?:text|words)|copy|kopier\w*|abschreib\w*)(?!\p{L})/iu;
-const FOR_SOMEBODY = /(?<!\p{L})(?:repl(?:y|ies)|answers?|letters?|e?-?mails?|messages?|antwort\w*|briefe?|nachricht\w*|bewerbung\w*|cover)(?!\p{L})/iu;
+const FOR_SOMEBODY = /(?<!\p{L})(?:write|draft|compose|send|prepare|schreib\w*|verfass\w*|entw\w*|formulier\w*|antworte\w*)(?!\p{L})[^.!?\n]{0,40}?(?<!\p{L})(?:repl(?:y|ies)|answers?|letters?|e?-?mails?|messages?|antwort\w*|briefe?|nachricht\w*|bewerbung\w*|cover)(?!\p{L})/iu;
 
 export class FileLanguage {
   private readonly returned = new Set<string>();
@@ -43,4 +43,15 @@ export class FileLanguage {
 function requestLanguage(request: string): Language | null {
   const de = request.match(DE)?.length ?? 0; const en = request.match(EN)?.length ?? 0;
   return en >= 3 && en > de * 3 ? 'English' : de >= 3 && de > en * 3 ? 'German' : null;
+}
+
+const figures = (s: string): string => (s.match(/\d+/g) ?? []).sort().join(' ');
+/** An answer in the other language than the question is written once more in theirs; taken only when every figure and every name in code marks is still in it. */
+export async function inTheirLanguage(ask: (system: string, user: string, maxTokens: number) => Promise<string | null>, request: string, reply: string): Promise<string | null> {
+  if (LANGUAGE_NAMED.test(request) || FOR_SOMEBODY.test(request) || reply.length > 6_000) return null;
+  const asked = requestLanguage(request); const is = proseLanguage(reply);
+  if (!asked || !is || asked === is) return null;
+  const said = (await ask(`You translate from ${is} into ${asked}. Every sentence of your output is in ${asked}. Same content, same order, same markdown; file names, paths, code between backticks and numbers stay as they are. Only the translation, no remark.`, `Translate into ${asked}:\n\n${reply}`, 2_500))?.trim().replace(/^translat[^\n:]{0,30}:\s*\n+/i, '');
+  if (!said || proseLanguage(said) !== asked || said.length < reply.length * 0.5 || said.length > reply.length * 1.8 || figures(said) !== figures(reply)) return null;
+  return (reply.match(/`[^`\n]+`/g) ?? []).every((c) => said.includes(c)) ? said : null;
 }
