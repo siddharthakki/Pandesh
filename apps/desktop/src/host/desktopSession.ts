@@ -3895,6 +3895,7 @@ export class DesktopSession {
       socialDrafts: { path: '/v1/social/drafts' },
       socialCreate: { path: '/v1/social/drafts', method: 'POST', body: { channel: args.channel, text: args.text } },
       socialDecide: { path: `/v1/social/drafts/${id}/decide`, method: 'POST', body: { decision: args.decision, note: args.note, text: args.text } },
+      chatFromHere: { path: `/v1/conversations/${id}/branch`, method: 'POST', body: { branchPointMessageId: args.after } },
       brainStatus: { path: '/v1/knowledge/status' },
       brainReindex: { path: '/v1/knowledge/reindex', method: 'POST', body: {} },
       brainSearch: { path: `/v1/knowledge/search?q=${encodeURIComponent(String(args.q ?? ''))}${args.types ? `&types=${encodeURIComponent(String(args.types))}` : ''}` },

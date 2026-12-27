@@ -326,7 +326,7 @@ export function App() {
             <div className="home-main">
               <HomeStatus counts={counts} loading={!overview.data && !overview.error} error={overview.error ?? null} brief={brief} onOpen={openWork} onNote={() => openPop('feedback')} />
               <Chat snapshot={snapshot} snapshotError={error} refresh={refresh} narrow={narrow} openConversationId={openConversationId} onOpenPalette={() => openPop('palette')} onOpenBoard={() => openWork('active')} openTasksByChat={openTasksByChat} onOpenSettings={() => openSettings()} draft={draft} onDraftUsed={() => setDraft(null)}
-                briefInShell onNewChat={() => setOpenConversationId(null)} onToggleHistory={tight ? undefined : () => showHistory(!historyOpen)} historyOpen={historyOpen && !tight}
+                briefInShell onNewChat={() => setOpenConversationId(null)} onOpenChat={(id) => setOpenConversationId(id)} onToggleHistory={tight ? undefined : () => showHistory(!historyOpen)} historyOpen={historyOpen && !tight}
                 wake={wake} wakeTurn={wakeTurn} onWakeTurnTaken={() => setWakeTurn(null)} onVoiceBusy={setVoiceBusy} />
             </div>
           </div>
