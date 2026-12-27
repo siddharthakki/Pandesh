@@ -1568,7 +1568,8 @@ export function classifyChatToolCall(toolName: string, args: Record<string, unkn
  */
 export function isWorkspaceReadCommand(command: string, dir: string): boolean {
   // cmd /c type "D:\\work\\a.md": one file, one word, nothing cmd.exe would act on.
-  const shown = /^\s*cmd(?:\.exe)?\s+\/c\s+((?:type|dir)\s+"[^"&|<>^%\r\n]+")\s*$/i.exec(command); if (shown) return !isCredentialFilePath(shown[1].replace(/^\w+\s+"|"$/g, '')) && isWorkspaceReadCommand(shown[1], dir);
+  const shown = /^\s*cmd(?:\.exe)?\s+\/c\s+type\s+"([a-z]:[\\/][^"&|<>^%*?\r\n]+)"\s*$/i.exec(command)?.[1];
+  if (shown) return !shown.split(/[\\/]/).includes('..') && insideDir(shown, dir) && !isCredentialFilePath(shown) && !shadowedInWorkspace('cmd', dir);
   if (classifyWorkspaceCommand(command, dir, {}).category === 'workspace_read_commands') return true;
   if (!shadowedInWorkspace('powershell', dir) && !shadowedInWorkspace('pwsh', dir) && onlyReadsWithPowerShell(command, dir, isCredentialFilePath)) return true;
   if (!isNonMutatingShellCommand(command)) return false;
