@@ -841,7 +841,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                       {resultCard(m)}
                       {m.id === lastAssistantId && m.choices?.length && !snapshot?.running && !pendingUser ? (
                         <div className="reply-choices" role="group" aria-label="Answers to choose from">
-                          {m.choices.map((c) => <button key={c} type="button" className="btn small" disabled={busy} onClick={() => void send(c)}>{c}</button>)}
+                          {m.choices.map((c) => <button key={c} type="button" className="btn small" disabled={busy} onClick={() => { const draft = text; void send(c).then(() => { if (draft.trim()) setText((cur) => cur || draft); }); }}>{c}</button>)}
                         </div>
                       ) : null}
                     </div>
