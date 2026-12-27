@@ -63,10 +63,13 @@ export const screenKey = (text: string): string => text.replace(/[\d.,:%]+/g, '#
 
 /** Of the buttons here, the one pressed least on this very page; null when all were pressed twice. */
 export function nextButton(screen: Screen, pressed: ReadonlyMap<string, number>): number | null {
-  const counts = screen.buttons.map((b) => pressed.get(`${screenKey(screen.text)}|${b}`) ?? 0);
+  // What leads back shows nothing new: a book of eight pages was seen as far as the third, "Back" and "Next" by turns (27 December 2026).
+  const counts = screen.buttons.map((b) => (BACK.test(b) ? 2 : pressed.get(`${screenKey(screen.text)}|${b}`) ?? 0));
   const least = Math.min(...counts);
   return counts.length && least < 2 ? counts.indexOf(least) : null;
 }
+/** A button that leads to where one came from. */
+const BACK = /^[^\p{L}\d]*(?:back|previous(?: page)?|prev|go back|turn back|zurück|vorherige(?: seite)?)[^\p{L}\d]*$|^\s*[←◀‹«]+\s*$/iu;
 
 async function shot(cdp: CdpSession, sessionId: string): Promise<Buffer> {
   return Buffer.from(String((await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId)).data ?? ''), 'base64');
@@ -91,7 +94,9 @@ export async function momentsOf(input: { workspaceRoot: string; relativePath: st
       if (Date.now() - from > 20_000) slow = true;
       const now = await look(); await keep(`${Math.round(passed / 1000)} s after opening`, now.text, STILL);
       if (slow) break; // it draws so slowly that waiting for the rest would eat the time of the work
-      if (t > 4_000 && now.buttons.length > 1) break; // pages to go through: what lies behind the buttons is worth more than waiting
+      // Pages to go through: what lies behind the buttons is worth more than waiting. On the first page of a book only "Next" can be pressed, and
+      // six pictures of that page left room for two of the others. A film with a length has its own times and may have one button for the sound.
+      if (t > 4_000 && now.buttons.length > (input.times && input.times !== TIMES ? 1 : 0)) break;
     }
     const hidden = await evaluate(cdp, sessionId, READ_SCENE).catch(() => []); if (moments[0] && Array.isArray(hidden) && hidden.length) moments[0].hidden = hidden.map(String);
     const known = new Set<string>(); const pressed = new Map<string, number>(); const until = Date.now() + WALK_MS;

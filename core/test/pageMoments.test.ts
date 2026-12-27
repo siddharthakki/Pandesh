@@ -19,6 +19,9 @@ describe('the moments of a page', () => {
     expect(nextButton(screen, pressed)).toBe(0); pressed.set('Hello|Left', 1); expect(nextButton(screen, pressed)).toBe(1);
     pressed.set('Hello|Right', 2); pressed.set('Hello|Left', 2); expect(nextButton(screen, pressed)).toBeNull();
     expect(nextButton({ text: 'x', buttons: [] }, pressed)).toBeNull();
+    // A book: every page has Back and Next, and what lies behind Back was seen already.
+    for (const back of ['← Back', 'Zurück', 'Previous page', '◀']) { expect(nextButton({ text: 'page 2', buttons: [back, 'Next →'] }, new Map())).toBe(1); expect(nextButton({ text: 'the end', buttons: [back] }, new Map())).toBeNull(); }
+    expect(nextButton({ text: 'shop', buttons: ['Back to the garden', 'Go'] }, new Map())).toBe(0);
   });
   it('sheets: six to a sheet, each with its number, none for a single moment', () => {
     const s = sheetOf([plain(50), plain(90), plain(130)]); expect([s.width, s.height]).toEqual([64 * 2 + 8, 40 * 2 + 8]);

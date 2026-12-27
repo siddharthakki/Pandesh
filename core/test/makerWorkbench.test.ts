@@ -8,7 +8,7 @@ import { buildEngineAdapters, readEngineConfig, setActiveEngineConfig } from '..
 import { InferenceCoordinator } from '../runtime/inference/inferenceCoordinator';
 import { InferenceLabStatusReader } from '../runtime/inference/inferenceLabStatus';
 import { makerFacts, makerPrompt } from '../runtime/makerPrompt';
-import { OwnEyes, pictureOf } from '../runtime/ownEyes';
+import { OwnEyes, pageOf, pictureOf } from '../runtime/ownEyes';
 import { afterToolResult, createPiHarness, fakeCapability, ok } from './support/piHarness';
 import { startScriptedOpenAI, type ScriptedWithThought } from './support/scriptedOpenAI';
 
@@ -32,6 +32,15 @@ describe('the eyes of the maker', () => {
     fs.writeFileSync(path.join(d, 'new.png'), Buffer.alloc(300, 2)); expect(pictureOf({ tool: 'run_checks', args: {}, text: 'ok', from }, d)).toBe(path.join(d, 'new.png'));
     expect(pictureOf({ tool: 'read_file', args: { filePath: 'old.png' }, text: '', from }, d)).toBe(old); expect(pictureOf({ tool: 'read_file', args: { filePath: 'a.txt' }, text: '', from }, d)).toBeNull();
     expect(pictureOf({ tool: 'verify_web_artifact', args: {}, text: `PASSED\n- Screenshot: ${old}`, from }, d)).toBe(old); expect(pictureOf({ tool: 'write_file', args: {}, text: '', from }, d)).toBeNull();
+  });
+  it('a page is opened as soon as it is written as a whole, with what was measured first; not after a small change, and three times at most', async () => {
+    const d = folder(); const shot = path.join(d, 's.png'); fs.writeFileSync(shot, Buffer.alloc(300, 1)); let opened = 0; const whole = { filePath: 'book.html', content: '<html>'.padEnd(2_500, 'x') };
+    const eyes = new OwnEyes({ root: d, inspect: async () => ({ ok: true, model: 'm', text: 'book' }), page: async () => { opened += 1; return [{ file: shot, hidden: ['"a dragon" is drawn, but 100 % of it is behind the box'], moments: [{ when: '1 s after opening', text: '' }, { when: 'after pressing "Next"', text: '' }] }, { file: shot, moments: [{ when: 'after pressing "Next"', text: '' }] }]; } });
+    const see = (tool: string, args: unknown) => eyes.after({ tool, args, text: '', from: 0 });
+    const first = await see('write_file', whole); expect(first!.images).toHaveLength(2); expect(first!.note).toMatch(/opened book\.html[\s\S]*sheet 1: 1 1 s after opening; 2 after pressing "Next"[\s\S]*MEASURED[\s\S]*100 % of it is behind the box[\s\S]*edit_file, in small replacements\. Do not write the whole file anew/);
+    expect(await see('edit_file', { filePath: 'book.html' })).toBeNull(); expect(await see('write_file', { filePath: 'notes.md', content: 'x'.repeat(3_000) })).toBeNull(); expect(opened).toBe(1);
+    for (let i = 0; i < 4; i++) await see('write_file', whole); expect(opened).toBe(3);
+    expect([pageOf({ tool: 'write_file', args: whole }), pageOf({ tool: 'write_file', args: { filePath: 'a.html', content: 'small' } })]).toEqual(['book.html', null]);
   });
   it('a model that cannot see gets none and is asked once; there is an end to it', async () => {
     const d = folder(); fs.writeFileSync(path.join(d, 'a.png'), Buffer.alloc(300, 1)); const call = { tool: 'read_file', args: { filePath: 'a.png' }, text: '', from: 0 }; let asked = 0;
