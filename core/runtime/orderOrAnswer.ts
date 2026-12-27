@@ -59,3 +59,17 @@ export async function wasAnOrder(deps: AnswerCheckDeps, request: string, reply: 
   ]);
   return /\bCHANGE\b/i.test(said ?? '') && !/\bANSWER\b/i.test(said ?? '');
 }
+
+const squeeze = (s: string): string => s.replace(/[*_`>]/g, '').replace(/[“”„«»]/g, '"').replace(/\s+/g, ' ').trim().toLowerCase();
+const SAYS_ALREADY = /(?<!\p{L})(?:already|nothing (?:to|left to) (?:add|change|do)|no change (?:was |is )?(?:needed|necessary|made)|bereits|schon|nichts zu (?:ändern|ergänzen|tun))(?!\p{L})/iu;
+/**
+ * "Add that I want a written confirmation": the letter had the sentence, Pandesh read the file, quoted the line and changed nothing. That is the right
+ * end of an order, and it was stamped NOT DONE (27 Dec 2026). It counts only when the quoted words really stand in what was read, and nothing
+ * but looking happened.
+ */
+export function alreadyThere(reply: string, calls: readonly Call[], textOf: (result: unknown) => string): boolean {
+  if (!SAYS_ALREADY.test(reply)) return false;
+  const ended = calls.filter((c) => c.status !== 'running'); if (ended.some((c) => !AIDS.test(c.tool) && !(LOOKS.test(c.tool) && c.status === 'completed'))) return false;
+  const read = squeeze(ended.filter((c) => LOOKS.test(c.tool)).map((c) => textOf(c.result)).join('\n')); if (!read) return false;
+  return [...reply.matchAll(/["“„»]([^"“”„«»]{25,800})["”“«]/g)].some((m) => read.includes(squeeze(m[1]!).replace(/[.…]+$/, '')));
+}

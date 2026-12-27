@@ -4,7 +4,7 @@ import * as fs from 'node:fs'; import * as os from 'node:os'; import * as path f
 import { listMessages } from '../domain/conversations';
 import { asksWhichFolder } from '../runtime/folderLook';
 import { expectedOutputFiles } from '../runtime/taskCompletion';
-import { orderInDoubt, wasAnOrder } from '../runtime/orderOrAnswer';
+import { alreadyThere, orderInDoubt, wasAnOrder } from '../runtime/orderOrAnswer';
 import { brokenValue } from '../runtime/pageValues';
 import { pagesOf } from '../runtime/turnFacts';
 import { getTurnReceipt } from '../runtime/turnReceipt';
@@ -44,6 +44,13 @@ describe('an order or an answer', () => {
     for (const tool of ['calculate', 'resolve_time', 'money_calculator', 'get_route', 'web_research']) expect(doubt('When am I done with the book?', { calls: [{ tool, status: 'completed' }] }), tool).toBe(true);
     for (const tool of ['read_file', 'write_file', 'run_command']) expect(doubt('x', { calls: [{ tool: 'calculate', status: 'completed' }, { tool, status: 'completed' }] }), tool).toBe(false);
     expect(doubt('x', { reply: 'Which one do you mean?' })).toBe(false); expect(doubt('x', { reply: 'I will create it now.' })).toBe(false); expect(doubt('x', { calls: [{ tool: 'web_research', status: 'failed' }] })).toBe(false);
+  });
+  it('what the order asks for is there already: shown by a line that was really read, and by nothing else', () => {
+    const read = { tool: 'read_file', status: 'completed', args: { filePath: 'letter.docx' }, result: 'Dear Sir or Madam,\nPlease send me a  written confirmation of this cancellation and the date.\nRobin' }; const text = (r: unknown) => String(r);
+    const said = 'There was nothing to add: line 11 already says:\n\n> "Please send me a written confirmation of this cancellation and the date."';
+    expect(alreadyThere(said, [{ ...read, status: 'running' }, read] as never, text)).toBe(true);
+    expect(alreadyThere(said.replace('confirmation', 'receipt'), [read] as never, text)).toBe(false); expect(alreadyThere('It is already in the letter.', [read] as never, text)).toBe(false);
+    expect(alreadyThere(said, [] as never, text)).toBe(false); expect(alreadyThere(said, [read, { tool: 'write_file', status: 'failed' }] as never, text)).toBe(false); expect(alreadyThere(said.replace('nothing to add: line 11 already', 'this: line 11'), [read] as never, text)).toBe(false);
   });
   it('a question about a file that was read is in doubt as well; an order, or a file nobody read, is not', () => {
     const read = (f: string) => ({ tool: 'read_file', status: 'completed', args: { filePath: `D:\\x\\${f}` } }); const sum = { tool: 'calculate', status: 'completed' };

@@ -24,7 +24,7 @@ import { moneyTool } from './moneyTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
 import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
-import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, checkAnswerDelivered } from './answerDelivered';
+import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, askLoadedModel, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
 import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, offeredDefinitions, selectChatTools, toolDefinitionBudget, toolsInGroups } from './chatToolSelection';
@@ -68,7 +68,7 @@ import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
 import { draftsAText, writesALetter } from './draftText';
-import { proofread } from './proofread';
+import { greets, proofread, proofreadArguments } from './proofread';
 import { inOneLanguage } from './oneLanguage';
 import { ACADEMY_ROUTINE } from './academyRoutine';
 import { talkedAboutFact } from './talkedAbout';
@@ -77,6 +77,7 @@ import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
 import { factorNote, factorRepairPrompt, wrongFactor } from './scaleFactor';
+import { FileLanguage, inTheirLanguage } from './fileLanguage';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
@@ -84,7 +85,7 @@ import { buildNote, PageLooks, pageIsAtFault, passes } from './webCheckRounds';
 import { fileOpener } from './fileOpener';
 import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { fitReply, turnStatus } from './wordChecks';
-import { orderInDoubt, wasAnOrder } from './orderOrAnswer';
+import { alreadyThere, orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { freshCase, freshMessage, lookWithFreshEyes } from './freshEyes';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
@@ -130,7 +131,7 @@ import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTo
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { createReadRoom, fairShare, isWhole, readFileResult } from './filePage';
 import { SeenContent, unseenRewrite } from './seenContent';
-import { FolderReadLedger, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
+import { FolderReadLedger, partsUnread, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
 import { confinedLauncherForUse, launcherFailed, prepareConfinedFolder, spawnConfined } from './confinedRunner';
 import { createCredentialFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
@@ -5252,8 +5253,10 @@ export class PiAgentEngine implements EngineAdapter {
             const csvProblem = csvShapeProblem(args.content);
             if (csvProblem) return refuse(`NOT WRITTEN: ${path.basename(full)} would not open as one table: ${csvProblem}. Write one header row and give every row the same columns, with no separator, blank or title lines (put a total on its own row with the same columns). Nothing was written; call write_file again with the corrected content.`, 'csv not one table');
           }
+          const foreign = commit.intent === 'create' ? fileLanguage.other(full, args.content) : null;
+          if (foreign) return refuse(foreign, 'another language than the request');
           // A letter that goes into a file gets the same second look at its language as one shown in the chat, before anybody is asked.
-          if (commit.intent === 'create' && !cloudTarget && !signal?.aborted && /\.(?:txt|md)$/i.test(full) && writesALetter(ctx.currentMessage ?? requestText)) {
+          if (commit.intent === 'create' && !cloudTarget && !signal?.aborted && /\.(?:txt|md)$/i.test(full) && (writesALetter(ctx.currentMessage ?? requestText) || greets(args.content))) {
             const looked = await proofread({ baseUrl: this.defaultUrl, model: selectedModel }, args.content);
             if (looked.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { found: looked.found, corrected: looked.corrected, file: true }, actor);
             args.content = looked.text;
@@ -6547,6 +6550,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         const merged = mergeActivities(parts.map((p) => ('details' in p ? (p.details as { activity?: ToolActivity } | undefined)?.activity : undefined)));
         return connectorText(texts.join('\n\n'), parts.every((p) => 'isError' in p && p.isError === true), merged);
       }
+      if (toolName === 'gmail_create_draft') await secondLook(toolName, args);
       if (toolName === 'gmail_read_attachment') {
         const resolved = resolveGmailAttachmentArgs(args, connectorAccount(args), attachmentHandles);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, resolved.ok ? 'attachment_handle_resolved' : 'attachment_handle_refused', resolved.ok ? { via: resolved.via } : { reason: resolved.reason }, actor);
@@ -6787,6 +6791,13 @@ ${String(args.objective ?? '').slice(0, 600)}`,
     // the same governed fabric as the connectors and memory: read-only calls
     // run immediately, consequential calls wait for the operator's decision.
     let placeholdersReturned = false;
+    // A letter leaves the PC more often as a mail, a Word file or a PDF than as text in the chat: the same second look, before the card is shown.
+    const secondLook = async (tool: string, args: Record<string, unknown>) => {
+      if (cloudTarget || signal?.aborted) return;
+      const looked = await proofreadArguments({ baseUrl: this.defaultUrl, model: selectedModel }, tool, args, writesALetter(ctx.currentMessage ?? requestText)).catch(() => null);
+      if (looked?.found) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'draft_proofread', { ...looked, tool }, actor);
+    };
+    const fileLanguage = new FileLanguage(ctx.currentMessage ?? requestText, () => toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:read_file|document_read|document_ocr)$/.test(t.tool)).map((t) => extractToolResultText(t.result)));
     let figuresReturned = false;
     async function runCapabilityTool(toolName: string, rawArgs: Record<string, unknown>) {
       const bridge = ctx.capabilities;
@@ -6831,6 +6842,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (!placeholdersReturned) { placeholdersReturned = true; return connectorText(placeholderReturn(gaps), true); }
         args.placeholders = placeholderCardLine(gaps);
       } else delete args.placeholders;
+      if (toolName === 'create_office_document' || toolName === 'export_document_pdf') await secondLook(toolName, args);
       // A sheet with figures from nowhere goes back once.
       if (toolName === 'create_office_document' && Array.isArray(args.sheets) && !figuresReturned) {
         const found = mentalFigures(args, toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && /^(?:read_file|document_read|document_ocr|calculate|run_checks|search_content)$/.test(t.tool)).map((t) => extractToolResultText(t.result)).join('\n'), requestText);
@@ -9746,7 +9758,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const reads = unread.length ? await coreReadDocuments(unread, Math.floor(stepReadRoom() * 0.6)) : [];
       for (const r of reads.filter((x) => !x.ok)) evidenceLimits.push(`${path.basename(r.file)} could not be read (${r.text.replace(/^Error:\s*/i, '').slice(0, 160)})`);
       if (reads.some((r) => r.ok)) evidence.push({ what: `the documents of the folder you had not opened: ${reads.filter((r) => r.ok).map((r) => path.basename(r.file)).join(', ')}`, text: reads.filter((r) => r.ok).map((r) => r.text).join('\n\n'), use: 'take every document into account, those you read earlier too, show the comparison briefly, and correct a file you wrote if it is now wrong' });
-      for (const p of folderLedger.partlyRead()) evidenceLimits.push(`${path.basename(p.file)} was read only in part (${p.seen} of ${p.total} lines)`);
+      const parts = partsUnread(folderLedger.partlyRead()); if (parts) evidenceLimits.push(parts);
       for (const folder of folderLedger.oversizedFolders()) evidenceLimits.push(`${path.basename(folder.directory) || folder.directory} holds ${folder.documents} documents and ${folder.unopened === folder.documents ? 'none of them was' : `${folder.unopened} of them were not`} opened one by one, so the answer may not cover all of them`);
     }
 
@@ -9839,7 +9851,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       && toolCallsRecorded.some((t) => t.status === 'completed' && LOOKUP_ONLY_TOOL.test(t.tool) && !/^(?:update_task_outcome|update_plan|request_tools|resolve_time|calculate|navigate_to)$/.test(t.tool) && !(t.result as { isError?: boolean } | undefined)?.isError);
     const requestNeedList = readOnlySpecialist ? [] : requestNeeds(requestText, kindOptions);
     // Only the plain cases are decided by words; in doubt the loaded model says whether the reply is the answer (orderOrAnswer.ts).
-    if ((requestKind === 'action' || asksToBuildOutsideChat) && !agentScope && !signal?.aborted && !isUnanswered && orderInDoubt({
+    if (requestKind === 'action' && !agentScope && !signal?.aborted && alreadyThere(finalReply, toolCallsRecorded, extractToolResultText)) {
+      requestKind = 'answer'; asksToBuildOutsideChat = false; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'order_or_answer', { order: false, alreadyThere: true }, actor);
+    } else if ((requestKind === 'action' || asksToBuildOutsideChat) && !agentScope && !signal?.aborted && !isUnanswered && orderInDoubt({
       requestText, reply: finalReply, calls: toolCallsRecorded, needs: requestNeedList, files: expectedOutputFiles(requestText), incomplete: isIncompleteReply(finalReply, isPublicResearch),
       claimsWithoutTool: toolCallsRecorded.length === 0 && claimsWork(ctx.currentMessage ?? prompt, finalReply, learningCheck),
     })) {
@@ -10777,6 +10791,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // An answer in another language than English made of words alone has the same slips ("mürben, gutThrough zu backenden Boden").
     // Whatever tools ran: an answer about the weather had "thermische基础schicht" in it.
     if (finalReply && !cloudTarget && !signal?.aborted && !isUnanswered && !agentScope) {
+      const theirs = await inTheirLanguage((system, user, maxTokens) => askLoadedModel({ baseUrl: this.defaultUrl, model: selectedModel, timeoutMs: 45_000 }, [{ role: 'system', content: system }, { role: 'user', content: user }], { maxTokens }), ctx.currentMessage ?? requestText, finalReply);
+      if (theirs) { finalReply = theirs; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'answer_in_their_language', { chars: theirs.length }, actor); }
       const one = await inOneLanguage({ baseUrl: this.defaultUrl, model: selectedModel }, ctx.currentMessage ?? requestText, finalReply);
       if (one.lines) { finalReply = one.text; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'answer_language_mended', { lines: one.lines }, actor); }
       const lookedAt = draftsAText(ctx.currentMessage ?? requestText, before) || (finalReply.length <= (toolCallsRecorded.length ? 1_500 : 2_500) && !finalReply.includes('```'));

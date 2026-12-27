@@ -57,7 +57,7 @@ const DOCUMENT_EXTENSIONS =new Set(['.md', '.markdown', '.txt', '.csv', '.tsv', 
 export const MAX_DOCUMENTS_PER_FOLDER = 12;
 export const MAX_DOCUMENT_BYTES = 1024 * 1024;
 /** A file the request asks to PRODUCE: "a note called rice_order.txt", "save it as summary.md". Input files are not matched. */
-const OUTPUT_FILE = /\b(?:called|named|save[sd]?\s+(?:it\s+|this\s+|that\s+)?(?:as|to|into)|write\s+(?:it\s+)?(?:to|into))\s+[`"']?([\w-]+(?:\.[\w-]+)*\.(?:md|markdown|txt|csv|tsv|json|pdf|docx?|odt|rtf|xlsx?|ods|html?))\b/gi;
+const OUTPUT_FILE = /\b(?:called|named|save[sd]?\s+(?:it\s+|this\s+|that\s+)?(?:as|to|into)|write\s+(?:it\s+)?(?:to|into))\s+[`"']?([\p{L}\p{M}\w-]+(?:\.[\p{L}\p{M}\w-]+)*\.(?:md|markdown|txt|csv|tsv|json|pdf|docx?|odt|rtf|xlsx?|ods|html?))\b/giu;
 
 export function requestedOutputFiles(requestText: string): string[] {
   return [...new Set([...requestText.matchAll(OUTPUT_FILE)].map((m) => m[1]))];
@@ -78,6 +78,13 @@ export interface ListedEntry { name: string; size?: number; isDirectory?: boolea
 /** What one read gave the model of a file. */
 export interface ReadLines { start: number; end: number; total: number; /** The content the lines are from. */ sha256?: string; /** Part of it was cut or taken out (a line too long for a page, a credential). */ incomplete?: boolean }
 interface FileRead { file: string; total: number; ranges: LineRange[]; sha256?: string; incomplete: boolean; /** Nothing more is asked for. */ settled: boolean; /** Another tool took in the whole file. */ byTool?: boolean }
+
+/** What the person is told about them: three by name, the others as a number, and none of which nearly every line was seen. */
+export function partsUnread(files: ReadonlyArray<{ file: string; seen: number; total: number }>): string | null {
+  const open = files.filter((f) => f.seen < f.total * 0.9).sort((a, b) => a.seen / a.total - b.seen / b.total); if (!open.length) return null;
+  const named = open.slice(0, 3).map((f) => `${path.basename(f.file)} (${f.seen} of ${f.total} lines)`);
+  return `read only in part: ${named.join(', ')}${open.length > 3 ? ` and ${open.length - 3} more` : ''}`;
+}
 
 export class FolderReadLedger {
   private readonly listed = new Map<string, string[]>();
@@ -136,9 +143,12 @@ export class FolderReadLedger {
   /** Core has given what there is room for: the file is not asked for again, and the answer says what is missing. */
   settle(file: string): void { const r = this.read.get(key(file)); if (r) r.settled = true; }
 
-  /** Files of which only some lines were seen. */
+  /**
+   * Files of which only some lines were seen. Not those this turn wrote itself: after 74 notes it looked at the head of each once more, and the person got
+   * a wall of "was read only in part (3 of 10 lines)" about notes named like the documents (packaged app, 27 Dec 2026).
+   */
   partlyRead(): Array<{ file: string; seen: number; total: number }> {
-    return [...this.read.values()].filter((r) => r.total && !r.byTool && this.unseenFrom(r.file) !== null)
+    return [...this.read.values()].filter((r) => r.total && !r.byTool && !this.created.has(key(r.file)) && this.unseenFrom(r.file) !== null)
       .map((r) => ({ file: r.file, seen: r.ranges.reduce((n, [a, b]) => n + b - a + 1, 0), total: r.total }));
   }
 

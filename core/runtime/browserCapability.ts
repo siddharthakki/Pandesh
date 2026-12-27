@@ -199,7 +199,7 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
           path: { type: 'string', description: 'Workspace-relative path of the page, e.g. snake.html.' },
           checks: {
             type: 'array',
-            description: 'Behaviour checks. Each: {name, steps: [{action: click|fill|key|wait|focus, locator?: {role,name}|{label}|{text}|{css}, selector?, value?, key? (ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Enter/Space/Escape/a letter), ms?}], expect: [{locator?, textIncludes?, textExcludes?, valueIs?, visible?, changes?: true}]}. An expectation without locator looks at the whole page (changes: true = the page or its canvas changed).',
+            description: 'Behaviour checks. Each: {name, steps: [{action: click|fill|key|wait|focus|reload (opens the page anew, what it stored stays), locator?: {role,name}|{label}|{text}|{css}, selector?, value?, key? (ArrowUp/ArrowDown/ArrowLeft/ArrowRight/Enter/Space/Escape/a letter), ms?}], expect: [{locator?, textIncludes?, textExcludes?, valueIs? (a tick box: checked or unchecked), visible?, changes?: true}]}. Each check begins as on the first visit, with nothing stored. An expectation without locator looks at the whole page (changes: true = the page or its canvas changed).',
             items: { type: 'object' },
           },
         },

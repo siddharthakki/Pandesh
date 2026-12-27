@@ -42,7 +42,7 @@ import { EXPORTABLE_SOURCE_EXTENSIONS, PdfExportError, printHtmlToPdf, renderRep
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { textsSent, verifyOfficeFile, verifyPdfExport } from './callVerifiers';
 import { downloadPublicFile, MAX_PUBLIC_DOWNLOAD_BYTES } from './publicFileDownload';
-import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
+import { formatOfficeReport, formulaSyntaxProblem, officeKindOf, printsTitle, type OfficeReport, writeDocx, writePptx, writeXlsx, type DocBlock, type OfficeKind, type SheetInput, type SlideInput } from './officeDocuments';
 import { fixedFiguresNote } from './sheetRecalc';
 import { bakedInNumbers, circularFormula, liveFiguresNote, pulledIntoColumns, withLiveFigures } from './liveFigures';
 import { slidesAsked } from './plainTextContent';
@@ -830,7 +830,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
       // The title of a deck whose slides were all given stands in the file's properties; a slide of its own for it was not asked for.
       const given = (call.arguments ?? {}) as Record<string, unknown>;
       const deck = /\.pptx$/i.test(String(given.output ?? '')) && Array.isArray(given.slides) && given.slides.length > 0;
-      const sent = textsSent(deck ? { ...given, title: undefined } : given, /\.xlsx$/i.test(String(call.arguments?.output ?? '')) ? ['name'] : []);
+      const sent = textsSent(deck || (/\.docx$/i.test(String(call.arguments?.output ?? '')) && !printsTitle(typeof given.title === 'string' ? given.title : undefined, Array.isArray(given.blocks) ? given.blocks as DocBlock[] : [])) ? { ...given, title: undefined } : given, /\.xlsx$/i.test(String(call.arguments?.output ?? '')) ? ['name'] : []);
       const r = await runOffice(call, ctx);
       const raw = String(((call.arguments ?? {}) as Record<string, unknown>).output ?? '').trim();
       if (r.status === 'succeeded' && raw) { const full = path.isAbsolute(raw) ? path.resolve(raw) : ctx?.cwd ? path.resolve(ctx.cwd, raw) : ''; if (full && fs.existsSync(full)) ownIn(ctx?.correlationId ?? 'default').set(fileKey(full), { shown: false }); }

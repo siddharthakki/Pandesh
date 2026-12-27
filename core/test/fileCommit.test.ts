@@ -7,6 +7,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { anchoredWriteContent } from '../runtime/anchoredWrite';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 import { proofFor } from '../runtime/fileChangeProof';
+import { printsTitle } from '../runtime/officeDocuments';
 import { believedNow, checkCommit, commitFile, commitUnderFreeName, diskState, moveFile, noteRequest, numbered, provenChange, snapshot, undoForModel, undoInWords, undoOffers, undoTurnFile, verify, type CommitInput } from '../runtime/fileCommit';
 import { beforeImagesDir, listReceipts, undoReceipt } from '../runtime/undoReceipts';
 
@@ -231,5 +232,22 @@ describe('folders that were made only for a move', () => {
     expect(moveFile({ from: at('mine/c.jpg'), to: at('c.jpg'), undo: undo() }).ok).toBe(true); expect(left()).toContain('mine');
     expect(moveFile({ from: at('a.jpg'), to: at('pics/a.jpg'), undo: undo('turn-2') }).ok).toBe(true); expect(undoForModel({ dataDir: data, attemptId: 'turn-2', conversationId: conv, requestText: 'undo that', undoId: null, reached: null } as never).ok).toBe(true);
     expect(left()).toEqual(['a.jpg', 'b.jpg', 'c.jpg', 'mine']);
+  });
+});
+
+// Packaged app, 27 Dec 2026: "add that I want a written confirmation" wrote the letter four times; each save was right and called failed, because the
+// hash of the file it replaces was looked for in the text.
+describe('an Office file that is written again', () => {
+  it('is checked by its texts, not by what Pandesh adds to the call', async () => {
+    const tool = createDocumentToolsAdapter({ dataDir: data }); const ctx = { cwd: ws, correlationId: conv, attemptId: 'anchor', turnAttemptId: 'turn-1' };
+    const make = (args: Record<string, unknown>) => tool.run({ name: 'create_office_document', arguments: args }, ctx);
+    const first = { output: at('Kündigung.docx'), blocks: [{ type: 'paragraph', text: 'I cancel at the end of March.' }] }; expect((await make(first)).status).toBe('succeeded');
+    noteRequest(conv, 'Add that I want a written confirmation.');
+    const again = { ...first, overwrite: true, replacesSha256: sha(fs.readFileSync(at('Kündigung.docx'))), blocks: [...first.blocks, { type: 'paragraph', text: 'Please confirm in writing.' }] };
+    const r = await make(again); expect(r.output ?? r.error).toMatch(/Saved and verified/); expect(r.status).toBe('succeeded');
+    // A letter begins with who writes to whom: its title is the title of the file, and a first line that says the same is not said twice.
+    const letter = [{ type: 'paragraph', text: 'Robin Vale' }, { type: 'paragraph', text: 'Dear Sir or Madam,' }, { type: 'paragraph', text: 'I cancel.' }]; const plain = [{ type: 'heading', text: 'Rules' }, { type: 'paragraph', text: 'No shoes.' }];
+    expect([printsTitle('Cancellation', letter as never), printsTitle('Rules ', plain as never), printsTitle('House rules', plain as never), printsTitle(undefined, plain as never)]).toEqual([false, false, true, false]);
+    expect((await make({ output: at('letter.docx'), title: 'Cancellation', blocks: letter })).status).toBe('succeeded'); expect((await make({ output: at('rules.docx'), title: 'House rules', blocks: plain })).status).toBe('succeeded');
   });
 });

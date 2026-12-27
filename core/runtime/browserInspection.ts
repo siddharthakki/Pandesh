@@ -33,7 +33,8 @@ const MAX_SNAPSHOT_CHARS = 8_000;
 const DEFAULT_TIMEOUT_MS = 45_000;
 
 export interface BrowserInspectStep {
-  action: 'click' | 'fill' | 'wait' | 'focus' | 'key';
+  /** 'reload' opens the page anew and keeps what it stored: "it remembers what I ticked" can be tried only so. */
+  action: 'click' | 'fill' | 'wait' | 'focus' | 'key' | 'reload';
   selector?: string;
   locator?: PageLocator;
   value?: string;
@@ -393,6 +394,11 @@ export async function applyStep(cdp: CdpSession, sessionId: string, step: Browse
     // A wait is as long as it says (pageClock.ts), and one that could not be is no wait: the page was judged by the wrong moment.
     const wanted = Number(step.ms) || 250; const went = await letPass(cdp, sessionId, wanted);
     if (went < wanted * 0.95) throw new Error(`only ${Math.round(went / 1000)} of the ${Math.round(wanted / 1000)} seconds went by for the page${wanted > LONGEST_WAIT_MS ? `; the longest wait is ${LONGEST_WAIT_MS / 1000} s` : ', because it draws slowly'}`);
+    return;
+  }
+  if (step.action === 'reload') {
+    await cdp.send('Page.reload', { ignoreCache: true }, sessionId); await new Promise((r) => setTimeout(r, 150));
+    await waitForPageReady(cdp, sessionId, { timeoutMs: 10_000 });
     return;
   }
   if (step.action === 'key') {

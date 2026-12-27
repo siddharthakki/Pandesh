@@ -203,12 +203,23 @@ function textOf(xml: string): string[] {
 
 const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
 
+/**
+ * Whether the title stands at the top of the page. Not when the first line says the same, and not over a letter: it begins with who writes to whom
+ * (a cancellation had "Cancellation of membership" twice above the sender, 27 Dec 2026). The file still carries it as its title.
+ */
+export function printsTitle(title: string | undefined, blocks: readonly DocBlock[]): boolean {
+  if (!title) return false;
+  const first = blocks.find((b) => String(b?.text ?? '').trim()); if (first && norm(String(first.text)) === norm(title)) return false;
+  return !blocks.slice(0, 20).some((b) => b?.type === 'paragraph' && GREETING.test(String(b.text ?? '')));
+}
+const GREETING = /(?:^|\n)\s*(?:sehr geehrte\w*|liebe[rs]?\s|guten tag|dear\s|to whom it may concern)/i;
+
 export async function writeDocx(file: string, title: string | undefined, blocks: DocBlock[]): Promise<OfficeReport> {
   const docx = await import('docx');
   const { Document, Packer, Paragraph, HeadingLevel, Table, TableRow, TableCell, WidthType, TextRun } = docx;
   const children: Array<InstanceType<typeof Paragraph> | InstanceType<typeof Table>> = [];
   const headings = [HeadingLevel.HEADING_1, HeadingLevel.HEADING_2, HeadingLevel.HEADING_3];
-  if (title) children.push(new Paragraph({ text: title, heading: HeadingLevel.TITLE }));
+  if (title && printsTitle(title, blocks)) children.push(new Paragraph({ text: title, heading: HeadingLevel.TITLE }));
   for (const b of blocks.slice(0, MAX_BLOCKS)) {
     if (b.type === 'heading') children.push(new Paragraph({ text: String(b.text ?? ''), heading: headings[Math.min(Math.max(Number(b.level) || 1, 1), 3) - 1] }));
     else if (b.type === 'paragraph') children.push(new Paragraph({ children: [new TextRun(String(b.text ?? ''))] }));
@@ -219,6 +230,7 @@ export async function writeDocx(file: string, title: string | undefined, blocks:
     }
   }
   const doc = new Document({
+    ...(title ? { title } : {}),
     numbering: { config: [{ reference: 'kdk-numbers', levels: [{ level: 0, format: 'decimal', text: '%1.', alignment: 'left' }] }] },
     sections: [{ children }],
   });
@@ -229,7 +241,7 @@ export async function writeDocx(file: string, title: string | undefined, blocks:
   const problems: string[] = [];
   if (!body) return { file, kind: 'docx', bytes: fs.statSync(file).size, verified: false, facts: [], problems: ['the saved file has no document body'] };
   const saved = norm(textOf(body).join(' '));
-  const expected = [title ?? '', ...blocks.flatMap((b) => [b.text ?? '', ...(b.items ?? []), ...(b.rows ?? []).flat()])].map(String).filter((s) => s.trim());
+  const expected = [printsTitle(title, blocks) ? title! : '', ...blocks.flatMap((b) => [b.text ?? '', ...(b.items ?? []), ...(b.rows ?? []).flat()])].map(String).filter((s) => s.trim());
   const missing = expected.filter((t) => !saved.includes(norm(t)));
   if (missing.length) problems.push(`${missing.length} text item(s) are not in the saved file, e.g. "${missing[0].slice(0, 80)}"`);
   const tables = (body.match(/<w:tbl>/g) ?? []).length;

@@ -29,7 +29,7 @@ export interface EarlierRead {
  * model read in this conversation is therefore re-read from disk (same file, same conversation, size-capped).
  */
 function rereadText(target: string, workspaceRoot: string | undefined, readFile: (p: string) => string | null): string | null {
-  if (!/^[\w\s.\\/:()'&+,-]+\.(?:md|txt|csv|json|ya?ml|ini|cfg|conf|log|py|js|ts|tsx|jsx|html?|css|xml|sql|toml|env\.example)$/i.test(target)) return null;
+  if (!/^[\p{L}\p{M}\w\s.\\/:()'&+,-]+\.(?:md|txt|csv|json|ya?ml|ini|cfg|conf|log|py|js|ts|tsx|jsx|html?|css|xml|sql|toml|env\.example)$/iu.test(target)) return null;
   const abs = path.isAbsolute(target) ? target : workspaceRoot ? path.resolve(workspaceRoot, target) : null;
   if (!abs) return null;
   const text = readFile(abs);
