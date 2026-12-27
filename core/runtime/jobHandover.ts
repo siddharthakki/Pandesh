@@ -58,6 +58,16 @@ export interface HandoverFacts {
   stoppedBy: string | null;
   notes: string | null;
   noteConflicts: string[];
+  /** Many files, several in each step: how many. A fresh context fell back to one file at a time and took three times as long (packaged app, 27 Dec 2026). */
+  perStep: number | null;
+}
+
+/** How many calls the fuller steps of the job held, when it writes many files; null when there is no such rhythm. */
+function paceOf(db: CoreDatabase, chain: string[], written: number): number | null {
+  if (written < 10) return null;
+  const counts = chain.flatMap((id) => db.all<{ n: number | null }>("SELECT json_extract(metadata, '$.toolCalls') AS n FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'model_call' ORDER BY sequence DESC LIMIT 200", [id])).map((r) => Number(r.n) || 0).filter((n) => n > 0).sort((a, b) => a - b);
+  const n = counts[Math.floor(counts.length * 0.75)] ?? 0;
+  return n >= 4 ? n : null;
 }
 
 /** The attempts of one job, oldest first, ending with `attemptId` (follows predecessorAttemptId; bounded and cycle-safe). */
@@ -273,6 +283,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
     stoppedBy,
     notes: notes ? one(notes, 700) : null,
     noteConflicts,
+    perStep: paceOf(db, chain, files.size),
   };
 }
 
@@ -349,6 +360,7 @@ export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions)
   if (failed.length) lines.push(`FAILED, AND WHY:\n${failed.join('\n')}`);
   if (f.stoppedBy) lines.push(`CORE ENDED THE LAST ROUND EARLY: ${f.stoppedBy}. The same call will fail the same way; choose a different way to reach the goal.`);
   if (f.planDone.length) lines.push(`PLAN STEPS THE MODEL TICKED OFF (its own bookkeeping, not proof): ${listOf(f.planDone.map((p) => one(p, 120)), 8, 'more')}`);
+  if (f.perStep) lines.push(`PACE: the rounds before made about ${f.perStep} calls in one step: they read several files at once and wrote several in the next step. Go on that way; one file at a time takes several times as long.`);
   if (f.lastSteps.length) lines.push(`LAST STEPS BEFORE THE CUT (oldest first):\n- ${f.lastSteps.join('\n- ')}`);
   // Core's check stands before the notes, so a long record can cut the notes but never leave them unchecked.
   if (f.noteConflicts.length) lines.push(`CORE'S CHECK OF THE MODEL'S NOTES BELOW:\n- ${f.noteConflicts.join('\n- ')}`);
