@@ -83,6 +83,21 @@ export function listEarlierReads(db: CoreDatabase, conversationId: string, optio
   return out;
 }
 
+/**
+ * What the person wrote and what tools read or computed in the turns before, as one text to look values up in. "Save that as summary.md" wrote
+ * the sums of the message before, and the file was called unverified because nothing was computed in the same turn (27 Dec 2026). The
+ * assistant's own words are not in it: a number that only it said has no source.
+ */
+export function earlierFigures(db: CoreDatabase, conversationId: string, options: { excludeRequestId?: string; workspaceRoot?: string; readFile?: (p: string) => string | null } = {}): string {
+  const results = db.all<{ evidence: string; argsSummary: string }>(
+    `SELECT ti.evidence AS evidence, ti.argsSummary AS argsSummary FROM tool_invocations ti JOIN attempts a ON a.id = ti.attemptId JOIN requests r ON r.id = a.requestId
+      WHERE r.conversationId = ? AND r.id != ? AND ti.status = 'succeeded' AND ti.toolName NOT IN ('write_file', 'edit_file', 'apply_patch', 'create_office_document')
+      ORDER BY ti.startedAt DESC, ti.rowid DESC LIMIT 60`, [conversationId, options.excludeRequestId ?? '']);
+  const said = db.all<{ content: string }>("SELECT content FROM conversation_messages WHERE conversationId = ? AND role = 'user' ORDER BY seq DESC LIMIT 20", [conversationId]);
+  const output = (evidence: string): string => { try { const o = (JSON.parse(evidence) as { output?: unknown }).output; return typeof o === 'string' ? o : ''; } catch { return ''; } };
+  return [...said.map((m) => String(m.content ?? '')), ...results.map((r) => `${r.argsSummary}\n${output(r.evidence)}`), ...listEarlierReads(db, conversationId, options).map((r) => r.content)].join('\n');
+}
+
 /** The prompt section, or '' when nothing was read earlier. Bounded: each file and the whole section are capped. */
 export function renderEarlierReadsSection(reads: readonly EarlierRead[], limits: { perFileChars?: number; totalChars?: number } = {}): string {
   if (reads.length === 0) return '';

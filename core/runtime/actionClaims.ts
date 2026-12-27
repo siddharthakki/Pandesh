@@ -502,6 +502,8 @@ export interface ActionClaimOptions {
   outputsVerified?: boolean;
   /** Claim kinds not checked at all (a chat-answer request: "here is the draft" is not a file claim). A named output file is still checked through fileExists. */
   skipKinds?: readonly string[];
+  /** The reply is a text for somebody, written in the chat: its sentences are the text's, not claims of the assistant (SAYS_SENT is). */
+  draft?: boolean;
   /**
    * Build 309: whether a memory operation is in scope for this turn: the person asked to remember or forget something
    * (typed intent), or a memory/note tool was attempted (operation record). Only `false` turns off the rules marked
@@ -544,6 +546,12 @@ function isListSavedAsFile(sentence: string, message: string, kind: string, succ
     && succeededTools.some((t) => /^(?:write_file|edit_file|copy_file|move_file|export_document_pdf|create_office_document)$/.test(t));
 }
 
+/**
+ * In a drafted message "we moved the meeting" is what the person wants to say. It was replaced by "[Not done: no calendar change was performed]" in the
+ * middle of the message to the team (27 Dec 2026). Only the assistant's word about the draft itself ("I have sent it") is still a claim there.
+ */
+const SAYS_SENT = /\bi(?:['’]ve|\s+have|\s+just|\s+already)*\s+(?:now\s+|just\s+|also\s+)?(?:sent|e-?mailed|mailed|forwarded|posted|saved|stored|scheduled|delivered)\s+(?:it|this|that|them|the\s+(?:message|mail|e-?mail|draft|note|text|reply|letter))\b|\bich\s+habe\s+(?:es|sie|ihn|das|die\s+(?:nachricht|mail|e-?mail)|den\s+(?:text|brief|entwurf))\s+(?:[\wäöüß-]+\s+){0,4}?(?:gesendet|geschickt|verschickt|abgeschickt|gespeichert|weitergeleitet)\b/i;
+
 export const KEPT_IN_CHAT = 'I have this in our conversation; I did not save it to memory.';
 
 export function withholdUnsupportedActionClaims(message: string, succeededTools: readonly string[], options: ActionClaimOptions = {}): ActionClaimResult {
@@ -567,7 +575,7 @@ export function withholdUnsupportedActionClaims(message: string, succeededTools:
         }
       }
       const category = unsupportedActionClaim(sentence, succeededTools, options);
-      if (!category || (options.fileExists && isListSavedAsFile(sentence, message, category.kind, succeededTools, options.fileExists))) return sentence;
+      if (!category || (options.draft && !SAYS_SENT.test(sentence)) || (options.fileExists && isListSavedAsFile(sentence, message, category.kind, succeededTools, options.fileExists))) return sentence;
       changed = true;
       // Nobody asked for a memory change: the wrong claim is put right in a few words ("Keep these details in mind" for a trip,
       // answered "I have updated your preferences", became two notices and nothing else, 22 Dec 2026).
