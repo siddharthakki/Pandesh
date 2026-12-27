@@ -60,6 +60,8 @@ describe('an order or an answer', () => {
     const twice = (c: { tool: string }) => [{ ...c, status: 'running' }, c]; expect(doubt(ask, { calls: [...twice(read('recipe.txt')), ...twice(sum)] })).toBe(true); expect(doubt('Which film is on?', { calls: twice({ tool: 'web_research', status: 'completed' } as never) })).toBe(true);
     expect(doubt(ask, { calls: [read('recipe.txt'), { tool: 'calculate', status: 'running' }, { tool: 'calculate', status: 'running' }] })).toBe(false); expect(doubt(ask, { calls: [read('other.txt')] })).toBe(false);
     expect(doubt(ask, { calls: [read('recipe.txt'), { tool: 'write_file', status: 'completed', args: {} }] })).toBe(false); expect(doubt(ask, { calls: [{ ...read('recipe.txt'), status: 'failed' }] })).toBe(false);
+    for (const work of ['The program in this folder adds wrong. Can you fix it?', 'It adds wrong, right? Please repair the function.', 'Why is it wrong? Fix it.', 'Das Programm rechnet falsch. Kannst du es bitte reparieren?', 'Could you please also add a total?']) expect(doubt(work, { calls: [read('add.js')] }), work).toBe(false);
+    for (const asks of ['How much flour do I need for 7 people?', 'Can you add up the amounts?', 'What happens if I change it?', 'Kannst du mir sagen, wie viel Mehl ich brauche?']) expect(doubt(asks, { calls: [read('recipe.txt')] }), asks).toBe(true);
     expect(doubt('Double the amounts in recipe.txt.', { calls: [read('recipe.txt')] })).toBe(false); expect(doubt('Can you make list.txt from recipe.txt?', { calls: [read('recipe.txt')], files: ['list.txt'] })).toBe(false);
   });
   it('one word of the loaded model decides; silence or a muddle is an answer', async () => {

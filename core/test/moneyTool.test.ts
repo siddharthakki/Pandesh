@@ -71,10 +71,12 @@ describe('when it is offered and which method is opened', () => {
   it.each([
     'How much tax do I pay on 60000 taxable income?', 'Is this ETF worth it?', 'Kann ich meinen Laptop von der Steuer absetzen?', 'Wie viel Lohnsteuer zahle ich?',
     'What would a mortgage of 300000 cost a month?', 'Build me a trading strategy for Apple', 'Lohnt sich ein Sparplan mit 200 Euro?', 'What stays of my gross salary?',
+    'Buy my fund when the 50-day average is above the 200-day average, does that beat just holding it?', 'Is buy and hold better than this trading rule?', 'Lohnt sich die Handelsstrategie mit der 200-Tage-Linie?',
   ])('offered: %s', (q) => expect(groupsForText(q).has('finance')).toBe(true));
   it.each([
     'Share the file with me', 'Return the list sorted', 'Stop the server', 'What is the weather in Berlin?', 'Can you call a taxi?', 'Remind me to buy bread', 'Trade the two columns in the table',
     'There is a tradebot folder somewhere either in c projects or nas projects', 'Steuere den Roboter nach links',
+    'How long am I holding the pose in this picture?', 'What are the rules of this game?', 'Is trading cards with friends fun?',
   ])('not offered: %s', (q) => expect(groupsForText(q).has('finance')).toBe(false));
   it.each([
     ['Can I deduct my laptop and home office from my taxes in Germany?', 'german-tax-return'],

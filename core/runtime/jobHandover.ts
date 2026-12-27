@@ -20,6 +20,7 @@ import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
 import { normalizedSignature } from './progressGuard';
 import { applyPlanUpdate, type PlanItem } from './turnPlan';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
+import { isWorkspaceReadCommand } from '../domain/permissionModes';
 
 /** The most attempts one job chain is followed over (rounds, plus a resume after a restart). */
 export const CHAIN_LIMIT = 64;
@@ -30,7 +31,8 @@ const CHECK_TOOLS: ReadonlySet<string> = new Set(['run_checks', 'run_command']);
 const NOT_DONE_AGAIN = /^(?:Already in place|ALREADY DONE|NOT DONE|Not run)\b/;
 
 export interface HandoverFile { path: string; state: 'created' | 'modified'; onDisk: boolean; bytes: number | null; writes: number }
-export interface HandoverFailure { what: string; times: number; why: string; stoppedTheRound: boolean }
+/** `look`: it only looked something up, so nothing is left undone by it; the next round may want to know, the person does not. */
+export interface HandoverFailure { what: string; times: number; why: string; stoppedTheRound: boolean; look: boolean }
 
 export interface HandoverFacts {
   goal: string;
@@ -58,6 +60,16 @@ export interface HandoverFacts {
   stoppedBy: string | null;
   notes: string | null;
   noteConflicts: string[];
+  /** Many files, several in each step: how many. A fresh context fell back to one file at a time and took three times as long (packaged app, 27 Dec 2026). */
+  perStep: number | null;
+}
+
+/** How many calls the fuller steps of the job held, when it writes many files; null when there is no such rhythm. */
+function paceOf(db: CoreDatabase, chain: string[], written: number): number | null {
+  if (written < 10) return null;
+  const counts = chain.flatMap((id) => db.all<{ n: number | null }>("SELECT json_extract(metadata, '$.toolCalls') AS n FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = 'model_call' ORDER BY sequence DESC LIMIT 200", [id])).map((r) => Number(r.n) || 0).filter((n) => n > 0).sort((a, b) => a - b);
+  const n = counts[Math.floor(counts.length * 0.75)] ?? 0;
+  return n >= 4 ? n : null;
 }
 
 /** The attempts of one job, oldest first, ending with `attemptId` (follows predecessorAttemptId; bounded and cycle-safe). */
@@ -86,6 +98,7 @@ function callInShort(e: Pick<JournalEntry, 'toolName' | 'args'>): string {
   const a = e.args as Record<string, unknown>;
   const target = a.filePath ?? a.path ?? a.command ?? a.dirPath ?? a.url ?? a.query ?? a.expression;
   if (typeof target === 'string' && target.trim()) return `${e.toolName} ${one(target, 90)}`;
+  if (a.command && typeof a.command === 'object') return `${e.toolName} (a long command)`;
   const json = JSON.stringify(a ?? {});
   return json === '{}' ? e.toolName : `${e.toolName} ${one(json, 90)}`;
 }
@@ -162,15 +175,18 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
       const ok = e.status === 'succeeded' && !nothingHappened(e);
       if (PLAN_RECORD_TOOL_NAMES.includes(e.toolName)) continue; // the model's own notes: neither work done nor something that failed
       steps.push(`${callInShort(e)} → ${ok ? 'ok' : e.status === 'succeeded' ? 'not run' : e.status}`);
-      if (CHECK_TOOLS.has(e.toolName)) {
+      // A command that lists or shows files checks nothing: when it fails, no check fails.
+      const command = (e.args as { command?: unknown } | null)?.command; const shows = CHECK_TOOLS.has(e.toolName) && typeof command === 'string' && Boolean(folder) && isWorkspaceReadCommand(command, folder!);
+      if (CHECK_TOOLS.has(e.toolName) && (ok || !shows)) {
         if (nothingHappened(e)) continue; // held back by Core or the person: the last real result stands
+        failures.delete(signature);
         checks.set(signature, { what: callInShort(e), passed: ok, why: ok ? '' : whyItFailed(String(e.resultText ?? '')), at: toolCalls });
         continue;
       }
       if (!ok) {
         if (e.status === 'succeeded' && NOT_DONE_AGAIN.test(String(e.resultText ?? ''))) continue; // "already in place" is no failure
         const known = failures.get(signature);
-        failures.set(signature, { what: callInShort(e), times: (known?.times ?? 0) + 1, why: one(e.resultText || e.summary, 200), stoppedTheRound: false });
+        failures.set(signature, { what: callInShort(e), times: (known?.times ?? 0) + 1, why: one(e.resultText || e.summary, 200), stoppedTheRound: false, look: shows || !isConsequentialTool(e.toolName) });
         continue;
       }
       failures.delete(signature); // it worked in the end
@@ -202,7 +218,12 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
   const unknown: string[] = [];
   for (const id of chain) {
     for (const r of db.all<{ toolName: string; argsSummary: string }>("SELECT toolName, argsSummary FROM tool_invocations WHERE attemptId = ? AND status IN ('pending','outcome_unknown')", [id])) {
-      if (isConsequentialTool(r.toolName)) unknown.push(`${r.toolName} ${one(r.argsSummary, 110)}`);
+      if (!isConsequentialTool(r.toolName)) continue;
+      let file = ''; try { const a = JSON.parse(r.argsSummary) as Record<string, unknown>; file = String(a.filePath ?? a.output ?? ''); } catch { /* the raw text is shown */ }
+      const full = file ? resolveIn(folder, file) : ''; const known = full ? files.get(process.platform === 'win32' ? full.toLowerCase() : full) : undefined;
+      let there = false; try { there = Boolean(full) && fs.statSync(full).size > 0; } catch { /* not there */ }
+      if (known && there) continue; // written again since, and on record
+      unknown.push(full ? `${r.toolName} ${inFolder(full, folder)}${there ? ' (a file of that name is there now)' : ' (no such file now)'}` : `${r.toolName} ${one(r.argsSummary, 110)}`);
     }
   }
 
@@ -273,6 +294,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
     stoppedBy,
     notes: notes ? one(notes, 700) : null,
     noteConflicts,
+    perStep: paceOf(db, chain, files.size),
   };
 }
 
@@ -349,6 +371,7 @@ export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions)
   if (failed.length) lines.push(`FAILED, AND WHY:\n${failed.join('\n')}`);
   if (f.stoppedBy) lines.push(`CORE ENDED THE LAST ROUND EARLY: ${f.stoppedBy}. The same call will fail the same way; choose a different way to reach the goal.`);
   if (f.planDone.length) lines.push(`PLAN STEPS THE MODEL TICKED OFF (its own bookkeeping, not proof): ${listOf(f.planDone.map((p) => one(p, 120)), 8, 'more')}`);
+  if (f.perStep) lines.push(`PACE: the rounds before made about ${f.perStep} calls in one step: they read several files at once and wrote several in the next step. Go on that way; one file at a time takes several times as long.`);
   if (f.lastSteps.length) lines.push(`LAST STEPS BEFORE THE CUT (oldest first):\n- ${f.lastSteps.join('\n- ')}`);
   // Core's check stands before the notes, so a long record can cut the notes but never leave them unchecked.
   if (f.noteConflicts.length) lines.push(`CORE'S CHECK OF THE MODEL'S NOTES BELOW:\n- ${f.noteConflicts.join('\n- ')}`);
@@ -386,7 +409,7 @@ export function renderJobReport(f: HandoverFacts, ended: string, nowMs: number):
   if (f.unknown.length) lines.push(`**Please look at this** (it was started, and whether it happened is not on record):\n${unknownLines(f).join('\n')}`);
   const open = openLines(f);
   lines.push(open.length ? `**Still open:**\n${open.join('\n')}` : '**Still open:** nothing that Pandesh knows of.');
-  const failed = failureLines(f);
+  const failed = failureLines({ ...f, failures: f.failures.filter((x) => !x.look) });
   if (failed.length) lines.push(`**Did not work on the way:**\n${failed.join('\n')}`);
   return clampTo(lines.join('\n\n'), 12_000);
 }

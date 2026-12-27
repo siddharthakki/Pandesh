@@ -15,6 +15,7 @@ import { findLeftovers, replacedValues, type Leftover } from './folderLook';
 import { operatorSavePaths } from './operatorCapability';
 import { predecessorChain } from './replayGuard';
 import { extractToolResultText } from './replyReading';
+import { isConsequentialTool } from './turnOutcome';
 
 export interface Call { tool: string; args?: unknown; status: string; result?: unknown; callId?: string }
 
@@ -79,7 +80,8 @@ export function deliverablesNow(q: { db: CoreDatabase; attemptId: string; reques
     const ids = chain.map(() => '?').join(',');
     const first = q.db.get<{ createdAt: string }>(`SELECT MIN(createdAt) AS createdAt FROM attempts WHERE id IN (${ids})`, chain)?.createdAt;
     if (first && Number.isFinite(Date.parse(first))) since = Math.min(q.startTime, Date.parse(first));
-    before = q.db.all<{ argsSummary: string }>(`SELECT argsSummary FROM tool_invocations WHERE attemptId IN (${ids}) AND status = 'succeeded'`, chain)
+    // Not what they read: 450 guides of the person were searched for broken links, and a finished job was called failed (packaged app, 27 Dec 2026).
+    before = q.db.all<{ toolName: string; argsSummary: string }>(`SELECT toolName, argsSummary FROM tool_invocations WHERE attemptId IN (${ids}) AND status = 'succeeded'`, chain).filter((r) => isConsequentialTool(r.toolName))
       .map((r) => { try { const g = JSON.parse(r.argsSummary) as Record<string, unknown>; return String(g.filePath ?? g.output ?? g.outputPath ?? g.path ?? g.to ?? ''); } catch { return ''; } })
       .filter((p) => /\.[a-z0-9]{1,5}$/i.test(p)).map((p) => path.resolve(q.workspace, p));
   }

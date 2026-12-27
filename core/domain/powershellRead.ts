@@ -60,7 +60,9 @@ function inner(command: string): string | null {
 }
 
 export function onlyReadsWithPowerShell(command: string, dir: string, secret: (file: string) => boolean = () => false): boolean {
-  const src = inner(command); if (src === null || src.length > 4_000) return false;
+  let src = inner(command); if (src === null || src.length > 4_000) return false;
+  // [regex]::Escape(x) gives back text and does nothing else. As text that is put together it can be searched for, never opened.
+  src = src.replace(/\[regex\]::Escape\(/gi, "(''+");
   const t = tokens(src); if (!t || !t.length) return false;
   const root = path.win32.resolve(dir).toLowerCase();
   const inside = (raw: string): boolean => {

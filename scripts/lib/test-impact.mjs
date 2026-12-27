@@ -135,6 +135,40 @@ export function buildImportGraph(repoRoot, sourceFiles) {
   return importers;
 }
 
+/** Whole turns run through this module. A test that starts it exercises everything the module loads, however deep. */
+export const ENGINE_ENTRY = 'core/runtime/executor.ts';
+
+/** True when one of the changed files is loaded by the engine, over any number of steps. */
+export function reachesEngine(changed, importers, entry = ENGINE_ENTRY) {
+  const seen = new Set(changed.map(toPosix));
+  const queue = [...seen];
+  while (queue.length) {
+    const file = queue.pop();
+    if (file === entry) return true;
+    for (const parent of importers.get(file) ?? []) if (!seen.has(parent)) { seen.add(parent); queue.push(parent); }
+  }
+  return false;
+}
+
+/** What a test loads itself and through its helpers (files below a test folder that are no test files), the helpers included. */
+export function modulesOfTest(testFile, repoRoot) {
+  const modules = new Set();
+  const seen = new Set();
+  const queue = [testFile];
+  while (queue.length) {
+    const file = queue.pop();
+    for (const specifier of importsOf(file)) {
+      const resolved = resolveRelative(file, specifier, repoRoot);
+      if (!resolved || seen.has(resolved)) continue;
+      seen.add(resolved);
+      const helper = TEST_ROOTS.some((root) => resolved.startsWith(`${root}/`)) && !/\.(?:test|spec)\.ts$/.test(resolved);
+      if (helper) queue.push(path.join(repoRoot, resolved));
+      modules.add(resolved);
+    }
+  }
+  return modules;
+}
+
 /**
  * The test files that a set of changed source files can break.
  *
@@ -147,16 +181,21 @@ export function impactedTestFiles(changed, testFiles, importers, repoRoot, optio
   const changedSet = new Set(changed.map(toPosix));
   const direct = new Set();
   const oneHopModules = new Set();
+  // A rule deep in the engine is imported by one test of its own, and by none of the tests that run a whole turn. A change to
+  // it broke one of those in Build 390 and stayed green for five builds, because that test was never selected (2026-12-27).
+  const engineTouched = reachesEngine(changed, importers);
+  const wholeTurn = new Set();
 
   for (const testFile of testFiles) {
     const testRel = relPosix(repoRoot, testFile);
-    for (const specifier of importsOf(testFile)) {
-      const resolved = resolveRelative(testFile, specifier, repoRoot);
-      if (!resolved) continue;
-      if (changedSet.has(resolved)) { direct.add(testRel); break; }
+    if (changedSet.has(testRel)) direct.add(testRel);
+    for (const resolved of modulesOfTest(testFile, repoRoot)) {
+      if (changedSet.has(resolved)) direct.add(testRel);
+      if (engineTouched && resolved === ENGINE_ENTRY) wholeTurn.add(testRel);
       oneHopModules.add(resolved);
     }
   }
+  for (const testRel of wholeTurn) direct.add(testRel);
 
   // A test that imports a module which imports a changed module is also
   // affected: the change is one hop away from what the test exercises. The
@@ -182,7 +221,7 @@ export function impactedTestFiles(changed, testFiles, importers, repoRoot, optio
       if (fs.existsSync(absolute)) result.add(toPosix(suite));
     }
   }
-  return { files: [...result].sort(), governanceTouched, oneHopModules: [...oneHopModules].length };
+  return { files: [...result].sort(), governanceTouched, wholeTurn: [...wholeTurn].sort(), oneHopModules: [...oneHopModules].length };
 }
 
 /** All repository source files (excluding tests) for the import graph. */

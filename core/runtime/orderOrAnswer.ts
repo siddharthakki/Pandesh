@@ -21,11 +21,18 @@ const AIDS = /^(?:update_task_outcome|update_plan|request_tools|calculate|money_
 /** Looking at a file changes nothing either, and a question about it needs just that. */
 const LOOKS = /^(?:read_file|document_read|document_ocr|list_directory|search_files|find_files|search_content)$/;
 /**
+ * "The program in this folder adds wrong. Can you fix it?" is an order with a question mark. It names no file, so "every named file was read" held for
+ * none at all, and a repair that was only described passed for the answer from Build 390 to 395 (found 27 Dec 2026 by folderLook.test.ts).
+ */
+const WORK = String.raw`(?:fix|repair|correct|change|update|replace|rename|move|delete|remove|edit|insert|save|write|create|add(?!\s+(?:\S+\s+){0,3}(?:up|together)\b))`;
+const ASKS_FOR_WORK = new RegExp(String.raw`\b(?:can|could|would|will)\s+you\s+(?:(?:please|also|just|then|now|maybe|quickly)\s+)*${WORK}\b|\bplease\s+${WORK}\b|(?:^|[.!?,;:]\s*|\band\s+)(?:fix|repair|correct|change|update)\s+(?:it|this|that|them)\b|(?<!\p{L})(?:kannst|könntest|würdest|kann|könnte)\s+(?:du|sie)\s[^?]{0,120}(?:reparier|korrigier|änder|beheb|ersetz|umbenenn|verschieb|lösch|entfern|speicher|ergänz|einfüg)`, 'iu');
+
+/**
  * "I want to make the pancakes from recipe.txt for 7 people. How much of everything?" - the person cooks, Pandesh reads and reckons. "Make" and a file
  * name made it an order, and the right amounts were marked NOT DONE (27 Dec 2026). A question whose named files were all read is in doubt as well.
  */
 function asksAboutWhatWasRead(q: OrderDoubt): boolean {
-  if (!/\?/.test(q.requestText)) return false;
+  if (!/\?/.test(q.requestText) || ASKS_FOR_WORK.test(q.requestText)) return false;
   const read = q.calls.filter((c) => LOOKS.test(c.tool) && c.status === 'completed').map((c) => JSON.stringify(c.args ?? {}).toLowerCase()).join(' ');
   const named = q.requestText.match(new RegExp(NAMES_A_FILE.source, 'gi')) ?? [];
   return named.every((f) => read.includes(f.toLowerCase().replace(/^.*[\\/]/, '')));
