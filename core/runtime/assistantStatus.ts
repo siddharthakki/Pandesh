@@ -296,7 +296,9 @@ export function withoutExplanations(reply: string): string {
  */
 const NEEDS_AN_ANSWER = /\b(?:tell|give|send|share|show)\s+me\b|\b(?:if|once|when|as\s+soon\s+as)\s+you\b|\blet\s+me\s+know\b/i;
 const GOES_ON_ALONE = /\b(?:background|meanwhile|in\s+a\s+few|minutes?|hours?|retry\w*|overnight|keep\s+\w+ing|monitor\w*|stand(?:ing)?\s+by|wait\w*)\b/i;
-const withoutOffers = (reply: string): string => reply.split(/(?<=[.!?])\s+|\n+/).filter((s) => !(NEEDS_AN_ANSWER.test(s) && !GOES_ON_ALONE.test(s) && !START_NOW.test(s))).join('\n');
+/** "I can clean it up for you, and I'll start with the temp files. Want me to?": the question behind it makes the whole sentence an offer (27 Dec 2026). */
+const OFFERS = /\b(?:i can|i could|i'd|i would)\b/i; const ASKS_LEAVE = /^\W*(?:(?:do you )?want me to|shall i|should i|would you like|may i|is that ok|ok(?:ay)?\s*\?)/i;
+const withoutOffers = (reply: string): string => reply.split(/(?<=[.!?])\s+|\n+/).filter((s, i, all) => !(NEEDS_AN_ANSWER.test(s) && !GOES_ON_ALONE.test(s) && !START_NOW.test(s)) && !(OFFERS.test(s) && ASKS_LEAVE.test(all[i + 1] ?? ''))).join('\n');
 
 export function auditPromises(reply: string, facts: { activeWorker: boolean; canNotify: boolean; notifyStatement: string; nothingMade?: boolean }): string | null {
   if (facts.activeWorker) return null;

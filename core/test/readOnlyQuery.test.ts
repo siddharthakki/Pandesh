@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { readOnlyQueryProblem } from '../runtime/readOnlyQuery';
+import { folderSizesText } from '../runtime/folderSizesScan';
 import { createSystemManagementCapabilityAdapter } from '../runtime/systemManagementCapability';
 
 describe('readOnlyQueryProblem', () => {
@@ -89,6 +90,12 @@ describe('system_folder_sizes', () => {
     const a = createSystemManagementCapabilityAdapter();
     const r = await a.run(call(process.cwd().split(String.fromCharCode(92)).join('/') + '/core'), {} as never);
     expect(r.status).toBe('succeeded');
-    expect(r.output).toMatch(/\d+\.\d\d GB/);
+    expect(r.output).toMatch(/\d+ MB {2}/); expect(r.output).toMatch(/Together [\d.]+ [MG]B/);
   }, 60_000);
+  it('gives what it has when the time is up, and says what is not finished', () => {
+    const G = 2 ** 30; const row = (F: string, B: number, W: boolean, I: unknown[] = []) => ({ F, B: B * G, W, I });
+    const text = folderSizesText(JSON.stringify({ closed: 2, rows: [row('C:\\U\\a', 40, false, [{ F: 'C:\\U\\a\\models', B: 30 * G, W: '1' }, { F: 'C:\\U\\a\\x', B: 10 * G, W: '0' }]), row('C:\\U\\b', 1, true), row('', 0.5, true)] }), 'C:\\U', 5)!;
+    for (const t of ['at least 40.0 GB  C:\\U\\a', '    30.0 GB  C:\\U\\a\\models', '    at least 10.0 GB', '512 MB  files directly in C:\\U', 'Together at least 41.5 GB', 'is not finished', '2 folders could not be opened']) expect(text).toContain(t);
+    expect(folderSizesText(JSON.stringify({ closed: 1, rows: [] }), 'C:\\W', 5)).toMatch(/could not be opened.*not known/); expect(folderSizesText('Access denied', 'C:\\W', 5)).toBeNull();
+  });
 });

@@ -19,7 +19,7 @@ const NAMES_A_FILE = /(?<![\w.])[\w-]+\.(?:[a-z][a-z0-9]{1,4})\b(?!\.\w)|\b[A-Za
 const AIDS = /^(?:update_task_outcome|update_plan|request_tools|calculate|money_calculator|resolve_time|get_route|web_research)$/;
 
 /** Looking at a file changes nothing either, and a question about it needs just that. */
-const LOOKS = /^(?:read_file|document_read|document_ocr|list_directory|search_files|find_files|search_content)$/;
+const LOOKS = /^(?:read_file|document_read|document_ocr|media_inspect|list_directory|search_files|find_files|search_content|read_file_outside_workspace|list_directory_outside_workspace|system_query|system_folder_sizes|system_hardware_telemetry|list_printers)$/;
 /**
  * "The program in this folder adds wrong. Can you fix it?" is an order with a question mark. It names no file, so "every named file was read" held for
  * none at all, and a repair that was only described passed for the answer from Build 390 to 395 (found 27 Dec 2026 by folderLook.test.ts).
