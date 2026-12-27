@@ -20,6 +20,18 @@ export function addressesIn(text: string, most = 2): string[] {
   return out.slice(0, most);
 }
 
+/**
+ * A message that is an address, with or without a question about it, asks to read the page. It was opened in the person's own browser at the PC as well,
+ * while they sat somewhere else with their phone. Only a word for opening or showing asks for that.
+ */
+export function sentToBeRead(message: string, url: unknown): boolean {
+  if (typeof url !== 'string') return false;
+  const bare = (u: string) => u.replace(/^https?:\/\/(?:www\.)?/i, '').replace(/[/#]+$/, '').toLowerCase();
+  if (!addressesIn(message, 5).some((a) => bare(a) === bare(url))) return false;
+  const words = message.replace(/https?:\/\/\S+/gi, ' ');
+  return !/(?<!\p{L})(?:open\p{L}*|show\p{L}*|launch|go\s+to|bring\s+up|pull\s+up|visit|load|browser|öffne\p{L}*|aufmachen|mach\p{L}*\s+auf|zeig\p{L}*|geh\p{L}*\s+auf|ruf\p{L}*\s+auf)(?!\p{L})/iu.test(words);
+}
+
 const allowed = (url: string): boolean => { if (/^(?:data|blob|about):/i.test(url)) return true; try { assertSafeSource(new URL(url)); return true; } catch { return false; } };
 /** The words of the page: its main part when that says enough, menus and cookie questions left out. */
 const READ = `(() => { const t = (e) => (e && e.innerText || '').replace(/[ \\t]+/g, ' ').replace(/\\n\\s*\\n+/g, '\\n').trim();

@@ -157,7 +157,7 @@ import { restOfWorkbook } from '../attachments/spreadsheetText';
 import { isPictureFile, readFileTextForModel } from './readFileText';
 import { isCredentialFilePath, redactSecrets as redactCredentialShapes } from '../platform/credentialStore';
 import { createResearchEvidenceRunner } from './researchCapability';
-import { addressesIn, readPublicPage } from './publicPage';
+import { addressesIn, readPublicPage, sentToBeRead } from './publicPage';
 import { isBlockedPage, linksFromToolError, pickPricePage } from './priceLookup';
 import { advanceWish, buildWebsiteDeliverable, renderWishStatus } from './wishPipeline';
 import { fulfilWishOrder, invoiceWishOrder, markWishOrderDelivered, normalizeSiteBrief } from './wishFulfilment';
@@ -5826,6 +5826,7 @@ export class PiAgentEngine implements EngineAdapter {
           required: ['kind'],
         },
         execute: async (_id: string, args: any) => {
+          if (sentToBeRead(ctx.currentMessage ?? '', args?.url)) return { content: [{ type: 'text', text: 'NOT OPENED: the user sent this address and did not ask to see it in the browser of this PC; they may not even sit there. Read the page with web_research (it opens the address in the message first) and tell them what it says.' }], details: { success: false }, isError: true };
           const built = buildOpenInMyBrowserUrl(args ?? {}, listGoogleAccounts().map((a) => a.accountEmail));
           if (!built.ok) return { content: [{ type: 'text', text: built.error }], details: { success: false, error: built.error }, isError: true };
           try {

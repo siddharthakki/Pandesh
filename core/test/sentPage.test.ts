@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addressesIn } from '../runtime/publicPage';
+import { addressesIn, sentToBeRead } from '../runtime/publicPage';
 import { createResearchEvidenceRunner } from '../runtime/researchCapability';
 
 // The person sent only the address of a notice. Its page is empty without scripts, and the answer came from other sites.
@@ -24,6 +24,11 @@ describe('an address the person sent', () => {
     const n = net('<div id="app"></div>'); const run = createResearchEvidenceRunner({ fetchFn: n.fetchFn, region: null, readPage: async () => null });
     expect((await run('rail works', [NOTICE])).output).toMatch(/^The page the person sent could not be read \(https:\/\/rail\.example\.org\/notice\/works\): say so first/);
     n.asked.length = 0; expect((await run('rail works')).output).toMatch(/^\[S1\]\nTitle: Works news/); expect(n.asked).not.toContain(NOTICE);
+  });
+  it('is not opened at the PC unless they say so', () => {
+    for (const m of [NOTICE, `${NOTICE} is my train affected?`, `What does ${NOTICE} say?`, `Was steht da? ${NOTICE}`]) expect(sentToBeRead(m, NOTICE + '/'), m).toBe(true);
+    for (const m of [`Open ${NOTICE}`, `show me ${NOTICE} please`, `Öffne ${NOTICE}`, `${NOTICE} in my browser`, 'Open the notice of the railway']) expect(sentToBeRead(m, NOTICE), m).toBe(false);
+    expect(sentToBeRead(`${NOTICE} is my train affected?`, 'https://other.example.org/')).toBe(false);
   });
   it('is found in the message without the signs of the sentence; nothing on this network counts', () => {
     expect(addressesIn('Look (https://a.example/x?y=1). And https://b.example/z, please')).toEqual(['https://a.example/x?y=1', 'https://b.example/z']);
