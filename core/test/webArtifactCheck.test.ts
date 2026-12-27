@@ -124,7 +124,12 @@ describe('a wrong check is repaired or judged; the work is not handed over for i
     // Match 8: a warning that "may be fine", and a browser of Pandesh's own that did not start, are nothing against the page.
     expect(await pageIsAtFault(deps('PAGE'), 'x', run({ deadControls: ['Export'], checks: [] }))).toBe(false);
     expect(await pageIsAtFault(deps('PAGE'), 'x', { report: null, text: '', checks: [], notRun: true })).toBe(false);
+    // The test window was too slow for the wait: that is not the page.
+    const slow = { ...OPEN_CHECK, name: 'it stops by itself', detail: 'step wait failed: only 19 of the 45 seconds went by for the page, because it draws slowly' };
+    expect(await pageIsAtFault(deps('PAGE'), 'x', run({ checks: [OK_CHECK, slow] }))).toBe(false);
+    expect(buildNote(run({ checks: [OK_CHECK, slow] }), false)).toMatch(/Not checked: "it stops by itself" \(my test window is too slow to wait that long\)/);
     expect(asked).toEqual([]);
+    expect(await pageIsAtFault(deps('PAGE'), 'x', run({ checks: [slow, OPEN_CHECK] }))).toBe(true);
   });
 
   it('says under the answer what was seen and what was not, and calls only a broken page broken', () => {

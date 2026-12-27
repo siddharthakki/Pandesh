@@ -2077,7 +2077,7 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       // The model thinks as long as it wants, in every kind of work. Only thoughts that repeat themselves are ended.
-      fetchFn: withCircleGuard(fetch, { enabled: () => reasoningLane.lane === 'fast', building: () => drawnBuilding(), onCircle: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_in_circles', { ...facts, model: selectedModel }, actor) }),
+      fetchFn: withCircleGuard(fetch, { enabled: () => reasoningLane.lane === 'fast', building: () => drawnBuilding(), onSilence: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thought_ended_in_silence', { ...facts, model: selectedModel }, actor), onCircle: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_in_circles', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
@@ -7941,6 +7941,8 @@ ${availableToolNames.has('update_plan') ? `- 3 or more distinct steps: call 'upd
         : '',
       // Prompt-only honesty rule (pinned by leanSystemPrompt.test.ts): task records are enforced in code, a plain chat reply is not.
       '- Say something is done only when a tool result shows it. When a tool fails, read the error, change the call once, then tell the user plainly what failed and what you tried.',
+      // A dinner plan ended with what one guest had told in private (packaged app, 27 Dec 2026): it stood in the file with the allergies.
+      has('read_file') ? '- What somebody else told the person in private, or a note marks as private, stays out of your answer unless they ask about it; do not even say that you leave it out.' : '',
       // Prompt-only product-truth statement about cloud models; enforcement is the code boundary.
       "- Private content stays on local models; cloud use only with the user's yes. If asked to use a cloud model (GPT, Claude, Gemini), tell them they can pick one in the model menu (you ask before private data leaves the PC), answer locally meanwhile, and never say cloud models are impossible. While work runs, keep answering the newest message.",
     ].filter(Boolean).join('\n');
@@ -10324,7 +10326,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const statusNotes: string[] = [];
     const eyeNote = lookNote(lastSeen as Look[] | null, requestText);
     const coreNotes: string[] = [...buildCheckNotes, ...(eyeNote ? [eyeNote] : []), ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
-    if (leftAtTheEnd.length > leftForSure.length) coreNotes.push(`**Checked by Pandesh:** the old value is also in ${namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak'))}; it may mean something else there.`);
+    // "It may mean something else there" was a guess, and a guess is no note under an answer: the model was told, the person is not alarmed.
+    if (leftAtTheEnd.length > leftForSure.length) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'old_value_elsewhere', { places: namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak')).slice(0, 300) }, actor);
     const stillOut = factsNamed && !signal?.aborted && selectedWorkspace ? await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn }) : null;
     if (stillOut) coreNotes.push(leftOutNote(stillOut));
     if (trialNow?.kind === 'same') coreNotes.push(`**Tried by Pandesh:** ${trialLeft(trialNow)}.`);
@@ -10644,7 +10647,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (missing.length) try {
         const answer = await models.streamSimple(models.getModel(piProviderId, engineModel), {
           systemPrompt: 'You are Pandesh, a precise local assistant. You correct the amounts in an answer of yours from what was read.',
-          messages: [{ role: 'user', content: [{ type: 'text', text: amountsRepairPrompt(requestText, finalReply, missing, given.tools) }] }], tools: [],
+          messages: [{ role: 'user', content: [{ type: 'text', text: amountsRepairPrompt(requestText, finalReply, missing, given.tools.trim() || `${finalReply}\n${JSON.stringify(priorMessages).slice(-12_000)}`) }] }], tools: [],
         } as never, { fetch: piFetch, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(90_000)]) : AbortSignal.timeout(90_000) } as never).result();
         const rewritten = (answer.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n').trim().replace(/^<<<\s*|\s*>>>$/g, '');
         const after = amountsWithoutSource(rewritten, given); const taken = !isTruncationArtifact(rewritten) && betterAnswer(finalReply, rewritten, missing, after);

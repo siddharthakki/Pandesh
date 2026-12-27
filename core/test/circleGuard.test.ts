@@ -54,6 +54,30 @@ describe('thoughts that go round in circles', () => {
   it('gives the whole thought back, not only its end', () => { expect(actNow(later, `BEGIN${'x'.repeat(90_000)}END`)).toMatch(/BEGINx{90000}END/); });
 });
 
+describe('thoughts that end in silence', () => {
+  const stop = (delta: unknown = {}) => `data: ${JSON.stringify({ choices: [{ delta, finish_reason: 'stop' }] })}\n\n`; const usage = 'data: {"choices":[],"usage":{"completion_tokens":9}}\n\n';
+  it('are given back at once, and the answer goes on as one stream', async () => {
+    const s = server([[...varied(9_000), stop(), usage, 'data: [DONE]\n\n'], [act, 'data: [DONE]\n\n']]); const silent: Array<{ chars: number }> = [];
+    const text = await (await withCircleGuard(s.fetchFn, { enabled: () => true, building: () => true, onSilence: (f) => silent.push(f) })('u', { body: first })).text();
+    expect(silent).toHaveLength(1); expect(silent[0].chars).toBeGreaterThan(8_000); expect(s.asked).toHaveLength(2); expect(s.asked[1].reasoning_effort).toBe('none');
+    expect(s.asked[1].messages.at(-1).content).toMatch(/ended without a word[\s\S]*w0 [\s\S]*Build it NOW[\s\S]*with everything you worked out/);
+    expect(text).toContain('move_file'); expect(text.match(/\[DONE\]/g)).toHaveLength(1); expect(text).not.toContain('"stop"');
+    // Every line a reader gets is a whole one.
+    for (const l of text.split('\n').filter((x) => x.startsWith('data: {'))) expect(() => JSON.parse(l.slice(6))).not.toThrow();
+  });
+  it('whole lines are passed on, however the network cuts them', async () => {
+    const whole = [...varied(3_000), chunk({ content: 'done' }), stop(), 'data: [DONE]\n\n'].join(''); const cut = whole.match(/[\s\S]{1,37}/g)!; const s = server([cut]);
+    expect(await (await withCircleGuard(s.fetchFn, { enabled: () => true })('u', { body: later })).text()).toBe(whole); expect(s.asked).toHaveLength(1);
+    const silent = [...varied(3_000), stop(), 'data: [DONE]\n\n'].join('').match(/[\s\S]{1,37}/g)!; const t = server([silent, [act, 'data: [DONE]\n\n']]); const text = await (await withCircleGuard(t.fetchFn, { enabled: () => true })('u', { body: later })).text();
+    expect(t.asked).toHaveLength(2); for (const l of text.split('\n').filter((x) => x.startsWith('data: {'))) expect(() => JSON.parse(l.slice(6))).not.toThrow(); expect(text).toContain('move_file');
+  });
+  it('an answer, a call, a passing thought and a full window end as they are', async () => {
+    for (const parts of [[...varied(3_000), chunk({ content: 'x' }), stop()], [...varied(3_000), stop({ content: 'x' })], [chunk({ reasoning_content: 'hm' }), stop()], [...varied(3_000), `data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'length' }] })}\n\n`]]) {
+      const s = server([parts]); expect(await (await withCircleGuard(s.fetchFn, { enabled: () => true })('u', { body: later })).text()).toBe(parts.join('')); expect(s.asked).toHaveLength(1);
+    }
+  });
+});
+
 describe('a plan of a drawn work', () => {
   it('stays on the table until the first version is there', async () => {
     const s = server([[...varied(9_000), act], [act], [act]]); let building = true; const f = withCircleGuard(s.fetchFn, { enabled: () => true, building: () => building });

@@ -90,8 +90,8 @@ const JUDGE = 'You compare one automatic check with the page it was run on. Answ
 export async function pageIsAtFault(deps: AnswerCheckDeps, request: string, page: RunPage): Promise<boolean> {
   if (page.notRun || (page.report && !pageFailed(page.report) && !page.report.checks.some((c) => !c.passed))) return false;
   if (!onlyChecksOpen(page)) return true;
-  const failed = page.report!.checks.filter((c) => !c.passed);
-  // No check that could be read: nothing speaks against the page.
+  const failed = page.report!.checks.filter((c) => !c.passed && !tooSlowToWait(c));
+  // No check that could be read, or only waits that Pandesh's own window was too slow for: nothing speaks against the page.
   if (!failed.length) return false;
   const answer = await askLoadedModel(deps, [
     { role: 'system', content: JUDGE },
@@ -100,12 +100,15 @@ export async function pageIsAtFault(deps: AnswerCheckDeps, request: string, page
   return /\bPAGE\b/i.test(answer ?? '') && !/\bCHECK\b/i.test(answer ?? '');
 }
 
+/** "Only 19 of the 45 seconds went by for the page": the test window has no graphics card. A music box that works was called "not working yet" for it (27 Dec 2026). */
+const tooSlowToWait = (c: { detail: string }): boolean => /\bseconds went by for the page\b/.test(c.detail);
+
 /** The line under the answer. A page that works is not called broken because a check was. */
 export function buildNote(page: RunPage, atFault: boolean): string {
   if (passes(page)) return `**Checked by Pandesh (ran it):** ${page.text}`;
   if (page.notRun) return `**Not looked at by Pandesh:** its own browser did not start, so ${page.file ?? 'the page'} is saved but was not tried. Please open it yourself.`;
   if (atFault || !page.report) return `**Checked by Pandesh (ran it) — not working yet:** ${page.text}`;
-  const open = page.report.checks.filter((c) => !c.passed).map((c) => `"${c.name}"`);
+  const open = page.report.checks.filter((c) => !c.passed).map((c) => `"${c.name}"`); const slow = page.report.checks.some((c) => !c.passed && tooSlowToWait(c));
   const proved = page.report.checks.filter((c) => c.passed).map((c) => `"${c.name}"`);
-  return `**Checked by Pandesh (ran it):** ${page.report.file} opens without errors${page.report.reaction === 'reacts' ? ' and reacts to input' : ''}.${page.report.deadControls.length ? ` Nothing visible happened on: ${page.report.deadControls.map((n) => `"${n}"`).join(', ')}.` : ''}${proved.length ? ` Checked and right: ${proved.join(', ')}.` : ''} Not checked: ${open.length ? `${open.join(', ')} (the check did not fit the page)` : 'whether every feature you asked for is there'}. Please try that yourself.`;
+  return `**Checked by Pandesh (ran it):** ${page.report.file} opens without errors${page.report.reaction === 'reacts' ? ' and reacts to input' : ''}.${page.report.deadControls.length ? ` Nothing visible happened on: ${page.report.deadControls.map((n) => `"${n}"`).join(', ')}.` : ''}${proved.length ? ` Checked and right: ${proved.join(', ')}.` : ''} Not checked: ${open.length ? `${open.join(', ')} (${slow ? 'my test window is too slow to wait that long' : 'the check did not fit the page'})` : 'whether every feature you asked for is there'}. Please try that yourself.`;
 }
