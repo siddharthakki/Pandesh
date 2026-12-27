@@ -71,7 +71,7 @@ export function closeItem(receipt: Pick<TurnReceipt, 'state' | 'dimensions'> | n
 function withNote(open: string[], answer: string): string[] {
   const said = [...answer.matchAll(/^[\s>*_-]*still open:?[\s*_]*(.+)$/gim)].pop()?.[1]?.replace(/[*_\s]+$/, '').trim() ?? '';
   // "The overview is not written (item 4 of the list, not part of this item)" is about another item, which has its own line.
-  const nothing = !said || /\bitem \d+ of the list\b|\bnot part of this item\b/i.test(said) || /^(?:nothing|none|no(?:ne)? open points?|n\/a|-)\b[.!]?$/i.test(said);
+  const nothing = !said || /\b(?:is|was) (?:for )?item \d+\b|\bitem \d+ of the list\b|\bnot (?:part of )?this (?:item|one)\b/i.test(said) || /^(?:nothing|none|no(?:ne)? open points?|n\/a|-)\b[.!]?$/i.test(said);
   return [...new Set(nothing ? open : [...open, `The agent's own note: ${clip(said, 240)}`])].slice(0, 12);
 }
 

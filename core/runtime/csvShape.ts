@@ -2,8 +2,14 @@
  * A CSV the user asked for must open as one table: a header and rows with the same columns (re-run M3: the model
  * wrote "---" separator lines, which a spreadsheet or parser reads as one-column rows). Returns why the text is not
  * such a table, or null when it is. Quoted fields (RFC 4180) may contain commas, quotes and line breaks.
+ * The cells may be separated by commas, semicolons (usual where the decimal sign is a comma: a German Excel writes and expects them), tabs or bars.
  */
-export function parseCsvRows(text: string): string[][] {
+export function separatorOf(text: string): string {
+  const table = text.replace(/^\uFEFF/, ''); const head = (sep: string) => parseCsvRows(table, sep)[0]?.length ?? 0;
+  const known = [',', ';', '\t', '|'].filter((s) => head(s) > 1).sort((a, b) => head(b) - head(a));
+  return known.find((s) => { const rows = parseCsvRows(table.trimEnd(), s); return rows.every((r) => r.length === rows[0]!.length); }) ?? known[0] ?? ',';
+}
+export function parseCsvRows(text: string, separator = ','): string[][] {
   const rows: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -17,7 +23,7 @@ export function parseCsvRows(text: string): string[][] {
       continue;
     }
     if (c === '"' && field === '') { quoted = true; continue; }
-    if (c === ',') { row.push(field); field = ''; continue; }
+    if (c === separator) { row.push(field); field = ''; continue; }
     if (c === '\r' && text[i + 1] === '\n') continue;
     if (c === '\n' || c === '\r') { row.push(field); rows.push(row); row = []; field = ''; continue; }
     field += c;
@@ -27,14 +33,14 @@ export function parseCsvRows(text: string): string[][] {
 }
 
 export function csvShapeProblem(text: string): string | null {
-  const rows = parseCsvRows(text.replace(/^﻿/, ''));
+  const separator = separatorOf(text); const rows = parseCsvRows(text.replace(/^\uFEFF/, ''), separator);
   while (rows.length > 0 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0].trim() === '') rows.pop();
   if (rows.length === 0) return 'the file has no rows';
   const width = rows[0].length;
-  if (width < 2) return `the header row ("${rows[0].join(',').slice(0, 60)}") has only one column`;
+  if (width < 2) return `the header row ("${rows[0].join(separator).slice(0, 60)}") has only one column`;
   for (let i = 1; i < rows.length; i += 1) {
     if (rows[i].length !== width) {
-      const shown = rows[i].join(',').slice(0, 60);
+      const shown = rows[i].join(separator).slice(0, 60);
       return `row ${i + 1} ("${shown}") has ${rows[i].length} field${rows[i].length === 1 ? '' : 's'} but the header has ${width}`;
     }
   }

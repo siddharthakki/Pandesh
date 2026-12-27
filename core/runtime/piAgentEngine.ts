@@ -6792,6 +6792,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
       // Privacy boundary (audit D2) for the governed research tool too (M9 audit: only web_research was checked, and
       // the model used governed_research in every M9 run): only a short public query may leave the machine.
       if (toolName === 'governed_research') {
+        if (sentAddresses.length) { args.sent = sentAddresses; sentAddresses = []; } else delete args.sent;
         const query = String(args.query ?? '').trim();
         const privateTexts = [
           ...toolCallsRecorded

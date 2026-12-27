@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { addressesIn, sentToBeRead } from '../runtime/publicPage';
-import { createResearchEvidenceRunner } from '../runtime/researchCapability';
+import { createResearchCapabilityAdapter, createResearchEvidenceRunner } from '../runtime/researchCapability';
 
 // The person sent only the address of a notice. Its page is empty without scripts, and the answer came from other sites.
 const NOTICE = 'https://rail.example.org/notice/works'; const words = 'Trains run as planned today. Disruption is expected on 8 and 9 March. '.repeat(3);
@@ -24,6 +24,11 @@ describe('an address the person sent', () => {
     const n = net('<div id="app"></div>'); const run = createResearchEvidenceRunner({ fetchFn: n.fetchFn, region: null, readPage: async () => null });
     expect((await run('rail works', [NOTICE])).output).toMatch(/^The page the person sent could not be read \(https:\/\/rail\.example\.org\/notice\/works\): say so first/);
     n.asked.length = 0; expect((await run('rail works')).output).toMatch(/^\[S1\]\nTitle: Works news/); expect(n.asked).not.toContain(NOTICE);
+  });
+  it('is read first by the other search tool as well, when Core names it', async () => {
+    const n = net('<div id="app"></div>'); const a = createResearchCapabilityAdapter({ fetchFn: n.fetchFn, region: null, readPage: async (url) => ({ finalUrl: url, text: words, title: 'Works notice' }) });
+    const ask = async (args: Record<string, unknown>) => String((await a.run({ id: '1', name: 'governed_research', arguments: args } as never, {} as never)).output);
+    expect(await ask({ query: 'rail works', sent: [NOTICE] })).toMatch(/THE PAGE THE PERSON SENT[\s\S]*8 and 9 March/); expect(await ask({ query: 'rail works' })).not.toContain('THE PAGE THE PERSON SENT');
   });
   it('is not opened at the PC unless they say so', () => {
     for (const m of [NOTICE, `${NOTICE} is my train affected?`, `What does ${NOTICE} say?`, `Was steht da? ${NOTICE}`]) expect(sentToBeRead(m, NOTICE + '/'), m).toBe(true);
