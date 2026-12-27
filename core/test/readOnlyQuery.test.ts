@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs'; import * as os from 'node:os'; import * as path from 'node:path';
 import { readOnlyQueryProblem } from '../runtime/readOnlyQuery';
-import { folderSizesText } from '../runtime/folderSizesScan';
+import { folderSizesText, scanFolderSizes, type Row } from '../runtime/folderSizesScan';
 import { createSystemManagementCapabilityAdapter } from '../runtime/systemManagementCapability';
 
 describe('readOnlyQueryProblem', () => {
@@ -92,10 +93,18 @@ describe('system_folder_sizes', () => {
     expect(r.status).toBe('succeeded');
     expect(r.output).toMatch(/\d+ MB {2}/); expect(r.output).toMatch(/Together [\d.]+ [MG]B/);
   }, 60_000);
+  it('adds up what lies where, stops with the clock, and knows a file from a folder', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-sizes-')); try {
+      const w = (f: string, n: number) => { fs.mkdirSync(path.dirname(path.join(dir, f)), { recursive: true }); fs.writeFileSync(path.join(dir, f), Buffer.alloc(n)); };
+      w('a/x/deep/1.bin', 3000); w('a/x/2.bin', 200); w('a/3.bin', 10); w('b/4.bin', 50); w('5.bin', 7);
+      const s = (await scanFolderSizes(dir))!; expect(s.rows.map((r) => [path.basename(r.F), r.B, r.W])).toEqual([['a', 3210, true], ['b', 50, true], ['', 7, true]]); expect(s.rows[0].I).toEqual([{ F: path.join(dir, 'a', 'x'), B: 3200, W: '1' }]);
+      expect((await scanFolderSizes(dir, -1))!.rows.find((r) => path.basename(r.F) === 'a')!.W).toBe(false); expect(await scanFolderSizes(path.join(dir, '5.bin'))).toBeNull(); expect(await scanFolderSizes(path.join(dir, 'none'))).toBeNull();
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
   it('gives what it has when the time is up, and says what is not finished', () => {
-    const G = 2 ** 30; const row = (F: string, B: number, W: boolean, I: unknown[] = []) => ({ F, B: B * G, W, I });
-    const text = folderSizesText(JSON.stringify({ closed: 2, rows: [row('C:\\U\\a', 40, false, [{ F: 'C:\\U\\a\\models', B: 30 * G, W: '1' }, { F: 'C:\\U\\a\\x', B: 10 * G, W: '0' }]), row('C:\\U\\b', 1, true), row('', 0.5, true)] }), 'C:\\U', 5)!;
+    const G = 2 ** 30; const row = (F: string, B: number, W: boolean, I: Row['I'] = []) => ({ F, B: B * G, W, I });
+    const text = folderSizesText({ closed: 2, rows: [row('C:\\U\\a', 40, false, [{ F: 'C:\\U\\a\\models', B: 30 * G, W: '1' }, { F: 'C:\\U\\a\\x', B: 10 * G, W: '0' }]), row('C:\\U\\b', 1, true), row('', 0.5, true)] }, 'C:\\U', 5);
     for (const t of ['at least 40.0 GB  C:\\U\\a', '    30.0 GB  C:\\U\\a\\models', '    at least 10.0 GB', '512 MB  files directly in C:\\U', 'Together at least 41.5 GB', 'is not finished', '2 folders could not be opened']) expect(text).toContain(t);
-    expect(folderSizesText(JSON.stringify({ closed: 1, rows: [] }), 'C:\\W', 5)).toMatch(/could not be opened.*not known/); expect(folderSizesText('Access denied', 'C:\\W', 5)).toBeNull();
+    expect(folderSizesText({ closed: 1, rows: [] }, 'C:\\W', 5)).toMatch(/could not be opened.*not known/);
   });
 });

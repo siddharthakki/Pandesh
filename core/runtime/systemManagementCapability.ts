@@ -1,4 +1,4 @@
-import { folderSizesScript, folderSizesText, SCAN_SECONDS } from './folderSizesScan';
+import { folderSizesText, scanFolderSizes } from './folderSizesScan';
 import { PS_APOSTROPHES } from './psQuote';
 import { describeProcesses, PROCESS_SCRIPT, type ProcessRow } from './processMemory';
 import { sharedOrSystemProcessReason } from '../domain/processTerminationPolicy';
@@ -76,12 +76,9 @@ export function createSystemManagementCapabilityAdapter(options: SystemManagemen
     const target = nonEmptyString(call.arguments.path, 260);
     if (!target || !/^[A-Za-z]:[\\/]/.test(target) || /[\u0000-\u001f"<>|*?;&`$]/.test(target)) return failure('path must be an absolute Windows folder such as D:\\ or C:\\Users', 'invalid_arguments');
     const top = Math.min(positiveInt(call.arguments.top) ?? 10, 30);
-    const result = await run(folderSizesScript(psQuote(target)), { maxOutputChars: 400_000, timeoutMs: (SCAN_SECONDS + 35) * 1000 });
-    const text = result.output.trim();
-    if (text.startsWith('NOT_A_FOLDER')) return failure(`${target} is not a folder`, 'system_folder_sizes_not_a_folder');
-    const said = folderSizesText(text, target, top);
-    if (said === null) return failure(`The scan gave no sizes (${text.slice(-120) || 'no output'}). Try one of its subfolders.`, 'system_folder_sizes_incomplete');
-    return { status: 'succeeded', exitCode: 0, output: said, resultCategory: 'system_folder_sizes_listed' };
+    const said = await scanFolderSizes(target);
+    if (!said) return failure(`${target} is not a folder`, 'system_folder_sizes_not_a_folder');
+    return { status: 'succeeded', exitCode: 0, output: folderSizesText(said, target, top), resultCategory: 'system_folder_sizes_listed' };
   }
 
   /** A read-only question to Windows (see readOnlyQuery.ts): displays, audio and USB devices, printers, drivers, disks, network adapters... */

@@ -111,6 +111,7 @@ describe('Pandesh looks at its own work', () => {
   });
   it('after a long plan the time to improve is counted from the first version, but it ends', () => {
     expect([improveUntil(null), improveUntil(60_000), improveUntil(200_000), improveUntil(900_000)]).toEqual([300_000, 300_000, 370_000, 450_000]);
+    expect([isLastLook(1, 1000), isLastLook(1, 1000, 300_000, true), isLastLook(0, 1000, 300_000, true)]).toEqual([false, true, false]);
     expect([isLastLook(0, 360_000, improveUntil(200_000)), isLastLook(0, 380_000, improveUntil(200_000))]).toEqual([false, true]);
     expect([handOverNote(390_000, true, improveUntil(200_000)), handOverNote(410_000, true, improveUntil(200_000)).slice(0, 5)]).toEqual(['', 'TIME:']);
   });

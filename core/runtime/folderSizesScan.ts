@@ -1,46 +1,54 @@
 /**
  * "What is using my disk?" One scan with a clock. The old one asked PowerShell for every file, ran into its limit of two minutes on C:\Users and gave
- * nothing back; the person waited 170 s for an answer without a single size (packaged app, 27 Dec 2026). This one walks in parallel, gives what it
- * has when the time is up, says which sizes are still growing, and looks one level into the biggest folders: on most PCs everything is in one of them.
- * Links to other folders are not followed, so nothing is counted twice.
+ * nothing back; the person waited 170 s for an answer without a single size (packaged app, 27 Dec 2026). This one walks in threads of its own, gives
+ * what it has when the time is up, says which sizes are still growing, and looks one level into the biggest folders: on most PCs everything is in one
+ * of them. Links to other folders are not followed, so nothing is counted twice. No other program is started: a version that compiled a helper needed
+ * more than a minute for a small folder on a slow machine.
  */
-export const SCAN_SECONDS = 25;
-const SOURCE = `
-using System; using System.Collections.Generic; using System.IO; using System.Linq; using System.Threading; using System.Threading.Tasks;
-public static class PandeshSizes {
-  class Item { public string Top; public string Path; public long Bytes; public bool Whole; public bool Begun; }
-  static bool Link(FileSystemInfo i) { return (i.Attributes & FileAttributes.ReparsePoint) != 0; }
-  static List<FileSystemInfo> In(string p, ref int closed) { try { return new DirectoryInfo(p).EnumerateFileSystemInfos().ToList(); } catch { Interlocked.Increment(ref closed); return new List<FileSystemInfo>(); } }
-  public static string[] Run(string root, int ms) {
-    var end = Environment.TickCount + ms; int closed = 0; var items = new List<Item>();
-    foreach (var top in In(root, ref closed)) {
-      if (!(top is DirectoryInfo)) { items.Add(new Item { Top = "", Path = "", Bytes = ((FileInfo)top).Length, Whole = true, Begun = true }); continue; }
-      if (Link(top)) continue; long here = 0;
-      foreach (var sub in In(top.FullName, ref closed)) { if (sub is FileInfo) here += ((FileInfo)sub).Length; else if (!Link(sub)) items.Add(new Item { Top = top.FullName, Path = sub.FullName }); }
-      items.Add(new Item { Top = top.FullName, Path = "", Bytes = here, Whole = true, Begun = true });
-    }
-    Parallel.ForEach(items.Where(i => !i.Whole), new ParallelOptions { MaxDegreeOfParallelism = 8 }, item => {
-      if (Environment.TickCount > end) return; item.Begun = true; var todo = new Stack<string>(); todo.Push(item.Path);
-      while (todo.Count > 0) { if (Environment.TickCount > end) return; foreach (var e in In(todo.Pop(), ref closed)) { try { if (e is FileInfo) item.Bytes += ((FileInfo)e).Length; else if (!Link(e)) todo.Push(e.FullName); } catch { } } }
-      item.Whole = true;
-    });
-    return items.Select(i => string.Join("|", new string[] { i.Whole ? "1" : i.Begun ? "0" : "-", i.Bytes.ToString(), i.Top, i.Path })).Concat(new[] { "closed|" + closed }).ToArray();
-  }
-}`;
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { Worker } from 'node:worker_threads';
 
-export function folderSizesScript(quotedRoot: string, seconds = SCAN_SECONDS): string {
-  return `$ErrorActionPreference = 'Stop'; $root = ${quotedRoot}; if (-not (Test-Path -LiteralPath $root -PathType Container)) { 'NOT_A_FOLDER'; exit 0 }; [Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -TypeDefinition @'${SOURCE}\n'@\n; $r = [PandeshSizes]::Run($root, ${seconds * 1000}); `
-    // Only what is told is handed over: each folder's sum, and the biggest places inside the biggest.
-    + `$g = @{}; $c = 0; foreach ($l in $r) { $p = $l.Split('|'); if ($p[0] -eq 'closed') { $c = [int]$p[1]; continue }; $k = $p[2]; if (-not $g.ContainsKey($k)) { $g[$k] = [pscustomobject]@{ F = $k; B = [long]0; W = $true; I = New-Object System.Collections.ArrayList } }; $g[$k].B += [long]$p[1]; if ($p[0] -ne '1') { $g[$k].W = $false }; if ($p[3]) { [void]$g[$k].I.Add([pscustomobject]@{ F = $p[3]; B = [long]$p[1]; W = $p[0] }) } }; `
-    + `$rows = @($g.Values | Sort-Object B -Descending | ForEach-Object { [pscustomobject]@{ F = $_.F; B = $_.B; W = $_.W; I = @($_.I | Sort-Object B -Descending | Select-Object -First 4) } }); [pscustomobject]@{ closed = $c; rows = $rows } | ConvertTo-Json -Compress -Depth 5`;
+export const SCAN_SECONDS = 25;
+const THREADS = 8;
+/** One thread: takes the next folder, adds up its files, stops when the time is up. State of a folder: 0 not begun, 1 begun, 2 whole. */
+const WALK = `const fs = require('node:fs'); const { parentPort, workerData: w } = require('node:worker_threads'); const next = new Int32Array(w.next), bytes = new Float64Array(w.bytes), state = new Int32Array(w.state); let closed = 0;
+for (;;) { const i = Atomics.add(next, 0, 1); if (i >= w.folders.length || Date.now() > w.end) break; Atomics.store(state, i, 1); const todo = [w.folders[i]]; let whole = true;
+  while (todo.length) { if (Date.now() > w.end) { whole = false; break; } const dir = todo.pop(); let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { closed += 1; continue; }
+    for (const e of entries) { if (e.isSymbolicLink()) continue; const at = dir + w.sep + e.name; if (e.isDirectory()) todo.push(at); else try { bytes[i] += fs.lstatSync(at).size; } catch {} } }
+  if (whole) Atomics.store(state, i, 2); }
+parentPort.postMessage(closed);`;
+
+export interface Sizes { closed: number; rows: Row[] }
+
+/** Null when the path is no folder. */
+export async function scanFolderSizes(root: string, seconds = SCAN_SECONDS): Promise<Sizes | null> {
+  try { if (!fs.statSync(root).isDirectory()) return null; } catch { return null; }
+  let closed = 0; const list = (dir: string): fs.Dirent[] => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { closed += 1; return []; } };
+  const size = (at: string): number => { try { return fs.lstatSync(at).size; } catch { return 0; } };
+  const rows: Row[] = []; const folders: string[] = []; const top: number[] = []; let loose = 0;
+  for (const e of list(root)) {
+    if (e.isSymbolicLink()) continue; const at = path.join(root, e.name); if (!e.isDirectory()) { loose += size(at); continue; }
+    const row: Row = { F: at, B: 0, W: true, I: [] }; rows.push(row);
+    for (const s of list(at)) { if (s.isSymbolicLink()) continue; const inside = path.join(at, s.name); if (s.isDirectory()) { folders.push(inside); top.push(rows.length - 1); } else row.B += size(inside); }
+  }
+  if (folders.length) {
+    const shared = { next: new SharedArrayBuffer(4), bytes: new SharedArrayBuffer(8 * folders.length), state: new SharedArrayBuffer(4 * folders.length) }; const end = Date.now() + seconds * 1000;
+    const told = await Promise.all(Array.from({ length: Math.min(THREADS, folders.length) }, () => new Promise<number>((done) => {
+      const w = new Worker(WALK, { eval: true, workerData: { ...shared, folders, end, sep: path.sep } }); w.once('message', done); w.once('error', () => done(0)); w.once('exit', () => done(0));
+    }))); closed += told.reduce((a, b) => a + b, 0);
+    const bytes = new Float64Array(shared.bytes); const state = new Int32Array(shared.state);
+    folders.forEach((f, i) => { const r = rows[top[i]]; r.B += bytes[i]; if (state[i] !== 2) r.W = false; r.I.push({ F: f, B: bytes[i], W: state[i] === 2 ? '1' : '0' }); });
+  }
+  for (const r of rows) r.I = r.I.sort((x, y) => y.B - x.B).slice(0, 4);
+  return { closed, rows: [...rows.sort((x, y) => y.B - x.B), ...(loose ? [{ F: '', B: loose, W: true, I: [] }] : [])] };
 }
 
 interface Row { F: string; B: number; W: boolean; I: Array<{ F: string; B: number; W: string }> }
 const gb = (b: number) => (b >= 0.995 * 2 ** 30 ? `${(b / 2 ** 30).toFixed(1)} GB` : `${Math.round(b / 2 ** 20)} MB`);
 
-/** The text of the tool; null when the scan gave nothing that can be read. */
-export function folderSizesText(json: string, root: string, top: number, seconds = SCAN_SECONDS): string | null {
-  let said: { closed: number; rows: Row[] }; try { said = JSON.parse(json) as typeof said; if (!Array.isArray(said.rows)) return null; } catch { return null; }
+/** The text of the tool. */
+export function folderSizesText(said: Sizes, root: string, top: number, seconds = SCAN_SECONDS): string {
   const folders = said.rows.filter((r) => r.F); const loose = said.rows.find((r) => !r.F); const open = folders.some((r) => !r.W);
   if (!said.rows.length && said.closed) return `${root} could not be opened: it belongs to Windows or to another user. Its size is not known.`;
   const lines = folders.slice(0, top).flatMap((r, i) => [`${r.W ? '' : 'at least '}${gb(r.B)}  ${r.F}`, ...(i < 3 ? r.I.filter((x) => x.B > 50 * 2 ** 20).map((x) => `    ${x.W === '1' ? '' : 'at least '}${gb(x.B)}  ${x.F}`) : [])]);

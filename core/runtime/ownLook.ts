@@ -45,8 +45,8 @@ export class ImprovementEnd {
   /** Said when the time is up and the changed script has not run yet, instead of "no more checks". */
   get note(): string { return this.notRun ? 'TIME: run the changed script now, once, so that the finished work shows your changes; then write the final answer.' : ''; }
 }
-/** The look that only says how it ended: the third one, or any once the time is up. */
-export const isLastLook = (looksBefore: number, turnMs: number, until = IMPROVE_UNTIL_MS): boolean => looksBefore >= 2 || turnMs > until;
+/** The look that only says how it ended: the third one, or any once the time is up. A page to use gets one round: a small score page was ready and tried after 70 s and handed over after 224 (27 Dec 2026). */
+export const isLastLook = (looksBefore: number, turnMs: number, until = IMPROVE_UNTIL_MS, pageToUse = false): boolean => looksBefore >= (pageToUse ? 1 : 2) || turnMs > until;
 const PICTURE = /\.(?:png|jpe?g|webp)$/i;
 export const DRAWING = /\.svg$/i;
 const SCENE = /\.blend$/i;
