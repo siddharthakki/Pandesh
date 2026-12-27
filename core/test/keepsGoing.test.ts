@@ -1014,6 +1014,24 @@ describe('the local model goes away in the middle of a job', () => {
     run.beginShutdown();
   }, 120_000);
 
+  it('what an earlier round only read is no result of the job: a link in it that leads nowhere is not missing', async () => {
+    auto();
+    fs.writeFileSync(path.join(ws, 'guide.md'), 'See [the licence](LICENSE) and [the docs](doc/setup.md).\n');
+    let step = 0; away.now = false;
+    script = () => { step += 1; if (step === 1) return { tool: { name: 'read_file', args: { filePath: 'guide.md' } } }; if (step === 2) return { tool: { name: 'read_file', args: { filePath: 'nowhere.md' } } }; if (step === 3) return write('card.md', 'The guide names a licence.\n'); return { status: 503 }; };
+    const job = submit('Write card.md about guide.md and then done.md with the word done.');
+    await executor.execute(job.attemptId);
+    script = () => (fs.existsSync(path.join(ws, 'done.md')) ? { text: 'card.md and done.md are there.' } : write('done.md', 'done\n'));
+    executor.waitingJobsTick(waiting()[0].untilMs + 1_000);
+    await settled(executor, job.requestId);
+    expect(lastRound(job.requestId).status).toBe('completed');
+    expect(jobEnd(job.requestId)[0]).toMatchObject({ cause: 'finished' });
+    const report = chatOf(job.conversationId).find((m) => m.startsWith('**Job report**'))!;
+    expect(report).toContain('**Still open:** nothing');
+    expect(report).not.toMatch(/LICENSE|setup\.md|nowhere\.md|\$bytes/);
+    executor.beginShutdown();
+  }, 60_000);
+
   it('gives up after the last try, with one report and one notice', async () => {
     auto();
     script = awayAfter(12);
