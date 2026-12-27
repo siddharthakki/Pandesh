@@ -240,21 +240,26 @@ export interface TotalCorrection { stated: string; computed: string; items: stri
  * amount in the same currency, and corrects the stated total when it differs. It speaks only when every line of the list is
  * plainly a part of that total. One line it cannot place makes the whole list none of its business: it used to leave such a line
  * out and "corrected" right totals to wrong ones (3 of 3 in a measured run, 22 Dec 2026: revenue and unit price added up as costs).
+ * The same when the total stands under several parts: food 93, drinks 44, extras 63 and "Total: €200" became "Total: €63", the last
+ * part alone (packaged app, 27 Dec 2026). So any amount above that is in a table, a heading or a list without a total of its own, and
+ * the total is left as it is.
  */
+const HEADING = /^\s*(?:#{1,6}\s|\*\*|__)|:\s*$/;
 const plain = (line: string) => line.replace(/\*\*|__|`/g, '');
 export function checkStatedTotals(reply: string): { text: string; corrections: TotalCorrection[] } {
   const lines = reply.split('\n');
   const corrections: TotalCorrection[] = [];
   let inFence = false;
   let run: Array<{ amount: ParsedAmount }> = [];
-  let sinceRun = 0; let unclear = false;
+  let sinceRun = 0; let unclear = false; let otherParts = false;
+  const drop = () => { if (run.length || unclear) otherParts = true; run = []; unclear = false; };
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
-    if (/^\s*```/.test(line)) { inFence = !inFence; run = []; unclear = false; continue; }
-    if (inFence || /^\s*\|/.test(line)) { run = []; unclear = false; continue; }
+    if (/^\s*```/.test(line)) { inFence = !inFence; drop(); continue; }
+    if (inFence || /^\s*\|/.test(line)) { drop(); if (/\d/.test(line)) otherParts = true; continue; }
     const amounts = amountsIn(line);
     const isTotal = TOTAL_LINE.test(line) && !NOT_A_SUM.test(line);
-    if (isTotal && amounts.length === 1 && !NOT_A_PART.test(plain(line).replace(LIST_ITEM, '')) && run.length >= 2 && !unclear && sinceRun <= 2) {
+    if (isTotal && amounts.length === 1 && !NOT_A_PART.test(plain(line).replace(LIST_ITEM, '')) && run.length >= 2 && !unclear && !otherParts && sinceRun <= 2) {
       const stated = amounts[amounts.length - 1];
       const currency = run[0].amount.currency;
       if (run.every((r) => r.amount.currency === currency) && stated.currency === currency) {
@@ -272,16 +277,17 @@ export function checkStatedTotals(reply: string): { text: string; corrections: T
     }
     if (LIST_ITEM.test(line)) {
       // A list that starts after other text is a new one.
-      if (sinceRun > 0) { run = []; unclear = false; }
+      if (sinceRun > 0) drop();
       sinceRun = 0;
       const text = plain(line).replace(LIST_ITEM, '');
       if (amounts.length === 1 && !TOTAL_LINE.test(line) && !NOT_A_SUM.test(text) && !NOT_A_PART.test(text)) run.push({ amount: amounts[0] });
       else if (amounts.length || /\d/.test(text)) unclear = true;
       continue;
     }
+    if (HEADING.test(line) && amounts.length) otherParts = true;
     if ((run.length || unclear) && line.trim()) {
       sinceRun += 1;
-      if (sinceRun > 2) { run = []; unclear = false; }
+      if (sinceRun > 2) drop();
     }
   }
   if (!corrections.length) return { text: reply, corrections };

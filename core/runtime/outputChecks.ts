@@ -125,6 +125,8 @@ export function ungroundedValues(text: string, corpus: string): string[] {
   const out = new Set<string>();
   for (const m of text.matchAll(DECIMAL_OR_VERSION)) {
     const value = m[0];
+    // "29.12.–02.01." are days of a calendar, no decimals: a plan with dates was called unverified (packaged app, 27 Dec 2026).
+    if (/^(?:0?[1-9]|[12]\d|3[01])\.(?:0?[1-9]|1[0-2])(?:\.(?:19|20)\d\d)?$/.test(value) && (value.split('.').length === 3 || /^\.(?!\d)/.test(text.slice(m.index + value.length)))) continue;
     if (norm(value).some((v) => new RegExp(`(?<![\\d.])${v.replace(/\./g, '\\.')}(?![\\d])`).test(hay))) continue;
     if (roundsTo(value)) continue;
     out.add(value);
