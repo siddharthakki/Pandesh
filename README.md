@@ -159,6 +159,8 @@ Afterwards it used the rule by itself in an ordinary chat that asked in other wo
 | Daily routine | Reminders and a morning briefing |
 | Pictures and video | Local image generation with ComfyUI, and short narrated videos |
 | Voice | Speech in and out, on your PC |
+| Money, for Germany | Income tax, net pay, loans, savings plans and tax on gains, worked out to the cent with the official figures and their source; bank exports read on your PC |
+| Trading, without real money | A practice account with order costs, tax and stops, always beside the same money simply held; a trading rule tested on past prices against holding. Pandesh never places a real order |
 
 The full list is in [docs/CAPABILITIES.md](docs/CAPABILITIES.md). Recorded runs are in [docs/media](docs/media/README.md).
 
