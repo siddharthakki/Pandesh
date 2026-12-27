@@ -10,7 +10,7 @@ import { getAgentDefinition } from '../domain/agents';
 import { isItemDone, type Mission, type MissionStep, type OpenCause, type SeenFile } from '../domain/missions';
 import type { CoreDatabase } from '../db/connection';
 import type { TurnFailureCause } from './routing/failureCause';
-import type { TurnReceipt } from './turnReceipt';
+import { provenByCheck, type TurnReceipt } from './turnReceipt';
 import { checkedWords } from '../shared/receiptView';
 import { writeTextFileAtomic } from './fileWriteStyle';
 import { needsOf } from './itemNeeds';
@@ -57,7 +57,7 @@ export function closeItem(receipt: Pick<TurnReceipt, 'state' | 'dimensions'> | n
   if (acts && !acts.changed && receipt?.state !== 'VERIFIED' && (acts.orders || onlyAsksToGoOn(answer))) {
     return { status: 'failed', reason: question ? 'it needs an answer from you before it can go on; nothing was changed' : onlyAsksToGoOn(answer) ? 'it only asked whether to go on; nothing was changed' : 'it orders a change, and no tool changed anything', open: withNote(open, answer) };
   }
-  if (receipt?.state === 'VERIFIED' && !d?.correctness.notCompared && !caveats.length) return { status: 'succeeded', open: withNote(open, answer) };
+  if (provenByCheck(receipt) && !caveats.length) return { status: 'succeeded', open: withNote(open, answer) };
   if (receipt?.state === 'OUT_OF_SCOPE') open.push(`Went beyond the item: ${d!.scope.extras.slice(0, 5).map((e) => clip(e.target || e.tool, 80)).join(', ')}`);
   for (const c of d?.correctness.checks ?? []) if (c.ok && /could not be judged/.test(c.detail ?? '')) open.push(`Not checked: ${c.name.replace(/_/g, ' ')}`);
   if (d?.correctness.notCompared) open.push(`Not checked: ${d.correctness.notCompared}`);
