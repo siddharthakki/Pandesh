@@ -1,6 +1,7 @@
 import type { CoreDatabase } from '../db/connection';
 import type { ConversationRecord, ConversationMode, ConversationMessageRecord, MessageRole } from '../shared/wireTypes';
 import { withStatus, type TurnStatus } from '../shared/receiptView';
+import { REPLY_CHOICES_EVENT } from '../shared/replyChoices';
 import { CoreError } from './errors';
 import { newId, nowIso } from './ids';
 import { recordRuntimeEvent } from './runtimeEvents';
@@ -372,6 +373,9 @@ export function listMessages(db: CoreDatabase, conversationId: string, filter: L
     )) if (e.messageId) coreAuthored.add(e.messageId);
   }
   const status = statusByMessage(db, new Set(rows.filter((r) => r.role === 'assistant').map((r) => String(r.conversationId))));
+  // Answers to tap belong to the last message only: once something follows it, the question is answered or gone.
+  const last = rows[rows.length - 1];
+  const choices = last?.role === 'assistant' && rows.length < limit ? choicesOf(db, String(last.id), last.fallbackAttemptId as string | null) : [];
   return rows.map((row) => {
     let diagnostics: any = null;
     if (row.modelUsageMetadata) {
@@ -418,6 +422,14 @@ export function listMessages(db: CoreDatabase, conversationId: string, filter: L
       model: resolvedModel,
       provider: resolvedProvider,
       diagnostics,
+      ...(row === last && choices.length ? { choices } : {}),
     };
   });
+}
+
+function choicesOf(db: CoreDatabase, messageId: string, attemptId: string | null): string[] {
+  if (!attemptId) return [];
+  const row = db.get<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE domain = 'attempt' AND entityId = ? AND eventType = ? ORDER BY sequence DESC LIMIT 1", [attemptId, REPLY_CHOICES_EVENT]);
+  if (!row) return [];
+  try { const m = JSON.parse(row.metadata) as { messageId?: string; choices?: unknown }; return m.messageId === messageId && Array.isArray(m.choices) ? m.choices.map(String) : []; } catch { return []; }
 }

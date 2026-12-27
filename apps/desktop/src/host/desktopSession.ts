@@ -4856,6 +4856,7 @@ export class DesktopSession {
           model: message.model ?? null,
           provider: message.provider ?? null,
           diagnostics: (message.diagnostics as any) ?? null,
+          ...(message.choices?.length ? { choices: message.choices } : {}),
           attachments: ((attachmentsByMessage as Record<string, Array<{ id: string; originalName: string; kind: string; byteSize: number; deletedAt: string | null }>>)[message.id] ?? [])
             .filter((a) => !a.deletedAt)
             .map((a) => ({ id: a.id, name: a.originalName, kind: a.kind as 'text' | 'image' | 'document' | 'audio', byteSize: a.byteSize })),
@@ -7220,7 +7221,7 @@ export class DesktopSession {
     });
   }
 
-  async getActiveConversationMessages(): Promise<Array<{ id: string; role: string; content: string; createdAt: string; model?: string }>> {
+  async getActiveConversationMessages(): Promise<Array<{ id: string; role: string; content: string; createdAt: string; model?: string; choices?: string[] }>> {
     const convId = this.selectedConversationId ?? this.voiceConversationId;
     if (!convId) return [];
     try {
@@ -7232,6 +7233,7 @@ export class DesktopSession {
         content: m.content,
         createdAt: m.createdAt,
         model: m.model,
+        ...(m.choices?.length ? { choices: m.choices } : {}),
       }));
     } catch {
       return [];

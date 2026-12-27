@@ -60,6 +60,7 @@ const OWN_OUTPUT_TOOLS = /^(?:write_file|propose_file_change|propose_text_edit|u
 /** Wall-clock budget for one OpenCode delegation (Core then verifies whatever it changed). */
 const OPENCODE_BUDGET_MS = 6 * 60_000;
 import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
+import { REPLY_CHOICES_EVENT, takeChoices } from '../shared/replyChoices';
 import { carriedWork, goesOnNote, isJobRound, roundProgress, waitsForModel } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
@@ -7923,6 +7924,7 @@ ${availableToolNames.has('search_second_brain') ? `- When the user refers back t
     const taskRecordsPromptSection = availableToolNames.has('update_task_outcome') ? `10. TASK RECORDS:
 - For a request that means doing something (not just answering), call 'update_task_outcome' early with what would make it successful, and again when the state changes: 'satisfied' only with evidence (a tool that reported success, a file that exists, an approval you were given), never because you are about to say it is done; 'blocked' with what blocks it; 'partial' with the next action.
 - When you cannot do what was asked, your reply says why in one sentence and then offers ONE concrete thing the person can do or tell you so the work can go on.
+- When your reply ends with a question that has two to four likely answers, add them as the very last line, each in a few words and in the language of the reply: >> first answer | second answer. The person gets them as buttons; never mention that line, and never add a question only to use it.
 ${availableToolNames.has('update_plan') ? `- 3 or more distinct steps: call 'update_plan' FIRST with the whole plan, then with advance:true as each step finishes. Not for a quick answer.
 - End a multi-step task with a short recap: what is now done (with the proof: the file, the result), then what is NOT done or not verified. At most one question, and only when the next move is the person's decision.
 ` : ''}` : '';
@@ -9108,7 +9110,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (signal?.aborted) return settleCancelled();
 
     // Extract assistant response
-    const lastAssistantTextFrom = (floorIndex: number): string => {
+    /** The answers to tap that the last text of the model offered with its question. */
+    let offered: { text: string; choices: string[] } = { text: '', choices: [] };
+    const lastAssistantTextFrom = (floorIndex: number): string => (offered = takeChoices(writtenTextFrom(floorIndex))).text;
+    const writtenTextFrom = (floorIndex: number): string => {
       const messages = agent.state.messages;
       let lastToolIndex = -1;
       for (let i = floorIndex; i < messages.length; i++) {
@@ -10853,6 +10858,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
             });
             // The verdict lands in the same transaction as the reply: never a reply without its receipt.
             if (receipt) saveTurnReceipt(db, receipt, assistantMessageRecord?.id ?? null);
+            // Buttons only under a reply that still is that question: not under one Core has put something else in place of.
+            if (offered.choices.length && assistantMessageRecord?.id && finalReply.includes(offered.text.slice(-60).trim())) recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: REPLY_CHOICES_EVENT, actor, metadata: { messageId: assistantMessageRecord.id, choices: offered.choices } });
           });
         });
       } catch (err) {

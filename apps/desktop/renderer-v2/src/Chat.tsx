@@ -5,6 +5,7 @@ import { followsSelection, type ChatWorkspace } from './chatWorkspace';
 import { MissionDock } from './Missions';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
 import { retrySummary, showsReceipt } from './receiptModel';
+import { withoutChoicesLine } from '../../../../core/shared/replyChoices';
 import { Folded, ResultLine } from './ResultLine';
 import { endedView, languageOf, missionResultView, resultSpoken, resultView, splitReply, type NextStep, type ResultReceipt } from './resultModel';
 import { RehearsalPane } from './RehearsalPane';
@@ -838,6 +839,11 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                         )}
                       </div>
                       {resultCard(m)}
+                      {m.id === lastAssistantId && m.choices?.length && !snapshot?.running && !pendingUser ? (
+                        <div className="reply-choices" role="group" aria-label="Answers to choose from">
+                          {m.choices.map((c) => <button key={c} type="button" className="btn small" disabled={busy} onClick={() => void send(c)}>{c}</button>)}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                     )}
@@ -861,7 +867,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
               {(runningHere || settling) && live.text && (
                 <div className="msg-assistant">
                   <Mark />
-                  <div className="content"><p className="text">{live.text}</p></div>
+                  <div className="content"><p className="text">{withoutChoicesLine(live.text)}</p></div>
                 </div>
               )}
               {ended && !endedSaid && <div role="status"><ResultLine view={ended.view} lang={lang} raw={ended.raw} /></div>}

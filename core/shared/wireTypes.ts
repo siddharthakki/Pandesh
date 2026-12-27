@@ -325,6 +325,8 @@ export interface ConversationMessageRecord {
   model?: string | null;
   provider?: string | null;
   diagnostics?: RequestDiagnosticsRecord | null;
+  /** Only on the last message of a chat: likely answers to the question it ends with. A tap sends the words as the person's message. */
+  choices?: string[];
 }
 
 export interface WorkspaceConversationIndexEntry {
