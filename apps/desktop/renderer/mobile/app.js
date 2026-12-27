@@ -62,6 +62,8 @@
     corrected_queued: 'Corrected: your queued request now says this.',
     corrected_restarted: 'Corrected: it restarted with your correction.',
     corrected_steered: 'Corrected: the running task has your correction.',
+    card_declined: 'Declined. That step is not done.',
+    card_waits: 'One step waits for you: press the button on its card to allow it.',
   };
 
   var S = {
@@ -444,10 +446,11 @@
       if (!m || !m.id || (m.role !== 'user' && m.role !== 'assistant') || isMarker(m.content)) return;
       seen.add(m.id);
       var rec = msgEls.get(m.id);
-      if (!rec || rec.content !== m.content) {
+      var key = m.content + (m.choices ? '\n>> ' + m.choices.join(' | ') : '');
+      if (!rec || rec.content !== key) {
         var fresh = messageEl(m);
         if (rec) rec.el.replaceWith(fresh);
-        rec = { el: fresh, content: m.content };
+        rec = { el: fresh, content: key };
         msgEls.set(m.id, rec);
       }
       var expected = prev ? prev.nextSibling : list.firstChild;
@@ -478,7 +481,13 @@
     body.append(markdown(m.content));
     var speakBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Read this reply aloud', onclick: function () { speak(m.content, true); } }, icon('speaker'));
     var meta = h('div', { class: 'meta' }, h('span', { text: 'Pandesh' }), h('span', { text: timeLabel(m.createdAt) }), speakBtn);
-    return h('div', { class: 'msg msg-assistant' }, body, meta);
+    var el = h('div', { class: 'msg msg-assistant' }, body, meta);
+    if (m.choices && m.choices.length) {
+      var row = h('div', { class: 'choices', role: 'group', 'aria-label': 'Answers to choose from' });
+      m.choices.forEach(function (c) { row.append(h('button', { type: 'button', class: 'choice', text: c, onclick: function () { row.remove(); sendText(c); } })); });
+      el.append(row);
+    }
+    return el;
   }
 
   function inline(nodes, parent) {
@@ -570,7 +579,7 @@
     S.streams.forEach(function (s) {
       if (!s.text) return;
       var body = h('div', { class: 'md' });
-      body.append(markdown((s.late ? '… ' : '') + s.text));
+      body.append(markdown((s.late ? '… ' : '') + s.text.replace(/\n[ \t]*>>?[^\n]*$/, '')));
       if (!s.done) {
         // The caret follows the last words, inside the paragraph or list item they are in.
         var caret = h('span', { class: 'caret', 'aria-hidden': 'true' });

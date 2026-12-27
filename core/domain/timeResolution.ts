@@ -134,6 +134,17 @@ function resolvedAt(ms: number, timeZone: string, basis: string): ResolvedTime {
 
 const FIXED_DAYS: Record<string, string> = { 'new years day': '1 january', 'new year': '1 january', 'new years eve': '31 december', 'christmas eve': '24 december', christmas: '25 december', 'christmas day': '25 december' };
 
+/** The everyday German words for days and times; a model that speaks German with the person asks in German too ("Donnerstag 31.12.2026", 27 Dec 2026). */
+const GERMAN: ReadonlyArray<[RegExp, string]> = [
+  [/(?<!\p{L})übermorgen(?!\p{L})/gu, 'day after tomorrow'], [/(?<!\p{L})vorgestern(?!\p{L})/gu, 'day before yesterday'], [/(?<!\p{L})heute morgen(?!\p{L})/gu, 'this morning'], [/(?<!\p{L})heute(?!\p{L})/gu, 'today'], [/(?<!\p{L})gestern(?!\p{L})/gu, 'yesterday'],
+  [/(?<!\p{L})morgen(?!\p{L})/gu, 'tomorrow'], [/(?<!\p{L})jetzt(?!\p{L})/gu, 'now'],
+  ...(['sonntag', 'montag', 'dienstag', 'mittwoch', 'donnerstag', 'freitag', 'samstag'] as const).map((d, i): [RegExp, string] => [new RegExp(`(?<!\\p{L})${d}(?!\\p{L})`, 'gu'), WEEKDAYS[i]]), [/(?<!\p{L})sonnabend(?!\p{L})/gu, 'saturday'],
+  [/(?<!\p{L})nächste[nrms]?(?!\p{L})/gu, 'next'], [/(?<!\p{L})(?:letzte|vorige)[nrms]?(?!\p{L})/gu, 'last'], [/(?<![\p{L}]|\d\s?)(?:am|den|der)(?!\p{L})(?=\s+(?:\d|(?:sun|mon|tues|wednes|thurs|fri|satur)day))/gu, 'on'],
+  [/(?<!\p{L})(?:tagen|tage)(?!\p{L})/gu, 'days'], [/(?<!\p{L})tag(?!\p{L})/gu, 'day'], [/(?<!\p{L})wochen(?!\p{L})/gu, 'weeks'], [/(?<!\p{L})woche(?!\p{L})/gu, 'week'], [/(?<!\p{L})monaten?(?!\p{L})/gu, 'months'], [/(?<!\p{L})stunden(?!\p{L})/gu, 'hours'], [/(?<!\p{L})stunde(?!\p{L})/gu, 'hour'], [/(?<!\p{L})minuten(?!\p{L})/gu, 'minutes'],
+  [/\b(\d{1,2})[:.](\d{2})\s*uhr(?!\p{L})/gu, '$1:$2'], [/\b(\d{1,2})\s*uhr(?!\p{L})/gu, '$1:00'], [/(?<!\p{L})um(?=\s+\d)/gu, 'at'],
+];
+const inEnglish = (text: string): string => GERMAN.reduce((t, [from, to]) => t.replace(from, to), text);
+
 /**
  * Resolve a natural relative date/time expression against `nowMs` in `timeZone`.
  * Returns an error string for anything it cannot resolve unambiguously, so the
@@ -142,7 +153,7 @@ const FIXED_DAYS: Record<string, string> = { 'new years day': '1 january', 'new 
  */
 export function resolveTimeExpression(expression: string, nowMs: number, timeZone: string): ResolvedTime | { error: string } {
   if (!isValidTimeZone(timeZone)) return { error: `unknown time zone '${timeZone}'` };
-  const text = expression.toLowerCase().replace(/[’']/g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim();
+  const text = inEnglish(expression.toLowerCase().replace(/[’']/g, '').replace(/,/g, ' ').replace(/\s+/g, ' ').trim());
   const again = (e: string, zone = timeZone) => resolveTimeExpression(e, nowMs, zone);
   const because = (r: ResolvedTime | { error: string }, how: string) => ('error' in r ? r : { ...r, basis: `${how}; ${r.basis}` });
 
@@ -244,7 +255,7 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
 /** A plain day, clock time or both. */
 function resolvePlainTime(expression: string, nowMs: number, timeZone: string): ResolvedTime | { error: string } {
   if (!isValidTimeZone(timeZone)) return { error: `unknown time zone '${timeZone}'` };
-  const raw = expression.toLowerCase().replace(/[,]/g, ' ').replace(/\s+/g, ' ').trim();
+  const raw = inEnglish(expression.toLowerCase().replace(/[,]/g, ' ').replace(/\s+/g, ' ').trim());
   if (!raw) return { error: 'empty expression' };
   const now = zonedParts(nowMs, timeZone);
   const today = `${pad(now.year, 4)}-${pad(now.month)}-${pad(now.day)}`;

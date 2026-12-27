@@ -53,7 +53,7 @@ import {
 } from './googleOAuthClientStore';
 import { classifyGoogleError } from './googleErrorGuide';
 import { GOOGLE_CALENDAR_SCOPE, GMAIL_MODIFY_SCOPE, googleServicesOf, type GoogleService } from './gmailOAuth';
-import { routeSendWhileRunning } from './composerRouting';
+import { routeSendWhileRunning, wordForCard } from './composerRouting';
 import { AttachmentStaging, type StagedAttachmentView } from './desktopAttachments';
 import { chooseVisionModel, fetchOllamaVisionModels, visionSelectionEvidence } from './desktopVision';
 import { readSelectedModel, writeSelectedModel } from './desktopModelSelection';
@@ -3575,6 +3575,11 @@ export class DesktopSession {
       await this.cancel();
       return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'stopped' };
     }
+    const openCard = this.pending?.envelope.approvalId; const word = openCard ? wordForCard(text) : null;
+    if (openCard && word) {
+      if (word === 'no') await this.resolveAssistantApproval(openCard, 'rejected');
+      return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: word === 'no' ? 'card_declined' : 'card_waits' };
+    }
     // An identical resend (double-click, repeated Enter) must not start or queue a second expensive job.
     const norm = (s: string) => s.replace(/\s+/g, ' ').trim().toLowerCase();
     const waiting = [...(this.commandQueue.confirming ? [this.commandQueue.confirming] : []), ...this.commandQueue.waiting];
@@ -4856,6 +4861,7 @@ export class DesktopSession {
           model: message.model ?? null,
           provider: message.provider ?? null,
           diagnostics: (message.diagnostics as any) ?? null,
+          ...(message.choices?.length ? { choices: message.choices } : {}),
           attachments: ((attachmentsByMessage as Record<string, Array<{ id: string; originalName: string; kind: string; byteSize: number; deletedAt: string | null }>>)[message.id] ?? [])
             .filter((a) => !a.deletedAt)
             .map((a) => ({ id: a.id, name: a.originalName, kind: a.kind as 'text' | 'image' | 'document' | 'audio', byteSize: a.byteSize })),
@@ -7220,7 +7226,7 @@ export class DesktopSession {
     });
   }
 
-  async getActiveConversationMessages(): Promise<Array<{ id: string; role: string; content: string; createdAt: string; model?: string }>> {
+  async getActiveConversationMessages(): Promise<Array<{ id: string; role: string; content: string; createdAt: string; model?: string; choices?: string[] }>> {
     const convId = this.selectedConversationId ?? this.voiceConversationId;
     if (!convId) return [];
     try {
@@ -7232,6 +7238,7 @@ export class DesktopSession {
         content: m.content,
         createdAt: m.createdAt,
         model: m.model,
+        ...(m.choices?.length ? { choices: m.choices } : {}),
       }));
     } catch {
       return [];

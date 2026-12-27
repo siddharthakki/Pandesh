@@ -1387,7 +1387,7 @@ export interface DesktopSubmitResult {
   attemptId: string;
   model: string;
   /** Set when the send arrived while work was running: 'stopped' = Stop wording cancelled it, 'queued' = persisted behind it. */
-  routed?: 'stopped' | 'queued' | 'duplicate' | 'steered' | 'side_question' | 'corrected_queued' | 'corrected_restarted' | 'corrected_steered';
+  routed?: 'stopped' | 'queued' | 'duplicate' | 'steered' | 'side_question' | 'corrected_queued' | 'corrected_restarted' | 'corrected_steered' | 'card_declined' | 'card_waits';
   commandId?: string;
 }
 

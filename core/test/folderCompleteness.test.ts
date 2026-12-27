@@ -155,3 +155,20 @@ describe('what was read only in part', () => {
     expect(partsUnread(l.partlyRead())).toBe('read only in part: 1.md (5 of 100 lines), 2.md (20 of 100 lines), 3.md (40 of 100 lines) and 1 more');
   });
 });
+
+describe('a folder the request names (27 December 2026)', () => {
+  it('only the documents of that folder are asked for', async () => {
+    const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+    const { namedSubfolder, FolderReadLedger: Ledger } = await import('../runtime/folderCompleteness');
+    const ws = mkdtempSync(join(tmpdir(), 'pandesh-named-')); try {
+      mkdirSync(join(ws, 'power')); mkdirSync(join(ws, 'Holiday 2026'.split(' ')[0]));
+      expect(namedSubfolder('In the folder power are two offers. Which one is cheaper?', ws)).toBe(join(ws, 'power'));
+      expect(namedSubfolder('Compare the offers in the power folder.', ws)).toBe(join(ws, 'power'));
+      expect(namedSubfolder('Welches Angebot im Ordner power ist billiger?', ws)).toBe(join(ws, 'power'));
+      for (const none of ['Which file in this folder is the cheapest offer?', 'Compare all offers in my folder and tell me', 'In the folder power and the folder Holiday are offers.']) expect(namedSubfolder(none, ws)).toBeNull();
+      const l = new Ledger('In the folder power are two offers', join(ws, 'power'));
+      l.noteListed(ws, [{ name: 'letter.docx', isDirectory: false }, { name: 'notes.txt', isDirectory: false }]); l.noteListed(join(ws, 'power'), [{ name: 'a.txt', isDirectory: false }]);
+      expect(l.unread()).toEqual([join(ws, 'power', 'a.txt')]);
+    } finally { rmSync(ws, { recursive: true, force: true }); }
+  });
+});

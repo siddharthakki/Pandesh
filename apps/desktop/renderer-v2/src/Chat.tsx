@@ -5,6 +5,7 @@ import { followsSelection, type ChatWorkspace } from './chatWorkspace';
 import { MissionDock } from './Missions';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
 import { retrySummary, showsReceipt } from './receiptModel';
+import { withoutChoicesLine } from '../../../../core/shared/replyChoices';
 import { Folded, ResultLine } from './ResultLine';
 import { endedView, languageOf, missionResultView, resultSpoken, resultView, splitReply, type NextStep, type ResultReceipt } from './resultModel';
 import { RehearsalPane } from './RehearsalPane';
@@ -87,6 +88,8 @@ const ROUTED: Record<string, string> = {
   corrected_queued: 'Corrected — your queued request now says what you just asked for.',
   corrected_restarted: 'Corrected — it had not answered yet, so it restarted on your correction.',
   corrected_steered: 'Corrected — the running task has your correction.',
+  card_declined: 'Declined. That step is not done.',
+  card_waits: 'One step waits for you: press the button on its card to allow it.',
 };
 
 const AGENT_NAMES: Record<string, string> = { personal: 'Personal', coding: 'Coding', research: 'Research', operations: 'Operations', voice: 'Voice' };
@@ -838,6 +841,11 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
                         )}
                       </div>
                       {resultCard(m)}
+                      {m.id === lastAssistantId && m.choices?.length && !snapshot?.running && !pendingUser ? (
+                        <div className="reply-choices" role="group" aria-label="Answers to choose from">
+                          {m.choices.map((c) => <button key={c} type="button" className="btn small" disabled={busy} onClick={() => { const draft = text; void send(c).then(() => { if (draft.trim()) setText((cur) => cur || draft); }); }}>{c}</button>)}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                     )}
@@ -861,7 +869,7 @@ export function Chat({ snapshot, snapshotError, refresh, narrow, openConversatio
               {(runningHere || settling) && live.text && (
                 <div className="msg-assistant">
                   <Mark />
-                  <div className="content"><p className="text">{live.text}</p></div>
+                  <div className="content"><p className="text">{withoutChoicesLine(live.text)}</p></div>
                 </div>
               )}
               {ended && !endedSaid && <div role="status"><ResultLine view={ended.view} lang={lang} raw={ended.raw} /></div>}

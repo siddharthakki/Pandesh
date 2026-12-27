@@ -450,6 +450,28 @@ export function listApprovalsForAttempt(db: CoreDatabase, attemptId: string): Ap
   return rows.map(rowToApproval);
 }
 
+/**
+ * The person wrote "no, put it in the other folder" while a card stood open: those words are the answer. The cards of that task are replaced by
+ * them, so nothing of what they show is done, the task hears the words at once, and no card waits for a click that has become meaningless.
+ * It never approves anything; a decision that was recorded in the same moment stands.
+ */
+export function replaceCardsByWords(db: CoreDatabase, attemptId: string, conversationId: string | null | undefined, input: { actor: string; clientId?: string | null }): string[] {
+  return db.transaction(() => {
+    const open = db.all<{ id: string; revision: number }>(
+      `SELECT p.id, p.revision FROM approvals p JOIN attempts a ON a.id = p.attemptId JOIN requests r ON r.id = a.requestId
+        WHERE p.status = 'pending' AND (a.id = ? OR a.parentAttemptId = ? OR (r.routeReason = 'm38_capability_dispatch' AND r.correlationId = ?))`,
+      [attemptId, attemptId, conversationId ?? '']);
+    const closed: string[] = [];
+    for (const card of open) {
+      const done = db.run("UPDATE approvals SET status = 'superseded', resolvedAt = ?, revision = ? WHERE id = ? AND status = 'pending'", [nowIso(), card.revision + 1, card.id]);
+      if (Number(done.changes) !== 1) continue;
+      recordRuntimeEvent(db, { domain: 'approval', entityId: card.id, eventType: 'approval_superseded', actor: input.actor, clientId: input.clientId, metadata: { reason: 'the person wrote what to do instead' }, resultingRevision: card.revision + 1 });
+      closed.push(card.id);
+    }
+    return closed;
+  });
+}
+
 export function listPendingApprovals(db: CoreDatabase): ApprovalRecord[] {
   const rows = db.all<Record<string, unknown>>(`SELECT * FROM approvals WHERE status = 'pending' ORDER BY requestedAt ASC`);
   return rows.map(rowToApproval);

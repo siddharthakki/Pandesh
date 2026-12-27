@@ -417,7 +417,7 @@ try {
     foreach ($op in $job.operations) {
       if ($op.op -eq 'set_paragraph') {
         $hit = Find-Para $op
-        if ($null -eq $hit) { throw "no paragraph fits $($op | ConvertTo-Json -Compress)" }
+        if ($null -eq $hit) { $seen = @($doc.Paragraphs | Where-Object { (Clean $_.Range.Text) -ne '' }).Count; throw "no paragraph fits $($op | ConvertTo-Json -Compress) (Word shows $seen paragraph(s) with text$(if ($seen -eq 0) { ': it could not read this file here, so change it with create_office_document' }))" }
         $p = $hit[0]; $info = $hit[1]
         $r = $p.Range; [void]$r.MoveEnd(1, -1); $r.Text = [string]$op.text
         $res.steps += "COM: paragraph $($info.index) ($($info.style)) '$($info.text)' -> '$($op.text)'"

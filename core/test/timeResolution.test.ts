@@ -86,3 +86,11 @@ describe('resolveTimeExpression', () => {
     expect(() => localWallTimeToIso('2026-10-20', '25:00', LA)).toThrow();
   });
 });
+
+describe('German words for days and times (27 December 2026)', () => {
+  const NOW = Date.parse('2026-12-27T12:00:00Z'); const at = (e: string) => { const r = resolveTimeExpression(e, NOW, 'Europe/Berlin'); return 'error' in r ? r.error : `${r.date}${r.time ? ` ${r.time}` : ''} ${r.weekday}`; };
+  it.each([
+    ['Donnerstag 31.12.2026', '2026-12-31 thursday'], ['Donnerstag, 14.01.2027', '2027-01-14 thursday'], ['am 14.01.2027', '2027-01-14 thursday'], ['morgen', '2026-12-28 monday'],
+    ['morgen um 9:30 Uhr', '2026-12-28 09:30 monday'], ['heute + 3 Wochen', '2027-01-17 sunday'], ['nächsten Freitag', at('next friday')], ['9:00 am 28 December 2026', at('28 December 2026 9:00')],
+  ])('%s', (e, wanted) => expect(at(e)).toBe(wanted));
+});

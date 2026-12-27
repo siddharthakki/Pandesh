@@ -283,6 +283,25 @@ export function withoutRepeatedEnd(text: string, find: string, replace: string):
 }
 
 /** The tries in order. The first one that finds any place decides: one place is an edit, more than one is ambiguous. */
+const NUMBERED = /^\s*(\d{1,6})[.:]\s?/;
+/**
+ * read_file shows "3: ask Nora about the boat", and the edit asked for "3. ask Nora about the boat" (packaged app, 27 Dec 2026). The numbers are
+ * taken off only when every line has one, they count up by one, and those very lines of the file hold this text.
+ */
+export function withoutLineNumbers(fileLines: readonly string[], find: string): string | null {
+  const wanted = find.replace(/\r\n/g, '\n').replace(/\n+$/, '').split('\n');
+  const first = Number(NUMBERED.exec(wanted[0])?.[1] ?? 0);
+  if (!first || !wanted.every((l, i) => Number(NUMBERED.exec(l)?.[1] ?? -1) === first + i)) return null;
+  const bare = wanted.map((l) => l.replace(NUMBERED, ''));
+  return bare.some((l) => l.trim()) && bare.every((l, i) => (fileLines[first - 1 + i] ?? '\0').trim() === l.trim()) ? bare.join('\n') : null;
+}
+const withoutNumbers = (t: string): string => (t.split(/\r?\n/).every((l) => !l.trim() || NUMBERED.test(l)) ? t.replace(new RegExp(NUMBERED.source, 'gm'), '') : t);
+function forgivingOrExact(text: string, find: string, replace: string): ForgivingResult {
+  const at = text.indexOf(find);
+  if (at >= 0) return text.indexOf(find, at + 1) >= 0 ? { kind: 'ambiguous', count: 2 } : { kind: 'found', matched: 'line_ends', content: text.slice(0, at) + replace + text.slice(at + find.length) };
+  return forgivingAnchoredEdit(text, find, replace);
+}
+
 export function forgivingAnchoredEdit(text: string, find: string, replace: string): ForgivingResult {
   const lines = linesOf(text);
   const tries: Array<[AnchorMatchKind, () => Tried]> = [
@@ -300,6 +319,11 @@ export function forgivingAnchoredEdit(text: string, find: string, replace: strin
       const [r] = found;
       return { kind: 'found', matched, content: text.slice(0, r.start) + r.text + text.slice(r.end) };
     }
+  }
+  const bare = withoutLineNumbers(lines.map((l) => l.body), find);
+  if (bare !== null) {
+    const r = forgivingOrExact(text, bare, withoutNumbers(replace));
+    if (r.kind !== 'none') return r;
   }
   const plain = withoutStrayTagEnds(find);
   if (plain === find) return { kind: 'none' };
