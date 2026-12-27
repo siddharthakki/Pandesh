@@ -22,6 +22,7 @@ import { findPlaces } from './findPlace';
 import { whereNow } from './whereabouts';
 import { moneyTool } from './moneyTool';
 import { readByProgram } from './readByProgram';
+import { withoutRepeatedOffer } from './repeatedOffer';
 import { PRACTICE_ORDERS, practiceAccountTool } from './practiceAccountTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
@@ -10715,6 +10716,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       if (note) { coreNotes.push(note); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'amounts_without_source', { count: missing.length }, actor); }
     }
     if (toolCallsRecorded.length === 0 && finalReply && !signal?.aborted && INVENTED_TOOL_ERROR.test(finalReply)) coreNotes.push('**Checked by Pandesh:** no tool was called in this turn, so there was no tool error; nothing was attempted and nothing was saved.');
+
+    // Not after a "yes": there the same words are the question how to go on.
+    if (finalReply && !signal?.aborted && !/^\s*(?:yes|yep|yeah|sure|ok(?:ay)?|please do|do it|go ahead|ja|jo|gern\p{L}*|klar|mach)(?!\p{L})/iu.test(ctx.currentMessage ?? requestText)) {
+      const kept = withoutRepeatedOffer(finalReply, listMessages(db, conversationId).filter((m) => m.role === 'assistant').slice(-4).map((m) => String(m.content ?? '')));
+      if (kept !== finalReply) { finalReply = kept; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'repeated_offer_left_out', {}, actor); }
+    }
 
     // What actually happened, decided from the tool ledger rather than from
     // the model's own sentence. A turn that said "done" without a tool
