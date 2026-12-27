@@ -145,11 +145,11 @@ export function dimPicture(file: string): string | null {
  * "It does not show any mechanism for saving; there are no checkboxes" was said of an empty to-do page that saved and ticked, both tried in a browser a
  * moment before (27 Dec 2026). A still picture of a page to use shows how it opens. What it does is tried, not looked at.
  */
-export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it${isPageToUse(order, file) ? ', as it opens, before anybody has used it. Lists are still empty then, and what it does (saving, ticking off, buttons) cannot be seen; that was tried separately. Judge only how it looks' : ''}. What is wrong?`;
+export const lookQuestion = (order: string, file: string): string => `The order:\n<<<\n${order.trim().slice(0, 2_500)}\n>>>\n\nThe picture shows ${path.basename(file)}, made for it${isPageToUse(order, file) ? '. It is a page to use: it may be empty or hold a few entries of a trial, and what it does (saving, ticking off, buttons) was tried separately. Judge only how it is laid out' : ''}. What is wrong?`;
 export const isPageToUse = (order: string, file: string): boolean => /\.html?$/i.test(file) && !isDrawn(order);
-/** Something that is said not to be there, on a page that has not been used yet. */
-const NOT_THERE = /\b(?:no|not|without|missing|lacks?|absen\w+|nothing|empty|only)\b|n['’]t\b/i;
-export const seenOnAPageToUse = (faults: readonly string[]): string[] => faults.filter((f) => !NOT_THERE.test(f.replace(/\s*->.*$/, '')));
+/** What a picture can show of such a page: how it is laid out. "There are no checkboxes", "it shows 450 ml though nobody has drunk" are about its state. */
+const LAID_OUT = /\b(?:overlap\w*|on top of each other|cut (?:off|short)|cropped|outside|runs? (?:out|over|off)|spills?|overflow\w*|cover(?:s|ed|ing)|unreadable|illegible|hard to read|too (?:small|tiny|large|big|narrow|wide|close|dark|bright|pale|light)|contrast|misaligned|crooked|squashed|stretched|blurr\w+|garbled|broken (?:image|picture|layout))\b/i;
+export const seenOnAPageToUse = (faults: readonly string[]): string[] => faults.filter((f) => LAID_OUT.test(f.replace(/\s*->.*$/, '')));
 
 /** The maker sees the work itself, not only what is said about it: at most two pictures, none too large to send. */
 export const picturesToShow = (looks: readonly Look[]): string[] => looks.flatMap((l) => (l.sheets?.length ? l.sheets : [l.picture])).filter((f) => { try { return PICTURE.test(f) && fs.statSync(f).size <= 4 * 1024 * 1024; } catch { return false; } }).slice(0, 2);

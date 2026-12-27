@@ -123,8 +123,8 @@ describe('Pandesh looks at its own work', () => {
   it('a page to use is judged by its looks: what it does was tried, and it is empty before anybody used it', () => {
     const todo = 'todo-app.html loses everything when I close it. And I want to tick things off.';
     expect([isPageToUse(todo, 'todo-app.html'), isPageToUse(todo, 'plan.png'), isPageToUse('Draw a rocket in space as rocket.html', 'rocket.html')]).toEqual([true, false, false]);
-    expect(lookQuestion(todo, 'x/todo-app.html')).toMatch(/before anybody has used it/); expect(lookQuestion('Draw a cat', 'cat.png')).not.toMatch(/before anybody/);
-    expect(seenOnAPageToUse(['The app does not show any mechanism for persistence', 'There are no checkboxes visible next to the task area', 'The button overlaps the text field -> move it down', 'The heading is cut off at the right edge'])).toEqual(['The button overlaps the text field -> move it down', 'The heading is cut off at the right edge']);
+    expect(lookQuestion(todo, 'x/todo-app.html')).toMatch(/page to use.*Judge only how it is laid out/); expect(lookQuestion('Draw a cat', 'cat.png')).not.toMatch(/page to use/);
+    expect(seenOnAPageToUse(['The app does not show any mechanism for persistence', 'There are no checkboxes visible next to the task area', 'The progress bar shows 450 ml consumed even though the page is supposed to be in its initial state', 'The button overlaps the text field -> move it down', 'The heading is cut off at the right edge'])).toEqual(['The button overlaps the text field -> move it down', 'The heading is cut off at the right edge']);
   });
   it('reads lists, not prose', () => { expect(faultsIn('GOOD')).toEqual([]); expect(faultsIn('The picture is nice overall.')).toEqual([]); expect(faultsIn('1. The door floats beside the wall')).toEqual(['The door floats beside the wall']); });
 });
