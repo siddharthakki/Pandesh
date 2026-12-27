@@ -38,6 +38,8 @@ export function readings(raw: string): number[] {
 }
 /** Said to be a guess by the answer itself. */
 const ESTIMATE = /(?:~|≈|\b(?:about|around|roughly|approx(?:\.|imately)?|circa|ca\.?|etwa|rund|ungefähr|estimated?|geschätzt|up to|bis zu|say))[\s*_:]*$/i;
+/** "gut 11.000 €" for 53,200 less 42,000: rounded by its own words. It counts when something read, or a plain step from it, lies within five percent. */
+const ROUNDED = /(?:\b(?:gut|knapp|fast|mehr als|weniger als|just (?:under|over)|nearly|almost|a good|well over|more than|less than|over|under)|(?<!\p{L})über)[\s*_:]*$/iu;
 const cents = (n: number) => Math.round(n * 100);
 const MAX_FOR_PAIRS = 120;
 
@@ -71,7 +73,9 @@ export function amountsWithoutSource(answer: string, given: { tools: string; oth
     const values = readings(a.numberText);
     const isWhole = !/[.,]\d{1,2}$/.test(a.numberText.trim());
     const ok = values.some((v) => v === 0 || known.has(cents(v)) || steps.has(cents(v)) || (isWhole && whole.has(v)) || isSumOf(said, v, isWhole) || (isWhole && [...steps].some((s) => Math.round(s / 100) === v)));
-    if (!ok && !ESTIMATE.test(text.slice(Math.max(0, a.index - 24), a.index))) out.push(a.raw.trim());
+    const before = text.slice(Math.max(0, a.index - 24), a.index); const near = (c: number) => values.some((v) => v >= 10 && Math.abs(c - cents(v)) <= cents(v) * 0.05);
+    const rounded = !ok && isWhole && ROUNDED.test(before) && ([...known].some(near) || [...steps].some(near) || said.some((x) => near(cents(x)) || said.some((y) => near(cents(Math.abs(x - y))))));
+    if (!ok && !rounded && !ESTIMATE.test(before)) out.push(a.raw.trim());
     said.push(...values.slice(0, 1));
   }
   return [...new Set(out)];
@@ -118,10 +122,13 @@ export function betterAnswer(before: string, after: string, missingBefore: reado
   const kept = new Set(amountsIn(after).flatMap((a) => readings(a.numberText)).map(cents));
   return amountsIn(before).every((a) => missingBefore.includes(a.raw.trim()) || readings(a.numberText).some((n) => kept.has(cents(n))));
 }
+/** The language of a whole answer, by its small words: one name with an umlaut makes no German text. */
+export const saidInGerman = (text: string): boolean => (text.match(/(?<!\p{L})(?:der|die|das|den|dem|und|ist|sind|nicht|mit|für|auf|ein|eine|ich|du|sie|bei|zu|im)(?!\p{L})/giu) ?? []).length > (text.match(/\b(?:the|and|is|are|not|with|for|on|a|an|i|you|they|at|to|of|it)\b/gi) ?? []).length;
 /** The line for the person, or null. */
-export function amountsNote(missing: readonly string[]): string | null {
+export function amountsNote(missing: readonly string[], german = false): string | null {
   if (!missing.length) return null;
   const one = missing.length === 1;
+  if (german) return `**Checked by Pandesh — amounts:** ${missing.slice(0, 6).join(', ')}${missing.length > 6 ? ` und ${missing.length - 6} weitere` : ''} ${one ? 'steht' : 'stehen'} in nichts, was ich gelesen habe, und ich habe ${one ? 'es' : 'sie'} nicht ausgerechnet. Bitte vorher in der Quelle nachsehen.`;
   return `**Checked by Pandesh — amounts:** ${missing.slice(0, 6).join(', ')}${missing.length > 6 ? ` and ${missing.length - 6} more` : ''} ${one ? 'is' : 'are'} in nothing I read, and I did not calculate ${one ? 'it' : 'them'}. Please look at the source before you rely on ${one ? 'it' : 'them'}.`;
 }
 /** The amounts just before it add up to it: any run that ends right before, or the same run without the lines that are sums themselves. */

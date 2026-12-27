@@ -242,7 +242,7 @@ export function moneyTool(dataDir?: string, open?: OpenText) {
   return {
     name: 'money_calculator',
     label: 'money_calculator',
-    description: `German tax and money sums to the cent, and the official yearly figures with their source: income tax, gross to net, work costs (commuting, home office), what a deduction brings back, tax on gains, dividends and ETFs, the yearly fund advance (Vorabpauschale), loans, savings plans, the size of a trade, a trading rule tested on past prices against holding, the last day to object to a tax assessment, and which payments in a bank statement may be deductible. Use it for EVERY such number instead of your own knowledge, which is a year old: allowances and tariffs change each January. "figures" finds allowances, rates, limits, notice periods and deadlines by topic. Read-only; it files, buys and moves nothing.`,
+    description: `German tax and money sums to the cent, and the official yearly figures with their source: income tax, gross to net, work costs (commuting, home office), what a deduction brings back, tax on gains, dividends and ETFs, the yearly fund advance (Vorabpauschale), loans, savings plans, the size of a trade, a trading rule tested on past prices against holding, the last day to object to a tax assessment, and which payments in a bank statement may be deductible. Use it for EVERY such number instead of your own knowledge, which is a year old: allowances and tariffs change each January. Also before you say what is taxed or free of tax, and after how many years. "figures" finds allowances, rates, limits, notice periods and deadlines by topic. Read-only; it files, buys and moves nothing.`,
     parameters: MONEY_PARAMETERS,
     execute: async (_id: string, args: any) => {
       try {

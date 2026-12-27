@@ -77,7 +77,7 @@ import { talkedAboutFact } from './talkedAbout';
 import { feetInchesFact } from '../shared/feetInches';
 import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
-import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer } from './amountsInAnswer';
+import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer, saidInGerman } from './amountsInAnswer';
 import { factorNote, factorRepairPrompt, wrongFactor } from './scaleFactor';
 import { FileLanguage, inTheirLanguage } from './fileLanguage';
 import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
@@ -10706,7 +10706,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'amounts_corrected', { before: missing.length, after: after.length, taken }, actor);
         if (taken) { finalReply = rewritten; missing = after; }
       } catch { /* the answer stands and its open amounts are named */ }
-      const note = amountsNote(missing);
+      const note = amountsNote(missing, saidInGerman(finalReply));
       if (note) { coreNotes.push(note); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'amounts_without_source', { count: missing.length }, actor); }
     }
     if (toolCallsRecorded.length === 0 && finalReply && !signal?.aborted && INVENTED_TOOL_ERROR.test(finalReply)) coreNotes.push('**Checked by Pandesh:** no tool was called in this turn, so there was no tool error; nothing was attempted and nothing was saved.');

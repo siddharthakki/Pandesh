@@ -51,6 +51,7 @@ describe('money_calculator', () => {
     ['commuting', 2027, /0\.38 EUR per full km/], ['home office', 2027, /6 EUR per day, at most 1260/], ['Pendlerpauschale', 2026, /0\.38/], ['child benefit', 2027, /259 EUR/],
     ['notice period tenant', 2026, /3 months/], ['Minijob limit', 2027, /633 EUR/], ['minimum wage', 2027, /14\.6 EUR/], ['filing deadline', 2026, /2027-08-02/], ['saver allowance', 2026, /1000/],
     ['objection to a tax assessment', 2026, /1 month/], ['craftsmen', 2027, /at most 1200/], ['withdrawal online shop', 2026, /14 days/],
+    ['Gold Steuer Haltefrist', 2026, /gold.*1 year/i], ['tax on gold coins', 2027, /gold.*1 year/i], ['Haltefrist Aktien', 2026, /none: taxed however long/], ['holding period shares', 2026, /none: taxed however long/],
   ])('finds %s for %i', (topic, year, want) => { const text = say({ what: 'figures', topic, year }); expect(text.split('\n').slice(0, 4).join('\n')).toMatch(want as RegExp); expect(text.length).toBeLessThan(6_000); });
   it('a figure of the year before is shown as that, and a word without a figure names none', () => {
     const older = findFigures(2027, 'church tax rate').find((f) => f.year === 2026);
