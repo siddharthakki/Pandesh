@@ -16,18 +16,21 @@ describe('a PowerShell look into the folder', () => {
     "Get-Content a.txt | Select-String 'total'",
     "if (Test-Path index.md) { Get-Content index.md } else { 'not there' }",
     "(Get-ChildItem)[0].Name",
+    "Select-String -Path 'D:\\work\\shop\\code\\01*.tsx','D:\\work\\shop\\code\\01*.ts' -Pattern '^export' | ForEach-Object { $_.Filename + ':' + $_.Line } | Out-String -Width 300",
+    "Get-ChildItem | Where-Object { $_.Name -match '\\.tsx?$' -and $_.Name -notlike '..*' }",
+    "$f='D:\\work\\shop\\code'; foreach($n in '015-Revenue.tsx','016-RoutineGrants.tsx'){ '===== '+$n; Get-Content (Join-Path $f $n) }",
   ])('reads: %s', (s) => { expect(reads(s)).toBe(true); });
 
   it.each([
     'Remove-Item a.txt', 'Get-ChildItem | Remove-Item', 'Get-ChildItem | ForEach-Object { $_.Delete() }', 'Get-ChildItem | ForEach-Object Delete', 'Get-ChildItem | % Delete', "(Get-Item a.txt).MoveTo('b.txt')", '(Get-ChildItem)[0].Delete()',
     'Get-ChildItem | ForEach-Object { $_.IsReadOnly = $true }', "Get-Content a.txt > b.txt", 'Get-Content a.txt | Out-File b.txt', 'Get-Content a.txt | Set-Content b.txt', '& calc.exe', '. .\\x.ps1', '.\\x.exe', 'python x.py', 'Invoke-Expression (Get-Content a.txt)', 'iex x', 'Start-Process x',
     "[IO.File]::Delete('a.txt')", '$env:PATH', 'Get-ChildItem env:', 'Get-ChildItem Env:\\', 'Get-ChildItem HKLM:\\', 'Get-Content $HOME\\x', 'Get-Content $PROFILE', 'if (1) {} Remove-Item a.txt', "foreach ($f in Get-ChildItem) { 'x' } Remove-Item a.txt", "$x = Remove-Item a.txt", "Get-ChildItem | Where-Object { Remove-Item $_ }", "Select-Object @{n='x';e={Remove-Item a}}",
-    "$_.('Del'+'ete')()", 'Get-Item a.txt | ForEach-Object { $_.Directory.Delete() }', 'Get-Content a.txt -Wait', 'Write-Output $(Remove-Item a)', 'Write-Output \\"$(Remove-Item a)\\"', 'Write-Output \\"a | calc\\"', 'Write-Output %PATH%', 'Get-Date; curl http://x.example', 'Get-ChildItem | ForEach-Object -Process Delete',
+    "$_.('Del'+'ete')()", 'Get-Item a.txt | ForEach-Object { $_.Directory.Delete() }', 'Get-Content a.txt -Wait', 'Write-Output $(Remove-Item a)', 'Write-Output \\"$(Remove-Item a)\\"', 'Write-Output \\"a | calc\\"', 'Write-Output %PATH%', 'Get-Date; curl http://x.example', 'Get-Date ^& calc', 'Get-Date # x', "Write-Output \\\"a^\\\"", 'Get-ChildItem | ForEach-Object -Process Delete',
   ])('is no read: %s', (s) => { expect(reads(s)).toBe(false); });
 
   it.each([
     "Get-Content 'C:\\Users\\x\\secret.txt'", 'Get-Content ..\\other\\a.txt', "Get-ChildItem 'D:\\work'", "Get-ChildItem 'D:\\work\\shop2'", 'Get-Content \\\\server\\share\\a.txt', 'Get-Content -Path:C:\\x.txt', 'Get-Content D:x.txt', "Get-Content (Join-Path 'D:\\' 'x')", "Get-Content ('.' + '.\\x')", "$a='.'; $b='.\\x'; Get-Content $a$b", "$a='.'; Get-Content \\\"$a.\\x\\\"", "$a='.'; $b='.\\x'; $c=$a+$b; Get-Content $c",
-    "Import-Csv list.csv | ForEach-Object { Get-Content $_.file }", 'Get-Content list.txt | Get-ChildItem', '$rows = Get-Content list.txt; Get-ChildItem $rows', 'foreach ($f in Get-Content list.txt) { Get-Content $f }', "Get-Content ('{0}{0}/x' -f '.')", "Write-Output ('..'+'x') | Get-ChildItem", 'Get-Content .env', 'Get-Content FileSystem::C:\\x', 'Get-Content ~\\x', "$r='C:\\x'; Get-Content $r\\a.txt",
+    "Import-Csv list.csv | ForEach-Object { Get-Content $_.file }", 'Get-Content list.txt | Get-ChildItem', '$rows = Get-Content list.txt; Get-ChildItem $rows', 'foreach ($f in Get-Content list.txt) { Get-Content $f }', "Get-Content ('{0}{0}/x' -f '.')", "Write-Output ('..'+'x') | Get-ChildItem", 'Get-Content .env', 'Get-Content FileSystem::C:\\x', 'Get-Content ~\\x', "$r='C:\\x'; Get-Content $r\\a.txt", "Select-String -Pattern 'x' -Path 'C:\\x\\a.txt'", "Select-String 'x' 'C:\\x\\a.txt'", "foreach($n in '..\\a.txt'){ Get-Content (Join-Path 'x' $n) }",
   ])('leaves the folder, or may: %s', (s) => { expect(reads(s)).toBe(false); });
 
   it('only the plain form of the call counts', () => {

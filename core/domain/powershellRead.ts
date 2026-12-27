@@ -56,7 +56,7 @@ function inner(command: string): string | null {
   if (!m) return null;
   const src = m[2]!;
   // A quote that is not \" ends the text for cmd.exe, and what follows is a command of its own.
-  return /(?<!\\)"/.test(src) || /%\w+%/.test(src) || /[`^#]/.test(src) || /--%/.test(src) ? null : src;
+  return /(?<!\\)"/.test(src) || /%\w+%/.test(src) || /`/.test(src) || /--%/.test(src) ? null : src;
 }
 
 export function onlyReadsWithPowerShell(command: string, dir: string, secret: (file: string) => boolean = () => false): boolean {
@@ -114,6 +114,8 @@ export function onlyReadsWithPowerShell(command: string, dir: string, secret: (f
       f.at = false; continue;
     }
     if (x.kind === 'text') {
+      // What is searched for or compared with is no path: '^export', '\.ts$'.
+      if (t[i - 1]?.kind === 'word' && /^-(?:Pattern|c?i?(?:not)?(?:match|like)|c?i?(?:eq|ne)|Delimiter)$/i.test(t[i - 1]!.text) && !x.text.includes('$(')) { f.at = false; continue; }
       const dollar = x.text.includes('$'); if (dollar && READS_A_PATH.has((f.cmd ?? '').replace('(', '')) && !/^\$\w+(?:[\\/][^$]*)?$/.test(x.text)) return false; if (dollar) f.composed = true;
       if (x.glued && f.at === false && t[i - 1]?.kind === 'word') return false; if (!inside(x.text)) return false; f.at = false; continue; }
     // A word: a cmdlet where one can stand, else a parameter, a property, a number or a path.
