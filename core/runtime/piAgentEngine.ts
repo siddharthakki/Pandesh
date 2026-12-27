@@ -10326,7 +10326,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const statusNotes: string[] = [];
     const eyeNote = lookNote(lastSeen as Look[] | null, requestText);
     const coreNotes: string[] = [...buildCheckNotes, ...(eyeNote ? [eyeNote] : []), ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
-    if (leftAtTheEnd.length > leftForSure.length) coreNotes.push(`**Checked by Pandesh:** the old value is also in ${namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak'))}; it may mean something else there.`);
+    // "It may mean something else there" was a guess, and a guess is no note under an answer: the model was told, the person is not alarmed.
+    if (leftAtTheEnd.length > leftForSure.length) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'old_value_elsewhere', { places: namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak')).slice(0, 300) }, actor);
     const stillOut = factsNamed && !signal?.aborted && selectedWorkspace ? await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn }) : null;
     if (stillOut) coreNotes.push(leftOutNote(stillOut));
     if (trialNow?.kind === 'same') coreNotes.push(`**Tried by Pandesh:** ${trialLeft(trialNow)}.`);
