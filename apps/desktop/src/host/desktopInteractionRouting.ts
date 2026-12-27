@@ -4,7 +4,7 @@
  */
 
 import { hasSoftwareBuildIntent } from '../../../../core/domain/softwareIntent';
-import { extractWeatherComparison, extractWeatherLocation } from '../../../../core/shared/weatherLocation';
+import { asksForTheWeather, extractWeatherComparison, extractWeatherLocation } from '../../../../core/shared/weatherLocation';
 
 /** Host-side stand-in id used before Core has created a conversation (image/video turns). It is never a Core conversation. */
 export const PLACEHOLDER_CONVERSATION_PREFIX = 'image_';
@@ -146,6 +146,8 @@ export function isVideoProductionRequest(text: string): boolean {
 
 export function detectVideoGenerationIntent(text: string): boolean {
   const t = text.trim();
+  // "How do I make a good holiday video?" asks for advice, and a video call is a call.
+  if (/^\s*(?:how\s+(?:do|can|could|should|would|to)|what\s+makes|why|wie\s+(?:mache?|kann|soll|dreh))\b|\bvideo\s*-?\s*(?:calls?|chats?|conferenc\w*|meetings?)\b|\b(?:any|some)\s+tips\b/i.test(t)) return false;
   return !hasSoftwareBuildIntent(t) && VIDEO_REQUEST.test(t) && !isVideoProductionRequest(t);
 }
 
@@ -250,7 +252,7 @@ export function detectWeatherIntent(text: string, lastLocation?: string | null):
   if (MAKES_SOMETHING.test(trimmed) && !ASKS_ABOUT_WEATHER.test(trimmed)) return false;
   if (NOT_WEATHER_TEMPERATURE.test(trimmed)) return false;
   if (hasOtherRequest(trimmed)) return false;
-  if (WEATHER_NOUN.test(trimmed)) return true;
+  if (WEATHER_NOUN.test(trimmed)) return asksForTheWeather(trimmed);
   // If a weather location is already established in context, relative time follow-ups are weather queries
   if (lastLocation && /\b(?:tomorrow|evening|morning|tonight|this afternoon|weekend)\b/i.test(trimmed)) {
     return true;

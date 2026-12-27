@@ -91,7 +91,7 @@ export function pickStandingInstructions(facts: readonly PersonalFact[], said: R
 }
 
 /** ('preference or fact' is the name every fact gets when nobody named one.) A standing instruction by name, or a wish worded as one ("always wants distances in miles"), whatever the model called it. What concerns health has its own rule. */
-const WORDED_AS_WISH = /(?<!\p{L})(?:prefer\p{L}*|always|never|wants?|dislikes?|hates?|immer|nie|niemals|möchte|lieber|bevorzugt?|mag)(?!\p{L})/iu;
+const WORDED_AS_WISH = /(?<!\p{L})(?:prefer\p{L}*|always|never|wants?|dislikes?|hates?|immer|nie|niemals|möchte|lieber|bevorzugt?|mag|gemocht|künftig|ohne|without|avoid\p{L}*|vorlieben?|abneigung\p{L}*|units?|style|format\p{L}*|instead)(?!\p{L})/iu;
 export const isStanding = (f: Pick<PersonalFact, 'subject' | 'predicate' | 'value'>): boolean => STANDING_PREDICATE.test(`${f.subject} ${f.predicate}`)
   || (WORDED_AS_WISH.test(`${f.predicate.replace(/preference[ _]or[ _]fact/i, '')} ${f.value}`) && f.value.length <= 240 && !GOAL_PREDICATE.test(`${f.subject} ${f.predicate}`) && !CARE_FACT.test(`${f.predicate} ${f.value}`));
 

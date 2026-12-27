@@ -67,7 +67,7 @@ describe('E7: standing instructions', () => {
   });
   it('a wish is one whatever it was called; a goal, a fact about health and a plain fact are not', () => {
     const w = (subject: string, predicate: string, value: string) => ({ ...f(value), subject, predicate });
-    expect(pickStandingInstructions([w('distance units', 'fact', 'Always wants distances in miles'), w('Briefe', 'fact', 'möchte Briefe ohne Betreff')])).toHaveLength(2);
+    expect(pickStandingInstructions([w('distance units', 'fact', 'Always wants distances in miles'), w('Briefe', 'fact', 'möchte Briefe ohne Betreff'), w('koriander', 'lebensmittel vorliebe', 'Künftig ohne Koriander in Rezepten')])).toHaveLength(3);
     expect(pickStandingInstructions([w('goal', 'goal', 'wants to run a marathon'), w('nuts', 'allergy', 'allergic to nuts, never give any'), w('bike', 'owns', 'has a red bike')])).toEqual([]);
   });
   it('when two contradict, only the newer one is used', () => {
