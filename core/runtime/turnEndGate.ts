@@ -332,6 +332,8 @@ export interface GateDeps {
   trial?: (t: TurnNow) => Promise<Trial | null>;
   /** Facts for the model to look at once, when nothing is open: what the program prints, what a document leaves out. */
   toLookAt?: (t: TurnNow) => Promise<Finding | null>;
+  /** An answer that rests on searches is looked at too, also when no file or change was asked for. */
+  looksAtAnswers?: () => boolean;
   /** One closed question when nothing else is open: does the reply answer at all? */
   lastLook?: (t: TurnNow) => Promise<Finding | null>;
 }
@@ -354,7 +356,7 @@ export async function runCompletionGate(deps: GateDeps): Promise<{ now: TurnNow;
   while (rounds < MAX_ROUNDS && !deps.stopped()) {
     // Colours are said once; what the model read once is not sent again.
     let say = open.filter((f) => (told.get(keyOf(f)) ?? 0) < (ONCE.test(f.id) ? 1 : MAX_SAME));
-    if (!say.length && !open.length && deps.toLookAt && !now.cannot && !now.running && now.actionWanted && !now.settledOtherwise) { const f = await deps.toLookAt(now); if (f) say = [f]; }
+    if (!say.length && !open.length && deps.toLookAt && !now.cannot && !now.running && (now.actionWanted || deps.looksAtAnswers?.()) && !now.settledOtherwise) { const f = await deps.toLookAt(now); if (f) say = [f]; }
     if (!say.length && !rounds && !now.cannot && !now.running && deps.lastLook) { const last = await deps.lastLook(now); if (last) say = [last]; }
     if (!say.length) break;
     rounds += 1;

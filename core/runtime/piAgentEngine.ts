@@ -318,6 +318,10 @@ import { warmChatModelOnce } from './modelWarmup';
 import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, answerCheck, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AnswerCheck, type AskLocal, type CareStep } from './careTurn';
 import { clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
+import { PAGE_RULE, asksForPage } from '../domain/pageLook';
+import { asksForSeveralFacts, fitPrompt, goOnNote, misfitNote, readMisfit, researchFact, searchesPerTurn, stoppedEarly } from '../domain/deepResearch';
+import { proofGerman } from './germanProof';
+import { CALM_WORDS, isGermanText, mapTexts, putRight, textsIn } from '../domain/germanWords';
 import { FirstRequest, setBookmark, turnBegins, bookmarkBody } from './nextMessageBookmark';
 import { TURN_STATE_OPEN, TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
@@ -2110,6 +2114,7 @@ export class PiAgentEngine implements EngineAdapter {
       toolIdleLimitMs: LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS,
       // "low" by default; "medium" on the deep lane (asked for, or the one retry after an unfinished turn). Never higher.
       defaultReasoningEffort: localEngineReasoningEffort(reasoningLane.lane),
+      ...(otherEngine instanceof LlamaSwapAdapter && isGermanText(ctx.currentMessage ?? requestText) ? { wordChoice: () => CALM_WORDS } : {}),
       // A reply that is nothing but a tool call written as text becomes that call, as on the Ollama transport.
       recoverTextToolCalls: true,
       window: { model: selectedModel, tokens: () => windowTokens },
@@ -2785,7 +2790,9 @@ export class PiAgentEngine implements EngineAdapter {
     const agentReachConfig = readAgentReachConfig(ctx.dataDir);
     let webResearchCount = 0;
     const seenResearchQueries = new Set<string>();
-    const MAX_RESEARCH_QUERIES = 3;
+    const MAX_RESEARCH_QUERIES = searchesPerTurn(windowTokens);
+    /** Looks at a finished answer that rests on searches: at most one for what is left open, one for what does not fit. */
+    let askedToGoOn = false; let fitLooked = false;
     const runWebResearch = createResearchEvidenceRunner({ readPage: (url) => readPublicPage(url, signal) });
     /** Addresses in the person's own message: the first search of the turn reads them before anything else. */
     let sentAddresses = addressesIn(ctx.currentMessage ?? '');
@@ -4678,7 +4685,7 @@ export class PiAgentEngine implements EngineAdapter {
           }
           if (webResearchCount >= MAX_RESEARCH_QUERIES) {
             return {
-              content: [{ type: 'text', text: `Research budget reached (maximum ${MAX_RESEARCH_QUERIES} search queries for this request). Please synthesize your final response now using the evidence already retrieved above.` }],
+              content: [{ type: 'text', text: `Research budget reached (maximum ${MAX_RESEARCH_QUERIES} search queries for this request). Write the final answer now from what was retrieved above. Say in one short sentence what stayed open; do not speak of a limit.` }],
             };
           }
           seenResearchQueries.add(normQuery);
@@ -8112,6 +8119,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const personWrote = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
     addTurnFact(agreedTextNote(ctx.currentMessage ?? requestText, personWrote.slice(0, -1)));
     addTurnFact(answerLanguageNote(personWrote));
+    if (!cloudTarget && tools.some((t) => t.name === 'web_research' || t.name === 'governed_research') && asksForSeveralFacts(requestText)) addTurnFact(researchFact(MAX_RESEARCH_QUERIES));
     if (asksAboutTheEnd(requestText)) addTurnFact(contractDatesNote(ctx.currentMessage ?? requestText, localToday()));
     // Sources, links, citations or official pages asked for: measured 2026-11-30 on scratch, 6 of 12 such questions were answered from memory with no search, so any named source was unchecked.
     if (asksForSources(requestText) && !suppliesItsOwnData(requestText) && tools.some((t) => t.name === 'web_research' || t.name === 'governed_research')) addTurnFact('SOURCES REQUESTED: the user asked for sources, links, citations or official pages. Search first with web_research (or governed_research) and cite only what the results show. Never write a URL or a source name from memory.');
@@ -8121,6 +8129,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (!cloudTarget && speaksOfAnOpenWindow(requestText)) addTurnFact('WINDOW ALREADY ON SCREEN: the user names a window that is already open. Work in it with desktop_act (request_tools with group pc if it is not offered): first {action: "read", window: "<part of its title>"} for the names of its controls, then click, type, set_text or key, then read again to see that it worked. Never close it and never throw unsaved work away. Do not use open_app for a window title.');
     // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
     if (selectedWorkspace && !cloudTarget && makesDrawing(requestText)) addTurnFact(LOOKS_RULE);
+    else if (selectedWorkspace && !cloudTarget && asksForPage(requestText)) addTurnFact(PAGE_RULE);
     if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
     // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
@@ -8597,6 +8606,19 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const MAX_REPROMPTS_PER_TURN = 4;
     let repromptsUsed = 0;
     let stepsDone = 0;
+    /** One question to the model of the turn beside the talk: no tools, no history. */
+    const askAside = async (systemPrompt: string, question: string, ms: number): Promise<string> => {
+      const answer = await models.streamSimple(models.getModel(piProviderId, engineModel), { systemPrompt, messages: [{ role: 'user', content: [{ type: 'text', text: question }] }], tools: [] } as never,
+        { fetch: piFetch, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms) } as never).result();
+      return (answer.content || []).filter((c: any) => c.type === 'text').map((c: any) => c.text).join('\n');
+    };
+    const proofOwnGerman = async (text: string, where: string) => {
+      try {
+        const proof = await proofGerman({ text, personWrote: `${requestText}\n${ctx.currentMessage ?? ''}\n${wholeChat.filter((m) => m.role === 'user').map((m) => m.content).join('\n')}`, ask: (question) => askAside('You are Pandesh. You put single words of a German text of yours right.', question, 45_000) });
+        if (proof.odd) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'german_words_proofed', { where, odd: proof.odd, repaired: proof.repaired.length }, actor);
+        return proof;
+      } catch { return null; /* the text stands as it is */ }
+    };
     const promptWithinBudget = async (text: string, pictures: readonly string[] = []): Promise<void> => {
       if (modelCalls[modelCalls.length - 1]?.contextExhausted) {
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reprompt_skipped_context', { used: repromptsUsed }, actor);
@@ -8704,6 +8726,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           const event = verdict.event ?? policy.event;
           if (event) safeRecordRuntimeEvent(db, broadcaster, attemptId, event, { toolName: call.tool, policy: policy.id, verdict: verdict.kind, ...(verdict.kind === 'use' ? { used: verdict.tool } : {}), ...(verdict.meta ?? {}) }, actor);
         });
+        // A letter or document in German: words that do not exist are put right before it is written, and before a card shows it.
+        if (!decision.stop && !cloudTarget) {
+          const texts = textsIn(decision.call.tool, decision.call.args);
+          const proof = texts.length ? await proofOwnGerman(texts.join('\n\n'), decision.call.tool) : null;
+          if (proof?.repaired.length) decision.call.args = mapTexts(decision.call.args, (t) => putRight(t, proof.repaired));
+        }
         const { tool: toolName, args } = decision.call;
         if (decision.stop) {
           const { stop } = decision;
@@ -10002,6 +10030,19 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'worked_out_again', { verdict: fault === null ? 'none' : fault ? 'wrong' : 'right', ms: Date.now() - from, cut }, actor);
       return fault ? { id: 'worked_out_again', toLookAt: true, say: freshMessage(fault), facts: ['1'], tools: ['read_file', 'write_file', 'edit_file', 'calculate'] } : null;
     };
+    const searchesDone = () => toolCallsRecorded.filter((t) => t.status === 'completed' && (t.tool === 'web_research' || t.tool === 'governed_research')).length;
+    const researchLook = async (now: TurnNow) => {
+      const searched = searchesDone(); if (!searched || webResearchDeclined || cloudTarget || simpleInteractive || !asksForSeveralFacts(requestText) || !now.reply.trim()) return null;
+      const left = MAX_RESEARCH_QUERIES - searched; if (left < 1 || Date.now() - startTime > 420_000) return null;
+      const again = (id: string, say: string, n: number) => ({ id, toLookAt: true, say, facts: [String(n)], tools: ['web_research', 'governed_research', 'browser_read', 'create_office_document', 'export_document_pdf', 'write_file', 'edit_file', 'read_file', 'calculate'] });
+      if (!askedToGoOn && stoppedEarly(now.reply)) { askedToGoOn = true; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_goes_on', { left }, actor); return again('research_goes_on', goOnNote(left), left); }
+      if (fitLooked) return null; fitLooked = true;
+      const pages = toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:web_research|governed_research|browser_read)$/.test(t.tool)).map((t) => extractToolResultText(t.result)).join('\n\n');
+      const from = Date.now(); let misfit: ReturnType<typeof readMisfit> = null;
+      try { misfit = readMisfit(await askAside('You check an answer of yours against the pages it rests on. You are strict and short.', fitPrompt(requestText, now.reply, pages), 90_000)); } catch { /* no look, no change */ }
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_fit', { wrong: misfit?.wrong.length ?? null, missing: misfit?.missing.length ?? null, ms: Date.now() - from }, actor);
+      return misfit && misfit.wrong.length + misfit.missing.length ? again('research_fit', misfitNote(misfit, left), misfit.wrong.length + misfit.missing.length) : null;
+    };
     const seen = async (now: TurnNow) => {
       const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt) return null;
       eyesAt = change; const last = isLastLook(eyes, Date.now() - startTime, improveUntil(firstVersionMs), now.pages.length > 0 && !isDrawn(requestText));
@@ -10021,7 +10062,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > improveUntil(firstVersionMs) - IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], pictures: picturesToShow(found), tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
     };
     const gate = await runCompletionGate({
+      looksAtAnswers: () => searchesDone() > 0,
       toLookAt: async (now) => {
+        const research = agentScope ? null : await researchLook(now); if (research) return research;
         if (cloudTarget || !selectedWorkspace || agentScope) return null;
         const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
         if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
@@ -10490,7 +10533,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const lastWrite = lastIndexWhere(done, (t) => t.status === 'completed' && (WRITE_TOOL.test(t.tool) || t.tool === 'create_office_document'));
       // file_hash and download_file measure the bytes on disk (Build 305: "I verified the SHA-256" was withheld after
       // file_hash had succeeded, and the reply lost the hash it was asked for).
-      const lastLook = lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:run_checks|read_file|inspect_page|verify_web_artifact|file_hash|download_file)$/.test(t.tool));
+      const lastLook = lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:run_checks|read_file|inspect_page|verify_web_artifact|file_hash|download_file|create_office_document|export_document_pdf)$/.test(t.tool)); // the last two open what they wrote
       // Values flagged at write time are checked again against everything the turn produced (F13d computed them with
       // calculate afterwards); what remains wrong is shown under the answer, whatever the model says.
       const finalCorpus = [requestText, ctx.currentMessage ?? '', changedWords, HANDOFF_FACTS.get(attemptId) ?? '', ...toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t)).map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
@@ -10714,6 +10757,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (never.length) coreNotes.push(`**Checked by Pandesh:** ${never.map((n) => `\`${n}\``).join(', ')} did not run in this conversation, so nothing was opened or done by it.`);
       }
     }
+    // A long answer in German: the same look (germanWords.ts).
+    if (finalReply && !signal?.aborted && !cloudTarget) { const proof = await proofOwnGerman(finalReply, 'answer'); if (proof) finalReply = proof.text; }
     // What was made ready to open is in the answer, also when the model left the line out.
     if (finalReply && !signal?.aborted) finalReply = withShownFiles(finalReply, shownInChat);
     // Amounts after reading mail, files or statements: one that stands in nothing read, told or calculated is named (web research has its own check).

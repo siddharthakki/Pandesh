@@ -152,12 +152,14 @@ export function localEngineReasoningEffort(lane: 'fast' | 'deep'): string {
 }
 
 /** The request body with reasoning_effort added when it is a chat request that does not set one; otherwise unchanged. */
-export function withDefaultReasoningEffort(body: unknown, effort: string): unknown {
+export function withDefaultReasoningEffort(body: unknown, effort: string, words: Readonly<Record<string, number>> | null = null): unknown {
   if (typeof body !== 'string' || !body.startsWith('{')) return body;
   try {
     const parsed = JSON.parse(body) as Record<string, unknown>;
-    if (!Array.isArray(parsed.messages) || parsed.reasoning_effort != null) return body;
-    return JSON.stringify({ ...parsed, reasoning_effort: effort });
+    if (!Array.isArray(parsed.messages)) return body;
+    const calm = words && parsed.temperature == null ? words : null;
+    if (parsed.reasoning_effort != null) return calm ? JSON.stringify({ ...parsed, ...calm }) : body;
+    return JSON.stringify({ ...parsed, reasoning_effort: effort, ...(calm ?? {}) });
   } catch { return body; }
 }
 
@@ -178,6 +180,8 @@ export interface PiCloudStallInfo { provider: string; waitedMs: number; phase: '
 
 export function createPiCloudFetch(options: {
   provider: string; fetchFn?: typeof fetch; onCall?: (call: PiCloudCall) => void; noRedirects?: boolean; silenceLimitMs?: number; defaultReasoningEffort?: string;
+  /** How the model picks its words where the request does not say; null keeps the setting of the engine. */
+  wordChoice?: () => Readonly<Record<string, number>> | null;
   /** Silence allowed once output has started (between streamed chunks); default: the same as silenceLimitMs. */
   idleLimitMs?: number;
   /** Same, when the request offers tools. */
@@ -203,7 +207,7 @@ export function createPiCloudFetch(options: {
     // Build 250: the call is also stopped when nothing arrives for silenceMs; the turn's own Stop still works.
     const silence = new AbortController();
     const signal = rawInit?.signal ? AbortSignal.any([rawInit.signal, silence.signal]) : silence.signal;
-    const init = { ...(rawInit ?? {}), signal, ...(options.noRedirects ? { redirect: 'error' } : {}), ...(options.defaultReasoningEffort && rawInit?.body != null ? { body: withDefaultReasoningEffort(rawInit.body, options.defaultReasoningEffort) } : {}) };
+    const init = { ...(rawInit ?? {}), signal, ...(options.noRedirects ? { redirect: 'error' } : {}), ...(options.defaultReasoningEffort && rawInit?.body != null ? { body: withDefaultReasoningEffort(rawInit.body, options.defaultReasoningEffort, options.wordChoice?.() ?? null) } : {}) };
     const started = Date.now();
     const maxTokens = requestedMaxTokens(init?.body);
     let sent: ReturnType<typeof measureRequest> | null = null;

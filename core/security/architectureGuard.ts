@@ -137,6 +137,7 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // child environment, bounded timeout, abort on stop; on timeout or stop it ends only the Office pid the worker reported
   // starting itself (taskkill /PID with an IMAGENAME filter, fixed argv).
   'core/runtime/officeCom.ts',
+  'core/runtime/germanProof.ts', // the dictionary of Windows: a fixed script, the text goes in on stdin
   // Launch ledger for test runs (round 2, 2026-12-13): lists the processes and visible windows of fixed program names with
   // Windows PowerShell started directly (no shell), argv `-NoProfile -NonInteractive -EncodedCommand <its own read-only
   // script>`; the names are checked against [\w .-] before they go into the script. It never starts or stops anything else:

@@ -11,6 +11,9 @@ const chat = (extra: Record<string, unknown> = {}) => JSON.stringify({ model: 'm
 describe('reasoning effort for local engines', () => {
   it('is added to a chat request that does not set it, and never replaces one that does', () => {
     expect(JSON.parse(withDefaultReasoningEffort(chat(), 'low') as string).reasoning_effort).toBe('low');
+    expect(JSON.parse(withDefaultReasoningEffort(chat(), 'low', { temperature: 0.7 }) as string)).toMatchObject({ reasoning_effort: 'low', temperature: 0.7 });
+    expect(JSON.parse(withDefaultReasoningEffort(chat({ temperature: 0, reasoning_effort: 'high' }), 'low', { temperature: 0.7 }) as string)).toMatchObject({ reasoning_effort: 'high', temperature: 0 });
+    expect(JSON.parse(withDefaultReasoningEffort(chat(), 'low') as string)).not.toHaveProperty('temperature');
     expect(JSON.parse(withDefaultReasoningEffort(chat({ reasoning_effort: 'high' }), 'low') as string).reasoning_effort).toBe('high');
     expect(JSON.parse(withDefaultReasoningEffort(chat({ reasoning_effort: 'none' }), 'low') as string).reasoning_effort).toBe('none');
   });
