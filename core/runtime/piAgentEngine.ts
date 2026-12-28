@@ -318,7 +318,8 @@ import { warmChatModelOnce } from './modelWarmup';
 import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT, answerCheck, CARE_EVENT, careLook, leavesTheChat, runCareStep, storyFact, type AnswerCheck, type AskLocal, type CareStep } from './careTurn';
 import { clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
-import { TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
+import { FirstRequest, setBookmark, turnBegins, bookmarkBody } from './nextMessageBookmark';
+import { TURN_STATE_OPEN, TURN_STATE_PROMPT_RULE, attachTurnState, earlierMessagesNotShownFact, formatTurnState, turnFirstUserIndex } from './turnState';
 import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from './promptStability';
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
@@ -1882,6 +1883,18 @@ export class PiAgentEngine implements EngineAdapter {
     const internetOff = frozenInternet(db, [attemptId]) === 'off';
     if (internetOff && cloudTarget) throw new Error(`The internet is switched off for this message (the globe next to the message box), but this chat runs on ${cloudTarget.label} in the cloud. Nothing was sent. Switch the internet on, or pick a model of this PC.`);
     noteActiveModel(selectedModel, cloudTarget ? cloudTarget.provider : (otherEngineId ?? 'ollama'));
+    // The next message of this chat starts at once (nextMessageBookmark.ts). In the tests only where one asks for it: it is a request more.
+    turnBegins(conversationId);
+    const firstRequest = otherEngine instanceof LlamaSwapAdapter && conversationId && (process.env.KARKEDIKHA_BOOKMARK ?? (process.env.VITEST ? '0' : '1')) !== '0' ? new FirstRequest(TURN_STATE_OPEN) : null;
+    let laterTools: () => Array<{ type: string; function: { name: string; description: string; parameters: unknown } }> = () => [];
+    const bookmarkNextMessage = (): void => {
+      if (!firstRequest?.body || !otherEngine || !conversationId) return;
+      void setBookmark({
+        conversationId, baseUrl: otherEngine.baseUrl, body: bookmarkBody(firstRequest.body, TURN_STATE_OPEN, laterTools()),
+        busy: () => { try { return Boolean(db.get("SELECT 1 FROM attempts WHERE status = 'running' LIMIT 1")); } catch { return true; } },
+        loaded: async () => Boolean((await otherEngine.resident())?.some((m) => m.model === engineModel)),
+      }).then((r) => { if (r) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'next_message_bookmark', { ...r }, actor); }).catch(() => undefined);
+    };
     // Build 247: remembered folder reads ("Always allow reading this folder (90 days)"), local turns only.
     const rememberedReadRoots = new Set<string>();
     /** Build 247: where this turn's time went, so file work is measured apart from waiting and the model. */
@@ -2088,7 +2101,7 @@ export class PiAgentEngine implements EngineAdapter {
     }) : otherEngine ? createPiCloudFetch({
       provider: otherEngine.id,
       // The model thinks as long as it wants, in every kind of work. Only thoughts that repeat themselves are ended.
-      fetchFn: withCircleGuard(fetch, { enabled: () => reasoningLane.lane === 'fast', building: () => drawnBuilding(), onSilence: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thought_ended_in_silence', { ...facts, model: selectedModel }, actor), onCircle: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_in_circles', { ...facts, model: selectedModel }, actor) }),
+      fetchFn: withCircleGuard(firstRequest ? firstRequest.through(fetch) : fetch, { enabled: () => reasoningLane.lane === 'fast', building: () => drawnBuilding(), onSilence: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thought_ended_in_silence', { ...facts, model: selectedModel }, actor), onCircle: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'thinking_in_circles', { ...facts, model: selectedModel }, actor) }),
       noRedirects: true,
       // Build 326: the long limit is for the wait before the first output (the engine may be loading the model); once
       // output has started the Ollama path's limits apply (120 s, 300 s when tools are offered). No automatic retry.
@@ -7617,6 +7630,8 @@ ${memoryWriteRulesText}` : '';
       });
       // Offered from the start when there is a record to read; otherwise once this turn has one (a cut result, a compacted step).
       if (journalCtx && journalCtx.entries > 0) activeToolNames.add('recall_execution');
+      // A turn with steps: the next one of this chat has it too.
+      laterTools = () => toolCallsRecorded.length ? tools.filter((t) => t.name === 'recall_execution').map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } })) : [];
     }
     const offerRecall = () => { if (tools.some((t) => t.name === 'recall_execution')) activeToolNames.add('recall_execution'); };
 
@@ -11108,6 +11123,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           outcome: inputMissing ? 'blocked' : turnOutcome.verdict,
           reason: inputMissing ? judged.reason : turnOutcome.reason,
         }, actor);
+        bookmarkNextMessage();
         return { success: false, reply: withStatus(finalReply, status) };
       } catch (e) {
         console.error('[piAgentEngine] could not record the unverified outcome:', e);
@@ -11149,6 +11165,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       modelCalls: modelCalls.length,
       modelMs: modelCalls.reduce((sum, call) => sum + call.totalMs, 0),
     }, actor);
+    bookmarkNextMessage();
 
     return {
       success: true,

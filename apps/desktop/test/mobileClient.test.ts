@@ -11,6 +11,7 @@ import { JSDOM } from 'jsdom';
 const dir = path.join(__dirname, '..', 'renderer', 'mobile');
 const html = fs.readFileSync(path.join(dir, 'index.html'), 'utf8');
 const libJs = fs.readFileSync(path.join(dir, 'lib.js'), 'utf8');
+const liveJs = fs.readFileSync(path.join(dir, 'live.js'), 'utf8');
 const appJs = fs.readFileSync(path.join(dir, 'app.js'), 'utf8');
 
 type Call = { method: string; path: string; body: any; headers: Record<string, string> };
@@ -52,7 +53,9 @@ function boot(routes: Record<string, Route>, url = 'http://192.0.2.10:3030/') {
   w.EventSource = class extends FakeEventSource { constructor(u: string) { super(u); sources.push(this); } };
   w.confirm = () => true;
   w.HTMLElement.prototype.scrollIntoView = () => undefined;
+  w.HTMLCanvasElement.prototype.getContext = () => null;
   w.eval(libJs);
+  w.eval(liveJs);
   w.eval(appJs);
   const doc: Document = w.document;
   const el = (id: string) => doc.getElementById(id) as HTMLElement;
@@ -101,7 +104,7 @@ describe('pairing', () => {
     expect(app.calls.find((c) => c.path === '/api/pair')!.headers['Content-Type']).toBe('application/json');
     await goLive(app);
     expect(app.sources[0].url).toBe('/api/events');
-    expect(app.el('conn-pill').textContent).toBe('Live');
+    expect(app.el('conn-pill').textContent).toBe('Connected');
     expect(app.el('view-pair').hidden).toBe(true);
     expect(app.el('brand-sub').textContent).toBe('gemma4:12b · home Wi-Fi');
     await until(() => app.calls.some((c) => c.path === '/api/messages'));
@@ -214,7 +217,7 @@ describe('the connection', () => {
     await until(() => app.sources.length === 2, 5000);
     app.sources[1].emit('hello', { device: { id: 'd1', name: 'Android · Chrome' }, secure: false });
     app.sources[1].emit('state', state());
-    await until(() => app.el('conn-pill').textContent === 'Live');
+    await until(() => app.el('conn-pill').textContent === 'Connected');
     await until(() => app.calls.filter((c) => c.path === '/api/messages').length > messagesBefore);
     expect(app.el('banner').hidden).toBe(true);
   });
@@ -297,5 +300,17 @@ describe('a new build on the PC', () => {
     expect(count()).toBe(1);
     source.emit('state', state({ shell: 'b' }));
     expect(count()).toBe(1);
+  });
+});
+
+describe('Live', () => {
+  it('has its own tab, and says what is missing where the microphone is blocked', async () => {
+    const app = boot(paired()); await goLive(app);
+    (app.w.document.querySelector('[data-tab="live"]') as HTMLElement).click();
+    expect(app.el('view-live').hidden).toBe(false); expect(app.el('view-chat').hidden).toBe(true); expect(app.el('live-state').textContent).toBe('Tap the panda to talk');
+    app.el('live-ball').click();
+    expect(app.el('live-said').textContent).toContain('secure link'); expect(app.el('view-live').getAttribute('data-state')).toBe('paused');
+    app.el('live-end').click();
+    expect(app.el('view-chat').hidden).toBe(false); expect(app.el('view-live').getAttribute('data-state')).toBe('off');
   });
 });

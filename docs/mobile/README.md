@@ -8,6 +8,10 @@ Pandesh on your phone. You can chat with Pandesh, watch what it is doing, answer
   <img src="screenshots/phone-08-offline.png" alt="The phone while the PC cannot be reached" width="200">
 </p>
 
+<p>
+  <img src="screenshots/phone-09-live.jpg" alt="The chat, and the Live tab while it listens and while it speaks (made-up data)" width="600">
+</p>
+
 ## Connect your phone with Tailscale (recommended)
 
 Tailscale gives the phone a private, encrypted link to the PC. It also works on mobile data, and the address stays the same. It provides real HTTPS, which phones require before they allow the microphone or installing the app.
@@ -50,6 +54,7 @@ Without Tailscale, a phone on the same Wi-Fi opens `http://<PC address>:3030`. T
 - **Only this PC's own addresses.** A request must name the PC: an IP address, a local name, or the Tailscale name through `tailscale serve`. So a web page cannot reach Pandesh by DNS rebinding. Requests from other sites are refused (there is no CORS), and the app runs under a strict Content Security Policy.
 - **No public internet.** Requests that arrive through Tailscale Funnel are refused, and the Phone card warns while Funnel is on.
 - **Nothing about your conversations is stored on the phone.** The service worker caches only the app's own files. Conversations, approvals, audio and pairing always go to the PC.
+- **Live.** On the Live tab you talk with Pandesh without touching the phone: it listens, answers aloud and listens again. The microphone is open only while the screen says *Listening*, it closes after three rounds without a word, and it closes at once when you leave the page. The answer is spoken with the voice of your PC, which sends it to the phone as sound (German answers by the phone's own voice). It needs the secure link.
 - **Voice.** The phone records 16 kHz WAV audio, and the PC transcribes it with its local Whisper. Replies are read aloud by the phone's own voice: by default only for messages you spoke, or always or never if you choose.
 
 ## Screenshots

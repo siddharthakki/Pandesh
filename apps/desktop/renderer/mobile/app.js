@@ -35,6 +35,8 @@
   var ICONS = {
     speaker: ['M11 5L6 9H3v6h3l5 4V5z', 'M15.5 8.5a5 5 0 0 1 0 7', 'M18.5 5.5a9 9 0 0 1 0 13'],
     stop: ['M7 7h10v10H7z'],
+    copy: ['M9 9h11v11H9z', 'M5 15H4V4h11v1'],
+    download: ['M12 4v11', 'M7 11l5 5 5-5', 'M5 20h14'],
   };
   function icon(name) {
     var svg = document.createElementNS(SVG_NS, 'svg');
@@ -340,7 +342,7 @@
   function updateWhenIdle(st) {
     if (typeof st.shell !== 'string' || !st.shell) return;
     if (shell === null) { shell = st.shell; return; }
-    if (st.shell === shell || st.running || st.decision || input.value.trim() || S.outbox.length || !$('voice-line').hidden || !$('sheet').hidden) return;
+    if (st.shell === shell || st.running || st.decision || input.value.trim() || S.outbox.length || !$('voice-line').hidden || !$('sheet').hidden || liveOn()) return;
     shell = st.shell;
     location.reload();
   }
@@ -364,6 +366,8 @@
     S.justConnected = false;
     if ((st.conversationId || null) !== S.conversationId) refreshMessagesSoon(60);
     else if (prev && prev.running && !st.running) refreshMessagesSoon(200);
+    Talk.card(Boolean(st.decision));
+    if (prev && prev.running && !st.running) Talk.turnOver();
     renderDecision();
     renderStatus();
     renderChrome();
@@ -387,7 +391,10 @@
     if (e.kind === 'result' || e.kind === 'cancelled' || e.kind === 'error') {
       var s = e.attemptId ? S.streams.get(e.attemptId) : null;
       if (s) { s.done = true; s.doneAt = Date.now(); }
-      if (e.kind === 'result' && typeof e.text === 'string' && e.text.trim()) maybeSpeak(e.attemptId, e.text);
+      if (liveOn()) {
+        if (e.kind === 'result') liveAnswer(typeof e.text === 'string' ? e.text : '');
+        else { liveSay(e.kind === 'cancelled' ? 'Stopped.' : 'That did not work. It is written in the chat.'); Talk.failed(); }
+      } else if (e.kind === 'result' && typeof e.text === 'string' && e.text.trim()) maybeSpeak(e.attemptId, e.text);
       refreshMessagesSoon(150);
       scheduleLive();
     } else if (e.kind === 'conversation_message') {
@@ -480,7 +487,8 @@
     var body = h('div', { class: 'md' });
     body.append(markdown(L.plainStatus(m.content)));
     var speakBtn = h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Read this reply aloud', onclick: function () { speak(m.content, true); } }, icon('speaker'));
-    var meta = h('div', { class: 'meta' }, h('span', { text: 'Pandesh' }), h('span', { text: timeLabel(m.createdAt) }), speakBtn);
+    var copyBtn = navigator.clipboard ? h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Copy this reply', onclick: function () { navigator.clipboard.writeText(L.plainStatus(m.content)).then(function () { toast('Copied.'); }).catch(function () { toast('This could not be copied.'); }); } }, icon('copy')) : null;
+    var meta = h('div', { class: 'meta' }, h('span', { text: 'Pandesh' }), h('span', { text: timeLabel(m.createdAt) }), copyBtn, speakBtn);
     var el = h('div', { class: 'msg msg-assistant' }, body, meta);
     if (m.choices && m.choices.length) {
       var row = h('div', { class: 'choices', role: 'group', 'aria-label': 'Answers to choose from' });
@@ -524,10 +532,12 @@
       else if (b.t === 'img') frag.append(h('img', { class: 'md-img', src: '/api/artifacts/' + encodeURIComponent(b.id) + '/content', alt: b.alt || 'Image from Pandesh', loading: 'lazy' }));
       else if (b.t === 'doc') {
         var href = '/api/artifacts/' + encodeURIComponent(b.id) + '/content';
+        var kind = (/\.([a-z0-9]{1,4})$/i.exec(b.name || '') || ['', 'file'])[1].toLowerCase();
         frag.append(h('div', { class: 'doc-card' },
-          h('span', { class: 'doc-name', text: b.name || 'Document' }),
-          h('a', { href: href, target: '_blank', rel: 'noopener', text: 'Open' }),
-          h('a', { href: href + '?download=1', download: b.name || 'document', text: 'Download' })));
+          h('a', { class: 'doc-open', href: href, target: '_blank', rel: 'noopener' },
+            h('span', { class: 'doc-kind', 'data-kind': kind, 'aria-hidden': 'true', text: kind.toUpperCase() }),
+            h('span', { class: 'doc-text' }, h('span', { class: 'doc-name', text: b.name || 'Document' }), h('span', { class: 'doc-hint', text: 'Tap to open' }))),
+          h('a', { class: 'doc-get', href: href + '?download=1', download: b.name || 'document', 'aria-label': 'Download ' + (b.name || 'document') }, icon('download'))));
       } else if (b.t === 'table') {
         var table = h('table');
         b.rows.forEach(function (row, i) {
@@ -799,6 +809,7 @@
   input.addEventListener('paste', function (e) { var fl = e.clipboardData && e.clipboardData.files; if (fl && fl.length) { e.preventDefault(); addFiles(fl); } });
 
   function setComposerNote(text, isError) {
+    if (text && liveOn()) liveSay(text);
     var note = $('composer-note');
     note.textContent = text || '';
     note.className = 'composer-note' + (isError ? ' error' : '');
@@ -907,11 +918,13 @@
     if (Rec.state !== 'idle') return;
     if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       setComposerNote('Voice needs the secure link. Phones block the microphone on a plain http:// address. On your PC, open Connections → Phone and set up Tailscale, then use the https:// link.', true);
+      Talk.failed();
       return;
     }
     stopSpeaking();
     unlockSpeech();
     Rec.state = 'starting';
+    Rec.forTalk = liveOn();
     renderVoice();
     navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } }).then(function (stream) {
       if (Rec.state !== 'starting') { stream.getTracks().forEach(function (t) { t.stop(); }); return; }
@@ -941,6 +954,7 @@
       Rec.state = 'idle';
       renderVoice();
       setComposerNote(micErrorText(err), true);
+      Talk.failed();
     });
   }
 
@@ -961,10 +975,11 @@
     } else if (Rec.heard && level < threshold * 0.7) {
       Rec.silenceMs += ms;
     }
+    if (liveOn()) liveLevel(level / Math.max(threshold * 2.5, 0.05));
     $('meter-fill').style.width = Math.min(100, Math.round((level / Math.max(threshold * 2.5, 0.05)) * 100)) + '%';
     if (Rec.heard && Rec.silenceMs >= 1400) finishListening();
     else if (elapsed >= 45000) finishListening();
-    else if (!Rec.heard && elapsed >= 10000) cancelListening('No speech was heard. Tap the microphone and speak.');
+    else if (!Rec.heard && elapsed >= 10000) { cancelListening(liveOn() ? '' : 'No speech was heard. Tap the microphone and speak.'); Talk.heardNothing(); }
   }
 
   function teardownMic() {
@@ -997,32 +1012,38 @@
     if (!heard && seconds < 0.8) {
       Rec.state = 'idle';
       renderVoice();
-      setComposerNote('Nothing was recorded. Tap the microphone and speak.');
+      if (liveOn()) Talk.heardNothing(); else setComposerNote('Nothing was recorded. Tap the microphone and speak.');
       return;
     }
     Rec.state = 'transcribing';
     renderVoice();
+    Talk.understanding();
     var wav = L.encodeWav(chunks, rate, 16000);
     api('/api/voice/transcribe', { method: 'POST', body: new Blob([wav], { type: 'audio/wav' }), type: 'audio/wav', headers: { 'X-Voice-Turn-Id': turnId }, timeout: 90000 }).then(function (r) {
       Rec.state = 'idle';
       renderVoice();
       if (r.status === 401) { lostPairing(); return; }
-      if (!r.ok) { setComposerNote((r.data && r.data.error) || 'Pandesh could not understand the recording.', true); return; }
+      if (!r.ok) { setComposerNote((r.data && r.data.error) || 'Pandesh could not understand the recording.', true); Talk.failed(); return; }
       var text = String((r.data && (r.data.transcript || r.data.text)) || '').trim();
-      if (!text) { setComposerNote('Nothing was recognised. Try again, or type.'); return; }
+      if (!text) { if (liveOn()) Talk.heardNothing(); else setComposerNote('Nothing was recognised. Try again, or type.'); return; }
+      // The talk was ended while the PC was still listening to it: nothing is sent.
+      if (Rec.forTalk && !liveOn()) return;
       if (r.data.review && r.data.review.required) {
         input.value = text;
         autoGrow();
         updateSend();
         S.reviewTurn = { id: turnId, text: text };
+        if (liveOn()) endLive();
         setComposerNote('Check what Pandesh heard, then send.');
         return;
       }
+      if (liveOn()) { liveSay(text, true); Talk.sent(); }
       sendText(text, turnId);
     }).catch(function () {
       Rec.state = 'idle';
       renderVoice();
       setComposerNote('Could not reach your PC to understand the recording.', true);
+      Talk.failed();
     });
   }
 
@@ -1071,23 +1092,117 @@
     speak(text, false);
   }
 
-  function speak(text, manual) {
-    if (!('speechSynthesis' in window)) { if (manual) toast('This browser cannot read aloud.'); return; }
+  function speak(text, manual, done) {
+    if (!('speechSynthesis' in window)) { if (manual) toast('This browser cannot read aloud.'); if (done) done(); return; }
     var plain = L.plainForSpeech(text);
-    if (!plain) return;
+    if (!plain) { if (done) done(); return; }
     try {
       window.speechSynthesis.cancel();
       var u = new SpeechSynthesisUtterance(plain);
-      u.onend = u.onerror = function () { S.speaking = false; };
+      // Some phones never say that they are done: the talk goes on after the time the words take.
+      var over = false; var finish = function () { if (over) return; over = true; clearTimeout(guard); S.speaking = false; if (done) done(); };
+      var guard = done ? setTimeout(finish, 6000 + plain.length * 110) : 0;
+      if (window.PandeshLive.isGerman(plain)) u.lang = 'de-DE';
+      u.onend = u.onerror = finish;
       S.speaking = true;
       window.speechSynthesis.speak(u);
-    } catch (e) { S.speaking = false; }
+    } catch (e) { S.speaking = false; if (done) done(); }
   }
 
   function stopSpeaking() {
     try { if ('speechSynthesis' in window) window.speechSynthesis.cancel(); } catch (e) { /* ignore */ }
     S.speaking = false;
   }
+
+  // ------------------------------------------------------------------------------------------------------------
+  // Live: talking without touching the phone (live.js has the order of the talk and the picture)
+
+  var LIVE_WORDS = { off: 'Tap the panda to talk', paused: 'Tap the panda to talk', listening: 'Listening…', understanding: 'Got it…', thinking: 'Thinking…', speaking: 'Speaking…', asking: 'I need your OK' };
+  var ball = null; var screenLock = null; var bars = [];
+  var Talk = window.PandeshLive.createTalk({
+    listen: function () { startListening(); },
+    stopListening: function () { cancelListening(''); },
+    speak: function (text, done) { sayInLive(text, done); },
+    stopSpeaking: function () { saying += 1; if (Sound.src) { try { Sound.src.stop(); } catch (e) { /* over already */ } Sound.src = null; } stopSpeaking(); },
+    later: function (fn, ms) { setTimeout(fn, ms); },
+    show: function (state) {
+      $('view-live').setAttribute('data-state', state);
+      setText('live-state', LIVE_WORDS[state]);
+      $('live-ball').setAttribute('aria-label', state === 'speaking' ? 'Stop and listen to me' : state === 'listening' ? 'I am done, send it' : 'Start talking');
+      $('live-mute').setAttribute('aria-pressed', state === 'paused' ? 'true' : 'false');
+      $('live-mute').setAttribute('aria-label', state === 'paused' ? 'Listen again' : 'Pause listening');
+      $('live-mute').disabled = state === 'off';
+      $('live-card').hidden = state !== 'asking';
+      if (ball) ball.set(state);
+      if (state !== 'listening') liveLevel(0);
+      keepAwake(state !== 'off' && state !== 'paused');
+    },
+  });
+  function liveOn() { return Talk.state() !== 'off'; }
+
+  // The PC's own voice, piece by piece; the phone's voice when the PC gives none, and for German.
+  var Sound = { ctx: null, src: null, meter: null }; var saying = 0;
+  function openSound() {
+    var AC = window.AudioContext || window.webkitAudioContext; if (!AC) return;
+    try { if (!Sound.ctx) { Sound.ctx = new AC(); Sound.meter = Sound.ctx.createAnalyser(); Sound.meter.fftSize = 512; Sound.meter.connect(Sound.ctx.destination); } if (Sound.ctx.state === 'suspended') Sound.ctx.resume(); } catch (e) { Sound.ctx = null; }
+  }
+  function soundOf(text) {
+    var ctl = new AbortController(); var timer = setTimeout(function () { ctl.abort(); }, 12000);
+    return fetch('/api/voice/speak', { method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: ctl.signal, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: text }) }).then(function (r) {
+      if (!r.ok || (r.headers.get('content-type') || '').indexOf('audio/') !== 0) throw new Error('no voice');
+      return r.arrayBuffer();
+    }).then(function (b) { return Sound.ctx.decodeAudioData(b); }).finally(function () { clearTimeout(timer); });
+  }
+  function play(buffer) {
+    return new Promise(function (done) {
+      var src = Sound.ctx.createBufferSource(); src.buffer = buffer; src.connect(Sound.meter); Sound.src = src;
+      var data = new Uint8Array(Sound.meter.fftSize);
+      var look = setInterval(function () { Sound.meter.getByteTimeDomainData(data); var top = 0; for (var i = 0; i < data.length; i += 4) top = Math.max(top, Math.abs(data[i] - 128)); if (ball) ball.level(Math.max(0.02, top / 90)); }, 60);
+      var guard = setTimeout(end, buffer.duration * 1000 + 1500);
+      function end() { clearInterval(look); clearTimeout(guard); done(); }
+      src.onended = end; src.start();
+    });
+  }
+  function sayInLive(text, done) {
+    saying += 1; var mine = saying; var parts = window.PandeshLive.pieces(text);
+    if (!Sound.ctx || !parts.length || window.PandeshLive.isGerman(text)) { speak(text, false, done); return; }
+    var next = soundOf(parts[0]); next.catch(function () { /* handled where it is waited for */ });
+    (function step(i) {
+      if (mine !== saying) return;
+      next.then(function (buffer) {
+        if (mine !== saying) return;
+        if (i + 1 < parts.length) { next = soundOf(parts[i + 1]); next.catch(function () { /* as above */ }); }
+        return play(buffer).then(function () { if (mine !== saying) return; if (i + 1 < parts.length) step(i + 1); else done(); });
+      }).catch(function () { if (mine === saying) speak(parts.slice(i).join(' '), false, done); });
+    })(0);
+  }
+  function liveSay(text, quoted) { setText('live-said', quoted ? '“' + text + '”' : String(text || '').slice(0, 400)); }
+  function liveAnswer(text) { var plain = L.plainForSpeech(L.plainStatus(text)); liveSay(plain); Talk.answer(plain); }
+  function liveLevel(v) {
+    var n = Math.max(0, Math.min(1, v)); if (ball) ball.level(n);
+    bars.forEach(function (b, i) { var mid = 1 - Math.abs(i - (bars.length - 1) / 2) / (bars.length / 2); b.style.transform = 'scaleY(' + (0.12 + n * mid * (0.55 + 0.45 * Math.abs(Math.sin(i * 1.7 + Date.now() / 90)))).toFixed(2) + ')'; });
+  }
+  // The screen stays on while they talk, where the phone allows it.
+  function keepAwake(on) {
+    if (on && !screenLock && navigator.wakeLock) screenLock = navigator.wakeLock.request('screen').catch(function () { return null; });
+    else if (!on && screenLock) { screenLock.then(function (l) { if (l) l.release().catch(function () { /* gone already */ }); }); screenLock = null; }
+  }
+  function showLive() {
+    if (!ball) { ball = window.PandeshLive.createBall($('live-canvas')); for (var i = 0; i < 27; i += 1) { var b = h('i'); bars.push(b); $('live-wave').append(b); } liveLevel(0); }
+    setText('live-where', (S.st && S.st.model ? S.st.model + ' · ' : '') + linkLabel());
+    ball.set(Talk.state()); ball.start();
+  }
+  function hideLive() { if (ball) ball.stop(); Talk.end(); }
+  function endLive() { Talk.end(); setTab('chat'); }
+  $('live-ball').addEventListener('click', function () {
+    if (Talk.state() === 'off') { liveSay(''); unlockSpeech(); openSound(); Talk.begin(); } else Talk.tap(function () { if (Rec.heard) finishListening(); });
+  });
+  $('live-mute').addEventListener('click', function () { if (Talk.state() === 'paused') Talk.tap(); else Talk.pause(); });
+  $('live-end').addEventListener('click', endLive);
+  $('live-type').addEventListener('click', function () { endLive(); input.focus(); });
+  $('live-card').addEventListener('click', endLive);
+  // Out of sight the microphone is closed.
+  document.addEventListener('visibilitychange', function () { if (document.hidden && liveOn()) Talk.end(); });
 
   // ------------------------------------------------------------------------------------------------------------
   // Pairing
@@ -1388,7 +1503,7 @@
     if (p === 'live') {
       if (st && st.coreState === 'offline') { label = 'PC engine off'; tone = 'bad'; }
       else if (st && st.coreState === 'connecting') { label = 'PC starting'; tone = 'busy'; }
-      else { label = 'Live'; tone = 'ok'; }
+      else { label = 'Connected'; tone = 'ok'; }
     } else if (p === 'boot' || p === 'connecting') { label = 'Connecting…'; tone = 'busy'; }
     else if (p === 'reconnecting') { label = 'Reconnecting…'; tone = 'busy'; }
     else if (p === 'offline') { label = 'Offline'; tone = 'bad'; }
@@ -1408,7 +1523,7 @@
     show('view-pair', p === 'pairing');
     show('view-offline', p === 'offline' && !S.everLive);
     show('tabbar', mainVisible);
-    ['chat', 'tasks', 'pc'].forEach(function (t) { show('view-' + t, mainVisible && S.tab === t); });
+    ['chat', 'live', 'tasks', 'pc'].forEach(function (t) { show('view-' + t, mainVisible && S.tab === t); });
     $('menu-btn').hidden = p === 'pairing' || p === 'boot';
 
     renderBanner();
@@ -1473,6 +1588,7 @@
     });
     renderChrome();
     if (tab === 'tasks') startTasks(); else stopTasks();
+    if (tab === 'live') showLive(); else hideLive();
     if (tab === 'pc') { startHealth(); renderPcAssistant(); } else stopHealth();
     if (tab === 'chat') stickToBottom(true);
     updateBadges();

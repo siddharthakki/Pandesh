@@ -829,6 +829,12 @@ export class DesktopSession {
     };
   }
 
+  /** The voice of this PC as a sound file for the phone. Nothing plays here, so nothing here waits for it to end (speakText is for the PC). */
+  async speechForPhone(text: string): Promise<{ wavBase64: string; engine: string }> {
+    const spoken = await this.synthesizeWithFallback(this.ttsPreference(), text);
+    return { wavBase64: spoken.wav.toString('base64'), engine: spoken.engine };
+  }
+
   async speakText(text: string): Promise<DesktopSpeakResult> {
     const started = Date.now();
     const generation = ++this.speakGeneration;

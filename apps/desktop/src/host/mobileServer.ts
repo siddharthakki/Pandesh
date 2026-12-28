@@ -1100,13 +1100,13 @@ export class MobileServer {
     // Voice Speak (TTS)
     if (pathname === '/api/voice/speak' && req.method === 'POST') {
       const body = await this.readJson(req);
-      const text = String(body.text || '').trim();
+      const text = String(body.text || '').trim().slice(0, 1_000);
       if (!text) {
         this.json(res, 400, { error: 'Text required' });
         return;
       }
       try {
-        const speakResult = await this.session.speakText(text);
+        const speakResult = await this.session.speechForPhone(text);
         if (speakResult.wavBase64) {
           const buffer = Buffer.from(speakResult.wavBase64, 'base64');
           res.writeHead(200, { 'Content-Type': 'audio/wav', 'Content-Length': buffer.length, 'Cache-Control': 'no-store' });
