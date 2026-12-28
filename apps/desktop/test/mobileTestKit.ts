@@ -44,6 +44,7 @@ export function mockSession(overrides: Record<string, unknown> = {}) {
     emit: (e: any) => { for (const l of [...listeners]) l(e); },
     transcribeUtteranceWavBase64: vi.fn(async () => ({ transcript: 'Transcribed utterance', engine: 'whisper', review: { required: false, reasons: [], corrections: [] } })),
     speakText: vi.fn(async () => ({ wavBase64: 'UklGRg==' })),
+    speechForPhone: vi.fn(async () => ({ wavBase64: 'UklGRg==', engine: 'test' })),
     refreshHostTelemetry: vi.fn(async () => ({ collectedAt: '2026-11-10T10:00:00Z' })),
     getArtifactContent: vi.fn(async (id: string) => {
       if (id === 'art-image-1') return { kind: 'image', mimeType: 'image/png', bytes: Buffer.from([0x89, 0x50, 0x4e, 0x47]), title: 'photo.png' };

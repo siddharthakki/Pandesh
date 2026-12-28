@@ -1,7 +1,7 @@
 /* Pandesh Mobile. Tokens from Pandesh UI v2 (renderer/v2/app.css); dark by default, light follows the phone. */
 :root {
-  --canvas: #0E1013; --surface: #15181C; --raised: #1F242A; --raised-2: #272D34;
-  --ink: #E8EAED; --muted: #A5ABB3; --faint: #6B727B;
+  --canvas: #0B0F1A; --surface: #131927; --raised: #1D2536; --raised-2: #263044;
+  --ink: #E9ECF3; --muted: #A6AEBF; --faint: #7F889B; --mine: #26376A;
   --pulse: #3DD6C6; --on-pulse: #0E1013; --attention: #F0B44C; --verified: #6AA8FF; --danger: #F06A6A;
   --line: rgba(255,255,255,0.10); --attention-wash: rgba(240,180,76,0.10); --danger-wash: rgba(240,106,106,0.12);
   --pulse-wash: rgba(61,214,198,0.12); --scrim: rgba(5,6,8,0.6);
@@ -15,7 +15,7 @@
 }
 @media (prefers-color-scheme: light) {
   :root {
-    --canvas: #F7F7F5; --surface: #FFFFFF; --raised: #EFEFEA; --raised-2: #E4E4DE;
+    --canvas: #F7F7F5; --surface: #FFFFFF; --raised: #EFEFEA; --raised-2: #E4E4DE; --mine: #DDE5FA;
     --ink: #16181B; --muted: #50565E; --faint: #8A9097;
     --pulse: #0E9E90; --on-pulse: #FFFFFF; --attention: #B9770E; --verified: #2F6FD6; --danger: #C23B3B;
     --line: rgba(22,24,27,0.13); --attention-wash: rgba(185,119,14,0.09); --danger-wash: rgba(194,59,59,0.08);
@@ -138,7 +138,7 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .msg { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .msg-user { align-items: flex-end; }
 .msg-user .bubble {
-  max-width: 85%; padding: 10px 14px; border-radius: 18px 18px 6px 18px; background: var(--raised);
+  max-width: 85%; padding: 10px 14px; border-radius: 18px 18px 6px 18px; background: var(--mine);
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .msg-user.failed .bubble { border: 1px solid var(--danger); }
@@ -171,9 +171,16 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .md table { border-collapse: collapse; font-size: 14px; }
 .md th, .md td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
 .md-img { display: block; max-width: 100%; border-radius: 12px; margin: 4px 0 10px; background: var(--raised); }
-.doc-card { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px; margin: 4px 0 10px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
-.doc-card .doc-name { flex: 1 1 140px; min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
-.doc-card a { min-height: 36px; display: inline-flex; align-items: center; padding: 0 12px; border-radius: 10px; background: var(--raised); color: var(--ink); text-decoration: none; font-size: 14px; font-weight: 600; }
+.doc-card { display: flex; align-items: center; gap: 4px; padding: 8px; margin: 4px 0 10px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); }
+.doc-card a { color: var(--ink); text-decoration: none; border-radius: 12px; }
+.doc-card a:active { background: var(--raised); }
+.doc-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 4px; }
+.doc-kind { flex: 0 0 auto; width: 42px; height: 50px; display: flex; align-items: flex-end; justify-content: center; padding-bottom: 8px; border-radius: 8px 14px 8px 8px; background: #5B6B8C; color: #fff; font: 700 11.5px/1 var(--font-ui); letter-spacing: 0.3px; }
+.doc-kind[data-kind="pdf"] { background: #D9534F; } .doc-kind[data-kind="docx"], .doc-kind[data-kind="doc"] { background: #2F6FD6; } .doc-kind[data-kind="xlsx"], .doc-kind[data-kind="csv"] { background: #1D7F4E; } .doc-kind[data-kind="pptx"] { background: #C2561F; }
+.doc-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.doc-card .doc-name { font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; }
+.doc-hint { font-size: 13px; color: var(--muted); }
+.doc-get { flex: 0 0 48px; height: 48px; display: inline-flex; align-items: center; justify-content: center; }
 
 /* The decision waiting in the conversation */
 .decision {
@@ -242,6 +249,35 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .composer .mic[data-state="busy"] { color: var(--attention); }
 .composer .mic[data-state="busy"] svg { animation: blink 1s ease-in-out infinite; }
 .app.typing .tabbar { display: none; }
+
+/* Live: talking with Pandesh. Always dark, whatever the phone is set to: it is a stage for the ball of light. */
+.view-live {
+  --ink: #EDF1F8; --muted: #AAB4C8; --line: rgba(255,255,255,0.12); color: var(--ink); align-items: center; text-align: center; overflow: hidden auto;
+  padding: 14px calc(20px + var(--safe-right)) 18px calc(20px + var(--safe-left));
+  background: radial-gradient(120% 70% at 50% 34%, #17284F 0%, #0D1530 48%, #080C18 100%);
+}
+.live-where { flex: 0 0 auto; margin: 0; display: flex; align-items: center; gap: 6px; max-width: 100%; font-size: 13px; color: var(--muted); }
+.live-where svg { width: 16px; height: 16px; color: #3DD6C6; }
+.live-where span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.live-ball { flex: 1 1 220px; min-height: 180px; max-height: 440px; width: 100%; padding: 0; border: 0; background: transparent; border-radius: 32px; }
+.live-ball:focus-visible { outline: 2px solid #3DD6C6; outline-offset: -4px; }
+.live-ball canvas { display: block; width: 100%; height: 100%; }
+.live-state { flex: 0 0 auto; margin: 2px 0 0; font-size: 25px; font-weight: 600; line-height: 1.25; }
+.live-wave { flex: 0 0 auto; height: 40px; margin: 10px 0 4px; display: flex; align-items: center; justify-content: center; gap: 4px; }
+.live-wave i { width: 3px; height: 100%; border-radius: 2px; background: #9DB6FF; transform: scaleY(0.12); transition: transform 90ms linear; }
+.view-live[data-state="speaking"] .live-wave i { background: #FFB987; animation: say 0.9s ease-in-out infinite alternate; }
+.view-live[data-state="speaking"] .live-wave i:nth-child(3n) { animation-duration: 0.62s; } .view-live[data-state="speaking"] .live-wave i:nth-child(4n+1) { animation-duration: 0.74s; }
+.view-live[data-state="off"] .live-wave, .view-live[data-state="paused"] .live-wave, .view-live[data-state="asking"] .live-wave { visibility: hidden; }
+@keyframes say { from { transform: scaleY(0.14); } to { transform: scaleY(0.72); } }
+.live-said { flex: 0 0 auto; margin: 0; max-width: 34ch; min-height: 4.5em; font-size: 16px; line-height: 1.5; color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow-wrap: anywhere; }
+.live-buttons { flex: 0 0 auto; display: flex; align-items: center; justify-content: center; gap: 30px; padding: 14px 0 4px; }
+.live-btn { width: 58px; height: 58px; display: inline-flex; align-items: center; justify-content: center; border: 1px solid var(--line); border-radius: 50%; background: rgba(255,255,255,0.08); color: var(--ink); }
+.live-btn:active { background: rgba(255,255,255,0.18); }
+.live-btn:disabled { opacity: 0.4; }
+.live-btn.end { width: 68px; height: 68px; background: #D8504D; border-color: transparent; color: #fff; }
+.live-btn.end svg { width: 30px; height: 30px; fill: currentColor; stroke: none; }
+.live-btn .live-slash { display: none; } .live-btn[aria-pressed="true"] { background: #EDF1F8; color: #101728; } .live-btn[aria-pressed="true"] .live-slash { display: inline; }
+@media (max-height: 640px) { .live-said { min-height: 3em; -webkit-line-clamp: 2; } .live-buttons { padding-top: 6px; } }
 
 /* Pages (Tasks, PC) */
 .view-page { overflow-y: auto; }

@@ -286,7 +286,7 @@ describe('the phone app renders artifacts from this server only (lib.js markdown
     expect(lib.parseMarkdown('[Invoice.pdf](artifact:art-doc-1)')).toEqual([{ t: 'doc', name: 'Invoice.pdf', id: 'art-doc-1' }]);
     const app = fs.readFileSync(mobileFile('app.js'), 'utf8');
     expect(app).toContain("href + '?download=1'");
-    expect(app).toMatch(/text: 'Open'/);
-    expect(app).toMatch(/text: 'Download'/);
+    expect(app).toMatch(/text: 'Tap to open'/);
+    expect(app).toMatch(/'aria-label': 'Download '/);
   });
 });

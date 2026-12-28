@@ -127,6 +127,18 @@ describe('decisions and Stop from the phone', () => {
 });
 
 describe('voice from the phone', () => {
+  it('the voice of the PC comes as a sound file, and the PC itself does not count as speaking', async () => {
+    const { server, session, base } = await startServer(dirs);
+    try {
+      const { cookie } = await pair(base, server.getPairingInfo().code);
+      const ask = (text: string, headers: Record<string, string> = { Cookie: cookie }) => fetch(`${base}/api/voice/speak`, { method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ text }) });
+      const res = await ask('Hello. ' + 'x'.repeat(5_000));
+      expect(res.status).toBe(200); expect(res.headers.get('content-type')).toBe('audio/wav');
+      expect(session.speakText).not.toHaveBeenCalled(); expect((session.speechForPhone.mock.calls[0] as unknown as [string])[0]).toHaveLength(1_000);
+      expect((await ask('  ')).status).toBe(400); expect((await ask('Hello', {})).status).toBe(401); expect(session.speechForPhone).toHaveBeenCalledTimes(1);
+    } finally { server.stop(); }
+  });
+
   it('takes a WAV the phone recorded, passes the voice turn, and returns the transcript under both field names', async () => {
     const { session, base, cookie } = await pairedServer();
     const audio = wavBytes();

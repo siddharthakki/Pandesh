@@ -10,6 +10,7 @@ var CACHE = 'pandesh-shell-' + VERSION;
 var SHELL = [
   '/',
   '/lib.js',
+  '/live.js',
   '/app.js',
   '/app.css',
   '/manifest.webmanifest',
