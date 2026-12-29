@@ -37,6 +37,7 @@
     stop: ['M7 7h10v10H7z'],
     copy: ['M9 9h11v11H9z', 'M5 15H4V4h11v1'],
     download: ['M12 4v11', 'M7 11l5 5 5-5', 'M5 20h14'],
+    close: ['M6 6l12 12', 'M18 6L6 18'],
   };
   function icon(name) {
     var svg = document.createElementNS(SVG_NS, 'svg');
@@ -346,7 +347,7 @@
   function updateWhenIdle(st) {
     if (typeof st.shell !== 'string' || !st.shell) return;
     if (shell === null) { shell = st.shell; return; }
-    if (st.shell === shell || st.running || st.decision || input.value.trim() || S.outbox.length || !$('voice-line').hidden || !$('sheet').hidden || liveOn()) return;
+    if (st.shell === shell || st.running || st.decision || input.value.trim() || S.outbox.length || !$('voice-line').hidden || !$('sheet').hidden || fileViewer || liveOn()) return;
     shell = st.shell;
     location.reload();
   }
@@ -562,13 +563,20 @@
       summary.setAttribute('aria-expanded', nowOpen ? 'true' : 'false');
       if (nowOpen) receiptOpen.set(rc.messageId, true); else receiptOpen.delete(rc.messageId);
     });
-    files.forEach(function (f, i) { listEl.append(receiptFileRow(rc, f, rc.attemptId + '#' + i)); });
+    files.forEach(function (f, i) { listEl.append(receiptFileRow(rc, f, i, rc.attemptId + '#' + i)); });
     el.append(summary, listEl);
   }
 
-  function receiptFileRow(rc, f, row) {
+  function receiptFileRow(rc, f, index, row) {
     var li = h('li', { class: 'receipt-file' });
-    li.append(h('span', { class: 'receipt-name', text: f.name }));
+    // The name is a button: a tap opens the file in its own view over the page (see openFileViewer below).
+    li.append(h('button', {
+      type: 'button', class: 'receipt-name receipt-open', text: f.name,
+      'aria-haspopup': 'dialog',
+      'aria-label': 'Open ' + f.name,
+      'data-file': row,
+      onclick: function () { openFileViewer(rc, f, index); },
+    }));
     li.append(h('span', { class: 'receipt-change', 'data-change': String(f.change || ''), text: CHANGE_WORDS[f.change] || 'Changed' }));
     var slot = h('span', { class: 'receipt-slot' });
     renderUndoSlot(slot, rc, f, row);
@@ -645,6 +653,122 @@
       undoState.set(undoId, { stage: 'result', message: 'The connection was lost. Look at the file on your PC to see whether it was taken back.' });
       rerenderReceipt(rc.messageId);
     });
+  }
+
+  // ------------------------------------------------------------------------------------------------------------
+  // The view of one file of an answer: a dialog over the page, fed by the PC at
+  // GET /api/receipts/<answer id>/files/<number> — the answer's id and the file's number in its list, never a
+  // path. Pictures show as pictures, PDFs get an open button, text shows as text (never run, never rendered as
+  // HTML), and anything else says so in plain words. Closing — the button, Escape or the phone's back — returns
+  // to the chat where the list is still open. An older PC that cannot answer is said so in words too.
+
+  var RASTER_MIMES = ['image/png', 'image/jpeg', 'image/gif', 'image/webp'];
+  var fileViewer = null; // { el, body, from, pushed, blobUrl } while the view is open
+
+  function openFileViewer(rc, f, index) {
+    if (fileViewer) closeFileViewer();
+    var name = f && typeof f.name === 'string' && f.name ? f.name : 'File';
+    var fv = { el: null, body: null, from: rc.attemptId + '#' + index, pushed: false, blobUrl: null };
+    var body = h('div', { class: 'file-view-body' }, h('p', { class: 'file-view-status', role: 'status', text: 'Loading…' }));
+    var closeBtn = h('button', { type: 'button', class: 'icon-btn file-view-close', 'aria-label': 'Close', onclick: function () { closeFileViewer(); } }, icon('close'));
+    var dialog = h('section', { class: 'file-view', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'file-view-title' },
+      h('div', { class: 'file-view-head' },
+        h('h2', { class: 'file-view-title', id: 'file-view-title', text: name }),
+        closeBtn),
+      body);
+    var el = h('div', { class: 'file-view-backdrop' }, dialog);
+    fv.el = el; fv.body = body;
+    fileViewer = fv;
+    document.body.append(el);
+    // One step in the phone's history, so its back button closes the view instead of leaving the page.
+    try { history.pushState({ fileViewer: true }, ''); fv.pushed = true; } catch (e) { /* the back button may do without */ }
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); closeFileViewer(); return; }
+      if (e.key === 'Tab') trapFileViewerTab(e, dialog);
+    });
+    closeBtn.focus();
+    fetchFileContent(rc, index).then(function (payload) {
+      if (fileViewer === fv) renderFilePayload(body, payload, name, fileAddress(rc, index));
+    }).catch(function (err) {
+      if (fileViewer === fv) body.replaceChildren(h('p', { class: 'file-view-status', role: 'status', text: fileViewerErrorText(err) }));
+    });
+  }
+
+  function closeFileViewer(fromPop) {
+    if (!fileViewer) return;
+    var fv = fileViewer;
+    fileViewer = null;
+    fv.el.remove();
+    if (fv.blobUrl) { try { URL.revokeObjectURL(fv.blobUrl); } catch (e) { /* none was made */ } }
+    if (fv.pushed && !fromPop) { try { history.back(); } catch (e) { /* nothing to go back to */ } }
+    // Back to the name it was opened from. The list may have been drawn anew meanwhile, so the button is looked up.
+    var name = Array.prototype.filter.call(document.querySelectorAll('.receipt-open'), function (b) { return b.getAttribute('data-file') === fv.from; })[0];
+    if (name) name.focus();
+  }
+
+  // The phone's back button closes the view; the page stays where it was.
+  window.addEventListener('popstate', function () { if (fileViewer) closeFileViewer(true); });
+
+  /** Tab stays inside the open view: the first control wraps to the last and back. */
+  function trapFileViewerTab(e, dialog) {
+    var list = Array.prototype.slice.call(dialog.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]'));
+    if (!list.length) { e.preventDefault(); return; }
+    var first = list[0], last = list[list.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+
+  function fileAddress(rc, index) { return '/api/receipts/' + encodeURIComponent(String(rc.attemptId || '')) + '/files/' + index; }
+
+  function fetchFileContent(rc, index) {
+    return fetch(fileAddress(rc, index), { credentials: 'same-origin', cache: 'no-store' }).then(function (res) {
+      var ct = String(res.headers.get('content-type') || '');
+      if (ct.indexOf('application/json') >= 0) {
+        return res.json().catch(function () { return null; }).then(function (data) {
+          if (!res.ok) throw { viewerFailed: true, status: res.status, data: data };
+          return data;
+        });
+      }
+      if (!res.ok) throw { viewerFailed: true, status: res.status, data: null };
+      return res.blob().then(function (blob) { return { kind: 'bytes', mime: ct.split(';')[0].trim().toLowerCase(), blob: blob }; });
+    });
+  }
+
+  /** Plain words for why the file cannot be shown: the PC's own sentence when it has one, never a path. */
+  function fileViewerErrorText(err) {
+    if (!err || !err.viewerFailed) return 'The connection to the PC was lost.';
+    var msg = err.data && typeof err.data.error === 'string' ? err.data.error : '';
+    if (!msg || msg === 'Not found') return err.status === 401 ? 'This phone is no longer paired with the PC.' : 'Pandesh could not read that file on the PC.';
+    return msg;
+  }
+
+  function renderFilePayload(bodyEl, payload, name, address) {
+    bodyEl.replaceChildren();
+    var kind = payload && typeof payload.kind === 'string' ? payload.kind : '';
+    if (kind === 'text') {
+      // Text is shown as text: never run, never rendered as HTML. Long lines wrap (the page's CSS does it).
+      bodyEl.append(h('pre', { class: 'file-view-text', tabindex: '0', text: String(payload.text == null ? '' : payload.text) }));
+      if (payload.truncated) bodyEl.append(h('p', { class: 'file-view-status', role: 'status', text: 'That is the beginning of the file. There is more on the PC.' }));
+      return;
+    }
+    if (kind === 'bytes' && payload.mime === 'application/pdf') {
+      // A link to the PC, as for a finished document in the chat: a phone hands that to its own PDF app.
+      bodyEl.append(h('div', { class: 'file-view-actions' },
+        h('a', { class: 'btn primary', href: address, target: '_blank', rel: 'noopener', text: 'Open the PDF' }),
+        h('p', { class: 'file-view-status', text: 'The PDF opens in a tab or in its own app.' })));
+      return;
+    }
+    if (kind === 'bytes') {
+      var url = null;
+      try { url = URL.createObjectURL(payload.blob); } catch (e) { url = null; }
+      if (!url) { bodyEl.append(h('p', { class: 'file-view-status', role: 'status', text: 'This file could not be shown here.' })); return; }
+      if (fileViewer) fileViewer.blobUrl = url;
+      if (RASTER_MIMES.indexOf(payload.mime) >= 0) {
+        bodyEl.append(h('img', { class: 'file-view-image', src: url, alt: 'Picture ' + name }));
+        return;
+      }
+    }
+    bodyEl.append(h('p', { class: 'file-view-status', role: 'status', text: 'Pandesh cannot show this kind of file here.' }));
   }
 
   function timeLabel(iso) {

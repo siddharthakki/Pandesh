@@ -15,7 +15,8 @@ const liveJs = fs.readFileSync(path.join(dir, 'live.js'), 'utf8');
 const appJs = fs.readFileSync(path.join(dir, 'app.js'), 'utf8');
 
 type Call = { method: string; path: string; body: any; headers: Record<string, string> };
-type Reply = { status?: number; body?: unknown } | 'network-error';
+/** A scripted answer: JSON like the PC's, a raw Response for the bytes the file view fetches, or a lost connection. */
+type Reply = { status?: number; body?: unknown; raw?: Response } | 'network-error';
 type Route = (call: Call) => Reply | Promise<Reply>;
 
 class FakeEventSource {
@@ -48,6 +49,7 @@ function boot(routes: Record<string, Route>, url = 'http://192.0.2.10:3030/') {
     const route = routes[`${method} ${u.pathname}`];
     const out = route ? await route(call) : { status: 404, body: { error: 'Not found' } };
     if (out === 'network-error') throw new TypeError('Failed to fetch');
+    if (out.raw instanceof Response) return out.raw;
     return new Response(JSON.stringify(out.body ?? {}), { status: out.status ?? 200, headers: { 'content-type': 'application/json' } });
   };
   w.EventSource = class extends FakeEventSource { constructor(u: string) { super(u); sources.push(this); } };
@@ -579,5 +581,173 @@ describe('files an answer changed, and undo', () => {
     await until(() => app.el('messages').children.length === 4);
     expect(app.doc.querySelectorAll('.receipt')).toHaveLength(1);
     expect(app.doc.querySelector('.receipt')!.textContent).toContain('notes.txt');
+  });
+});
+
+describe('the view of one file of an answer', () => {
+  /**
+   * The contract these tests pin :
+   * - The file's own name in the receipt list is a button. Tapping it opens a dialog over the page — named for
+   *   the file, modal, focus inside it — and fetches GET /api/receipts/<answer id>/files/<number>: the answer's
+   *   id and the number in its list, never a path and never the name.
+   * - Text shows as text (never run, never rendered as HTML) with the PC's plain notice when it was cut; a
+   *   raster picture shows as a picture; a PDF gets a button that opens it; anything else says so in plain words.
+   * - While the content is on its way the view says so; a file that cannot be read, an older PC and a lost
+   *   connection each say so in plain words, and no path is ever shown.
+   * - Closing — the button, Escape or the phone's back — returns to the chat with the list still open, and the
+   *   back button closes the view without leaving the page.
+   */
+  const msgs = [
+    { id: 'u1', role: 'user', content: 'tidy up the notes', createdAt: '2026-11-10T10:00:00Z' },
+    { id: 'a1', role: 'assistant', content: 'Done — I changed your files.', createdAt: '2026-11-10T10:00:05Z' },
+  ];
+  const files = [
+    { name: 'notes.txt', change: 'created', undoId: null },
+    { name: 'photo.png', change: 'created', undoId: null },
+    { name: 'report.pdf', change: 'created', undoId: null },
+    { name: 'archive.zip', change: 'created', undoId: null },
+  ];
+  const receipts = [{ attemptId: 'att-1', messageId: 'a1', files }];
+
+  async function openList(over: Record<string, Route> = {}) {
+    const app = boot(paired(msgs, { 'GET /api/receipts': () => ({ body: { receipts } }), ...over }));
+    await goLive(app);
+    await until(() => app.doc.querySelector('.receipt'));
+    (app.doc.querySelector('.receipt-summary') as HTMLButtonElement).click();
+    await until(() => app.doc.querySelectorAll('button.receipt-open').length === files.length);
+    return app;
+  }
+
+  const openViewer = async (app: ReturnType<typeof boot>, n: number) => {
+    (app.doc.querySelectorAll('button.receipt-open')[n] as HTMLButtonElement).click();
+    await until(() => Boolean(app.doc.querySelector('.file-view')));
+    return app.doc.querySelector('.file-view')!;
+  };
+  const settle = () => new Promise((r) => setTimeout(r, 50)); // let a queued popstate from a close run first
+  const closeBtn = (app: ReturnType<typeof boot>) => app.doc.querySelector('.file-view-close') as HTMLButtonElement;
+
+  it('the name is a button; tapping it opens a named dialog over the chat and shows the text', async () => {
+    const app = await openList({ 'GET /api/receipts/att-1/files/0': () => ({ body: { kind: 'text', name: 'notes.txt', text: 'line one\nline two', truncated: false } }) });
+    const nameBtn = app.doc.querySelectorAll('button.receipt-open')[0] as HTMLButtonElement;
+    expect(nameBtn.tagName).toBe('BUTTON');
+    expect(nameBtn.getAttribute('aria-label')).toBe('Open notes.txt');
+    nameBtn.focus();
+    const dialog = await openViewer(app, 0);
+    await until(() => Boolean(app.doc.querySelector('.file-view-text')));
+    // The request carries the answer's id and the number — never a path, never the name.
+    expect(app.calls.some((c) => c.path === '/api/receipts/att-1/files/0')).toBe(true);
+    // A dialog with a name: the file's own name, modal, focus inside it.
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    const title = app.doc.getElementById(dialog.getAttribute('aria-labelledby') as string) as HTMLElement;
+    expect(title.textContent).toBe('notes.txt');
+    expect(dialog.contains(app.doc.activeElement)).toBe(true);
+    // The text is text: never run, never rendered as HTML.
+    const pre = app.doc.querySelector('.file-view-text') as HTMLPreElement;
+    expect(pre.textContent).toBe('line one\nline two');
+    expect(app.doc.querySelector('.file-view-text img, .file-view-text script')).toBeNull();
+    // The chat is still there behind, with the list still open.
+    expect(app.el('view-chat').hidden).toBe(false);
+    expect((app.doc.querySelector('.receipt-summary') as HTMLButtonElement).getAttribute('aria-expanded')).toBe('true');
+    // Closing returns to the name button, with the list still open.
+    closeBtn(app).click();
+    await until(() => !app.doc.querySelector('.file-view'));
+    expect(app.doc.activeElement).toBe(nameBtn);
+    expect((app.doc.querySelector('.receipt-summary') as HTMLButtonElement).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('says while the content is on its way', async () => {
+    let release: ((r: Reply) => void) | null = null;
+    const app = await openList({ 'GET /api/receipts/att-1/files/0': () => new Promise<Reply>((res) => { release = res; }) });
+    (app.doc.querySelectorAll('button.receipt-open')[0] as HTMLButtonElement).click();
+    await until(() => Boolean(app.doc.querySelector('.file-view')));
+    expect(app.doc.querySelector('.file-view-body')!.textContent).toContain('Loading');
+    release!({ body: { kind: 'text', name: 'notes.txt', text: 'here it is', truncated: false } });
+    await until(() => Boolean(app.doc.querySelector('.file-view-text')));
+    expect(app.doc.querySelector('.file-view-text')!.textContent).toBe('here it is');
+  });
+
+  it('a long text shows the beginning and says there is more', async () => {
+    const app = await openList({ 'GET /api/receipts/att-1/files/0': () => ({ body: { kind: 'text', name: 'notes.txt', text: 'the beginning…', truncated: true } }) });
+    await openViewer(app, 0);
+    await until(() => Boolean(app.doc.querySelector('.file-view-text')));
+    expect(app.doc.querySelector('.file-view-text')!.textContent).toBe('the beginning…');
+    expect(app.doc.querySelector('.file-view-body')!.textContent).toMatch(/more on the PC/);
+  });
+
+  it('a picture shows as a picture, and a PDF gets a button that opens it', async () => {
+    const app = await openList({
+      'GET /api/receipts/att-1/files/1': () => ({ raw: new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), { status: 200, headers: { 'content-type': 'image/png' } }) }),
+      'GET /api/receipts/att-1/files/2': () => ({ raw: new Response(new Uint8Array([0x25, 0x50, 0x44, 0x46]), { status: 200, headers: { 'content-type': 'application/pdf' } }) }),
+    });
+    // jsdom cannot make object URLs; the page falls back to plain words when it cannot, so give it one.
+    let made = 0;
+    app.w.URL.createObjectURL = () => `blob:mock-${++made}`;
+    app.w.URL.revokeObjectURL = () => undefined;
+    await openViewer(app, 1);
+    await until(() => Boolean(app.doc.querySelector('.file-view-image')));
+    const img = app.doc.querySelector('.file-view-image') as HTMLImageElement;
+    expect(img.getAttribute('src')).toBe('blob:mock-1');
+    expect(img.getAttribute('alt')).toContain('photo.png');
+    closeBtn(app).click();
+    await until(() => !app.doc.querySelector('.file-view'));
+    await settle();
+    await openViewer(app, 2);
+    await until(() => Boolean(app.doc.querySelector('.file-view-actions')));
+    const openPdf = app.doc.querySelector('.file-view-actions a') as HTMLAnchorElement;
+    expect(openPdf.textContent).toBe('Open the PDF'); expect(openPdf.getAttribute('href')).toBe('/api/receipts/att-1/files/2'); expect(openPdf.target).toBe('_blank'); expect(openPdf.rel).toContain('noopener');
+  });
+
+  it('anything else says so in plain words', async () => {
+    const app = await openList({ 'GET /api/receipts/att-1/files/3': () => ({ body: { kind: 'other', name: 'archive.zip' } }) });
+    await openViewer(app, 3);
+    await until(() => (app.doc.querySelector('.file-view-body')!.textContent ?? '').includes('cannot show this kind'));
+    expect(app.doc.querySelector('.file-view-image, .file-view-actions, .file-view-text')).toBeNull();
+  });
+
+  it('a file that cannot be read, an older PC and a lost connection each say so in plain words', async () => {
+    const expectPlain = async (over: Record<string, Route>, re: RegExp) => {
+      const app = await openList(over);
+      await openViewer(app, 0);
+      await until(() => { const t = app.doc.querySelector('.file-view-body')?.textContent ?? ''; return t.length > 0 && !t.includes('Loading'); });
+      const text = app.doc.querySelector('.file-view-body')!.textContent!;
+      expect(text).toMatch(re);
+      // No path, and no run, in any of these answers.
+      expect(text).not.toMatch(/[A-Z]:\\|tmp|pandesh-mobile-test/);
+      expect(app.doc.querySelector('.file-view-image, .file-view-actions, .file-view-text')).toBeNull();
+    };
+    await expectPlain({ 'GET /api/receipts/att-1/files/0': () => ({ status: 404, body: { error: 'The file is no longer on the PC.' } }) }, /no longer on the PC/);
+    await expectPlain({ 'GET /api/receipts/att-1/files/0': () => ({ status: 403, body: { error: 'That file holds passwords or keys, so Pandesh does not send it.' } }) }, /holds passwords or keys/);
+    // An older PC that does not know the route: its plain 'Not found' becomes plain words for the phone.
+    await expectPlain({ 'GET /api/receipts/att-1/files/0': () => ({ status: 404, body: { error: 'Not found' } }) }, /could not read that file/);
+    await expectPlain({ 'GET /api/receipts/att-1/files/0': () => 'network-error' }, /connection to the PC was lost/);
+  });
+
+  it('the focus comes back to the name although the list was drawn anew meanwhile, and an open file is not swept away by a new page', async () => {
+    const app = await openList({ 'GET /api/receipts/att-1/files/0': () => ({ body: { kind: 'text', name: 'notes.txt', text: 'plain words', truncated: false } }) });
+    const source = app.sources[app.sources.length - 1]; source.emit('state', state({ shell: 'v1' })); await openViewer(app, 0); const before = app.doc.querySelectorAll('button.receipt-open')[0];
+    source.emit('activity', { kind: 'conversation_message' }); await until(() => app.doc.querySelectorAll('button.receipt-open')[0] !== before);
+    source.emit('state', state({ shell: 'v2' })); await settle(); expect(app.doc.querySelector('.file-view')).not.toBeNull();
+    closeBtn(app).click(); expect(app.doc.activeElement).toBe(app.doc.querySelectorAll('button.receipt-open')[0]);
+  });
+
+  it('Escape closes the view, and the phone\'s back button closes it without leaving the page', async () => {
+    const app = await openList({ 'GET /api/receipts/att-1/files/0': () => ({ body: { kind: 'text', name: 'notes.txt', text: 'plain words', truncated: false } }) });
+    await openViewer(app, 0);
+    await until(() => Boolean(app.doc.querySelector('.file-view-text')));
+    // The keyboard: Escape closes the view.
+    app.doc.querySelector('.file-view-backdrop')!.dispatchEvent(new app.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await until(() => !app.doc.querySelector('.file-view'));
+    expect(app.el('view-chat').hidden).toBe(false);
+    // The phone's back button closes the view too; the page stays where it was.
+    await settle();
+    await openViewer(app, 0);
+    await until(() => Boolean(app.doc.querySelector('.file-view-text')));
+    app.w.history.back();
+    await until(() => !app.doc.querySelector('.file-view'));
+    // Not left: the chat is still the page, with the list still open.
+    expect(app.el('view-chat').hidden).toBe(false);
+    expect(app.doc.querySelector('.receipt')).not.toBeNull();
+    expect((app.doc.querySelector('.receipt-summary') as HTMLButtonElement).getAttribute('aria-expanded')).toBe('true');
   });
 });

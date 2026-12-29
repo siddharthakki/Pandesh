@@ -461,3 +461,148 @@ describe('the phone\'s receipt of file changes, and undo', () => {
     expect(messages.conversationId).toBe('conv-1');
   });
 });
+
+describe('the phone\'s view of one file of an answer', () => {
+  /**
+   * The contract these tests pin :
+   * - GET /api/receipts/<attemptId>/files/<index> (paired session only) gives the content of one file of a
+   *   receipt of the conversation the PC is showing: { kind:'text', name, text, truncated } for a text kind,
+   *   the bytes of a raster picture or PDF with the headers that keep them from being run, { kind:'other' }
+   *   for anything else.
+   * - The id and the number are the only inputs, never a path; no path travels to the phone, not in an error.
+   * - A file that holds passwords or keys is not given out; a file that is gone says so in plain words.
+   * - At most 200,000 characters of a text and 15 MB of a picture or PDF.
+   * - An unpaired phone gets nothing, and a receipt of another conversation is not readable.
+   */
+
+  /** A receipt whose files live in a real temporary folder, as the PC's receipts do. */
+  const receiptIn = (dir: string, attemptId: string, names: string[]) => ({
+    attemptId,
+    messageId: 'a1',
+    evidence: { filesCreated: names.map((n) => path.join(dir, n)), undo: [] },
+  });
+
+  // A 1x1 transparent PNG: the smallest picture that is really a PNG.
+  const PNG_1PX = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+
+  it('only a paired phone reads a file, and only from the conversation it is shown', async () => {
+    const dir = tempDir(dirs);
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'line one\nline two');
+    fs.writeFileSync(path.join(dir, 'other.txt'), 'from another conversation');
+    const household = vi.fn(async (action: string, args: any) => {
+      if (action !== 'receiptList') return {};
+      return args.id === 'conv-1'
+        ? { receipts: [receiptIn(dir, 'att-1', ['notes.txt'])] }
+        : { receipts: [receiptIn(dir, 'att-2', ['other.txt'])] };
+    });
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    // Not paired: nothing at all, and no word about the file.
+    const anon = await fetch(`${base}/api/receipts/att-1/files/0`);
+    expect(anon.status).toBe(401);
+    expect(await anon.text()).not.toContain('line one');
+    expect(household).not.toHaveBeenCalledWith('receiptList', expect.anything());
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const get = (url: string) => fetch(`${base}${url}`, { headers: { Cookie: cookie } });
+    // A file of the conversation shown: its text, with its own name and no path.
+    const res = await get('/api/receipts/att-1/files/0');
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ kind: 'text', name: 'notes.txt', text: 'line one\nline two', truncated: false });
+    // A receipt of another conversation is not readable, whatever its id.
+    const other = await get('/api/receipts/att-2/files/0');
+    expect(other.status).toBe(404);
+    expect(await other.text()).not.toContain('from another conversation');
+    // A number outside the list, and an answer that is not there at all.
+    expect((await get('/api/receipts/att-1/files/9')).status).toBe(404);
+    expect((await get('/api/receipts/att-nope/files/0')).status).toBe(404);
+  });
+
+  it('text comes as text, and a long one is cut at 200,000 characters with a plain notice', async () => {
+    const dir = tempDir(dirs);
+    fs.writeFileSync(path.join(dir, 'short.md'), '# Hello\n\na short note', 'utf8');
+    fs.writeFileSync(path.join(dir, 'long.txt'), 'a'.repeat(250_000), 'utf8');
+    const household = vi.fn(async () => ({ receipts: [receiptIn(dir, 'att-1', ['short.md', 'long.txt'])] }));
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const get = (url: string) => fetch(`${base}${url}`, { headers: { Cookie: cookie } });
+    const short = (await (await get('/api/receipts/att-1/files/0')).json()) as any;
+    expect(short).toEqual({ kind: 'text', name: 'short.md', text: '# Hello\n\na short note', truncated: false });
+    const long = (await (await get('/api/receipts/att-1/files/1')).json()) as any;
+    expect(long.kind).toBe('text');
+    expect(long.name).toBe('long.txt');
+    expect(long.text).toHaveLength(200_000);
+    expect(long.truncated).toBe(true);
+    // The whole path never travels, not even in these answers.
+    expect(JSON.stringify([short, long])).not.toContain(dir);
+  });
+
+  it('a file that holds passwords or keys is not given out', async () => {
+    const dir = tempDir(dirs);
+    fs.writeFileSync(path.join(dir, '.env'), 'API_KEY=super-secret-value');
+    fs.writeFileSync(path.join(dir, 'credentials.json'), '{"token":"another-secret"}');
+    fs.writeFileSync(path.join(dir, 'notes.txt'), 'harmless');
+    const household = vi.fn(async () => ({ receipts: [receiptIn(dir, 'att-1', ['.env', 'credentials.json', 'notes.txt'])] }));
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const get = (url: string) => fetch(`${base}${url}`, { headers: { Cookie: cookie } });
+    for (const index of [0, 1]) {
+      const res = await get(`/api/receipts/att-1/files/${index}`);
+      expect(res.status).toBe(403);
+      const body = await res.text();
+      expect(body).not.toContain('super-secret');
+      expect(body).not.toContain('another-secret');
+      expect(body).not.toContain(dir);
+    }
+    // A harmless file of the same answer is still shown.
+    expect((await (await get('/api/receipts/att-1/files/2')).json()) as any).toMatchObject({ kind: 'text', text: 'harmless' });
+  });
+
+  it('a file that is gone says so in plain words, and no path travels', async () => {
+    const dir = tempDir(dirs);
+    const household = vi.fn(async () => ({ receipts: [receiptIn(dir, 'att-1', ['gone.txt'])] }));
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const res = await fetch(`${base}/api/receipts/att-1/files/0`, { headers: { Cookie: cookie } });
+    expect(res.status).toBe(404);
+    const text = await res.text();
+    expect(text).toContain('no longer');
+    expect(text).not.toContain(dir);
+  });
+
+  it('a picture and a PDF come as bytes with the headers that keep them from being run', async () => {
+    const dir = tempDir(dirs);
+    fs.writeFileSync(path.join(dir, 'photo.png'), PNG_1PX);
+    fs.writeFileSync(path.join(dir, 'report.pdf'), Buffer.from('%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n%%EOF\n', 'utf8'));
+    fs.writeFileSync(path.join(dir, 'draw.svg'), '<svg xmlns="http://www.w3.org/2000/svg"></svg>');
+    const household = vi.fn(async () => ({ receipts: [receiptIn(dir, 'att-1', ['photo.png', 'report.pdf', 'draw.svg'])] }));
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const get = (url: string) => fetch(`${base}${url}`, { headers: { Cookie: cookie } });
+    const png = await get('/api/receipts/att-1/files/0');
+    expect(png.status).toBe(200);
+    expect(png.headers.get('content-type')).toBe('image/png');
+    expect(png.headers.get('content-disposition')).toBe('inline');
+    expect(png.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(png.headers.get('content-security-policy')).toContain('sandbox');
+    expect(Buffer.from(await png.arrayBuffer())).toEqual(PNG_1PX);
+    const pdf = await get('/api/receipts/att-1/files/1');
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    expect(pdf.headers.get('content-disposition')).toBe('inline');
+    expect(pdf.headers.get('content-security-policy')).toContain('sandbox');
+    // Anything else is not sent as bytes: the page says so in plain words.
+    expect(await (await get('/api/receipts/att-1/files/2')).json()).toEqual({ kind: 'other', name: 'draw.svg' });
+  });
+
+  it('a picture or PDF over 15 MB is refused, not sent', async () => {
+    const dir = tempDir(dirs);
+    fs.writeFileSync(path.join(dir, 'huge.png'), Buffer.concat([PNG_1PX, Buffer.alloc(15 * 1024 * 1024 - PNG_1PX.length + 1)]));
+    const household = vi.fn(async () => ({ receipts: [receiptIn(dir, 'att-1', ['huge.png'])] }));
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const res = await fetch(`${base}/api/receipts/att-1/files/0`, { headers: { Cookie: cookie } });
+    expect(res.status).toBe(413);
+    const text = await res.text();
+    expect(text).toContain('15 MB');
+    expect(text).not.toContain(dir);
+  });
+});
