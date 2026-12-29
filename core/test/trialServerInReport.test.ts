@@ -1,9 +1,12 @@
 /** What a job tried out and took away again is no open point in its report (Pandesh's own job on its code, 29 December 2026). */
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
 import { collectHandover, renderJobReport } from '../runtime/jobHandover';
 import { goesOnAsServer } from '../runtime/longCommand';
 import { createPiHarness, type PiHarness } from './support/piHarness';
 
+// The machine on GitHub has no recycle bin, and the one of this PC is nobody's test folder.
+vi.mock('../runtime/recycleBin', () => ({ recycleFile: async (file: string) => { fs.rmSync(file); return { ok: true }; } }));
 let h: PiHarness | null = null; afterEach(async () => { await h?.close(); h = null; });
 
 it('a trial server that went on, was stopped and deleted: neither a failing check nor a missing file; the page stays named', async () => {
