@@ -29,7 +29,7 @@ describe('resolveTimeExpression', () => {
   });
   it('a weekday counted from a day (sixty letters, 29 Dec 2026)', () => {
     const days: Array<[string, string]> = [['the first Friday after 2026-11-24', '2026-11-27'], ['Friday after 2026-11-27', '2026-12-04'], ['the Friday after next from 2026-11-17', '2026-11-27'], ['Friday after next', '2026-10-30'], ['Monday before Christmas', '2026-12-21'],
-      ['second Monday before 2026-11-24', '2026-11-16'], ['Friday before 2026-11-27', '2026-11-20'], ['third Tuesday after 1 November 2026', '2026-11-17']];
+      ['second Monday before 2026-11-24', '2026-11-16'], ['Friday before 2026-11-27', '2026-11-20'], ['third Tuesday after 1 November 2026', '2026-11-17'], ['two Fridays after 2026-11-02', '2026-11-13'], ['2 Mondays before 2026-11-24', '2026-11-16']];
     for (const [e, date] of days) expect(ok(e).date, e).toBe(date);
     for (const e of ['Friday after next week', 'Friday after lunch', 'Friday after 2026-02-30']) expect(resolveTimeExpression(e, MON, LA), e).toHaveProperty('error');
   });

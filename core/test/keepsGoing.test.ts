@@ -483,9 +483,13 @@ describe('a restart in the first turn, before it came to any limit', () => {
     card('karkedikha:pi'); expect(decideJob(db, job.attemptId, { afterRestart: true })).toMatchObject({ action: 'none' }); expect(roundsLeftBehind(db)).toEqual([]);
   }, 240_000);
 
-  it('it is left alone outside an Auto folder when it had changed something', async () => {
-    const job = await cutAt(6, false); db.run("UPDATE tool_invocations SET toolName = 'write_file' WHERE rowid = (SELECT MIN(rowid) FROM tool_invocations)"); // it had changed something
-    // at work, and before the first step that needs a card
+  it('it is left alone outside an Auto folder when it had acted, or when nobody knows how a step ended', async () => {
+    const job = await cutAt(6, false); const first = (tool: string, status: string, args = '{}') => db.run('UPDATE tool_invocations SET toolName = ?, status = ?, argsSummary = ? WHERE rowid = (SELECT MIN(rowid) FROM tool_invocations)', [tool, status, args]);
+    const decision = () => decideJob(db, job.attemptId, { afterRestart: true }).action;
+    // Finished work on files and finished commands do not hold it back; what acts outside, or has no known end, does.
+    for (const t of ['write_file', 'copy_file', 'run_checks']) { first(t, 'succeeded', '{"command":"for /L %i in (1,1,9) do @type %i.txt"}'); expect(decision(), t).toBe('continue'); first(t, 'outcome_unknown', '{"command":"node build.mjs"}'); expect(decision(), t).toBe('none'); }
+    first('run_checks', 'outcome_unknown', '{"command":"dir"}'); expect(decision()).toBe('continue');
+    for (const t of ['gmail_send_draft', 'delete_file', 'create_reminder', 'schedule_task', 'calendar_create_event', 'a_tool_nobody_knows']) { first(t, 'succeeded'); expect(decision(), t).toBe('none'); }
     const before = tableCounts();
     for (let i = 0; i < 50; i += 1) expect(freshRun().keepGoingTick()).toEqual([]);
     expect(tableCounts()).toBe(before);

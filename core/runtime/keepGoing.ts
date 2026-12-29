@@ -203,17 +203,23 @@ function ownedWorkRuns(db: CoreDatabase, chain: string[]): boolean {
 
 /** Calls that keep notes of the turn or work something out: made again, nothing is different. */
 const NOTES_ONLY = /^(?:update_plan|update_task_outcome|declare_execution_plan|request_tools|calculate|resolve_time|find_skill|read_skill)$/;
+/** Work on files: what was made is on record and on the disk, and the next change asks on its card again. */
+const FILE_WORK = /^(?:write_file|edit_file|create_folder|copy_file|move_file|create_office_document|export_document_pdf)$/;
 /**
- * Outside an Auto folder a job goes on after a restart only when Core was cut off and everything so far was looking (packaged app, 29 Dec 2026: sixty
- * letters read, the PC started again, and nothing went on). Nothing can happen twice then, and whatever comes next asks on its card as before.
+ * Outside an Auto folder a job goes on after a restart only when Core was cut off and nothing it did could happen twice unseen: it had looked, worked
+ * on files, or run commands that came to their end (repeatedCommandRefusal keeps those from a second run). Packaged app, 29 Dec 2026: sixty letters
+ * read, the PC started again, and nothing went on. Whatever comes next asks on its card as before. A message, a reminder or anything else that acts,
+ * and a change or a command whose end nobody knows, leave the decision to the person.
  */
-function cutWhileLooking(db: CoreDatabase, attemptId: string, chain: string[]): boolean {
+function cutInPlainWork(db: CoreDatabase, attemptId: string, chain: string[]): boolean {
   // A round that was made and not started yet stands for the one before it.
   const at = getAttempt(db, attemptId).status === 'created' ? chain[chain.indexOf(attemptId) - 1] : attemptId;
   if (!at || !/^Interrupted:/.test(getAttempt(db, at).failureReason ?? '')) return false;
-  const calls = db.all<{ n: string; a: string | null }>(`SELECT toolName AS n, argsSummary AS a FROM tool_invocations WHERE attemptId IN (${chain.map(() => '?').join(',')})`, chain);
+  const calls = db.all<{ n: string; a: string | null; s: string }>(`SELECT toolName AS n, argsSummary AS a, status AS s FROM tool_invocations WHERE attemptId IN (${chain.map(() => '?').join(',')})`, chain);
   return calls.every((c) => {
     if (READ_TOOLS.has(c.n) || NOTES_ONLY.test(c.n)) return true;
+    if (c.n !== 'run_checks' && !FILE_WORK.test(c.n)) return false;
+    if (!/^(?:pending|running|outcome_unknown)$/.test(c.s)) return true;
     if (c.n !== 'run_checks') return false;
     try { return isNonMutatingShellCommand(String((JSON.parse(c.a ?? '') as { command?: unknown }).command ?? '')); } catch { return false; }
   });
@@ -243,7 +249,7 @@ function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs:
   const card = cardOf(db, [attemptId], request.conversationId, ['rejected', 'expired'], attempt.createdAt);
   if (card) return { cause: 'card', reason: card === 'rejected' ? 'you said no to a step on its card' : 'a step asked for your yes on its card and got no answer' };
   if (hasEvent(db, attemptId, 'permission_mode_blocked')) return { cause: 'permission', reason: 'the permission mode of this chat does not allow a step it needs' };
-  if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs) && !cutWhileLooking(db, attemptId, chain)) return { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' };
+  if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs) && !cutInPlainWork(db, attemptId, chain)) return { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' };
   const startedMs = Date.parse(getAttempt(db, thisJob[0]).createdAt);
   if (Number.isFinite(startedMs) && nowMs - startedMs >= JOB_MAX_MS) return { cause: 'time', reason: `it ran for ${Math.round(JOB_MAX_MS / 3_600_000)} hours, the limit for one job` };
   return null;
@@ -458,7 +464,7 @@ export function refuseLateStart(db: CoreDatabase, attemptId: string, nowMs = Dat
 /**
  * Rounds a restart left behind: a round Core had started as part of a job, or whose reply said that the job goes on, and
  * that has no decision of its own yet; and a first turn that was cut off in the middle of its work, when it may go on
- * (decideJob: in the person's Auto folder, or anywhere when it had only looked; not after a newer message, and within the hours of one job).
+ * (decideJob: in the person's Auto folder, or anywhere when it was cut off in plain work; not after a newer message, and within the hours of one job).
  * Bounded (a time window and a row limit); reads only. The caller starts a round that never started and asks
  * nextRound / closeJob for one that has ended.
  */

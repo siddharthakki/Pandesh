@@ -187,7 +187,10 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
   }
 
   // "the first Friday after 2026-11-24", "Monday before Christmas", "the Friday after next (from 2026-11-17)": a weekday counted from a day.
+  // "two Fridays after" is the second one.
   const DAY_NAME = '(sunday|monday|tuesday|wednesday|thursday|friday|saturday)';
+  const several = new RegExp(`^(two|three|four|2|3|4)\\s+${DAY_NAME}s\\s+(after|following|before)\\s+(.+)$`).exec(text);
+  if (several) return again(`${{ two: 'second', three: 'third', four: 'fourth', 2: 'second', 3: 'third', 4: 'fourth' }[several[1]]} ${several[2]} ${several[3]} ${several[4]}`);
   const afterNext = new RegExp(`^(?:the\\s+)?${DAY_NAME}\\s+after\\s+next(?:\\s+(?:seen\\s+|counted\\s+|starting\\s+)?(?:from|after)\\s+(.+))?$`).exec(text);
   const beside = afterNext ? null : new RegExp(`^(?:the\\s+)?(?:(first|second|third|fourth|next|last)\\s+)?${DAY_NAME}\\s+(after|following|before)\\s+(?!next\\b)(.+)$`).exec(text);
   if (afterNext || beside) {
