@@ -1,5 +1,6 @@
 import { configureWhereabouts, phoneIsIn } from '../../../../core/runtime/whereabouts';
 import * as http from 'node:http';
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_TURN } from '../../../../core/shared/wireTypes';
 import type { DesktopSession, StagedForSend } from './desktopSession';
@@ -23,6 +24,7 @@ import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
 import { PhonePlanTracker, phoneEvent, phoneState, type PhoneState } from './mobileState';
 import { PhoneAlerts } from './phoneAlerts';
+import { isCredentialFilePath } from '../../../../core/platform/credentialStore';
 
 export interface MobileServerOptions {
   port?: number;
@@ -81,6 +83,8 @@ function stripKandevInternals(story: any): any {
  */
 export type PhoneReceiptChange = 'created' | 'changed' | 'moved';
 export interface PhoneReceiptFile { name: string; change: PhoneReceiptChange; undoId: string | null }
+/** One file with its place on the PC, for the server's own use only (the file view reads it); the phone never sees a path. */
+interface PhoneReceiptEntry extends PhoneReceiptFile { path: string }
 export interface PhoneReceipt { attemptId: string; messageId: string | null; files: PhoneReceiptFile[] }
 
 /** The file's own name: the last segment of either separator, never the folder it sits in. */
@@ -88,7 +92,11 @@ const phoneFileLeaf = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\
 /** One file of a change, keyed so "a/B" and "a\B" and the case are the same file. */
 const phoneFileKey = (p: string): string => p.replace(/\//g, '\\').toLowerCase();
 
-function phoneReceiptFiles(evidence: any): PhoneReceiptFile[] {
+/**
+ * The files of a turn receipt with their places on the PC, in the order the page shows them. The paths stay here:
+ * the phone server's file view reads them, and the phone itself only ever sees phoneReceiptFiles below.
+ */
+function phoneReceiptEntries(evidence: any): PhoneReceiptEntry[] {
   const movedTo = new Set<string>();
   const moves = Array.isArray(evidence?.filesMoved) ? evidence.filesMoved : [];
   for (const m of moves) if (m && typeof m.to === 'string' && m.to) movedTo.add(phoneFileKey(m.to));
@@ -99,7 +107,7 @@ function phoneReceiptFiles(evidence: any): PhoneReceiptFile[] {
     return offer && typeof offer.id === 'string' ? offer.id : null;
   };
   const seen = new Set<string>();
-  const out: PhoneReceiptFile[] = [];
+  const out: PhoneReceiptEntry[] = [];
   const add = (p: unknown, how: PhoneReceiptChange): void => {
     if (typeof p !== 'string' || !p) return;
     const key = phoneFileKey(p);
@@ -107,13 +115,17 @@ function phoneReceiptFiles(evidence: any): PhoneReceiptFile[] {
     seen.add(key);
     const name = phoneFileLeaf(p);
     if (!name) return;
-    out.push({ name, change: how === 'changed' && movedTo.has(key) ? 'moved' : how, undoId: undoIdFor(p) });
+    out.push({ path: p, name, change: how === 'changed' && movedTo.has(key) ? 'moved' : how, undoId: undoIdFor(p) });
   };
   for (const p of Array.isArray(evidence?.filesCreated) ? evidence.filesCreated : []) add(p, 'created');
   for (const p of Array.isArray(evidence?.filesModified) ? evidence.filesModified : []) add(p, 'changed');
   // A move recorded only as a move still gets its row (a real receipt also lists it in filesModified, where the movedTo check above catches it).
   for (const m of moves) if (m && typeof m.to === 'string' && m.to) add(m.to, 'moved');
   return out;
+}
+
+function phoneReceiptFiles(evidence: any): PhoneReceiptFile[] {
+  return phoneReceiptEntries(evidence).map((entry) => ({ name: entry.name, change: entry.change, undoId: entry.undoId }));
 }
 
 /** One receipt for the phone: the answer that made it, and its files as the page shows them. Nothing else travels. */
@@ -157,6 +169,22 @@ const SESSION_COOKIE_MAX_AGE_S = 90 * 24 * 60 * 60;
 const PHONE_FILE_MS = 60 * 60_000;
 const MAX_PHONE_FILES = 15;
 const MAX_JSON_BYTES = 64 * 1024;
+/** The phone's view of one receipt file: at most this much text, and at most this much for a picture or PDF. */
+const RECEIPT_TEXT_MAX_CHARS = 200_000;
+const RECEIPT_BINARY_MAX_BYTES = 15 * 1024 * 1024;
+/** A text file is read at most this far into memory; a bigger one shows only its beginning, said plainly. */
+const RECEIPT_TEXT_READ_BYTES = 1024 * 1024;
+/** Only these raster pictures cannot run script, so only they are shown inline as pictures (the artifacts route says the same). */
+const RECEIPT_IMAGE_MIME: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp' };
+/** Kinds of text the phone's view shows as text: never run, never rendered as HTML, wrapped as the page wraps them. */
+const RECEIPT_TEXT_EXTS = new Set([
+  'txt', 'text', 'md', 'markdown', 'csv', 'tsv', 'json', 'jsonl', 'ndjson', 'log',
+  'html', 'htm', 'xhtml', 'css', 'scss', 'less', 'js', 'mjs', 'cjs', 'jsx', 'ts', 'tsx',
+  'py', 'rb', 'go', 'rs', 'c', 'h', 'cc', 'cpp', 'hpp', 'java', 'kt', 'swift', 'php', 'pl',
+  'sh', 'bash', 'zsh', 'ps1', 'psm1', 'bat', 'cmd', 'yml', 'yaml', 'xml', 'toml', 'ini',
+  'cfg', 'conf', 'properties', 'sql', 'r', 'lua', 'dart', 'groovy', 'gradle', 'tf', 'hcl',
+  'diff', 'patch', 'dockerfile', 'makefile', 'gitignore', 'gitattributes', 'editorconfig',
+]);
 /** 45 s of 16 kHz 16-bit mono is 1.4 MB; a 48 kHz float recording of the same length is under 9 MB. */
 const MAX_AUDIO_BYTES = 12 * 1024 * 1024;
 const MAX_MESSAGE_CHARS = 20_000;
@@ -254,6 +282,92 @@ export class MobileServer {
       this.log('[MOBILE] receipts unavailable on this PC; the phone gets an empty list');
       return [];
     }
+  }
+
+  /**
+   * The content of one file of one receipt, for the phone's view. It takes the answer's id and the file's number
+   * in its list, never a path, and answers only from the conversation the PC is showing: an id or a number from
+   * anywhere else is a plain 404. A file that holds keys or passwords is not given out; a file that is gone says
+   * so in words. The whole path never reaches the phone, not even in an error. At most 200,000 characters of a
+   * text and 15 MB of a picture or PDF; a bigger one is refused, not streamed out.
+   */
+  private async serveReceiptFile(req: http.IncomingMessage, res: http.ServerResponse, attemptId: string, index: number): Promise<void> {
+    const notHere = { error: 'Pandesh cannot find that file on this PC.' };
+    const gone = { error: 'The file is no longer on the PC.' };
+    const receipts = await this.shownReceipts();
+    const receipt = receipts.find((r) => r && r.attemptId === attemptId);
+    const entries = receipt ? phoneReceiptEntries(receipt.evidence) : [];
+    const entry = Number.isInteger(index) && index >= 0 && index < entries.length ? entries[index] : null;
+    if (!entry) { this.json(res, 404, notHere); return; }
+    if (isCredentialFilePath(entry.path)) {
+      this.json(res, 403, { error: 'That file holds passwords or keys, so Pandesh does not send it.' });
+      return;
+    }
+    let size = 0;
+    try {
+      const stat = await fs.promises.stat(entry.path);
+      if (!stat.isFile()) { this.json(res, 404, notHere); return; }
+      size = stat.size;
+    } catch {
+      this.json(res, 404, gone);
+      return;
+    }
+    const leaf = entry.path.split(/[\\/]/).pop() || '';
+    const dot = leaf.lastIndexOf('.');
+    // "Dockerfile" and "makefile" have no ending: the name says it.
+    const ext = (dot >= 0 ? leaf.slice(dot + 1) : leaf).toLowerCase();
+    const imageMime = RECEIPT_IMAGE_MIME[ext];
+    if (imageMime || ext === 'pdf') {
+      const mime = imageMime || 'application/pdf';
+      if (size > RECEIPT_BINARY_MAX_BYTES) {
+        this.json(res, 413, { error: 'That file is larger than 15 MB, so Pandesh does not send it to the phone.' });
+        return;
+      }
+      let bytes: Buffer;
+      try {
+        bytes = await fs.promises.readFile(entry.path);
+      } catch {
+        this.json(res, 404, gone);
+        return;
+      }
+      // The same headers the artifacts route uses: a raster picture or a PDF only, sandboxed, never run.
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Length': bytes.length,
+        'Content-Disposition': 'inline',
+        'Content-Security-Policy': "sandbox; default-src 'none'",
+      });
+      res.end(req.method === 'HEAD' ? undefined : bytes);
+      return;
+    }
+    if (RECEIPT_TEXT_EXTS.has(ext)) {
+      let text = '';
+      let truncated = false;
+      try {
+        const handle = await fs.promises.open(entry.path, 'r');
+        try {
+          const buf = Buffer.alloc(Math.min(size, RECEIPT_TEXT_READ_BYTES));
+          const { bytesRead } = await handle.read(buf, 0, buf.length, 0);
+          truncated = size > RECEIPT_TEXT_READ_BYTES;
+          text = buf.subarray(0, bytesRead).toString('utf8');
+        } finally {
+          await handle.close();
+        }
+      } catch {
+        this.json(res, 404, gone);
+        return;
+      }
+      if (text.length > RECEIPT_TEXT_MAX_CHARS) {
+        text = text.slice(0, RECEIPT_TEXT_MAX_CHARS);
+        truncated = true;
+      }
+      this.json(res, 200, { kind: 'text', name: entry.name, text, truncated });
+      return;
+    }
+    // Anything else: the page says so in plain words; the file is never sent as bytes and never run.
+    this.json(res, 200, { kind: 'other', name: entry.name });
   }
 
   /** What the phone shows, with the version of the page this build serves: an app that stayed open loads the new one. */
@@ -957,6 +1071,24 @@ export class MobileServer {
       }
       const r = result as { ok?: unknown; message?: unknown } | null;
       this.json(res, 200, r && typeof r.ok === 'boolean' && typeof r.message === 'string' ? result : { ok: false, message: 'Pandesh could not undo that on the PC. Nothing was changed.' });
+      return;
+    }
+
+    // The content of one file of one answer, for the phone's own view: the answer's id and the file's number in
+    // its list, never a path. Only a file of the conversation this phone is shown can be read; a phone that is
+    // not paired gets nothing (the pairing gate above), and a file that holds passwords or keys is not given out.
+    // The whole path never travels to the phone, not in an answer and not in an error. An older page never asks
+    // for this; a newer page on an older PC gets the plain 404 below and says so in words.
+    const receiptFileMatch = pathname.match(/^\/api\/receipts\/([^/]+)\/files\/(\d+)$/);
+    if (receiptFileMatch && (req.method === 'GET' || req.method === 'HEAD')) {
+      let attemptId: string;
+      try {
+        attemptId = decodeURIComponent(receiptFileMatch[1]);
+      } catch {
+        this.json(res, 404, { error: 'Not found' });
+        return;
+      }
+      await this.serveReceiptFile(req, res, attemptId, Number(receiptFileMatch[2]));
       return;
     }
 

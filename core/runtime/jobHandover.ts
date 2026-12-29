@@ -23,6 +23,7 @@ import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { isWorkspaceReadCommand } from '../domain/permissionModes';
 import { snapshotFiles } from './delegationVerification';
 import { goesOnAsServer, saysServerRuns } from './longCommand';
+import { onlyOldFaults, ordersRepair } from './oldFaults';
 
 /** The most attempts one job chain is followed over (rounds, plus a resume after a restart). */
 export const CHAIN_LIMIT = 64;
@@ -53,6 +54,8 @@ export interface HandoverFacts {
   /** Checks and commands that ended without an error the last time they ran. */
   checksPassed: string[];
   checksFailing: Array<{ what: string; why: string }>;
+  /** Checks that fail with exactly the errors they had before the job changed a file. */
+  checksAsBefore: string[];
   actions: Array<{ what: string; times: number }>;
   failures: HandoverFailure[];
   unknown: string[];
@@ -125,6 +128,27 @@ function whyItFailed(output: string): string {
   return said ? one(said, 260) : one(output.replace(/\s+/g, ' ').trim().slice(-259), 260);
 }
 
+/** What the person ordered, with what they said while it ran. */
+const orderOf = (db: CoreDatabase, chain: string[]): string => [getRequest(db, getAttempt(db, chain[0]).requestId).currentMessage ?? '', ...saidWhileRunning(db, chain).map((c) => c.text)].join('\n');
+const commandKey = (command: unknown): string => String(command ?? '').replace(/\s+/g, ' ').trim();
+
+/** The calls of this round without the checks that failed only with errors from before the job changed a file: they say nothing about the work. */
+export function withoutOldFaults<T extends { tool: string; args?: unknown }>(db: CoreDatabase, attemptId: string, calls: readonly T[]): T[] {
+  if (!calls.some((c) => CHECK_TOOLS.has(c.tool))) return [...calls];
+  const chain = jobChain(db, attemptId);
+  if (ordersRepair(orderOf(db, chain))) return [...calls];
+  const before = new Map<string, string>(); let wrote = false; const old = new Set<string>();
+  for (const e of chain.flatMap((id) => listEntriesForAttempt(db, id))) {
+    if (CHECK_TOOLS.has(e.toolName)) {
+      if (nothingHappened(e)) continue;
+      const same = commandKey((e.args as { command?: unknown } | null)?.command); const said = String(e.resultText ?? ''); const failed = e.status !== 'succeeded';
+      if (failed && wrote && onlyOldFaults(said, before.get(same))) old.add(same); else old.delete(same); // the last run of a command counts
+      if (failed && !wrote && !before.has(same)) before.set(same, said);
+    } else if (e.status === 'succeeded' && e.refs.some((r) => r.role === 'created' || r.role === 'modified') || (e.status === 'succeeded' && e.toolName === 'delete_file')) wrote = true;
+  }
+  return calls.filter((c) => !CHECK_TOOLS.has(c.tool) || !old.has(commandKey((c.args as { command?: unknown } | undefined)?.command)));
+}
+
 /** A call the journal holds as succeeded although nothing happened (Core or the person refused it, or it was already there). */
 function nothingHappened(e: JournalEntry): boolean {
   const first = String(e.resultText ?? '').split('\n')[0];
@@ -181,7 +205,8 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
   const folder = (context as { workspaceRoot?: string | null }).workspaceRoot ?? null;
 
   const files = new Map<string, HandoverFile>();
-  const checks = new Map<string, { what: string; passed: boolean; why: string; at: number }>();
+  const checks = new Map<string, { what: string; passed: boolean; why: string; at: number; old?: number | null }>();
+  const before = new Map<string, string>(); const repairs = ordersRepair(orderOf(db, chain));
   let lastWrite = 0;
   const actions = new Map<string, { what: string; times: number }>(); const ownTrials = new Set<string>();
   const failures = new Map<string, HandoverFailure>();
@@ -203,10 +228,14 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
       // A command that lists or shows files checks nothing: when it fails, no check fails.
       const command = (e.args as { command?: unknown } | null)?.command; const shows = CHECK_TOOLS.has(e.toolName) && typeof command === 'string' && (TRIED_OUT.test(command) || (Boolean(folder) && isWorkspaceReadCommand(command, folder!)));
       if (CHECK_TOOLS.has(e.toolName) && (ok || !shows)) {
-        if (saysServerRuns(String(e.resultText ?? '')) || goesOnAsServer(String(command ?? ''), String(e.resultText ?? ''))) { checks.delete(signature); failures.delete(signature); continue; } // up, and no check of anything
+        // The same command with another time limit is the same check: a report listed one type check three times (29 Dec 2026).
+        const same = commandKey(command); const check = same ? `${same}\n${resolveIn(folder, String((e.args as { workspacePath?: unknown }).workspacePath ?? '') || '.').toLowerCase()}` : signature;
+        if (saysServerRuns(String(e.resultText ?? '')) || goesOnAsServer(String(command ?? ''), String(e.resultText ?? ''))) { checks.delete(check); failures.delete(signature); continue; } // up, and no check of anything
         if (nothingHappened(e)) continue; // held back by Core or the person: the last real result stands
         failures.delete(signature);
-        checks.set(signature, { what: callInShort(e), passed: ok, why: ok ? '' : whyItFailed(String(e.resultText ?? '')), at: toolCalls });
+        const said = String(e.resultText ?? ''); const old = ok || repairs ? null : onlyOldFaults(said, before.get(same));
+        if (!ok && !lastWrite && !before.has(same)) before.set(same, said);
+        checks.set(check, { what: callInShort(e), passed: ok, why: ok ? '' : whyItFailed(said), at: toolCalls, old });
         continue;
       }
       if (!ok) {
@@ -299,7 +328,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
         noteConflicts.push(`The notes say ${name} was made: Core has no record of a write to it and it is not on disk.`);
       }
     }
-    const failing = [...checks.values()].filter((c) => !c.passed);
+    const failing = [...checks.values()].filter((c) => !c.passed && !c.old);
     if (/\b(?:all )?(?:tests?|checks?|build)\b[^.\n]{0,40}\b(?:pass(?:es|ed)?|succeed(?:s|ed)?|green|ok)\b|\bverified\b/i.test(notes)) {
       if (failing.length) noteConflicts.push(`The notes say a check passes: Core's last record of ${failing[0].what} is a FAILURE.`);
       else if (!checks.size) noteConflicts.push('The notes say a check passes: Core recorded no check at all in this job.');
@@ -318,7 +347,8 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
     files: [...files.values()],
     byCommands: folder && [...checks.values()].some((c) => c.passed) ? madeByCommands(folder, Date.parse(first.createdAt), [...files.values()].map((f) => f.path)) : [],
     checksPassed: [...checks.values()].filter((c) => c.passed).map((c) => (c.at < lastWrite ? `${c.what} (files were written after it: run it again before relying on it)` : c.what)),
-    checksFailing: [...checks.values()].filter((c) => !c.passed).map((c) => ({ what: c.what, why: c.why })),
+    checksFailing: [...checks.values()].filter((c) => !c.passed && !c.old).map((c) => ({ what: c.what, why: c.why })),
+    checksAsBefore: [...checks.values()].filter((c) => c.old).map((c) => `${c.what} (${c.old} ${c.old === 1 ? 'error' : 'errors'}, none new)`),
     actions: [...actions.values()],
     failures: [...failures.values()],
     unknown,
@@ -355,6 +385,7 @@ function provenLines(f: HandoverFacts, fileLimit: number): string[] {
   const present = f.files.filter((x) => x.onDisk);
   if (present.length) lines.push(`- files on disk now (${present.length}): ${listOf(present.map((x) => fileLine(x, f.folder)), fileLimit, 'more')}`);
   if (f.checksPassed.length) lines.push(`- checks and commands that ended without an error the last time they ran: ${listOf(f.checksPassed, 6, 'more')}`);
+  if (f.checksAsBefore?.length) lines.push(`- checks that fail exactly as they did before this job changed anything: ${listOf(f.checksAsBefore, 4, 'more')}`);
   if (f.actions.length) lines.push(`- other completed actions: ${listOf(f.actions.map((a) => `${a.what}${a.times > 1 ? ` ×${a.times}` : ''}`), 8, 'more')}`);
   return lines;
 }
@@ -462,6 +493,7 @@ export function renderJobReport(f: HandoverFacts, ended: string, nowMs: number):
   const holds = f.checksPassed.filter((c) => !stale.includes(c));
   if (holds.length) done.push(`- ran without an error: ${few(holds.map(plainly), 4)}`);
   if (stale.length) done.push(`- ${stale.length} earlier command${stale.length === 1 ? '' : 's'} ran without an error too, but files were changed after that`);
+  if (f.checksAsBefore?.length) done.push(`- fails exactly as it did before this job: ${few(f.checksAsBefore.map((c) => `${plainly(c.replace(/ \([^()]*\)$/, ''))}${/ \([^()]*\)$/.exec(c)?.[0] ?? ''}`), 4)}`);
   if (f.actions.length) done.push(`- also: ${few(f.actions.map((a) => `${plainly(a.what)}${a.times > 1 ? ` ×${a.times}` : ''}`), 6)}`);
   lines.push(done.length ? `**There now:**\n${done.join('\n')}` : '**There now:** nothing. No file was written and no check passed.');
   if (f.unknown.length) lines.push(`**Please look at this** (it was started, and whether it happened is not on record):\n${unknownLines(f).join('\n')}`);

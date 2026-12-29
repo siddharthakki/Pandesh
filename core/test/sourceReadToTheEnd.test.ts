@@ -33,6 +33,12 @@ describe('a report from a source that was only begun', () => {
     expect(h.workspaceFiles()).toContain('report.md');
   });
 
+  it.each([['app.ts', 0], ['notes.md', 1]])('a change in %s, which is there already: a program does not wait for the documents, a text does', async (file, times) => {
+    const edit: ScriptStep = { tool: { name: 'write_file', args: { filePath: file, find: 'one', replace: 'two' } } };
+    h = await createPiHarness({ answer: 'approve', files: { 'estimate.csv': ESTIMATE, [file]: 'one\n' }, script: sequence([{ tool: { name: 'read_file', args: { filePath: file } } }, { tool: { name: 'read_file', args: { filePath: 'estimate.csv', startLine: 1, endLine: 1 } } }, edit, edit], { text: 'Changed.' }) });
+    expect(held(await h.run('Turn that catering estimate into a report and save it as report.md'))).toBe(times);
+  });
+
   it('a source longer than there is room for: the write waits once, not for ever', async () => {
     h = await createPiHarness({
       files: { 'estimate.csv': Array.from({ length: 4_000 }, (_, i) => `dish ${i + 1} with a long name,${i + 1}`).join('\n') },

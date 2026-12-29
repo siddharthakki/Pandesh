@@ -112,7 +112,7 @@ import { createLocalVisionInspector, type ImageInspector } from './localVisionIn
 import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { saidWhileRunning } from '../domain/requestChanges';
-import { jobChain, looksOnly, madeByEarlierRounds } from './jobHandover';
+import { jobChain, looksOnly, madeByEarlierRounds, withoutOldFaults } from './jobHandover';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
@@ -141,7 +141,7 @@ import { instantReply, parseInstantCommand, settleInstantCommand, type InstantTo
 import { answerActivityQuestion, collectActivity, renderActivityReport } from './activityReport';
 import { createReadRoom, fairShare, isWhole, readFileResult } from './filePage';
 import { SeenContent, unseenRewrite } from './seenContent';
-import { FolderReadLedger, namedSubfolder, partsUnread, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
+import { FolderReadLedger, isProgramFile, namedSubfolder, partsUnread, requestedOutputFiles, requiresSourceEvidence, requiresWholeFolder, unreadFilesNotice } from './folderCompleteness';
 import * as cp from 'node:child_process';
 import { confinedLauncherForUse, launcherFailed, prepareConfinedFolder, spawnConfined } from './confinedRunner';
 import { createCredentialFreeEnvironment, createSanitizedChildEnvironment } from '../security/childEnvironment';
@@ -2323,6 +2323,8 @@ export class PiAgentEngine implements EngineAdapter {
      */
     async function evidenceGate(target: string | null, toolName: string): Promise<string | null> {
       let missing: string[] = [];
+      // A change in a program that is there already is no report from documents: an import line waited for the README and the build number (29 Dec 2026).
+      if (!wholeFolderRequest && target && isProgramFile(target) && fs.existsSync(path.isAbsolute(target) ? target : path.resolve(selectedWorkspace ?? '.', target))) return null;
       if (wholeFolderRequest) {
         missing = folderLedger.unread(target ?? undefined);
       } else if (sourceEvidenceRequest && folderLedger.readCount() === 0 && selectedWorkspace) {
@@ -10321,7 +10323,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     // Verification is a deliverable too (audit S16): a reply that says "works" after this turn's own check failed.
     if (!signal?.aborted && finalReply) {
-      const unbacked = unbackedWorkingClaim(finalReply, toolCallsRecorded);
+      const unbacked = unbackedWorkingClaim(finalReply, withoutOldFaults(db, attemptId, toolCallsRecorded));
       if (unbacked) {
         addGap(unbacked);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'unbacked_working_claim', { detail: unbacked }, actor);
@@ -10869,7 +10871,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // What actually happened, decided from the tool ledger rather than from
     // the model's own sentence. A turn that said "done" without a tool
     // behind it is not a completed task.
-    let turnOutcome = evaluateTurnOutcome(toolCallsRecorded);
+    let turnOutcome = evaluateTurnOutcome(withoutOldFaults(db, attemptId, toolCallsRecorded));
     if (isUnanswered && turnOutcome.verdict === 'conversational') {
       // D8: when the last model call failed (Ollama stopped or the connection dropped), say so — the model did not
       // "complete without a reply".
