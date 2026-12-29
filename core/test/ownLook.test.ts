@@ -39,6 +39,10 @@ describe('Pandesh looks at its own work', () => {
     const own = put('dist/assets/poster-1a2b.jpg'); expect(picturesMade(dir, 0, [])).toContain(own); fs.writeFileSync(path.join(dir, 'package.json'), '{}'); expect(picturesMade(dir, 0, [])).not.toContain(own);
   });
   it('drawings are found apart from pictures', () => { put('cabin.png'); const s = put('pelican.svg'); expect(picturesMade(dir, 0, [], DRAWING)).toEqual([s]); expect(picturesMade(dir, 0, [])).not.toContain(s); });
+  it('of a page the person hears only what was measured', () => {
+    const page = [{ file: 'todo.html', faults: ['There are no checkboxes'], measured: ['Earth (outside the picture)'] }] as never;
+    expect(lookNote(page)).toBe('**Pandesh looked at it:** in todo.html it still sees: Earth (outside the picture).'); expect(lookNote([{ file: 'todo.html', faults: ['There are no checkboxes'] }] as never)).toBe('');
+  });
   it('good work is not talked about', async () => { put('cabin.png'); const seen = await look('GOOD.').run(); expect(seen![0].faults).toEqual([]); expect(lookNote(seen)).toBe(''); });
   it('a page is looked at through its screenshot', async () => {
     const shot = put('.tmp/shot.png'); const l = look('GOOD', { requestText: 'build a 3d house in the browser, house.html', pages: [{ file: 'house.html', screenshot: shot }] });

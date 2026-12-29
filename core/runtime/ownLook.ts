@@ -228,11 +228,14 @@ export async function lookAtOwnWork(input: OwnLookInput): Promise<Look[] | null>
 /** What is reason enough for another round. */
 export const toPutRight = (looks: readonly Look[]): string[] => looks.flatMap((l) => [...l.faults, ...(l.measured ?? []), ...(l.stranger ?? []).flatMap((s) => s.odd.filter((o) => PLAINLY_ODD.test(o)))]);
 
-/** The line under the answer when the last look still found something; '' when all is well. */
+/**
+ * The line under the answer when the last look still found something; '' when all is well. Of a page only what was measured is told: what the eye
+ * said of pages was wrong four times out of four ("no checkboxes" in an empty list, "no mechanism for persistence"; read back on 29 December 2026).
+ */
 export function lookNote(looks: readonly Look[] | null, order?: string): string {
   // Of what the camera misses, only what was asked for: the front legs of a table are nobody's loss.
   const words = order === undefined ? null : new Set((order.toLowerCase().match(/\p{L}{3,}/gu) ?? []).map((w) => w.replace(/s$/, '')));
   const wanted = (measured: string) => !words || (measured.split(' (')[0].toLowerCase().match(/\p{L}{3,}/gu) ?? []).some((w) => words.has(w.replace(/s$/, '')));
-  const open = (looks ?? []).map((l) => ({ ...l, faults: [...(l.measured ?? []).filter((x) => UNSEEN.test(x) && wanted(x)).slice(0, 2), ...l.faults] })).filter((l) => l.faults.length);
+  const open = (looks ?? []).map((l) => ({ ...l, faults: [...(l.measured ?? []).filter((x) => UNSEEN.test(x) && wanted(x)).slice(0, 2), ...(/\.html?$/i.test(l.file) ? [] : l.faults)] })).filter((l) => l.faults.length);
   return open.length ? `**Pandesh looked at it:** ${open.map((l) => `in ${path.basename(l.file)} it still sees: ${l.faults.slice(0, 3).map((f) => f.replace(/\s*->.*$/, '').replace(/[.\s]+$/, '')).join('; ')}`).join('. ')}.` : '';
 }
