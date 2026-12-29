@@ -93,6 +93,8 @@ export function scriptProblem(html: string): string | null {
 
 /** The text a person sees in the file (HTML without tags, scripts and styles; other text as is). */
 export function visibleText(file: string, content: string): string {
+  // A piece of code in a note ("price: 12.90, // euro") shows how to write something; it claims no value.
+  if (/\.md$/i.test(file)) return content.replace(/^( *)(```|~~~)[\s\S]*?^ *\2 *$/gm, ' ');
   if (!/\.html?$/i.test(file)) return content;
   return content
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
