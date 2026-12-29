@@ -16,6 +16,8 @@ describe('a long order', () => {
     const page = new Set(['page']);
     for (const more of ['Remind me tomorrow to look at it.', 'Take the prices from my mailbox.', 'Research what other shops do.', 'See https://example.com for the style.', 'Erinnere mich morgen daran.', 'Schick mir danach eine Mail.', 'Let the coding agent do the tests.']) expect(longOrderBench(`${SITE} ${more}`, page), more).toBeNull();
     expect(longOrderBench('Make me a website for my flower shop.', page)).toBeNull(); expect(longOrderBench(SITE, new Set(['letter']))).toBeNull(); expect(offered(`${SITE} Remind me tomorrow to look at it.`)).toContain('create_reminder');
+    for (const no of ['I used it on my phone like a guest.', 'Ich habe es auf meinem Handy angesehen.', 'It runs at http://localhost:4173/.']) expect(longOrderBench(`${SITE} ${no}`, page), no).not.toBeNull();
+    for (const more of ['Then send it to my phone.', 'Schick es dann auf mein Handy.', 'Put the days in my calendar.']) expect(longOrderBench(`${SITE} ${more}`, page), more).toBeNull();
     expect(longOrderBench(SITE, page)).toMatchObject({ page: true, files: true }); expect(longOrderBench(SITE, new Set(['script']))).toMatchObject({ page: false, files: true });
   });
 });

@@ -47,8 +47,11 @@ export function workbenchFor(request: string): Workbench | null {
   return NAMED_FILE.test(request) && !NEEDS_MORE.test(request) ? { page: PAGE.test(request), solid: false, files: true } : null;
 }
 
-/** Words of a long order that ask for something beyond the folder: a message, an appointment, a source on the web, another program at work. */
-const BEYOND_THE_FOLDER = /https?:\/\/(?!localhost|127\.)|\b(?:remind (?:me|us)|(?:e-?mail|text|call|message) (?:me|us)\b(?! (?:button|link|field))|send (?:me|us)|(?:from|in|into|to|on) my (?:e-?mails?|inbox|mailbox|calendar|contacts|phone|printer)|research|look (?:it |this |them )?up|(?:on|from) the (?:web|internet)|online sources?|download|deploy|publish|push (?:it|this)|(?:open ?code|codex|coding agent)|delegate|every (?:day|morning|evening|week))\b|(?<!\p{L})(?:erinner\p{L}* mich|schick\p{L}* mir|mail\p{L}* mir|(?:in|aus|auf) mein\p{L}* (?:kalender|postfach|handy)|recherchier\p{L}*|im (?:internet|netz)|lade\p{L}* .{0,30}herunter|veröffentlich\p{L}*|jeden (?:tag|morgen|abend))(?!\p{L})/iu;
+/**
+ * Words of a long order that ask for something beyond the folder: a message, an appointment, a source on the web, another program at work.
+ * Not "I used it on my phone" / "auf meinem Handy": there the thing was looked at, and nothing is to go there.
+ */
+const BEYOND_THE_FOLDER = /https?:\/\/(?!localhost|127\.)|\b(?:remind (?:me|us)|(?:e-?mail|text|call|message) (?:me|us)\b(?! (?:button|link|field))|send (?:me|us)|(?:from|in|into|to|on) my (?:e-?mails?|inbox|mailbox|calendar|contacts)|to my (?:phone|printer)|research|look (?:it |this |them )?up|(?:on|from) the (?:web|internet)|online sources?|download|deploy|publish|push (?:it|this)|(?:open ?code|codex|coding agent)|delegate|every (?:day|morning|evening|week))\b|(?<!\p{L})(?:erinner\p{L}* mich|schick\p{L}* mir|mail\p{L}* mir|(?:in|aus) mein\p{L}* (?:kalender|postfach)|(?:auf|an) mein (?:handy|telefon)|recherchier\p{L}*|im (?:internet|netz)|lade\p{L}* .{0,30}herunter|veröffentlich\p{L}*|jeden (?:tag|morgen|abend))(?!\p{L})/iu;
 const LONG_ORDER_WORDS = 120;
 /**
  * A long order to build something in the open folder. It tells how the thing is to be, and with so many words every group of tools finds one of
