@@ -80,7 +80,7 @@ import { greets, proofread, proofreadArguments } from './proofread';
 import { inOneLanguage } from './oneLanguage';
 import { ACADEMY_ROUTINE } from './academyRoutine';
 import { earlierChatFact, talkedAboutFact } from './talkedAbout';
-import { folderGlanceFact, namesThatFit } from './folderGlance';
+import { folderGlanceFact, namesThatFit, sameNameElsewhere } from './folderGlance';
 import { feetInchesFact } from '../shared/feetInches';
 import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
@@ -5160,7 +5160,7 @@ export class PiAgentEngine implements EngineAdapter {
 
           if (!fs.existsSync(full)) {
             return {
-              content: [{ type: 'text', text: `Error: File not found: ${full}${didYouMean(full)}` }],
+              content: [{ type: 'text', text: `Error: File not found: ${full}${sameNameElsewhere(selectedWorkspace, full) || didYouMean(full)}` }],
               isError: true,
             };
           }
@@ -5231,7 +5231,7 @@ export class PiAgentEngine implements EngineAdapter {
             const granted = await ensureSearchPermission([path.dirname(full)], 'hash file');
             if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, [path.dirname(full)]) }], isError: true };
           }
-          if (!fs.existsSync(full)) return { content: [{ type: 'text', text: `Error: File not found: ${full}${didYouMean(full)}` }], isError: true };
+          if (!fs.existsSync(full)) return { content: [{ type: 'text', text: `Error: File not found: ${full}${sameNameElsewhere(selectedWorkspace, full) || didYouMean(full)}` }], isError: true };
           try {
             const stat = fs.statSync(full);
             if (stat.isDirectory()) return { content: [{ type: 'text', text: `Error: Path is a directory, not a file: ${full}. Hash one file at a time.` }], isError: true };

@@ -9,6 +9,15 @@ import * as path from 'node:path';
 const SKIP_DIR = /^(?:\..*|node_modules|dist|out|build|coverage|vendor|__pycache__|venv|target|bin|obj)$/i;
 const SHOWN = 40; const LOOKED_AT = 2_000; const MAX_DEPTH = 3;
 
+/** " It is at X." for a file that was asked for in the wrong folder: the one or two files of that name in the open folder, else an empty string. */
+export function sameNameElsewhere(root: string | null | undefined, asked: string): string {
+  if (!root) return '';
+  try {
+    const name = path.basename(asked).toLowerCase(); const at = namesIn(root).files.filter((f) => path.basename(f).toLowerCase() === name);
+    return at.length === 1 ? ` It is at ${at[0]} in the open folder; read that.` : at.length === 2 || at.length === 3 ? ` Files of that name in the open folder: ${at.join('; ')}.` : '';
+  } catch { return ''; }
+}
+
 /** Paths below the folder, those nearest to the top first; `more` when there are others. */
 export function namesIn(root: string, limit = LOOKED_AT): { files: string[]; more: boolean } {
   const files: string[] = []; const todo: Array<[string, number]> = [['', 0]]; let more = false;

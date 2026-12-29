@@ -4,7 +4,7 @@ import * as fs from 'node:fs'; import * as os from 'node:os'; import * as path f
 import type { CoreDatabase } from '../db/connection'; import { openCoreDatabase } from '../db/openCore';
 import { appendMessage, createConversation } from '../domain/conversations'; import { createRequest } from '../domain/requests';
 import { selectChatTools } from '../runtime/chatToolSelection';
-import { folderGlanceFact, namesThatFit } from '../runtime/folderGlance'; import { earlierChatFact } from '../runtime/talkedAbout';
+import { folderGlanceFact, namesThatFit, sameNameElsewhere } from '../runtime/folderGlance'; import { earlierChatFact } from '../runtime/talkedAbout';
 import { createPiHarness, type PiHarness } from './support/piHarness';
 
 let dir: string; let db: CoreDatabase; let h: PiHarness | null = null;
@@ -20,6 +20,9 @@ describe('the open folder at a glance', () => {
   });
   it('nothing for an empty folder or one that is gone; a name cannot bring in a line of its own', () => {
     fs.mkdirSync(root()); expect(folderGlanceFact(root())).toBeNull(); expect(folderGlanceFact(path.join(dir, 'gone'))).toBeNull(); expect(folderGlanceFact((put('a.txt'), root()))!.split('\n')).toHaveLength(2);
+  });
+  it('a file asked for in the wrong folder: where it is', () => {
+    put('home/receipt.txt'); put('a/x.txt'); put('b/x.txt'); expect(sameNameElsewhere(root(), path.join(root(), 'receipt.txt'))).toContain('It is at home/receipt.txt'); expect(sameNameElsewhere(root(), 'x.txt')).toContain('a/x.txt; b/x.txt'); expect(sameNameElsewhere(root(), 'no.txt')).toBe(''); expect(sameNameElsewhere(null, 'x.txt')).toBe('');
   });
   it('files whose name holds one of the words searched for', () => {
     const a = put('internet/offer-a.txt'); put('notes/todo.txt'); expect(namesThatFit([root()], 'internet|DSL|offer')).toEqual([a]); expect(namesThatFit([root()], 'abc')).toEqual([]);
