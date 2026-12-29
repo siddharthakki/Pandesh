@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { phoneDecision, phoneEvent, phoneState } from '../src/host/mobileState';
+import { PhonePlanTracker, phoneDecision, phoneEvent, phonePlanSteps, phoneState } from '../src/host/mobileState';
 
 const base: any = {
   coreState: 'connected',
@@ -71,5 +71,62 @@ describe('what the phone gets from the snapshot', () => {
     } as any);
     expect(e).toEqual({ kind: 'activity', at: '2026-11-10T10:00:00Z', summary: 'Reading', attemptId: 'att-2', toolName: 'read_file' });
     expect(phoneEvent({ kind: 'result', at: 'x', summary: 'done', text: 'The answer' } as any).text).toBe('The answer');
+  });
+});
+
+describe('the plan of the running job', () => {
+  it('keeps at most 20 steps and 160 characters a step, each with one plain status', () => {
+    const many = Array.from({ length: 30 }, (_, i) => ({ content: `step ${i} ` + 'x'.repeat(200), status: 'pending' }));
+    const steps = phonePlanSteps(many)!;
+    expect(steps).toHaveLength(20);
+    expect(steps[0].content.length).toBe(160);
+    expect(steps.every((s) => s.status === 'pending')).toBe(true);
+    const messy = phonePlanSteps([
+      { content: '  Read\nthe files ', status: 'in_progress' },
+      { content: '<b>bold</b>', status: 'weird' },
+      null,
+      'nope',
+      { status: 'completed' },
+      { content: '', status: 'completed' },
+    ])!;
+    expect(messy).toEqual([
+      { content: 'Read the files', status: 'in_progress' },
+      { content: '<b>bold</b>', status: 'pending' },
+    ]);
+    expect(phonePlanSteps([])).toBeNull();
+    expect(phonePlanSteps(undefined)).toBeNull();
+    expect(phonePlanSteps([{ content: 'x' }])).toEqual([{ content: 'x', status: 'pending' }]);
+  });
+
+  it('the tracker keeps each job apart, replaces a changed plan, and only serves the job running', () => {
+    const t = new PhonePlanTracker();
+    const note = (attemptId: string | null, plan: unknown, eventType = 'plan_updated') =>
+      t.note({ eventType, attemptId, detail: { plan } } as any);
+    note('att-1', [{ content: 'Old job', status: 'completed' }]);
+    expect(t.currentFor({ attemptId: 'att-1', running: true })).toEqual([{ content: 'Old job', status: 'completed' }]);
+    // A new job never shows the earlier job's plan.
+    expect(t.currentFor({ attemptId: 'att-2', running: true })).toBeNull();
+    // A changed plan of the same job replaces its own list.
+    note('att-1', [{ content: 'Round two', status: 'in_progress' }]);
+    expect(t.currentFor({ attemptId: 'att-1', running: true })).toEqual([{ content: 'Round two', status: 'in_progress' }]);
+    // Other events and events without an attempt change nothing.
+    note('att-1', [{ content: 'ignored', status: 'in_progress' }], 'turn_started');
+    note(null, [{ content: 'ignored', status: 'in_progress' }]);
+    expect(t.currentFor({ attemptId: 'att-1', running: true })).toEqual([{ content: 'Round two', status: 'in_progress' }]);
+    // A finished turn shows nothing.
+    expect(t.currentFor({ attemptId: 'att-1', running: false })).toBeNull();
+  });
+
+  it('after an approval the work goes on under a new attempt id, and its plan stays; a new request has none', () => {
+    const t = new PhonePlanTracker();
+    t.note({ eventType: 'plan_updated', attemptId: 'att-1', requestId: 'req-1', detail: { plan: [{ content: 'Build it', status: 'in_progress' }] } } as any);
+    expect(t.currentFor({ requestId: 'req-1', attemptId: 'att-2', running: true })).toEqual([{ content: 'Build it', status: 'in_progress' }]);
+    expect(t.currentFor({ requestId: 'req-2', attemptId: 'att-3', running: true })).toBeNull();
+    for (let i = 10; i < 30; i += 1) t.note({ eventType: 'plan_updated', attemptId: 'a', requestId: `req-${i}`, detail: { plan: [{ content: 'x', status: 'pending' }] } } as any);
+    expect(t.currentFor({ requestId: 'req-1', running: true })).toBeNull();
+  });
+
+  it('the snapshot itself carries no plan: the server fills it in from the events', () => {
+    expect(phoneState({ ...base, running: true, attemptId: 'att-1' }).plan).toBeNull();
   });
 });

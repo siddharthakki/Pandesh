@@ -332,3 +332,94 @@ describe('Live', () => {
     expect(app.el('view-chat').hidden).toBe(false); expect(app.el('view-live').getAttribute('data-state')).toBe('off');
   });
 });
+
+describe('the plan of the running job', () => {
+  const plan = [
+    { content: 'Read the files', status: 'completed' },
+    { content: 'Build and serve the site', status: 'in_progress' },
+    { content: 'Check the result', status: 'pending' },
+  ];
+  const runningWithPlan = () => state({ running: true, attemptId: 'att-1', plan });
+
+  it('shows the present step under the working line, with the bar counting the finished steps', async () => {
+    const app = boot(paired([], { 'GET /api/state': () => ({ body: runningWithPlan() }) }));
+    await goLive(app, runningWithPlan());
+    await until(() => !app.el('plan-wrap').hidden);
+    expect(app.el('status-line').hidden).toBe(false);
+    expect(app.el('plan-step').textContent).toBe('Step 2 of 3 · Build and serve the site');
+    expect(app.el('plan-bar').getAttribute('aria-valuemax')).toBe('3');
+    expect(app.el('plan-bar').getAttribute('aria-valuenow')).toBe('1');
+    expect(app.el('plan-btn').getAttribute('aria-expanded')).toBe('false');
+    expect(app.el('plan-list').hidden).toBe(true);
+  });
+
+  it('a tap opens the whole checklist and another tap closes it; new states keep the choice', async () => {
+    const app = boot(paired());
+    const source = await goLive(app, state());
+    source.emit('state', state({ running: true, attemptId: 'att-1', plan }));
+    await until(() => !app.el('plan-wrap').hidden);
+    const btn = app.el('plan-btn');
+    btn.click();
+    await until(() => btn.getAttribute('aria-expanded') === 'true');
+    const list = app.el('plan-list');
+    expect(list.hidden).toBe(false);
+    const items = Array.from(list.querySelectorAll('li'));
+    expect(items).toHaveLength(3);
+    expect(items[0].getAttribute('data-state')).toBe('completed');
+    expect(items[0].textContent).toContain('✓');
+    expect(items[1].getAttribute('data-state')).toBe('in_progress');
+    expect(items[1].getAttribute('aria-current')).toBe('step');
+    expect(items[2].getAttribute('data-state')).toBe('pending');
+    // A new state of the same job (a step finished) keeps the checklist open and moves the line.
+    const later = [
+      { content: 'Read the files', status: 'completed' },
+      { content: 'Build and serve the site', status: 'completed' },
+      { content: 'Check the result', status: 'in_progress' },
+    ];
+    source.emit('state', state({ running: true, attemptId: 'att-1', plan: later }));
+    await until(() => app.el('plan-step').textContent === 'Step 3 of 3 · Check the result');
+    expect(btn.getAttribute('aria-expanded')).toBe('true');
+    expect(list.hidden).toBe(false);
+    expect(app.el('plan-bar').getAttribute('aria-valuenow')).toBe('2');
+    btn.click();
+    await until(() => btn.getAttribute('aria-expanded') === 'false');
+    expect(list.hidden).toBe(true);
+  });
+
+  it('with no plan nothing new is shown, and the line goes away when the turn ends', async () => {
+    const app = boot(paired());
+    const source = await goLive(app, state());
+    expect(app.el('plan-wrap').hidden).toBe(true);
+    source.emit('state', state({ running: true, attemptId: 'att-1', plan }));
+    await until(() => !app.el('plan-wrap').hidden);
+    source.emit('state', state());
+    await until(() => app.el('plan-wrap').hidden);
+    expect(app.el('plan-list').children).toHaveLength(0);
+  });
+
+  it('a page opened or reconnected in the middle of a job shows the plan at once', async () => {
+    const runningState = state({ running: true, attemptId: 'att-1', plan });
+    const app = boot(paired([], { 'GET /api/state': () => ({ body: runningState }) }));
+    const first = await goLive(app, state());
+    expect(app.el('plan-wrap').hidden).toBe(true);
+    first.fail();
+    await until(() => app.sources.length === 2, 5000);
+    app.sources[1].emit('hello', { device: { id: 'd1', name: 'Android · Chrome' }, secure: false });
+    // The PC hands the present state as it connects, before any new change comes.
+    app.sources[1].emit('state', runningState);
+    await until(() => !app.el('plan-wrap').hidden);
+    expect(app.el('plan-step').textContent).toBe('Step 2 of 3 · Build and serve the site');
+  });
+
+  it('shows step text as text, never as HTML', async () => {
+    const hostile = [{ content: '<img src=x onerror=alert(1)> and <b>bold</b>', status: 'in_progress' }];
+    const app = boot(paired());
+    await goLive(app, state({ running: true, attemptId: 'att-1', plan: hostile }));
+    await until(() => !app.el('plan-wrap').hidden);
+    expect(app.el('plan-wrap').querySelector('img')).toBeNull();
+    expect(app.el('plan-wrap').querySelector('b')).toBeNull();
+    app.el('plan-btn').click();
+    expect(app.el('plan-step').textContent).toBe('Step 1 of 1 · <img src=x onerror=alert(1)> and <b>bold</b>');
+    expect(app.el('plan-list').textContent).toContain('<img src=x onerror=alert(1)>');
+  });
+});

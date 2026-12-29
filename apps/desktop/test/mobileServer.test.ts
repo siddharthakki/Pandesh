@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
-import { mockSession, pair, startServer, tempDir } from './mobileTestKit';
+import { mockSession, openEvents, pair, startServer, tempDir } from './mobileTestKit';
 
 const mobileFile = (name: string) => path.join(__dirname, '..', 'renderer', 'mobile', name);
 
@@ -244,6 +244,57 @@ describe('Pandesh Mobile Server (Unified Session Protocol)', () => {
       expect(text).not.toContain('host.token');
     }
     expect(JSON.stringify(await ok.json())).not.toMatch(/token/i);
+  });
+
+  it('carries the plan of the running job to the phone, only for that job', async () => {
+    const session = mockSession();
+    let snap: any = { ...session.snapshot(), running: true, attemptId: 'att-9' };
+    session.snapshot = vi.fn(() => snap);
+    const { server: mobile, base, port } = await server({ session });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const events = await openEvents(port, cookie);
+    const getState = async () => (await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json()) as any;
+    const emitPlan = (attemptId: string, plan: unknown) =>
+      session.emit({ kind: 'activity', at: new Date().toISOString(), attemptId, eventType: 'plan_updated', detail: { plan } });
+    const plan = [
+      { content: 'Read the files', status: 'completed' },
+      { content: 'Build and serve the site', status: 'in_progress' },
+      { content: 'Check the result', status: 'pending' },
+    ];
+
+    // The state pushed to a connected phone carries the plan of the job running now.
+    emitPlan('att-9', plan);
+    const hit = await events.waitFor((e) => e.event === 'state' && e.data.plan);
+    expect(hit.data.plan).toEqual(plan);
+    expect(hit.data.attemptId).toBe('att-9');
+    expect((await getState()).plan).toEqual(plan);
+
+    // The phone's own bounds: at most 20 steps, at most 160 characters a step.
+    emitPlan('att-9', Array.from({ length: 25 }, (_, i) => ({ content: `${i}. ` + 'x'.repeat(300), status: 'pending' })));
+    const bounded = await getState();
+    expect(bounded.plan).toHaveLength(20);
+    expect(bounded.plan[0].content.length).toBe(160);
+
+    // A new job starts: the earlier job's plan must never show for it.
+    snap = { ...snap, attemptId: 'att-10' };
+    expect((await getState()).plan).toBeNull();
+    emitPlan('att-10', [{ content: 'New job', status: 'in_progress' }]);
+    expect((await getState()).plan).toEqual([{ content: 'New job', status: 'in_progress' }]);
+
+    // The plan is noted while no phone is connected, so a page opened, reloaded or reconnected mid-job finds it at once.
+    events.close();
+    emitPlan('att-10', [{ content: 'While away', status: 'pending' }]);
+    expect((await getState()).plan).toEqual([{ content: 'While away', status: 'pending' }]);
+    const again = await openEvents(port, cookie);
+    const reopened = await again.waitFor((e) => e.event === 'state' && e.data.plan);
+    expect(reopened.data.plan).toEqual([{ content: 'While away', status: 'pending' }]);
+    again.close();
+
+    // When the turn ends the line goes away: the plan is dropped for good.
+    snap = { ...snap, running: false };
+    const ended = await getState();
+    expect(ended.running).toBe(false);
+    expect(ended.plan).toBeNull();
   });
 
   it('after an upgrade, phones paired with an older build must pair again; the log gives only the count', async () => {
