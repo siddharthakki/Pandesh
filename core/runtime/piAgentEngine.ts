@@ -9956,7 +9956,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // ---- The completion gate: one look, one message, at most two rounds (turnEndGate.ts) ----
     const pageLooks = new PageLooks({
-      root: selectedWorkspace ?? '', calls: toolCallsRecorded, written: () => (cloudTarget || !selectedWorkspace ? [] : pagesOf([...new Set([...outputChecks.keys(), ...committedFiles(attemptId, startTime)])], selectedWorkspace)), signal: signal ?? undefined,
+      root: selectedWorkspace ?? '', calls: toolCallsRecorded, written: () => { if (cloudTarget || !selectedWorkspace) return []; const all = [...new Set([...outputChecks.keys(), ...committedFiles(attemptId, startTime)])]; return [...pagesOf(all, selectedWorkspace), ...all]; }, // the parts too: a build has to be newer than each of them signal: signal ?? undefined,
       record: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check', facts, actor),
     });
     /** The one file this turn made that the person asked to see and nobody opened: Pandesh opens it itself, after everything else. */

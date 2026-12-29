@@ -46,6 +46,7 @@ import { classifyRequestKind } from './makeIntent';
 import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
+import { guidesNotThere } from './blockedNextStep';
 import { changedAnything, filesWithoutSource, NO_SOURCE, onlyAsksToGoOn, ordersAChange, YES_IS_GIVEN } from './itemActs';
 import { personsLines } from './personsLines';
 import { completeFromCutOff, notSafeToRepeat, predecessorChain, unknownCalls, callInWords, unknownOutcomes } from './replayGuard';
@@ -901,6 +902,8 @@ ${change.lesson}` : '';
         // A list item is done only on its own VERIFIED receipt. One finished before a cut-off (kept) has no receipt of its own.
         const receipt = kept.length ? null : getTurnReceipt(db, childAttemptId);
         const orders = [step.brief, personsLines(db, mission)[step.idx] ?? ''].some(ordersAChange);
+        const guides = guidesNotThere(step.brief, mission.workspaceRoot ?? null, records.map((r) => ({ tool: r.toolName, status: r.status === 'succeeded' ? 'completed' : 'failed' })));
+        if (guides.length) evidence.caveats = [...(evidence.caveats ?? []), `Not there: ${guides.join(', ')}, which it was to read first. The work was done without it`];
         const closed = closeItem(receipt, out.answer, [...(evidence.caveats ?? []), ...filesWithoutSource(db, childAttemptId)], kept.length || step.kind === 'review' ? undefined : { orders, changed: [childAttemptId, ...predecessorChain(db, childAttemptId)].some((id) => this.changedIn(id, mission.workspaceRoot)) });
         const checked = checkedIn(receipt); if (checked) evidence.checked = checked;
         if (closed.status === 'failed') {

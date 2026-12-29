@@ -53,10 +53,16 @@ export function itemsNamedIn(text: string, own: number, wrote: 'person' | 'model
 
 const baseName = (f: string) => f.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
 
+/**
+ * A name an item could make: with an ending, and neither an abbreviation nor a settings file that every check of a project names. Three jobs on
+ * a program were not begun, because "(e.g." was taken for a file of the first one and "tsc -p tsconfig.core.json" stood in all (29 Dec 2026).
+ */
+const couldBeMade = (f: string): boolean => /^[\p{L}\p{N}_][^()\[\]"'`<>|]*\.[\p{L}\p{N}]{1,8}$/u.test(f) && !/^(?:e\.g|i\.e|z\.b|u\.a|d\.h|o\.ä|vs|etc|no|nr)\.?$/iu.test(f)
+  && !/^(?:[jt]sconfig[\w.-]*\.json|package(?:-lock)?\.json|(?:vite|vitest|jest|eslint|webpack|rollup|babel|playwright)[\w.-]*\.config\.[cm]?[jt]s|pyproject\.toml|cargo\.toml|go\.mod)$/i.test(f);
 /** The files an item makes or changes, by its own words: not one it only reads. */
 function madeBy(step: Pick<MissionStep, 'brief' | 'doneWhen'>, line: string): string[] {
   const text = `${line}\n${step.brief}`; const done = new Set(namedInputs(step.doneWhen ?? '').map(baseName));
-  return [...new Set(namedInputs(`${text}\n${step.doneWhen ?? ''}`).map(baseName))].filter((f) => { const role = fileRoleInRequest(text, f); return role === 'output' || (role === 'unknown' && done.has(f)); });
+  return [...new Set(namedInputs(`${text}\n${step.doneWhen ?? ''}`).map(baseName))].filter(couldBeMade).filter((f) => { const role = fileRoleInRequest(text, f); return role === 'output' || (role === 'unknown' && done.has(f)); });
 }
 
 /** The whole file name ("a.txt" is not in "data.txt"), and not only to say that it stays as it is. */
