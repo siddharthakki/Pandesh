@@ -13,6 +13,7 @@
  * by `admit` nor started by `core` does not run.
  */
 import { onlyRemarks, unknownFields, unknownFieldText } from './toolShapes';
+import type { QualityHolds } from './holds';
 import { isConsequentialTool } from './turnOutcome';
 import { takeUnreadable } from './unreadableCall';
 import { isDeepStrictEqual } from 'node:util';
@@ -46,6 +47,8 @@ export interface Policy<Turn> {
   /** The tools it is about; all when absent. */
   tools?: readonly string[];
   decide: (call: PipelineCall, turn: Turn) => Verdict | null | Promise<Verdict | null>;
+  /** A rule about quality: it refuses the same step once (holds.ts). What the answer says when the step then goes through; null where the second time would lose something, and the rule stays hard. */
+  once?: (call: PipelineCall, turn: Turn) => { about: string; doubt: string } | null;
 }
 
 export interface Decision { call: PipelineCall; notes: string[]; stop?: Extract<Verdict, { kind: 'done' | 'refuse' }>; by?: string }
@@ -54,13 +57,15 @@ export interface Decision { call: PipelineCall; notes: string[]; stop?: Extract<
 const MAX_TURNS = 3;
 
 /** Walks the policies in order. A changed call begins again at the top, so that no rule is passed by. */
-export async function decide<Turn>(policies: readonly Policy<Turn>[], first: PipelineCall, turn: Turn, noted: (policy: Policy<Turn>, verdict: Verdict, call: PipelineCall) => void = () => undefined): Promise<Decision> {
+export async function decide<Turn>(policies: readonly Policy<Turn>[], first: PipelineCall, turn: Turn, noted: (policy: Policy<Turn>, verdict: Verdict, call: PipelineCall) => void = () => undefined, holds?: QualityHolds): Promise<Decision> {
   let call = first; const notes: string[] = []; const used = new Set<string>();
   again: for (;;) {
     for (const policy of policies) {
       if (policy.tools && !policy.tools.includes(call.tool)) continue;
       const verdict = await policy.decide(call, turn);
       if (!verdict) continue;
+      const once = verdict.kind === 'refuse' && holds ? policy.once?.(call, turn) : null;
+      if (once && !holds!.hold(policy.id, once.about, once.doubt)) continue;
       if (verdict.kind === 'done' || verdict.kind === 'refuse') { noted(policy, verdict, call); return { call, notes, stop: verdict, by: policy.id }; }
       // The same policy changes a call once; two policies cannot send a call to and fro.
       if (used.has(policy.id) || used.size >= MAX_TURNS) continue;

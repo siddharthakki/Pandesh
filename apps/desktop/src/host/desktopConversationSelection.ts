@@ -43,3 +43,20 @@ export function clearSelectedConversation(dataDir: string): void {
     // already absent is fine
   }
 }
+
+const queuedChatsFile = (dataDir: string): string => path.join(dataDir, 'desktop-queued-chats.json');
+
+/** The chat each waiting order was written in; it starts there, also after a restart. */
+export function readQueuedChats(dataDir: string): Map<string, string> {
+  try {
+    const raw = JSON.parse(fs.readFileSync(queuedChatsFile(dataDir), 'utf8')) as Record<string, unknown>;
+    return new Map(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string').slice(-100));
+  } catch { return new Map(); }
+}
+
+export function writeQueuedChats(dataDir: string, chats: ReadonlyMap<string, string>): void {
+  try {
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(queuedChatsFile(dataDir), JSON.stringify(Object.fromEntries([...chats].slice(-100))), 'utf8');
+  } catch { /* it starts in the open chat then, as before */ }
+}

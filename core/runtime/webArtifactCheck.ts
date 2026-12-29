@@ -18,6 +18,7 @@ import * as fs from 'node:fs';
 import { brokenValues, READ_VALUES, type BrokenValue } from './pageValues';
 import { fitLine, READ_FIT } from './pageFit';
 import { coverLines, coversIn, READ_COVER } from './pageCover';
+import { openingLines, READ_OPENING } from './pageOpening';
 import { READ_SCENE, SCENE_HOOK, sceneLine } from './pageScene';
 import { hardToReadLine, READ_TEXTS, unreadableTexts, type TextOnPage, type UnreadableText } from './pageContrast';
 import * as path from 'node:path';
@@ -485,6 +486,8 @@ export async function checkWebArtifact(input: {
     browserBin,
   }, input.signal, async (cdp, sessionId) => {
     await settle(cdp, sessionId, 400);
+    // First of all, and it leaves the page at its top: the rest is measured where a visitor begins.
+    const opening = openingLines(await evaluate(cdp, sessionId, READ_OPENING).catch(() => null));
     const pageTextSample = String(await evaluate(cdp, sessionId, '(document.body ? document.body.innerText : "").slice(0, 1500)').catch(() => ''));
 
     const elements = (await evaluate(cdp, sessionId, LIST_ELEMENTS).catch(() => [])) as string[];
@@ -494,7 +497,7 @@ export async function checkWebArtifact(input: {
     const fit = async () => { const m = await evaluate(cdp, sessionId, READ_FIT).catch(() => []); return Array.isArray(m) ? m.map(String) : []; };
     const misfits = await fit();
     const hiddenThings = await evaluate(cdp, sessionId, READ_SCENE).then((m) => (Array.isArray(m) ? m.map(String) : [])).catch(() => [] as string[]);
-    const behindBoxes = coverLines([{ when: '', covers: coversIn(await evaluate(cdp, sessionId, READ_COVER).catch(() => null)) }]);
+    const behindBoxes = [...opening, ...coverLines([{ when: '', covers: coversIn(await evaluate(cdp, sessionId, READ_COVER).catch(() => null)) }])];
     const values = async () => (await evaluate(cdp, sessionId, READ_VALUES).catch(() => [])) as BrokenValue[];
     const valuesSeen = await values();
     const listens = await inputListeners(cdp, sessionId);

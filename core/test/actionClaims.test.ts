@@ -127,3 +127,16 @@ describe('a file that was made, and the file it was made from (holiday budget, 2
     expect(withholdUnsupportedActionClaims(s, ['read_file', 'create_office_document'], made).withheld).toHaveLength(1);
   });
 });
+
+describe('what was not done is no claim (29 Dec 2026: an honest line about a form was replaced by "no message send was performed")', () => {
+  const kept = (s: string) => expect(withholdUnsupportedActionClaims(s, ['write_file']).text).toBe(s);
+  it('keeps "nothing was sent", also about them and a message', () => {
+    kept('The page cannot send anything, so it shows them the request again and says plainly that nothing was sent.');
+    kept('The visitor reads that nothing has been sent and is asked to write a message.');
+    kept('None of it is sent by mail.');
+  });
+  it('a real claim in the same sentence still counts', () => {
+    expect(withholdUnsupportedActionClaims('Nothing was deleted, and I sent the email to Anna.', ['write_file']).withheld).toHaveLength(1);
+    expect(withholdUnsupportedActionClaims('I sent the message to Anna.', ['write_file']).withheld).toHaveLength(1);
+  });
+});

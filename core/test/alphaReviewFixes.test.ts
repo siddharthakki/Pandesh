@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { delegationChangedNothing, renderDelegationReport, snapshotFiles, verifyDelegation } from '../runtime/delegationVerification';
 import { withholdUnsupportedActionClaims } from '../runtime/actionClaims';
-import { inspectPageArgs, isDesktopOpenCommand, isModelListingRequest, resolveOpenableFile } from '../runtime/piAgentEngine';
+import { inspectPageArgs, isDesktopOpenCommand, isModelListingRequest, resolveOpenableFile, startedProgram } from '../runtime/piAgentEngine';
 
 const noRun = async () => ({ code: 0, stdout: '', stderr: '', timedOut: false });
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-alpha-'));
@@ -172,4 +172,9 @@ describe('alpha review: opening a file for the user', () => {
     const outside = path.join(os.tmpdir(), 'x.html');
     expect(inspectPageArgs({ path: outside }, dir)).toEqual({ path: outside });
   });
+});
+
+it('a program put into the background is no file that is opened', () => {
+  expect(startedProgram('start "" /b node .tmp/preview/bundle.cjs 1>>.tmp/out.log 2>>.tmp/err.log')).toBe('node .tmp/preview/bundle.cjs'); expect(isDesktopOpenCommand('start "" /B node server.cjs 3993')).toBe(false);
+  for (const c of ['start "cat_garden.html"', 'cmd /c start "" x.html', 'start "" /b notes.html']) { expect(startedProgram(c), c).toBeNull(); expect(isDesktopOpenCommand(c), c).toBe(true); }
 });

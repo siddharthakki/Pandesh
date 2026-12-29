@@ -159,20 +159,20 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
 
   // ---- the right tool for what was asked
   // A file the app saved in this turn is reopened in the app, which shows it and reads it back.
-  { id: 'reopen-in-the-app', event: 'operator_reopen_redirected', tools: ['open_local_file'], decide: ({ args }, turn) => {
+  { id: 'reopen-in-the-app', once: ({ args }) => ({ about: fileOf(args), doubt: `` }), event: 'operator_reopen_redirected', tools: ['open_local_file'], decide: ({ args }, turn) => {
     const refusal = operatorReopenRefusal(fileOf(args), turn.workspace, [...turn.calls]);
     if (!refusal) return null;
     const app = [...turn.calls].reverse().map((c) => (/^operate_(?:act|send)$/.test(c.tool) && c.status === 'completed' ? text((c.args as Args | undefined)?.app) : '')).find(Boolean);
     return app && turn.has('operate_act') ? { kind: 'use', tool: 'operate_act', args: { app, steps: [{ action: 'open_file', text: full(fileOf(args), turn) }] }, note: 'the file was saved in the app, so it was reopened there and read back' } : refuse(refusal);
   } },
-  { id: 'in-the-named-editor', event: 'operator_bypass_refused', tools: ['write_file', 'edit_file', 'apply_patch'], decide: ({ args }, turn) => {
+  { id: 'in-the-named-editor', once: ({ args }) => ({ about: fileOf(args), doubt: `${base(fileOf(args))} was changed directly, not in the app you named` }), event: 'operator_bypass_refused', tools: ['write_file', 'edit_file', 'apply_patch'], decide: ({ args }, turn) => {
     const app = editorNamed(turn.requestText);
     if (!app || !turn.has('operate_open_app') || turn.calls.some((c) => /^operate_/.test(c.tool))) return null;
     const file = fileOf(args);
     return refuse(`NOT DONE: the user asked for this in ${app}, so it is done there and not on the file behind it. Nothing was changed. First operate_open_app {app: "${app}"}, then operate_act with {action: "open_file", text: "${file ? full(file, turn) : '<full path>'}"} and the change (replace_text, insert_text or append_text), then {action: "hotkey", keys: ["ctrl","s"]}. If ${app} cannot be opened, change the file directly and say so.`);
   } },
-  { id: 'saved-in-the-app-not-by-command', event: 'operator_bypass_refused', tools: ['run_checks', 'run_command'], decide: ({ args }, turn) => refuse(operatorShellBypassRefusal(String(args.command ?? ''), [...turn.calls], turn.requestText)) },
-  { id: 'work-in-file-explorer', event: 'operator_bypass_refused', tools: ['open_app', 'copy_file', 'move_file'], decide: ({ tool, args }, turn) => {
+  { id: 'saved-in-the-app-not-by-command', once: ({ args }) => ({ about: '', doubt: `a file was written with a command, not saved in the app you named` }), event: 'operator_bypass_refused', tools: ['run_checks', 'run_command'], decide: ({ args }, turn) => refuse(operatorShellBypassRefusal(String(args.command ?? ''), [...turn.calls], turn.requestText)) },
+  { id: 'work-in-file-explorer', once: ({ args }) => ({ about: text(args.from) || fileOf(args) || text(args.name), doubt: `this was done directly, not in a File Explorer window` }), event: 'operator_bypass_refused', tools: ['open_app', 'copy_file', 'move_file'], decide: ({ tool, args }, turn) => {
     const refusal = explorerRequestRefusal(tool, args, turn.requestText, [...turn.calls], turn.has('operate_open_app'));
     const folder = text(args.folder) || text(args.path) || turn.workspace;
     return refusal && tool === 'open_app' && folder ? { kind: 'use', tool: 'operate_open_app', args: { app: 'explorer', folder: full(folder, turn) }, note: 'File Explorer was opened with operate_open_app, so that you can work in the window with operate_act' } : refuse(refusal);
@@ -193,7 +193,7 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
     const triedBefore = turn.calls.some((c) => c.tool === 'operate_open_app');
     return worksInIt && !triedBefore && turn.has('operate_open_app') ? { kind: 'use', tool: 'operate_open_app', args: { app }, note: `${app} was opened with operate_open_app, so that you can work in its window with operate_act` } : null;
   } },
-  { id: 'office-file-already-checked', event: 'office_reopen_redirected', tools: ['open_app', 'open_local_file'], decide: ({ tool, args }, turn) => refuse(officeReopenRefusal(tool, args, turn.calls, turn.requestText)) },
+  { id: 'office-file-already-checked', once: ({ args }) => ({ about: text(args.name) || fileOf(args), doubt: `` }), event: 'office_reopen_redirected', tools: ['open_app', 'open_local_file'], decide: ({ tool, args }, turn) => refuse(officeReopenRefusal(tool, args, turn.calls, turn.requestText)) },
   { id: 'a-question-is-read', event: 'office_question_redirected', tools: ['office_app_edit'], decide: ({ args }, turn) => (turn.has('read_file') && asksOnlyAbout(args, turn.requestText)
     ? { kind: 'use', tool: 'read_file', args: { filePath: text(args.source) }, note: 'the user asked a question about the file, so it was read with read_file and not changed' } : null) },
   // "Change costs.xlsx" sent with that file as the output and nothing to start from: the file itself is changed, on the person's card.
@@ -225,8 +225,9 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
     const { source: _source, ...rest } = args;
     return { kind: 'args', args: { ...rest, markdown, output: text(args.output) || withEnding(source, '.pdf') }, note: `the PDF holds the headings, text, lists and tables of ${base(source)}, not Word's own page layout` };
   } },
-  { id: 'existing-file-not-rebuilt', event: 'office_rebuild_refused', tools: ['create_office_document'], decide: ({ args }, turn) => refuse(officeRebuildRefusal(turn.requestText, turn.workspace, text(args.output) || null)) },
-  { id: 'saved-in-the-app-not-by-file', event: 'operator_bypass_refused', tools: ['write_file'], decide: ({ tool, args }, turn) => refuse(operatorBypassRefusal(tool, fileOf(args), turn.workspace, [...turn.calls], turn.requestText)) },
+  // Hard where a file is there: built from scratch in its place, it would lose what it holds.
+  { id: 'existing-file-not-rebuilt', once: ({ args }, turn) => (!text(args.output) || fs.existsSync(full(text(args.output), turn)) ? null : { about: text(args.output), doubt: `${base(text(args.output))} was made from scratch, so something of the file or the picture you named may be missing in it` }), event: 'office_rebuild_refused', tools: ['create_office_document'], decide: ({ args }, turn) => refuse(officeRebuildRefusal(turn.requestText, turn.workspace, text(args.output) || null)) },
+  { id: 'saved-in-the-app-not-by-file', once: ({ args }) => ({ about: fileOf(args), doubt: `${base(fileOf(args))} was written directly, not saved in the app you named` }), event: 'operator_bypass_refused', tools: ['write_file'], decide: ({ tool, args }, turn) => refuse(operatorBypassRefusal(tool, fileOf(args), turn.workspace, [...turn.calls], turn.requestText)) },
   // "Leave notes.md as it is, save it as notes-2.md": the write goes to the name the person gave.
   { id: 'kept-file', event: 'kept_file_not_replaced', tools: ['write_file'], decide: ({ args }, turn) => {
     const file = text(args.filePath);

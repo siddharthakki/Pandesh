@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs'; import * as os from 'node:os'; import * as path from 'node:path';
+import { readQueuedChats, writeQueuedChats } from '../src/host/desktopConversationSelection';
 import { DesktopSession } from '../src/host/desktopSession';
 
 /** A session with a task running, and a Core that says whether this chat has an open care. */
@@ -81,4 +83,12 @@ describe('a message written in another chat than the one that works', () => {
     await session.confirmQueuedCommandRun('q1', 'token', 1);
     expect(submitTask.mock.calls[0][0]).toBe('Write me a list'); expect(submitTask.mock.calls[0][5]).toBe('conv-2');
   });
+});
+
+it('the chat of a waiting order is known after a restart, and forgotten once it began', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'queued-chats-'));
+  try {
+    expect(readQueuedChats(dir).size).toBe(0); writeQueuedChats(dir, new Map([['q1', 'conv-2'], ['q2', 'conv-3']])); expect(readQueuedChats(dir).get('q1')).toBe('conv-2');
+    fs.writeFileSync(path.join(dir, 'desktop-queued-chats.json'), '{broken'); expect(readQueuedChats(dir).size).toBe(0);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

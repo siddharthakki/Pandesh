@@ -433,7 +433,7 @@ export async function applyStep(cdp: CdpSession, sessionId: string, step: Browse
     await evaluate(cdp, sessionId, `(function () {
       ${PAGE_LOCATOR_RUNTIME}
       const el = kdkFindByLocator(${JSON.stringify(locator)});
-      if (!el) throw new Error(${JSON.stringify(missing)});
+      if (!el) throw new Error(${JSON.stringify(missing)} + kdkOffered());
       el.focus();
       // As typing does it, through the field's own setter: React and others watch "value" on the element itself, take a value set there
       // for known and never hear of it (100 page checks of one website job went into that, 29 Dec 2026).
@@ -452,7 +452,7 @@ export async function applyStep(cdp: CdpSession, sessionId: string, step: Browse
     await evaluate(cdp, sessionId, `(function () {
       ${PAGE_LOCATOR_RUNTIME}
       const el = kdkFindByLocator(${JSON.stringify(locator)});
-      if (!el) throw new Error(${JSON.stringify(missing)});
+      if (!el) throw new Error(${JSON.stringify(missing)} + kdkOffered());
       el.focus();
       return true;
     })()`);
@@ -461,7 +461,7 @@ export async function applyStep(cdp: CdpSession, sessionId: string, step: Browse
   await evaluate(cdp, sessionId, `(function () {
     ${PAGE_LOCATOR_RUNTIME}
     const el = kdkFindByLocator(${JSON.stringify(locator)});
-    if (!el) throw new Error(${JSON.stringify(missing)});
+    if (!el) throw new Error(${JSON.stringify(missing)} + kdkOffered());
     kdkClick(el);
     return true;
   })()`);

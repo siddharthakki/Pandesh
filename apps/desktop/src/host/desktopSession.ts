@@ -57,7 +57,7 @@ import { routeSendWhileRunning, wordForCard } from './composerRouting';
 import { AttachmentStaging, type StagedAttachmentView } from './desktopAttachments';
 import { chooseVisionModel, fetchOllamaVisionModels, visionSelectionEvidence } from './desktopVision';
 import { readSelectedModel, writeSelectedModel } from './desktopModelSelection';
-import { readSelectedConversation, writeSelectedConversation, clearSelectedConversation } from './desktopConversationSelection';
+import { readSelectedConversation, writeSelectedConversation, clearSelectedConversation, readQueuedChats, writeQueuedChats } from './desktopConversationSelection';
 import {
   requireMatchingPending,
   selectActionableApproval,
@@ -3640,8 +3640,7 @@ export class DesktopSession {
       return this.submitSideQuestion(text, active);
     }
     const item = await this.requireClient().enqueueCommand({ instruction: text, source: 'text' });
-    if (this.queuedIn.size > 100) this.queuedIn.clear();
-    this.queuedIn.set(String(item.id), target);
+    this.queuedChats().set(String(item.id), target); writeQueuedChats(this.dataDir, this.queuedChats());
     await this.refreshCommandQueue();
     this.emit({
       kind: 'status',
@@ -3652,8 +3651,9 @@ export class DesktopSession {
     return { requestId: '', attemptId: '', model: this.activeModel ?? '', routed: 'queued', commandId: String(item.id) };
   }
 
-  /** The chat each waiting message was written in: it starts there, whatever is open by then. After a restart it starts in the open one, as before. */
-  private readonly queuedIn = new Map<string, string>();
+  /** The chat each waiting message was written in: it starts there, whatever is open by then, also after a restart. */
+  private queuedIn: Map<string, string> | null = null;
+  private queuedChats(): Map<string, string> { return (this.queuedIn ??= readQueuedChats(this.dataDir)); }
 
   /** The chat itself, or for a new one the chat that begins with these words. */
   private async chatFor(id: string | null, text: string): Promise<string> {
@@ -4698,7 +4698,7 @@ export class DesktopSession {
     await this.refreshCommandQueue();
     try {
       const instruction = String(item.instruction ?? '');
-      const chat = this.queuedIn.get(String(item.id)); this.queuedIn.delete(String(item.id));
+      const chat = this.queuedChats().get(String(item.id)); if (this.queuedChats().delete(String(item.id))) writeQueuedChats(this.dataDir, this.queuedChats());
       const result = await (chat ? this.submitTask(instruction, undefined, undefined, 'desktop', undefined, chat) : this.submitTask(instruction));
       // Long coding jobs legitimately run for hours; the wait ends when the turn reaches a real terminal outcome.
       const deadline = Date.now() + 6 * 60 * 60_000;
