@@ -80,6 +80,7 @@ import { greets, proofread, proofreadArguments } from './proofread';
 import { inOneLanguage } from './oneLanguage';
 import { ACADEMY_ROUTINE } from './academyRoutine';
 import { earlierChatFact, talkedAboutFact } from './talkedAbout';
+import { allergyFact, textForOthersFact } from './careInAnswers';
 import { folderGlanceFact, namesThatFit, sameNameElsewhere, spokenOf } from './folderGlance';
 import { feetInchesFact } from '../shared/feetInches';
 import { lastingWishOf, mayHoldLater } from './lastingWish';
@@ -8168,6 +8169,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (selectedWorkspace && !cloudTarget && (!isPlainKnowledgeQuestion(ctx.currentMessage ?? requestText) || spokenOf(selectedWorkspace, ctx.currentMessage ?? requestText).length)) addTurnFact(folderGlanceFact(selectedWorkspace, ctx.currentMessage ?? requestText));
     const personWrote = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
     addTurnFact(agreedTextNote(ctx.currentMessage ?? requestText, personWrote.slice(0, -1)));
+    addTurnFact(allergyFact(personWrote.slice(-30)));
+    addTurnFact(textForOthersFact(ctx.currentMessage ?? requestText));
     addTurnFact(answerLanguageNote(personWrote));
     if (!cloudTarget && tools.some((t) => t.name === 'web_research' || t.name === 'governed_research') && asksForSeveralFacts(requestText)) addTurnFact(researchFact(MAX_RESEARCH_QUERIES));
     if (asksAboutTheEnd(requestText)) addTurnFact(contractDatesNote(ctx.currentMessage ?? requestText, localToday()));
@@ -10180,7 +10183,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     for (const page of pageLooks.ranByCore()) {
       const atFault = !passes(page) && (signal?.aborted === true || await pageIsAtFault({ baseUrl: this.defaultUrl, model: selectedModel }, requestText, page));
       if (atFault) webBuildUnverified = true;
-      buildCheckNotes.push(buildNote(page, atFault));
+      const note = buildNote(page, atFault); if (note) buildCheckNotes.push(note);
     }
     for (const page of gate.now.pages) { const line = hardToReadIn(page.text); if (line && !buildCheckNotes.some((n) => n.includes(line))) buildCheckNotes.push(`**Checked by Pandesh (ran it):** ${page.file}\n${line}`); }
 

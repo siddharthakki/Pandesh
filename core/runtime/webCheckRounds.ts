@@ -139,9 +139,17 @@ export async function pageIsAtFault(deps: AnswerCheckDeps, request: string, page
 /** "Only 19 of the 45 seconds went by for the page": the test window has no graphics card. A music box that works was called "not working yet" for it (27 Dec 2026). */
 const tooSlowToWait = (c: { detail: string }): boolean => /\bseconds went by for the page\b/.test(c.detail);
 
+/** Lines of the report that say nothing to the person. The model has them in the tool's result. */
+const FOR_THE_MODEL = /^- (?:Screenshot: |No errors while |No buttons found|A page to read:|The page reacts to input|Keyboard input changes|The page animates )/;
+
 /** The line under the answer. A page that works is not called broken because a check was. */
 export function buildNote(page: RunPage, atFault: boolean): string {
-  if (passes(page)) return `**Checked by Pandesh (ran it):** ${page.text}`;
+  if (passes(page)) {
+    // A page to read or to print: nothing was found and nothing could be tried, so there is nothing to tell (a printed plan carried six lines of it).
+    const lines = page.text.split('\n').filter((l) => !FOR_THE_MODEL.test(l));
+    if (/^- A page to read:/m.test(page.text) && lines.length <= 1) return '';
+    return `**Checked by Pandesh (ran it):** ${lines.join('\n')}`;
+  }
   if (page.unbuilt) return `**Not looked at by Pandesh:** ${page.file ?? 'the page'} has to be built before it can be opened, and there is no build of its last state. So nobody has seen yet whether it works.`;
   if (page.notRun) return `**Not looked at by Pandesh:** its own browser did not start, so ${page.file ?? 'the page'} is saved but was not tried. Please open it yourself.`;
   if (atFault || !page.report) return `**Checked by Pandesh (ran it) — not working yet:** ${page.text}`;
