@@ -76,6 +76,7 @@ const DOCUMENT_EXTENSIONS =new Set(['.md', '.markdown', '.txt', '.csv', '.tsv', 
 const PROJECT_FILE = /^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|composer\.(?:json|lock)|[jt]sconfig[\w.-]*\.json|\.?[\w-]+\.config\.(?:json|[cm]?[jt]s)|\.[\w-]+rc(?:\.json)?|requirements[\w.-]*\.txt|(?:CLAUDE|AGENTS|GEMINI|CONTRIBUTING|CHANGELOG|LICENSE|CODE_OF_CONDUCT)(?:\.md|\.txt)?|robots\.txt|manifest\.json)$/i;
 export const isProjectFile = (file: string): boolean => PROJECT_FILE.test(path.basename(file));
 const SOURCE_CODE = /\.(?:[cm]?[jt]sx?|css|scss|less|vue|svelte|py|rb|go|rs|java|cs|cpp|c|h|php|ps1|sh|bat|sql)$/i;
+export const isProgramFile = (file: string): boolean => SOURCE_CODE.test(file);
 export const MAX_DOCUMENTS_PER_FOLDER = 12;
 export const MAX_DOCUMENT_BYTES = 1024 * 1024;
 /** A file the request asks to PRODUCE: "a note called rice_order.txt", "save it as summary.md". Input files are not matched. */
