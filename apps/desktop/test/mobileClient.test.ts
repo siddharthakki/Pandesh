@@ -90,6 +90,24 @@ async function goLive(app: ReturnType<typeof boot>, st = state()) {
   return source;
 }
 
+describe('quiet hours in the menu', () => {
+  it('are shown with alerts on, kept when changed, and a wrong time says so', async () => {
+    let quiet: unknown = null; let bad = false;
+    const app = boot(paired([], {
+      'GET /api/alerts': () => ({ body: { ok: true, key: 'k', on: true, quiet } }),
+      'POST /api/alerts': (c) => { if (bad) return { status: 400, body: { ok: false, message: 'Quiet hours need two times like "22:00" and "07:00".' } }; quiet = c.body.quiet; return { body: { ok: true, quiet } }; },
+    }), 'https://pc.example/');
+    Object.defineProperty(app.w, 'isSecureContext', { value: true, configurable: true }); app.w.PushManager = class {}; app.w.Notification = { permission: 'granted' };
+    const reg = { pushManager: { getSubscription: async () => ({}) } }; Object.defineProperty(app.w.navigator, 'serviceWorker', { value: { register: async () => reg, ready: Promise.resolve(reg), addEventListener() {} }, configurable: true });
+    await goLive(app); (app.el('menu-btn') as HTMLButtonElement).click(); await until(() => !app.el('quiet-box').hidden);
+    const on = app.el('quiet-on') as HTMLInputElement; const from = app.el('quiet-from') as HTMLInputElement; const change = (e: HTMLElement) => e.dispatchEvent(new app.w.Event('change', { bubbles: true }));
+    expect(on.checked).toBe(false); expect(app.el('quiet-times').hidden).toBe(true);
+    on.checked = true; change(on); await until(() => !app.el('quiet-times').hidden); expect(quiet).toEqual({ from: '22:00', to: '07:00' }); expect(app.el('quiet-text').textContent).toContain('Reminders still come on time');
+    from.value = '23:15'; change(from); await until(() => (quiet as { from: string }).from === '23:15'); bad = true; from.value = '21:00'; change(from); await until(() => /need two times/.test(app.el('quiet-text').textContent!)); expect((quiet as { from: string }).from).toBe('23:15');
+    bad = false; on.checked = false; change(on); await until(() => app.el('quiet-times').hidden); expect(quiet).toBeNull();
+  });
+});
+
 describe('pairing', () => {
   it('a pairing link pairs at once, takes the code out of the address, and goes live', async () => {
     const app = boot({

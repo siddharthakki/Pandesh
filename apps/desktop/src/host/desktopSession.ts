@@ -200,6 +200,7 @@ import { collectDesktopHostTelemetry, type DesktopHostTelemetry } from './deskto
 import { runStartupStep } from './startupResilience';
 import { shouldSkipToast } from './approvalToastPolicy';
 import { buildConversationContextView, conversationWorkspaceIdentity } from './desktopConversationContext';
+import { dueNow } from './phoneAlerts';
 import {
   ensureImageStudioServices,
   optimizeImagePrompt,
@@ -259,7 +260,8 @@ export interface DesktopSessionOptions {
    */
   deliverNotification?: (input: { id: string; kind: string; title: string; body: string }) => Promise<{ ok: boolean; via: string; error?: string }>;
   /** The same notice for the phones that asked for alerts. It never decides whether the notice counts as delivered. */
-  alertPhones?: (input: { id: string; title: string; body: string; createdAt?: string }) => void;
+  /** `urgent`: goes out in quiet hours too. */
+  alertPhones?: (input: { id: string; title: string; body: string; createdAt?: string; urgent?: boolean }) => void;
   /** True while the owner is looking at the Pandesh window (visible, not minimised, focused). Approval toasts are skipped then. */
   windowAttended?: () => boolean;
   /** What this host can honestly say about its notification channel. */
@@ -560,6 +562,7 @@ export class DesktopSession {
     this.timerManager = new EverydayTimerManager({
       dataDir: this.dataDir,
       notify: async (input) => {
+        this.tellPhones(input);
         if (this.options.notifyReminder) {
           try {
             await this.options.notifyReminder(input);
@@ -1887,6 +1890,11 @@ export class DesktopSession {
     await this.startPostConnectServices();
   }
 
+  /** A reminder or a timer that is due is told on the phones as well: whoever is not at the PC needs it there (29 Dec 2026: it came on the PC only). */
+  private tellPhones(input: { id: string; title: string; body: string }): void {
+    try { this.options.alertPhones?.(dueNow(input, Date.now())); } catch { /* the PC tells it in any case */ }
+  }
+
   /**
    * What a connected Core is for: reminder alerts, notification delivery and the first reads. Started once, by whichever
    * connection happens first (the first start, the single automatic retry, or "Try again").
@@ -1902,6 +1910,7 @@ export class DesktopSession {
         } catch (err) {
           this.options.log?.(`mark notified before alert failed: ${(err as Error).message}`);
         }
+        this.tellPhones(input);
         if (this.options.notifyReminder) await this.options.notifyReminder(input);
         else this.options.log?.(`reminder due (no desktop notifier): ${input.body}`);
         this.emit({

@@ -1,6 +1,6 @@
 import * as fs from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
-import { PhoneAlerts } from '../src/host/phoneAlerts';
+import { dueNow, PhoneAlerts } from '../src/host/phoneAlerts';
 import { browser, pair, startServer, tempDir } from './mobileTestKit';
 
 const dirs: string[] = []; const servers: Array<{ stop(): void }> = [];
@@ -187,6 +187,12 @@ describe('quiet hours', () => {
     await a.send(notice('n1')); fs.utimesSync(file, 1, 1); await a.send(notice('n1')); expect(fs.statSync(file).mtimeMs).toBe(1000);
     now = at(12, 0); expect(await a.releaseHeld()).toEqual({ sent: 2, failed: 0 }); expect(await a.send(notice('n1'))).toEqual({ sent: 0, failed: 0 }); expect(s.got).toHaveLength(3);
     const stored = JSON.parse(fs.readFileSync(file, 'utf8')); expect(stored.version).toBe(1); expect(stored.phones).toHaveLength(2);
+  });
+  it('a reminder comes at its time, in the night too, and a daily one again the next day', async () => {
+    const s = service(); const phone = browser(); let now = at(5, 30); const a = new PhoneAlerts(PhoneAlerts.fileIn(tempDir(dirs)), { fetchFn: s.fetchFn, now: () => now });
+    a.turnOn('p', phone.subscription); a.setQuietHours({ from: '22:00', to: '07:00' }); const r = { id: 'r1', title: 'Reminder', body: 'Leave for the train' };
+    expect(await a.send(dueNow(r, now))).toMatchObject({ sent: 1 }); expect(await a.send(dueNow(r, now))).toMatchObject({ sent: 0 }); expect(phone.read(s.got[0].body).body).toBe('Leave for the train');
+    now += 24 * 3600_000; expect(await a.send(dueNow(r, now))).toMatchObject({ sent: 1 });
   });
   it('with no quiet hours set, send works exactly as before', async () => {
     const s = service(); const a = new PhoneAlerts(PhoneAlerts.fileIn(tempDir(dirs)), { fetchFn: s.fetchFn });

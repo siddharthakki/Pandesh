@@ -1715,6 +1715,7 @@
     $('alerts-btn').hidden = !canSwitch;
     $('alerts-btn').textContent = alertsOn ? 'Turn off alerts' : 'Turn on alerts';
     $('alerts-test-btn').hidden = !alertsOn;
+    $('quiet-box').hidden = !alertsOn;
   }
   function loadAlerts() {
     return alertsWorker().then(function (reg) {
@@ -1722,8 +1723,9 @@
     }).then(function (r) {
       if (!r[0].ok) throw new Error('Your PC could not say whether alerts are on.');
       alertsOn = !!(r[0].data.on && r[1] && Notification.permission === 'granted');
+      showQuiet(r[0].data.quiet || null);
       if (Notification.permission === 'denied') showAlerts('Alerts are blocked for Pandesh in this browser. Allow notifications in the site settings.', false);
-      else showAlerts(alertsOn ? 'This phone is told when a job is done or needs you, also when Pandesh is closed.' : 'Be told when a job is done or needs you, also when Pandesh is closed.', true);
+      else showAlerts(alertsOn ? 'This phone gets your reminders and is told when a job is done or needs you, also when Pandesh is closed.' : 'Get your reminders here and be told when a job is done or needs you, also when Pandesh is closed.', true);
     }).catch(function (e) { alertsOn = false; showAlerts(e.message || 'Alerts are not available right now.', false); });
   }
   function keyBytes(key) {
@@ -1772,6 +1774,20 @@
       });
     work.then(loadAlerts).catch(function (e) { showAlerts((e && e.message) || 'That did not work. Try again.', true); }).finally(function () { btn.disabled = false; });
   });
+  // Quiet hours belong to the PC and hold for every phone. Reminders you set yourself still come.
+  function showQuiet(q) {
+    $('quiet-on').checked = !!q; $('quiet-times').hidden = !q;
+    if (q) { $('quiet-from').value = q.from; $('quiet-to').value = q.to; }
+    setText('quiet-text', q ? 'From ' + q.from + ' to ' + q.to + ' alerts wait and then come together as one. Reminders still come on time. This holds for all your phones.' : '');
+  }
+  function saveQuiet() {
+    var on = $('quiet-on').checked; var quiet = on ? { from: $('quiet-from').value, to: $('quiet-to').value } : null;
+    api('/api/alerts', { method: 'POST', json: { quiet: quiet } }).then(function (r) {
+      if (r.ok) { showQuiet(r.data.quiet || null); return; }
+      setText('quiet-text', (r.data && r.data.message) || 'That could not be saved. Try again.');
+    }).catch(function () { setText('quiet-text', 'Your PC cannot be reached. Nothing was changed.'); });
+  }
+  ['quiet-on', 'quiet-from', 'quiet-to'].forEach(function (id) { $(id).addEventListener('change', saveQuiet); });
   $('alerts-test-btn').addEventListener('click', function () {
     api('/api/alerts/test', { method: 'POST', json: {} }).then(function (r) { toast(r.ok ? 'Sent. It should show up in a moment.' : (r.data && r.data.message) || 'The alert could not be sent.'); if (!r.ok) loadAlerts(); }).catch(function () { toast('Could not reach your PC.'); });
   });

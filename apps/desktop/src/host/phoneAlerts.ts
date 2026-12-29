@@ -37,6 +37,9 @@ export function parseQuietHours(input: unknown): QuietHours | null {
   return { from, to };
 }
 
+/** A reminder or a timer that is due: at its time, in quiet hours too, and each time anew when it comes back every day. */
+export const dueNow = (input: { id: string; title: string; body: string }, now: number): { id: string; title: string; body: string; urgent: true } => ({ id: `due_${input.id}_${Math.floor(now / 60_000)}`, title: input.title, body: input.body, urgent: true });
+
 export interface PhoneAlertsDeps { fetchFn?: typeof fetch; now?: () => number; log?: (message: string) => void }
 
 export class PhoneAlerts {

@@ -340,3 +340,9 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 }
 
 .path-name { font: 14px var(--font-mono); background: var(--raised); color: inherit; padding: 1px 5px; border: 0; border-radius: 5px; text-align: left; overflow-wrap: anywhere; }
+
+.quiet-line { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; min-height: 44px; }
+.quiet-line[hidden] { display: none; }
+.quiet-line label { display: flex; align-items: center; gap: 8px; }
+.quiet-line input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--pulse); }
+.quiet-line input[type="time"] { width: auto; min-width: 118px; padding: 10px 12px; font: inherit; font-size: 16px; letter-spacing: normal; text-align: left; }
