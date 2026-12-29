@@ -933,6 +933,22 @@ describe('the chats of the PC', () => {
     expect(app.el('hero').hidden).toBe(false);
   });
 
+  it('the button beside the title starts one without opening the list, and an empty new chat has none', async () => {
+    let conversationId: string | null = 'c1'; let started = 0;
+    const app = boot(paired([{ id: 'u1', role: 'user', content: 'first words', createdAt: new Date(now - 2 * day).toISOString() }], {
+      ...chatsRoute({
+        'POST /api/chats/new': () => { started += 1; conversationId = null; return { body: { ok: true } }; },
+        'GET /api/messages': () => ({ body: { conversationId, messages: [] } }),
+        'GET /api/chats': () => ({ body: { chats: [], hasMore: false, currentId: conversationId, currentTitle: conversationId ? 'First chat' : null } }),
+      }),
+    }));
+    await goLive(app);
+    await until(() => !app.el('chat-start-btn').hidden);
+    app.el('chat-start-btn').click();
+    await until(() => app.el('chat-title-text').textContent === 'New chat' && app.el('chat-start-btn').hidden);
+    expect(started).toBe(1); expect(app.doc.querySelector('.chat-list-dialog')).toBeNull();
+  });
+
   it('a reply still being written when the chat changes goes on there, and nothing of it shows in the other', async () => {
     const running = state({ running: true, attemptId: 'att-1' });
     let conversationId = 'c1';

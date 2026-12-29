@@ -23,7 +23,7 @@ describe('what the phone gets from the snapshot', () => {
     const s = phoneState(base);
     expect(s.workspace).toBe('Example App');
     expect(JSON.stringify(s)).not.toContain('Projects');
-    expect(s).toMatchObject({ coreState: 'connected', model: 'gemma4:12b', running: false, conversationId: 'conv-1', decision: null });
+    expect(s).toMatchObject({ coreState: 'connected', model: 'Gemma4 12B', running: false, conversationId: 'conv-1', decision: null });
   });
 
   it('Auto, Core states, and the step running now', () => {

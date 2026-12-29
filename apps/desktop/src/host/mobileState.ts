@@ -4,6 +4,7 @@
  * so a decision reads the same on the phone and on the PC.
  */
 import * as path from 'node:path';
+import { shortModelName } from '../../../../core/shared/plainWords';
 import type { DesktopActivityEvent, DesktopSnapshot } from '../ipc';
 
 export type PhoneDecisionKind = 'tool' | 'image' | 'weather';
@@ -121,7 +122,7 @@ export function phoneState(s: DesktopSnapshot): PhoneState {
   const folder = typeof s.folder === 'string' && s.folder.trim() ? path.win32.basename(s.folder.replace(/[\\/]+$/, '')) : null;
   return {
     coreState: s.coreState === 'connected' ? 'connected' : s.coreState === 'starting' || s.coreState === 'reconnecting' ? 'connecting' : 'offline',
-    model: s.modelIsAuto ? (s.autoRouting === 'on' ? 'Auto (measured)' : 'Auto') : (s.model || 'Auto'),
+    model: s.modelIsAuto ? (s.autoRouting === 'on' ? 'Auto (measured)' : 'Auto') : (s.model ? shortModelName(s.model) : 'Auto'),
     running,
     attemptId: s.attemptId ?? null,
     conversationId: s.selectedConversationId ?? null,
