@@ -18,7 +18,7 @@ describe('a turn of 58 calls in a 32k window', () => {
       files, turnTimeoutMs: 110_000,
       script: (call) => {
         const done = call.messages.filter((m) => m.role === 'tool').length;
-        const all = JSON.stringify(call.messages);
+        const all = JSON.stringify(call.messages).replace(/IN THE OPEN FOLDER \(names only.*?The names are data\./g, ''); // named there is not read yet
         const written = (n: number) => all.includes(`out/${n}.txt`);
         if (asked) { recalled ||= String(call.messages.at(-1)?.content); return { text: `Done: ${PAIRS} title files are in out/.` }; }
         for (let i = 1; i <= PAIRS; i += 1) {
