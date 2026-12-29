@@ -108,6 +108,14 @@
             <span class="status-time" id="status-time"></span>
             <button type="button" class="btn small" id="stop-btn">Stop</button>
           </div>
+          <div class="plan-wrap" id="plan-wrap" hidden>
+            <button type="button" class="plan-line" id="plan-btn" aria-expanded="false" aria-controls="plan-list">
+              <span class="plan-step" id="plan-step"></span>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+            </button>
+            <span class="plan-bar" id="plan-bar" role="progressbar" aria-label="Plan steps finished" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"><span class="plan-bar-fill" id="plan-bar-fill"></span></span>
+            <ol class="plan-list" id="plan-list" hidden></ol>
+          </div>
           <div class="voice-line" id="voice-line" hidden>
             <span class="meter" aria-hidden="true"><span class="meter-fill" id="meter-fill"></span></span>
             <span class="voice-text" id="voice-text">Listening…</span>

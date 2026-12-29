@@ -290,6 +290,12 @@ export function confinedFolderRefusal(folder: string, extra: { home?: string; pr
 /** Folders proven ready in this process, keyed by path AND the folder's creation time: a deleted and recreated folder is a new one. */
 const labelled = new Set<string>();
 const preparing = new Map<string, Promise<PrepareResult>>();
+/**
+ * Folders Windows does not let Pandesh mark (no right to change the owner entry, common on a second drive). Not tried again for a while:
+ * a job of 29 commands walked over 5,147 refused files before each of them, 24 seconds every time (29 December 2026).
+ */
+const refused = new Map<string, { reason: string; until: number }>();
+export const REFUSED_FOR_MS = 30 * 60_000;
 
 function runIcacls(args: string[], timeoutMs: number): Promise<{ code: number | null; out: string }> {
   return new Promise((resolve) => {
@@ -428,6 +434,8 @@ export async function prepareConfinedFolder(folder: string, extra: { home?: stri
     if (await hasLowLabel(real, run)) return { ok: true, skipped: true };
     labelled.delete(key);
   }
+  const known = refused.get(key);
+  if (known && !extra.force) { if (Date.now() < known.until) return { ok: false, reason: known.reason, skipped: true }; refused.delete(key); }
   const inflight = preparing.get(key);
   if (inflight && !extra.force) return inflight;
   const work = prepareOnce(real, key, extra, run);
@@ -441,11 +449,15 @@ async function prepareOnce(real: string, key: string, extra: { force?: boolean; 
   const launcherPath = extra.launcherPath ?? confinedLauncherForUse();
   if (!launcherPath) return done({ ok: false, reason: 'the confined runner is not ready, so the folder cannot be proven' });
   const fail = (reason: string): PrepareResult => done({ ok: false, reason });
+  const refuse = (reason: string): PrepareResult => { refused.set(key, { reason, until: Date.now() + REFUSED_FOR_MS }); return fail(reason); };
 
   let skipped = false;
   if (!extra.force && await hasLowLabel(real, run)) skipped = true;
   else {
     const label = async (): Promise<string | null> => {
+      // The folder alone first: when that is refused, so is everything in it, and nobody waits for thousands of refusals.
+      const first = await run([real, '/setintegritylevel', 'L', '/L', '/Q'], 30_000);
+      if (first.code !== 0 || icaclsFailureLines(real, first.out).length > 0) return `could not label the folder (${icaclsFailureLines(real, first.out)[0]?.slice(0, 160) ?? `icacls exit ${first.code}`})`;
       const r = await run([real, '/setintegritylevel', '(OI)(CI)L', '/T', '/C', '/L', '/Q'], 10 * 60_000);
       const bad = icaclsFailureLines(real, r.out);
       if (r.code !== 0 || bad.length > 0) return `could not label the folder (${bad.length} item${bad.length === 1 ? '' : 's'} refused${bad[0] ? `, first: ${bad[0].slice(0, 160)}` : `, icacls exit ${r.code}`})`;
@@ -454,9 +466,10 @@ async function prepareOnce(real: string, key: string, extra: { force?: boolean; 
     };
     // Whose folder it is decides before anything is changed in it.
     const who = await (extra.hooks?.owner ?? folderOwnership)(real);
-    if (!who.ownerIsMe) return fail('this folder belongs to another Windows account, so Pandesh cannot mark it (it will ask for each command instead)');
+    // A lookup that failed (a slow PC) is no answer that lasts.
+    if (!who.ownerIsMe) return (who.mySid ? refuse : fail)('this folder belongs to another Windows account, so Pandesh cannot mark it (it will ask for each command instead)');
     const problem = await label();
-    if (problem) return fail(`${problem}; Pandesh will ask for each command instead`);
+    if (problem) return refuse(`${problem}; Pandesh will ask for each command instead`);
   }
   const proof = await (extra.hooks?.probe ?? probeConfinedWrite)(real, launcherPath);
   if (!proof.ok) return fail(proof.reason ?? 'a confined command could not write in the folder');
@@ -466,7 +479,7 @@ async function prepareOnce(real: string, key: string, extra: { force?: boolean; 
 
 
 /** Test helper: forgets which folders were labelled in this process. */
-export function forgetLabelledFoldersForTests(): void { labelled.clear(); }
+export function forgetLabelledFoldersForTests(): void { labelled.clear(); refused.clear(); }
 
 // ------------------------------------------------------------------ running
 

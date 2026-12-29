@@ -218,6 +218,31 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .status-time { font: 13px var(--font-mono); color: var(--muted); }
 .pulse-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--pulse); animation: blink 1.2s ease-in-out infinite; flex: 0 0 auto; }
 .status-line[data-tone="attention"] .pulse-dot { background: var(--attention); }
+
+/* The plan of the running job: one line under the working line, the whole checklist behind a tap. */
+.plan-wrap { display: flex; flex-direction: column; gap: 6px; }
+.plan-line {
+  display: flex; align-items: center; width: 100%; min-height: 44px; padding: 4px 14px; text-align: left;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--surface); color: var(--ink);
+  font-family: inherit; font-size: 14px;
+}
+.plan-line[aria-expanded="true"] { border-color: var(--pulse); }
+.plan-step { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-line .chev { width: 16px; height: 16px; color: var(--faint); transition: transform 150ms ease; }
+.plan-line[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.plan-bar { display: block; height: 4px; margin: 0 6px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.plan-bar-fill { display: block; height: 100%; width: 0%; border-radius: 2px; background: var(--pulse); transition: width 150ms ease; }
+.plan-list {
+  list-style: none; margin: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--surface); font-size: 14px;
+  max-height: 40vh; overflow-y: auto;
+}
+.plan-list li { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 7px 8px; border-radius: 10px; }
+.plan-list li[data-state="in_progress"] { background: var(--pulse-wash); }
+.plan-list .plan-mark { flex: 0 0 16px; text-align: center; color: var(--faint); font-size: 13px; }
+.plan-list li[data-state="completed"] .plan-mark { color: var(--verified); }
+.plan-list li[data-state="in_progress"] .plan-mark { color: var(--pulse); }
+.plan-list .plan-text { min-width: 0; overflow-wrap: anywhere; }
 .meter { width: 44px; height: 8px; border-radius: 4px; background: var(--raised); overflow: hidden; flex: 0 0 auto; }
 .meter-fill { display: block; height: 100%; width: 0%; background: var(--danger); border-radius: 4px; transition: width 80ms linear; }
 .composer-note { margin: 0; font-size: 13.5px; color: var(--muted); padding: 0 6px; }

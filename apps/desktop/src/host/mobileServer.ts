@@ -21,7 +21,7 @@ import {
 import { MobileAssets, defaultMobileAssetsDir } from './mobileAssets';
 import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
-import { phoneEvent, phoneState, type PhoneState } from './mobileState';
+import { PhonePlanTracker, phoneEvent, phoneState, type PhoneState } from './mobileState';
 import { PhoneAlerts } from './phoneAlerts';
 
 export interface MobileServerOptions {
@@ -138,6 +138,8 @@ export class MobileServer {
   private readonly session: DesktopSession;
   private readonly now: () => number;
   private unsubscribeSession: (() => void) | null = null;
+  /** The plan of the job running now, kept while no phone is connected, so a page opened mid-job shows it at once. */
+  private readonly planTracker = new PhonePlanTracker();
   private readonly tokenBuffer = new Map<string, string>();
   private tokenTimer: NodeJS.Timeout | null = null;
   private stateTimer: NodeJS.Timeout | null = null;
@@ -191,7 +193,9 @@ export class MobileServer {
 
   /** What the phone shows, with the version of the page this build serves: an app that stayed open loads the new one. */
   private phoneState(): PhoneState & { shell: string } {
-    return { ...phoneState(this.session.snapshot()), shell: this.assets.shellVersion() };
+    const snapshot = this.session.snapshot();
+    const state = phoneState(snapshot);
+    return { ...state, plan: this.planTracker.currentFor({ running: state.running, requestId: snapshot.requestId, attemptId: state.attemptId }), shell: this.assets.shellVersion() };
   }
 
   public getPairingInfo(): MobilePairingInfo {
@@ -378,6 +382,9 @@ export class MobileServer {
   }
 
   private onSessionEvent(event: DesktopActivityEvent): void {
+    // The plan of the running job is noted even while no phone is connected, so a page opened, reloaded or
+    // reconnected in the middle of the job finds it in the state it is handed at once, not only at the next change.
+    this.planTracker.note(event);
     if (this.streams.size === 0) return;
     if (event.kind === 'token') {
       if (!event.text) return;

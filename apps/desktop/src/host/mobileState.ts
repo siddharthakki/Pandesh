@@ -17,6 +17,12 @@ export interface PhoneDecision {
   allowLabel: string;
 }
 
+/** One step of the plan the phone shows for the running job. */
+export interface PhonePlanStep {
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+}
+
 export interface PhoneState {
   coreState: 'connected' | 'connecting' | 'offline';
   /** The globe next to the message box. */
@@ -32,6 +38,9 @@ export interface PhoneState {
   blockedReason: string | null;
   /** The workspace folder's name only, never its full path. */
   workspace: string | null;
+  /** The plan of the job running now, bounded for the phone (see phonePlanSteps); null when it has none.
+   *  An older page that does not know this field ignores it, and a newer page on an older PC simply finds no plan. */
+  plan: PhonePlanStep[] | null;
 }
 
 const TOOL_WORDS: Record<string, { title: string; allow: string; why?: string }> = {
@@ -120,7 +129,58 @@ export function phoneState(s: DesktopSnapshot): PhoneState {
     blockedReason: s.blockedReason ?? null,
     workspace: folder,
     internetOn: s.internetOn !== false,
+    // The plan is not part of the snapshot; the server fills it in from the plan_updated events (PhonePlanTracker).
+    plan: null,
   };
+}
+
+/** The phone's own bounds for a plan: at most 20 steps, at most 160 characters a step. */
+export const PHONE_PLAN_MAX_STEPS = 20;
+export const PHONE_PLAN_MAX_CHARS = 160;
+
+/**
+ * A plan as it goes to the phone: at most 20 steps, each one a single line of at most 160 characters with one plain
+ * status word; anything else is dropped. Returns null when nothing usable remains (no plan, or an empty one).
+ */
+export function phonePlanSteps(raw: unknown): PhonePlanStep[] | null {
+  if (!Array.isArray(raw)) return null;
+  const steps: PhonePlanStep[] = [];
+  for (const item of raw) {
+    if (steps.length >= PHONE_PLAN_MAX_STEPS) break;
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as { content?: unknown; status?: unknown };
+    const content = typeof entry.content === 'string' ? entry.content.replace(/\s+/g, ' ').trim().slice(0, PHONE_PLAN_MAX_CHARS) : '';
+    if (!content) continue;
+    const status = entry.status === 'completed' || entry.status === 'in_progress' ? entry.status : 'pending';
+    steps.push({ content, status });
+  }
+  return steps.length ? steps : null;
+}
+
+/**
+ * The plan of the job running now, as the Core events carry it. Plans are kept per request: the plan of an earlier job is
+ * never the plan of a new one, and work that goes on under a new attempt id after an approval keeps its plan. Only the
+ * last few are kept.
+ */
+export class PhonePlanTracker {
+  private readonly byJob = new Map<string, PhonePlanStep[]>();
+
+  /** Notes a session event; only a plan_updated event of an attempt changes anything. */
+  note(event: Pick<DesktopActivityEvent, 'eventType' | 'attemptId' | 'requestId' | 'detail'>): void {
+    const job = event.requestId || event.attemptId;
+    if (event.eventType !== 'plan_updated' || !job) return;
+    const steps = phonePlanSteps(event.detail?.plan);
+    if (!steps) return;
+    this.byJob.delete(job);
+    this.byJob.set(job, steps);
+    if (this.byJob.size > 8) this.byJob.delete(this.byJob.keys().next().value as string);
+  }
+
+  /** The plan of what runs now, or null when it has none (or nothing runs). */
+  currentFor(now: { running: boolean; requestId?: string | null; attemptId?: string | null }): PhonePlanStep[] | null {
+    const job = now.requestId || now.attemptId;
+    return now.running && job ? this.byJob.get(job) ?? null : null;
+  }
 }
 
 const EVENT_TEXT_KINDS = new Set(['result', 'conversation_message', 'error', 'cancelled']);

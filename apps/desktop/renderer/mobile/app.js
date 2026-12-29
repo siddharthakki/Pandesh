@@ -370,6 +370,7 @@
     if (prev && prev.running && !st.running) Talk.turnOver();
     renderDecision();
     renderStatus();
+    renderPlan();
     renderChrome();
     renderPcAssistant();
   }
@@ -716,6 +717,75 @@
       toast(r.ok ? 'Stopping…' : (r.data && r.data.error) || 'Nothing to stop.');
       loadState();
     }).catch(function () { toast('Could not reach your PC.'); }).finally(function () { btn.disabled = false; });
+  });
+
+  // ------------------------------------------------------------------------------------------------------------
+  // The plan of the running job: one line under the working line, and the whole checklist behind a tap.
+
+  var planOpen = false;
+  var planSig = '';
+
+  /** The plan steps of the state, or null: with no plan nothing new is shown, and nothing jumps. */
+  function planSteps() {
+    var st = S.st;
+    if (!st || !st.running || !Array.isArray(st.plan)) return null;
+    var steps = st.plan.filter(function (s) { return s && typeof s.content === 'string' && s.content.trim(); }).slice(0, 20);
+    return steps.length ? steps : null;
+  }
+
+  function renderPlan() {
+    var wrap = $('plan-wrap');
+    var btn = $('plan-btn');
+    var list = $('plan-list');
+    var steps = planSteps();
+    if (!steps) {
+      planSig = '';
+      planOpen = false;
+      wrap.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+      list.replaceChildren();
+      list.hidden = true;
+      return;
+    }
+    wrap.hidden = false;
+    // The step named is the one in progress; when none is in progress, the first one that is not finished.
+    var current = -1;
+    var done = 0;
+    var i;
+    for (i = 0; i < steps.length; i += 1) {
+      if (steps[i].status === 'completed') done += 1;
+      if (current < 0 && steps[i].status === 'in_progress') current = i;
+    }
+    if (current < 0) {
+      for (i = 0; i < steps.length; i += 1) if (steps[i].status !== 'completed') { current = i; break; }
+      if (current < 0) current = steps.length - 1;
+    }
+    $('plan-step').textContent = 'Step ' + (current + 1) + ' of ' + steps.length + ' · ' + steps[current].content.trim();
+    btn.setAttribute('aria-expanded', planOpen ? 'true' : 'false');
+    var bar = $('plan-bar');
+    bar.setAttribute('aria-valuemax', String(steps.length));
+    bar.setAttribute('aria-valuenow', String(done));
+    $('plan-bar-fill').style.width = Math.round((done / steps.length) * 100) + '%';
+    // The choice of open or closed stays while new states come in; only a changed plan redraws the checklist.
+    list.hidden = !planOpen;
+    var sig = steps.map(function (s) { return s.content + '|' + s.status; }).join('\n');
+    if (sig === planSig) return;
+    planSig = sig;
+    list.replaceChildren();
+    steps.forEach(function (s, idx) {
+      var state = s.status === 'completed' || s.status === 'in_progress' ? s.status : 'pending';
+      var li = h('li', { 'data-state': state });
+      if (idx === current) li.setAttribute('aria-current', 'step');
+      li.append(h('span', { class: 'plan-mark', 'aria-hidden': 'true', text: state === 'completed' ? '✓' : state === 'in_progress' ? '●' : '' }));
+      li.append(h('span', { class: 'sr-only', text: state === 'completed' ? 'Done: ' : state === 'in_progress' ? 'In progress: ' : 'Not started: ' }));
+      li.append(h('span', { class: 'plan-text', text: s.content.trim() }));
+      list.append(li);
+    });
+  }
+
+  $('plan-btn').addEventListener('click', function () {
+    planOpen = !planOpen;
+    renderPlan();
   });
 
   // ------------------------------------------------------------------------------------------------------------

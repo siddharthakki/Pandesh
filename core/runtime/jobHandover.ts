@@ -22,7 +22,7 @@ import { applyPlanUpdate, type PlanItem } from './turnPlan';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { isWorkspaceReadCommand } from '../domain/permissionModes';
 import { snapshotFiles } from './delegationVerification';
-import { saysServerRuns } from './longCommand';
+import { goesOnAsServer, saysServerRuns } from './longCommand';
 
 /** The most attempts one job chain is followed over (rounds, plus a resume after a restart). */
 export const CHAIN_LIMIT = 64;
@@ -163,6 +163,9 @@ function notesOf(db: CoreDatabase, attemptId: string, conversationId: string | n
   return own.length > 12 ? own : null;
 }
 
+/** The files a delete_file call names: `path`, or `items` with a path each. */
+const pathsIn = (args: unknown): string[] => { const a = (args ?? {}) as { path?: unknown; items?: unknown }; return [a.path, ...(Array.isArray(a.items) ? a.items.map((i: { path?: unknown } | null) => i?.path) : [])].filter((p): p is string => typeof p === 'string'); };
+
 /** Everything Core recorded about the job that ends (for now) with `attemptId`. Reads only. */
 export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFacts {
   const chain = jobChain(db, attemptId);
@@ -174,7 +177,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
   const files = new Map<string, HandoverFile>();
   const checks = new Map<string, { what: string; passed: boolean; why: string; at: number }>();
   let lastWrite = 0;
-  const actions = new Map<string, { what: string; times: number }>();
+  const actions = new Map<string, { what: string; times: number }>(); const ownTrials = new Set<string>();
   const failures = new Map<string, HandoverFailure>();
   const steps: string[] = [];
   let toolCalls = 0;
@@ -194,7 +197,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
       // A command that lists or shows files checks nothing: when it fails, no check fails.
       const command = (e.args as { command?: unknown } | null)?.command; const shows = CHECK_TOOLS.has(e.toolName) && typeof command === 'string' && (TRIED_OUT.test(command) || (Boolean(folder) && isWorkspaceReadCommand(command, folder!)));
       if (CHECK_TOOLS.has(e.toolName) && (ok || !shows)) {
-        if (saysServerRuns(String(e.resultText ?? ''))) { checks.delete(signature); failures.delete(signature); continue; } // up, and no check of anything
+        if (saysServerRuns(String(e.resultText ?? '')) || goesOnAsServer(String(command ?? ''), String(e.resultText ?? ''))) { checks.delete(signature); failures.delete(signature); continue; } // up, and no check of anything
         if (nothingHappened(e)) continue; // held back by Core or the person: the last real result stands
         failures.delete(signature);
         checks.set(signature, { what: callInShort(e), passed: ok, why: ok ? '' : whyItFailed(String(e.resultText ?? '')), at: toolCalls });
@@ -207,6 +210,15 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
         continue;
       }
       failures.delete(signature); // it worked in the end
+      // What the job itself took away again (its own trial server) is not missing.
+      if (e.toolName === 'delete_file' && pathsIn(e.args).length) {
+        for (const p of pathsIn(e.args)) {
+          const full = resolveIn(folder, p); const key = process.platform === 'win32' ? full.toLowerCase() : full;
+          if (files.get(key)?.state === 'created') ownTrials.add(key); else if (!ownTrials.has(key)) actions.set(`gone ${key}`, { what: `delete_file ${inFolder(full, folder)}`, times: 1 });
+          files.delete(key);
+        }
+        lastWrite = toolCalls; continue;
+      }
       if (!isConsequentialTool(e.toolName)) continue;
       const fileRefs = e.refs.filter((r) => (r.role === 'created' || r.role === 'modified') && (r.kind === 'file' || r.kind === 'document' || /[\\/]|\.\w{1,6}$/.test(r.id)));
       if (fileRefs.length) {
