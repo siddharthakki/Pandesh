@@ -106,6 +106,8 @@ export function serverAddress(command: string, output: string): string | null {
   const m = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|\[::1?\]|0\.0\.0\.0)(?::\d{2,5})?(?:\/[^\s'")]*)?/i.exec(plain) ?? /\bServing HTTP on \S+ port (\d{2,5})\b/i.exec(plain);
   return m ? (m[1] ? `http://127.0.0.1:${m[1]}/` : m[0].replace(/0\.0\.0\.0|\[::\]/, '127.0.0.1')) : null;
 }
+/** A command that went on in the background and is no test or build: a server in its own words ("ready on 3991"). Neither failed nor a check. */
+export const goesOnAsServer = (command: string, text: string): boolean => /^STILL RUNNING\b/.test(text) && !NO_SERVER.test(command);
 /** What is said of a server that is up. */
 export function serverRunsText(id: string, address: string, o: { maxSeconds: number }): string {
   return `SERVER RUNNING as ${id}: it says that it can be reached at ${address}. It stays up while you go on (at most ${lasted(Math.min(LAST_LIMIT_MS, o.maxSeconds * 1000))} in all); do not start it again. `

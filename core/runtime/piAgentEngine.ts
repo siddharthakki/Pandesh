@@ -273,7 +273,7 @@ import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
 import { WriteCircles } from './writeCircles';
 import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
-import { lostInRewrite, lostInRewriteText } from './lostInRewrite';
+import { lostInRewrite, lostInRewriteText, rewordedInRewrite, rewordedText } from './lostInRewrite';
 import { mentalFigures, mentalFiguresReturn } from './mentalFigures';
 import { withoutStrayTagEnds } from './forgivingAnchor';
 import { quotedTextNote } from './forgivingAnchor';
@@ -5463,7 +5463,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
             const receiptNote = `${done.undoId && !done.note?.includes(done.undoId) ? `\n${existedBefore ? `Replaced ${path.basename(full)}; its previous version is saved` : `Created ${path.basename(full)}`} — undo available (receipt ${done.undoId}).` : ''}${done.note ? `\n${done.note}` : ''}`;
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}${existedBefore && typeof args.find !== 'string' && commit.intent === 'replace' ? redactCredentialShapes(rewordedText(rewordedInRewrite(before, writtenText))) : ''}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }

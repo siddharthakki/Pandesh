@@ -23,3 +23,31 @@ export function lostInRewrite(file: string, before: string, after: string, reque
 }
 
 export const lostInRewriteText = (name: string, lost: readonly string[]): string => `NOT WRITTEN YET: the new text of ${name} leaves out ${lost.length} lines that the file has now and the request does not ask to remove, among them:\n${lost.slice(0, 14).map((l) => `  ${l.slice(0, 160)}`).join('\n')}\nEverything the program could do before has to stay. Change only the part you mean, with find (exact text from the file) and replace; or send the complete text with these parts in it. If they really are to go, send the same call again.`;
+
+/**
+ * A file written anew as a whole to add something: lines that now read a little differently. A permission text lost "and run commands
+ * there" that way, and nobody was told (Pandesh's own job on its code, 29 December 2026). Only when most of the file stayed as it was.
+ */
+export function rewordedInRewrite(before: string, after: string, max = 8): Array<{ was: string; now: string }> {
+  const all = (s: string) => s.split(/\r?\n/).map((l) => l.trim()).filter((l) => /[\p{L}\d]/u.test(l)); const old = all(before); const fresh = all(after);
+  if (old.length < 20) return [];
+  const has = new Set(fresh); const had = new Set(old); const gone = old.filter((l) => !has.has(l)); if (!gone.length || gone.length > old.length * 0.2) return [];
+  const words = (l: string) => l.toLowerCase().match(/[\p{L}\d]+/gu) ?? []; const added = fresh.filter((l) => !had.has(l)).map((line) => ({ line, words: words(line), used: false }));
+  const pairs: Array<{ was: string; now: string }> = [];
+  for (const was of gone) {
+    const w = words(was); if (w.length < 3) continue;
+    let best: { x: (typeof added)[number]; share: number } | null = null;
+    for (const x of added) { if (x.used) continue; const set = new Set(x.words); const share = w.filter((q) => set.has(q)).length / Math.max(w.length, x.words.length); if (share >= 0.6 && (!best || share > best.share)) best = { x, share }; }
+    if (best) { best.x.used = true; const now = new Set(best.x.words); if (/^import\b/.test(was) && w.every((q) => now.has(q))) continue; pairs.push({ was, now: best.x.line }); if (pairs.length >= max) break; }
+  }
+  return pairs;
+}
+
+export const rewordedText = (pairs: ReadonlyArray<{ was: string; now: string }>): string => (pairs.length ? `\nLOOK AT THIS: ${pairs.length === 1 ? 'a line that was there before now reads' : `${pairs.length} lines that were there before now read`} differently:\n${pairs.map((p) => `- was: ${around(p.was, p.now)}\n  now: ${around(p.now, p.was)}`).join('\n')}\nWhere the request does not ask for the change, put the old wording back now (write_file with find and replace), and next time add to this file with find and replace instead of writing it all again.` : '');
+
+/** A long line cut to the place where the two differ. */
+function around(line: string, other: string): string {
+  if (line.length <= 260) return line;
+  let i = 0; while (i < line.length && line[i] === other[i]) i += 1; const from = Math.max(0, i - 110);
+  return `${from ? '…' : ''}${line.slice(from, from + 240)}${from + 240 < line.length ? '…' : ''}`;
+}
