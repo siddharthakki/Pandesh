@@ -94,7 +94,7 @@ describe('Pandesh Mobile Server (Unified Session Protocol)', () => {
     expect(snapRes.status).toBe(200);
     expect((await snapRes.json()).folder).toBe('C:\\Projects\\example-app');
     const state = await (await fetch(`${base}/api/state`, { headers: { Cookie: cookieHeader } })).json();
-    expect(state).toMatchObject({ coreState: 'connected', model: 'gemma4:12b', workspace: 'example-app', running: false, decision: null });
+    expect(state).toMatchObject({ coreState: 'connected', model: 'Gemma4 12B', workspace: 'example-app', running: false, decision: null });
 
     // 10a. Unauthenticated artifact content request returns 401
     expect((await fetch(`${base}/api/artifacts/art-image-1/content`)).status).toBe(401);
@@ -455,7 +455,7 @@ describe('the phone\'s receipt of file changes, and undo', () => {
     const { server: mobile, base } = await server();
     const { cookie } = await pair(base, mobile.getPairingInfo().code);
     const state = (await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json()) as any;
-    expect(state).toMatchObject({ coreState: 'connected', model: 'gemma4:12b', workspace: 'example-app', running: false, decision: null });
+    expect(state).toMatchObject({ coreState: 'connected', model: 'Gemma4 12B', workspace: 'example-app', running: false, decision: null });
     const messages = (await (await fetch(`${base}/api/messages`, { headers: { Cookie: cookie } })).json()) as any;
     expect(Object.keys(messages).sort()).toEqual(['conversationId', 'messages']);
     expect(messages.conversationId).toBe('conv-1');

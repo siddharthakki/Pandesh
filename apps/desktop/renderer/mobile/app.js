@@ -759,6 +759,8 @@
     var show = S.phase === 'live' && S.chatsSupported === true;
     btn.hidden = !show;
     $('chat-head').hidden = !show;
+    // In sight without opening the list (nobody found it in there, 29 Dec 2026); an empty new chat needs no other.
+    $('chat-start-btn').hidden = !show || !S.conversationId;
     if (!show) return;
     var title = S.chatTitle || (S.conversationId ? 'Chat' : 'New chat');
     $('chat-title-text').textContent = title;
@@ -790,6 +792,7 @@
     if (chatList) closeChatList();
     else openChatList();
   });
+  $('chat-start-btn').addEventListener('click', function () { startNewChat(); });
   // The phone's back button closes the list; the page stays where it was.
   window.addEventListener('popstate', function () { if (chatList) closeChatList(true); });
 

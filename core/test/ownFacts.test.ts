@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { PairingStore } from '../../apps/desktop/src/host/mobilePairing';
 import { buildPromptLine, installedBuildIdentity, pairedPhoneCount } from '../runtime/ownFacts';
+import { asksForOwnNews, NEWS_SINCE, newsSection, PANDESH_NEWS } from '../shared/pandeshNews';
 
 let dir: string;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'own-facts-')); });
@@ -45,5 +46,28 @@ describe('the build that runs', () => {
     const b = installedBuildIdentity(null, path.join(dir, 'runtime', 'core.js'));
     expect(b.buildNumber).toBeNull();
     expect(buildPromptLine(b)).toContain('no build number');
+  });
+});
+
+describe('what is new in Pandesh (29 Dec 2026: "nothing on record", and it named release notes that do not exist)', () => {
+  it('every build says what is new in it, newest first', () => {
+    const build = JSON.parse(fs.readFileSync(path.resolve('apps/desktop/build-number.json'), 'utf8')).buildNumber as number;
+    expect(PANDESH_NEWS[0]!.build, 'core/shared/pandeshNews.ts has no entry for this build').toBe(build);
+    for (let i = 1; i < PANDESH_NEWS.length; i++) { expect(PANDESH_NEWS[i]!.build).toBeLessThan(PANDESH_NEWS[i - 1]!.build); expect(PANDESH_NEWS[i]!.day <= PANDESH_NEWS[i - 1]!.day).toBe(true); }
+    expect(PANDESH_NEWS.at(-1)!.day).toBe(NEWS_SINCE);
+    for (const n of PANDESH_NEWS) expect(n.news.length).toBeGreaterThan(0);
+  });
+  it('is known when a person asks for it, in their words and with a slip of the finger', () => {
+    for (const q of ['Yes what are uodates from last week in pandesh code', 'What is new in Pandesh?', "what's new with you?", 'which features did pandesh get this week', 'What changed in the last Pandesh build?', 'Was ist neu bei dir?', 'Was hat sich bei Pandesh geändert?', 'What can you do now that you couldn’t before?', 'Show me the pandesh changelog', 'What is new in Build 408?']) expect(asksForOwnNews(q), q).toBe(true);
+  });
+  it('is no part of other questions', () => {
+    for (const q of ['What is new in the world today?', 'Any updates from Anna?', 'What are the latest news about Nvidia?', 'Which of my apps have updates?', 'Read D:\\Projects\\Pandesh\\notes.md and tell me what changed', 'Pandesh, what is the weather today?', 'Ist die neue Rechnung da?']) expect(asksForOwnNews(q), q).toBe(false);
+  });
+  it('leaves out what the installed build does not have, and old months when there is newer', () => {
+    const now = new Date('2026-12-29T21:10:00Z');
+    expect(newsSection(now, 410)).toContain('Build 410'); expect(newsSection(now, 410)).not.toContain('Build 411');
+    expect(newsSection(now, null)).toContain(`Build ${PANDESH_NEWS[0]!.build}`);
+    expect(newsSection(new Date('2028-01-01T00:00:00Z'), null)).toContain('Build ');
+    expect(newsSection(now, null).length).toBeLessThan(6_000);
   });
 });
