@@ -1910,7 +1910,7 @@ export class PiAgentEngine implements EngineAdapter {
     /** A drawn work that has its answer already is being improved, and the time for that is over: it ends after the next change that is saved. */
     let handOverNow: () => boolean = () => false; const improvementEnd = new ImprovementEnd();
     /** The maker of a drawn work sees its pictures itself (ownEyes.ts). */
-    let ownEyes: OwnEyes | null = null; const callsBegan = new Map<string, number>();
+    let ownEyes: OwnEyes | null = null; /** Every other turn: what it opens to look at (a page, a picture). */ let pageEyes: OwnEyes | null = null; const callsBegan = new Map<string, number>();
     if (!cloudTarget) {
       try { for (const g of activeFolderReadGrants(db)) rememberedReadRoots.add(g.folder); } catch { /* fail closed: ask as before */ }
     }
@@ -8586,6 +8586,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       systemPrompt = makerPrompt({ blender: makerBench!.solid ? findBlenderExecutable() : null, folder: selectedWorkspace!, model: engineModel, engine: otherEngine ? `engine ${otherEngine.id}` : 'Ollama', stateRule: TURN_STATE_PROMPT_RULE, page: makerBench!.page, solid: makerBench!.solid });
     }
 
+    // Any other turn: a page it opens to look at, and a picture it opens, are seen and not only read as text. A website was made and checked in
+    // 36 screenshots without one of them having been seen; its language button stood over its name (test copy, 29 Dec 2026). Pictures stay on this PC.
+    if (!ownEyes && selectedWorkspace && !cloudTarget && !agentScope && !simpleInteractive && !modelWithoutTools) pageEyes = new OwnEyes({ root: selectedWorkspace, inspect: ctx.inspectImage ?? createLocalVisionInspector(), signal: signal ?? undefined, only: ['inspect_page', 'verify_web_artifact', 'read_file'] });
+
     // Messages that were in the conversation before this turn: the state block goes on the first user message after them.
     // A cloud turn does not learn local paths (they carry the Windows user name): the selected folder and the home folder
     // are replaced by neutral words (verification of #78, L5).
@@ -8883,8 +8887,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (dates) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'contract_dates_worked_out', { toolName }, actor);
         const notes = [dates ?? '', afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
         const shown = bounded ? `${bounded.text}${dates ? `\n\n${dates}` : ''}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
-        const eye = ownEyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await ownEyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
-        if (eye) { modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image']; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'maker_saw_its_work', { look: ownEyes!.looks, toolName }, actor); }
+        const eyes = ownEyes ?? pageEyes;
+        const eye = eyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await eyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
+        if (eye) { modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image']; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'maker_saw_its_work', { look: eyes!.looks, toolName }, actor); }
         // A picture in the result stays with it.
         return shown === written && !eye ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: eye ? `${shown}\n\n${eye.note}` : shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text'), ...(eye?.images ?? [])] };
       },
@@ -10315,7 +10320,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // "I took a screenshot" needs a successful capture receipt, and "the screenshot shows ..." needs a local vision model's
     // reading, both from this turn. Only ever appends a correction; independent of routing and permissions.
     if (!signal?.aborted && finalReply) {
-      const screenCorrection = unbackedScreenClaims(finalReply, toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError), text: extractToolResultText(t.result) })), requestText, (ownEyes?.looks ?? 0) > 0);
+      const screenCorrection = unbackedScreenClaims(finalReply, toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError), text: extractToolResultText(t.result) })), requestText, ((ownEyes ?? pageEyes)?.looks ?? 0) > 0);
       if (screenCorrection) {
         addGap(screenCorrection);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'screenshot_claim_unbacked', { tools: toolCallsRecorded.map((t) => `${t.tool}:${t.status}`) }, actor);

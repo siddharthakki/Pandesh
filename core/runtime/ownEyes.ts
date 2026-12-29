@@ -14,6 +14,8 @@ import type { ImageInspector } from './localVisionInspector';
 const PICTURE = /\.(?:png|jpe?g|webp)$/i;
 /** Each picture stays in the conversation and is read again with every step. */
 const MOST = 8;
+/** A website is looked at more often: every step of an order, at the width of a phone and of a desk. */
+const MOST_OF_PAGES = 16;
 const MAX_BYTES = 4 * 1024 * 1024;
 
 /**
@@ -31,7 +33,11 @@ export function pageOf(call: { tool: string; args: unknown }): string | null {
 /** The picture a call has made or opened; null when there is none. */
 export function pictureOf(call: { tool: string; args: unknown; text: string; from: number }, root: string): string | null {
   const there = (f: string | undefined): string | null => { if (!f || !PICTURE.test(f)) return null; const full = path.resolve(root, f); try { return fs.statSync(full).size <= MAX_BYTES ? full : null; } catch { return null; } };
-  if (call.tool === 'verify_web_artifact' || call.tool === 'inspect_page') return there(/^- Screenshot: (.+\.png)\s*$/m.exec(call.text)?.[1]);
+  if (call.tool === 'verify_web_artifact' || call.tool === 'inspect_page') {
+    const named = /^- Screenshot: (.+\.png)\s*$/m.exec(call.text)?.[1]; if (named) return there(named);
+    // inspect_page answers in JSON, and its text may be cut behind the path.
+    const path = /"screenshotPath"\s*:\s*("(?:[^"\\]|\\.)+")/.exec(call.text)?.[1]; try { return there(path ? JSON.parse(path) as string : undefined); } catch { return null; }
+  }
   if (call.tool === 'read_file') { const a = call.args as { filePath?: string; path?: string } | null; return there(a?.filePath ?? a?.path); }
   // A render, by Blender's own tool or by a script that was run: the newest picture that was not there before.
   if (call.tool === 'blender_run' || call.tool === 'run_checks') return there(picturesMade(root, call.from, [])[0]);
@@ -41,14 +47,14 @@ export function pictureOf(call: { tool: string; args: unknown; text: string; fro
 export class OwnEyes {
   private shown = 0; private pages = 0;
   private sees: boolean | null = null;
-  constructor(private readonly deps: { root: string; inspect: ImageInspector; signal?: AbortSignal; /** Opens a page and pictures it at several moments and behind its buttons (pageMoments.ts). */ page?: (file: string, signal?: AbortSignal) => Promise<Sheet[]> }) {}
+  constructor(private readonly deps: { root: string; inspect: ImageInspector; signal?: AbortSignal; /** Opens a page and pictures it at several moments and behind its buttons (pageMoments.ts). */ page?: (file: string, signal?: AbortSignal) => Promise<Sheet[]>; /** Only what these calls show: a website that is looked at while it is made, a picture that is opened. */ only?: readonly string[] }) {}
 
   /** How often the maker has seen its work. */
   get looks(): number { return this.shown; }
 
   /** The picture for the model and what is said with it; null when the call made none, the model cannot see, or it has seen enough. */
   async after(call: { tool: string; args: unknown; text: string; from: number }): Promise<{ images: Array<{ type: 'image'; data: string; mimeType: string }>; note: string } | null> {
-    if (this.shown >= MOST || this.sees === false) return null;
+    if (this.shown >= (this.deps.only ? MOST_OF_PAGES : MOST) || this.sees === false || (this.deps.only && !this.deps.only.includes(call.tool))) return null;
     const page = this.deps.page && this.pages < MOST_PAGES ? pageOf(call) : null;
     const sheets = page ? (await this.deps.page!(page, this.deps.signal).catch(() => [])).slice(0, 2) : []; const sheet = sheets[0];
     const file = sheet?.file ?? pictureOf(call, this.deps.root); if (!file) return null;
@@ -67,7 +73,9 @@ export class OwnEyes {
     const dim = call.tool === 'read_file' || /MEASURED in/.test(call.text) ? null : dimPicture(file);
     return {
       images: [{ type: 'image', data: data.toString('base64'), mimeType: /\.jpe?g$/i.test(file) ? 'image/jpeg' : /\.webp$/i.test(file) ? 'image/webp' : 'image/png' }],
-      note: `${dim ? `MEASURED in ${path.basename(file)}: ${dim}.\n` : ''}You see ${path.basename(file)} attached. Look at it as the person who ordered it: is each thing of the order there, recognisable at once, large enough, lit, in its place, and is it beautiful? Change what is not right with small replacements and look again; when it is good, finish.`,
+      note: this.deps.only && call.tool === 'read_file' ? `You see ${path.basename(file)} attached. Say about it only what you see in it.`
+        : this.deps.only ? `You see this page attached as a guest sees it. Look before you go on: does something cover something else, run out of the page or stand crooked, is text hard to read, is it dull or empty where it should draw somebody in? Put that right, not only what the text of the page says, and look again.`
+          : `${dim ? `MEASURED in ${path.basename(file)}: ${dim}.\n` : ''}You see ${path.basename(file)} attached. Look at it as the person who ordered it: is each thing of the order there, recognisable at once, large enough, lit, in its place, and is it beautiful? Change what is not right with small replacements and look again; when it is good, finish.`,
     };
   }
 }
