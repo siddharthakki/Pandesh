@@ -38,13 +38,27 @@ const NAMED_FILE = /(?<![\w@/\\.-])[\p{L}\w][\p{L}\w-]*\.(?:csv|tsv|txt|md|json|
 /** Said of the work itself, not of what stands in the files: another place, another program, a time to come. Then the words choose the tools as always. */
 const NEEDS_MORE = /\b(?:(?:in(?:to)?|on|from) (?:my|the|our) (?:calendar|inbox|mailbox|browser|printer|phone|second brain)|to my (?:phone|printer|browser|calendar)|(?:add|put) (?:it|this|that|them) (?:in|on|to) my\b|remember (?:that|this|it) for|remind (?:me|us)|notepad|ms paint|in paint|vs ?code|excel|powerpoint|(?:in|with|as an?) word|word (?:document|file)|outlook|pdfs?|docx?|xlsx?|pptx?|screenshots?|ports?|install\w*|schedul(?:e|ed task)s? (?:it|this|a|to)|(?:send|mail) (?:an? |the )?(?:e-?mail|mail|message) to|(?:draft|write|answer|reply to) (?:an? |the |my )?(?:e-?mail|mail)|ask (?:the )?(?:coding|research) agent|delegate|(?:find|check|look|search|read|compare)\b[^.?!]{0,40}\b(?:online|web|internet)|website|(?:current|latest) (?:price|rate|version|news)s?|news|skills?|bots?|n8n|ollama|(?:generate|make|draw|edit|crop|resize)\b[^.?!]{0,30}\b(?:picture|image|photo|video|logo|icon)s?)\b/i;
 
-export interface Workbench { page: boolean; solid: boolean; files?: boolean }
+export interface Workbench { page: boolean; solid: boolean; files?: boolean; long?: boolean }
 /** What is needed on the table for this request; null when it is not such a work, or needs more than that. */
 export function workbenchFor(request: string): Workbench | null {
   if (OTHER_WAY.test(request) || FROM_ELSEWHERE.test(request)) return null;
   const page = PAGE.test(request) && isDrawn(request); const solid = SOLID.test(request);
   if (page || solid) return { page, solid };
   return NAMED_FILE.test(request) && !NEEDS_MORE.test(request) ? { page: PAGE.test(request), solid: false, files: true } : null;
+}
+
+/** Words of a long order that ask for something beyond the folder: a message, an appointment, a source on the web, another program at work. */
+const BEYOND_THE_FOLDER = /https?:\/\/(?!localhost|127\.)|\b(?:remind (?:me|us)|(?:e-?mail|text|call|message) (?:me|us)\b(?! (?:button|link|field))|send (?:me|us)|(?:from|in|into|to|on) my (?:e-?mails?|inbox|mailbox|calendar|contacts|phone|printer)|research|look (?:it |this |them )?up|(?:on|from) the (?:web|internet)|online sources?|download|deploy|publish|push (?:it|this)|(?:open ?code|codex|coding agent)|delegate|every (?:day|morning|evening|week))\b|(?<!\p{L})(?:erinner\p{L}* mich|schick\p{L}* mir|mail\p{L}* mir|(?:in|aus|auf) mein\p{L}* (?:kalender|postfach|handy)|recherchier\p{L}*|im (?:internet|netz)|lade\p{L}* .{0,30}herunter|veröffentlich\p{L}*|jeden (?:tag|morgen|abend))(?!\p{L})/iu;
+const LONG_ORDER_WORDS = 120;
+/**
+ * A long order to build something in the open folder. It tells how the thing is to be, and with so many words every group of tools finds one of
+ * its own: "allergens: please ask", "opening hours", "phone", "a note" brought 137 tools and 104,000 characters into every call of a website
+ * job, the calendar and the mailbox among them (29 December 2026). Null when it is short or asks for something beyond the folder.
+ */
+export function longOrderBench(request: string, kinds: ReadonlySet<string>): Workbench | null {
+  if (request.trim().split(/\s+/).length < LONG_ORDER_WORDS || OTHER_WAY.test(request) || BEYOND_THE_FOLDER.test(request)) return null;
+  const page = ['page', 'app', 'game'].some((k) => kinds.has(k));
+  return page || kinds.has('script') ? { page, solid: SOLID.test(request), files: true, long: true } : null;
 }
 
 /**
@@ -65,4 +79,4 @@ const ALWAYS = new Set(['request_tools', 'calculate', 'update_task_outcome', 'up
 const MAKING = new Set(['request_tools', 'list_directory', 'read_file', 'write_file', 'open_local_file', 'run_checks', 'command_status', 'command_stop']);
 const FOR_PAGES = new Set(['verify_web_artifact', 'inspect_page']);
 /** Everything else can still be asked for with request_tools. */
-export const onWorkbench = (tool: string, bench: Workbench): boolean => (bench.files ? ALWAYS : MAKING).has(tool) || (bench.page && FOR_PAGES.has(tool)) || (bench.files === true && tool === 'request_search_permission') || (bench.solid && tool.startsWith('blender_'));
+export const onWorkbench = (tool: string, bench: Workbench): boolean => (bench.files ? ALWAYS : MAKING).has(tool) || (bench.page && FOR_PAGES.has(tool)) || (bench.files === true && tool === 'request_search_permission') || (bench.long === true && tool === 'media_inspect') || (bench.solid && tool.startsWith('blender_'));

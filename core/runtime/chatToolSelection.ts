@@ -26,7 +26,7 @@ export interface ToolGroup {
 }
 
 import { THE_WAY } from './dayQuestion';
-import { onWorkbench, workbenchFor } from './drawnWork';
+import { longOrderBench, onWorkbench, workbenchFor } from './drawnWork';
 import { asksAboutThings, changesSomething, thingToMake, toolsForMaking, type Making } from './makingThing';
 import { BUILD_WEB_REQUEST, asksToMakeSomething, remindsAtATime, suppliesItsOwnData } from './makeIntent';
 import { asksWhatIsInFront } from './screenClaims';
@@ -571,7 +571,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   if (!knowledgeOnly && !matched.has('pc') && PACKS_FILES.test(input.requestText) && allNames.includes('run_checks')) offered.add('run_checks');
   if (writeLookup) for (const name of EMAIL_WRITE_LOOKUP) if (allNames.includes(name)) offered.add(name);
   // Something to be drawn into a file: its words describe the picture and choose no tools (drawnWork.ts).
-  const bench = input.folderOpen && !(input.alsoNeeded ?? []).length ? workbenchFor(input.requestText) : null;
+  const bench = input.folderOpen && !(input.alsoNeeded ?? []).length ? workbenchFor(input.requestText) ?? longOrderBench(input.requestText, making.kinds) : null;
   if (bench) return { offered: new Set(allNames.filter((name) => onWorkbench(name, bench) || (bench.files && BASE_TOOLS.has(name))
     // "konto.csv is my bank export. Which payments count for my tax return?": without its rules the model called a chimney sweep not deductible (25 Dec 2026).
     || (bench.files && groupOfTool(name, caps.get(name)) === 'finance' && matched.has('finance')))), groups: [...(bench.solid ? ['3d'] : []), 'coding'].map((group) => ({ group, source: 'request' as const })), making };
