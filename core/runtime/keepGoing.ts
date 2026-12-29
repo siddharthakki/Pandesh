@@ -32,7 +32,7 @@ import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { JOB_ANNOUNCED_EVENT, JOB_CONTINUED_EVENT, JOB_ENDED_EVENT, JOB_ROUND_EVENT, JOB_STOP_EVENT, attemptEventMeta as eventMeta, hasAttemptEvent as hasEvent } from '../domain/jobRounds';
 import { repeatAllowed } from '../domain/missions';
 import { isCheckOrReadCommand, isNonMutatingShellCommand } from '../domain/mutationPolicy';
-import { workspaceInFrozenAutoFolder } from '../domain/permissionModes';
+import { frozenPermissionFor, workspaceInFrozenAutoFolder } from '../domain/permissionModes';
 import { listEntriesForAttempt } from '../domain/toolJournal';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { heldAndLocal } from './heldCommand';
@@ -51,6 +51,8 @@ export const JOB_MAX_MS = 8 * 60 * 60_000;
 export const JOB_NO_PROGRESS_ROUNDS = 2;
 /** Times a job is taken up again after a restart of Core. */
 export const JOB_MAX_RESTARTS = 2;
+/** The same when every round in between brought something new: a job of hours lives through an update and a restart of the PC. */
+export const JOB_MAX_RESTARTS_IN_ALL = 6;
 /**
  * The model went away for two minutes and a job of 600 files ended at 362 (packaged app, 27 Dec 2026). So the job waits and tries again: minutes after
  * each failed try in a row. When the last one fails too, about an hour and a half later, it ends with its report.
@@ -206,15 +208,19 @@ const NOTES_ONLY = /^(?:update_plan|update_task_outcome|declare_execution_plan|r
 /** Work on files: what was made is on record and on the disk, and the next change asks on its card again. */
 const FILE_WORK = /^(?:write_file|edit_file|create_folder|copy_file|move_file|create_office_document|export_document_pdf)$/;
 /**
- * Outside an Auto folder a job goes on after a restart only when Core was cut off and nothing it did could happen twice unseen: it had looked, worked
+ * Outside an Auto folder a job goes on after a restart, or at the step limit of one turn when that turn got something done, only when nothing it did could happen twice unseen: it had looked, worked
  * on files, or run commands that came to their end (repeatedCommandRefusal keeps those from a second run). Packaged app, 29 Dec 2026: sixty letters
  * read, the PC started again, and nothing went on. Whatever comes next asks on its card as before. A message, a reminder or anything else that acts,
  * and a change or a command whose end nobody knows, leave the decision to the person.
  */
-function cutInPlainWork(db: CoreDatabase, attemptId: string, chain: string[]): boolean {
+function cutInPlainWork(db: CoreDatabase, attemptId: string, chain: string[], ending?: RoundEnd): boolean {
   // A round that was made and not started yet stands for the one before it.
   const at = getAttempt(db, attemptId).status === 'created' ? chain[chain.indexOf(attemptId) - 1] : attemptId;
-  if (!at || !/^Interrupted:/.test(getAttempt(db, at).failureReason ?? '')) return false;
+  if (!at) return false;
+  const cut = /^Interrupted:/.test(getAttempt(db, at).failureReason ?? '');
+  if (!cut && ((at === attemptId ? ending : undefined) ?? roundEndOf(db, getAttempt(db, at))) !== 'step_limit') return false;
+  // Switched off while the job ran, Auto ends it: the person took it back.
+  if (!cut && (beganOnAuto(db, chain) || roundProgress(db, at) === 0)) return false;
   const calls = db.all<{ n: string; a: string | null; s: string }>(`SELECT toolName AS n, argsSummary AS a, status AS s FROM tool_invocations WHERE attemptId IN (${chain.map(() => '?').join(',')})`, chain);
   return calls.every((c) => {
     if (READ_TOOLS.has(c.n) || NOTES_ONLY.test(c.n)) return true;
@@ -225,8 +231,10 @@ function cutInPlainWork(db: CoreDatabase, attemptId: string, chain: string[]): b
   });
 }
 
+const beganOnAuto = (db: CoreDatabase, chain: string[]): boolean => (frozenPermissionFor(db, [jobStart(db, chain)]).folderAutoIds ?? []).length > 0;
+
 /** What ends a job whatever its last round brought. Asked at every round boundary, and again before a round that a restart delayed. */
-function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs: number): StopReason | null {
+function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs: number, ending?: RoundEnd): StopReason | null {
   // Only this job counts: when the person took an ended job up again, its old Stop and its old hours are over.
   const thisJob = chain.slice(chain.indexOf(jobStart(db, chain)));
   if (stoppedByPerson(db, thisJob)) return STOPPED;
@@ -249,7 +257,11 @@ function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs:
   const card = cardOf(db, [attemptId], request.conversationId, ['rejected', 'expired'], attempt.createdAt);
   if (card) return { cause: 'card', reason: card === 'rejected' ? 'you said no to a step on its card' : 'a step asked for your yes on its card and got no answer' };
   if (hasEvent(db, attemptId, 'permission_mode_blocked')) return { cause: 'permission', reason: 'the permission mode of this chat does not allow a step it needs' };
-  if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs) && !cutInPlainWork(db, attemptId, chain)) return { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' };
+  if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs) && !cutInPlainWork(db, attemptId, chain, ending)) {
+    // Where it never was in force, that is not the reason.
+    return beganOnAuto(db, chain) ? { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' }
+      : { cause: 'needs_you', reason: 'the folder is not on Auto, and the last round brought nothing new or did something that is not taken further without you' };
+  }
   const startedMs = Date.parse(getAttempt(db, thisJob[0]).createdAt);
   if (Number.isFinite(startedMs) && nowMs - startedMs >= JOB_MAX_MS) return { cause: 'time', reason: `it ran for ${Math.round(JOB_MAX_MS / 3_600_000)} hours, the limit for one job` };
   return null;
@@ -300,8 +312,11 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
   if (end === 'failed') return stop('failed', `round ${chain.length} failed: ${String(attempt.failureReason ?? 'no reason recorded').replace(/\s+/g, ' ').slice(0, 240)}`);
   if (end === 'interrupted') {
     if (!options.afterRestart) return { action: 'none' }; // the shutdown wrote its own record; the tick decides after the start
-    const restarts = chain.filter((id) => { try { return /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''); } catch { return false; } }).length;
-    if (restarts > JOB_MAX_RESTARTS) {
+    const cut = (id: string) => { try { return /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''); } catch { return false; } };
+    const restarts = chain.filter(cut).length;
+    // Restarts one after another that let nothing new through count against the small limit; those between which work got done against the large one.
+    let idle = 0; for (let i = chain.length - 1; i >= 0; i -= 1) { if (roundProgress(db, chain[i]) > 0) break; if (cut(chain[i])) idle += 1; }
+    if (idle > JOB_MAX_RESTARTS || restarts > JOB_MAX_RESTARTS_IN_ALL || (restarts > JOB_MAX_RESTARTS && cutOffEachTime(db, chain))) {
       const over = cutOffEachTime(db, chain);
       return stop('restarts', `Pandesh restarted ${restarts} times while this job ran, which is more than it is taken up again by itself${over ? `. Stuck: ${stuckWords(over.command, over.cuts)}; look at what it does, then say "continue"` : ''}`);
     }
@@ -310,7 +325,7 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
     if (!already && !hadBegun(db, attemptId)) return { action: 'none' };
   }
 
-  const blocked = mayNotGoOn(db, attemptId, chain, nowMs);
+  const blocked = mayNotGoOn(db, attemptId, chain, nowMs, end);
   if (blocked) return stop(blocked.cause, blocked.reason);
   if (chain.length >= JOB_MAX_ROUNDS) return stop('rounds', `it used all ${JOB_MAX_ROUNDS} rounds a job may take`);
   // A round that a restart cut off had no chance to bring anything: it is not one "without progress" (JOB_MAX_RESTARTS bounds it).

@@ -29,6 +29,7 @@ import { drainAndSettle } from '../runtime/gracefulShutdown';
 import { setQuiescing } from '../runtime/updateGate';
 import { startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
 import type { RuntimeExecutor } from '../runtime/executor';
+import { completeToolInvocation, startToolInvocation } from '../domain/toolInvocations';
 import { MODEL_AWAY_MINUTES, JOB_WAITING_EVENT, jobsWaiting, JOB_CONTINUED_EVENT, JOB_ENDED_EVENT, JOB_MAX_MS, JOB_MAX_ROUNDS, JOB_ROUND_EVENT, asksToGoOn, carriedWork, closeJob, decideJob, nextRound, refuseLateStart, repeatedCommandRefusal, roundProgress, roundsLeftBehind } from '../runtime/keepGoing';
 import { callFailedByOutage } from '../runtime/modelAway';
 import { HANDOVER_MAX_CHARS, collectHandover, jobChain, renderHandover } from '../runtime/jobHandover';
@@ -201,6 +202,21 @@ describe('the job stops when it should', () => {
     expect(model.calls.length).toBe(engine.PI_MAX_MODEL_CALLS_PER_TURN);
     expect(chatOf(conversationId).filter((m) => /Say "continue"/.test(m))).toHaveLength(1);
     expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM runtime_events WHERE eventType LIKE 'job_%'")!.n).toBe(0);
+  }, 120_000);
+
+  it('outside an Auto folder a turn that got work done goes on after the step limit; one that sent something waits', async () => {
+    let n = 0;
+    script = () => calc(++n);
+    const { attemptId } = submit('Keep adding one to numbers, one at a time.');
+    await executor.execute(attemptId);
+    const first = (tool: string, status: string, args = '{}') => db.run('UPDATE tool_invocations SET toolName = ?, status = ?, argsSummary = ? WHERE rowid = (SELECT MIN(rowid) FROM tool_invocations)', [tool, status, args]);
+    const wrote = () => db.run("UPDATE tool_execution_journal SET toolName = 'write_file', status = 'succeeded' WHERE seq = (SELECT MIN(seq) FROM tool_execution_journal)");
+    expect(decideJob(db, attemptId).action, 'nothing new').toBe('none');
+    wrote(); first('write_file', 'succeeded', '{"filePath":"a.txt","content":"x"}'); expect(decideJob(db, attemptId)).toMatchObject({ action: 'continue', round: 2 });
+    first('write_file', 'outcome_unknown', '{"filePath":"a.txt","content":"x"}'); expect(decideJob(db, attemptId).action).toBe('none');
+    for (const t of ['gmail_send_draft', 'delete_file', 'create_reminder', 'a_tool_nobody_knows']) { first(t, 'succeeded'); expect(decideJob(db, attemptId).action, t).toBe('none'); }
+    // A loop that a guard ended is no long job here.
+    first('write_file', 'succeeded', '{"filePath":"a.txt","content":"x"}'); expect(decideJob(db, attemptId, { ending: 'guard' }).action).toBe('none');
   }, 120_000);
 
   it('two rounds in a row that bring nothing new end the job with an honest report', async () => {
@@ -900,6 +916,20 @@ describe('checked again at every continuation, not only copied', () => {
       db.run("UPDATE attempts SET status = 'failed', failureReason = 'Interrupted: Pandesh was closed while this task was running.' WHERE id = ?", [last]);
       expect(nextRound(db, last), 'only the tick after a start decides').toBeUndefined();
       db.run('UPDATE runtime_events SET metadata = json_set(metadata, \'$.progress\', 1) WHERE eventType = ?', [JOB_CONTINUED_EVENT]); // each of them had done something
+    }
+    expect(freshExecutor().keepGoingTick()).toEqual([]);
+    expect(jobEnd(job.requestId)).toEqual([expect.objectContaining({ cause: 'restarts' })]);
+  }, 120_000);
+
+  it('a job that gets something done between the restarts is taken up six times, not a seventh', async () => {
+    const job = await endedBetweenRounds();
+    let last = job.attemptId;
+    for (let i = 1; i <= 7; i += 1) {
+      const next = nextRound(db, last, { afterRestart: true });
+      expect(next, `restart ${i - 1}`).toBeDefined(); last = next!.id;
+      const step = startToolInvocation(db, { attemptId: last, toolName: 'write_file', argsSummary: { filePath: `new-${i}.txt`, content: String(i) }, actor: 'test' });
+      completeToolInvocation(db, step.id, { actor: 'test', status: 'succeeded', exitCode: 0, result: { text: 'Written.' } });
+      db.run("UPDATE attempts SET status = 'failed', failureReason = 'Interrupted: Pandesh was closed while this task was running.' WHERE id = ?", [last]);
     }
     expect(freshExecutor().keepGoingTick()).toEqual([]);
     expect(jobEnd(job.requestId)).toEqual([expect.objectContaining({ cause: 'restarts' })]);
