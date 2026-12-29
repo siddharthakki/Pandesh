@@ -423,3 +423,161 @@ describe('the plan of the running job', () => {
     expect(app.el('plan-list').textContent).toContain('<img src=x onerror=alert(1)>');
   });
 });
+
+describe('files an answer changed, and undo', () => {
+  /**
+   * The contract these tests pin :
+   * - After messages load the page fetches GET /api/receipts and shows, under each assistant message whose id
+   *   matches a receipt's messageId, a "Files changed" block: one row per file with the file's own name
+   *   (never a path), a plain-words change type ("New", "Changed", "Moved", "Deleted") and, when the PC can
+   *   undo it, an Undo button with aria-label "Undo the change to <name>".
+   * - Undo asks in the page first (an in-page confirm, never window.confirm), sends POST /api/undo
+   *   { attemptId, undoId } exactly once per tap (a second tap while one is in flight does nothing), and shows
+   *   the PC's own { ok, message } where the Undo was.
+   * - A 404 or an empty list from an older PC leaves the page exactly as it was: no receipt UI, no errors.
+   * - Reconnects, new messages and a fresh page load all bring the receipts back (they are refetched, and the
+   *   blocks survive re-renders of the conversation).
+   */
+  const messages = [
+    { id: 'u1', role: 'user', content: 'tidy up the notes', createdAt: '2026-11-10T10:00:00Z' },
+    { id: 'a1', role: 'assistant', content: 'Done — I changed your files.', createdAt: '2026-11-10T10:00:05Z' },
+  ];
+  const receipts = [{
+    attemptId: 'att-1', messageId: 'a1', files: [
+      { name: 'notes.txt', change: 'created', undoId: 'u-1' },
+      { name: 'big-report.md', change: 'changed', undoId: 'u-2' },
+      { name: 'old.txt', change: 'moved', undoId: null },
+    ],
+  }];
+  const receiptsRoute = (over: Record<string, Route> = {}): Record<string, Route> => ({
+    'GET /api/receipts': () => ({ body: { receipts } }), ...over,
+  });
+
+  it('shows the changed files under the answer that made them, with names and plain words, not paths', async () => {
+    const app = boot(paired(messages, receiptsRoute()));
+    await goLive(app);
+    await until(() => app.calls.some((c) => c.path === '/api/receipts'));
+    await until(() => app.doc.querySelector('.receipt'));
+    const block = app.doc.querySelector('.receipt')!;
+    const text = block.textContent!;
+    expect(text).toContain('notes.txt');
+    expect(text).toContain('big-report.md');
+    expect(text).toContain('New');
+    expect(text).toContain('Changed');
+    expect(text).toContain('Moved');
+    expect(text).not.toContain('C:\\');
+    expect(text).not.toContain('example-app');
+    expect(block.querySelector('img')).toBeNull();
+  });
+
+  it('adds nothing for an answer that changed no files', async () => {
+    const app = boot(paired(messages, { 'GET /api/receipts': () => ({ body: { receipts: [] } }) }));
+    await goLive(app);
+    await until(() => app.el('messages').children.length === 2);
+    await until(() => app.calls.some((c) => c.path === '/api/receipts'));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(app.doc.querySelector('.receipt')).toBeNull();
+    expect(app.el('messages').children).toHaveLength(2);
+  });
+
+  it('an older PC without the receipt endpoint leaves the page exactly as it was', async () => {
+    const app = boot(paired(messages, { 'GET /api/receipts': () => ({ status: 404, body: { error: 'Not found' } }) }));
+    await goLive(app);
+    await until(() => app.el('messages').children.length === 2);
+    await until(() => app.calls.some((c) => c.path === '/api/receipts'));
+    await new Promise((r) => setTimeout(r, 100));
+    expect(app.doc.querySelector('.receipt')).toBeNull();
+    expect(app.el('conn-pill').textContent).toBe('Connected');
+  });
+
+  it('undo asks in the page first, then sends once and shows the PC\'s own words in place', async () => {
+    const posts: Call[] = [];
+    let release: ((r: Reply) => void) | null = null;
+    const app = boot(paired(messages, receiptsRoute({
+      'POST /api/undo': (c) => {
+        posts.push(c);
+        return new Promise<Reply>((res) => { release = res; });
+      },
+    })));
+    await goLive(app);
+    await until(() => app.doc.querySelectorAll('.receipt-undo').length === 2);
+    const undos = app.doc.querySelectorAll('.receipt-undo') as NodeListOf<HTMLButtonElement>;
+    // A real button, labelled for the screen reader, reachable by keyboard.
+    expect(undos[0].tagName).toBe('BUTTON');
+    expect(undos[0].getAttribute('aria-label')).toContain('notes.txt');
+    undos[0].focus();
+    expect(app.doc.activeElement).toBe(undos[0]);
+    // The first tap only asks — in the page, never through window.confirm.
+    undos[0].click();
+    await until(() => app.doc.querySelector('.receipt-confirm'));
+    expect(posts).toHaveLength(0);
+    const yes = app.doc.querySelector('.receipt-confirm-yes') as HTMLButtonElement;
+    const no = app.doc.querySelector('.receipt-confirm-no') as HTMLButtonElement;
+    expect(yes).not.toBeNull();
+    expect(no).not.toBeNull();
+    // "Keep it" backs out without sending anything.
+    no.click();
+    await until(() => !app.doc.querySelector('.receipt-confirm'));
+    expect(posts).toHaveLength(0);
+    // Tapping Undo twice quickly still sends exactly one request.
+    undos[0].click();
+    await until(() => app.doc.querySelector('.receipt-confirm'));
+    undos[0].click();
+    yes.click();
+    yes.click();
+    await until(() => posts.length === 1);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(posts).toHaveLength(1);
+    expect(posts[0].path).toBe('/api/undo');
+    expect(posts[0].body).toEqual({ attemptId: 'att-1', undoId: 'u-1' });
+    // The PC's answer lands where the Undo was, as text, never as HTML.
+    release!({ body: { ok: true, message: 'notes.txt: put back. Nothing else changed.' } });
+    await until(() => (app.doc.querySelector('.receipt-result')?.textContent ?? '').includes('put back'));
+    expect(app.doc.querySelector('.receipt-result img')).toBeNull();
+    // A refusal from the PC is shown the same way, in place.
+    undos[1].click();
+    await until(() => app.doc.querySelector('.receipt-confirm'));
+    (app.doc.querySelector('.receipt-confirm-yes') as HTMLButtonElement).click();
+    await until(() => posts.length === 2);
+    release!({ body: { ok: false, message: 'NOT UNDONE: this turn is too old. Nothing was changed.' } });
+    await until(() => app.doc.querySelectorAll('.receipt-result').length === 2);
+    expect(app.doc.querySelectorAll('.receipt-result')[0].textContent).toContain('put back');
+    expect(app.doc.querySelectorAll('.receipt-result')[1].textContent).toContain('NOT UNDONE');
+  });
+
+  it('what was taken back stays said when the PC no longer offers an undo for it; a lost answer claims nothing', async () => {
+    let done = false; let lost = false;
+    const app = boot(paired(messages, { 'GET /api/receipts': () => ({ body: { receipts: done ? [{ ...receipts[0], files: receipts[0].files.map((f) => (f.undoId === 'u-1' ? { ...f, undoId: null } : f)) }] : receipts } }), 'POST /api/undo': () => { if (lost) return 'network-error'; done = true; return { body: { ok: true, message: 'notes.txt was removed again.' } }; } }));
+    const source = await goLive(app); const take = async (n: number) => { (app.doc.querySelectorAll('.receipt-undo')[n] as HTMLButtonElement).click(); await until(() => Boolean(app.doc.querySelector('.receipt-confirm-yes'))); (app.doc.querySelector('.receipt-confirm-yes') as HTMLButtonElement).click(); };
+    await until(() => app.doc.querySelectorAll('.receipt-undo').length === 2); (app.doc.querySelector('.receipt-summary') as HTMLButtonElement).click(); await take(0);
+    await until(() => (app.doc.querySelector('.receipt-result')?.textContent ?? '').includes('removed again'));
+    const loads = app.calls.filter((c) => c.path === '/api/receipts').length; source.emit('activity', { kind: 'conversation_message' });
+    await until(() => app.calls.filter((c) => c.path === '/api/receipts').length > loads); await new Promise((r) => setTimeout(r, 60));
+    expect(app.doc.querySelector('.receipt-result')!.textContent).toContain('removed again'); expect(app.doc.querySelector('.receipt-summary')!.getAttribute('aria-expanded')).toBe('true');
+    lost = true; await take(0); await until(() => app.doc.querySelectorAll('.receipt-result').length === 2); expect(app.doc.querySelectorAll('.receipt-result')[1].textContent).toMatch(/connection was lost/); expect(app.doc.querySelectorAll('.receipt-result')[1].textContent).not.toContain('Nothing was changed');
+  });
+
+  it('reconnect, new messages and a fresh load all bring the receipts back', async () => {
+    let secondLoad = false;
+    const app = boot(paired(messages, receiptsRoute({
+      'GET /api/messages': () => ({ body: { conversationId: 'c1', messages: secondLoad ? [...messages, { id: 'a2', role: 'assistant', content: 'And again.', createdAt: '2026-11-10T10:01:00Z' }] : messages } }),
+    })));
+    const first = await goLive(app);
+    await until(() => app.doc.querySelector('.receipt'));
+    // A dropped stream and a reconnect: the receipts are refetched and the blocks come back.
+    first.fail();
+    await until(() => app.sources.length === 2, 5000);
+    app.sources[1].emit('hello', { device: { id: 'd1', name: 'Android · Chrome' }, secure: false });
+    app.sources[1].emit('state', state());
+    await until(() => app.el('conn-pill').textContent === 'Connected');
+    await until(() => app.calls.filter((c) => c.path === '/api/receipts').length >= 2);
+    await until(() => app.doc.querySelector('.receipt'));
+    expect(app.doc.querySelectorAll('.receipt')).toHaveLength(1);
+    // A new answer arrives over the live stream: the old receipt block survives the re-render.
+    secondLoad = true;
+    app.sources[1].emit('activity', { kind: 'conversation_message' });
+    await until(() => app.el('messages').children.length === 4);
+    expect(app.doc.querySelectorAll('.receipt')).toHaveLength(1);
+    expect(app.doc.querySelector('.receipt')!.textContent).toContain('notes.txt');
+  });
+});

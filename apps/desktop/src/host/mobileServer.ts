@@ -75,6 +75,57 @@ function stripKandevInternals(story: any): any {
 }
 
 /**
+ * The phone's view of a turn receipt: the file's own name and a plain-words change, never a path.
+ * Mirrors resultModel.fileChanges (the PC screen): one row per file, a moved file is the file at its new place,
+ * and the undo id is there only when the PC can still put that file back.
+ */
+export type PhoneReceiptChange = 'created' | 'changed' | 'moved';
+export interface PhoneReceiptFile { name: string; change: PhoneReceiptChange; undoId: string | null }
+export interface PhoneReceipt { attemptId: string; messageId: string | null; files: PhoneReceiptFile[] }
+
+/** The file's own name: the last segment of either separator, never the folder it sits in. */
+const phoneFileLeaf = (p: string): string => p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+/** One file of a change, keyed so "a/B" and "a\B" and the case are the same file. */
+const phoneFileKey = (p: string): string => p.replace(/\//g, '\\').toLowerCase();
+
+function phoneReceiptFiles(evidence: any): PhoneReceiptFile[] {
+  const movedTo = new Set<string>();
+  const moves = Array.isArray(evidence?.filesMoved) ? evidence.filesMoved : [];
+  for (const m of moves) if (m && typeof m.to === 'string' && m.to) movedTo.add(phoneFileKey(m.to));
+  const offers = Array.isArray(evidence?.undo) ? evidence.undo : [];
+  const undoIdFor = (p: string): string | null => {
+    const key = phoneFileKey(p);
+    const offer = offers.find((u: any) => u && typeof u.path === 'string' && phoneFileKey(u.path) === key);
+    return offer && typeof offer.id === 'string' ? offer.id : null;
+  };
+  const seen = new Set<string>();
+  const out: PhoneReceiptFile[] = [];
+  const add = (p: unknown, how: PhoneReceiptChange): void => {
+    if (typeof p !== 'string' || !p) return;
+    const key = phoneFileKey(p);
+    if (seen.has(key)) return;
+    seen.add(key);
+    const name = phoneFileLeaf(p);
+    if (!name) return;
+    out.push({ name, change: how === 'changed' && movedTo.has(key) ? 'moved' : how, undoId: undoIdFor(p) });
+  };
+  for (const p of Array.isArray(evidence?.filesCreated) ? evidence.filesCreated : []) add(p, 'created');
+  for (const p of Array.isArray(evidence?.filesModified) ? evidence.filesModified : []) add(p, 'changed');
+  // A move recorded only as a move still gets its row (a real receipt also lists it in filesModified, where the movedTo check above catches it).
+  for (const m of moves) if (m && typeof m.to === 'string' && m.to) add(m.to, 'moved');
+  return out;
+}
+
+/** One receipt for the phone: the answer that made it, and its files as the page shows them. Nothing else travels. */
+function phoneReceiptView(receipt: any): PhoneReceipt {
+  return {
+    attemptId: String(receipt?.attemptId ?? ''),
+    messageId: typeof receipt?.messageId === 'string' ? receipt.messageId : null,
+    files: phoneReceiptFiles(receipt?.evidence),
+  };
+}
+
+/**
  * Which address the phone server listens on. The real install (its own profile under %LOCALAPPDATA%\KarkeDikha\desktop)
  * listens on the LAN so a phone can pair, unless the owner chose "Tailscale only": then it listens on loopback and only
  * the local `tailscale serve` proxy reaches it. Every other instance — smoke tests, the audit harness, a build run from a
@@ -189,6 +240,20 @@ export class MobileServer {
    */
   public static logLine(info: Pick<MobilePairingInfo, 'ip' | 'port'>): string {
     return `Pandesh Mobile server running at http://${info.ip}:${info.port}/ (pairing code shown in the app, not logged)`;
+  }
+
+  /** The receipts of the conversation the PC is showing; empty while there is none, and from a PC that has no receipts. */
+  private async shownReceipts(): Promise<any[]> {
+    try {
+      const snap = this.session.snapshot();
+      const id = snap.selectedConversationId ?? snap.activeConversationId;
+      if (!id) return [];
+      const r = await this.session.household('receiptList', { id }) as { receipts?: unknown } | undefined;
+      return Array.isArray(r?.receipts) ? r.receipts : [];
+    } catch {
+      this.log('[MOBILE] receipts unavailable on this PC; the phone gets an empty list');
+      return [];
+    }
   }
 
   /** What the phone shows, with the version of the page this build serves: an app that stayed open loads the new one. */
@@ -855,6 +920,43 @@ export class MobileServer {
         conversationId = snap.selectedConversationId ?? snap.activeConversationId ?? null;
       } catch { /* starting */ }
       this.json(res, 200, { conversationId, messages });
+      return;
+    }
+
+    // The files an answer changed, and the Undo the PC can still do: scoped to the conversation the
+    // PC is showing; the phone gets file names, never paths. An older PC (or a Core without receipt queries) answers
+    // with an empty list, so a newer page on an older PC shows nothing extra instead of an error.
+    if (pathname === '/api/receipts' && req.method === 'GET') {
+      this.json(res, 200, { receipts: (await this.shownReceipts()).map(phoneReceiptView) });
+      return;
+    }
+
+    // Undo one file of one answer, on the PC — the same undo the PC screen offers beside its receipt. The PC's own
+    // { ok, message } comes back verbatim, so the page shows its result or its refusal where the Undo was tapped.
+    if (pathname === '/api/undo' && req.method === 'POST') {
+      const body = await this.readJson(req);
+      const attemptId = typeof body?.attemptId === 'string' ? body.attemptId.trim() : '';
+      const undoId = typeof body?.undoId === 'string' ? body.undoId.trim() : '';
+      if (!attemptId || !undoId) {
+        this.json(res, 400, { ok: false, error: 'Pick one of the changes to undo.' });
+        return;
+      }
+      // Only a change of the conversation this phone is shown, whatever ids it sends.
+      const offered = (await this.shownReceipts()).some((r) => r?.attemptId === attemptId && Array.isArray(r?.evidence?.undo) && r.evidence.undo.some((u: any) => u?.id === undoId));
+      if (!offered) {
+        this.json(res, 200, { ok: false, message: 'This change can no longer be taken back from here. Nothing was changed.' });
+        return;
+      }
+      let result: unknown;
+      try {
+        result = await this.session.household('receiptUndo', { id: attemptId, undoId });
+      } catch {
+        // An older PC that cannot undo from a receipt: the page shows this in place, as a refusal.
+        this.json(res, 200, { ok: false, message: 'Pandesh could not undo that on the PC. Nothing was changed.' });
+        return;
+      }
+      const r = result as { ok?: unknown; message?: unknown } | null;
+      this.json(res, 200, r && typeof r.ok === 'boolean' && typeof r.message === 'string' ? result : { ok: false, message: 'Pandesh could not undo that on the PC. Nothing was changed.' });
       return;
     }
 

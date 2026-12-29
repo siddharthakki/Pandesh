@@ -371,3 +371,50 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .quiet-line label { display: flex; align-items: center; gap: 8px; }
 .quiet-line input[type="checkbox"] { width: 22px; height: 22px; accent-color: var(--pulse); }
 .quiet-line input[type="time"] { width: auto; min-width: 118px; padding: 10px 12px; font: inherit; font-size: 16px; letter-spacing: normal; text-align: left; }
+
+/* ---------------------------------------------------------------------------
+   The files an answer changed, and the Undo the PC can still do. The block sits
+   right under its answer: a one-line summary that opens the list, one row per file with the
+   file's own name (never a path) and a plain-words change. Long names wrap, rows wrap at 360px,
+   and every control is a real button, so the keyboard and the screen reader reach it.
+--------------------------------------------------------------------------- */
+.receipt { margin: 2px 0 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); overflow: hidden; }
+.receipt-summary {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px;
+  padding: 10px 14px; border: 0; background: transparent; color: var(--ink);
+  font: inherit; font-size: 14px; font-weight: 600; text-align: left;
+}
+.receipt-summary .receipt-count { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.receipt-summary::after { content: '▾'; flex: 0 0 auto; color: var(--muted); }
+.receipt-summary[aria-expanded="false"]::after { content: '▸'; }
+.receipt-files { list-style: none; margin: 0; padding: 0 6px 6px; }
+.receipt-files[hidden] { display: none; }
+.receipt-file { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 8px; border-top: 1px solid var(--line); }
+.receipt-name { flex: 1 1 140px; min-width: 0; font: 14px var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.receipt-change {
+  flex: 0 0 auto; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line);
+  font-size: 12px; font-weight: 700; background: var(--raised); color: var(--muted);
+}
+.receipt-change[data-change="created"] { color: var(--pulse); background: var(--pulse-wash); border-color: transparent; }
+.receipt-change[data-change="deleted"] { color: var(--danger); background: var(--danger-wash); border-color: transparent; }
+/* Light theme: the teal "New" badge sits on its own pale wash, so the words take a darker shade
+   (the light --pulse on its wash measured 2.98:1, under the 4.5:1 the small badge text needs). */
+@media (prefers-color-scheme: light) {
+  .receipt-change[data-change="created"] { color: #0A6E64; }
+}
+.receipt-slot { flex: 1 1 100%; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.receipt-undo {
+  min-height: 40px; padding: 6px 16px; border-radius: 999px;
+  border: 1px solid var(--pulse); background: var(--pulse-wash); color: var(--ink);
+  font: inherit; font-size: 14px; font-weight: 600;
+}
+.receipt-undo:disabled { opacity: 0.6; }
+.receipt-confirm { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; width: 100%; }
+.receipt-confirm-q { flex: 1 1 100%; min-width: 0; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+.receipt-confirm-yes, .receipt-confirm-no {
+  min-height: 40px; padding: 6px 16px; border-radius: 999px;
+  font: inherit; font-size: 14px; font-weight: 600;
+}
+.receipt-confirm-yes { border: 1px solid var(--pulse); background: var(--pulse-wash); color: var(--ink); }
+.receipt-confirm-no { border: 1px solid var(--line); background: var(--raised); color: var(--muted); }
+.receipt-result { flex: 1 1 100%; min-width: 0; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }

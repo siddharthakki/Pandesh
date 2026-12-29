@@ -76,6 +76,7 @@
     st: null,
     conversationId: null,
     messages: [],
+    receipts: null,
     outbox: [],
     streams: new Map(),
     lateAttempts: new Set(),
@@ -327,9 +328,12 @@
       var conversationChanged = (r.data.conversationId || null) !== S.conversationId;
       S.conversationId = r.data.conversationId || null;
       S.messages = Array.isArray(r.data.messages) ? r.data.messages : [];
+      // The receipts belong to the conversation on the PC: a different one starts with a clean page until the refetch lands.
+      if (conversationChanged) { S.receipts = null; receiptEls.clear(); S.confirmingUndoId = null; }
       reconcileOutbox();
       pruneStreams();
       renderMessages(conversationChanged);
+      loadReceipts();
     }).catch(function () { /* retried on the next event or reconnect */ });
   }
 
@@ -422,6 +426,17 @@
   // Conversation rendering
 
   var msgEls = new Map();
+  var receiptEls = new Map();
+  var focusConfirm = false;
+  // The confirm button that must take focus once its block is back in the page: a detached element ignores
+  // .focus(), so the Undo tap hands the button over here and the insertion below focuses it (mission step 6).
+  var pendingFocus = null;
+  function focusPending() {
+    if (!pendingFocus) return;
+    var el = pendingFocus;
+    pendingFocus = null;
+    el.focus();
+  }
   var transcript = $('transcript');
   var pinned = true;
 
@@ -447,7 +462,7 @@
 
   function renderMessages(reset) {
     var list = $('messages');
-    if (reset) { list.replaceChildren(); msgEls.clear(); }
+    if (reset) { list.replaceChildren(); msgEls.clear(); receiptEls.clear(); }
     var seen = new Set();
     var prev = null;
     S.messages.forEach(function (m) {
@@ -464,12 +479,172 @@
       var expected = prev ? prev.nextSibling : list.firstChild;
       if (rec.el !== expected) list.insertBefore(rec.el, expected);
       prev = rec.el;
+      // The files an answer changed sit right under it, as their own block.
+      var rel = placeReceipt(m, rec.el);
+      if (rel) prev = rel;
     });
-    msgEls.forEach(function (rec, id) { if (!seen.has(id)) { rec.el.remove(); msgEls.delete(id); } });
+    msgEls.forEach(function (rec, id) { if (!seen.has(id)) { rec.el.remove(); var rel = receiptEls.get(id); if (rel) rel.remove(); receiptEls.delete(id); msgEls.delete(id); } });
     renderOutbox();
     renderLive();
     updateHero();
     stickToBottom(reset);
+  }
+
+  // ------------------------------------------------------------------------------------------------------------
+  // The files an answer changed, and the Undo the PC can still do. The PC lists them at
+  // GET /api/receipts, scoped to the conversation it is showing; a block sits under the answer that made them,
+  // with the file's own name, a plain-words change, and the Undo the PC can still do. Every tap, fetch and
+  // re-render goes through this section's state, so reconnects, new messages and a fresh page bring the same
+  // blocks back. An older PC (or an answer that changed no files) leaves the page exactly as it was.
+
+  var CHANGE_WORDS = { created: 'New', changed: 'Changed', moved: 'Moved' };
+  var receiptOpen = new Map();   // messageId -> the person opened its file list
+  var undoState = new Map();     // undoId -> { stage: 'confirm' | 'sending' | 'result', message }
+  var undoSaid = new Map();      // answer and row -> what the PC said: once a change is taken back the PC offers no undo id for it any more
+
+  function receiptFor(messageId) {
+    if (!S.receipts || !Array.isArray(S.receipts) || !messageId) return null;
+    for (var i = 0; i < S.receipts.length; i += 1) {
+      var r = S.receipts[i];
+      if (r && r.messageId === messageId && Array.isArray(r.files)) return r;
+    }
+    return null;
+  }
+
+  function loadReceipts() {
+    return api('/api/receipts').then(function (r) {
+      // An older PC, or a quiet moment: the page simply shows no file changes, without an error.
+      if (!r.ok || !r.data || !Array.isArray(r.data.receipts)) { S.receipts = null; syncReceipts(); return; }
+      S.receipts = r.data.receipts;
+      syncReceipts();
+    }).catch(function () { /* whatever is on the page stays until the next fetch */ });
+  }
+
+  /** Places each answer's receipt block right under it, and removes the ones that no longer belong. */
+  function syncReceipts() {
+    S.messages.forEach(function (m) {
+      if (!m || !m.id) return;
+      var rec = msgEls.get(m.id);
+      if (rec) placeReceipt(m, rec.el);
+    });
+    receiptEls.forEach(function (el, id) { if (!msgEls.has(id)) { el.remove(); receiptEls.delete(id); } });
+  }
+
+  /** The receipt block of one answer, right below it; removed when the answer no longer has one. */
+  function placeReceipt(m, afterEl) {
+    var relEl = receiptEls.get(m.id);
+    var rc = m.role === 'assistant' ? receiptFor(m.id) : null;
+    var files = rc ? (rc.files || []).filter(function (f) { return f && typeof f.name === 'string' && f.name; }) : [];
+    if (!rc || !files.length) {
+      if (relEl) { relEl.remove(); receiptEls.delete(m.id); }
+      return null;
+    }
+    if (!relEl) {
+      relEl = h('div', { class: 'receipt', role: 'group', 'aria-label': 'Files this answer changed' });
+      receiptEls.set(m.id, relEl);
+    }
+    renderReceiptBlock(relEl, rc, files);
+    if (afterEl.nextSibling !== relEl && afterEl.parentNode) afterEl.parentNode.insertBefore(relEl, afterEl.nextSibling);
+    focusPending();
+    return relEl;
+  }
+
+  function renderReceiptBlock(el, rc, files) {
+    el.replaceChildren();
+    var open = receiptOpen.has(rc.messageId);
+    var summary = h('button', { type: 'button', class: 'receipt-summary', 'aria-expanded': open ? 'true' : 'false' });
+    summary.append(h('span', { class: 'receipt-count', text: files.length === 1 ? '1 file changed' : files.length + ' files changed' }));
+    var listEl = h('ul', { class: 'receipt-files' });
+    if (!open) listEl.hidden = true;
+    summary.addEventListener('click', function () {
+      var nowOpen = listEl.hidden;
+      listEl.hidden = !nowOpen;
+      summary.setAttribute('aria-expanded', nowOpen ? 'true' : 'false');
+      if (nowOpen) receiptOpen.set(rc.messageId, true); else receiptOpen.delete(rc.messageId);
+    });
+    files.forEach(function (f, i) { listEl.append(receiptFileRow(rc, f, rc.attemptId + '#' + i)); });
+    el.append(summary, listEl);
+  }
+
+  function receiptFileRow(rc, f, row) {
+    var li = h('li', { class: 'receipt-file' });
+    li.append(h('span', { class: 'receipt-name', text: f.name }));
+    li.append(h('span', { class: 'receipt-change', 'data-change': String(f.change || ''), text: CHANGE_WORDS[f.change] || 'Changed' }));
+    var slot = h('span', { class: 'receipt-slot' });
+    renderUndoSlot(slot, rc, f, row);
+    li.append(slot);
+    return li;
+  }
+
+  /** The Undo of one file: a plain button, then the in-page question, then the PC's own answer in its place. */
+  function renderUndoSlot(slot, rc, f, row) {
+    var undoId = typeof f.undoId === 'string' && f.undoId ? f.undoId : null;
+    if (!undoId) {
+      if (undoSaid.has(row)) slot.append(h('span', { class: 'receipt-result', text: undoSaid.get(row) }));
+      return;
+    }
+    var st = undoState.get(undoId);
+    if (st && st.stage === 'result') {
+      slot.append(h('span', { class: 'receipt-result', role: 'status', text: st.message || '' }));
+      return;
+    }
+    if (st && st.stage === 'sending') {
+      slot.append(h('button', { type: 'button', class: 'receipt-undo', disabled: true, text: 'Undo…', 'aria-label': 'Undoing the change to ' + f.name }));
+      return;
+    }
+    if (st && st.stage === 'confirm') {
+      var yes = h('button', { type: 'button', class: 'receipt-confirm-yes', text: 'Take back', onclick: function () { startUndo(rc, f, undoId, row); } });
+      var no = h('button', { type: 'button', class: 'receipt-confirm-no', text: 'Keep it', onclick: function () { if (undoState.get(undoId) === st) { undoState.delete(undoId); rerenderReceipt(rc.messageId); } } });
+      var box = h('div', { class: 'receipt-confirm', role: 'group', 'aria-label': 'Take back the change to ' + f.name + '?' },
+        h('span', { class: 'receipt-confirm-q', text: 'Take back the change to ' + f.name + '?' }), yes, no);
+      slot.append(box);
+      // Focus lands after the block is inserted (focusPending): this row is built while still detached.
+      if (focusConfirm) { focusConfirm = false; pendingFocus = yes; }
+      return;
+    }
+    slot.append(h('button', {
+      type: 'button', class: 'receipt-undo', text: 'Undo',
+      'aria-label': 'Undo the change to ' + f.name,
+      onclick: function () {
+        if (undoState.has(undoId)) return; // already asking, running or answered: a second tap does nothing
+        undoState.set(undoId, { stage: 'confirm' });
+        focusConfirm = true;
+        rerenderReceipt(rc.messageId);
+      },
+    }));
+  }
+
+  function rerenderReceipt(messageId) {
+    var receipt = receiptFor(messageId);
+    if (!receipt) return;
+    var files = (receipt.files || []).filter(function (f) { return f && typeof f.name === 'string' && f.name; });
+    if (!files.length) return;
+    var old = receiptEls.get(messageId);
+    if (!old) return;
+    var el = h('div', { class: 'receipt', role: 'group', 'aria-label': 'Files this answer changed' });
+    receiptEls.set(messageId, el);
+    renderReceiptBlock(el, receipt, files);
+    if (old.parentNode) old.replaceWith(el);
+    focusPending();
+  }
+
+  function startUndo(rc, f, undoId, row) {
+    var st = undoState.get(undoId);
+    if (!st || st.stage !== 'confirm') return; // one undo at a time, and never twice
+    st.stage = 'sending';
+    rerenderReceipt(rc.messageId);
+    api('/api/undo', { method: 'POST', json: { attemptId: rc.attemptId, undoId: undoId } }).then(function (r) {
+      var message = r && r.ok && r.data && typeof r.data.message === 'string' && r.data.message
+        ? r.data.message
+        : 'Pandesh could not undo that on the PC.';
+      if (r && r.ok && r.data && r.data.ok === true) undoSaid.set(row, message);
+      undoState.set(undoId, { stage: 'result', message: message });
+      rerenderReceipt(rc.messageId);
+    }).catch(function () {
+      // The order may have arrived and only its answer was lost: nothing is claimed.
+      undoState.set(undoId, { stage: 'result', message: 'The connection was lost. Look at the file on your PC to see whether it was taken back.' });
+      rerenderReceipt(rc.messageId);
+    });
   }
 
   function timeLabel(iso) {
@@ -1311,7 +1486,12 @@
     S.messages = [];
     S.outbox = [];
     S.streams.clear();
+    S.receipts = null;
     msgEls.clear();
+    receiptEls.clear();
+    receiptOpen.clear();
+    undoState.clear();
+    undoSaid.clear();
     $('messages').replaceChildren();
     $('outbox').replaceChildren();
     $('live').replaceChildren();
