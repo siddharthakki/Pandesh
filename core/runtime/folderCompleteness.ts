@@ -69,6 +69,13 @@ export function requiresSourceEvidence(requestText: string): boolean {
 }
 
 const DOCUMENT_EXTENSIONS =new Set(['.md', '.markdown', '.txt', '.csv', '.tsv', '.json', '.pdf', '.doc', '.docx', '.odt', '.rtf', '.xls', '.xlsx', '.ods', '.html', '.htm']);
+/**
+ * Files that belong to the building of a program, not to what somebody wrote down: no figure and no fact of a job stands in them. A coding job
+ * was made to read 2,554 lines of package-lock.json before it might write its first line (29 December 2026).
+ */
+const PROJECT_FILE = /^(?:package(?:-lock)?\.json|npm-shrinkwrap\.json|composer\.(?:json|lock)|[jt]sconfig[\w.-]*\.json|\.?[\w-]+\.config\.(?:json|[cm]?[jt]s)|\.[\w-]+rc(?:\.json)?|requirements[\w.-]*\.txt|(?:CLAUDE|AGENTS|GEMINI|CONTRIBUTING|CHANGELOG|LICENSE|CODE_OF_CONDUCT)(?:\.md|\.txt)?|robots\.txt|manifest\.json)$/i;
+export const isProjectFile = (file: string): boolean => PROJECT_FILE.test(path.basename(file));
+const SOURCE_CODE = /\.(?:[cm]?[jt]sx?|css|scss|less|vue|svelte|py|rb|go|rs|java|cs|cpp|c|h|php|ps1|sh|bat|sql)$/i;
 export const MAX_DOCUMENTS_PER_FOLDER = 12;
 export const MAX_DOCUMENT_BYTES = 1024 * 1024;
 /** A file the request asks to PRODUCE: "a note called rice_order.txt", "save it as summary.md". Input files are not matched. */
@@ -109,10 +116,13 @@ export class FolderReadLedger {
   private readonly created = new Set<string>();   // files that did not exist before this turn wrote them
   private readonly writtenPaths = new Map<string, string>();
   private readonly outputStems: string[];
+  /** Belongs to the project and is not named in the request: never asked for. */
+  private readonly beside = (file: string): boolean => isProjectFile(file) && !this.request.includes(path.basename(file).toLowerCase());
+  private readonly request: string;
 
   /** With `within`, only the documents of that folder are asked for. */
   constructor(requestText = '', private readonly within: string | null = null) {
-    this.outputStems = requestedOutputStems(requestText);
+    this.outputStems = requestedOutputStems(requestText); this.request = requestText.toLowerCase();
   }
 
   noteListed(directory: string, entries: ListedEntry[]): void {
@@ -121,6 +131,7 @@ export class FolderReadLedger {
       && DOCUMENT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())
       && !(typeof entry.size === 'number' && entry.size > MAX_DOCUMENT_BYTES)
       && !this.outputStems.includes(entry.name.toLowerCase().split('.')[0])
+      && !this.beside(entry.name)
     ));
     if (documents.length > MAX_DOCUMENTS_PER_FOLDER) {
       this.skippedFolders.set(directory, documents.map((entry) => path.join(directory, entry.name)));
@@ -161,10 +172,11 @@ export class FolderReadLedger {
 
   /**
    * Files of which only some lines were seen. Not those this turn wrote itself: after 74 notes it looked at the head of each once more, and the person got
-   * a wall of "was read only in part (3 of 10 lines)" about notes named like the documents (packaged app, 27 Dec 2026).
+   * a wall of "was read only in part (3 of 10 lines)" about notes named like the documents (packaged app, 27 Dec 2026). Nor the files of a project, nor,
+   * where something was written, program text: who changes a program reads the places that matter.
    */
   partlyRead(): Array<{ file: string; seen: number; total: number }> {
-    return [...this.read.values()].filter((r) => r.total && !r.byTool && !this.created.has(key(r.file)) && this.unseenFrom(r.file) !== null)
+    return [...this.read.values()].filter((r) => !this.beside(r.file) && !(this.written.size && SOURCE_CODE.test(r.file))).filter((r) => r.total && !r.byTool && !this.created.has(key(r.file)) && this.unseenFrom(r.file) !== null)
       .map((r) => ({ file: r.file, seen: r.ranges.reduce((n, [a, b]) => n + b - a + 1, 0), total: r.total }));
   }
 

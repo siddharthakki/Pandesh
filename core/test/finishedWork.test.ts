@@ -51,6 +51,14 @@ describe('the end state decides', () => {
     // The change was the order itself: the page was there before.
     expect(madeGoodLater([lost, passed('PASSED: fw.html')], 0)).toBe(false);
   });
+  it('a change that was held back or sent without its new text, and then went in', () => {
+    const at1 = { filePath: at('engine.ts'), find: 'export function a() {', replace: 'export function parts() {\n  return all;\n}\nexport function a() {' }; const put = (args: object) => done('write_file', args, undefined, 'Successfully wrote file: engine.ts');
+    const held = no('write_file', at1, "NOT WRITTEN YET: the content must come from the user's documents"); const half = no('write_file', { filePath: at('engine.ts'), find: 'x' }, 'NOT WRITTEN: find was given without replace.');
+    const calls = [held, put(at1), half, put({ filePath: at('engine.ts'), find: 'x', replace: 'y' })]; expect([madeGoodLater(calls, 0), madeGoodLater(calls, 2)]).toEqual([true, true]); expect(judge(calls).reason ?? '').not.toMatch(/reported a failure/);
+    // Another change in the same file, or the change in another file, says nothing about it.
+    expect(madeGoodLater([held, put({ ...at1, replace: 'export function other() {}' })], 0)).toBe(false); expect(madeGoodLater([held, put({ ...at1, filePath: at('b.ts') })], 0)).toBe(false);
+    expect(judge([held, put({ ...at1, replace: 'export function other() {}' })]).state).not.toBe('verified');
+  });
   it('one of two things is there: partly done, never "the requested work did not happen"', () => {
     const calls = [done('export_document_pdf', pdf, file('packing.pdf', true)), no('gmail_create_draft', { to: 'x' }, 'NOT DONE: the draft permission is not granted')];
     expect(lead(calls, 'I created the PDF and the draft.')).toMatch(/^\*\*PARTLY DONE\*\*.*gmail_create_draft did not happen/); expect(judge(calls).state).toBe('partial');

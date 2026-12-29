@@ -28,6 +28,19 @@ describe('requiresWholeFolder', () => {
   });
 });
 
+describe('the files of a program are no documents of the person', () => {
+  const dir = path.resolve('/ws/shop'); const list = ['CLAUDE.md', 'package.json', 'package-lock.json', 'tsconfig.core.json', 'vite.config.json', 'real-menu.json', 'notes.md', 'prices.csv'].map((name) => ({ name, size: 200 }));
+  const names = (l: FolderReadLedger) => l.unread().map((f) => path.basename(f));
+  it('they are never asked for, unless the request names them', () => {
+    const l = new FolderReadLedger('Put the menu into the site from my price list'); l.noteListed(dir, list); expect(names(l)).toEqual(['real-menu.json', 'notes.md', 'prices.csv']);
+    const named = new FolderReadLedger('Summarise package.json for me'); named.noteListed(dir, list); expect(names(named)).toContain('package.json');
+  });
+  it('and a part of one is enough; so is a part of program text where something was written', () => {
+    const l = new FolderReadLedger('Repair the page'); for (const f of ['package-lock.json', 'theme.css', 'notes.md']) l.noteRead(path.join(dir, f), { start: 1, end: 20, total: 900 });
+    const partly = () => l.partlyRead().map((p) => path.basename(p.file)); expect(partly()).toEqual(['theme.css', 'notes.md']); l.noteWritten(path.join(dir, 'theme.css')); expect(partly()).toEqual(['notes.md']);
+  });
+});
+
 describe('requiresSourceEvidence (M4 fresh re-run: invented figures in a "verified" PDF)', () => {
   it('applies when the output is built from a local document the request refers to', () => {
     expect(requiresSourceEvidence('Now turn that catering estimate into a professional one-page PDF report with the revenue, costs and profit. Save it in the same workspace and show me where I can open it.')).toBe(true);
