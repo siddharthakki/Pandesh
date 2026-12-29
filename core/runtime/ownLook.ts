@@ -67,6 +67,8 @@ export const LOOKS_RULE = 'THIS IS MADE TO BE LOOKED AT: being concise is for th
 /** These bring a picture from somewhere else: nobody made it here. */
 const BROUGHT = /^(?:move_file|copy_file|download_file|gmail_save_attachment|sandbox_export|image_edit|image_generate|operate_|desktop_)/;
 const SKIP = new Set(['.git', '.tmp', 'node_modules']);
+/** What the build of a program puts out: its pictures are copies. The poster in dist/assets was judged as a page without buttons (29 December 2026). */
+const BUILT = /^(?:dist|build|out|public_html)$/i;
 
 /** The pictures this turn made in the open folder, the newest first. `kind`: DRAWING for drawings (.svg), which have to be opened in a browser first. */
 export function picturesMade(root: string, since: number, calls: readonly Call[], kind = PICTURE): string[] {
@@ -77,6 +79,7 @@ export function picturesMade(root: string, since: number, calls: readonly Call[]
     for (const e of entries) {
       if (++seen > 4_000) return;
       const at = path.join(dir, e.name);
+      if (e.isDirectory() && BUILT.test(e.name) && entries.some((x) => x.name === 'package.json')) continue;
       if (e.isDirectory()) { if (depth < 3 && !SKIP.has(e.name) && !e.name.startsWith('.')) walk(at, depth + 1); continue; }
       if (!kind.test(e.name) || brought.includes(e.name.toLowerCase())) continue;
       try { const s = fs.statSync(at); if (s.mtimeMs >= since && s.size > 200) found.push({ file: at, at: s.mtimeMs }); } catch { /* gone */ }
