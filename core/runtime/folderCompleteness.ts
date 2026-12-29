@@ -15,6 +15,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { isCredentialFilePath } from '../platform/credentialStore';
 import { coalesce, type LineRange } from './readEvidence';
 
 const FOLDER_SCOPE = /\b(?:this|the|my|selected|that)\s+folder\b|\b(?:these|those|all\s+(?:of\s+)?(?:the\s+|my\s+)?|every|each)\s*(?:files?|documents?|price\s*lists?|lists?|invoices?|quotes?|offers?|reports?|statements?|receipts?|suppliers?)\b/i;
@@ -133,6 +134,7 @@ export class FolderReadLedger {
       && !(typeof entry.size === 'number' && entry.size > MAX_DOCUMENT_BYTES)
       && !this.outputStems.includes(entry.name.toLowerCase().split('.')[0])
       && !this.beside(entry.name)
+      && !isCredentialFilePath(path.join(directory, entry.name)) // never read, so never asked for
     ));
     if (documents.length > MAX_DOCUMENTS_PER_FOLDER) {
       this.skippedFolders.set(directory, documents.map((entry) => path.join(directory, entry.name)));
@@ -168,8 +170,11 @@ export class FolderReadLedger {
     return r?.sha256 && r.total && !r.incomplete && this.unseenFrom(file) === null ? r.sha256 : null;
   }
 
-  /** Core has given what there is room for: the file is not asked for again, and the answer says what is missing. */
-  settle(file: string): void { const r = this.read.get(key(file)); if (r) r.settled = true; }
+  /**
+   * Core has given what there is room for: the file is not asked for again, and the answer says what is missing. Also a file that could not be read
+   * at all: a finished job could not write its last note, because it "had to read" a file with credentials that is never read (29 Dec 2026).
+   */
+  settle(file: string): void { const r = this.read.get(key(file)); if (r) r.settled = true; else this.read.set(key(file), { file, total: 0, ranges: [], incomplete: true, settled: true }); }
 
   /**
    * Files of which only some lines were seen. Not those this turn wrote itself: after 74 notes it looked at the head of each once more, and the person got

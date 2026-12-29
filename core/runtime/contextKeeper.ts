@@ -23,6 +23,7 @@ import { fairShare } from './filePage';
 import { standingRules } from './standingRules';
 import { partEnd } from './pageText';
 import { cutKeepingBlock } from './untrustedBlock';
+import { IN_PARTS, mapLines, outlineOf, readPage, type OutlineEntry } from './codeOutline';
 
 type Part = { type?: string; text?: string; id?: string; name?: string; arguments?: unknown; thinking?: string };
 export interface KeeperMessage { role?: string; content?: unknown; timestamp?: number; toolCallId?: string; toolName?: string; isError?: boolean }
@@ -62,6 +63,12 @@ const OLD_PROSE_CHARS = 800;
 const SMALLEST_RESULT_CHARS = 600;
 /** What the opened skill may take of every call: a method that is followed for the whole job, not a result that was read once. */
 const SKILL_TOKENS = 1_000;
+/** The map of the files that were read: for all of them together, at most. */
+const MAP_CHARS = 9_000;
+/** A shorter file is read again whole for less than its map costs. */
+const MAP_FROM_LINES = 120;
+const THOUGHT_CHARS = 1_400;
+const fileKey = (file: unknown): string => String(file ?? '').replace(/\\/g, '/').toLowerCase();
 
 const partsOf = (content: unknown): Part[] => (Array.isArray(content) ? content.filter((p) => p && typeof p === 'object') as Part[] : typeof content === 'string' ? [{ type: 'text', text: content }] : []);
 const textOf = (content: unknown): string => (typeof content === 'string' ? content : partsOf(content).map((p) => (typeof p.text === 'string' ? p.text : '')).join('\n'));
@@ -173,6 +180,10 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
   let lines: RecordLine[] = [];
   let binding = '';
   let skill = '';
+  /** The files whose text has left: what stands where in them, and whether the turn has changed them since. */
+  const filesRead = new Map<string, { name: string; of: number; entries: Map<number, OutlineEntry>; changed: boolean }>();
+  let fileMap = '';
+  let thought = '';
   let stampedAt = 0;
   /** Messages that go out shortened, by their place in the transcript (it only grows at its end). */
   const replaced = new Map<number, KeeperMessage>();
@@ -185,7 +196,7 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
     return s;
   };
 
-  const recordText = (): string => (lines.length ? `${RECORD_OPEN}\n${lines.map((l) => l.text).join('\n')}\n${skill}${binding}${RECORD_CLOSE}` : binding ? `[From Pandesh Core: earlier messages are shortened.]\n${binding}`.trim() : '');
+  const recordText = (): string => (lines.length ? `${RECORD_OPEN}\n${lines.map((l) => l.text).join('\n')}\n${thought}${fileMap}${skill}${binding}${RECORD_CLOSE}` : binding ? `[From Pandesh Core: earlier messages are shortened.]\n${binding}`.trim() : '');
 
   /** The transcript as it goes out: the system messages, earlier prose, the request with the record, the steps still open. */
   const assemble = <T extends KeeperMessage>(messages: T[], request: number): T[] => {
@@ -233,6 +244,35 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
         lines.push({ text: `${steps}. ${text} → ${result ? outcomeInShort(textOf(result.content), result.isError === true, perResult) : 'no result'}${id ? ` [${id}]` : ''}`, tool: String(c.name ?? 'tool'), targets: target ? [target] : [], failed: result?.isError === true });
       }
     }
+  };
+
+  /** What stands where in the files whose text leaves with these steps, and the last longer thought of the model. */
+  const remember = (messages: KeeperMessage[], from: number, to: number, maxChars: number): void => {
+    const paths = new Map<string, string>(); const writtenLater = new Set<string>();
+    for (let i = from; i < messages.length; i += 1) {
+      const m = messages[i];
+      if (m.role === 'assistant') for (const p of partsOf(m.content)) {
+        if (i < to && p.type === 'thinking' && (p.thinking?.trim().length ?? 0) > 400) thought = `YOUR THOUGHTS AT THAT TIME (your own, not checked):\n${p.thinking!.trim().slice(-THOUGHT_CHARS)}\n`;
+        if (p.type !== 'toolCall') continue;
+        const file = (p.arguments as { filePath?: unknown; path?: unknown } | undefined)?.filePath ?? (p.arguments as { path?: unknown } | undefined)?.path;
+        if (typeof file !== 'string') continue;
+        if (p.name === 'read_file') paths.set(String(p.id ?? ''), file); else if (/^(?:write_file|edit_file|append_file)$/.test(String(p.name))) writtenLater.add(fileKey(file));
+      }
+      if (m.role !== 'toolResult' || m.isError || i >= to || !paths.has(String(m.toolCallId ?? ''))) continue;
+      const page = readPage(textOf(m.content));
+      if (!page || page.of < MAP_FROM_LINES) continue;
+      const key = fileKey(page.path); const known = filesRead.get(key);
+      const entries = new Map([...(known && known.of === page.of ? known.entries : [])].filter(([line]) => line < page.from || line > page.to));
+      for (const e of outlineOf(page.lines)) entries.set(e.line, e);
+      filesRead.delete(key); // the one read last goes to the end
+      filesRead.set(key, { name: paths.get(String(m.toolCallId))!, of: page.of, entries, changed: false });
+    }
+    for (const [key, f] of filesRead) if ([...writtenLater].some((w) => key.endsWith(w) || w.endsWith(key))) f.changed = true;
+    const shown = mapLines([...filesRead.values()].map((f) => ({ name: f.name, of: f.of, entries: [...f.entries.values()].sort((a, b) => a.line - b.line), note: f.changed ? 'you changed it since, so lines have moved: find the place with search_content' : undefined })), maxChars);
+    fileMap = shown.length ? `WHAT STANDS WHERE in files you read (line and name; their text is no longer here):
+${shown.join('\n')}
+${IN_PARTS}
+` : '';
   };
 
   /** A record that has itself grown long keeps its newer half line by line; the older half becomes one line per tool. */
@@ -307,12 +347,14 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
       const recordRoom = Math.min(8_000, Math.max(2_000, Math.floor(room * 0.3 * charsPerToken(model))));
       const opened = newestSkill(messages, request);
       const skillTokens = Math.min(SKILL_TOKENS, Math.floor(room * 0.15));
+      const mapChars = Math.min(MAP_CHARS, Math.floor(room * 0.1 * charsPerToken(model)));
       let next = 0;
-      let left = tokensBefore + Math.ceil(recordRoom * 0.7 / charsPerToken(model)) + (opened ? skillTokens : 0);
+      let left = tokensBefore + Math.ceil((recordRoom * 0.7 + mapChars * 0.7) / charsPerToken(model)) + (opened ? skillTokens : 0);
       let from = cutEnd || request + 1;
       while (next < starts.length - 2 && left > target) { next += 1; left -= stepTokens(from, starts[next]); from = starts[next]; }
       const foldTo = (index: number): void => {
         if (index <= 0) return;
+        remember(messages, cutEnd || request + 1, starts[index], mapChars);
         fold(messages, cutEnd || request + 1, starts[index], recordRoom);
         for (const k of [...replaced.keys()]) if (k > request && k < starts[index]) replaced.delete(k);
         cutEnd = starts[index];
