@@ -451,6 +451,8 @@ export async function checkWebArtifact(input: {
   signal?: AbortSignal;
   viewportWidth?: number;
   viewportHeight?: number;
+  /** What a build made: the libraries are in its script, and their empty functions say nothing about the work. */
+  built?: boolean;
 }): Promise<WebArtifactReport> {
   const workspaceRoot = path.resolve(input.workspaceRoot);
   const page = resolveWorkspacePage(workspaceRoot, input.relativePath);
@@ -460,7 +462,7 @@ export async function checkWebArtifact(input: {
   const browserBin = input.browserBin ?? resolveHostBrowserBin();
   if (!browserBin) throw new Error('no host browser is available; set KARKEDIKHA_BROWSER_BIN');
   const html = fs.readFileSync(absolute, 'utf8');
-  const signs = stubSigns(`${html}\n${localScriptSources(absolute, html, workspaceRoot)}`);
+  const signs = input.built ? [] : stubSigns(`${html}\n${localScriptSources(absolute, html, workspaceRoot)}`);
   const outputDir = browserOutputDir(workspaceRoot);
   const screenshotName = `build-check-${path.basename(relativePath).replace(/[^\w.-]/g, '_')}-${Date.now()}.png`;
 

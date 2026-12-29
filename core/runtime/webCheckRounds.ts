@@ -14,7 +14,7 @@ import type { Call } from './turnFacts';
 import { browserDidNotStart, checkWebArtifact, formatWebArtifactReport, pageFailed, parseWebChecks, unreadWebChecks, worksInOwnLook, type WebArtifactReport } from './webArtifactCheck';
 
 /** A page that was run, or the reason why it could not be. */
-export interface RunPage { file?: string; text: string; report: WebArtifactReport | null; checks: unknown; /** The model ran it itself, and it passed. */ passed?: boolean; /** Pandesh's own browser did not come up: nothing is known about the page. */ notRun?: true }
+export interface RunPage { file?: string; text: string; report: WebArtifactReport | null; checks: unknown; /** The model ran it itself, and it passed. */ passed?: boolean; /** Pandesh's own browser did not come up: nothing is known about the page. */ notRun?: true; /** Only the source is there, or what was built is older than it. */ unbuilt?: true }
 export const passes = (p: RunPage): boolean => p.passed ?? p.report?.passed === true;
 /** Something is there that the model can put right. */
 export const needsWork = (p: RunPage): boolean => !passes(p) && !p.notRun;
@@ -34,6 +34,35 @@ export function pageFinding(pages: RunPage[]): string {
 
 const WRITES = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
 
+/** A page whose script a browser cannot read as it is: a build makes the page out of it. */
+const SOURCE_PAGE = /<script\b[^>]*\bsrc\s*=\s*["'][^"']+\.(?:jsx|tsx|ts|vue|svelte)(?:\?[^"']*)?["']/i;
+const changedAt = (f: string): number => { try { return fs.statSync(f).mtimeMs; } catch { return 0; } };
+/**
+ * What to open for a page. A website in React was opened as its bare index.html: an empty page without errors, and the person read
+ * "PASSED" (test copy, 29 Dec 2026). `page` is what the build made of it; null when there is none, or an older one than the last change.
+ */
+export function pageToOpen(file: string, written: readonly string[]): { page: string | null; source: boolean } {
+  let html = ''; try { html = fs.readFileSync(file, 'utf8'); } catch { return { page: file, source: false }; }
+  if (!SOURCE_PAGE.test(html)) return { page: file, source: false };
+  const dir = path.dirname(file); const outs = ['dist', 'build'].map((d) => path.join(dir, d));
+  const last = Math.max(0, ...[file, ...written].filter((f) => /\.(?:html?|css|s[ac]ss|less|[cm]?[jt]sx?|vue|svelte|json|svg)$/i.test(f) && !outs.some((o) => !path.relative(o, f).startsWith('..')) && !path.relative(dir, f).startsWith('..')).map(changedAt));
+  return { page: outs.map((o) => path.join(o, 'index.html')).find((f) => changedAt(f) >= last && changedAt(f) > 0) ?? null, source: true };
+}
+
+/** The source page a written part belongs to: the nearest index.html above it. A turn that changed only parts of a website changed the website. */
+export function pagesOfParts(root: string, written: readonly string[]): string[] {
+  const out = new Set<string>();
+  for (const f of written) {
+    if (!/\.(?:jsx|tsx|vue|svelte|css|s[ac]ss|[cm]?[jt]s)$/i.test(f) || /[\\/](?:node_modules|dist|build)[\\/]/.test(f) || path.relative(root, f).startsWith('..')) continue;
+    for (let dir = path.dirname(f); !path.relative(root, dir).startsWith('..'); dir = path.dirname(dir)) {
+      const page = path.join(dir, 'index.html');
+      if (fs.existsSync(page)) { if (pageToOpen(page, []).source) out.add(page); break; }
+      if (path.dirname(dir) === dir) break;
+    }
+  }
+  return [...out];
+}
+
 /**
  * Runs the pages and games this turn wrote. A page is run again after every change and never twice for the same state, so what is said
  * about it is never about an older one. The model's own verify_web_artifact counts when it passed after the last write.
@@ -48,8 +77,15 @@ export class PageLooks {
   async look(): Promise<RunPage[]> {
     const { root, calls, signal } = this.deps;
     const out: RunPage[] = [];
-    for (const file of this.deps.written().filter((f) => /\.html?$/i.test(f) && fs.existsSync(f) && !path.relative(root, f).startsWith('..'))) {
+    const written = this.deps.written(); const seen = new Set<string>();
+    for (const asWritten of [...written, ...pagesOfParts(root, written)].filter((f) => /\.html?$/i.test(f) && fs.existsSync(f) && !path.relative(root, f).startsWith('..'))) {
+      const open = pageToOpen(asWritten, written); const file = open.page ?? asWritten;
+      if (seen.has(path.resolve(file).toLowerCase())) continue; seen.add(path.resolve(file).toLowerCase());
       const rel = path.relative(root, file).replace(/\\/g, '/');
+      if (!open.page) {
+        out.push({ file: rel, text: `NOT LOOKED AT: ${rel} is the source of a page, and ${['dist', 'build'].some((d) => fs.existsSync(path.join(path.dirname(file), d, 'index.html'))) ? 'what was built from it is older than your last change' : 'nothing was built from it yet'}. Build it with the project's own build command (run_checks), then it is opened.`, report: null, checks: null, unbuilt: true });
+        this.deps.record({ file: rel, passed: false, unbuilt: true }); continue;
+      }
       const done = calls.filter((t) => t.status === 'completed' || t.status === 'failed');
       const looks = done.map((t, i) => ({ t, i })).filter(({ t }) => { const p = (t.args as { path?: unknown } | undefined)?.path; return t.tool === 'verify_web_artifact' && typeof p === 'string' && path.resolve(root, p.trim()) === path.resolve(file); });
       let lastWrite = -1; done.forEach((t, i) => { if (t.status === 'completed' && WRITES.test(t.tool)) lastWrite = i; });
@@ -67,7 +103,7 @@ export class PageLooks {
       const checks = [...looks].reverse().map(({ t }) => (t.args as { checks?: unknown } | undefined)?.checks).find((c) => c !== undefined);
       let page: RunPage;
       try {
-        const report = await (this.deps.run ?? checkWebArtifact)({ workspaceRoot: root, relativePath: rel, checks: parseWebChecks(checks), unreadChecks: unreadWebChecks(checks), signal });
+        const report = await (this.deps.run ?? checkWebArtifact)({ ...(open.source ? { workspaceRoot: path.dirname(file), relativePath: path.basename(file), built: true } : { workspaceRoot: root, relativePath: rel }), checks: parseWebChecks(checks), unreadChecks: unreadWebChecks(checks), signal });
         page = { file: rel, text: formatWebArtifactReport(report), report, checks };
       } catch (err) {
         const why = (err instanceof Error ? err.message : String(err)).slice(0, 200);
@@ -88,7 +124,7 @@ const JUDGE = 'You compare one automatic check with the page it was run on. Answ
 
 /** Whether the page does not do what was asked for. Only a clear "PAGE" counts against a page that works in Pandesh's own look. */
 export async function pageIsAtFault(deps: AnswerCheckDeps, request: string, page: RunPage): Promise<boolean> {
-  if (page.notRun || (page.report && !pageFailed(page.report) && !page.report.checks.some((c) => !c.passed))) return false;
+  if (page.notRun || page.unbuilt || (page.report && !pageFailed(page.report) && !page.report.checks.some((c) => !c.passed))) return false;
   if (!onlyChecksOpen(page)) return true;
   const failed = page.report!.checks.filter((c) => !c.passed && !tooSlowToWait(c));
   // No check that could be read, or only waits that Pandesh's own window was too slow for: nothing speaks against the page.
@@ -106,6 +142,7 @@ const tooSlowToWait = (c: { detail: string }): boolean => /\bseconds went by for
 /** The line under the answer. A page that works is not called broken because a check was. */
 export function buildNote(page: RunPage, atFault: boolean): string {
   if (passes(page)) return `**Checked by Pandesh (ran it):** ${page.text}`;
+  if (page.unbuilt) return `**Not looked at by Pandesh:** ${page.file ?? 'the page'} has to be built before it can be opened, and there is no build of its last state. So nobody has seen yet whether it works.`;
   if (page.notRun) return `**Not looked at by Pandesh:** its own browser did not start, so ${page.file ?? 'the page'} is saved but was not tried. Please open it yourself.`;
   if (atFault || !page.report) return `**Checked by Pandesh (ran it) — not working yet:** ${page.text}`;
   const open = page.report.checks.filter((c) => !c.passed).map((c) => `"${c.name}"`); const slow = page.report.checks.some((c) => !c.passed && tooSlowToWait(c));
