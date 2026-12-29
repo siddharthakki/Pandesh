@@ -286,7 +286,7 @@ import { boundToolResultText, endsMidSentence, historyBudgetChars as historyBudg
 import { createContextKeeper, NOT_SENT_TOO_LONG } from './contextKeeper';
 import { createCutReplyNotice } from './cutReply';
 import { createModelRetry } from './modelRetry';
-import { alreadyRunning, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
+import { alreadyRunning, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, saysServerRuns, serverAddress, serverRunsText, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -652,6 +652,8 @@ export function headTailWithNotice(text: string, max = COMMAND_OUTPUT_CHARS): st
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
  * registered with the Stop-all machinery (SafeModeManager), so a stop reaches a command that is still running.
  * `keep` is asked at the time limit: with an id the command goes on (longCommand.ts holds it), and all of the above still ends it. */
+/** How long a server has printed nothing more before it counts as up. */
+const SERVER_SETTLES_MS = 1_200;
 export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false, keep?: (running: RunningProcess) => string | null, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean; runningAs?: string }> {
   return new Promise((resolve) => {
     const spawnedAtMs = Date.now();
@@ -671,8 +673,11 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
     let timedOut = false;
     let stopped = false;
     let settled = false;
-    child.stdout?.on('data', (d) => { outCapture.push(String(d)); });
-    child.stderr?.on('data', (d) => { errCapture.push(String(d)); });
+    // A server that says where it can be reached is up: the turn goes on then, and not only when the time of the command is over.
+    let up: NodeJS.Timeout | undefined;
+    const heard = () => { if (!keep || settled || timedOut || !serverAddress(command, `${outCapture.text()}\n${errCapture.text()}`)) return; clearTimeout(up); up = setTimeout(() => { if (!settled && !timedOut && !killPromise) atItsTime(); }, SERVER_SETTLES_MS); up.unref?.(); };
+    child.stdout?.on('data', (d) => { outCapture.push(String(d)); heard(); });
+    child.stderr?.on('data', (d) => { errCapture.push(String(d)); heard(); });
     let unregister: (() => void) | undefined;
     // The tracker remembers the descendants while the shell is alive, so a command whose shell exits early still has its
     // grandchildren accounted for when the stop comes.
@@ -702,7 +707,7 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
     const finish = (code: number | null, extra = '') => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimeout(timer); clearTimeout(up);
       if (unregister) { unregister(); unregister = undefined; }
       signal?.removeEventListener('abort', onAbort);
       tree?.dispose();
@@ -718,8 +723,8 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
       tellEnd({ code: stopped ? null : code, stopped });
       resolve({ code: stopped ? null : code, stdout, stderr: note ? `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}${note}` : stderr, timedOut, ...(launcher ? { confined: true } : {}) });
     };
-    const timer = setTimeout(() => {
-      timedOut = true;
+    const atItsTime = () => {
+      timedOut = true; clearTimeout(timer); clearTimeout(up);
       const runningAs = keep && child.pid !== undefined && !killPromise ? keep({
         pid: child.pid, command, cwd, startedAt: spawnedAtMs,
         output: () => [outCapture.text(), errCapture.text(), endNote].filter(Boolean).join('\n'),
@@ -728,7 +733,8 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
       }) : null;
       if (runningAs) resolve({ code: null, stdout: outCapture.text(), stderr: errCapture.text(), timedOut, runningAs, ...(launcher ? { confined: true } : {}) });
       else void killTree().then(() => finish(null));
-    }, timeoutMs);
+    };
+    const timer = setTimeout(atItsTime, timeoutMs);
     timer.unref?.();
     const onAbort = () => { stopped = true; void killTree().then(() => finish(null)); };
     signal?.addEventListener('abort', onAbort, { once: true });
@@ -5951,7 +5957,7 @@ export class PiAgentEngine implements EngineAdapter {
             };
           }
           const copy = conversationId ? alreadyRunning(conversationId, String(args.command || ''), targetDir) : null;
-          if (copy) return { content: [{ type: 'text', text: copy }], isError: true };
+          if (copy) return { content: [{ type: 'text', text: copy }], ...(saysServerRuns(copy) ? { details: { success: true } } : { isError: true }) };
           // Only plain read commands (dir, git status/diff/log/show) run unasked. Anything else runs code in the workspace
           // (tests, scripts, builds), so it needs approval, or in Auto a standing authorization Core matches to the exact
           // command and the pinned package.json scripts. Destructive commands always ask.
@@ -5998,7 +6004,12 @@ export class PiAgentEngine implements EngineAdapter {
           };
           if (run.runningAs) {
             for (const name of ['command_status', 'command_stop']) activeToolNames.add(name);
-            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_goes_on', { id: run.runningAs, afterMs: timeoutMs }, actor);
+            safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_goes_on', { id: run.runningAs, afterMs: Date.now() - ranAt }, actor);
+            const at = serverAddress(String(args.command), combined);
+            if (at) return {
+              content: [{ type: 'text', text: `${serverRunsText(run.runningAs, at, { maxSeconds: Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 1000) })}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}` }],
+              details: { success: true, activity: { ...checkView, title: `Server running: ${String(args.command).slice(0, 120)}`, timedOut: false } },
+            };
             return {
               content: [{ type: 'text', text: `${stillRunningText(run.runningAs, { seconds: timeoutMs / 1000, maxSeconds: Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 1000), printed: Boolean(combined.trim()) })}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}` }],
               details: { success: false, error: 'It is still running.', activity: { ...checkView, title: `Still running: ${String(args.command).slice(0, 120)}`, timedOut: false } },
@@ -10477,7 +10488,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'plan_unfinished', { open: turnPlan.filter((item) => item.status !== 'completed').length, total: turnPlan.length }, actor);
     }
     const WRITE_TOOL = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
-    const isRealCheck = (t: { tool: string; result?: unknown }) => t.tool === 'run_checks' && !/^Not run:/.test(extractToolResultText(t.result));
+    const isRealCheck = (t: { tool: string; result?: unknown }) => t.tool === 'run_checks' && !/^Not run:/.test(extractToolResultText(t.result)) && !saysServerRuns(extractToolResultText(t.result));
     const finishedCalls = () => toolCallsRecorded.filter((t) => t.status === 'completed' || t.status === 'failed');
     const lastIndexWhere = <T,>(list: T[], pred: (t: T) => boolean): number => { for (let i = list.length - 1; i >= 0; i -= 1) if (pred(list[i])) return i; return -1; };
     if (!signal?.aborted && finalReply) {

@@ -524,7 +524,7 @@ function passedCheckAfterChange(
   const writes = performedInv.filter((k) => k.tool === 'write_file');
   if (!writes.length || !writes.every((k) => k.v?.ok === true)) return null;
   const lastWrite = Math.max(...writes.map((k) => k.index));
-  const checks = kinds.filter((k) => k.tool === 'run_checks' && k.call && !/^Not run:/.test(resultText(k.call.result)));
+  const checks = kinds.filter((k) => k.tool === 'run_checks' && k.call && !/^(?:Not run:|SERVER RUNNING\b)/.test(resultText(k.call.result)));
   const last = checks.reduce<(typeof checks)[number] | null>((a, k) => (!a || k.index > a.index ? k : a), null);
   if (!last || last.kind !== 'performed' || last.index <= lastWrite) return null;
   if (!performedInv.every((k) => verifiedInv.includes(k) || k.tool === 'run_checks' || (k.tool === 'write_file' && k.v?.ok === true))) return null;

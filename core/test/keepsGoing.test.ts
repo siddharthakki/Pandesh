@@ -31,6 +31,7 @@ import { startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type 
 import type { RuntimeExecutor } from '../runtime/executor';
 import { completeToolInvocation, startToolInvocation } from '../domain/toolInvocations';
 import { MODEL_AWAY_MINUTES, JOB_WAITING_EVENT, jobsWaiting, JOB_CONTINUED_EVENT, JOB_ENDED_EVENT, JOB_MAX_MS, JOB_MAX_ROUNDS, JOB_ROUND_EVENT, asksToGoOn, carriedWork, closeJob, decideJob, nextRound, refuseLateStart, repeatedCommandRefusal, roundProgress, roundsLeftBehind } from '../runtime/keepGoing';
+import { stopRunningCommands } from '../runtime/longCommand';
 import { callFailedByOutage } from '../runtime/modelAway';
 import { HANDOVER_MAX_CHARS, collectHandover, jobChain, renderHandover } from '../runtime/jobHandover';
 
@@ -823,11 +824,15 @@ describe('the handover says what is on record', () => {
 
   it('a check that passed before the last write is not handed over as passed without a word', async () => {
     auto();
-    script = partsScript(14, (step) => (step === 15 ? { tool: { name: 'run_checks', args: { command: 'node --version' } } } : step === 25 ? { tool: { name: 'run_checks', args: { command: 'node not-there.js' } } } : undefined));
+    script = partsScript(14, (step) => (step === 15 ? { tool: { name: 'run_checks', args: { command: 'node --version' } } } : step === 25 ? { tool: { name: 'run_checks', args: { command: 'node not-there.js' } } }
+      : step === 18 ? { tool: { name: 'run_checks', args: { command: 'node -e "process.exit(3)"' } } } : step === 20 ? { tool: { name: 'run_checks', args: { command: 'node site.js', timeoutSeconds: 30 } } } : undefined));
+    fs.writeFileSync(path.join(ws, 'site.js'), "console.log('http://localhost:4173/'); setTimeout(() => {}, 30_000);"); // a server: up, and nothing that failed or passed
     const decider = setInterval(() => { for (const a of listPendingApprovals(db)) { try { answer(a, 'approved'); } catch { /* answered meanwhile */ } } }, 25);
     const job = submit(`${PARTS_14} Also run the command "node --version" in the terminal.`);
-    try { await executor.execute(job.attemptId); } finally { clearInterval(decider); }
-    expect(String(getAttemptContext(db, roundsOf(job.requestId)[1].id).retryGuidance)).toMatch(/- check failing now: run_checks node not-there\.js — [^\n]*Cannot find module/);
+    try { await executor.execute(job.attemptId); } finally { clearInterval(decider); await stopRunningCommands(); }
+    const told = String(getAttemptContext(db, roundsOf(job.requestId)[1].id).retryGuidance);
+    expect(told).not.toMatch(/check failing now: run_checks node (?:-e|site)/); expect(told.slice(told.indexOf('ended without an error'), told.indexOf('ended without an error') + 400)).not.toContain('site.js'); expect(told).toMatch(/node -e/);
+    expect(told).toMatch(/- check failing now: run_checks node not-there\.js — [^\n]*Cannot find module/);
     expect(String(getAttemptContext(db, roundsOf(job.requestId)[1].id).retryGuidance)).toMatch(/node --version \(files were written after it: run it again before relying on it\)/);
   }, 120_000);
 });
