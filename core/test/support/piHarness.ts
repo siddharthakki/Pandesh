@@ -122,6 +122,8 @@ export interface PiHarnessOptions {
   /** The scripted model. Default: always answers "ok". */
   script?: (call: ScriptedModelCall) => ScriptedReply;
   capabilities?: GovernedCapabilityAdapter[];
+  /** A whole registry in their place, e.g. every tool of the app (allTools.ts). */
+  adapters?: (db: CoreDatabase, dataDir: string) => Promise<GovernedCapabilityRegistry>;
   /** How the (simulated) user answers approval cards. Default 'approve'; 'none' leaves them pending. Changeable: `h.answer`. */
   answer?: ApprovalAnswer;
   /** Files to create in the workspace (relative path -> content). */
@@ -221,6 +223,7 @@ export async function createPiHarness(options: PiHarnessOptions = {}): Promise<P
   const broadcaster = new EventBroadcaster();
   let governed: GovernedCapabilityRegistry | undefined;
   if (options.capabilities?.length) { governed = new GovernedCapabilityRegistry(); for (const c of options.capabilities) governed.register(c); }
+  if (options.adapters) governed = await options.adapters(db, dir);
   // No `backend`: the production fork (executor.ts selectEngine -> runPiAgentLoop) is taken, not the legacy loops.
   const executor = new Executor(db, broadcaster, { defaultModel: modelName, dataDir: dir, defaultWorkingDirectory: workspace, ...(governed ? { governedCapabilities: governed } : {}) });
   const api: RunningApiServer = await startApiServer({
