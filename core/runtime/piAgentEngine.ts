@@ -319,7 +319,7 @@ import { askAnyResident, askLocalForCloudChat, askLocalModel, CARE_CLEARED_FACT,
 import { clearlyTalk } from './continuePush';
 import type { CloudCredentialStore } from './cloudCredentials';
 import { PAGE_RULE, asksForPage } from '../domain/pageLook';
-import { asksForSeveralFacts, fitPrompt, goOnNote, misfitNote, readMisfit, researchFact, searchesPerTurn, stoppedEarly } from '../domain/deepResearch';
+import { asksForSeveralFacts, goOnNote, judgeProof, misfitNote, plainQuery, readPages, proofPrompt, researchFact, type Misfit, searchesPerTurn, stoppedEarly } from '../domain/deepResearch';
 import { proofGerman } from './germanProof';
 import { CALM_WORDS, isGermanText, mapTexts, putRight, textsIn } from '../domain/germanWords';
 import { FirstRequest, setBookmark, turnBegins, bookmarkBody } from './nextMessageBookmark';
@@ -2792,7 +2792,7 @@ export class PiAgentEngine implements EngineAdapter {
     const seenResearchQueries = new Set<string>();
     const MAX_RESEARCH_QUERIES = searchesPerTurn(windowTokens);
     /** Looks at a finished answer that rests on searches: at most one for what is left open, one for what does not fit. */
-    let askedToGoOn = false; let fitLooked = false;
+    let askedToGoOn = false; let fitLooked = 0;
     const runWebResearch = createResearchEvidenceRunner({ readPage: (url) => readPublicPage(url, signal) });
     /** Addresses in the person's own message: the first search of the turn reads them before anything else. */
     let sentAddresses = addressesIn(ctx.currentMessage ?? '');
@@ -4651,7 +4651,7 @@ export class PiAgentEngine implements EngineAdapter {
           required: ['query'],
         },
         execute: async (_id: string, args: any) => {
-          const query = String(args.query || '').trim();
+          const query = plainQuery(String(args.query || '').trim(), `${requestText} ${ctx.currentMessage ?? ''}`);
           if (!query) return { content: [{ type: 'text', text: 'web_research requires a query.' }], isError: true };
           // Privacy boundary (audit D2): only a short public query may leave the machine — never the user's message,
           // personal identifiers, local paths or text read from the user's files in this turn.
@@ -10036,12 +10036,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const left = MAX_RESEARCH_QUERIES - searched; if (left < 1 || Date.now() - startTime > 420_000) return null;
       const again = (id: string, say: string, n: number) => ({ id, toLookAt: true, say, facts: [String(n)], tools: ['web_research', 'governed_research', 'browser_read', 'create_office_document', 'export_document_pdf', 'write_file', 'edit_file', 'read_file', 'calculate'] });
       if (!askedToGoOn && stoppedEarly(now.reply)) { askedToGoOn = true; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_goes_on', { left }, actor); return again('research_goes_on', goOnNote(left), left); }
-      if (fitLooked) return null; fitLooked = true;
+      if (fitLooked >= 2) return null; fitLooked += 1;
       const pages = toolCallsRecorded.filter((t) => t.status === 'completed' && /^(?:web_research|governed_research|browser_read)$/.test(t.tool)).map((t) => extractToolResultText(t.result)).join('\n\n');
-      const from = Date.now(); let misfit: ReturnType<typeof readMisfit> = null;
-      try { misfit = readMisfit(await askAside('You check an answer of yours against the pages it rests on. You are strict and short.', fitPrompt(requestText, now.reply, pages), 90_000)); } catch { /* no look, no change */ }
+      const from = Date.now(); let misfit: Misfit | null = null;
+      try { misfit = judgeProof(await askAside('You collect proof from pages, word for word. You judge nothing and make nothing up.', proofPrompt(requestText, now.reply, pages), 90_000), readPages(pages)); } catch { /* no look, no change */ }
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'research_fit', { wrong: misfit?.wrong.length ?? null, missing: misfit?.missing.length ?? null, ms: Date.now() - from }, actor);
-      return misfit && misfit.wrong.length + misfit.missing.length ? again('research_fit', misfitNote(misfit, left), misfit.wrong.length + misfit.missing.length) : null;
+      return misfit && misfit.wrong.length + misfit.missing.length ? { ...again('research_fit', misfitNote(misfit, left), misfit.wrong.length + misfit.missing.length), key: String(fitLooked) } : null;
     };
     const seen = async (now: TurnNow) => {
       const change = toolCallsRecorded.map((c) => c.status === 'completed' && !(c.result as { isError?: boolean } | undefined)?.isError && isConsequentialTool(c.tool) && !/^open_|^update_|^verify_/.test(c.tool)).lastIndexOf(true); if (eyes >= 3 || change < 0 || change === eyesAt) return null;
