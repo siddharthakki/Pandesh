@@ -30,6 +30,9 @@ export default defineConfig({
     // hangs still ends, only later.
     testTimeout: process.env.CI ? 60_000 : 15_000,
     hookTimeout: process.env.CI ? 60_000 : 10_000,
+    // And for 50 seconds at once: on 2026-12-29 no test in any worker wrote a line for that long, twice, each time another whole turn ran out
+    // of its minute, and the next test found its leftovers. There, and only there, a failed test runs once more; on a PC each slip counts.
+    retry: process.env.CI ? 1 : 0,
     // Test FILES run in parallel again.
     //
     // The previous configuration forced `fileParallelism: false` because an
