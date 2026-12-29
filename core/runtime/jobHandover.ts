@@ -163,6 +163,12 @@ function notesOf(db: CoreDatabase, attemptId: string, conversationId: string | n
   return own.length > 12 ? own : null;
 }
 
+/** A command that shows something and checks nothing, also several in a row ("git status && echo --- && git diff --stat"). */
+export function looksOnly(command: unknown, folder: string | null): boolean {
+  const all = String(command ?? '').split(/&&|;/).map((c) => c.trim()).filter(Boolean);
+  return all.length > 0 && all.every((c) => /^echo\b[^>|]*$/i.test(c) || /^git\s+(?:status|diff|log|show|branch)\b[^>|]*$/i.test(c) || (Boolean(folder) && isWorkspaceReadCommand(c, folder!)));
+}
+
 /** The files a delete_file call names: `path`, or `items` with a path each. */
 const pathsIn = (args: unknown): string[] => { const a = (args ?? {}) as { path?: unknown; items?: unknown }; return [a.path, ...(Array.isArray(a.items) ? a.items.map((i: { path?: unknown } | null) => i?.path) : [])].filter((p): p is string => typeof p === 'string'); };
 

@@ -112,7 +112,7 @@ import { createLocalVisionInspector, type ImageInspector } from './localVisionIn
 import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { saidWhileRunning } from '../domain/requestChanges';
-import { jobChain, madeByEarlierRounds } from './jobHandover';
+import { jobChain, looksOnly, madeByEarlierRounds } from './jobHandover';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
@@ -10525,7 +10525,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'plan_unfinished', { open: turnPlan.filter((item) => item.status !== 'completed').length, total: turnPlan.length }, actor);
     }
     const WRITE_TOOL = /^(?:write_file|edit_file|apply_patch)$|^propose_|file_change/;
-    const isRealCheck = (t: { tool: string; result?: unknown }) => t.tool === 'run_checks' && !/^Not run:/.test(extractToolResultText(t.result)) && !saysServerRuns(extractToolResultText(t.result));
+    // A command that only looks (git status, dir) checks nothing: in a folder without git it was run again and called a check that failed (29 December 2026).
+    const isRealCheck = (t: { tool: string; args?: unknown; result?: unknown }) => t.tool === 'run_checks' && !looksOnly((t.args as { command?: unknown } | undefined)?.command, selectedWorkspace || null) && !/^Not run:/.test(extractToolResultText(t.result)) && !saysServerRuns(extractToolResultText(t.result));
     const finishedCalls = () => toolCallsRecorded.filter((t) => t.status === 'completed' || t.status === 'failed');
     const lastIndexWhere = <T,>(list: T[], pred: (t: T) => boolean): number => { for (let i = list.length - 1; i >= 0; i -= 1) if (pred(list[i])) return i; return -1; };
     if (!signal?.aborted && finalReply) {
