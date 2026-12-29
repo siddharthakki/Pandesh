@@ -9,6 +9,7 @@
  *
  * Pure apart from the parse subprocesses, which only read the file.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
 import { NUMBER, readings } from './amountsInAnswer';
@@ -100,6 +101,11 @@ export function visibleText(file: string, content: string): string {
     .replace(/&[a-z]+;|&#\d+;/gi, ' ');
 }
 
+/** What a person reads in a written report, from the disk; empty when it is gone or too big to look through again. */
+export function readReport(file: string): string {
+  try { return fs.statSync(file).size > 2_000_000 ? '' : visibleText(file, fs.readFileSync(file, 'utf8')); } catch { return ''; }
+}
+
 const DECIMAL_OR_VERSION = /(?<![\w.])v?\d{1,3}(?:,\d{3})*(?:\.\d+)+(?![\w.]*\d)/g;
 const norm = (v: string): string[] => {
   const plain = v.replace(/,/g, '').replace(/^v/, '');
@@ -140,7 +146,23 @@ export function ungroundedValues(text: string, corpus: string): string[] {
     if (roundsTo(value)) continue;
     out.add(value);
   }
+  workedOut(text, out, (n) => readings(n).some((r) => written.has(r)));
   return [...out].slice(0, 12);
+}
+
+const SUM_SHOWN = /(?<![\d.,])(\d[\d,]*(?:\.\d+)?)\s*([+\u2212\u2013-])\s*(\d[\d,]*(?:\.\d+)?)\s*=\s*(\d[\d,]*(?:\.\d+)?)(?![\d]|[.,]\d)/g;
+/**
+ * A value that the text itself works out is not taken from nowhere: "6,088.67 - 13.80 = 6,074.87" names 13.80 when the other two figures are known
+ * and the sum holds (packaged app, 29 Dec 2026: twice the postage, called unverified under a right report).
+ */
+function workedOut(text: string, flagged: Set<string>, isKnown: (value: string) => boolean): void {
+  if (!flagged.size || !text.includes('=')) return;
+  const plain = text.replace(/[*_`\u20ac$\u00a3]|\b(?:euros?|eur|usd|gbp)\b/gi, '');
+  const known = [...plain.matchAll(SUM_SHOWN)].filter((m) => {
+    const [a, b, c] = [m[1], m[3], m[4]].map((n) => Number(n.replace(/,/g, '')));
+    return Math.abs((m[2] === '+' ? a + b : a - b) - c) < 0.005 && [m[1], m[3], m[4]].filter((n) => !isKnown(n)).length === 1;
+  });
+  for (const m of known) for (const n of [m[1], m[3], m[4]]) flagged.delete(n);
 }
 
 /** Things whose amounts are made up by whoever writes them: "1.5 cups" in a recipe is not a value that somebody could have read. */

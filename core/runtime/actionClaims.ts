@@ -449,8 +449,14 @@ function saysDocumentWasMade(sentence: string, made: readonly string[] | undefin
   return !CHANGED_A_FILE.test(sentence) && !/\bfolders?\b/i.test(sentence) && filesSpokenOf(sentence) <= have.size;
 }
 
+/**
+ * "Note: the copy I had made in Review is removed" and "please note that ..." only begin a sentence; no note was written. A right answer about
+ * three copied files ended with "[Not done: no note change was performed]" (packaged app, 29 Dec 2026). "I saved a note: ..." stays a claim.
+ */
+const NOTE_LEAD = /^([\s>*_#(-]*(?:\d+[.)]\s*)?)(?:(?:(?:one|a|just|quick|small|short|side|important|final|please|also|but|and)\s+)*notes?[*_]*\s*(?:[:\u2014\u2013]|-\s)|(?:(?:please|also|but|and|do)\s+)*note\s+that\b)/i;
+
 export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'fileProven' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
-  sentence = sentence.replace(NEGATED_DONE, ' ');
+  sentence = sentence.replace(NEGATED_DONE, ' ').replace(NOTE_LEAD, '$1');
   const nothingNew = succeededTools.includes(WROTE_NOTHING_NEW);
   const didChange = nothingNew && CHANGED_IT.test(sentence) ? succeededTools.filter((t) => t !== WROTE_NOTHING_NEW) : succeededTools;
   for (const category of COMPILED) {

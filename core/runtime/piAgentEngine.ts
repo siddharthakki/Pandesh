@@ -86,7 +86,7 @@ import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVers
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer, saidInGerman } from './amountsInAnswer';
 import { factorNote, factorRepairPrompt, wrongFactor } from './scaleFactor';
 import { FileLanguage, inTheirLanguage } from './fileLanguage';
-import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
+import { checkWrittenOutput, readReport, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
 import { buildNote, PageLooks, pageIsAtFault, passes } from './webCheckRounds';
@@ -10538,7 +10538,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // calculate afterwards); what remains wrong is shown under the answer, whatever the model says.
       const finalCorpus = [requestText, ctx.currentMessage ?? '', changedWords, HANDOFF_FACTS.get(attemptId) ?? '', ...toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t)).map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
       for (const [file, c] of outputChecks) if (c.ungrounded.length) {
-        const ungrounded = ungroundedValues(c.ungrounded.join(' '), finalCorpus);
+        // In the file as it stands: a value that its own sum explains is seen only there.
+        const inFile = readReport(file);
+        const ungrounded = inFile ? ungroundedValues(inFile, finalCorpus).filter((v) => c.ungrounded.includes(v)) : ungroundedValues(c.ungrounded.join(' '), finalCorpus);
         outputChecks.set(file, { ...c, ungrounded });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_values_checked_again', { path: file, ungrounded }, actor);
       }
