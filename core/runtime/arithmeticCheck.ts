@@ -233,6 +233,15 @@ const NOT_A_SUM = /\b(?:profit|net|margin|balance|difference|remaining|left|aver
 /** A line of the list that is not a part of the total: what came in, a price per piece, an estimate, a calculation. */
 const NOT_A_PART = /\b(?:revenue|income|turnover|sales|price|paid|budget|deposit|refund|between|approx\w*|about|roughly|around|einnahmen|umsatz|preis)\b|[~≈×*=]|(?:€|\$|£)\s?\d[\d.,]*\s*(?:-|–|to|bis)\s*\d|\d\s*(?:-|–|to|bis)\s*\d[\d.,]*\s*(?:€|\$|£|EUR|USD)|(?:€|EUR|\d)\s*\/\s*[a-z]/i;
 
+/** A line that comes again and again, or a total over a span of time: then the total is a multiplication, not the sum of the lines. */
+const COMES_AGAIN = /^\W*(?:monthly|weekly|daily|yearly|annual(?:ly)?|quarterly|(?:per|each|every|a)\s+(?:day|week|month|quarter|year)|instal?ments?|monatlich\p{L}*|wöchentlich\p{L}*|täglich\p{L}*|jährlich\p{L}*|(?:pro|je|jeden?)\s+(?:tag|woche|monat|quartal|jahr)|(?:monats)?raten?)(?!\p{L})/iu;
+const OVER_TIME = /(?<!\p{L})(?:over|after|for|across|über|nach|für|in)\s+(?:the\s+|die\s+)?(?:\d+|two|three|four|five|ten|zwei|drei|vier|fünf|zehn)\s*(?:days?|weeks?|months?|years?|tagen?|wochen|monaten?|jahren?)(?!\p{L})/iu;
+/**
+ * Whoever adds wrong is near. A stated total that is not even half or more than twice the sum stands for something else: "Upfront 1,500,
+ * Monthly 249, Total over 48 months 13,452" was right and was "corrected" to 1,749 (29 December 2026).
+ */
+const farOff = (sum: Rational, stated: Rational): boolean => { const a = Number(toDecimal(sum)); const b = Number(toDecimal(stated)); return !(a > 0 && b > 0) || a / b > 2 || b / a > 2; };
+
 export interface TotalCorrection { stated: string; computed: string; items: string[] }
 
 /**
@@ -252,7 +261,7 @@ function correctTable(lines: string[], from: number, to: number): TotalCorrectio
   if (rows.length < 5 || !/^[\s:|-]+$/.test(lines[from + 1])) return [];
   const head = rows[0].cells; const body = rows.slice(2, -1); const last = rows[rows.length - 1];
   const isSum = (r: { cells: string[] }) => TOTAL_LINE.test(r.cells.join(' ')) || /\bsubtotal|zwischensumme\b/i.test(r.cells.join(' '));
-  if (!isSum(last) || NOT_A_SUM.test(last.cells.join(' ')) || body.some((r) => isSum(r) || NOT_A_SUM.test(r.cells.join(' ')) || r.cells.length !== head.length) || last.cells.length !== head.length) return [];
+  if (!isSum(last) || NOT_A_SUM.test(last.cells.join(' ')) || body.some((r) => isSum(r) || NOT_A_SUM.test(r.cells.join(' ')) || r.cells.length !== head.length || COMES_AGAIN.test(r.cells[0])) || last.cells.length !== head.length || OVER_TIME.test(last.cells[0])) return [];
   const out: TotalCorrection[] = [];
   head.forEach((name, c) => {
     if (NOT_A_SUM.test(name) || /\b(?:unit|piece|stück|einzel\w*|qty|quantity|menge)\b/i.test(name)) return;
@@ -261,7 +270,7 @@ function correctTable(lines: string[], from: number, to: number): TotalCorrectio
     if (!stated || parts.length < 2 || parts.some((p) => !p || p.currency !== stated.currency)) return;
     const sum = parts.reduce((acc, p) => add(acc, p!.value), { n: 0n, d: 1n } as Rational); const diff = sub(sum, stated.value);
     // Rounded lines may be a few cents off.
-    if (Math.abs(Number(toDecimal(diff))) <= 0.01 * parts.length) return;
+    if (Math.abs(Number(toDecimal(diff))) <= 0.01 * parts.length || farOff(sum, stated.value)) return;
     const fixed = stated.raw.replace(stated.numberText, formatLike(sum, stated.numberText));
     lines[last.at] = lines[last.at].replace(new RegExp(`${stated.raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?!.*${stated.raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`), fixed);
     out.push({ stated: stated.raw, computed: fixed, items: parts.map((p) => p!.raw) });
@@ -293,7 +302,7 @@ export function checkStatedTotals(reply: string): { text: string; corrections: T
       if (run.every((r) => r.amount.currency === currency) && stated.currency === currency) {
         const sum = run.reduce((acc, r) => add(acc, r.amount.value), { n: 0n, d: 1n } as Rational);
         const diff = sub(sum, stated.value);
-        if (diff.n !== 0n) {
+        if (diff.n !== 0n && !farOff(sum, stated.value) && !OVER_TIME.test(plain(line))) {
           const fixedNumber = formatLike(sum, stated.numberText);
           const fixedRaw = stated.raw.replace(stated.numberText, fixedNumber);
           lines[i] = line.slice(0, stated.index) + fixedRaw + line.slice(stated.index + stated.raw.length);
@@ -306,7 +315,7 @@ export function checkStatedTotals(reply: string): { text: string; corrections: T
     // One total under several lists: it may stand for all of them or for the last ones. When it is none of these, it is said, not changed.
     if (isTotal && amounts.length === 1 && otherParts && parts?.length && run.length && !unclear && sinceRun <= 2 && !NOT_A_PART.test(plain(line).replace(LIST_ITEM, '')) && run.every((r) => r.amount.currency === amounts[0].currency)) {
       const sums: Rational[] = []; let sum = total(run); sums.push(sum); for (const p of [...parts].reverse()) { sum = add(sum, p); sums.push(sum); }
-      if (!sums.some((s) => sub(s, amounts[0].value).n === 0n)) doubt = `the lists above add up to ${amounts[0].raw.replace(amounts[0].numberText, formatLike(sum, amounts[0].numberText))}, not ${amounts[0].raw}`;
+      if (!sums.some((s) => sub(s, amounts[0].value).n === 0n) && !farOff(sum, amounts[0].value) && !OVER_TIME.test(plain(line))) doubt = `the lists above add up to ${amounts[0].raw.replace(amounts[0].numberText, formatLike(sum, amounts[0].numberText))}, not ${amounts[0].raw}`;
       run = []; parts = null; continue;
     }
     if (LIST_ITEM.test(line)) {
@@ -314,7 +323,7 @@ export function checkStatedTotals(reply: string): { text: string; corrections: T
       if (sinceRun > 0) drop();
       sinceRun = 0;
       const text = plain(line).replace(LIST_ITEM, '');
-      if (amounts.length === 1 && !TOTAL_LINE.test(line) && !NOT_A_SUM.test(text) && !NOT_A_PART.test(text)) run.push({ amount: amounts[0] });
+      if (amounts.length === 1 && !TOTAL_LINE.test(line) && !NOT_A_SUM.test(text) && !NOT_A_PART.test(text) && !COMES_AGAIN.test(text)) run.push({ amount: amounts[0] });
       else if (amounts.length || /\d/.test(text)) unclear = true;
       continue;
     }

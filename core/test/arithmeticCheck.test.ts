@@ -118,3 +118,15 @@ describe('a total under several parts is not the sum of the last one (packaged a
     expect(checkStatedTotals(`- a — €1\n- b — €2\nTotal: €3\n\nOther costs:\n${extras}\nTotal: €60`).corrections).toHaveLength(1);
   });
 });
+
+describe('a total that is no sum of its lines is left alone', () => {
+  const TABLE = '| | Loan (buy) | Lease |\n|---|---|---|\n| Upfront | €0 | €1,500 |\n| Monthly | €278.53 | €249 |\n| Total over 48 months | €13,369.50 | €13,452 |';
+  it('upfront, monthly and a total over 48 months, in a table and in a list', () => {
+    expect(checkStatedTotals(TABLE)).toEqual({ text: TABLE, corrections: [] });
+    for (const t of [TABLE.replace(' over 48 months', ''), TABLE.replace('| Monthly |', '| Payment |'), '- Upfront: €1,500\n- Monthly: €249\n\nTotal over 48 months: €13,452', '- Anzahlung: 1.500 €\n- Monatlich: 249 €\n\nGesamt: 13.452 €', '- Down: €1,500\n- Payment: €249\n\nTotal: €13,452']) expect(checkStatedTotals(t), t).toEqual({ text: t, corrections: [] });
+  });
+  it('a real slip is still put right', () => {
+    expect(checkStatedTotals('| Item | Cost |\n|---|---|\n| Rent | €700 |\n| Food | €310 |\n| Bus | €49 |\n| Total | €1,049 |').text).toContain('| Total | €1,059 |');
+    expect(checkStatedTotals('- Rent: €700\n- Food: €310\n- Bus: €49\n\nTotal: €1,049').text).toContain('Total: €1,059');
+  });
+});
