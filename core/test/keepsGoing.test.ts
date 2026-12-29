@@ -415,6 +415,24 @@ describe('a restart in the first turn, before it came to any limit', () => {
     return job;
   }
 
+  it('outside an Auto folder it goes on when it had only looked, and adds no report', async () => {
+    fs.writeFileSync(path.join(ws, 'letter.txt'), 'Dear shop'); let step = 0; let cut = false; const seen: string[] = [];
+    script = (call) => {
+      step += 1; seen.push(userTextOf(call));
+      if (step === 1) return { tool: { name: 'read_file', args: { filePath: 'letter.txt' } } };
+      if (step === 2 && !cut) { cut = true; executor.beginShutdown(); void drainAndSettle({ db, executor, graceMs: 0, unwindMs: 4_000, capabilityInFlight: () => false, gmailInFlight: () => 0 }).finally(() => setQuiescing(false)); return { tool: { name: 'read_file', args: { filePath: 'letter.txt', offset: 1 } } }; }
+      if (step === 3) return { tool: { name: 'read_file', args: { filePath: 'letter.txt' } } };
+      return { text: 'The letter greets the shop.' };
+    };
+    const job = submit('What does letter.txt say?'); await executor.execute(job.attemptId);
+    for (let i = 0; i < 100 && executor.activeCount() > 0; i += 1) await new Promise((r) => setTimeout(r, 50));
+    setQuiescing(false); expect(getAttempt(db, job.attemptId).failureReason ?? '').toMatch(/^Interrupted:/);
+    const run = freshRun(); expect(run.keepGoingTick()).toHaveLength(1); expect(run.keepGoingTick()).toEqual([]); await settled(run, job.requestId);
+    expect(roundsOf(job.requestId).map((r) => r.status)).toEqual(['failed', 'completed']); expect(seen[seen.length - 1]).toContain('HANDOVER (written by Pandesh Core');
+    expect(chatOf(job.conversationId).join('\n')).toContain('greets the shop'); expect(chatOf(job.conversationId).join('\n')).not.toContain('Job report'); expect(jobEnd(job.requestId)).toHaveLength(1);
+    const before = tableCounts(); for (let i = 0; i < 300; i += 1) expect(run.keepGoingTick()).toEqual([]); expect(tableCounts()).toBe(before);
+  }, 240_000);
+
   it('it is taken up once by the tick, goes on from where it was, and ends with one report', async () => {
     const job = await cutAt(35);
     expect(roundsOf(job.requestId)).toHaveLength(1);
@@ -465,8 +483,13 @@ describe('a restart in the first turn, before it came to any limit', () => {
     card('karkedikha:pi'); expect(decideJob(db, job.attemptId, { afterRestart: true })).toMatchObject({ action: 'none' }); expect(roundsLeftBehind(db)).toEqual([]);
   }, 240_000);
 
-  it('it is left alone outside an Auto folder', async () => {
-    const job = await cutAt(6, false); // at work, and before the first step that needs a card
+  it('it is left alone outside an Auto folder when it had acted, or when nobody knows how a step ended', async () => {
+    const job = await cutAt(6, false); const first = (tool: string, status: string, args = '{}') => db.run('UPDATE tool_invocations SET toolName = ?, status = ?, argsSummary = ? WHERE rowid = (SELECT MIN(rowid) FROM tool_invocations)', [tool, status, args]);
+    const decision = () => decideJob(db, job.attemptId, { afterRestart: true }).action;
+    // Finished work on files and finished commands do not hold it back; what acts outside, or has no known end, does.
+    for (const t of ['write_file', 'copy_file', 'run_checks']) { first(t, 'succeeded', '{"command":"for /L %i in (1,1,9) do @type %i.txt"}'); expect(decision(), t).toBe('continue'); first(t, 'outcome_unknown', '{"command":"node build.mjs"}'); expect(decision(), t).toBe('none'); }
+    first('run_checks', 'outcome_unknown', '{"command":"dir"}'); expect(decision()).toBe('continue');
+    for (const t of ['gmail_send_draft', 'delete_file', 'create_reminder', 'schedule_task', 'calendar_create_event', 'a_tool_nobody_knows']) { first(t, 'succeeded'); expect(decision(), t).toBe('none'); }
     const before = tableCounts();
     for (let i = 0; i < 50; i += 1) expect(freshRun().keepGoingTick()).toEqual([]);
     expect(tableCounts()).toBe(before);

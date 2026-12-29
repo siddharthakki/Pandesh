@@ -12,6 +12,8 @@
  * "Untrusted email boundary").
  */
 
+import { webMailLinks, webMailText } from './mailForModel';
+
 const MAX_BODY_CHARS = 20_000;
 const MAX_PARTS_VISITED = 200;
 const MAX_PART_DEPTH = 12;
@@ -66,6 +68,10 @@ export interface ThreadMessageSummary {
   snippet: string;
   bodyText: string;
   bodyHtml: string;
+  /** The words of the web page part: taken before the page is cut, so a long style sheet costs none of them. */
+  htmlText: string;
+  htmlTextTruncated: boolean;
+  htmlLinks: Array<{ text: string; url: string }>;
   bodyTextTruncated: boolean;
   bodyHtmlTruncated: boolean;
   hasAttachments: boolean;
@@ -153,6 +159,7 @@ export function summarizeGmailMessage(message: GmailApiMessage, timeZone?: strin
   const { plain, html, hasAttachments, attachments } = collectBodies(message.payload);
   const boundedText = bound(plain, MAX_BODY_CHARS);
   const boundedHtml = bound(html, MAX_BODY_CHARS);
+  const words = bound(html ? webMailText(html) : '', MAX_BODY_CHARS);
   return {
     id: message.id ?? '',
     threadId: message.threadId ?? '',
@@ -166,6 +173,9 @@ export function summarizeGmailMessage(message: GmailApiMessage, timeZone?: strin
     snippet: message.snippet ?? '',
     bodyText: boundedText.text,
     bodyHtml: boundedHtml.text,
+    htmlText: words.text,
+    htmlTextTruncated: words.truncated,
+    htmlLinks: html ? webMailLinks(html) : [],
     bodyTextTruncated: boundedText.truncated,
     bodyHtmlTruncated: boundedHtml.truncated,
     hasAttachments,

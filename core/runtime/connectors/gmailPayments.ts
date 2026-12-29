@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { ToolExecutionResult } from '../toolRunner';
-import { plainMail, readPaymentMail, recurringPayments, recurringText, type PaymentNote } from '../../domain/recurringPayments';
+import { readPaymentMail, recurringPayments, recurringText, type PaymentNote } from '../../domain/recurringPayments';
 import { callGws, mapWithConcurrency, succeeded, type CallDeps } from './gwsGmailAdapter';
 import { summarizeGmailMessage, type GmailApiMessage } from './gmailMime';
 
@@ -83,7 +83,7 @@ export async function readPaymentNotes(args: Record<string, unknown>, deps: Call
     if (!got.ok) { failed++; return; }
     const m = summarizeGmailMessage(got.data as GmailApiMessage, deps.timeZone);
     const on = (m.receivedAt ?? '').slice(0, 10); if (!on) { failed++; return; }
-    const text = m.bodyText.trim().length > 40 ? m.bodyText : m.bodyHtml ? plainMail(m.bodyHtml) : m.snippet;
+    const text = m.bodyText.trim().length > 40 ? m.bodyText : m.htmlText || m.snippet;
     const mail = { id, from: m.from, subject: m.subject, text, on, account };
     let note = readPaymentMail(mail);
     // A bill whose amount and rhythm stand only in its PDF (town, school, supplier).

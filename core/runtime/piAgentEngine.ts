@@ -86,7 +86,7 @@ import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVers
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer, saidInGerman } from './amountsInAnswer';
 import { factorNote, factorRepairPrompt, wrongFactor } from './scaleFactor';
 import { FileLanguage, inTheirLanguage } from './fileLanguage';
-import { checkWrittenOutput, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
+import { checkWrittenOutput, readReport, ungroundedValues, valuesHaveASource, type OutputCheck } from './outputChecks';
 import { checkWebArtifact, formatWebArtifactReport, parseWebChecks, unreadWebChecks } from './webArtifactCheck';
 import { hardToReadIn } from './pageContrast';
 import { buildNote, PageLooks, pageIsAtFault, passes } from './webCheckRounds';
@@ -340,6 +340,7 @@ import {
 import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_COMMON_RULES, checkEgress, checkPathArguments, egressOf, egressPreapproved, getAgentDefinition, isToolAllowed, recordScopeRefusal, chiefDelegationScope, deriveScope } from '../domain/agents';
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { modelSpeedReport } from './modelSpeed';
+import { mailForModel } from './connectors/mailForModel';
 import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import { accountReads, mergeAccountReads } from './assistantBrief';
 import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
@@ -6623,7 +6624,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           }
           const shown = toolName !== 'gmail_search' && toolName !== 'gmail_read_thread' ? output : underAccountLine(output, (json) => {
             const mails = withMailAges(withGmailAttachmentHandles(json, connectorAccount(args), attachmentHandles).output, Date.now(), localTimeZone, askedMailPeriod);
-            noteMailAttachments(attachmentHandles, mails); return mails;
+            noteMailAttachments(attachmentHandles, mails); return mailForModel(mails);
           });
           let activity: ToolActivity | undefined;
           try { activity = googleActivity(toolName, output); } catch { activity = undefined; }
@@ -10538,7 +10539,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // calculate afterwards); what remains wrong is shown under the answer, whatever the model says.
       const finalCorpus = [requestText, ctx.currentMessage ?? '', changedWords, HANDOFF_FACTS.get(attemptId) ?? '', ...toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t)).map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');
       for (const [file, c] of outputChecks) if (c.ungrounded.length) {
-        const ungrounded = ungroundedValues(c.ungrounded.join(' '), finalCorpus);
+        // In the file as it stands: a value that its own sum explains is seen only there.
+        const inFile = readReport(file);
+        const ungrounded = inFile ? ungroundedValues(inFile, finalCorpus).filter((v) => c.ungrounded.includes(v)) : ungroundedValues(c.ungrounded.join(' '), finalCorpus);
         outputChecks.set(file, { ...c, ungrounded });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_values_checked_again', { path: file, ungrounded }, actor);
       }

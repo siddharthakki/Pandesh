@@ -37,6 +37,7 @@ import { listEntriesForAttempt } from '../domain/toolJournal';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { heldAndLocal } from './heldCommand';
 import { argsHash } from './replayGuard';
+import { READ_TOOLS } from './readTools';
 import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
 import { getTurnReceipt, provenByCheck } from './turnReceipt';
 import { callFailedByOutage, modelWasUnavailable } from './modelAway';
@@ -200,6 +201,30 @@ function ownedWorkRuns(db: CoreDatabase, chain: string[]): boolean {
         AND (r.routeReason IS NOT 'm38_capability_dispatch' OR EXISTS (SELECT 1 FROM tool_invocations t WHERE t.attemptId = a.id AND t.status IN ('pending','running'))) LIMIT 1`, chain));
 }
 
+/** Calls that keep notes of the turn or work something out: made again, nothing is different. */
+const NOTES_ONLY = /^(?:update_plan|update_task_outcome|declare_execution_plan|request_tools|calculate|resolve_time|find_skill|read_skill)$/;
+/** Work on files: what was made is on record and on the disk, and the next change asks on its card again. */
+const FILE_WORK = /^(?:write_file|edit_file|create_folder|copy_file|move_file|create_office_document|export_document_pdf)$/;
+/**
+ * Outside an Auto folder a job goes on after a restart only when Core was cut off and nothing it did could happen twice unseen: it had looked, worked
+ * on files, or run commands that came to their end (repeatedCommandRefusal keeps those from a second run). Packaged app, 29 Dec 2026: sixty letters
+ * read, the PC started again, and nothing went on. Whatever comes next asks on its card as before. A message, a reminder or anything else that acts,
+ * and a change or a command whose end nobody knows, leave the decision to the person.
+ */
+function cutInPlainWork(db: CoreDatabase, attemptId: string, chain: string[]): boolean {
+  // A round that was made and not started yet stands for the one before it.
+  const at = getAttempt(db, attemptId).status === 'created' ? chain[chain.indexOf(attemptId) - 1] : attemptId;
+  if (!at || !/^Interrupted:/.test(getAttempt(db, at).failureReason ?? '')) return false;
+  const calls = db.all<{ n: string; a: string | null; s: string }>(`SELECT toolName AS n, argsSummary AS a, status AS s FROM tool_invocations WHERE attemptId IN (${chain.map(() => '?').join(',')})`, chain);
+  return calls.every((c) => {
+    if (READ_TOOLS.has(c.n) || NOTES_ONLY.test(c.n)) return true;
+    if (c.n !== 'run_checks' && !FILE_WORK.test(c.n)) return false;
+    if (!/^(?:pending|running|outcome_unknown)$/.test(c.s)) return true;
+    if (c.n !== 'run_checks') return false;
+    try { return isNonMutatingShellCommand(String((JSON.parse(c.a ?? '') as { command?: unknown }).command ?? '')); } catch { return false; }
+  });
+}
+
 /** What ends a job whatever its last round brought. Asked at every round boundary, and again before a round that a restart delayed. */
 function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs: number): StopReason | null {
   // Only this job counts: when the person took an ended job up again, its old Stop and its old hours are over.
@@ -224,7 +249,7 @@ function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs:
   const card = cardOf(db, [attemptId], request.conversationId, ['rejected', 'expired'], attempt.createdAt);
   if (card) return { cause: 'card', reason: card === 'rejected' ? 'you said no to a step on its card' : 'a step asked for your yes on its card and got no answer' };
   if (hasEvent(db, attemptId, 'permission_mode_blocked')) return { cause: 'permission', reason: 'the permission mode of this chat does not allow a step it needs' };
-  if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs)) return { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' };
+  if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs) && !cutInPlainWork(db, attemptId, chain)) return { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' };
   const startedMs = Date.parse(getAttempt(db, thisJob[0]).createdAt);
   if (Number.isFinite(startedMs) && nowMs - startedMs >= JOB_MAX_MS) return { cause: 'time', reason: `it ran for ${Math.round(JOB_MAX_MS / 3_600_000)} hours, the limit for one job` };
   return null;
@@ -386,8 +411,11 @@ export function closeJob(db: CoreDatabase, attemptId: string, options: DecideOpt
     const ended = `${decision.reason.charAt(0).toUpperCase()}${decision.reason.slice(1)}.${checked}`;
     const report = renderJobReport(facts, ended, options.nowMs ?? Date.now());
     const chain = jobChain(db, attemptId);
+    // An ordinary request that a restart cut off has its answer: a report under it says nothing new.
+    const answered = !/^Interrupted:/.test(attempt.failureReason ?? '') && !options.because && !workspaceInFrozenAutoFolder(db, chain, getAttemptContext(db, attemptId).workspaceRoot ?? null, options.nowMs ?? Date.now())
+      && !chain.some((id) => hasEvent(db, id, JOB_ANNOUNCED_EVENT) || hasEvent(db, id, JOB_WAITING_EVENT)) && chain.slice(0, -1).every((id) => /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''));
     return db.transaction(() => {
-      const messageId = request.conversationId ? appendMessage(db, request.conversationId, { role: 'assistant', content: report, actor: ACTOR }).id : null;
+      const messageId = request.conversationId && !answered ? appendMessage(db, request.conversationId, { role: 'assistant', content: report, actor: ACTOR }).id : null;
       recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_ENDED_EVENT, actor: ACTOR, metadata: { jobId: chain[0], cause: decision.cause, rounds: chain.length, modelSteps: facts.modelSteps, toolCalls: facts.toolCalls, filesOnDisk: facts.files.filter((f) => f.onDisk).length, reportMessageId: messageId, reportChars: report.length } });
       return { reportMessageId: messageId };
     });
@@ -436,7 +464,7 @@ export function refuseLateStart(db: CoreDatabase, attemptId: string, nowMs = Dat
 /**
  * Rounds a restart left behind: a round Core had started as part of a job, or whose reply said that the job goes on, and
  * that has no decision of its own yet; and a first turn that was cut off in the middle of its work, when it may go on
- * (decideJob: only in the person's Auto folder, not after a newer message, and within the hours of one job).
+ * (decideJob: in the person's Auto folder, or anywhere when it was cut off in plain work; not after a newer message, and within the hours of one job).
  * Bounded (a time window and a row limit); reads only. The caller starts a round that never started and asks
  * nextRound / closeJob for one that has ended.
  */

@@ -27,6 +27,12 @@ describe('resolveTimeExpression', () => {
     for (const e of ['the third workday following 2026-03-03', '2026-03-03 to 2026-03-09']) expect(resolveTimeExpression(e, MON, LA), e).toHaveProperty('error');
     expect(resolveTimeExpression('45 working days after 2026-03-03', MON, LA)).toMatchObject({ date: '2026-05-05' }); // workingDays.ts, holidays of another country not known
   });
+  it('a weekday counted from a day (sixty letters, 29 Dec 2026)', () => {
+    const days: Array<[string, string]> = [['the first Friday after 2026-11-24', '2026-11-27'], ['Friday after 2026-11-27', '2026-12-04'], ['the Friday after next from 2026-11-17', '2026-11-27'], ['Friday after next', '2026-10-30'], ['Monday before Christmas', '2026-12-21'],
+      ['second Monday before 2026-11-24', '2026-11-16'], ['Friday before 2026-11-27', '2026-11-20'], ['third Tuesday after 1 November 2026', '2026-11-17'], ['two Fridays after 2026-11-02', '2026-11-13'], ['2 Mondays before 2026-11-24', '2026-11-16']];
+    for (const [e, date] of days) expect(ok(e).date, e).toBe(date);
+    for (const e of ['Friday after next week', 'Friday after lunch', 'Friday after 2026-02-30']) expect(resolveTimeExpression(e, MON, LA), e).toHaveProperty('error');
+  });
   it('calendar weeks as in Germany', () => {
     for (const [d, w] of [['2026-03-03', 10], ['2026-03-24', 13], ['2026-01-01', 1], ['2027-01-01', 53], ['2027-01-04', 1], ['2024-12-30', 1], ['2026-12-31', 53]] as const) expect(calendarWeek(d), d).toBe(w);
   });
