@@ -192,6 +192,46 @@ async function settled(run: RuntimeExecutor, requestId: string): Promise<void> {
   throw new Error('the job did not settle');
 }
 
+describe('a long piece of making is looked at once by fresh eyes', () => {
+  /** Makes a small program in `calls` steps; the second round finds what is wrong with it. */
+  const maker = (calls: number, names = ['index.js', 'sum.js', 'notes.md'], second?: (step: number) => ScriptedReply) => { let step = 0; let later = 0; const told: string[] = [];
+    script = (call) => {
+      const user = userTextOf(call);
+      if (/A FRESH LOOK|fresh look at it/.test(user)) { later += 1; told.push(user); return second?.(later) ?? (later === 1 ? write(names[1], '// repaired: the postage is in the sum\n') : { text: 'The sum had left out the postage; it is repaired. Everything else is right.' }); }
+      step += 1; if (step <= names.length) return write(names[step - 1], `// ${names[step - 1]}\n`);
+      return step < calls ? calc(step) : { text: 'The program is finished.' };
+    }; return told; };
+  const ORDER = 'Make me a small program that adds up my bills, in the files index.js and sum.js, with notes.md that tells how to use it.';
+
+  it('once, told what to look for, and its answer stands last without a report under it', async () => {
+    auto(); const told = maker(45); const job = submit(ORDER); await executor.execute(job.attemptId);
+    expect(roundsOf(job.requestId).map((r) => r.status)).toEqual(['completed', 'completed']);
+    expect(fs.readFileSync(path.join(ws, 'sum.js'), 'utf8')).toContain('repaired');
+    expect(told[0]).toMatch(/do not believe the maker/); expect(told[0]).toContain('sum.js'); expect(told[0]).toContain('adds up my bills'); expect(told[0]).not.toContain('HANDOVER');
+    const chat = chatOf(job.conversationId); expect(chat[0]).toContain('The program is finished.'); expect(chat[1]).toMatch(/^That is the finished work; you can use it already\./); expect(chat[chat.length - 1]).toContain('left out the postage'); expect(chat.join('\n')).not.toContain('**Job report**');
+    expect(eventsOf(job.attemptId, JOB_CONTINUED_EVENT)[0]).toMatchObject({ look: true, round: 2 }); expect(jobEnd(job.requestId)).toHaveLength(1);
+    const before = tableCounts(); for (let i = 0; i < 300; i += 1) { expect(executor.keepGoingTick()).toEqual([]); for (const r of roundsOf(job.requestId)) { expect(nextRound(db, r.id)).toBeUndefined(); expect(closeJob(db, r.id)).toBeNull(); } } expect(tableCounts()).toBe(before);
+  }, 240_000);
+
+  it('not after a short one, not when it was to be quick, not for texts only, and not after a new message', async () => {
+    auto();
+    for (const [calls, names, ask] of [[12, undefined, ORDER], [45, undefined, `Quickly: ${ORDER}`], [45, ['a.md', 'b.md', 'c.txt'], 'Write three short texts about my shop into a.md, b.md and c.txt.']] as Array<[number, string[] | undefined, string]>) {
+      maker(calls, names); const job = submit(ask); await executor.execute(job.attemptId); expect(roundsOf(job.requestId), ask).toHaveLength(1); expect(jobEnd(job.requestId)).toEqual([]);
+    }
+    let conversationId = ''; maker(45); const inner = script; let n = 0; script = (call) => { n += 1; if (n === 30) submit('And what is the capital of France?', { conversationId }); return inner(call); };
+    const job = submit(ORDER); conversationId = job.conversationId; await executor.execute(job.attemptId); expect(roundsOf(job.requestId)).toHaveLength(1);
+  }, 240_000);
+
+  it('cut off by a restart it goes on as a look, and there is no second one', async () => {
+    auto(); let cut = false;
+    const told = maker(45, undefined, (later) => { if (!cut) { cut = true; executor.beginShutdown(); void drainAndSettle({ db, executor, graceMs: 0, unwindMs: 4_000, capabilityInFlight: () => false, gmailInFlight: () => 0 }).finally(() => setQuiescing(false)); return write('sum.js', '// repaired: the postage is in the sum\n'); } return later < 3 ? calc(900 + later) : { text: 'Looked at again: the postage is in the sum now.' }; });
+    const job = submit(ORDER); await executor.execute(job.attemptId); for (let i = 0; i < 100 && executor.activeCount() > 0; i += 1) await new Promise((r) => setTimeout(r, 50)); setQuiescing(false);
+    const run = freshExecutor(); run.keepGoingTick(); await settled(run, job.requestId);
+    const rounds = roundsOf(job.requestId); expect(rounds.map((r) => r.status)).toEqual(['completed', 'failed', 'completed']); expect(told[told.length - 1]).toContain('THE WORK ITSELF IS FINISHED');
+    expect(rounds.filter((r) => eventsOf(r.id, JOB_CONTINUED_EVENT)[0]?.look)).toHaveLength(1);
+  }, 240_000);
+});
+
 describe('the job stops when it should', () => {
   it('outside an Auto folder everything is as before: one turn, "say continue", no job record', async () => {
     let n = 0;

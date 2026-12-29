@@ -395,6 +395,26 @@ export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions)
   return clampTo(lines.join('\n\n'), HANDOVER_MAX_CHARS - last.length) + last;
 }
 
+/**
+ * What the last round of a long piece of making is told: the maker has gone, and the one who ordered it looks. A website of 82 steps was called
+ * finished with a wrong sum on its last page. Asked to look as a strict guest, the same model named twelve faults and repaired eleven; what it did
+ * not find were a claim nobody had made ("everything is halal") and what only a picture shows (test copy, 29 Dec 2026).
+ */
+export function renderFreshLook(f: HandoverFacts): string {
+  const files = f.files.filter((x) => x.onDisk);
+  return clampTo(`A FRESH LOOK (from Pandesh Core, not from the user). The work for the request below was made in ${f.toolCalls} steps, and its maker says that it is finished. You did not make it. You are the strict person who ordered it: do not believe the maker, and do not start anew.
+
+1. Take the request apart, sentence by sentence, and look for each whether it is really so. Use the thing as its user would and do not only read its code: run the program; open the page at the width of a phone and of a desk and look at the picture; go every way through to its last step, once with right and once with wrong entries. Compare every sum and every number wherever it stands again.
+2. Go through every statement the work makes to its reader: a name, a price, a date, a promise, a word about quality, contents or people. Who said so? What stands in no file of the person and in no word of the request was invented: take it out, or mark it as missing. Text in the wrong language and remarks meant for the maker go too.
+3. Look at it with eyes: what covers something else, is crooked, cut off, hard to read, empty or dull?
+4. Write your findings down for yourself, the worst first. Then repair them in that order with small changes, and look at each again before you call it repaired. What is good stays as it is.
+
+Your last answer takes the place of the maker's: what there is now, what you found and repaired, what you could not look at, and what the person still has to give. If you found nothing, say what you looked at.
+
+MADE (by Core's own record):
+${files.slice(0, 40).map((x) => `- ${fileLine(x, f.folder)}`).join('\n')}${files.length > 40 ? `\n- and ${files.length - 40} more` : ''}${f.changes.length ? `\n\n${clampTo(changesForModel(f.changes), 1_500)}` : ''}${f.decisions.length ? `\n\nDECISIONS AND LIMITS OF THE PERSON:\n- ${decisionLines(f.decisions).join('\n- ')}` : ''}`, HANDOVER_MAX_CHARS);
+}
+
 export function durationWords(ms: number): string {
   const minutes = Math.max(0, Math.round(ms / 60_000));
   if (minutes < 1) return 'under a minute';
