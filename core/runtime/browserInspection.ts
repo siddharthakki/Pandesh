@@ -15,6 +15,7 @@ import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { WebSocket } from 'ws';
+import { servedFrom } from './pageParts';
 import { recoverRepositoryPath } from './repositoryPathRecovery';
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { resolveBrowserTargetUrl } from './browserHostPolicy';
@@ -635,9 +636,11 @@ export async function withInspectedPage<T>(
   }
 
   // A live page needs no workspace file server; a workspace file does.
-  const server = request.absoluteUrl ? null : await startWorkspaceFileServer(request.workspaceRoot);
+  const file = path.resolve(request.workspaceRoot, request.relativePath.replace(/^[\\/]+/, '').split(/[?#]/)[0]); let text = ''; if (!request.absoluteUrl) try { text = fs.readFileSync(file, 'utf8'); } catch { /* the server answers for it */ }
+  const served = servedFrom(path.resolve(request.workspaceRoot), file, text); const within = path.relative(served, path.resolve(request.workspaceRoot)) === '' ? request.relativePath : path.relative(served, file).replace(/\\/g, '/');
+  const server = request.absoluteUrl ? null : await startWorkspaceFileServer(served);
   const pageUrl = request.absoluteUrl
-    ?? new URL(request.relativePath.replace(/^\/+/, ''), server!.url).toString();
+    ?? new URL(within.replace(/^\/+/, ''), server!.url).toString();
   let debugPort = await freePort();
   let profileDir = createBrowserProfileDir();
   const launch = () => spawn(request.browserBin, [

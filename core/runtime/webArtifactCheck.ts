@@ -67,6 +67,8 @@ export interface WebArtifactReport {
   loadErrors: string[];
   /** Requests to other hosts that were blocked. */
   externalBlocked: string[];
+  /** Addresses of the program behind the page that it asked for; no such program runs where Pandesh looks. */
+  asksServer?: string[];
   /** Controls that did nothing observable when clicked. */
   deadControls: string[];
   /** Controls that did nothing, but whose name says that may be right on a fresh page (reset, clear, stop, ...). */
@@ -467,7 +469,7 @@ export async function checkWebArtifact(input: {
   const screenshotName = `build-check-${path.basename(relativePath).replace(/[^\w.-]/g, '_')}-${Date.now()}.png`;
 
   const loadErrors: string[] = [];
-  const externalBlocked: string[] = [];
+  const externalBlocked: string[] = []; const asksServer: string[] = [];
   // Which part of the check an error came from, so the model knows where to look.
   let phase = 'while loading';
   const note = (list: string[], s: string) => { const t = s.replace(/\s+/g, ' ').trim().slice(0, 240); if (t && !list.includes(t) && list.length < 20) list.push(t); };
@@ -605,7 +607,7 @@ export async function checkWebArtifact(input: {
       file: relativePath,
       passed,
       loadErrors,
-      externalBlocked,
+      externalBlocked, ...(asksServer.length ? { asksServer } : {}),
       deadControls,
       quietControls,
       controlsTried: order.length,
@@ -639,6 +641,8 @@ export async function checkWebArtifact(input: {
     cdp.on('Network.responseReceived', (p, sid) => {
       if (sid !== sessionId) return;
       const r = p.response as { url?: string; status?: number } | undefined;
+      // A question to the program behind the page ("/api/session"): that program does not run here, and its answer is no file that is missing.
+      if (r && Number(r.status) >= 400 && /^(?:Fetch|XHR|EventSource)$/.test(String(p.type)) && !/\.\w{1,8}(?:[?#]|$)/.test(String(r.url))) { note(asksServer, String(r.url).replace(/^https?:\/\/127\.0\.0\.1:\d+/, '').split('?')[0]); return; }
       if (r && Number(r.status) >= 400 && !/favicon\.ico$/i.test(String(r.url))) note(loadErrors, `missing file: ${String(r.url).replace(/^https?:\/\/127\.0\.0\.1:\d+\//, '')} (HTTP ${r.status})`);
     });
     cdp.on('Fetch.requestPaused', (p, sid) => {
@@ -722,6 +726,7 @@ export function formatWebArtifactReport(r: WebArtifactReport): string {
   if (r.keyboard === 'no_reaction' && r.reaction !== 'none') lines.push('- Warning — the page listens for keys, but arrows/space/Enter changed nothing.');
   if (r.keyboard === 'reacts') lines.push('- Keyboard input changes the page.');
   if (r.keyboard === 'animates') lines.push('- The page animates on its own (keyboard not judged). When you say it is done, Pandesh looks at it at many moments from start to end and tells you what is not right: no need to look scene by scene.');
+  if (r.asksServer?.length) lines.push(`- It asks the program behind it (${r.asksServer.slice(0, 4).join(', ')}), and that program does not run here: what depends on its answers was not tried. Start it (run_checks) and look at its address to try that.`);
   if (r.externalBlocked.length) lines.push(`- Blocked requests to other sites (the page must work without them): ${r.externalBlocked.slice(0, 5).join(', ')}`);
   if (r.stubSigns.length) lines.push(`- Warning — stand-in signs in the code (prove the feature works with a check): ${r.stubSigns.join('; ')}`);
   for (const c of r.checks) lines.push(`- Check "${c.name}": ${c.passed ? 'passed' : `FAILED — ${c.detail}`}`);

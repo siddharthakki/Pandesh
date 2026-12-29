@@ -1,7 +1,7 @@
 /** What a job tried out and took away again is no open point in its report (Pandesh's own job on its code, 29 December 2026). */
 import { afterEach, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
-import { collectHandover, renderJobReport } from '../runtime/jobHandover';
+import { collectHandover, looksOnly, renderJobReport } from '../runtime/jobHandover';
 import { goesOnAsServer } from '../runtime/longCommand';
 import { createPiHarness, type PiHarness } from './support/piHarness';
 
@@ -22,3 +22,7 @@ it('a trial server that went on, was stopped and deleted: neither a failing chec
   expect(facts.actions.map((a) => a.what).join()).toBe('delete_file old.txt'); expect(facts.files.map((f) => f.path).join()).toContain('page.html'); expect(report).not.toMatch(/preview\.cjs — |check failing now|missing on disk/);
 }, 90_000);
 it('a test that goes on is still open', () => { expect(goesOnAsServer('node server.js', 'STILL RUNNING after 3 s')).toBe(true); expect(goesOnAsServer('npm test', 'STILL RUNNING after 3 s')).toBe(false); expect(goesOnAsServer('node server.js', 'Error')).toBe(false); });
+it('a command that only looks is no check', () => {
+  for (const c of ['git status --porcelain && echo ---- && git diff --stat HEAD -- a.ts', 'git log -3', 'dir']) expect(looksOnly(c, 'C:/work'), c).toBe(true);
+  for (const c of ['npm test', 'git status && npm test', 'node check.js', '', 'echo x > a.txt']) expect(looksOnly(c, 'C:/work'), c).toBe(false);
+});

@@ -341,3 +341,123 @@ describe('the phone app renders artifacts from this server only (lib.js markdown
     expect(app).toMatch(/'aria-label': 'Download '/);
   });
 });
+
+describe('the phone\'s receipt of file changes, and undo', () => {
+  /**
+   * The contract these tests pin :
+   * - GET /api/receipts (paired session only) → { receipts: [{ attemptId, messageId, files: [{ name, change, undoId }] }] },
+   *   scoped to the conversation the PC is showing (snapshot selectedConversationId/activeConversationId).
+   *   `name` is the file's own name, never a path; `change` is 'created' | 'changed' | 'moved';
+   *   `undoId` is null when the PC cannot undo that file.
+   * - POST /api/undo { attemptId, undoId } (paired session only) → the PC's own { ok, message } verbatim,
+   *   so the page can show the result or the refusal where the Undo was tapped. 400 when undoId is missing.
+   * - A core that cannot answer receipt queries degrades to an empty list, never a 5xx.
+   */
+  const withPaths = (attemptId: string) => ({
+    attemptId,
+    messageId: 'a1',
+    evidence: {
+      filesCreated: ['C:\\Projects\\example-app\\src\\notes.txt'],
+      filesModified: ['C:\\Projects\\example-app\\core\\runtime\\fileCommit.ts'],
+      filesMoved: [{ from: 'C:\\Projects\\example-app\\old.txt', to: 'C:\\Projects\\example-app\\docs\\old.txt' }],
+      undo: [{ id: 'u-1', path: 'C:\\Projects\\example-app\\src\\notes.txt' }],
+    },
+  });
+
+  it('only a paired phone receives receipt data', async () => {
+    const household = vi.fn(async () => ({ receipts: [withPaths('att-1')] }));
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    const anonReceipts = await fetch(`${base}/api/receipts`);
+    expect(anonReceipts.status).toBe(401);
+    expect(await anonReceipts.text()).not.toContain('notes.txt');
+    const anonUndo = await fetch(`${base}/api/undo`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ attemptId: 'att-1', undoId: 'u-1' }),
+    });
+    expect(anonUndo.status).toBe(401);
+    expect(household).not.toHaveBeenCalled();
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const res = await fetch(`${base}/api/receipts`, { headers: { Cookie: cookie } });
+    expect(res.status).toBe(200);
+    const body = await res.json() as any;
+    expect(body.receipts[0].files.some((f: any) => f.name === 'notes.txt')).toBe(true);
+  });
+
+  it('receipt data follows the conversation the PC is showing', async () => {
+    const session = mockSession();
+    let snap: any = { ...session.snapshot(), selectedConversationId: 'conv-1', activeConversationId: 'conv-1' };
+    session.snapshot = vi.fn(() => snap);
+    const household = vi.fn(async (action: string, args: any) =>
+      action === 'receiptList' ? { receipts: [withPaths(`att-${String(args?.id ?? '')}`)] } : {});
+    const { server: mobile, base } = await server({ session: { ...session, household } });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const get = async () => (await (await fetch(`${base}/api/receipts`, { headers: { Cookie: cookie } })).json()) as any;
+    let body = await get();
+    expect(body.receipts[0].attemptId).toBe('att-conv-1');
+    expect(JSON.stringify(household.mock.calls.at(-1))).toContain('conv-1');
+    snap = { ...snap, selectedConversationId: 'conv-2', activeConversationId: 'conv-2' };
+    body = await get();
+    expect(body.receipts[0].attemptId).toBe('att-conv-2');
+    expect(JSON.stringify(household.mock.calls.at(-1))).toContain('conv-2');
+  });
+
+  it('sends file names, not full paths, with a plain change type and the undo id', async () => {
+    const household = vi.fn(async () => ({ receipts: [withPaths('att-1')] }));
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const body = (await (await fetch(`${base}/api/receipts`, { headers: { Cookie: cookie } })).json()) as any;
+    const files = body.receipts[0].files as Array<{ name: string; change: string; undoId: string | null }>;
+    expect(files.map((f) => f.name).sort()).toEqual(['fileCommit.ts', 'notes.txt', 'old.txt']);
+    expect(files.find((f) => f.name === 'notes.txt')).toMatchObject({ change: 'created', undoId: 'u-1' });
+    expect(files.find((f) => f.name === 'fileCommit.ts')).toMatchObject({ change: 'changed', undoId: null });
+    expect(files.find((f) => f.name === 'old.txt')).toMatchObject({ change: 'moved', undoId: null });
+    const text = JSON.stringify(body);
+    expect(text).not.toContain('C:\\');
+    expect(text).not.toContain('example-app');
+  });
+
+  it('undo runs on the PC, needs an undoId, and its own words come back', async () => {
+    const household = vi.fn(async (action: string, args: any) => {
+      if (action !== 'receiptUndo') { const r = withPaths('att-1'); r.evidence.undo.push({ id: 'gone', path: 'C:\\Projects\\example-app\\gone.txt' }); return { receipts: args.id === 'conv-1' ? [r] : [] }; }
+      return args.undoId === 'gone'
+        ? { ok: false, message: 'NOT UNDONE: there is no such change in that turn. Nothing was changed.' }
+        : { ok: true, message: 'notes.txt: put back. Nothing else changed.' };
+    });
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const post = (body: unknown) =>
+      fetch(`${base}/api/undo`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body) });
+    expect((await post({ attemptId: 'att-1' })).status).toBe(400);
+    expect(household).not.toHaveBeenCalledWith('receiptUndo', expect.anything());
+    const ok = (await (await post({ attemptId: 'att-1', undoId: 'u-1' })).json()) as any;
+    expect(ok).toEqual({ ok: true, message: 'notes.txt: put back. Nothing else changed.' });
+    expect(household).toHaveBeenCalledWith('receiptUndo', expect.objectContaining({ id: 'att-1', undoId: 'u-1' }));
+    const bad = (await (await post({ attemptId: 'att-1', undoId: 'gone' })).json()) as any;
+    expect(bad.ok).toBe(false);
+    expect(bad.message).toContain('NOT UNDONE');
+    // A change of another conversation, or one the PC does not offer, is not touched, whatever ids come in.
+    const before = household.mock.calls.filter((c) => c[0] === 'receiptUndo').length;
+    for (const other of [{ attemptId: 'att-of-another-chat', undoId: 'u-1' }, { attemptId: 'att-1', undoId: 'u-of-another-chat' }]) expect(await (await post(other)).json()).toMatchObject({ ok: false, message: expect.stringContaining('Nothing was changed') });
+    expect(household.mock.calls.filter((c) => c[0] === 'receiptUndo')).toHaveLength(before);
+  });
+
+  it('a core that cannot answer receipt queries leaves the phone an empty list, not an error (new page, older PC)', async () => {
+    const household = vi.fn(async () => { throw new Error('receipts are not available on this build'); });
+    const { server: mobile, base } = await server({ session: { ...mockSession(), household } });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const res = await fetch(`${base}/api/receipts`, { headers: { Cookie: cookie } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ receipts: [] });
+  });
+
+  it('older page endpoints keep their exact shape beside the new ones (older page, newer PC)', async () => {
+    const { server: mobile, base } = await server();
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const state = (await (await fetch(`${base}/api/state`, { headers: { Cookie: cookie } })).json()) as any;
+    expect(state).toMatchObject({ coreState: 'connected', model: 'gemma4:12b', workspace: 'example-app', running: false, decision: null });
+    const messages = (await (await fetch(`${base}/api/messages`, { headers: { Cookie: cookie } })).json()) as any;
+    expect(Object.keys(messages).sort()).toEqual(['conversationId', 'messages']);
+    expect(messages.conversationId).toBe('conv-1');
+  });
+});

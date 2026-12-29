@@ -13,6 +13,7 @@ import { mayTakeBack, type RequestChange } from '../domain/requestChanges';
 import { deliverableLedger, fileNamesIn, namedOutputFiles, missingTaskDates, missingTaskDependency, missingTaskPriorities, type LedgerResult } from './deliverableLedger';
 import { findLeftovers, replacedValues, type Leftover } from './folderLook';
 import { operatorSavePaths } from './operatorCapability';
+import { leadsTo } from './pageParts';
 import { predecessorChain } from './replayGuard';
 import { extractToolResultText } from './replyReading';
 import { isConsequentialTool } from './turnOutcome';
@@ -171,9 +172,12 @@ export function pagesOf(changed: readonly string[], root: string): string[] {
   if (!parts.length) return [...pages];
   const here = [...snapshotFiles(root).keys()].map((k) => (path.isAbsolute(k) ? k : path.resolve(root, k)));
   const read = (f: string): string => { try { return fs.statSync(f).size <= 500_000 ? fs.readFileSync(f, 'utf8') : ''; } catch { return ''; } };
-  const names = (text: string, list: readonly string[]): boolean => list.some((n) => text.includes(n));
-  const wanted = parts.map((p) => path.basename(p));
-  const through = here.filter((f) => /\.m?js$/i.test(f)).slice(0, 60).filter((f) => names(read(f), wanted)).map((f) => path.basename(f));
-  for (const page of here.filter((f) => /\.html?$/i.test(f)).slice(0, 60)) if (pages.size < 4 && names(read(page), [...wanted, ...through])) pages.add(page);
+  const wanted = parts.map((p) => path.resolve(p));
+  const scripts = here.filter((f) => /\.m?js$/i.test(f)).slice(0, 60).map((f) => ({ f, text: read(f) }));
+  for (const page of here.filter((f) => /\.html?$/i.test(f)).slice(0, 60)) {
+    if (pages.size >= 4) break;
+    const text = read(page); const dir = path.dirname(page);
+    if (wanted.some((w) => leadsTo(text, page, w)) || scripts.some((s) => leadsTo(text, page, s.f) && wanted.some((w) => leadsTo(s.text, s.f, w, dir)))) pages.add(page);
+  }
   return [...pages];
 }
