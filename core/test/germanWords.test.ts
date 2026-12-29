@@ -38,6 +38,12 @@ describe('the repair', () => {
     expect(r.repaired).toEqual([['financially', 'finanziell'], ['Temperaturnivah', 'Temperatur']]); expect(r.odd).toBe(4);
     expect(r.text).toContain('Das ist finanziell kein Problem. Die Temperatur sunkt langsam, sagt Kunigunde.'); expect(r.text.startsWith(plain.repeat(4))).toBe(true);
   });
+  it('the English lines that stand below a German text stay English', async () => {
+    const german = 'Alles ist repariert und geprüft. Die Auswahl steht jetzt fest unten und ist bei jedem Stand zu sehen, und die Leiste mit den Kategorien ist nur noch eine Zeile hoch. '.repeat(4) + 'Die Temperatur sunkt.';
+    const below = '**Not fully compared:** read only in part: theme.css (21 of 1055 lines).'; let shown = '';
+    const r = await proofGerman({ text: `${german}\n\n${below}`, personWrote: '', unknown: async (t) => { shown += t; return ['sunkt', 'compared', 'only', 'lines'].filter((w) => t.includes(w)); }, ask: async () => '{"sunkt": "sinkt", "compared": "verglichen", "only": "nur", "lines": "Zeilen"}' });
+    expect(r.text).toBe(`${german.replace('sunkt', 'sinkt')}\n\n${below}`); expect(shown).not.toContain('compared');
+  });
   it('asks nothing when all words are known, and changes nothing without a dictionary or a usable answer', async () => {
     const ask = vi.fn(async () => 'hm');
     expect((await proofGerman({ text, personWrote: '', unknown: async () => [], ask })).text).toBe(text); expect((await proofGerman({ text, personWrote: '', unknown: async () => null, ask })).text).toBe(text); expect(ask).not.toHaveBeenCalled();

@@ -18,6 +18,12 @@ export function proseLanguage(text: string): Language | null {
 
 /** The request speaks of a language, of a translation, or of a text for somebody: then the model decides. */
 const LANGUAGE_NAMED = /(?<!\p{L})(?:german|english|deutsch\w*|englisch\w*|french|spanish|language|sprache|bilingual|zweisprachig|translat\w*|übersetz\w*|same (?:text|words)|copy|kopier\w*|abschreib\w*)(?!\p{L})/iu;
+/** Said of the answer itself. In a long order "in German and in English" tells how the thing is to be, not how to speak to the person (29 December 2026). */
+const ANSWER_IN = /(?<!\p{L})(?:answer|reply|respond|report|tell me|explain|talk|speak|antwort\w*|bericht\w*|sag\w* mir|erklär\w*|sprich|schreib\w* mir)(?!\p{L})[^.!?\n]{0,40}?(?<!\p{L})(?:german|english|deutsch|englisch|french|spanish)(?!\p{L})/iu;
+const LONG_ORDER_WORDS = 120;
+const languageOpen = (request: string): boolean => (request.trim().split(/\s+/).length >= LONG_ORDER_WORDS ? ANSWER_IN : LANGUAGE_NAMED).test(request);
+/** More English than German words in it: a line that Core or a program wrote below a German text. */
+export const isEnglishLine = (line: string): boolean => { const en = line.match(EN)?.length ?? 0; return en >= 2 && en > (line.match(DE)?.length ?? 0); };
 const FOR_SOMEBODY = /(?<!\p{L})(?:write|draft|compose|send|prepare|schreib\w*|verfass\w*|entw\w*|formulier\w*|antworte\w*)(?!\p{L})[^.!?\n]{0,40}?(?<!\p{L})(?:repl(?:y|ies)|answers?|letters?|e?-?mails?|messages?|antwort\w*|briefe?|nachricht\w*|bewerbung\w*|cover)(?!\p{L})/iu;
 
 export class FileLanguage {
@@ -71,7 +77,7 @@ const figures = (s: string): string => {
 };
 /** An answer in the other language than the question is written once more in theirs; taken only when every figure and every name in code marks is still in it. */
 export async function inTheirLanguage(ask: (system: string, user: string, maxTokens: number) => Promise<string | null>, request: string, reply: string): Promise<string | null> {
-  if (LANGUAGE_NAMED.test(request) || FOR_SOMEBODY.test(request) || reply.length > 6_000) return null;
+  if (languageOpen(request) || FOR_SOMEBODY.test(request) || reply.length > 6_000) return null;
   const asked = requestLanguage(request); const is = proseLanguage(reply);
   if (!asked || !is || asked === is) return null;
   const said = (await ask(`You translate from ${is} into ${asked}. Every sentence of your output is in ${asked}. Same content, same order, same markdown; file names, paths, code between backticks and numbers stay as they are. Only the translation, no remark.`, `Translate into ${asked}:\n\n${reply}`, 2_500))?.trim().replace(/^translat[^\n:]{0,30}:\s*\n+/i, '');

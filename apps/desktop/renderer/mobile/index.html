@@ -254,6 +254,11 @@
           <p class="muted" id="alerts-text" role="status" aria-live="polite">Checking…</p>
           <button type="button" class="btn block" id="alerts-btn" hidden>Turn on alerts</button>
           <button type="button" class="btn block" id="alerts-test-btn" hidden>Send me a test alert</button>
+          <div id="quiet-box" hidden>
+            <label class="quiet-line"><input type="checkbox" id="quiet-on"> Quiet at night</label>
+            <div class="quiet-line" id="quiet-times" hidden><label>from <input type="time" id="quiet-from" class="pair-input" value="22:00"></label> <label>to <input type="time" id="quiet-to" class="pair-input" value="07:00"></label></div>
+            <p class="muted small" id="quiet-text" role="status" aria-live="polite"></p>
+          </div>
         </section>
         <section class="sheet-section" id="install-section" hidden>
           <h3>Install the app</h3>

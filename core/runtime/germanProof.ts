@@ -3,6 +3,7 @@
  * works offline and needs no download; where the language is not installed the text stays as it is.
  */
 import { spawn } from 'child_process';
+import { isEnglishLine } from './fileLanguage';
 import { isLongGerman, oddWords, oddWordsPrompt, onlyProse, putRight, readPairs } from '../domain/germanWords';
 
 const SCRIPT = String.raw`
@@ -47,13 +48,15 @@ export async function proofGerman(input: {
   const same = (odd = 0): GermanProof => ({ text: input.text, odd, repaired: [] });
   if (!isLongGerman(input.text)) return same();
   const look = input.unknown ?? unknownGermanWords;
-  const odd = oddWords((await look(onlyProse(input.text))) ?? [], input.personWrote);
+  // The English lines below a German report are no German with mistakes: "Not fully verglichen: read nur in Teil" (29 December 2026).
+  const lines = input.text.split('\n'); const german = lines.filter((l) => !isEnglishLine(l)).join('\n');
+  const odd = oddWords((await look(onlyProse(german))) ?? [], input.personWrote);
   if (!odd.length) return same();
-  const pairs = readPairs(await input.ask(oddWordsPrompt(input.text, odd)), odd);
+  const pairs = readPairs(await input.ask(oddWordsPrompt(german, odd)), odd);
   if (!pairs.length) return same(odd.length);
   const stillOdd = await look(pairs.map(([, right]) => right).join('\n'));
   if (!stillOdd) return same(odd.length);
   const bad = new Set(stillOdd);
   const good = pairs.filter(([, right]) => !right.split(' ').some((w) => bad.has(w)) && !bad.has(right));
-  return { text: putRight(input.text, good), odd: odd.length, repaired: good };
+  return { text: lines.map((l) => (isEnglishLine(l) ? l : putRight(l, good))).join('\n'), odd: odd.length, repaired: good };
 }

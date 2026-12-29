@@ -22,6 +22,7 @@ import { applyPlanUpdate, type PlanItem } from './turnPlan';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { isWorkspaceReadCommand } from '../domain/permissionModes';
 import { snapshotFiles } from './delegationVerification';
+import { saysServerRuns } from './longCommand';
 
 /** The most attempts one job chain is followed over (rounds, plus a resume after a restart). */
 export const CHAIN_LIMIT = 64;
@@ -29,6 +30,8 @@ export const CHAIN_LIMIT = 64;
 export const HANDOVER_MAX_CHARS = 6_000;
 
 const CHECK_TOOLS: ReadonlySet<string> = new Set(['run_checks', 'run_command']);
+/** A line of code or a request tried out on the spot: when it fails, a try failed and no check of the work. */
+const TRIED_OUT = /^\s*(?:py(?:thon[\w.]*)?\s+-c|node\s+(?:-e|-p|--eval|--print)|(?:powershell|pwsh)(?:\.exe)?\b.*?\s-c(?:ommand)?|curl(?:\.exe)?)\s/i;
 const NOT_DONE_AGAIN = /^(?:Already in place|ALREADY DONE|NOT DONE|Not run)\b/;
 
 export interface HandoverFile { path: string; state: 'created' | 'modified'; onDisk: boolean; bytes: number | null; writes: number }
@@ -189,8 +192,9 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
       if (PLAN_RECORD_TOOL_NAMES.includes(e.toolName)) continue; // the model's own notes: neither work done nor something that failed
       steps.push(`${callInShort(e)} → ${ok ? 'ok' : e.status === 'succeeded' ? 'not run' : e.status}`);
       // A command that lists or shows files checks nothing: when it fails, no check fails.
-      const command = (e.args as { command?: unknown } | null)?.command; const shows = CHECK_TOOLS.has(e.toolName) && typeof command === 'string' && Boolean(folder) && isWorkspaceReadCommand(command, folder!);
+      const command = (e.args as { command?: unknown } | null)?.command; const shows = CHECK_TOOLS.has(e.toolName) && typeof command === 'string' && (TRIED_OUT.test(command) || (Boolean(folder) && isWorkspaceReadCommand(command, folder!)));
       if (CHECK_TOOLS.has(e.toolName) && (ok || !shows)) {
+        if (saysServerRuns(String(e.resultText ?? ''))) { checks.delete(signature); failures.delete(signature); continue; } // up, and no check of anything
         if (nothingHappened(e)) continue; // held back by Core or the person: the last real result stands
         failures.delete(signature);
         checks.set(signature, { what: callInShort(e), passed: ok, why: ok ? '' : whyItFailed(String(e.resultText ?? '')), at: toolCalls });

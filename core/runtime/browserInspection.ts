@@ -434,7 +434,13 @@ export async function applyStep(cdp: CdpSession, sessionId: string, step: Browse
       const el = kdkFindByLocator(${JSON.stringify(locator)});
       if (!el) throw new Error(${JSON.stringify(missing)});
       el.focus();
-      el.value = ${JSON.stringify(step.value ?? '')};
+      // As typing does it, through the field's own setter: React and others watch "value" on the element itself, take a value set there
+      // for known and never hear of it (100 page checks of one website job went into that, 29 Dec 2026).
+      const text = ${JSON.stringify(step.value ?? '')};
+      const kind = [HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement].find(function (k) { return el instanceof k; });
+      if (kind) Object.getOwnPropertyDescriptor(kind.prototype, 'value').set.call(el, text);
+      else if (el.isContentEditable) el.textContent = text;
+      else el.value = text;
       el.dispatchEvent(new Event('input', { bubbles: true }));
       el.dispatchEvent(new Event('change', { bubbles: true }));
       return true;

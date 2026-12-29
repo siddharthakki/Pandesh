@@ -67,6 +67,8 @@ export function keepRunning(conversationId: string, process_: RunningProcess, la
 export function alreadyRunning(conversationId: string, command: string, cwd: string): string | null {
   const same = (c: string, d: string) => `${c.replace(/\s+/g, ' ').trim()}\n${path.resolve(d).toLowerCase()}`;
   const e = live(conversationId).find((x) => same(x.process.command, x.process.cwd) === same(command, cwd));
+  const at = e ? serverAddress(e.process.command, e.process.output()) : null;
+  if (e && at) return `SERVER RUNNING as ${e.id}, for ${lasted(Date.now() - e.process.startedAt)} already, at ${at}: a second copy was not started and is not needed. After a new build it shows the new files if it serves the build folder; otherwise end it with command_stop {"id":"${e.id}"} and start it again.`;
   return e ? `Not run: this command is already running as ${e.id}, for ${lasted(Date.now() - e.process.startedAt)} now; a second copy was not started. Look at it with command_status {"id":"${e.id}"}, or end it with command_stop {"id":"${e.id}"} before you start it again.` : null;
 }
 
@@ -91,6 +93,23 @@ export async function stopRunningCommands(): Promise<number> {
   const running = live();
   await Promise.all(running.map((e) => { e.stoppedBy ??= 'Pandesh was closed'; return e.process.stop().catch(() => undefined); }));
   return running.length;
+}
+
+/** A result that says a server runs: no failure, and no check that passed either. */
+export const saysServerRuns = (text: string): boolean => /^SERVER RUNNING\b/.test(text);
+const NO_SERVER = /\b(?:tests?|specs?|vitest|jest|playwright|cypress|e2e|build|lint|tsc|check|install)\b/i;
+/** The address at which a started server says it can be reached, or null: also when the command is a test or a build, which ends by itself. */
+export function serverAddress(command: string, output: string): string | null {
+  if (NO_SERVER.test(command)) return null;
+  // eslint-disable-next-line no-control-regex
+  const plain = output.replace(/\u001b\[[0-9;]*m/g, '');
+  const m = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|\[::1?\]|0\.0\.0\.0)(?::\d{2,5})?(?:\/[^\s'")]*)?/i.exec(plain) ?? /\bServing HTTP on \S+ port (\d{2,5})\b/i.exec(plain);
+  return m ? (m[1] ? `http://127.0.0.1:${m[1]}/` : m[0].replace(/0\.0\.0\.0|\[::\]/, '127.0.0.1')) : null;
+}
+/** What is said of a server that is up. */
+export function serverRunsText(id: string, address: string, o: { maxSeconds: number }): string {
+  return `SERVER RUNNING as ${id}: it says that it can be reached at ${address}. It stays up while you go on (at most ${lasted(Math.min(LAST_LIMIT_MS, o.maxSeconds * 1000))} in all); do not start it again. `
+    + `This tells nothing about whether the pages are right: open them. Its output: command_status {"id":"${id}"}. End it when you no longer need it: command_stop {"id":"${id}"}. What it has printed so far:`;
 }
 
 const SERVER_NOTE = 'A server or a watcher never ends by itself, whatever time it gets.';

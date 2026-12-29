@@ -578,7 +578,7 @@ export function repeatedCommandRefusal(db: CoreDatabase, attemptId: string, args
     `SELECT ti.id, ti.attemptId, ti.argsSummary, ti.status, ti.startedAt, ti.endedAt, tj.resultText AS result FROM tool_invocations ti LEFT JOIN tool_execution_journal tj ON tj.invocationId = ti.id
       WHERE ti.attemptId IN (${chain.map(() => '?').join(',')}) AND ti.toolName IN ('run_checks','run_command') AND ti.status IN ('succeeded','pending','running','outcome_unknown') ORDER BY ti.startedAt DESC`, chain)
     .filter((r) => { try { const ran = JSON.parse(r.argsSummary); return line(ran) === command && where(ran) === where(args); } catch { return false; } })
-    .filter((r) => !(r.attemptId === attemptId && r.status !== 'succeeded') && !REFUSED_PATTERN.test(String(r.result ?? '').split('\n')[0]) && !/^(?:ALREADY DONE|NOT DONE|Not run)\b/.test(String(r.result ?? '')));
+    .filter((r) => !(r.attemptId === attemptId && r.status !== 'succeeded') && !REFUSED_PATTERN.test(String(r.result ?? '').split('\n')[0]) && !/^(?:ALREADY DONE|NOT DONE|Not run|SERVER RUNNING)\b/.test(String(r.result ?? ''))); // a server of an earlier round may be gone by now
   const open = runs.filter((r) => r.status !== 'succeeded' && !repeatAllowed(db, r.id));
   if (open.length) {
     // Held inside the folder and off the network, a second run touches nothing outside: it may run again, but not for ever.

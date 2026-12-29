@@ -141,6 +141,23 @@ describe('through the real turn', () => {
     expect(t.calls[1].tools).toEqual(expect.arrayContaining(['command_status', 'command_stop']));
   }, 60_000);
 
+  it('a server that says where it is counts as up at once: no failure, no second one, and no check that passed', async () => {
+    fs.writeFileSync(path.join(ws, 'site.js'), "const fs = require('fs'); fs.appendFileSync('pids.txt', process.pid + '\\n'); console.log('  \\u001b[32mLocal\\u001b[39m:   \\u001b[36mhttp://localhost:\\u001b[1m4173\\u001b[22m/\\u001b[39m'); setTimeout(() => {}, 60_000);");
+    const run = { name: 'run_checks', args: { command: 'node site.js', timeoutSeconds: 50 } }; let id = '';
+    plan = [run, (r) => { id = idIn(r); return run; }, () => ({ name: 'command_stop', args: { id } }), run];
+    const from = Date.now(); const t = await turn('Run the command node site.js in the terminal'); const [first, second, , again] = t.results;
+    expect(Date.now() - from).toBeLessThan(40_000); // not the 50 seconds of the command
+    expect(first).toMatch(/^"?SERVER RUNNING as cmd_/); expect(first).toContain('http://localhost:4173/'); expect(first).not.toMatch(/fail/i);
+    expect(second).toMatch(/^"?SERVER RUNNING as cmd_.*not started/); expect(second).toContain(id); expect(again).toMatch(/^"?SERVER RUNNING as cmd_/); expect(idIn(again)).not.toBe(id); expect(pids()).toHaveLength(2);
+    const facts = db.all<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE eventType = 'final_verification_recorded'").map((r) => r.metadata).join(); expect(facts).toContain('"passed":true'); expect(facts).not.toMatch(/could not do it/);
+  }, 90_000);
+
+  it('the address of a server is read from what it printed, and not for a test or a build', () => {
+    const at = longCommand.serverAddress;
+    expect(at('npx vite preview', '  Local:   http://localhost:4173/')).toBe('http://localhost:4173/'); expect(at('python -m http.server 8000', 'Serving HTTP on :: port 8000 (http://[::]:8000/) ...')).toMatch(/^http:\/\/127\.0\.0\.1:8000\/?$/);
+    expect(at('node server.js', 'Listening on http://0.0.0.0:3000')).toBe('http://127.0.0.1:3000'); expect(at('npx playwright test', 'http://localhost:4173/')).toBeNull(); expect(at('npm run build', 'http://localhost:4173/')).toBeNull(); expect(at('node a.js', 'see https://example.com/')).toBeNull();
+  });
+
   it('a build that needs longer ends in the background, and its end is seen; the next message knows what still runs', async () => {
     plan = [{ name: 'run_checks', args: { command: 'node build.js', timeoutSeconds: SLOW } }, (r) => ({ name: 'command_status', args: { id: idIn(r), waitSeconds: 30 } })];
     const t = await turn('Run the command node build.js in the terminal');

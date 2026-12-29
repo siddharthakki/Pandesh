@@ -267,11 +267,18 @@ const nameOf = (call: TurnToolCall | undefined): string => {
   return String(NAMES_IT.map((k) => a[k]).find((v) => typeof v === 'string' && v.trim()) ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 };
 
+/** Most lines that the first change wanted to put in came with the second. */
+function sameChange(first: TurnToolCall, second: TurnToolCall): boolean {
+  const lines = (c: TurnToolCall) => String((c.args as { replace?: unknown } | undefined)?.replace ?? '').split('\n').map((l) => l.trim()).filter((l) => l.length > 3);
+  const wanted = lines(first); const came = new Set(lines(second));
+  return wanted.length > 0 && wanted.filter((l) => came.has(l)).length >= wanted.length * 0.6;
+}
 /**
  * The END state decides: a step that was refused or failed is made good when a later call brought about the same thing and that call's own
  * read-back proves it. For a file: the same file is there now, whichever tool made it. For anything else: the same tool, for the thing of the
  * same name, and it is what was asked. No list of tool names, so a new tool that checks itself counts from its first day. A "no" from the
- * person is never made good, and neither is sending or printing a file by making it, nor one failed change to a file by another change.
+ * person is never made good, and neither is sending or printing a file by making it, nor one failed change to a file by another change
+ * (the same change that went in at the second try is no other one).
  */
 export function madeGoodLater(calls: readonly TurnToolCall[], at: number): boolean {
   const call = calls[at];
@@ -284,6 +291,10 @@ export function madeGoodLater(calls: readonly TurnToolCall[], at: number): boole
   if (wanted && call.tool === 'write_file' && has(call, 'find') && /edit_anchor_not_found/.test(resultText(call.result))
     && calls.slice(0, at).some((c) => c.tool === 'write_file' && has(c, 'content') && !has(c, 'find') && destinationOf(c) === wanted && classifyFinishedCall(c.tool, c) === 'performed')
     && later.some((c) => c.tool === 'verify_web_artifact' && path.basename(String((c.args as { path?: unknown } | undefined)?.path ?? '')).toLowerCase() === path.basename(wanted).toLowerCase() && /^PASSED:/.test(resultText(c.result).trim()))) return true;
+  // Held back or sent in a wrong form, so nothing was written; then the same change went into the same file. One such call kept a finished
+  // item of a list open, and with it the item that waited for it (29 December 2026).
+  if (wanted && call.tool === 'write_file' && has(call, 'find') && /^NOT WRITTEN\b/.test(resultText(call.result).trim())
+    && later.some((c) => c.tool === 'write_file' && destinationOf(c) === wanted && classifyFinishedCall(c.tool, c) === 'performed' && (!has(call, 'replace') || sameChange(call, c)))) return true;
   if (wanted && MAKES_A_FILE.test(call.tool)) return later.some((c) => { const f = fileProvenBy(c); return f !== null && destinationOf({ tool: c.tool, args: { path: f } }) === wanted; });
   const name = nameOf(call);
   return !wanted && name !== '' && later.some((c) => {
@@ -524,7 +535,7 @@ function passedCheckAfterChange(
   const writes = performedInv.filter((k) => k.tool === 'write_file');
   if (!writes.length || !writes.every((k) => k.v?.ok === true)) return null;
   const lastWrite = Math.max(...writes.map((k) => k.index));
-  const checks = kinds.filter((k) => k.tool === 'run_checks' && k.call && !/^Not run:/.test(resultText(k.call.result)));
+  const checks = kinds.filter((k) => k.tool === 'run_checks' && k.call && !/^(?:Not run:|SERVER RUNNING\b)/.test(resultText(k.call.result)));
   const last = checks.reduce<(typeof checks)[number] | null>((a, k) => (!a || k.index > a.index ? k : a), null);
   if (!last || last.kind !== 'performed' || last.index <= lastWrite) return null;
   if (!performedInv.every((k) => verifiedInv.includes(k) || k.tool === 'run_checks' || (k.tool === 'write_file' && k.v?.ok === true))) return null;
