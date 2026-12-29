@@ -450,6 +450,29 @@ export function toolCallFailed(afterCtx: { isError?: unknown; result?: { isError
   return afterCtx.isError === true || afterCtx.result?.isError === true;
 }
 
+/**
+ * Ask several Google accounts for their own part at the same time — the fan-out runConnectorTool uses:
+ * every call is sent, then the answers are read in the order of the accounts, so the blocks keep the same
+ * order every time. One account that fails is recorded as that account's own failure and never hurts the
+ * others, which still return their results.
+ */
+export async function briefingAccountParts(
+  googleAccounts: ReadonlyArray<{ accountEmail: string }>,
+  call: (accountEmail: string) => Promise<any>,
+): Promise<NonNullable<ToolExecutionResult['connectorAccounts']>> {
+  const settled = await Promise.allSettled(googleAccounts.map(({ accountEmail }) => call(accountEmail)));
+  const raw: NonNullable<ToolExecutionResult['connectorAccounts']> = [];
+  for (const [index, part] of settled.entries()) {
+    const { accountEmail } = googleAccounts[index];
+    const base = { accountEmail, accountLabel: googleAccountLine(accountEmail) };
+    if (part.status === 'rejected') { raw.push({ ...base, ok: false, reason: 'the call failed' }); continue; }
+    const partText = String(part.value?.content?.[0]?.text ?? '');
+    if (part.value?.isError) { raw.push({ ...base, ok: false, reason: googleFailureReason(partText) }); continue; }
+    try { raw.push({ ...base, ok: true, data: unwrapGoogleAccountText(partText) }); } catch { raw.push({ ...base, ok: false, reason: 'unreadable result' }); }
+  }
+  return raw;
+}
+
 /** Build 326: a consequential call whose start record could not be written is refused (it would run with no journal row,
  * invisible to the replay guard and the receipt). Read-only tools keep running unrecorded. Null = go ahead. */
 export function journalStartRefusal(toolName: string, recorded: boolean): string | null {
@@ -2737,17 +2760,11 @@ export class PiAgentEngine implements EngineAdapter {
       const defined = ctx.connectors?.definitions.some((d) => d.name === toolName && d.tier === 'read');
       if (!defined) return { ok: false, reason: 'not connected in this run' };
       // Several Google accounts: the model-facing text is one "Google account: <label>" block per account, not JSON.
-      // Ask each account on its own (one block each, its own success or failure), then merge like the scheduled brief does.
+      // The accounts are asked at the same time (one block each, its own success or failure), the answers are read
+      // in the order of the accounts, then merged like the scheduled brief does.
       const googleAccounts = listGoogleAccounts();
       if (GOOGLE_FAN_OUT_TOOLS.has(toolName) && googleAccounts.length > 1) {
-        const raw: NonNullable<ToolExecutionResult['connectorAccounts']> = [];
-        for (const { accountEmail } of googleAccounts) {
-          const part: any = await runConnectorTool(toolName, { ...args, account: accountEmail });
-          const partText = String(part?.content?.[0]?.text ?? '');
-          const base = { accountEmail, accountLabel: googleAccountLine(accountEmail) };
-          if (part?.isError) { raw.push({ ...base, ok: false, reason: googleFailureReason(partText) }); continue; }
-          try { raw.push({ ...base, ok: true, data: unwrapGoogleAccountText(partText) }); } catch { raw.push({ ...base, ok: false, reason: 'unreadable result' }); }
-        }
+        const raw = await briefingAccountParts(googleAccounts, (accountEmail) => runConnectorTool(toolName, { ...args, account: accountEmail }));
         const read = accountReads(raw);
         const failed = read.filter((account) => !account.ok);
         if (failed.length === read.length) return { ok: false, reason: failed.map((account) => `${account.accountLabel}: ${account.reason ?? 'the call failed'}`).join('; ').slice(0, 400) };

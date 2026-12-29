@@ -115,6 +115,8 @@ const STATE_DEBOUNCE_MS = 200;
 const SECURE_LINK_CACHE_MS = 15_000;
 const SUBMISSION_MEMORY_MS = 10 * 60_000;
 const MAX_SUBMISSIONS = 200;
+/** How often the notices kept during quiet hours are let out again (a no-op while the window is still on). */
+const HELD_RELEASE_MS = 60_000;
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -139,6 +141,8 @@ export class MobileServer {
   private readonly tokenBuffer = new Map<string, string>();
   private tokenTimer: NodeJS.Timeout | null = null;
   private stateTimer: NodeJS.Timeout | null = null;
+  /** Lets the notices kept during quiet hours out again, regularly; does nothing while the window is on or nothing is kept. */
+  private heldTimer: NodeJS.Timeout | null = null;
   private readonly submissions = new Map<string, { at: number; outcome: Promise<SubmitOutcome> }>();
   private secureCache: { at: number; value: SecureLinkStatus } | null = null;
 
@@ -279,6 +283,14 @@ export class MobileServer {
     // Session events go to the phones as they happen (tokens batched, state coalesced).
     this.unsubscribeSession = this.session.onEvent((event: DesktopActivityEvent) => this.onSessionEvent(event));
 
+    // Notices kept during quiet hours go out once the window is over; while it is on or nothing is kept this writes nothing.
+    if (!this.heldTimer) {
+      this.heldTimer = setInterval(() => {
+        this.alerts.releaseHeld().catch((err) => this.log(`[MOBILE] held alerts not released: ${err instanceof Error ? err.message : String(err)}`));
+      }, HELD_RELEASE_MS);
+      this.heldTimer.unref?.();
+    }
+
     this.server.on('connection', (socket) => {
       this.activeSockets.add(socket);
       socket.on('close', () => {
@@ -314,8 +326,10 @@ export class MobileServer {
     }
     if (this.tokenTimer) clearTimeout(this.tokenTimer);
     if (this.stateTimer) clearTimeout(this.stateTimer);
+    if (this.heldTimer) clearInterval(this.heldTimer);
     this.tokenTimer = null;
     this.stateTimer = null;
+    this.heldTimer = null;
     this.tokenBuffer.clear();
     for (const [res, s] of this.streams) {
       clearInterval(s.ping);
@@ -777,11 +791,17 @@ export class MobileServer {
 
     // Alerts while the page is closed: this phone switches them on or off for itself, or asks for one to try.
     if (pathname === '/api/alerts' && req.method === 'GET') {
-      this.json(res, 200, { ok: true, key: this.alerts.publicKey(), on: this.alerts.isOn(device.id) });
+      this.json(res, 200, { ok: true, key: this.alerts.publicKey(), on: this.alerts.isOn(device.id), quiet: this.alerts.quietHours() });
       return;
     }
     if (pathname === '/api/alerts' && req.method === 'POST') {
       const body = await this.readJson(req);
+      // Quiet hours for the notices this PC keeps: { quiet: { from, to } } or { quiet: null }; invalid times change nothing.
+      if (body && typeof body === 'object' && 'quiet' in body) {
+        const ok = this.alerts.setQuietHours(body.quiet === null ? null : body.quiet);
+        this.json(res, ok ? 200 : 400, ok ? { ok: true, quiet: this.alerts.quietHours() } : { ok: false, message: 'Quiet hours need two times like "22:00" and "07:00".' });
+        return;
+      }
       if (body.on === false) { this.alerts.turnOff([device.id]); this.json(res, 200, { ok: true, on: false }); return; }
       const on = this.alerts.turnOn(device.id, body.subscription);
       this.json(res, on ? 200 : 400, on ? { ok: true, on: true } : { ok: false, message: 'This browser gave no address Pandesh can send alerts to.' });
