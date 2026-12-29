@@ -14,7 +14,7 @@ export const READ_OPENING = `(() => {
   if (!document.body || W < 1000 || document.documentElement.scrollHeight < H * 1.4) return out;
   let left = W, right = 0, found = 0;
   const take = (r) => { const y = r.top + r.height / 2; if (r.width < 4 || r.height < 4 || y < 0 || y > H * 0.75) return; found++; left = Math.min(left, r.left); right = Math.max(right, r.right); };
-  const seen = (e) => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !e.closest('header,nav,[role=banner],[aria-hidden=true]:not(svg)');
+  const seen = (e) => e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) && !e.closest('header,nav,[role=banner]');
   for (const e of document.body.querySelectorAll('*')) {
     if (/^(?:SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/i.test(e.tagName) || (e.parentElement && e.parentElement.closest('svg'))) continue;
     const media = /^(?:img|svg|canvas|video|picture|iframe|input|textarea|select|button|table)$/i.test(e.tagName);

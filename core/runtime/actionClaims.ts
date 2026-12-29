@@ -414,6 +414,9 @@ function supportsClaim(category: ActionClaimCategory, sentence: string, tool: st
 /** "I have not created the reminder": a denial is not a claim. Only the negated verb is removed, so a real claim in the same sentence still counts. */
 const NEGATED_DONE = /\b(?:not|never|n't|no)\s+(?:(?:yet|actually|really|successfully|even|been)\s+)*(?:\w+ed|set|made|sent|run|done|built|written|saved|put|begun)\b/gi;
 
+/** "says plainly that nothing was sent": honest, and it was taken out of a report as a message said to be sent (29 December 2026). */
+const NOTHING_DONE = /\b(?:nothing|none(?:\s+of\s+(?:it|them|this|that))?|nobody|no\s+one)\s+(?:(?:is|are|was|were|has|have|had|will|can|gets?|be|been|yet|ever|actually|really)\s+)*(?:e-?mailed|sent|forwarded|delivered|posted|stored|saved|recorded|deleted|removed|changed|moved|booked|scheduled|printed)\b/gi;
+
 /** "opened gruss.txt" / "opened the file report.pdf": the verb's object is a file, not an app Pandesh launched. */
 const OPENED_FILE = /\b(?:opened|launched|displayed)\s+(?:up\s+|again\s+)?(?:the\s+|your\s+)?(?:file\s+)?["'`]?[\w.-]+\.(?:pdf|md|txt|html?|png|jpe?g|svg|gif|webp|docx|xlsx|pptx)\b/i;
 
@@ -456,7 +459,7 @@ function saysDocumentWasMade(sentence: string, made: readonly string[] | undefin
 const NOTE_LEAD = /^([\s>*_#(-]*(?:\d+[.)]\s*)?)(?:(?:(?:one|a|just|quick|small|short|side|important|final|please|also|but|and)\s+)*notes?[*_]*\s*(?:[:\u2014\u2013]|-\s)|(?:(?:please|also|but|and|do)\s+)*note\s+that\b)/i;
 
 export function unsupportedActionClaim(sentence: string, succeededTools: readonly string[], options: Pick<ActionClaimOptions, 'madeDocuments' | 'fileProven' | 'testsVerified' | 'outputsVerified' | 'skipKinds' | 'memoryOperationInScope'> = {}): ActionClaimCategory | null {
-  sentence = sentence.replace(NEGATED_DONE, ' ').replace(NOTE_LEAD, '$1');
+  sentence = sentence.replace(NEGATED_DONE, ' ').replace(NOTHING_DONE, ' ').replace(NOTE_LEAD, '$1');
   const nothingNew = succeededTools.includes(WROTE_NOTHING_NEW);
   const didChange = nothingNew && CHANGED_IT.test(sentence) ? succeededTools.filter((t) => t !== WROTE_NOTHING_NEW) : succeededTools;
   for (const category of COMPILED) {

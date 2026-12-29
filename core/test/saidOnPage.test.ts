@@ -85,7 +85,8 @@ describe.skipIf(!live)('how a page opens, in a real browser', () => {
   it('names one that jumps to its form and one with an empty half, and is silent about one that is as it should be', async () => {
     expect(await measured('<h1>Top</h1><section style="height:1400px"></section><h3 id="s" tabindex="-1">Step 1</h3><script>document.getElementById("s").focus()</script>')).toMatch(/does not open at its top/);
     expect(await measured(`${half}</div>`)).toMatch(/the right half of the first view is empty/);
-    expect(await measured(`${half}<svg style="position:absolute;left:800px;top:80px" width="300" height="300"><circle cx="150" cy="150" r="140"/></svg></div>`)).toBe('');
+    // A drawing is rightly hidden from a screen reader; the eye sees it.
+    expect(await measured(`${half}<div aria-hidden="true" style="position:absolute;left:800px;top:80px"><svg width="300" height="300"><circle cx="150" cy="150" r="140"/></svg></div></div>`)).toBe('');
     expect(await measured('<div style="text-align:center"><h1>Shop</h1><p>What we do</p><button onclick="this.textContent=1">Order</button></div>')).toBe('');
   }, 120_000);
 });
