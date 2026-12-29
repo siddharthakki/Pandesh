@@ -39,6 +39,12 @@ describe('a report from a source that was only begun', () => {
     expect(held(await h.run('Turn that catering estimate into a report and save it as report.md'))).toBe(times);
   });
 
+  it.each([['client_secret.json'], ['.env.json']])('%s is never read, so nothing waits for it', async (secret) => {
+    h = await createPiHarness({ answer: 'approve', files: { [secret]: '{"key":"x"}' }, script: sequence([write, write, write], { text: 'report.md is written.' }) });
+    const t = await h.run('Turn that catering estimate into a report and save it as report.md');
+    expect(held(t)).toBe(0); expect(h.workspaceFiles()).toContain('report.md');
+  });
+
   it('a source longer than there is room for: the write waits once, not for ever', async () => {
     h = await createPiHarness({
       files: { 'estimate.csv': Array.from({ length: 4_000 }, (_, i) => `dish ${i + 1} with a long name,${i + 1}`).join('\n') },

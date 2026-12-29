@@ -31,6 +31,8 @@ export interface PhoneState {
   running: boolean;
   attemptId: string | null;
   conversationId: string | null;
+  /** The chat whose answer is being written, when that is another one than the phone shows. */
+  runningElsewhere?: boolean;
   /** The step running now (newest first), for the "working" line. */
   activity: { title: string; kind: string; startedAt: string } | null;
   decision: PhoneDecision | null;
@@ -122,7 +124,8 @@ export function phoneState(s: DesktopSnapshot): PhoneState {
     model: s.modelIsAuto ? (s.autoRouting === 'on' ? 'Auto (measured)' : 'Auto') : (s.model || 'Auto'),
     running,
     attemptId: s.attemptId ?? null,
-    conversationId: s.selectedConversationId ?? s.activeConversationId ?? null,
+    conversationId: s.selectedConversationId ?? null,
+    runningElsewhere: Boolean(running && s.activeConversationId && s.activeConversationId !== s.selectedConversationId),
     activity,
     decision: phoneDecision(s),
     lastTurnOutcome: s.lastTurnOutcome ?? null,

@@ -20,6 +20,13 @@ const OF_TESTS = /(?:^|\/)(?:tests?|__tests__|specs?|fixtures?|testdata)\//i;
 const RUNS_TESTS = /\b(?:pytest|unittest|vitest|jest|mocha|rspec|phpunit|ava|tap)\b|\bnode\s+(?:\S+\s+)*--test\b|\b(?:npm|pnpm|yarn|bun)\s+(?:run\s+)?test\b|\b(?:cargo|go|dotnet|deno|mvn|gradle)\s+(?:\S+\s+)?test\b|(?:^|[\s\\/])(?:tests?|test_[\w-]+|[\w-]+[._-]test|[\w-]+\.spec|tests?[_-][\w-]+)\.(?:py|[cm]?[jt]s|rb|php)\b/i;
 const MEANT_TO = /(?:^|\s)(?:-u|--update(?:-?snapshots?)?|--fix|--write)\b/i;
 
+/**
+ * The command says itself that it writes this file. A note that told how the tests were run was taken for a run of tests and put back; the model then
+ * spelled "test" in character codes to get its own note written (29 Dec 2026).
+ */
+const writesItself = (command: string, file: string): boolean =>
+  new RegExp(`(?:\\b(?:Set-Content|Add-Content|Out-File|Tee-Object|WriteAll(?:Text|Lines)|AppendAllText|tee)\\b|>)[^;|\\n]{0,240}?${path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`, 'i').test(command);
+
 export interface FilesKept { dir: string; signs: FileSnapshot; bytes: Map<string, Buffer> }
 
 /** The files of the folder as they are now. Data files first: they are what cannot be written again. */
@@ -47,7 +54,7 @@ export function afterCommand(kept: FilesKept, command: string, own: (full: strin
     if (OF_TOOLS.test(f)) continue;
     const full = path.join(kept.dir, f); const old = kept.bytes.get(f); const now = diskState(full);
     if (own(full) || (old && now.kind === 'file' && now.sha256 === shaOf(old))) continue;
-    if (tests && old && !CODE.test(f) && !OF_TESTS.test(f)) {
+    if (tests && !writesItself(command, f) && old && !CODE.test(f) && !OF_TESTS.test(f)) {
       const back = commitFile({ path: full, content: { bytes: old }, believed: believedNow(now), intent: now.kind === 'absent' ? 'create' : 'replace', order: { by: 'approval', namedLoss: true }, undo });
       (back.ok ? out.putBack : out.notPutBack).push(f);
     } else if (now.kind === 'absent') out.removed.push(f);

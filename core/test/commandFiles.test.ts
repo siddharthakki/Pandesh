@@ -27,6 +27,12 @@ describe('the files a command touched', () => {
   it.each(['npm test', 'node --test', 'node --test test/', 'npx vitest run', 'pytest -q', 'python tests.py', 'python test_spend.py', 'node shop.test.mjs'])('%s is a run of tests', (command) => {
     expect(run(command, () => put('rules.json', 'x')).putBack).toEqual(['rules.json']);
   });
+  it.each(["powershell -Command \"Set-Content -Path 'rules.json' -Value @('Run with: npx vitest run')\"", 'echo npm test > rules.json'])('%s writes the file it names, whatever the text says', (command) => {
+    const e = run(command, () => put('rules.json', 'x')); expect(e.putBack).toEqual([]); expect(e.changed.map((c) => c.file)).toEqual(['rules.json']);
+  });
+  it('a run of tests that writes its report somewhere is still held to the person\'s files', () => {
+    expect(run('npx vitest run > out.txt', () => put('rules.json', 'x')).putBack).toEqual(['rules.json']);
+  });
   it('another command may change a file; it is said, and can be undone', () => {
     const e = run('python convert.py rules.json', () => { put('rules.json', '{}'); fs.rmSync(at('bank.csv')); });
     expect(e).toMatchObject({ putBack: [], removed: ['bank.csv'], changed: [{ file: 'rules.json', undoId: expect.stringMatching(/^rcpt_/) }] });

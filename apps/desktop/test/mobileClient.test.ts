@@ -14,7 +14,7 @@ const libJs = fs.readFileSync(path.join(dir, 'lib.js'), 'utf8');
 const liveJs = fs.readFileSync(path.join(dir, 'live.js'), 'utf8');
 const appJs = fs.readFileSync(path.join(dir, 'app.js'), 'utf8');
 
-type Call = { method: string; path: string; body: any; headers: Record<string, string> };
+type Call = { method: string; path: string; search: string; body: any; headers: Record<string, string> };
 /** A scripted answer: JSON like the PC's, a raw Response for the bytes the file view fetches, or a lost connection. */
 type Reply = { status?: number; body?: unknown; raw?: Response } | 'network-error';
 type Route = (call: Call) => Reply | Promise<Reply>;
@@ -44,7 +44,7 @@ function boot(routes: Record<string, Route>, url = 'http://192.0.2.10:3030/') {
     const u = new URL(input, w.location.href);
     let body = init.body;
     if (typeof body === 'string') { try { body = JSON.parse(body); } catch { /* raw */ } }
-    const call = { method, path: u.pathname, body, headers: init.headers || {} };
+    const call = { method, path: u.pathname, search: u.search, body, headers: init.headers || {} };
     calls.push(call);
     const route = routes[`${method} ${u.pathname}`];
     const out = route ? await route(call) : { status: 404, body: { error: 'Not found' } };
@@ -749,5 +749,270 @@ describe('the view of one file of an answer', () => {
     expect(app.el('view-chat').hidden).toBe(false);
     expect(app.doc.querySelector('.receipt')).not.toBeNull();
     expect((app.doc.querySelector('.receipt-summary') as HTMLButtonElement).getAttribute('aria-expanded')).toBe('true');
+  });
+});
+
+describe('the chats of the PC', () => {
+  /**
+   * The contract these tests pin :
+   * - The title of the chat on top is a button; a tap opens a named dialog over the page — search box and
+   *   new-chat button above, the list grouped by day in plain words, the chat in it marked — and the phone's
+   *   back button closes the list without leaving the page.
+   * - A tap on a chat opens it: the list closes, its messages come, the newest at the bottom, and what was
+   *   typed and not sent stays with the chat it was typed in. While it is fetched the page says so; a chat
+   *   deleted on the PC meanwhile says so in plain words and the page stays where it is.
+   * - An older PC that does not know the addresses leaves the title without a button.
+   */
+  const now = Date.now();
+  const day = 86400000;
+  // Counted from midnight, or the groups would depend on the hour of the test.
+  const noonAgo = (days: number) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() - days, 12).toISOString(); };
+  const chats = [
+    { id: 'c1', title: 'First chat', updatedAt: noonAgo(0), pinnedAt: null },
+    { id: 'c2', title: 'Tides', updatedAt: noonAgo(1), pinnedAt: null },
+    { id: 'c3', title: 'Old one', updatedAt: new Date(now - 30 * day).toISOString(), pinnedAt: 'pinned' },
+  ];
+  const chatsRoute = (over: Record<string, Route> = {}) => ({
+    'GET /api/chats': () => ({ body: { chats, hasMore: false, currentId: 'c1', currentTitle: 'First chat' } }),
+    ...over,
+  });
+  const openListDialog = async (app: ReturnType<typeof boot>) => {
+    (app.el('chat-title-btn') as HTMLButtonElement).click();
+    await until(() => Boolean(app.doc.querySelector('.chat-list-dialog')));
+    return app.doc.querySelector('.chat-list-dialog') as HTMLElement;
+  };
+
+  it('the title of the chat is a button; a tap opens a named list with the search box, grouped by day and the current one marked', async () => {
+    const app = boot(paired([], chatsRoute()));
+    await goLive(app);
+    await until(() => !app.el('chat-title-btn').hidden);
+    expect(app.el('chat-title-text').textContent).toBe('First chat');
+    const btn = app.el('chat-title-btn') as HTMLButtonElement;
+    expect(btn.getAttribute('aria-haspopup')).toBe('dialog');
+    btn.focus();
+    const dialog = await openListDialog(app);
+    // A dialog with a name, modal, and the focus goes in: the search box takes it.
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    expect(dialog.getAttribute('aria-modal')).toBe('true');
+    expect(app.doc.getElementById(dialog.getAttribute('aria-labelledby') as string)!.textContent).toBe('Your chats');
+    expect(app.doc.activeElement).toBe(app.doc.querySelector('.chat-search'));
+    expect(app.doc.querySelector('.chat-new')!.textContent).toBe('New chat');
+    // The list: pinned on top, then the days in plain words; the chat in it is marked.
+    await until(() => app.doc.querySelectorAll('.chat-row').length === 3);
+    const groups = Array.from(app.doc.querySelectorAll('.chat-group-name')).map((g) => g.textContent);
+    expect(groups).toEqual(['Pinned', 'Today', 'Yesterday']);
+    const rows = Array.from(app.doc.querySelectorAll('.chat-row')) as HTMLElement[];
+    expect(rows.map((r) => r.getAttribute('data-id'))).toEqual(['c3', 'c1', 'c2']);
+    expect(app.doc.querySelector('.chat-row[aria-current="true"]')!.getAttribute('data-id')).toBe('c1');
+    // Escape closes the list, and the focus comes back to the title it was opened from.
+    app.doc.querySelector('.chat-list-backdrop')!.dispatchEvent(new app.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await until(() => !app.doc.querySelector('.chat-list-dialog'));
+    expect(app.doc.activeElement).toBe(btn);
+  });
+
+  it('the phone\'s back button closes the list and does not leave the page', async () => {
+    const app = boot(paired([], chatsRoute()));
+    await goLive(app);
+    await until(() => !app.el('chat-title-btn').hidden);
+    await openListDialog(app);
+    app.w.history.back();
+    await until(() => !app.doc.querySelector('.chat-list-dialog'));
+    // Not left: the chat is still the page, with its title.
+    expect(app.el('view-chat').hidden).toBe(false);
+    expect(app.el('chat-title-btn').hidden).toBe(false);
+    expect(app.el('chat-title-text').textContent).toBe('First chat');
+  });
+
+  it('the search box shows the line where it was found, and says no result and no connection in plain words', async () => {
+    let searchReply: Reply = { body: { results: [{ conversationId: 'c2', messageId: 'm5', title: 'Tides', snippet: '…the tides at dawn…', updatedAt: new Date(now - day).toISOString() }] } };
+    const app = boot(paired([], chatsRoute({ 'GET /api/chats/search': () => searchReply })));
+    await goLive(app);
+    await until(() => !app.el('chat-title-btn').hidden);
+    await openListDialog(app);
+    const search = app.doc.querySelector('.chat-search') as HTMLInputElement;
+    const type = (value: string) => { search.value = value; search.dispatchEvent(new app.w.Event('input', { bubbles: true })); };
+    type('tides');
+    await until(() => Boolean(app.doc.querySelector('.chat-row-snippet')));
+    expect(app.doc.querySelector('.chat-row-snippet')!.textContent).toBe('…the tides at dawn…');
+    // No result says so in words.
+    searchReply = { body: { results: [] } };
+    type('nothing here');
+    await until(() => (app.doc.querySelector('.chat-list-status')!.textContent ?? '').includes('No chats match'));
+    expect(app.doc.querySelectorAll('.chat-row')).toHaveLength(0);
+    // No connection says so in words.
+    searchReply = 'network-error';
+    type('tides');
+    await until(() => (app.doc.querySelector('.chat-list-status')!.textContent ?? '').includes('Could not reach your PC'));
+  });
+
+  it('a tap opens the chat: the list closes, its messages come, and what was typed stays with its chat', async () => {
+    let conversationId = 'c1';
+    let curTitle = 'First chat';
+    const firstWords = { id: 'u1', role: 'user', content: 'first words', createdAt: new Date(now - 2 * day).toISOString() };
+    const tidesWords = { id: 'u2', role: 'user', content: 'tides here', createdAt: new Date(now - day).toISOString() };
+    let messages: unknown[] = [firstWords];
+    let openRelease: ((r: Reply) => void) | null = null;
+    let held = false;
+    const app = boot(paired(messages, {
+      ...chatsRoute({
+        'GET /api/chats': () => ({ body: { chats, hasMore: false, currentId: conversationId, currentTitle: curTitle } }),
+        'GET /api/messages': () => ({ body: { conversationId, messages } }),
+        // The first chat is opened by hand below, to watch the page while it is fetched; the ones after go at once.
+        'POST /api/chats/open': (c) => {
+          if (c.body.conversationId === 'c2' && !held) { held = true; return new Promise<Reply>((res) => { openRelease = res; }); }
+          conversationId = c.body.conversationId;
+          curTitle = conversationId === 'c2' ? 'Tides' : 'First chat';
+          messages = conversationId === 'c2' ? [tidesWords] : [firstWords];
+          return { body: { conversationId, title: curTitle, messages } };
+        },
+      }),
+    }));
+    await goLive(app);
+    await until(() => app.el('messages').textContent!.includes('first words'));
+    await until(() => !app.el('chat-title-btn').hidden);
+    // What was typed and not sent stays with the chat it was typed in.
+    const input = app.el('input') as HTMLTextAreaElement;
+    input.value = 'half a thought about the first chat';
+    input.dispatchEvent(new app.w.Event('input'));
+    await openListDialog(app);
+    await until(() => Boolean(app.doc.querySelector('.chat-row[data-id="c2"]')));
+    (app.doc.querySelector('.chat-row[data-id="c2"]') as HTMLButtonElement).click();
+    // The list closed, and while the chat is being fetched the page says so.
+    await until(() => !app.doc.querySelector('.chat-list-dialog'));
+    await until(() => app.el('live').textContent!.includes('Opening the chat'));
+    conversationId = 'c2';
+    curTitle = 'Tides';
+    messages = [tidesWords];
+    openRelease!({ body: { conversationId: 'c2', title: 'Tides', messages } });
+    await until(() => app.el('messages').textContent!.includes('tides here'));
+    // The newest at the bottom, the title follows the PC, and the other chat's words are not here.
+    expect(app.el('messages').lastElementChild!.textContent).toContain('tides here');
+    await until(() => app.el('chat-title-text').textContent === 'Tides');
+    expect((app.el('input') as HTMLTextAreaElement).value).toBe('');
+    // Back to the first chat: the half-thought is there again, and it was never sent into the other one.
+    await openListDialog(app);
+    await until(() => Boolean(app.doc.querySelector('.chat-row[data-id="c1"]')));
+    (app.doc.querySelector('.chat-row[data-id="c1"]') as HTMLButtonElement).click();
+    await until(() => app.el('messages').textContent!.includes('first words'));
+    expect((app.el('input') as HTMLTextAreaElement).value).toBe('half a thought about the first chat');
+    await until(() => app.el('chat-title-text').textContent === 'First chat');
+  });
+
+  it('a chat deleted on the PC meanwhile says so in plain words, and the page stays where it is', async () => {
+    const app = boot(paired([], chatsRoute({
+      'POST /api/chats/open': () => ({ status: 404, body: { error: 'That chat is no longer on your PC.' } }),
+    })));
+    await goLive(app);
+    await until(() => !app.el('chat-title-btn').hidden);
+    await openListDialog(app);
+    await until(() => Boolean(app.doc.querySelector('.chat-row[data-id="c2"]')));
+    (app.doc.querySelector('.chat-row[data-id="c2"]') as HTMLButtonElement).click();
+    await until(() => !app.el('toast').hidden);
+    expect(app.el('toast').textContent).toContain('no longer on your PC');
+    // The page stays where it is: still the first chat.
+    expect(app.el('chat-title-text').textContent).toBe('First chat');
+    expect(app.el('view-chat').hidden).toBe(false);
+  });
+
+  it('the button starts a new chat', async () => {
+    let conversationId: string | null = 'c1';
+    const firstMessage = { id: 'u1', role: 'user', content: 'first words', createdAt: new Date(now - 2 * day).toISOString() };
+    const app = boot(paired([firstMessage], {
+      ...chatsRoute({
+        'POST /api/chats/new': () => { conversationId = null; return { body: { ok: true } }; },
+        'GET /api/messages': () => ({ body: { conversationId, messages: conversationId ? [firstMessage] : [] } }),
+        'GET /api/chats': () => ({ body: { chats: conversationId ? chats : [], hasMore: false, currentId: conversationId, currentTitle: conversationId ? 'First chat' : null } }),
+      }),
+    }));
+    await goLive(app);
+    await until(() => !app.el('chat-title-btn').hidden);
+    await openListDialog(app);
+    (app.doc.querySelector('.chat-new') as HTMLButtonElement).click();
+    await until(() => conversationId === null && app.el('messages').children.length === 0);
+    await until(() => app.el('chat-title-text').textContent === 'New chat');
+    expect(app.el('hero').hidden).toBe(false);
+  });
+
+  it('a reply still being written when the chat changes goes on there, and nothing of it shows in the other', async () => {
+    const running = state({ running: true, attemptId: 'att-1' });
+    let conversationId = 'c1';
+    let messages: unknown[] = [{ id: 'u1', role: 'user', content: 'first words', createdAt: new Date(now - 2 * day).toISOString() }];
+    const app = boot(paired(messages, chatsRoute({
+      'GET /api/state': () => ({ body: running }),
+      'GET /api/messages': () => ({ body: { conversationId, messages } }),
+      'POST /api/chats/open': (c) => {
+        conversationId = c.body.conversationId;
+        messages = conversationId === 'c2'
+          ? [{ id: 'u2', role: 'user', content: 'tides here', createdAt: new Date(now - day).toISOString() }]
+          : [{ id: 'u1', role: 'user', content: 'first words', createdAt: new Date(now - 2 * day).toISOString() }];
+        return { body: { conversationId, title: conversationId === 'c2' ? 'Tides' : 'First chat', messages } };
+      },
+    })));
+    const source = await goLive(app, running);
+    await until(() => !app.el('chat-title-btn').hidden);
+    // The reply is being written in the first chat.
+    source.emit('token', { attemptId: 'att-1', text: 'The tide ' });
+    await until(() => app.el('live').textContent!.includes('The tide'));
+    // Change the chat while it is still being written.
+    await openListDialog(app);
+    await until(() => Boolean(app.doc.querySelector('.chat-row[data-id="c2"]')));
+    (app.doc.querySelector('.chat-row[data-id="c2"]') as HTMLButtonElement).click();
+    await until(() => app.el('messages').textContent!.includes('tides here'));
+    // The answer goes on, but none of it appears in the other chat.
+    source.emit('token', { attemptId: 'att-1', text: 'is high.' });
+    await new Promise((r) => setTimeout(r, 80));
+    expect(app.el('live').textContent).not.toContain('The tide');
+    expect(app.el('live').textContent).not.toContain('is high.');
+    // Back in the first chat the answer is there, still going.
+    await openListDialog(app);
+    await until(() => Boolean(app.doc.querySelector('.chat-row[data-id="c1"]')));
+    (app.doc.querySelector('.chat-row[data-id="c1"]') as HTMLButtonElement).click();
+    await until(() => app.el('messages').textContent!.includes('first words'));
+    await until(() => app.el('live').textContent!.includes('The tide is high.'));
+  });
+
+  it('an answer that only begins after the change shows in its own chat alone, and the working line says where it is', async () => {
+    const app = boot(paired([], chatsRoute({ 'GET /api/messages': () => ({ body: { conversationId: 'c2', messages: [] } }), 'GET /api/state': () => ({ body: { ...state({ running: true, attemptId: 'att-1' }), conversationId: 'c2', runningElsewhere: true } }) })));
+    const source = await goLive(app, { ...state({ running: true, attemptId: 'att-1' }), conversationId: 'c2', runningElsewhere: true });
+    source.emit('token', { attemptId: 'att-1', text: 'Meant for the first chat', conversationId: 'c1' });
+    source.emit('token', { attemptId: 'att-2', text: 'Meant for this one', conversationId: 'c2' });
+    await until(() => app.el('live').textContent!.includes('Meant for this one'));
+    expect(app.el('live').textContent).not.toContain('first chat'); expect(app.el('status-text').textContent).toMatch(/^In another chat: /);
+  });
+
+  it('a message names the chat it was written in, and in a new chat what is being typed stays when that chat gets its number', async () => {
+    const sent: any[] = []; let conversationId: string | null = null;
+    const app = boot(paired([], chatsRoute({ 'GET /api/messages': () => ({ body: { conversationId, messages: [] } }), 'POST /api/submit': (c) => { sent.push(c.body); conversationId = 'c9'; return { body: { ok: true, attemptId: 'a' } }; } })));
+    const source = await goLive(app); const input = app.el('input') as HTMLTextAreaElement;
+    const type = (text: string) => { input.value = text; input.dispatchEvent(new app.w.Event('input', { bubbles: true })); };
+    const send = () => (app.el('composer') as HTMLFormElement).dispatchEvent(new app.w.Event('submit', { bubbles: true, cancelable: true }));
+    type('hello'); send(); type('and a second thing');
+    await until(() => sent.length === 1); expect(sent[0].conversationId).toBeUndefined();
+    source.emit('state', { ...state({}), conversationId: 'c9' });
+    await new Promise((r) => setTimeout(r, 700));
+    expect(input.value).toBe('and a second thing'); send();
+    await until(() => sent.length === 2); expect(sent[1].conversationId).toBe('c9');
+  });
+
+  it('more chats come below the ones that are there, and only the answer to the last search is shown', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => ({ id: `m${i}`, title: `Chat ${i}`, updatedAt: noonAgo(i), pinnedAt: null })); const late: Array<(r: Reply) => void> = [];
+    const app = boot(paired([], chatsRoute({ 'GET /api/chats': (c) => { const n = Number(/limit=(\d+)/.exec(c.search)?.[1] ?? 100); return { body: { chats: many.slice(0, n), hasMore: n < 60, currentId: 'm0', currentTitle: 'Chat 0' } }; }, 'GET /api/chats/search': () => new Promise<Reply>((res) => { late.push(res); }) })));
+    await goLive(app); await until(() => !app.el('chat-title-btn').hidden); await openListDialog(app);
+    await until(() => app.doc.querySelectorAll('.chat-row').length === 50);
+    (app.doc.querySelector('.chat-more') as HTMLButtonElement).click(); await until(() => app.doc.querySelectorAll('.chat-row').length === 60);
+    expect(app.doc.activeElement!.getAttribute('data-id')).toBe('m50'); expect((app.doc.querySelector('.chat-more') as HTMLButtonElement).hidden).toBe(true);
+    const search = app.doc.querySelector('.chat-search') as HTMLInputElement; const type = (value: string) => { search.value = value; search.dispatchEvent(new app.w.Event('input', { bubbles: true })); };
+    const found = (title: string): Reply => ({ body: { results: [{ conversationId: title, messageId: 'm', title, snippet: '', updatedAt: noonAgo(1) }] } });
+    type('ti'); await until(() => late.length === 1); type('tides'); await until(() => late.length === 2);
+    late[1](found('Tides')); await until(() => app.doc.querySelectorAll('.chat-row').length === 1); late[0](found('Tickets')); await new Promise((r) => setTimeout(r, 60));
+    expect(app.doc.querySelector('.chat-row-title')!.textContent).toBe('Tides');
+  });
+
+  it('an older PC that does not know the addresses leaves the title without a button', async () => {
+    const app = boot(paired()); // no /api/chats route: the fake PC answers 404 'Not found'
+    await goLive(app);
+    await until(() => app.calls.some((c) => c.path === '/api/chats'));
+    expect(app.el('chat-title-btn').hidden).toBe(true);
+    expect(app.el('chat-head').hidden).toBe(true);
   });
 });

@@ -150,13 +150,13 @@ suite('the confined runner', () => {
 
   it('kills the whole tree, grandchildren included, when the launcher is terminated', async () => {
     const child = spawnConfined({ launcherPath: launcher, command: 'cmd /c ping -n 60 127.0.0.1 > nul', cwd: inside, env: { ...process.env }, tempDir: lowTemp });
-    const launcherPid = child.pid!;
+    const launcherPid = child.pid!; const begun = Date.now() - 2_000;
     // The recorded pids of this tree: the launcher's descendants, found by parent pid (never by name).
     const descendants = async (): Promise<number[]> => {
       const ps = await new Promise<string>((resolve) => {
-        cp.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId),$($_.ParentProcessId)" }'], { windowsHide: true }, (_e, stdout) => resolve(String(stdout)));
+        cp.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId),$($_.ParentProcessId),$(([DateTimeOffset]$_.CreationDate).ToUnixTimeMilliseconds())" }'], { windowsHide: true }, (_e, stdout) => resolve(String(stdout)));
       });
-      const pairs = ps.split(/\r?\n/).map((l) => l.trim().split(',').map(Number)).filter((p) => p.length === 2 && p.every(Number.isFinite));
+      const pairs = ps.split(/\r?\n/).map((l) => l.trim().split(',').map(Number)).filter((p) => p.length === 3 && p.every(Number.isFinite) && p[2] >= begun); // Windows gives numbers again: an older program can name this one as its parent
       const found = new Set<number>([launcherPid]);
       let grew = true;
       while (grew) { grew = false; for (const [pid, ppid] of pairs) if (found.has(ppid) && !found.has(pid)) { found.add(pid); grew = true; } }

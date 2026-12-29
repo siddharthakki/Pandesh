@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as vm from 'node:vm';
-import { mockSession, openEvents, pair, startServer, tempDir } from './mobileTestKit';
+import { mockSession, openEvents, pair, rawRequest, startServer, tempDir } from './mobileTestKit';
 
 const mobileFile = (name: string) => path.join(__dirname, '..', 'renderer', 'mobile', name);
 
@@ -78,7 +78,7 @@ describe('Pandesh Mobile Server (Unified Session Protocol)', () => {
     });
     expect(submitRes.status).toBe(200);
     const submitData = await submitRes.json();
-    expect(session.submitTask).toHaveBeenCalledWith('Hi Pandesh', undefined, undefined, 'mobile', []);
+    expect(session.submitTask).toHaveBeenCalledWith('Hi Pandesh', undefined, undefined, 'mobile', [], undefined);
     expect(submitData).toMatchObject({ ok: true, attemptId: 'att-1' });
     expect(submitData.text).toContain('Pandesh response to: Hi Pandesh');
 
@@ -604,5 +604,165 @@ describe('the phone\'s view of one file of an answer', () => {
     const text = await res.text();
     expect(text).toContain('15 MB');
     expect(text).not.toContain(dir);
+  });
+});
+
+describe('the chats of the PC on the phone', () => {
+  /**
+   * The contract these tests pin:
+   * - The addresses are the session's own (listConversations, searchConversations, openConversation,
+   *   newConversation); no second way into the conversation store, and no path or internal detail travels
+   *   to the phone, also not in an error.
+   * - An unpaired phone gets nothing; the origin check, the size of what is sent and how often hold for
+   *   the new addresses too (the pipeline enforces them for every address).
+   * - An older PC that does not know the routes simply 404s, so a newer page stays quiet.
+   */
+  const entry = (id: string, over: Record<string, unknown> = {}) => ({
+    id, title: `Chat ${id}`, preview: `preview of ${id}`, state: 'completed', repositoryName: null,
+    createdAt: '2026-11-01T10:00:00Z', updatedAt: '2026-11-09T10:00:00Z', archivedAt: null, pinnedAt: null,
+    ...over,
+  });
+  const chatMocks = (over: Record<string, unknown> = {}) => ({
+    ...mockSession(),
+    listConversations: vi.fn(async () => []),
+    searchConversations: vi.fn(async () => []),
+    openConversation: vi.fn(async () => null),
+    newConversation: vi.fn(async () => undefined),
+    ...over,
+  });
+
+  it('lists the chats newest first with the pinned on top, without archived ones, and says which one is open', async () => {
+    const listConversations = vi.fn(async () => [
+      entry('c-old', { updatedAt: '2026-10-01T08:00:00Z' }),
+      entry('c-pinned', { pinnedAt: '2026-11-09T09:00:00Z', updatedAt: '2026-11-08T09:00:00Z' }),
+      entry('c-new', { updatedAt: '2026-11-09T12:00:00Z' }),
+      entry('conv-1', { updatedAt: '2026-11-09T10:00:00Z' }),
+      entry('c-archived', { archivedAt: '2026-11-09T13:00:00Z', updatedAt: '2026-11-09T13:00:00Z' }),
+    ]);
+    const { server: mobile, base } = await server({ session: chatMocks({ listConversations }) });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const data = await (await fetch(`${base}/api/chats`, { headers: { Cookie: cookie } })).json() as any;
+    // Newest first, pinned on top; the archived one is not in the list at all.
+    expect(data.chats.map((c: any) => c.id)).toEqual(['c-pinned', 'c-new', 'conv-1', 'c-old']);
+    expect(data.currentId).toBe('conv-1');
+    expect(data.currentTitle).toBe('Chat conv-1');
+    expect(data.hasMore).toBe(false);
+    // A row carries only what the page shows: no path, no preview, nothing internal.
+    expect(JSON.stringify(data)).not.toMatch(/preview|C:\\|repositoryName/);
+  });
+
+  it('the first 50 stay quick, and the button for more asks for the rest', async () => {
+    const many = Array.from({ length: 60 }, (_, i) => entry(`c-${i}`, {
+      updatedAt: new Date(Date.UTC(2026, 10, 20, 12) - i * 86400000).toISOString(),
+    }));
+    const { server: mobile, base } = await server({ session: chatMocks({ listConversations: vi.fn(async () => many) }) });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const first = await (await fetch(`${base}/api/chats`, { headers: { Cookie: cookie } })).json() as any;
+    expect(first.chats).toHaveLength(50);
+    expect(first.hasMore).toBe(true);
+    const rest = await (await fetch(`${base}/api/chats?limit=100`, { headers: { Cookie: cookie } })).json() as any;
+    expect(rest.chats).toHaveLength(60);
+    expect(rest.hasMore).toBe(false);
+  });
+
+  it('searches titles and what was said, and shows the line where it was found', async () => {
+    const searchConversations = vi.fn(async () => [{
+      conversationId: 'c2', messageId: 'm5', title: 'Tides', snippet: '…the tides at dawn…', matchedKinds: ['message'], updatedAt: '2026-11-08T10:00:00Z',
+    }]);
+    const { server: mobile, base } = await server({ session: chatMocks({ searchConversations }) });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const data = await (await fetch(`${base}/api/chats/search?q=tides`, { headers: { Cookie: cookie } })).json() as any;
+    expect(searchConversations).toHaveBeenCalledWith('tides');
+    expect(data.results).toEqual([{ conversationId: 'c2', messageId: 'm5', title: 'Tides', snippet: '…the tides at dawn…', updatedAt: '2026-11-08T10:00:00Z' }]);
+    // An empty search asks nothing.
+    const empty = await (await fetch(`${base}/api/chats/search?q=`, { headers: { Cookie: cookie } })).json() as any;
+    expect(empty.results).toEqual([]);
+    expect(searchConversations).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens a chat with the session\'s own openConversation, and sends only what the page shows', async () => {
+    const openConversation = vi.fn(async (id: string) => ({
+      conversation: entry(id, { title: 'Tides' }),
+      messages: [
+        { id: 'u1', role: 'user', content: 'how are the tides', createdAt: '2026-11-08T09:00:00Z' },
+        { id: 'a1', role: 'assistant', content: 'High at dawn.', createdAt: '2026-11-08T09:01:00Z', model: 'gemma4:12b', diagnostics: { selectedWorkspace: 'C:\\vault\\secret' } },
+      ],
+    }));
+    const { server: mobile, base } = await server({ session: chatMocks({ openConversation }) });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const res = await fetch(`${base}/api/chats/open`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ conversationId: 'c2' }),
+    });
+    expect(res.status).toBe(200);
+    // The session's own openConversation: the PC now shows that chat, so the phone and the PC show the same one.
+    expect(openConversation).toHaveBeenCalledWith('c2');
+    const data = await res.json() as any;
+    expect(data.conversationId).toBe('c2');
+    // Which chat it is, and nothing else: its messages come from the address they always come from.
+    expect(JSON.stringify(data)).not.toContain('vault');
+    expect(JSON.stringify(data)).not.toContain('diagnostics');
+  });
+
+  it('a chat that cannot be opened says so in plain words, and the PC\'s own error never travels', async () => {
+    const openConversation = vi.fn(async () => { throw new Error('open failed for C:\\Projects\\secret\\vault.db'); });
+    const { server: mobile, base } = await server({ session: chatMocks({ openConversation }) });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const res = await fetch(`${base}/api/chats/open`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ conversationId: 'c-gone' }),
+    });
+    expect(res.status).toBe(404);
+    const text = await res.text();
+    expect(text).toContain('no longer on your PC');
+    expect(text).not.toContain('vault');
+    expect(text).not.toContain('C:\\');
+    // A chat the session answers with null gets the same plain word.
+    const s2 = await server({ session: chatMocks({ openConversation: vi.fn(async () => null) }) });
+    const p2 = await pair(s2.base, s2.server.getPairingInfo().code);
+    const res2 = await fetch(`${s2.base}/api/chats/open`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: p2.cookie },
+      body: JSON.stringify({ conversationId: 'c-gone' }),
+    });
+    expect(res2.status).toBe(404);
+    expect(await res2.text()).toContain('no longer on your PC');
+  });
+
+  it('a message goes to the chat it was written in, whatever the PC shows by then', async () => {
+    const submitTask = vi.fn(async () => ({ requestId: 'r', attemptId: 'a', model: 'm' }));
+    const { server: mobile, base } = await server({ session: chatMocks({ submitTask, isBusy: () => false }) });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const send = (body: Record<string, unknown>) => fetch(`${base}/api/submit`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: JSON.stringify(body) });
+    expect((await send({ message: 'hello', conversationId: 'c2' })).status).toBe(200); expect((submitTask.mock.calls as unknown[][]).at(-1)!.at(-1)).toBe('c2');
+    // An older page names none, and nonsense is no chat.
+    await send({ message: 'hello again' }); expect((submitTask.mock.calls as unknown[][]).at(-1)!.at(-1)).toBeUndefined();
+    await send({ message: 'and again', conversationId: '../x y' }); expect((submitTask.mock.calls as unknown[][]).at(-1)!.at(-1)).toBeUndefined();
+  });
+
+  it('more than two hundred chats can be reached', async () => {
+    const many = Array.from({ length: 260 }, (_, i) => entry(`c-${i}`)); const { server: mobile, base } = await server({ session: chatMocks({ listConversations: vi.fn(async () => many) }) }); const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const all = await (await fetch(`${base}/api/chats?limit=300`, { headers: { Cookie: cookie } })).json() as any; expect(all.chats).toHaveLength(260); expect(all.hasMore).toBe(false);
+  });
+
+  it('starts a new chat with the session\'s own newConversation', async () => {
+    const newConversation = vi.fn(async () => undefined);
+    const { server: mobile, base } = await server({ session: chatMocks({ newConversation }) });
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const res = await fetch(`${base}/api/chats/new`, { method: 'POST', headers: { 'Content-Type': 'application/json', Cookie: cookie }, body: '{}' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
+    expect(newConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('an unpaired phone gets nothing from the chat addresses, and a foreign origin cannot reach them', async () => {
+    const { server: mobile, base, port } = await server();
+    expect((await fetch(`${base}/api/chats`)).status).toBe(401);
+    expect((await fetch(`${base}/api/chats/search?q=x`)).status).toBe(401);
+    expect((await fetch(`${base}/api/chats/open`, { method: 'POST', body: '{}' })).status).toBe(401);
+    expect((await fetch(`${base}/api/chats/new`, { method: 'POST', body: '{}' })).status).toBe(401);
+    // The paired phone, but an origin that is not the phone's own: refused like every other POST.
+    const { cookie } = await pair(base, mobile.getPairingInfo().code);
+    const evil = await rawRequest(port, { method: 'POST', path: '/api/chats/new', headers: { Cookie: cookie, Origin: 'https://evil.example' }, body: '{}' });
+    expect(evil.status).toBe(403);
   });
 });

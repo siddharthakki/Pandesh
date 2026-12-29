@@ -3581,16 +3581,19 @@ export class DesktopSession {
    * anything else is persisted in Core's command queue — it survives a restart and never replays
    * after a Stop without a fresh confirmation.
    */
-  async sendWhileRunning(goal: string): Promise<DesktopSubmitResult> {
+  async sendWhileRunning(goal: string, chat?: string): Promise<DesktopSubmitResult> {
     let text = goal.trim();
     if (!text) throw new Error('task text is required');
     const active = this.active;
     if (!active || active.terminal) throw new Error('no running task');
+    // Written in another chat than the one that works: nothing for the running task. It was given to the task all the same, and answered there.
+    const here = chat ?? this.selectedConversationId;
+    const elsewhere = !isPlaceholderConversationId(active.conversationId) && here !== active.conversationId;
     if (isStopIntent(text)) {
       await this.cancel();
       return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'stopped' };
     }
-    const openCard = this.pending?.envelope.approvalId; const word = openCard ? wordForCard(text) : null;
+    const openCard = elsewhere ? undefined : this.pending?.envelope.approvalId; const word = openCard ? wordForCard(text) : null;
     if (openCard && word) {
       if (word === 'no') await this.resolveAssistantApproval(openCard, 'rejected');
       return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: word === 'no' ? 'card_declined' : 'card_waits' };
@@ -3600,23 +3603,26 @@ export class DesktopSession {
     const waiting = [...(this.commandQueue.confirming ? [this.commandQueue.confirming] : []), ...this.commandQueue.waiting];
     // A message sent at once as a turn of its own is neither the running task nor in the queue: remembered here for a few seconds.
     const justSent = this.lastCareSend && this.lastCareSend.text === norm(text) && Date.now() - this.lastCareSend.at < CARE_RESEND_MS;
-    const duplicate = justSent || norm(active.goal) === norm(text) || waiting.some((q) => norm(q.instruction) === norm(text));
+    const duplicate = justSent || (!elsewhere && norm(active.goal) === norm(text)) || waiting.some((q) => norm(q.instruction) === norm(text));
     if (duplicate) {
       this.emit({ kind: 'status', at: nowIso(), summary: 'Ignored a duplicate of a request that is already running or queued', eventType: 'composer_duplicate_ignored' });
       return { requestId: active.requestId, attemptId: active.attemptId, model: this.activeModel ?? '', routed: 'duplicate' };
     }
     // Somebody who says that they want to die, or who answers Pandesh's own question about how they are, never waits behind a running task,
     // whatever model that runs on. Files that are staged stay where they are.
-    if (saysItOutright(text) || (active.conversationId && await this.requireClient().careOpen(active.conversationId).catch(() => false))) {
+    if (saysItOutright(text) || (here && await this.requireClient().careOpen(here).catch(() => false))) {
       this.lastCareSend = { text: norm(text), at: Date.now() };
-      return this.submitSideQuestion(text, active, this.canAnswerAlongside() ? undefined : AUTO_PRIMARY_MODEL);
+      return this.submitSideQuestion(text, active, this.canAnswerAlongside() ? undefined : AUTO_PRIMARY_MODEL, await this.chatFor(here, text));
     }
     if (this.attachmentStaging.list().length > 0) {
       throw new Error('Files cannot be queued behind running work. Stop the task or wait for it to finish, then send them.');
     }
     // What the person typed decides: adjust the running task, ask something alongside it, or start something after it.
     const route = routeSendWhileRunning(text);
-    if (route === 'correct') {
+    const target = await this.chatFor(here, text);
+    if (elsewhere) {
+      if (route !== 'queue' && this.canAnswerAlongside()) return this.submitSideQuestion(text, active, undefined, target);
+    } else if (route === 'correct') {
       const corrected = await this.applyCorrection(text, active);
       if (corrected) return corrected;
       // The run cannot take the correction (not on the live agent, or it just finished): it is queued with the
@@ -3634,6 +3640,8 @@ export class DesktopSession {
       return this.submitSideQuestion(text, active);
     }
     const item = await this.requireClient().enqueueCommand({ instruction: text, source: 'text' });
+    if (this.queuedIn.size > 100) this.queuedIn.clear();
+    this.queuedIn.set(String(item.id), target);
     await this.refreshCommandQueue();
     this.emit({
       kind: 'status',
@@ -3642,6 +3650,18 @@ export class DesktopSession {
       eventType: 'composer_instruction_queued',
     });
     return { requestId: '', attemptId: '', model: this.activeModel ?? '', routed: 'queued', commandId: String(item.id) };
+  }
+
+  /** The chat each waiting message was written in: it starts there, whatever is open by then. After a restart it starts in the open one, as before. */
+  private readonly queuedIn = new Map<string, string>();
+
+  /** The chat itself, or for a new one the chat that begins with these words. */
+  private async chatFor(id: string | null, text: string): Promise<string> {
+    if (id) return id;
+    const made = await this.requireClient().createConversation({ mode: 'baat_kar', title: text.slice(0, 80) });
+    this.selectedConversationId = made.id;
+    writeSelectedConversation(this.dataDir, made.id);
+    return made.id;
   }
 
   /**
@@ -3692,7 +3712,7 @@ export class DesktopSession {
    * at its next model/tool boundary. The running task is not touched: not stopped, not restarted, not re-queued.
    * The host's single "active" slot stays with the long task, so Stop and the task card keep meaning that task.
    */
-  private async submitSideQuestion(text: string, active: ActiveTurn, localModel?: string): Promise<DesktopSubmitResult> {
+  private async submitSideQuestion(text: string, active: ActiveTurn, localModel?: string, conversationId = active.conversationId): Promise<DesktopSubmitResult> {
     const client = this.requireClient();
     const model = localModel ?? this.activeModel as string;
     const submission = await client.submit({
@@ -3702,7 +3722,7 @@ export class DesktopSession {
       ...this.uiSurfaceField(active.clientOrigin ?? 'desktop'),
       ...(this.replyPersona() === 'butler' ? { replyPersona: 'butler' as const } : {}),
       requestedMode: 'baat_kar',
-      conversationId: active.conversationId,
+      conversationId,
       requestedProvider: 'ollama',
       requestedModel: model,
       ...(this.internetOn() ? {} : { toolPermissionPolicy: { internet: 'off' as const } }),
@@ -4678,7 +4698,8 @@ export class DesktopSession {
     await this.refreshCommandQueue();
     try {
       const instruction = String(item.instruction ?? '');
-      const result = await this.submitTask(instruction);
+      const chat = this.queuedIn.get(String(item.id)); this.queuedIn.delete(String(item.id));
+      const result = await (chat ? this.submitTask(instruction, undefined, undefined, 'desktop', undefined, chat) : this.submitTask(instruction));
       // Long coding jobs legitimately run for hours; the wait ends when the turn reaches a real terminal outcome.
       const deadline = Date.now() + 6 * 60 * 60_000;
       while (this.active && !this.active.terminal && Date.now() < deadline) {
@@ -6762,6 +6783,7 @@ export class DesktopSession {
       kind: 'token',
       at: nowIso(),
       attemptId: frame.attemptId,
+      ...(isPlaceholderConversationId(this.active.conversationId) ? {} : { conversationId: this.active.conversationId }),
       summary: 'token',
       text: frame.delta,
     });

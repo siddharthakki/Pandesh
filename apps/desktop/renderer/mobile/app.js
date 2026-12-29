@@ -93,6 +93,13 @@
     reviewTurn: null,
     readAloud: prefGet('readAloud', 'voice'),
     tasksNeedYou: 0,
+    // Chats: what was typed and not sent stays with the chat it was typed in; chatsSupported says whether
+    // the PC knows the chat addresses (an older PC leaves the title without a button).
+    chatTitle: null,
+    chatCurrentId: null,
+    chatsSupported: null,
+    drafts: new Map(), // chat -> { text, files }
+    opening: null,
   };
 
   function prefGet(key, fallback) {
@@ -140,6 +147,7 @@
     if (phase === 'live') S.everLive = true;
     $('app').setAttribute('data-phase', phase);
     renderChrome();
+    renderChatHead();
   }
 
   function takeCodeFromUrl() {
@@ -304,7 +312,7 @@
   var resyncing = null;
   function resync() {
     if (!resyncing) {
-      resyncing = Promise.all([loadMessages(), loadState()]).finally(function () { resyncing = null; });
+      resyncing = Promise.all([loadMessages(), loadState(), fetchChats()]).finally(function () { resyncing = null; });
     }
     return resyncing;
   }
@@ -327,6 +335,9 @@
       if (r.status === 401) { lostPairing(); return; }
       if (!r.ok || !r.data) return;
       var conversationChanged = (r.data.conversationId || null) !== S.conversationId;
+      // The chat changed on the PC (a tap on the list, a new chat, or the PC itself): what was typed and not
+      // sent stays with the chat it was typed in, and the title on top follows the PC.
+      if (conversationChanged) { if (!S.conversationId && !S.opening) adoptNewChat(r.data.conversationId); else switchDrafts(r.data.conversationId || null); loadChatTitle(); scheduleLive(); }
       S.conversationId = r.data.conversationId || null;
       S.messages = Array.isArray(r.data.messages) ? r.data.messages : [];
       // The receipts belong to the conversation on the PC: a different one starts with a clean page until the refetch lands.
@@ -347,7 +358,7 @@
   function updateWhenIdle(st) {
     if (typeof st.shell !== 'string' || !st.shell) return;
     if (shell === null) { shell = st.shell; return; }
-    if (st.shell === shell || st.running || st.decision || input.value.trim() || S.outbox.length || !$('voice-line').hidden || !$('sheet').hidden || fileViewer || liveOn()) return;
+    if (st.shell === shell || st.running || st.decision || input.value.trim() || S.drafts.size || S.outbox.length || !$('voice-line').hidden || !$('sheet').hidden || fileViewer || chatList || S.opening || liveOn()) return;
     shell = st.shell;
     location.reload();
   }
@@ -378,13 +389,14 @@
     renderPlan();
     renderChrome();
     renderPcAssistant();
+    renderChatHead();
   }
 
   function onToken(d) {
     if (!d.attemptId || typeof d.text !== 'string' || !d.text) return;
     var s = S.streams.get(d.attemptId);
     if (!s) {
-      s = { text: '', done: false, doneAt: 0, late: S.lateAttempts.has(d.attemptId), knownIds: knownAssistantIds() };
+      s = { text: '', done: false, doneAt: 0, late: S.lateAttempts.has(d.attemptId), knownIds: knownAssistantIds(), conv: d.conversationId || S.conversationId };
       S.streams.set(d.attemptId, s);
     }
     s.text += d.text;
@@ -709,6 +721,303 @@
   // The phone's back button closes the view; the page stays where it was.
   window.addEventListener('popstate', function () { if (fileViewer) closeFileViewer(true); });
 
+  // ------------------------------------------------------------------------------------------------------------
+  // Chats: the title of the chat on top, and the list of them over the page. The addresses are the session's
+  // own (listConversations, searchConversations, openConversation, newConversation); an older PC that does not
+  // know them leaves the title without a button. What was typed and not sent stays with the chat it was typed
+  // in, and a reply still being written when the chat changes goes on there and never shows in another chat.
+
+  /** A message on its way or an answer being written that belongs here; without a number it is of the new chat that is just beginning. */
+  function inThisChat(x) { return !x.conv || x.conv === S.conversationId; }
+
+  function draftKey() { return S.conversationId || '__new'; }
+
+  /** The new chat got its number with the first message: what belongs to it, and what is being typed, stays. */
+  function adoptNewChat(id) {
+    S.drafts.delete('__new');
+    S.outbox.forEach(function (x) { if (!x.conv) x.conv = id; });
+    S.streams.forEach(function (s) { if (!s.conv) s.conv = id; });
+  }
+
+  /** What was typed and attached and not sent stays with the chat it was meant for. */
+  function switchDrafts(nextId) {
+    S.drafts.set(draftKey(), { text: input.value, files: Files });
+    var kept = S.drafts.get(nextId || '__new') || { text: '', files: [] };
+    S.drafts.delete(nextId || '__new');
+    input.value = kept.text;
+    Files = kept.files;
+    S.reviewTurn = null;
+    setComposerNote('');
+    renderFiles();
+    autoGrow();
+    updateSend();
+  }
+
+  function renderChatHead() {
+    var btn = $('chat-title-btn');
+    // An older PC (chatsSupported false) simply has no button; before the first answer there is none either.
+    var show = S.phase === 'live' && S.chatsSupported === true;
+    btn.hidden = !show;
+    $('chat-head').hidden = !show;
+    if (!show) return;
+    var title = S.chatTitle || (S.conversationId ? 'Chat' : 'New chat');
+    $('chat-title-text').textContent = title;
+    btn.setAttribute('aria-label', 'Chats. This one: ' + title);
+  }
+
+  var chatTitleTimer = 0;
+  function loadChatTitle() {
+    clearTimeout(chatTitleTimer);
+    chatTitleTimer = setTimeout(fetchChats, 0);
+  }
+
+  function fetchChats() {
+    return api('/api/chats?limit=1').then(function (r) {
+      if (r.status === 401) { lostPairing(); return; }
+      if (r.status === 404) { S.chatsSupported = false; renderChatHead(); return; }
+      if (!r.ok || !r.data) return;
+      S.chatsSupported = true;
+      S.chatTitle = typeof r.data.currentTitle === 'string' ? r.data.currentTitle : null;
+      S.chatCurrentId = r.data.currentId || null;
+      renderChatHead();
+    }).catch(function () { /* the next resync asks again */ });
+  }
+
+  var chatLimit = 50;
+  var chatList = null; // { el, list, status, search, more, pushed } while the list is open over the page
+
+  $('chat-title-btn').addEventListener('click', function () {
+    if (chatList) closeChatList();
+    else openChatList();
+  });
+  // The phone's back button closes the list; the page stays where it was.
+  window.addEventListener('popstate', function () { if (chatList) closeChatList(true); });
+
+  function openChatList() {
+    if (chatList) return;
+    var cl = { el: null, list: null, status: null, search: null, more: null, pushed: false };
+    var titleId = 'chat-list-title';
+    var search = h('input', { type: 'search', class: 'chat-search', placeholder: 'Search chats', 'aria-label': 'Search your chats' });
+    var status = h('p', { class: 'chat-list-status', role: 'status', text: 'Loading…' });
+    var list = h('div', { class: 'chat-list' });
+    var more = h('button', { type: 'button', class: 'btn block chat-more', hidden: true, text: 'More chats' });
+    var dialog = h('section', { class: 'chat-list-dialog', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': titleId },
+      h('div', { class: 'chat-list-head' },
+        h('h2', { class: 'chat-list-title', id: titleId, text: 'Your chats' }),
+        h('button', { type: 'button', class: 'icon-btn chat-list-close', 'aria-label': 'Close', onclick: function () { closeChatList(); } }, icon('close'))),
+      h('div', { class: 'chat-list-tools' },
+        search,
+        h('button', { type: 'button', class: 'btn primary chat-new', text: 'New chat', onclick: function () { startNewChat(); } })),
+      status,
+      list,
+      more);
+    var el = h('div', { class: 'chat-list-backdrop' }, dialog);
+    cl.el = el; cl.list = list; cl.status = status; cl.search = search; cl.more = more;
+    chatList = cl;
+    document.body.append(el);
+    // One step in the phone's history, so its back button closes the list instead of leaving the page.
+    try { history.pushState({ chatList: true }, ''); cl.pushed = true; } catch (e) { /* the back button may do without */ }
+    el.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape') { e.preventDefault(); closeChatList(); return; }
+      if (e.key === 'Tab') trapChatListTab(e, dialog);
+    });
+    var searchTimer = 0; // one question at a time, and only the answer to the last one is shown
+    search.addEventListener('input', function () {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () { runChatSearch(search.value); }, 250);
+    });
+    more.addEventListener('click', function () { var at = cl.list.querySelectorAll('.chat-row').length; chatLimit += 50; showChatList(at); });
+    chatLimit = 50;
+    // On a phone the keyboard would cover half of the list: there it comes with a tap into the search box.
+    (coarse ? el.querySelector('.chat-list-close') : search).focus();
+    showChatList();
+  }
+
+  function closeChatList(fromPop) {
+    if (!chatList) return;
+    var cl = chatList;
+    chatList = null;
+    cl.el.remove();
+    if (cl.pushed && !fromPop) { try { history.back(); } catch (e) { /* nothing to go back to */ } }
+    // The focus comes back to the title the list was opened from.
+    var btn = $('chat-title-btn');
+    if (btn && !btn.hidden) btn.focus();
+  }
+
+  /** Tab stays inside the open list: the first control wraps to the last and back. */
+  function trapChatListTab(e, dialog) {
+    var items = Array.prototype.slice.call(dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex="0"]'));
+    if (!items.length) { e.preventDefault(); return; }
+    var first = items[0], last = items[items.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
+
+  /** `from`: the rows that are there already stay while more are fetched, and the focus goes to the first new one. */
+  function showChatList(from) {
+    var cl = chatList;
+    if (!cl) return;
+    var ask = cl.ask = (cl.ask || 0) + 1;
+    cl.status.hidden = false;
+    cl.status.textContent = 'Loading…';
+    if (!from) { cl.list.replaceChildren(); cl.more.hidden = true; }
+    api('/api/chats?limit=' + chatLimit).then(function (r) {
+      if (chatList !== cl || cl.ask !== ask) return;
+      if (r.status === 401) { lostPairing(); closeChatList(); return; }
+      if (!r.ok || !r.data) { cl.status.textContent = 'Could not reach your PC.'; return; }
+      renderChats(cl, r.data);
+      if (from) { var row = cl.list.querySelectorAll('.chat-row')[from]; if (row) row.focus(); }
+    }).catch(function () {
+      if (chatList === cl && cl.ask === ask) cl.status.textContent = 'Could not reach your PC.';
+    });
+  }
+
+  var DAY_GROUPS = ['Today', 'Yesterday', 'This week', 'Older'];
+
+  function dayGroup(iso) {
+    var t = Date.parse(iso);
+    if (!Number.isFinite(t)) return 'Older';
+    var now = new Date();
+    var today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    var d = new Date(t);
+    var that = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    var days = Math.round((today - that) / 86400000);
+    if (days <= 0) return 'Today';
+    if (days === 1) return 'Yesterday';
+    if (days < 7) return 'This week';
+    return 'Older';
+  }
+
+  /** When a chat was last used, in the words of the group it sits in. */
+  function chatWhen(iso) {
+    var t = Date.parse(iso);
+    if (!Number.isFinite(t)) return '';
+    var d = new Date(t);
+    var group = dayGroup(iso);
+    if (group === 'Today') return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    if (group === 'Yesterday') return 'Yesterday';
+    if (group === 'This week') return d.toLocaleDateString([], { weekday: 'short' });
+    return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+  }
+
+  function chatRow(c, snippet) {
+    var current = S.chatCurrentId != null && c.id === S.chatCurrentId;
+    return h('button', {
+      type: 'button', class: 'chat-row', 'data-id': c.id,
+      'aria-current': current ? 'true' : null,
+      onclick: function () { openChatConversation(c.id); },
+    },
+      h('span', { class: 'chat-row-text' },
+        h('span', { class: 'chat-row-title', text: c.title || 'Untitled chat' }),
+        snippet ? h('span', { class: 'chat-row-snippet', text: snippet }) : null),
+      h('span', { class: 'chat-row-side' },
+        c.pinnedAt ? h('span', { class: 'chat-row-pin', text: 'Pinned' }) : null,
+        h('span', { class: 'chat-row-when', text: chatWhen(c.updatedAt) }),
+        current ? h('span', { class: 'chat-row-current', text: '✓', 'aria-label': 'This chat' }) : null));
+  }
+
+  /** The list: pinned first, then the rest grouped by day in plain words; archived ones are never in it. */
+  function renderChats(cl, data) {
+    var chats = Array.isArray(data.chats) ? data.chats : [];
+    S.chatCurrentId = data.currentId || null;
+    cl.list.replaceChildren();
+    cl.more.hidden = !data.hasMore;
+    if (!chats.length) {
+      cl.status.hidden = false;
+      cl.status.textContent = 'You have no chats yet.';
+      return;
+    }
+    cl.status.hidden = true;
+    var addGroup = function (name, items) {
+      if (!items.length) return;
+      var sec = h('div', { class: 'chat-group' });
+      if (name) sec.append(h('h3', { class: 'chat-group-name', text: name }));
+      items.forEach(function (c) { sec.append(chatRow(c)); });
+      cl.list.append(sec);
+    };
+    addGroup('Pinned', chats.filter(function (c) { return c.pinnedAt; }));
+    var groups = new Map();
+    chats.filter(function (c) { return !c.pinnedAt; }).forEach(function (c) {
+      var g = dayGroup(c.updatedAt);
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(c);
+    });
+    DAY_GROUPS.forEach(function (name) { addGroup(name, groups.get(name) || []); });
+  }
+
+  /** The search box: titles and what was said, with the line where it was found. */
+  function runChatSearch(query) {
+    var cl = chatList;
+    if (!cl) return;
+    var q = String(query || '').trim();
+    if (!q) { showChatList(); return; }
+    var ask = cl.ask = (cl.ask || 0) + 1;
+    cl.status.hidden = false;
+    cl.status.textContent = 'Searching…';
+    cl.list.replaceChildren();
+    cl.more.hidden = true;
+    api('/api/chats/search?q=' + encodeURIComponent(q)).then(function (r) {
+      if (chatList !== cl || cl.ask !== ask) return;
+      if (r.status === 401) { lostPairing(); closeChatList(); return; }
+      if (!r.ok || !r.data || !Array.isArray(r.data.results)) { cl.status.textContent = 'Could not reach your PC.'; return; }
+      renderSearchResults(cl, r.data.results, q);
+    }).catch(function () {
+      if (chatList === cl && cl.ask === ask) cl.status.textContent = 'Could not reach your PC.';
+    });
+  }
+
+  function renderSearchResults(cl, results, q) {
+    cl.list.replaceChildren();
+    if (!results.length) {
+      cl.status.hidden = false;
+      cl.status.textContent = 'No chats match "' + q + '".';
+      return;
+    }
+    cl.status.hidden = true;
+    var sec = h('div', { class: 'chat-group' });
+    results.forEach(function (r) {
+      sec.append(chatRow({ id: r.conversationId, title: r.title, updatedAt: r.updatedAt }, r.snippet));
+    });
+    cl.list.append(sec);
+  }
+
+  /** A tap on a chat opens it: the list closes, its messages come, the newest at the bottom, and what is
+   *  written next goes into it. While it is fetched the page says so; if it cannot be opened (deleted on the
+   *  PC meanwhile) the page says that and the phone stays where it is. */
+  function openChatConversation(id) {
+    if (!id || S.opening) return;
+    closeChatList();
+    S.opening = id;
+    scheduleLive();
+    api('/api/chats/open', { method: 'POST', json: { conversationId: id }, timeout: 30000 }).then(function (r) {
+      if (r.status === 401) { lostPairing(); return; }
+      if (!r.ok) {
+        S.opening = null;
+        toast(r.status === 404 ? ((r.data && r.data.error) || 'That chat is no longer on your PC.') : 'That chat could not be opened.');
+        return;
+      }
+      // The PC shows that chat now; its messages come from the same place as always, and the drafts move with it.
+      loadMessages().finally(function () { S.opening = null; scheduleLive(); });
+      loadChatTitle();
+    }).catch(function () {
+      S.opening = null;
+      toast('Could not reach your PC. The chat was not opened.');
+    }).finally(function () { scheduleLive(); renderChatHead(); });
+  }
+
+  /** The button starts a new chat: the PC clears its selection, and the empty chat is there. */
+  function startNewChat() {
+    if (S.opening) return;
+    closeChatList();
+    S.opening = 'new';
+    api('/api/chats/new', { method: 'POST', json: {} }).then(function (r) {
+      if (r.status === 401) { lostPairing(); return; }
+      if (!r.ok) { toast('The new chat could not be started.'); return; }
+      loadChatTitle();
+      return loadMessages();
+    }).catch(function () { toast('Could not reach your PC. The new chat was not started.'); }).finally(function () { S.opening = null; scheduleLive(); input.focus(); });
+  }
+
   /** Tab stays inside the open view: the first control wraps to the last and back. */
   function trapFileViewerTab(e, dialog) {
     var list = Array.prototype.slice.call(dialog.querySelectorAll('button:not([disabled]), a[href], [tabindex="0"]'));
@@ -854,7 +1163,7 @@
   function renderOutbox() {
     var box = $('outbox');
     box.replaceChildren();
-    S.outbox.forEach(function (item) {
+    S.outbox.filter(inThisChat).forEach(function (item) {
       var failed = item.status === 'failed';
       var note = item.status === 'sending' ? 'Sending…'
         : item.status === 'retrying' ? 'Waiting for your PC…'
@@ -893,7 +1202,10 @@
   function renderLive() {
     var box = $('live');
     box.replaceChildren();
+    if (S.opening && S.opening !== 'new') box.append(h('div', { class: 'msg msg-assistant', 'aria-busy': 'true' }, h('div', { class: 'md' }, h('p', { text: 'Opening the chat…' }))));
     S.streams.forEach(function (s) {
+      // A reply still being written in another chat goes on there; none of it shows in the chat you are in.
+      if (!inThisChat(s)) return;
       if (!s.text) return;
       var body = h('div', { class: 'md' });
       body.append(markdown((s.late ? '… ' : '') + s.text.replace(/\n[ \t]*>>?[^\n]*$/, '')));
@@ -911,7 +1223,9 @@
   }
 
   function updateHero() {
-    var empty = !S.messages.length && !S.outbox.length && !S.streams.size && !(S.st && S.st.decision);
+    var streaming = false;
+    S.streams.forEach(function (s) { if (inThisChat(s)) streaming = true; });
+    var empty = !S.messages.length && !S.outbox.some(inThisChat) && !streaming && !S.opening && !(S.st && S.st.decision);
     $('hero').hidden = !empty;
     if (empty) {
       var now = new Date();
@@ -994,7 +1308,8 @@
     }
     var waiting = Boolean(st.decision);
     // Step titles come from the PC's workspace activity (written for people); raw event names never show.
-    var text = waiting ? 'Waiting for your OK' : (st.activity && st.activity.title) || 'Working…';
+    var text = (st.runningElsewhere ? 'In another chat: ' : '') + (waiting ? 'waiting for your OK' : (st.activity && st.activity.title) || 'working…');
+    text = text.charAt(0).toUpperCase() + text.slice(1);
     $('status-text').textContent = text;
     line.setAttribute('data-tone', waiting ? 'attention' : 'pulse');
     if (!statusTick) statusTick = setInterval(updateElapsed, 1000);
@@ -1027,7 +1342,7 @@
   /** The plan steps of the state, or null: with no plan nothing new is shown, and nothing jumps. */
   function planSteps() {
     var st = S.st;
-    if (!st || !st.running || !Array.isArray(st.plan)) return null;
+    if (!st || !st.running || st.runningElsewhere || !Array.isArray(st.plan)) return null;
     var steps = st.plan.filter(function (s) { return s && typeof s.content === 'string' && s.content.trim(); }).slice(0, 20);
     return steps.length ? steps : null;
   }
@@ -1198,7 +1513,7 @@
   $('composer').addEventListener('submit', function (e) { e.preventDefault(); submitComposer(); });
 
   function submitComposer() {
-    if ($('send-btn').disabled) return;
+    if ($('send-btn').disabled || S.opening) return; // while another chat is on its way nobody knows where it would go
     var ready = Files.filter(function (f) { return f.state === 'ready'; });
     var text = input.value.trim() || (ready.length ? 'Have a look at what I attached.' : '');
     if (!text) return;
@@ -1217,7 +1532,7 @@
   function sendText(text, voiceTurnId, files) {
     var known = new Set();
     S.messages.forEach(function (m) { if (m && m.role === 'user') known.add(m.id); });
-    var item = { id: newId(), text: text, at: Date.now(), status: 'sending', voiceTurnId: voiceTurnId || null, files: (files || []).map(function (f) { return { id: f.id, name: f.name }; }), knownIds: known, note: '', error: '' };
+    var item = { id: newId(), text: text, at: Date.now(), status: 'sending', voiceTurnId: voiceTurnId || null, files: (files || []).map(function (f) { return { id: f.id, name: f.name }; }), knownIds: known, note: '', error: '', conv: S.conversationId };
     S.outbox.push(item);
     pinned = true;
     renderOutbox();
@@ -1231,7 +1546,7 @@
   function deliver(item, attempt) {
     item.status = attempt ? 'retrying' : 'sending';
     renderOutbox();
-    api('/api/submit', { method: 'POST', json: { message: item.text, clientMessageId: item.id, voiceTurnId: item.voiceTurnId || undefined, timeZone: phoneZone(), files: item.files && item.files.length ? item.files.map(function (f) { return f.id; }) : undefined }, timeout: 45000 }).then(function (r) {
+    api('/api/submit', { method: 'POST', json: { message: item.text, conversationId: item.conv || undefined, clientMessageId: item.id, voiceTurnId: item.voiceTurnId || undefined, timeZone: phoneZone(), files: item.files && item.files.length ? item.files.map(function (f) { return f.id; }) : undefined }, timeout: 45000 }).then(function (r) {
       if (r.status === 401) { lostPairing(); return; }
       if (r.ok && r.data && r.data.ok !== false) {
         item.status = 'sent';
@@ -1609,6 +1924,11 @@
     S.st = null;
     S.messages = [];
     S.outbox = [];
+    S.drafts.clear();
+    S.chatsSupported = null;
+    S.chatTitle = null;
+    S.chatCurrentId = null;
+    S.opening = null;
     S.streams.clear();
     S.receipts = null;
     msgEls.clear();

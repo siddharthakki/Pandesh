@@ -2,16 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { DesktopSession } from '../src/host/desktopSession';
 
 /** A session with a task running, and a Core that says whether this chat has an open care. */
-function running(over: { open?: boolean | 'down'; provider?: string | null; model?: string; files?: number } = {}) {
+function running(over: { open?: boolean | 'down'; provider?: string | null; model?: string; files?: number; chat?: string | null } = {}) {
   const submitted: Array<Record<string, unknown>> = [];
   const client = {
     careOpen: vi.fn(async () => { if (over.open === 'down') throw new Error('no answer'); return over.open === true; }),
-    submit: vi.fn(async (body: Record<string, unknown>) => { submitted.push(body); return { request: { id: 'req-2' }, attempt: { id: 'att-2' } }; }),
+    createConversation: vi.fn(async () => ({ id: 'conv-new' })), submit: vi.fn(async (body: Record<string, unknown>) => { submitted.push(body); return { request: { id: 'req-2' }, attempt: { id: 'att-2' } }; }),
     executeAttempt: vi.fn(async () => ({})), steerAttempt: vi.fn(async () => ({ accepted: true })), enqueueCommand: vi.fn(async () => ({ id: 'q1' })), listCommandQueue: vi.fn(async () => ({ waiting: [], confirming: null })),
   };
   const session = new DesktopSession({ productRoot: process.cwd() } as never);
   Object.assign(session as unknown as Record<string, unknown>, {
-    client, coreState: 'connected', activeProvider: over.provider ?? 'ollama', activeModel: over.model ?? 'local-model', refreshCommandQueue: async () => undefined,
+    client, selectedConversationId: over.chat === undefined ? 'conv-1' : over.chat, coreState: 'connected', activeProvider: over.provider ?? 'ollama', activeModel: over.model ?? 'local-model', refreshCommandQueue: async () => undefined,
     active: { attemptId: 'att-1', requestId: 'req-1', conversationId: 'conv-1', goal: 'Write a long report about gardens', tokenBuffer: '', terminal: false },
     ...(over.files ? { attachmentStaging: { list: () => Array.from({ length: over.files! }, () => ({})) } } : {}),
   });
@@ -53,5 +53,32 @@ describe('a message to a person who may be in danger never waits behind a runnin
     expect(await session.sendWhileRunning('Write me a list of the highest bridges in Europe and save it')).toMatchObject({ routed: 'queued' });
     expect(await session.sendWhileRunning('Also include roses')).toMatchObject({ routed: 'steered' }); expect(submitted).toHaveLength(0); expect(client.enqueueCommand).toHaveBeenCalledTimes(1);
     await expect(running({ files: 1 }).session.sendWhileRunning('Also include roses')).rejects.toThrow('Files cannot be queued');
+  });
+});
+
+describe('a message written in another chat than the one that works', () => {
+  it('is answered in its own chat, and the running task hears nothing of it', async () => {
+    for (const text of ['Also include roses', 'No wait, make it shorter', 'How high is the Zugspitze?']) {
+      const { session, client, submitted } = running({ chat: 'conv-2' });
+      expect(await session.sendWhileRunning(text), text).toMatchObject({ routed: 'side_question' });
+      expect(submitted[0]).toMatchObject({ currentMessage: text, conversationId: 'conv-2' }); expect(client.steerAttempt).not.toHaveBeenCalled();
+    }
+  });
+  it('the chat the phone names counts, whatever the PC shows', async () => {
+    const { session, submitted } = running({ chat: 'conv-1' });
+    await session.sendWhileRunning('Also include roses', 'conv-3'); expect(submitted[0]).toMatchObject({ conversationId: 'conv-3' });
+  });
+  it('in a new chat it begins that chat', async () => {
+    const { session, client, submitted } = running({ chat: null });
+    await session.sendWhileRunning('How high is the Zugspitze?'); expect(client.createConversation).toHaveBeenCalledTimes(1); expect(submitted[0]).toMatchObject({ conversationId: 'conv-new' });
+  });
+  it('an order waits, and starts in the chat it was written in', async () => {
+    const { session, client } = running({ chat: 'conv-2' });
+    expect(await session.sendWhileRunning('Write me a list of the highest bridges in Europe and save it')).toMatchObject({ routed: 'queued' });
+    const inside = session as unknown as { active: { terminal: boolean }; lastTurnOutcome: string; selectedConversationId: string }; inside.active.terminal = true; inside.lastTurnOutcome = 'completed'; inside.selectedConversationId = 'conv-1';
+    Object.assign(client, { confirmCommandRun: vi.fn(async () => ({ id: 'q1', instruction: 'Write me a list' })), completeCommandQueueItem: vi.fn(async () => ({})), offerNextCommandConfirmation: vi.fn(async () => ({ item: null })) });
+    const submitTask = vi.spyOn(session, 'submitTask').mockResolvedValue({ requestId: 'r', attemptId: 'a', model: 'm' } as never); vi.spyOn(session, 'snapshot').mockReturnValue({} as never);
+    await session.confirmQueuedCommandRun('q1', 'token', 1);
+    expect(submitTask.mock.calls[0][0]).toBe('Write me a list'); expect(submitTask.mock.calls[0][5]).toBe('conv-2');
   });
 });

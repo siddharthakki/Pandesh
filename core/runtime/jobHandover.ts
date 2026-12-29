@@ -23,12 +23,16 @@ import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { isWorkspaceReadCommand } from '../domain/permissionModes';
 import { snapshotFiles } from './delegationVerification';
 import { goesOnAsServer, saysServerRuns } from './longCommand';
+import { IN_PARTS, mapLines, outlineOf } from './codeOutline';
+import { isProgramFile } from './folderCompleteness';
 import { onlyOldFaults, ordersRepair } from './oldFaults';
 
 /** The most attempts one job chain is followed over (rounds, plus a resume after a restart). */
 export const CHAIN_LIMIT = 64;
 /** The full handover: about 1,500 tokens at four characters per token. */
 export const HANDOVER_MAX_CHARS = 6_000;
+/** The map of the files that were read stands beside the handover: the next round read them all again (29 Dec 2026). */
+const WHERE_CHARS = 7_000;
 
 const CHECK_TOOLS: ReadonlySet<string> = new Set(['run_checks', 'run_command']);
 /** A line of code or a request tried out on the spot: when it fails, a try failed and no check of the work. */
@@ -67,10 +71,21 @@ export interface HandoverFacts {
   missing: string | null;
   /** Why Core itself ended the last round early (a loop guard), in its own words. */
   stoppedBy: string | null;
+  /** What stands where, as of now, in the longer files the job read. */
+  whereInFiles: string[];
   notes: string | null;
   noteConflicts: string[];
   /** Many files, several in each step: how many. A fresh context fell back to one file at a time and took three times as long (packaged app, 27 Dec 2026). */
   perStep: number | null;
+}
+
+/** The names in the files themselves, so the line numbers are right after every change. Only inside the work folder. */
+function whereIn(files: string[], folder: string | null): string[] {
+  if (!folder) return [];
+  const root = path.resolve(folder).toLowerCase() + path.sep;
+  return mapLines(files.filter((f) => isProgramFile(f) && path.resolve(f).toLowerCase().startsWith(root)).slice(-14).flatMap((f) => {
+    try { if (fs.statSync(f).size > 1_000_000) return []; const lines = fs.readFileSync(f, 'utf8').split('\n'); return lines.length < 120 ? [] : [{ name: inFolder(f, folder), of: lines.length, entries: outlineOf(lines.map((l, i): [number, string] => [i + 1, l.replace(/\r$/, '')])) }]; } catch { return []; }
+  }), WHERE_CHARS);
 }
 
 /** New files that no file tool wrote. More than three in one folder are counted, not listed. */
@@ -209,7 +224,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
   const before = new Map<string, string>(); const repairs = ordersRepair(orderOf(db, chain));
   let lastWrite = 0;
   const actions = new Map<string, { what: string; times: number }>(); const ownTrials = new Set<string>();
-  const failures = new Map<string, HandoverFailure>();
+  const failures = new Map<string, HandoverFailure>(); const read = new Map<string, string>();
   const steps: string[] = [];
   let toolCalls = 0;
   let plan: PlanItem[] = [];
@@ -223,6 +238,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
       toolCalls += 1;
       const signature = normalizedSignature(e.toolName, e.args);
       const ok = e.status === 'succeeded' && !nothingHappened(e);
+      if (ok && e.toolName === 'read_file' && typeof (e.args as { filePath?: unknown }).filePath === 'string') { const full = resolveIn(folder, String((e.args as { filePath?: unknown }).filePath)); read.delete(full.toLowerCase()); read.set(full.toLowerCase(), full); }
       if (PLAN_RECORD_TOOL_NAMES.includes(e.toolName)) continue; // the model's own notes: neither work done nor something that failed
       steps.push(`${callInShort(e)} → ${ok ? 'ok' : e.status === 'succeeded' ? 'not run' : e.status}`);
       // A command that lists or shows files checks nothing: when it fails, no check fails.
@@ -352,6 +368,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
     actions: [...actions.values()],
     failures: [...failures.values()],
     unknown,
+    whereInFiles: whereIn([...read.values()], folder),
     planOpen: plan.filter((p) => p.status !== 'completed').map((p) => p.content),
     planDone: plan.filter((p) => p.status === 'completed').map((p) => p.content),
     decisions,
@@ -445,7 +462,8 @@ export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions)
   if (f.noteConflicts.length) lines.push(`CORE'S CHECK OF THE MODEL'S NOTES BELOW:\n- ${f.noteConflicts.join('\n- ')}`);
   if (f.notes) lines.push(`THE MODEL'S OWN NOTES FROM THE LAST ROUND (unverified; where they differ from the record above, the record is right):\n${f.notes}`);
   const last = '\n\nGo on with the SAME goal from here. Do not start over and do not ask whether to continue. Do what is still open, check it, and at the end say exactly what exists.';
-  return clampTo(lines.join('\n\n'), HANDOVER_MAX_CHARS - last.length) + last;
+  const where = f.whereInFiles?.length ? `\n\nWHAT STANDS WHERE in the files this job read (line and name, as of now):\n${f.whereInFiles.join('\n')}\n${IN_PARTS}` : '';
+  return clampTo(lines.join('\n\n'), HANDOVER_MAX_CHARS - last.length) + where + last;
 }
 
 /**
