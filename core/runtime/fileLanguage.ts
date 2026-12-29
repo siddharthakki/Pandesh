@@ -45,7 +45,30 @@ function requestLanguage(request: string): Language | null {
   return en >= 3 && en > de * 3 ? 'English' : de >= 3 && de > en * 3 ? 'German' : null;
 }
 
-const figures = (s: string): string => (s.match(/\d+/g) ?? []).sort().join(' ');
+const MONTH_NUM: Record<string, number> = {
+  january: 1, february: 2, march: 3, april: 4, may: 5, june: 6, july: 7, august: 8, september: 9, october: 10, november: 11, december: 12,
+  januar: 1, februar: 2, märz: 3, mai: 5, juni: 6, juli: 7, oktober: 10, dezember: 12,
+};
+const MONTH_WORD = Object.keys(MONTH_NUM).join('|');
+/** A date is written with every digit in one language and with the month as a word in the other ("21.07.2026" ↔ "21 July 2026" ↔ "21. Juli 2026"). */
+const DATE_DIGITS = /\b(\d{1,2})\.(\d{1,2})\.(\d{2,4})\b/g;
+const DATE_WORDS = new RegExp(`\\b(\\d{1,2})\\.?\\s+(${MONTH_WORD})\\b\\s+(\\d{4})\\b|\\b(${MONTH_WORD})\\b\\s+(\\d{1,2})(?:st|nd|rd|th)?,?\\s+(\\d{4})\\b`, 'giu');
+
+/** The figures of a text, a date as one: it may be written the way of its language, but its day, month and year must be the same. */
+const figures = (s: string): string => {
+  const dates: string[] = [];
+  const rest = s
+    .replace(DATE_WORDS, (_match: string, ...g: Array<string | undefined>) => {
+      const [d1, w1, y1, w2, d2, y2] = g;
+      dates.push(`@${+(d1 ?? d2!)}.${MONTH_NUM[(w1 ?? w2)!.toLowerCase()]}.${+(y1 ?? y2!)}`);
+      return ' ';
+    })
+    .replace(DATE_DIGITS, (_match: string, d: string, m: string, y: string) => {
+      dates.push(`@${+d}.${+m}.${+y}`);
+      return ' ';
+    });
+  return [...(rest.match(/\d+/g) ?? []), ...dates].sort().join(' ');
+};
 /** An answer in the other language than the question is written once more in theirs; taken only when every figure and every name in code marks is still in it. */
 export async function inTheirLanguage(ask: (system: string, user: string, maxTokens: number) => Promise<string | null>, request: string, reply: string): Promise<string | null> {
   if (LANGUAGE_NAMED.test(request) || FOR_SOMEBODY.test(request) || reply.length > 6_000) return null;
