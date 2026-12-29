@@ -179,7 +179,16 @@ export function wantsBackgroundWork(request: string | null | undefined, state: {
   const text = String(request ?? '').replace(/\s+/g, ' ').trim();
   if (text.length < 40) return false;
   if (/\b(?:don't|do not|no need to|not)\b[^.?!]{0,30}\b(?:background|meanwhile)\b/i.test(text)) return false;
-  if (NAMES_THE_BACKGROUND.test(text) || wantsListWork(request)) return true;
+  if (wantsListWork(request)) return true;
+  // A long order describes the thing to be made: "a second tap while it runs does nothing" was taken for a wish to work in the background,
+  // and one job became eight, each of which read everything anew (29 December 2026). How to work is said at its beginning or its end.
+  return saysBackground(text.split(' ').length > LONG_ORDER_WORDS ? endsOf(text) : text, state);
+}
+const LONG_ORDER_WORDS = 120;
+/** The first two and the last two sentences. */
+function endsOf(text: string): string { const s = text.match(/[^.?!]+[.?!]*/g) ?? []; return s.length <= 4 ? text : [...s.slice(0, 2), ...s.slice(-2)].join(' '); }
+function saysBackground(text: string, state: { missionRunning?: boolean }): boolean {
+  if (NAMES_THE_BACKGROUND.test(text)) return true;
   // Words about talking say how to work only when there is work: "let's continue our conversation about the trip" is a conversation, and
   // "the installer is downloading; while it runs, what should I prepare?" a question (both ended in "Nothing was started", 2026-12-22).
   if (!GIVES_WORK.test(text)) return false;
