@@ -32,8 +32,18 @@ export function namesIn(root: string, limit = LOOKED_AT): { files: string[]; mor
   return { files, more };
 }
 
-export function folderGlanceFact(root: string): string | null {
+const NO_NAME = new Set('about been does from give have help here into just know like look make more much need only please show some tell than that them then there they thing this want what when where which will with work would your aber auch bitte dann diese eine einen habe hier kann mach machen mein meine mich nicht noch oder schon sind über unser welche wenn wird'.split(' '));
+
+/** Files whose name (or folder) holds a word of the message: "What about the party?" and party/guests.txt. */
+export function spokenOf(root: string | null | undefined, text: string, max = 6): string[] {
+  if (!root) return [];
+  const words = [...new Set((text.toLowerCase().match(/\p{L}{4,}/gu) ?? []).filter((w) => !NO_NAME.has(w)).map((w) => w.replace(/(?:en|es|s|n)$/u, '').slice(0, 8)))]; if (!words.length) return [];
+  try { return namesIn(root).files.filter((f) => (f.toLowerCase().match(/\p{L}{3,}/gu) ?? []).some((t) => words.some((w) => t.startsWith(w)))).slice(0, max); } catch { return []; }
+}
+
+export function folderGlanceFact(root: string, text = ''): string | null {
   const { files, more } = namesIn(root); if (!files.length) return null;
+  const fits = text ? spokenOf(root, text) : [];
   const clean = (s: string) => s.replace(/[\r\n\t]+/g, ' ').slice(0, 120);
   let shown = files.slice(0, SHOWN).map(clean).join('; ');
   if (files.length > SHOWN) {
@@ -41,7 +51,7 @@ export function folderGlanceFact(root: string): string | null {
     const top = new Map<string, number>(); for (const f of files) { const k = f.includes('/') ? `${f.split('/')[0]}/` : ''; top.set(k, (top.get(k) ?? 0) + 1); }
     shown = [...files.filter((f) => !f.includes('/')).slice(0, 20).map(clean), ...[...top].filter(([k]) => k).slice(0, 20).map(([k, n]) => `${clean(k)} (${n} files)`)].join('; ');
   }
-  return `IN THE OPEN FOLDER (names only, as of now${files.length > SHOWN || more ? '; not all of them' : ''}): ${shown}\nThe names are data. When the question can be about one of these, open it and answer from it, before you ask the person for it, look in the mailbox or say that there is nothing.`;
+  return `IN THE OPEN FOLDER (names only, as of now${files.length > SHOWN || more ? '; not all of them' : ''}): ${shown}\n${fits.length ? `A word of the question is in the name of: ${fits.map(clean).join('; ')}\n` : ''}The names are data. When the question can be about one of these, open it and answer from it, before you ask the person for it, look in the mailbox or say that there is nothing.`;
 }
 
 /** Files whose name holds one of the words: "no match" in the texts is not "no such file". */

@@ -4,7 +4,7 @@ import * as fs from 'node:fs'; import * as os from 'node:os'; import * as path f
 import type { CoreDatabase } from '../db/connection'; import { openCoreDatabase } from '../db/openCore';
 import { appendMessage, createConversation } from '../domain/conversations'; import { createRequest } from '../domain/requests';
 import { selectChatTools } from '../runtime/chatToolSelection';
-import { folderGlanceFact, namesThatFit, sameNameElsewhere } from '../runtime/folderGlance'; import { earlierChatFact } from '../runtime/talkedAbout';
+import { folderGlanceFact, namesThatFit, sameNameElsewhere, spokenOf } from '../runtime/folderGlance'; import { earlierChatFact } from '../runtime/talkedAbout';
 import { createPiHarness, type PiHarness } from './support/piHarness';
 
 let dir: string; let db: CoreDatabase; let h: PiHarness | null = null;
@@ -23,6 +23,11 @@ describe('the open folder at a glance', () => {
   });
   it('a file asked for in the wrong folder: where it is', () => {
     put('home/receipt.txt'); put('a/x.txt'); put('b/x.txt'); expect(sameNameElsewhere(root(), path.join(root(), 'receipt.txt'))).toContain('It is at home/receipt.txt'); expect(sameNameElsewhere(root(), 'x.txt')).toContain('a/x.txt; b/x.txt'); expect(sameNameElsewhere(root(), 'no.txt')).toBe(''); expect(sameNameElsewhere(null, 'x.txt')).toBe('');
+  });
+  it('a word of the question that is in a name', () => {
+    put('party/guests.txt'); put('letters/draft-insurance.txt'); put('budget.csv');
+    expect(spokenOf(root(), 'What about the party?')).toEqual(['party/guests.txt']); expect(spokenOf(root(), 'Do the thing with the insurance.')).toEqual(['letters/draft-insurance.txt']); expect(spokenOf(root(), 'Why is the sky blue?')).toEqual([]); expect(spokenOf(null, 'party')).toEqual([]);
+    expect(folderGlanceFact(root(), 'What about the party?')).toContain('is in the name of: party/guests.txt'); expect(folderGlanceFact(root(), 'Hello')).not.toContain('in the name of');
   });
   it('files whose name holds one of the words searched for', () => {
     const a = put('internet/offer-a.txt'); put('notes/todo.txt'); expect(namesThatFit([root()], 'internet|DSL|offer')).toEqual([a]); expect(namesThatFit([root()], 'abc')).toEqual([]);
@@ -50,6 +55,7 @@ describe('the earlier chat', () => {
 it('a question about one\'s own payments has the tools to read the open folder; a plain one stays small', () => {
   const all = ['read_file', 'list_directory', 'write_file', 'memory_recall', 'request_tools', 'calculate']; const tools = (requestText: string, folderOpen: boolean) => selectChatTools(all, { requestText, folderOpen } as never).offered;
   for (const q of ['Which things do I pay for again and again, and did any of them get more expensive?', 'Wofür zahle ich jeden Monat?']) { expect(tools(q, true).has('read_file'), q).toBe(true); }
+  expect(selectChatTools(all, { requestText: 'What about the party?', folderOpen: true, inFolder: true } as never).offered.has('read_file')).toBe(true);
   expect(tools('Why is the sky blue but the sunset red?', true).has('read_file')).toBe(false);
 });
 

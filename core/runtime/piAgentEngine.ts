@@ -80,7 +80,7 @@ import { greets, proofread, proofreadArguments } from './proofread';
 import { inOneLanguage } from './oneLanguage';
 import { ACADEMY_ROUTINE } from './academyRoutine';
 import { earlierChatFact, talkedAboutFact } from './talkedAbout';
-import { folderGlanceFact, namesThatFit, sameNameElsewhere } from './folderGlance';
+import { folderGlanceFact, namesThatFit, sameNameElsewhere, spokenOf } from './folderGlance';
 import { feetInchesFact } from '../shared/feetInches';
 import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
@@ -7422,7 +7422,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       }
       theirDay = !attachmentIsInTheMail && !ownBooking && asksAboutTheDay(ctx.currentMessage ?? requestText, previousUserText) && tools.some((t) => t.name === 'calendar_list_events');
       const allNames = tools.map((t) => t.name).concat('request_tools');
-      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking || theirDay ? ['email', 'calendar', 'route'] : tripCosts ? ['web'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
+      const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), inFolder: !cloudTarget && spokenOf(selectedWorkspace, requestText).length > 0, alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking || theirDay ? ['email', 'calendar', 'route'] : tripCosts ? ['web'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
       // Diagnostic switch (default off): offer the whole catalog, to measure task-aware selection against it.
       if (process.env.PANDESH_TOOL_SELECTION === 'all') for (const t of tools) activeToolNames.add(t.name);
       else selectedToolGroups = selection.groups.map((g) => g.group);
@@ -8165,7 +8165,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
     // A chosen folder is where the user's own words point: "the inbox folder", "data/sales.csv" are relative to it. Measured on a scratch instance (2026-11-29): models searched Documents/Downloads/Desktop for them instead and stopped at a consent card.
     if (selectedWorkspace && !cloudTarget && (has('list_directory') || has('read_file'))) addTurnFact(`WORKSPACE FIRST: folders and files named in the request ("the inbox folder", "data/sales.csv", "this folder") are inside ${selectedWorkspace}. Look there first with list_directory and read_file, elsewhere only if the name is not found in it, and do not ask for the path. search_files finds names only: "no match" from it says nothing about contents.`);
-    if (selectedWorkspace && !cloudTarget && !isPlainKnowledgeQuestion(ctx.currentMessage ?? requestText)) addTurnFact(folderGlanceFact(selectedWorkspace));
+    if (selectedWorkspace && !cloudTarget && (!isPlainKnowledgeQuestion(ctx.currentMessage ?? requestText) || spokenOf(selectedWorkspace, ctx.currentMessage ?? requestText).length)) addTurnFact(folderGlanceFact(selectedWorkspace, ctx.currentMessage ?? requestText));
     const personWrote = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
     addTurnFact(agreedTextNote(ctx.currentMessage ?? requestText, personWrote.slice(0, -1)));
     addTurnFact(answerLanguageNote(personWrote));

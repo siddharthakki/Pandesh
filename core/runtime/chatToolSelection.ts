@@ -473,6 +473,8 @@ export interface ToolSelectionInput {
   capabilities?: ReadonlyMap<string, CapabilityMark>;
   /** A folder is open for this chat. */
   folderOpen?: boolean;
+  /** A word of the message is in the name of a file or folder that lies in the open folder (folderGlance.ts, spokenOf). */
+  inFolder?: boolean;
   /** Groups Core knows the request needs although its words do not name them (an attachment that is not in the chat: the mail). */
   alsoNeeded?: readonly string[];
   /** The user switched automatic learning on: a message about themselves also gets the memory tools, so a stated fact can be saved. */
@@ -554,7 +556,8 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // tool to read the bank file that lay there (29 December 2026).
   const plainChat = matched.size === 0 && !making.kinds.size && words <= PLAIN_CHAT_MAX_WORDS && !(input.folderOpen && ASKS_OWN.test(input.requestText))
     && !NOT_PLAIN_THING.test(input.requestText) && !ACT_ON_PC_START.test(input.requestText) && !FILE_TOKEN.test(input.requestText) && !GERMAN_THING.test(input.requestText) && !GERMAN_ACT_START.test(input.requestText) && !asksToMakeSomething(input.requestText);
-  const knowledgeOnly = plainChat || (inGeneral !== null && matched.size === 0) || (!making.kinds.size && [...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText)));
+  // "What about the party?" with party/guests.txt in the open folder: whatever else it sounds like, the file can hold the answer.
+  const knowledgeOnly = !(input.folderOpen && input.inFolder) && (plainChat || (inGeneral !== null && matched.size === 0) || (!making.kinds.size && [...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText))));
   for (const name of allNames) {
     if (BASE_TOOLS.has(name)) { if (!knowledgeOnly || KNOWLEDGE_TOOLS.has(name)) offered.add(name); continue; }
     const cap = caps.get(name);
