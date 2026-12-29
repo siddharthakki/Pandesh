@@ -228,7 +228,10 @@ export function deliverableLedger(input: LedgerInput): LedgerResult {
   if (/\b(lists?|links?|linking|listing|references?)\b[^.]{0,60}\b(all|each|every|the)\b/i.test(input.requestText)) {
     for (const idx of written.filter((f) => /(^|[/\\])(index|toc|table-of-contents|overview)\.(md|markdown|html?)$/i.test(f) && isInside(f, workspace) && freshAndNonEmpty(f, turnStartMs))) {
       let text = ''; try { text = fs.readFileSync(idx, 'utf8').toLowerCase(); } catch { continue; }
-      const siblings = [...new Set(written.filter((f) => f !== idx && path.dirname(f) === path.dirname(idx) && /\.(md|markdown|html?|txt)$/i.test(f) && isInside(f, workspace)))];
+      // The page that starts a program is no list of files. A website whose request ended "... and list it at the end" was called partly done,
+      // because its index.html did not name NOTES.md and a file that was deleted again (test copy, 29 Dec 2026).
+      if (/\.html?$/i.test(idx) && /<script\b[^>]*\bsrc\s*=/.test(text) && !/\b(?:index(?!\.html?\b)|table of contents|overview|inhaltsverzeichnis|übersicht)\b/i.test(input.requestText)) continue;
+      const siblings = [...new Set(written.filter((f) => f !== idx && fs.existsSync(f) && path.dirname(f) === path.dirname(idx) && /\.(md|markdown|html?|txt)$/i.test(f) && isInside(f, workspace)))];
       for (const sib of siblings) mark(`${path.relative(workspace, idx).split(path.sep).join('/')} mentions ${path.basename(sib)}`, text.includes(path.basename(sib).toLowerCase()) || text.includes(path.basename(sib).replace(/\.[^.]+$/, '').toLowerCase()));
     }
   }

@@ -32,7 +32,7 @@ import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import { JOB_ANNOUNCED_EVENT, JOB_CONTINUED_EVENT, JOB_ENDED_EVENT, JOB_ROUND_EVENT, JOB_STOP_EVENT, attemptEventMeta as eventMeta, hasAttemptEvent as hasEvent } from '../domain/jobRounds';
 import { repeatAllowed } from '../domain/missions';
 import { isCheckOrReadCommand, isNonMutatingShellCommand } from '../domain/mutationPolicy';
-import { workspaceInFrozenAutoFolder } from '../domain/permissionModes';
+import { frozenPermissionFor, workspaceInFrozenAutoFolder } from '../domain/permissionModes';
 import { listEntriesForAttempt } from '../domain/toolJournal';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { heldAndLocal } from './heldCommand';
@@ -41,7 +41,7 @@ import { READ_TOOLS } from './readTools';
 import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
 import { getTurnReceipt, provenByCheck } from './turnReceipt';
 import { callFailedByOutage, modelWasUnavailable } from './modelAway';
-import { collectHandover, jobChain, renderHandover, renderJobReport, tokensOf } from './jobHandover';
+import { collectHandover, jobChain, renderFreshLook, renderHandover, renderJobReport, tokensOf } from './jobHandover';
 
 /** Rounds of one job, the first turn included. 16 is also as far back as the replay guard looks, so no earlier action is forgotten. */
 export const JOB_MAX_ROUNDS = 16;
@@ -51,6 +51,8 @@ export const JOB_MAX_MS = 8 * 60 * 60_000;
 export const JOB_NO_PROGRESS_ROUNDS = 2;
 /** Times a job is taken up again after a restart of Core. */
 export const JOB_MAX_RESTARTS = 2;
+/** The same when every round in between brought something new: a job of hours lives through an update and a restart of the PC. */
+export const JOB_MAX_RESTARTS_IN_ALL = 6;
 /**
  * The model went away for two minutes and a job of 600 files ended at 362 (packaged app, 27 Dec 2026). So the job waits and tries again: minutes after
  * each failed try in a row. When the last one fails too, about an hour and a half later, it ends with its report.
@@ -140,7 +142,7 @@ export function roundProgress(db: CoreDatabase, attemptId: string): number {
 
 export type JobDecision =
   | { action: 'none' }
-  | { action: 'continue'; round: number; progress: number }
+  | { action: 'continue'; round: number; progress: number; /** The work is done: this round looks at it once more. */ look?: true }
   /** The model is away: nothing is decided yet, and nobody else takes the job over. */
   | { action: 'wait'; untilMs: number; tries: number }
   | { action: 'end'; reason: string; cause: string; progress: number };
@@ -206,15 +208,19 @@ const NOTES_ONLY = /^(?:update_plan|update_task_outcome|declare_execution_plan|r
 /** Work on files: what was made is on record and on the disk, and the next change asks on its card again. */
 const FILE_WORK = /^(?:write_file|edit_file|create_folder|copy_file|move_file|create_office_document|export_document_pdf)$/;
 /**
- * Outside an Auto folder a job goes on after a restart only when Core was cut off and nothing it did could happen twice unseen: it had looked, worked
+ * Outside an Auto folder a job goes on after a restart, or at the step limit of one turn when that turn got something done, only when nothing it did could happen twice unseen: it had looked, worked
  * on files, or run commands that came to their end (repeatedCommandRefusal keeps those from a second run). Packaged app, 29 Dec 2026: sixty letters
  * read, the PC started again, and nothing went on. Whatever comes next asks on its card as before. A message, a reminder or anything else that acts,
  * and a change or a command whose end nobody knows, leave the decision to the person.
  */
-function cutInPlainWork(db: CoreDatabase, attemptId: string, chain: string[]): boolean {
+function cutInPlainWork(db: CoreDatabase, attemptId: string, chain: string[], ending?: RoundEnd): boolean {
   // A round that was made and not started yet stands for the one before it.
   const at = getAttempt(db, attemptId).status === 'created' ? chain[chain.indexOf(attemptId) - 1] : attemptId;
-  if (!at || !/^Interrupted:/.test(getAttempt(db, at).failureReason ?? '')) return false;
+  if (!at) return false;
+  const cut = /^Interrupted:/.test(getAttempt(db, at).failureReason ?? '');
+  if (!cut && ((at === attemptId ? ending : undefined) ?? roundEndOf(db, getAttempt(db, at))) !== 'step_limit') return false;
+  // Switched off while the job ran, Auto ends it: the person took it back.
+  if (!cut && (beganOnAuto(db, chain) || roundProgress(db, at) === 0)) return false;
   const calls = db.all<{ n: string; a: string | null; s: string }>(`SELECT toolName AS n, argsSummary AS a, status AS s FROM tool_invocations WHERE attemptId IN (${chain.map(() => '?').join(',')})`, chain);
   return calls.every((c) => {
     if (READ_TOOLS.has(c.n) || NOTES_ONLY.test(c.n)) return true;
@@ -225,8 +231,29 @@ function cutInPlainWork(db: CoreDatabase, attemptId: string, chain: string[]): b
   });
 }
 
+const beganOnAuto = (db: CoreDatabase, chain: string[]): boolean => (frozenPermissionFor(db, [jobStart(db, chain)]).folderAutoIds ?? []).length > 0;
+
+/** From here on a piece of making is long enough for a second look: it takes about as long as the making, and a small thing is quickly looked at by the person. */
+export const LOOK_AFTER_CALLS = 40;
+const LOOK_AFTER_FILES = 3;
+const MADE_FOR_USE = /\.(?:html?|[cm]?[jt]sx?|vue|svelte|py|ps1|css|svg)$/i;
+const IN_A_HURRY = /\b(?:quick(?:ly)?|just a (?:draft|sketch)|rough draft|prototype only|schnell|nur (?:ein )?(?:entwurf|skizze))\b/iu;
+const looked = (db: CoreDatabase, id: string): boolean => eventMeta<{ look?: boolean }>(db, id, JOB_CONTINUED_EVENT)?.look === true;
+/** A long piece of making that came to its own end is looked at once by fresh eyes (renderFreshLook). Once in a job, whatever that look finds. */
+function lookDue(db: CoreDatabase, attemptId: string, chain: string[]): boolean {
+  const job = chain.slice(chain.indexOf(jobStart(db, chain)));
+  if (getAttempt(db, attemptId).status !== 'completed' || job.some((id) => looked(db, id))) return false;
+  if (IN_A_HURRY.test(getRequest(db, getAttempt(db, attemptId).requestId).currentMessage ?? '')) return false;
+  let calls = 0; const made = new Set<string>();
+  for (const id of job) for (const e of listEntriesForAttempt(db, id)) {
+    calls += 1; const file = (e.args as { filePath?: unknown } | undefined)?.filePath;
+    if (e.status === 'succeeded' && /^(?:write_file|edit_file)$/.test(e.toolName) && typeof file === 'string') made.add(file.toLowerCase());
+  }
+  return calls >= LOOK_AFTER_CALLS && made.size >= LOOK_AFTER_FILES && [...made].filter((f) => MADE_FOR_USE.test(f)).length >= 2; // one helper script beside texts is no program
+}
+
 /** What ends a job whatever its last round brought. Asked at every round boundary, and again before a round that a restart delayed. */
-function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs: number): StopReason | null {
+function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs: number, ending?: RoundEnd): StopReason | null {
   // Only this job counts: when the person took an ended job up again, its old Stop and its old hours are over.
   const thisJob = chain.slice(chain.indexOf(jobStart(db, chain)));
   if (stoppedByPerson(db, thisJob)) return STOPPED;
@@ -249,7 +276,11 @@ function mayNotGoOn(db: CoreDatabase, attemptId: string, chain: string[], nowMs:
   const card = cardOf(db, [attemptId], request.conversationId, ['rejected', 'expired'], attempt.createdAt);
   if (card) return { cause: 'card', reason: card === 'rejected' ? 'you said no to a step on its card' : 'a step asked for your yes on its card and got no answer' };
   if (hasEvent(db, attemptId, 'permission_mode_blocked')) return { cause: 'permission', reason: 'the permission mode of this chat does not allow a step it needs' };
-  if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs) && !cutInPlainWork(db, attemptId, chain)) return { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' };
+  if (!workspaceInFrozenAutoFolder(db, [attemptId], context.workspaceRoot ?? null, nowMs) && !cutInPlainWork(db, attemptId, chain, ending)) {
+    // Where it never was in force, that is not the reason.
+    return beganOnAuto(db, chain) ? { cause: 'permission_ended', reason: 'the Auto permission for this folder is no longer in force' }
+      : { cause: 'needs_you', reason: 'the folder is not on Auto, and the last round brought nothing new or did something that is not taken further without you' };
+  }
   const startedMs = Date.parse(getAttempt(db, thisJob[0]).createdAt);
   if (Number.isFinite(startedMs) && nowMs - startedMs >= JOB_MAX_MS) return { cause: 'time', reason: `it ran for ${Math.round(JOB_MAX_MS / 3_600_000)} hours, the limit for one job` };
   return null;
@@ -277,6 +308,7 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
   if (end === 'running') return { action: 'none' };
   const away = end !== 'cancelled' && end !== 'interrupted' && (options.modelError !== undefined ? callFailedByOutage(options.modelError) : modelAway(db, attempt)) && (already || hadBegun(db, attemptId));
   // Only what can become a job is measured: an ordinary turn that ended pays for nothing.
+  if (end === 'finished' && !away && chain.length < JOB_MAX_ROUNDS && lookDue(db, attemptId, chain) && !mayNotGoOn(db, attemptId, chain, nowMs, 'step_limit')) return { action: 'continue', round: chain.length + 1, progress: roundProgress(db, attemptId), look: true };
   if (end === 'finished' && !already && !away) return { action: 'none' };
   const progress = roundProgress(db, attemptId) || (ownedWorkRuns(db, chain) ? 1 : 0);
   const stop = (cause: string, reason: string): JobDecision => (already ? { action: 'end', cause, reason, progress } : { action: 'none' });
@@ -300,8 +332,11 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
   if (end === 'failed') return stop('failed', `round ${chain.length} failed: ${String(attempt.failureReason ?? 'no reason recorded').replace(/\s+/g, ' ').slice(0, 240)}`);
   if (end === 'interrupted') {
     if (!options.afterRestart) return { action: 'none' }; // the shutdown wrote its own record; the tick decides after the start
-    const restarts = chain.filter((id) => { try { return /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''); } catch { return false; } }).length;
-    if (restarts > JOB_MAX_RESTARTS) {
+    const cut = (id: string) => { try { return /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''); } catch { return false; } };
+    const restarts = chain.filter(cut).length;
+    // Restarts one after another that let nothing new through count against the small limit; those between which work got done against the large one.
+    let idle = 0; for (let i = chain.length - 1; i >= 0; i -= 1) { if (roundProgress(db, chain[i]) > 0) break; if (cut(chain[i])) idle += 1; }
+    if (idle > JOB_MAX_RESTARTS || restarts > JOB_MAX_RESTARTS_IN_ALL || (restarts > JOB_MAX_RESTARTS && cutOffEachTime(db, chain))) {
       const over = cutOffEachTime(db, chain);
       return stop('restarts', `Pandesh restarted ${restarts} times while this job ran, which is more than it is taken up again by itself${over ? `. Stuck: ${stuckWords(over.command, over.cuts)}; look at what it does, then say "continue"` : ''}`);
     }
@@ -310,7 +345,7 @@ export function decideJob(db: CoreDatabase, attemptId: string, options: DecideOp
     if (!already && !hadBegun(db, attemptId)) return { action: 'none' };
   }
 
-  const blocked = mayNotGoOn(db, attemptId, chain, nowMs);
+  const blocked = mayNotGoOn(db, attemptId, chain, nowMs, end);
   if (blocked) return stop(blocked.cause, blocked.reason);
   if (chain.length >= JOB_MAX_ROUNDS) return stop('rounds', `it used all ${JOB_MAX_ROUNDS} rounds a job may take`);
   // A round that a restart cut off had no chance to bring anything: it is not one "without progress" (JOB_MAX_RESTARTS bounds it).
@@ -366,7 +401,8 @@ export function nextRound(db: CoreDatabase, attemptId: string, options: DecideOp
     if (decision.action !== 'continue') return undefined;
     const context = getAttemptContext(db, attemptId);
     const facts = collectHandover(db, attemptId);
-    const guidance = renderHandover(facts, { purpose: 'round', round: decision.round, maxRounds: JOB_MAX_ROUNDS });
+    const inLook = !decision.look && jobChain(db, attemptId).some((id) => looked(db, id));
+    const guidance = decision.look ? renderFreshLook(facts) : (inLook ? 'THE WORK ITSELF IS FINISHED. What was cut off is the fresh look at it: you are its strict customer, find what is wrong or invented, repair it with small changes and look again. Do not start anew.\n\n' : '') + renderHandover(facts, { purpose: 'round', round: decision.round, maxRounds: JOB_MAX_ROUNDS });
     const chain = jobChain(db, attemptId);
     return db.transaction(() => {
       const successor = rerouteAttempt(db, {
@@ -375,9 +411,11 @@ export function nextRound(db: CoreDatabase, attemptId: string, options: DecideOp
         continuesUnfinishedTurn: true, guidance, sameSelection: true,
       });
       // Copied is not enough: the new round must stand on exactly what the one before it stood on, or it is not made.
+      const conversationId = decision.look ? getRequest(db, successor.requestId).conversationId : null;
+      if (conversationId) appendMessage(db, conversationId, { role: 'assistant', content: 'That is the finished work; you can use it already. Because it was a long one, I now go through it once more as if somebody else had made it, and repair what I find. Nothing is needed from you. Press Stop to leave it as it is.', actor: ACTOR });
       if (footingOf(db, successor.id) !== footingOf(db, attemptId)) throw new Error('the next round would not have the same model, folder and permission');
       const jobId = chain[0];
-      recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_CONTINUED_EVENT, actor: ACTOR, metadata: { jobId, roundId: `${jobId}:r${decision.round}`, round: decision.round, successorAttemptId: successor.id, progress: decision.progress, handoverChars: guidance.length, handoverTokens: tokensOf(guidance) } });
+      recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_CONTINUED_EVENT, actor: ACTOR, metadata: { jobId, roundId: `${jobId}:r${decision.round}`, round: decision.round, successorAttemptId: successor.id, progress: decision.progress, ...(decision.look ? { look: true } : {}), handoverChars: guidance.length, handoverTokens: tokensOf(guidance) } });
       recordRuntimeEvent(db, { domain: 'attempt', entityId: successor.id, eventType: JOB_ROUND_EVENT, actor: ACTOR, metadata: { jobId, roundId: `${jobId}:r${decision.round}`, round: decision.round, maxRounds: JOB_MAX_ROUNDS, predecessorAttemptId: attemptId, model: context.selectedModel, provider: context.selectedProvider, filesOnDisk: facts.files.filter((f) => f.onDisk).length, checksPassed: facts.checksPassed.length, modelSteps: facts.modelSteps, toolCalls: facts.toolCalls } });
       return successor;
     });
@@ -412,8 +450,10 @@ export function closeJob(db: CoreDatabase, attemptId: string, options: DecideOpt
     const report = renderJobReport(facts, ended, options.nowMs ?? Date.now());
     const chain = jobChain(db, attemptId);
     // An ordinary request that a restart cut off has its answer: a report under it says nothing new.
-    const answered = !/^Interrupted:/.test(attempt.failureReason ?? '') && !options.because && !workspaceInFrozenAutoFolder(db, chain, getAttemptContext(db, attemptId).workspaceRoot ?? null, options.nowMs ?? Date.now())
-      && !chain.some((id) => hasEvent(db, id, JOB_ANNOUNCED_EVENT) || hasEvent(db, id, JOB_WAITING_EVENT)) && chain.slice(0, -1).every((id) => /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''));
+    // Nothing but the fresh look came after the answer: its own answer says it all.
+    const onlyLooked = chain.length > 1 && !options.because && decision.cause === 'finished' && chain.slice(0, -1).every((id) => looked(db, id));
+    const answered = onlyLooked || !/^Interrupted:/.test(attempt.failureReason ?? '') && !options.because && !workspaceInFrozenAutoFolder(db, chain, getAttemptContext(db, attemptId).workspaceRoot ?? null, options.nowMs ?? Date.now())
+      && !chain.some((id) => hasEvent(db, id, JOB_ANNOUNCED_EVENT) || hasEvent(db, id, JOB_WAITING_EVENT)) && chain.slice(0, -1).every((id) => looked(db, id) || /^Interrupted:/.test(getAttempt(db, id).failureReason ?? ''));
     return db.transaction(() => {
       const messageId = request.conversationId && !answered ? appendMessage(db, request.conversationId, { role: 'assistant', content: report, actor: ACTOR }).id : null;
       recordRuntimeEvent(db, { domain: 'attempt', entityId: attemptId, eventType: JOB_ENDED_EVENT, actor: ACTOR, metadata: { jobId: chain[0], cause: decision.cause, rounds: chain.length, modelSteps: facts.modelSteps, toolCalls: facts.toolCalls, filesOnDisk: facts.files.filter((f) => f.onDisk).length, reportMessageId: messageId, reportChars: report.length } });

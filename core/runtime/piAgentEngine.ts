@@ -341,7 +341,7 @@ import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_C
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { modelSpeedReport } from './modelSpeed';
 import { mailForModel } from './connectors/mailForModel';
-import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
+import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, GOOGLE_TOGETHER_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import { accountReads, mergeAccountReads } from './assistantBrief';
 import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
 import type { ToolExecutionResult } from './toolRunner';
@@ -1910,7 +1910,7 @@ export class PiAgentEngine implements EngineAdapter {
     /** A drawn work that has its answer already is being improved, and the time for that is over: it ends after the next change that is saved. */
     let handOverNow: () => boolean = () => false; const improvementEnd = new ImprovementEnd();
     /** The maker of a drawn work sees its pictures itself (ownEyes.ts). */
-    let ownEyes: OwnEyes | null = null; const callsBegan = new Map<string, number>();
+    let ownEyes: OwnEyes | null = null; /** Every other turn: what it opens to look at (a page, a picture). */ let pageEyes: OwnEyes | null = null; const callsBegan = new Map<string, number>();
     if (!cloudTarget) {
       try { for (const g of activeFolderReadGrants(db)) rememberedReadRoots.add(g.folder); } catch { /* fail closed: ask as before */ }
     }
@@ -2344,7 +2344,7 @@ export class PiAgentEngine implements EngineAdapter {
       // Counted before the tool runs, so parallel calls and Core's own cannot pass the limit.
       started: () => { toolExecutions += 1; },
       note: (event, metadata) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, metadata, actor),
-    });
+    }, GOOGLE_TOGETHER_TOOLS);
     /** move_file, copy_file, delete_file: for one file or a list, with one card (fileActions.ts). */
     const fileActions = new FileActions({
       workspace: selectedWorkspace || null, requestText, anywhere: () => fullAccessNow(),
@@ -6577,15 +6577,26 @@ ${String(args.objective ?? '').slice(0, 600)}`,
 
     const askedMailPeriod = mailPeriod(requestText, Date.now(), localTimeZone);
     let mailPeriodSearched = false;
-    async function runConnectorTool(toolName: string, args: Record<string, unknown>): Promise<ReturnType<typeof connectorText>> {
+    type ConnectorBridge = NonNullable<typeof ctx.connectors>;
+    /** `sent`: the call of one account that is on its way already; only its answer is read here. */
+    async function runConnectorTool(toolName: string, args: Record<string, unknown>, sent?: ReturnType<ConnectorBridge['dispatch']>): Promise<ReturnType<typeof connectorText>> {
       const bridge = ctx.connectors;
       if (!bridge) return connectorText('Google services are not available in this run.', true);
-      // "all" accounts: one call per account, so every result carries handles of its own account.
+      // A period the person named ("this week") is searched by its real dates, in every account that is searched. A later search without any date is left alone: it looks for the last mail there was.
+      if (toolName === 'gmail_search' && askedMailPeriod && !args.pageToken && !sent) {
+        const query = String(args.query ?? '');
+        if (!mailPeriodSearched || hasDateOperator(query)) args = { ...args, query: withPeriod(query, askedMailPeriod, localTimeZone) };
+        mailPeriodSearched = true;
+      }
+      // "all" accounts: one call per account, so every result carries handles of its own account. The accounts are asked at the same
+      // time; their answers are read in the order of the accounts, so handles are numbered the same way every time.
       // Calendar reads are merged by the Google account scope itself (one result, events tagged by account), not joined here.
       const choice = GOOGLE_FAN_OUT_TOOLS.has(toolName) && !CALENDAR_MERGED_TOOLS.has(toolName) && listGoogleAccounts().length > 1 ? resolveGoogleAccount(args.account) : null;
       if (choice?.kind === 'all') {
+        const calls = choice.accountEmails.map((email) => { const own = { ...args, account: email }; return { own, sent: bridge.dispatch(toolName, own) }; });
+        await Promise.allSettled(calls.map((c) => c.sent));
         const parts = [];
-        for (const email of choice.accountEmails) parts.push(await runConnectorTool(toolName, { ...args, account: email }));
+        for (const c of calls) parts.push(await runConnectorTool(toolName, c.own, c.sent));
         const texts = parts.map((p) => p.content.map((c) => c.text).join('\n'));
         const merged = mergeActivities(parts.map((p) => ('details' in p ? (p.details as { activity?: ToolActivity } | undefined)?.activity : undefined)));
         return connectorText(texts.join('\n\n'), parts.every((p) => 'isError' in p && p.isError === true), merged);
@@ -6597,13 +6608,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (!resolved.ok) return connectorText(resolved.message, true);
         args = resolved.args;
       }
-      // A period the person named ("this week") is searched by its real dates. A later search without any date is left alone: it looks for the last mail there was.
-      if (toolName === 'gmail_search' && askedMailPeriod && !args.pageToken) {
-        const query = String(args.query ?? '');
-        if (!mailPeriodSearched || hasDateOperator(query)) args = { ...args, query: withPeriod(query, askedMailPeriod, localTimeZone) };
-        mailPeriodSearched = true;
-      }
-      let outcome = await bridge.dispatch(toolName, args);
+      let outcome = await (sent ?? bridge.dispatch(toolName, args));
       if (outcome.outcome === 'approval_required') {
         const decision = await awaitConnectorApproval(outcome.approval.id);
         if (decision !== 'approved') {
@@ -8581,6 +8586,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       systemPrompt = makerPrompt({ blender: makerBench!.solid ? findBlenderExecutable() : null, folder: selectedWorkspace!, model: engineModel, engine: otherEngine ? `engine ${otherEngine.id}` : 'Ollama', stateRule: TURN_STATE_PROMPT_RULE, page: makerBench!.page, solid: makerBench!.solid });
     }
 
+    // Any other turn: a page it opens to look at, and a picture it opens, are seen and not only read as text. A website was made and checked in
+    // 36 screenshots without one of them having been seen; its language button stood over its name (test copy, 29 Dec 2026). Pictures stay on this PC.
+    if (!ownEyes && selectedWorkspace && !cloudTarget && !agentScope && !simpleInteractive && !modelWithoutTools) pageEyes = new OwnEyes({ root: selectedWorkspace, inspect: ctx.inspectImage ?? createLocalVisionInspector(), signal: signal ?? undefined, only: ['inspect_page', 'verify_web_artifact', 'read_file'] });
+
     // Messages that were in the conversation before this turn: the state block goes on the first user message after them.
     // A cloud turn does not learn local paths (they carry the Windows user name): the selected folder and the home folder
     // are replaced by neutral words (verification of #78, L5).
@@ -8711,7 +8720,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (prepared.compacted) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_compacted', { ...prepared.compacted, tokensAfter: prepared.tokens, limitTokens: prepared.limitTokens, fits: prepared.fits }, actor);
         return prepared.messages;
       },
-      toolExecution: 'sequential',
+      // One after another, except a step of nothing but Google lookups: adopt() marks every other tool 'sequential'.
+      toolExecution: 'parallel',
       beforeToolCall: async (hookCtx: any) => {
         // Cooperative yield at tool-call boundary for interactive responsiveness
         const toolYielded = await interactiveLane.yieldToInteractiveAtTool(attemptId, signal, DEFAULT_MAX_TOOL_YIELD_MS);
@@ -8877,8 +8887,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (dates) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'contract_dates_worked_out', { toolName }, actor);
         const notes = [dates ?? '', afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
         const shown = bounded ? `${bounded.text}${dates ? `\n\n${dates}` : ''}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
-        const eye = ownEyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await ownEyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
-        if (eye) { modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image']; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'maker_saw_its_work', { look: ownEyes!.looks, toolName }, actor); }
+        const eyes = ownEyes ?? pageEyes;
+        const eye = eyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await eyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
+        if (eye) { modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image']; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'maker_saw_its_work', { look: eyes!.looks, toolName }, actor); }
         // A picture in the result stays with it.
         return shown === written && !eye ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: eye ? `${shown}\n\n${eye.note}` : shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text'), ...(eye?.images ?? [])] };
       },
@@ -9945,7 +9956,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // ---- The completion gate: one look, one message, at most two rounds (turnEndGate.ts) ----
     const pageLooks = new PageLooks({
-      root: selectedWorkspace ?? '', calls: toolCallsRecorded, written: () => (cloudTarget || !selectedWorkspace ? [] : pagesOf([...new Set([...outputChecks.keys(), ...committedFiles(attemptId, startTime)])], selectedWorkspace)), signal: signal ?? undefined,
+      root: selectedWorkspace ?? '', calls: toolCallsRecorded, written: () => { if (cloudTarget || !selectedWorkspace) return []; const all = [...new Set([...outputChecks.keys(), ...committedFiles(attemptId, startTime)])]; return [...pagesOf(all, selectedWorkspace), ...all]; }, // the parts too: a build has to be newer than each of them signal: signal ?? undefined,
       record: (facts) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'core_build_check', facts, actor),
     });
     /** The one file this turn made that the person asked to see and nobody opened: Pandesh opens it itself, after everything else. */
@@ -10309,7 +10320,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // "I took a screenshot" needs a successful capture receipt, and "the screenshot shows ..." needs a local vision model's
     // reading, both from this turn. Only ever appends a correction; independent of routing and permissions.
     if (!signal?.aborted && finalReply) {
-      const screenCorrection = unbackedScreenClaims(finalReply, toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError), text: extractToolResultText(t.result) })), requestText, (ownEyes?.looks ?? 0) > 0);
+      const screenCorrection = unbackedScreenClaims(finalReply, toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, isError: Boolean((t.result as { isError?: boolean } | undefined)?.isError), text: extractToolResultText(t.result) })), requestText, ((ownEyes ?? pageEyes)?.looks ?? 0) > 0);
       if (screenCorrection) {
         addGap(screenCorrection);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'screenshot_claim_unbacked', { tools: toolCallsRecorded.map((t) => `${t.tool}:${t.status}`) }, actor);

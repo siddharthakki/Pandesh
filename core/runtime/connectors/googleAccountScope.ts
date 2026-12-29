@@ -16,6 +16,12 @@ import { answerFromAccounts, RECURRING_TOOL } from './gmailPayments';
 /** Read-only tools that may run across every connected account at once. */
 export const GOOGLE_FAN_OUT_TOOLS = new Set(['gmail_search', 'gmail_collect_documents', 'calendar_list_events', 'calendar_check_availability', 'drive_search', 'google_tasks_list']);
 
+/**
+ * Lookups the model may ask for together in one step ("the mails and the calendar"): they change nothing, need no card, and none
+ * depends on another, so they run at the same time. A step with any other tool in it runs one after another.
+ */
+export const GOOGLE_TOGETHER_TOOLS: ReadonlySet<string> = new Set(['gmail_search', 'gmail_read_thread', 'calendar_list_events', 'calendar_check_availability', 'drive_search', 'google_tasks_list']);
+
 /** Build 261: tools of a Google service the owner turns on per account; an account without the scope is skipped. */
 export const GOOGLE_TOOL_SCOPE: Record<string, string> = {
   drive_search: 'https://www.googleapis.com/auth/drive.readonly',
@@ -182,6 +188,10 @@ export function scopeGoogleExecutor(executor: ConnectorExecutor): ConnectorExecu
     let anyOk = false;
     const needed = GOOGLE_TOOL_SCOPE[toolName];
     const merged = CALENDAR_MERGED_TOOLS.has(toolName);
+    // The accounts are asked at the same time; their answers are put together in the order of the accounts.
+    const asked = new Map(choice.accountEmails.filter((email) => !(merged && !accountHasCalendar(email)) && !(needed && !accountHas(email, needed)))
+      .map((email) => [email, runWithGoogleAccount(email, () => executor(toolName, rest, ctx))] as const));
+    await Promise.allSettled(asked.values());
     for (const email of choice.accountEmails) {
       if (merged && !accountHasCalendar(email)) {
         entries.push({ accountEmail: email, accountLabel: accountLine(email), ok: false, reason: 'Calendar is not turned on for this account' });
@@ -193,7 +203,7 @@ This service is not turned on for this account (Connections → Google).`);
         entries.push({ accountEmail: email, accountLabel: accountLine(email), ok: false, reason: 'this service is not turned on for this account' });
         continue;
       }
-      const r = await runWithGoogleAccount(email, () => executor(toolName, rest, ctx));
+      const r = await asked.get(email)!;
       anyOk = anyOk || r.status === 'succeeded';
       parts.push(`=== Google account: ${accountLine(email)}${r.status === 'succeeded' ? '' : ' (FAILED)'} ===\n${r.output}`);
       entries.push(accountEntry(email, r));

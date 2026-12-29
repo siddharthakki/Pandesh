@@ -87,6 +87,8 @@ export function resultText(text: string, failed: boolean, notes: readonly string
 export interface PipelineTool extends RepairableTool {
   execute: (id: string, args: Args, ...rest: unknown[]) => Promise<any>;
   prepareArguments?: (args: unknown) => unknown;
+  /** The library runs a step's calls at the same time only when none of them is 'sequential'. */
+  executionMode?: 'sequential' | 'parallel';
   /** Step 2: the reason that this call cannot do anything, without side effects. */
   check?: (args: Args) => ToolProblem | null;
   /** Arguments that are right, for the example in a refusal. */
@@ -133,17 +135,31 @@ export class ToolPipeline {
   private readonly own = new Map<string, boolean>();
   private readonly refusals = new Map<string, number>();
   private serial = 0;
-  constructor(private readonly tools: () => readonly PipelineTool[], private readonly host: PipelineHost) {}
+  /** `together`: lookups that may run at the same time as each other. Every other tool keeps its turn. */
+  constructor(private readonly tools: () => readonly PipelineTool[], private readonly host: PipelineHost, private readonly together: ReadonlySet<string> = new Set()) {}
 
   /** Every tool runs through here from now on. */
   adopt(): void {
+    this.oneOfEachName();
     for (const tool of this.tools()) {
+      if (tool) tool.executionMode = this.together.has(tool.name) && !tool.consequential && !isConsequentialTool(tool.name) ? 'parallel' : 'sequential';
       if (typeof tool?.execute !== 'function' || this.raw.has(tool.name)) continue;
       this.raw.set(tool.name, tool.execute.bind(tool));
       tool.execute = (id, args, ...rest) => this.execute(tool, id, args, rest);
       const own = tool.prepareArguments?.bind(tool);
       tool.prepareArguments = (args) => this.form(tool, own ? own(args) : args);
     }
+  }
+
+  /**
+   * A name stands for one tool: the first. The agent loop compares the tools by name before every call, so of two with one name it took one
+   * for changed each time and swapped them. The front of the prompt was never the same twice, and the model read 90,000 tokens again
+   * (wish_status, 54 of 57 calls of a website job, 29 Dec 2026).
+   */
+  private oneOfEachName(): void {
+    const tools = this.tools() as PipelineTool[]; const seen = new Set<string>(); const twice: string[] = [];
+    for (let i = 0; i < tools.length; i += 1) { const name = tools[i]?.name; if (!name) continue; if (seen.has(name)) { twice.push(name); tools.splice(i, 1); i -= 1; } else seen.add(name); }
+    if (twice.length) this.host.note('tool_name_twice', { tools: twice.slice(0, 20) });
   }
 
   /** Steps 1 and 2: the arguments in the right form, or an error the model can act on. */

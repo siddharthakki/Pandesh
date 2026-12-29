@@ -187,6 +187,16 @@ describe('review findings: "working directory" is not a claim that something wor
 });
 
 describe('index that must list the outputs (M2 gate)', () => {
+  it('the start page of a program is no index, and a file that is gone again is not asked for', () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-app-')); const f = (n: string, t: string) => { fs.writeFileSync(path.join(ws, n), t); return path.join(ws, n); };
+    const notes = f('NOTES.md', '# Notes'); const probe = f('probe.txt', 'x'); fs.rmSync(probe); const missing = (requestText: string, page: string) => deliverableLedger({ requestText, workspace: ws, writtenFiles: [notes, probe, page], turnStartMs: Date.now() - 60_000 }).missing;
+    const app = '<!doctype html><body><div id="root"></div><script type="module" src="/main.jsx"></script></body>';
+    expect(missing('Make my website better. Where something is missing, put a placeholder and list it at the end of index.html.', f('index.html', app))).toEqual([]);
+    // Asked for an index, it has to name what is there, with a script or without; only what is there.
+    expect(missing('Write the pages and an index that links all of them.', f('index.html', app))).toEqual(['index.html mentions NOTES.md']);
+    fs.rmSync(ws, { recursive: true, force: true });
+  });
+
   it('an index.md that mentions no sibling is missing them; one that names them is complete', () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), 'ledger-index-'));
     fs.mkdirSync(path.join(ws, 'analysis'));

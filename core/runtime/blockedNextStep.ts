@@ -6,6 +6,8 @@
  * and the reply offers nothing, Core adds one plain line. It is Core's own text, built from the tool results of this
  * turn; it claims nothing and changes nothing the model wrote.
  */
+import * as fs from 'node:fs';
+import * as path from 'node:path';
 
 /** The reply already gives the person something to do or decide. */
 const OFFERS_NEXT_STEP = /\b(?:tell me|let me know|if you|you can|you could|please (?:check|provide|share|upload|confirm)|would you like|shall i|should i|do you want|want me to|i can (?:also|instead|look|search|try)|try (?:again|another)|correct (?:path|name))\b/i;
@@ -82,5 +84,23 @@ export function requestedInputsNotFound(
   });
   // "Note that dora.txt was requested but does not exist": who writes so knows it, and the overview that said exactly this was called not done.
   const saidMissing = (base: string) => new RegExp(`${base.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}["'\`]?(?:\\s+(?!for\\b|that\\b|which\\b|with\\b|für\\b|das\\b|die\\b|der\\b)[\\p{L}']+){0,5}?\\s+(?:do(?:es)?(?: not|n't) exist|(?:is|was)(?: not|n't) (?:there|in|found)|(?:is|was) missing|could not be found|gibt es nicht|existiert nicht|fehlt)`, 'iu').test(asked);
-  return [...missing].filter((base) => !saidMissing(base));
+  return [...missing].filter((base) => !saidMissing(base) && !guideOnly(requestText, base, calls));
+}
+
+/** Files that tell how to work in a project, by their usual names. */
+const GUIDE = /^(?:work[_-]?tracker|claude|agents|gemini|contributing|conventions|guidelines|copilot-instructions|status|todo|changelog)\.md$/i;
+/**
+ * "First read WORK_TRACKER.md and CLAUDE.md": something to know before the work, not what the work is made of. When it is not there and the work
+ * was done all the same, the work is done. A repaired and tested fault was called not done for it, and three jobs behind it did not begin (29 Dec 2026).
+ */
+export function guideOnly(requestText: string, name: string, calls: readonly { tool: string; status?: string; result?: unknown }[]): boolean {
+  if (!GUIDE.test(name) || !calls.some((c) => c.status === 'completed' && /^(?:write_file|edit_file|run_checks)$/.test(c.tool) && !(c.result as { isError?: boolean } | undefined)?.isError)) return false;
+  const named = String(requestText ?? '').split(/(?<=[.!?;:])\s|\n/).filter((s) => s.toLowerCase().includes(name.toLowerCase()));
+  return named.length > 0 && named.every((s) => /\b(?:first|start|begin|before|zuerst|zunächst|erst|vorher)\b/iu.test(s) && /\b(?:read|look at|see|check|lies|lesen|schau)\b/iu.test(s) && !/\b(?:update|write|create|change|edit|summari[sz]e|add|aktualisier|schreib|ergänz)\w*/iu.test(s));
+}
+/** Those of them a brief names and that are not in the folder: the person is told that the work went on without them. */
+export function guidesNotThere(requestText: string, folder: string | null, calls: readonly { tool: string; status?: string; result?: unknown }[]): string[] {
+  if (!folder) return [];
+  const names = [...new Set((String(requestText ?? '').match(/[\w-]+\.md\b/gi) ?? []))].filter((n) => GUIDE.test(n) && guideOnly(requestText, n, calls));
+  return names.filter((n) => !fs.existsSync(path.join(folder, n)));
 }

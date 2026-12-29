@@ -5,7 +5,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { requestedInputsNotFound } from './blockedNextStep';
+import { guideOnly, requestedInputsNotFound } from './blockedNextStep';
 import { fileNamesIn, namedOutputFiles } from './deliverableLedger';
 
 export interface MissingInputsQuery {
@@ -76,7 +76,7 @@ export function missingInputs(q: MissingInputsQuery): string[] {
     if (!said && !searched) continue;
     const used = q.calls.some((c) => c.status === 'completed' && !SEARCH.test(c.tool) && !(c.result as { isError?: boolean } | undefined)?.isError
       && Object.entries((c.args ?? {}) as Record<string, unknown>).some(([k, v]) => PATH_ARG.test(k) && typeof v === 'string' && v.length < 500 && baseOf(v) === name));
-    if (!used && nowhereIn(q.workspace, name)) found.add(name);
+    if (!used && nowhereIn(q.workspace, name) && !guideOnly(q.requestText, name, q.calls)) found.add(name);
   }
   return [...found];
 }

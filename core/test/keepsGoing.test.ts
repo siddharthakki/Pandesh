@@ -29,6 +29,7 @@ import { drainAndSettle } from '../runtime/gracefulShutdown';
 import { setQuiescing } from '../runtime/updateGate';
 import { startScriptedOllama, type ScriptedModelCall, type ScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
 import type { RuntimeExecutor } from '../runtime/executor';
+import { completeToolInvocation, startToolInvocation } from '../domain/toolInvocations';
 import { MODEL_AWAY_MINUTES, JOB_WAITING_EVENT, jobsWaiting, JOB_CONTINUED_EVENT, JOB_ENDED_EVENT, JOB_MAX_MS, JOB_MAX_ROUNDS, JOB_ROUND_EVENT, asksToGoOn, carriedWork, closeJob, decideJob, nextRound, refuseLateStart, repeatedCommandRefusal, roundProgress, roundsLeftBehind } from '../runtime/keepGoing';
 import { callFailedByOutage } from '../runtime/modelAway';
 import { HANDOVER_MAX_CHARS, collectHandover, jobChain, renderHandover } from '../runtime/jobHandover';
@@ -191,6 +192,46 @@ async function settled(run: RuntimeExecutor, requestId: string): Promise<void> {
   throw new Error('the job did not settle');
 }
 
+describe('a long piece of making is looked at once by fresh eyes', () => {
+  /** Makes a small program in `calls` steps; the second round finds what is wrong with it. */
+  const maker = (calls: number, names = ['index.js', 'sum.js', 'notes.md'], second?: (step: number) => ScriptedReply) => { let step = 0; let later = 0; const told: string[] = [];
+    script = (call) => {
+      const user = userTextOf(call);
+      if (/A FRESH LOOK|fresh look at it/.test(user)) { later += 1; told.push(user); return second?.(later) ?? (later === 1 ? write(names[1], '// repaired: the postage is in the sum\n') : { text: 'The sum had left out the postage; it is repaired. Everything else is right.' }); }
+      step += 1; if (step <= names.length) return write(names[step - 1], `// ${names[step - 1]}\n`);
+      return step < calls ? calc(step) : { text: 'The program is finished.' };
+    }; return told; };
+  const ORDER = 'Make me a small program that adds up my bills, in the files index.js and sum.js, with notes.md that tells how to use it.';
+
+  it('once, told what to look for, and its answer stands last without a report under it', async () => {
+    auto(); const told = maker(45); const job = submit(ORDER); await executor.execute(job.attemptId);
+    expect(roundsOf(job.requestId).map((r) => r.status)).toEqual(['completed', 'completed']);
+    expect(fs.readFileSync(path.join(ws, 'sum.js'), 'utf8')).toContain('repaired');
+    expect(told[0]).toMatch(/do not believe the maker/); expect(told[0]).toContain('sum.js'); expect(told[0]).toContain('adds up my bills'); expect(told[0]).not.toContain('HANDOVER');
+    const chat = chatOf(job.conversationId); expect(chat[0]).toContain('The program is finished.'); expect(chat[1]).toMatch(/^That is the finished work; you can use it already\./); expect(chat[chat.length - 1]).toContain('left out the postage'); expect(chat.join('\n')).not.toContain('**Job report**');
+    expect(eventsOf(job.attemptId, JOB_CONTINUED_EVENT)[0]).toMatchObject({ look: true, round: 2 }); expect(jobEnd(job.requestId)).toHaveLength(1);
+    const before = tableCounts(); for (let i = 0; i < 300; i += 1) { expect(executor.keepGoingTick()).toEqual([]); for (const r of roundsOf(job.requestId)) { expect(nextRound(db, r.id)).toBeUndefined(); expect(closeJob(db, r.id)).toBeNull(); } } expect(tableCounts()).toBe(before);
+  }, 240_000);
+
+  it('not after a short one, not when it was to be quick, not for texts only, and not after a new message', async () => {
+    auto();
+    for (const [calls, names, ask] of [[12, undefined, ORDER], [45, undefined, `Quickly: ${ORDER}`], [45, ['a.md', 'b.md', 'c.txt'], 'Write three short texts about my shop into a.md, b.md and c.txt.']] as Array<[number, string[] | undefined, string]>) {
+      maker(calls, names); const job = submit(ask); await executor.execute(job.attemptId); expect(roundsOf(job.requestId), ask).toHaveLength(1); expect(jobEnd(job.requestId)).toEqual([]);
+    }
+    let conversationId = ''; maker(45); const inner = script; let n = 0; script = (call) => { n += 1; if (n === 30) submit('And what is the capital of France?', { conversationId }); return inner(call); };
+    const job = submit(ORDER); conversationId = job.conversationId; await executor.execute(job.attemptId); expect(roundsOf(job.requestId)).toHaveLength(1);
+  }, 240_000);
+
+  it('cut off by a restart it goes on as a look, and there is no second one', async () => {
+    auto(); let cut = false;
+    const told = maker(45, undefined, (later) => { if (!cut) { cut = true; executor.beginShutdown(); void drainAndSettle({ db, executor, graceMs: 0, unwindMs: 4_000, capabilityInFlight: () => false, gmailInFlight: () => 0 }).finally(() => setQuiescing(false)); return write('sum.js', '// repaired: the postage is in the sum\n'); } return later < 3 ? calc(900 + later) : { text: 'Looked at again: the postage is in the sum now.' }; });
+    const job = submit(ORDER); await executor.execute(job.attemptId); for (let i = 0; i < 100 && executor.activeCount() > 0; i += 1) await new Promise((r) => setTimeout(r, 50)); setQuiescing(false);
+    const run = freshExecutor(); run.keepGoingTick(); await settled(run, job.requestId);
+    const rounds = roundsOf(job.requestId); expect(rounds.map((r) => r.status)).toEqual(['completed', 'failed', 'completed']); expect(told[told.length - 1]).toContain('THE WORK ITSELF IS FINISHED');
+    expect(rounds.filter((r) => eventsOf(r.id, JOB_CONTINUED_EVENT)[0]?.look)).toHaveLength(1);
+  }, 240_000);
+});
+
 describe('the job stops when it should', () => {
   it('outside an Auto folder everything is as before: one turn, "say continue", no job record', async () => {
     let n = 0;
@@ -201,6 +242,21 @@ describe('the job stops when it should', () => {
     expect(model.calls.length).toBe(engine.PI_MAX_MODEL_CALLS_PER_TURN);
     expect(chatOf(conversationId).filter((m) => /Say "continue"/.test(m))).toHaveLength(1);
     expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM runtime_events WHERE eventType LIKE 'job_%'")!.n).toBe(0);
+  }, 120_000);
+
+  it('outside an Auto folder a turn that got work done goes on after the step limit; one that sent something waits', async () => {
+    let n = 0;
+    script = () => calc(++n);
+    const { attemptId } = submit('Keep adding one to numbers, one at a time.');
+    await executor.execute(attemptId);
+    const first = (tool: string, status: string, args = '{}') => db.run('UPDATE tool_invocations SET toolName = ?, status = ?, argsSummary = ? WHERE rowid = (SELECT MIN(rowid) FROM tool_invocations)', [tool, status, args]);
+    const wrote = () => db.run("UPDATE tool_execution_journal SET toolName = 'write_file', status = 'succeeded' WHERE seq = (SELECT MIN(seq) FROM tool_execution_journal)");
+    expect(decideJob(db, attemptId).action, 'nothing new').toBe('none');
+    wrote(); first('write_file', 'succeeded', '{"filePath":"a.txt","content":"x"}'); expect(decideJob(db, attemptId)).toMatchObject({ action: 'continue', round: 2 });
+    first('write_file', 'outcome_unknown', '{"filePath":"a.txt","content":"x"}'); expect(decideJob(db, attemptId).action).toBe('none');
+    for (const t of ['gmail_send_draft', 'delete_file', 'create_reminder', 'a_tool_nobody_knows']) { first(t, 'succeeded'); expect(decideJob(db, attemptId).action, t).toBe('none'); }
+    // A loop that a guard ended is no long job here.
+    first('write_file', 'succeeded', '{"filePath":"a.txt","content":"x"}'); expect(decideJob(db, attemptId, { ending: 'guard' }).action).toBe('none');
   }, 120_000);
 
   it('two rounds in a row that bring nothing new end the job with an honest report', async () => {
@@ -900,6 +956,20 @@ describe('checked again at every continuation, not only copied', () => {
       db.run("UPDATE attempts SET status = 'failed', failureReason = 'Interrupted: Pandesh was closed while this task was running.' WHERE id = ?", [last]);
       expect(nextRound(db, last), 'only the tick after a start decides').toBeUndefined();
       db.run('UPDATE runtime_events SET metadata = json_set(metadata, \'$.progress\', 1) WHERE eventType = ?', [JOB_CONTINUED_EVENT]); // each of them had done something
+    }
+    expect(freshExecutor().keepGoingTick()).toEqual([]);
+    expect(jobEnd(job.requestId)).toEqual([expect.objectContaining({ cause: 'restarts' })]);
+  }, 120_000);
+
+  it('a job that gets something done between the restarts is taken up six times, not a seventh', async () => {
+    const job = await endedBetweenRounds();
+    let last = job.attemptId;
+    for (let i = 1; i <= 7; i += 1) {
+      const next = nextRound(db, last, { afterRestart: true });
+      expect(next, `restart ${i - 1}`).toBeDefined(); last = next!.id;
+      const step = startToolInvocation(db, { attemptId: last, toolName: 'write_file', argsSummary: { filePath: `new-${i}.txt`, content: String(i) }, actor: 'test' });
+      completeToolInvocation(db, step.id, { actor: 'test', status: 'succeeded', exitCode: 0, result: { text: 'Written.' } });
+      db.run("UPDATE attempts SET status = 'failed', failureReason = 'Interrupted: Pandesh was closed while this task was running.' WHERE id = ?", [last]);
     }
     expect(freshExecutor().keepGoingTick()).toEqual([]);
     expect(jobEnd(job.requestId)).toEqual([expect.objectContaining({ cause: 'restarts' })]);
