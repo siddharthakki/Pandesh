@@ -186,6 +186,20 @@ export function resolveTimeExpression(expression: string, nowMs: number, timeZon
     return Number.isFinite(ms) ? resolvedAt(ms, timeZone, `the moment ${expression.trim()} shown in ${timeZone}`) : { error: `${expression.trim()} is not a real date and time` };
   }
 
+  // "the first Friday after 2026-11-24", "Monday before Christmas", "the Friday after next (from 2026-11-17)": a weekday counted from a day.
+  const DAY_NAME = '(sunday|monday|tuesday|wednesday|thursday|friday|saturday)';
+  const afterNext = new RegExp(`^(?:the\\s+)?${DAY_NAME}\\s+after\\s+next(?:\\s+(?:seen\\s+|counted\\s+|starting\\s+)?(?:from|after)\\s+(.+))?$`).exec(text);
+  const beside = afterNext ? null : new RegExp(`^(?:the\\s+)?(?:(first|second|third|fourth|next|last)\\s+)?${DAY_NAME}\\s+(after|following|before)\\s+(?!next\\b)(.+)$`).exec(text);
+  if (afterNext || beside) {
+    const base = again(afterNext ? afterNext[2] ?? 'today' : beside![4]); const wd = WEEKDAYS.indexOf(afterNext?.[1] ?? beside![2]);
+    // "Friday after 18:00" is a time of that Friday, and "after next week" counts from its end.
+    if (!('error' in base) && !base.time && !/\b(?:week|month|year)\b/.test(afterNext?.[2] ?? beside?.[4] ?? '')) {
+      const at = weekdayOfYmd(base.date); const nth = afterNext ? 1 : Math.max(0, ['first', 'second', 'third', 'fourth'].indexOf(beside![1] ?? 'first'));
+      const days = beside?.[3] === 'before' ? -(((at - wd + 6) % 7) + 1 + 7 * nth) : ((wd - at + 6) % 7) + 1 + 7 * nth;
+      return because(again(addDaysYmd(base.date, days)), `${text}, counted from ${base.weekday} ${base.date}`);
+    }
+  }
+
   // "45 days after 2026-03-03", "2 weeks before Christmas", "3 days from Friday": counted from that day, never that day itself.
   const counted = /^(?:the\s+)?(?:date\s+)?(?:exactly\s+)?(an?|\d{1,5})\s+(minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\s+(after|before|from|past|prior to)\s+(.+)$/.exec(text);
   if (counted && !(counted[3] === 'from' && /^(?:now|today)$/.test(counted[4]))) {

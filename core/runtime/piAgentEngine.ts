@@ -340,6 +340,7 @@ import {
 import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_COMMON_RULES, checkEgress, checkPathArguments, egressOf, egressPreapproved, getAgentDefinition, isToolAllowed, recordScopeRefusal, chiefDelegationScope, deriveScope } from '../domain/agents';
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { modelSpeedReport } from './modelSpeed';
+import { mailForModel } from './connectors/mailForModel';
 import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import { accountReads, mergeAccountReads } from './assistantBrief';
 import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
@@ -6623,7 +6624,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           }
           const shown = toolName !== 'gmail_search' && toolName !== 'gmail_read_thread' ? output : underAccountLine(output, (json) => {
             const mails = withMailAges(withGmailAttachmentHandles(json, connectorAccount(args), attachmentHandles).output, Date.now(), localTimeZone, askedMailPeriod);
-            noteMailAttachments(attachmentHandles, mails); return mails;
+            noteMailAttachments(attachmentHandles, mails); return mailForModel(mails);
           });
           let activity: ToolActivity | undefined;
           try { activity = googleActivity(toolName, output); } catch { activity = undefined; }
