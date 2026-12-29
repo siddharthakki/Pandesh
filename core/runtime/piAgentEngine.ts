@@ -68,7 +68,7 @@ const OWN_OUTPUT_TOOLS = /^(?:write_file|propose_file_change|propose_text_edit|u
 const OPENCODE_BUDGET_MS = 6 * 60_000;
 import { collectHandoffFacts, withheldMemoryInBrief } from './handoffFacts';
 import { REPLY_CHOICES_EVENT, takeChoices } from '../shared/replyChoices';
-import { carriedWork, goesOnNote, isJobRound, roundProgress, waitsForModel } from './keepGoing';
+import { carriedWork, goesOnNote, isJobRound, LOOK_AFTER_CALLS, roundProgress, waitsForModel } from './keepGoing';
 import { memoryOutsideScopes } from '../domain/memory';
 import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
@@ -97,6 +97,7 @@ import { withStatus, type TurnStatus } from '../shared/receiptView';
 import { fitReply, turnStatus } from './wordChecks';
 import { alreadyThere, orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { freshCase, freshMessage, lookWithFreshEyes } from './freshEyes';
+import { saidMessage, saidOnPage } from './saidOnPage';
 import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
 import { withCircleGuard } from './circleGuard';
@@ -10092,6 +10093,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const newThisTurn = (file: string): boolean => folderLedger.createdThisTurn(file) || changesSince(startTime, conversationId).find((c) => c.path.toLowerCase() === path.resolve(file).toLowerCase())?.before === null;
     // The program is looked at once, and once more when the model corrected it; the source of a document once.
     let looks = 0; let lookedAt = -1; let factsNamed = false;
+    // What a page says in the person's name, once. A long job is looked at as a whole afterwards (renderFreshLook).
+    let saidLooked = false;
     // What was made for the eye is looked at, and once more when it was changed after that.
     let eyes = 0; let eyesAt = -1; let lastSeen: Look[] | null = null;
     // What had to be worked out is worked out once more by somebody who did not see how (freshEyes.ts). Once in a turn, and not late in it.
@@ -10145,6 +10148,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (cloudTarget || !selectedWorkspace || agentScope) return null;
         const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
         if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
+        const said = saidLooked || requestKind !== 'action' || toolCallsRecorded.length >= LOOK_AFTER_CALLS ? null : saidOnPage({ requestText, files: madeNow() });
+        if (said) { saidLooked = true; return { id: 'said_on_page', toLookAt: true, say: saidMessage(said), facts: [String(said.said.length)], tools: ['read_file', 'edit_file', 'write_file', 'verify_web_artifact'] }; }
         const eye = await seen(now); if (eye) return eye;
         const second = await secondOpinion(); if (second) return second;
         const change = lastChange(toolCallsRecorded);

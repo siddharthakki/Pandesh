@@ -47,8 +47,8 @@ export interface Policy<Turn> {
   /** The tools it is about; all when absent. */
   tools?: readonly string[];
   decide: (call: PipelineCall, turn: Turn) => Verdict | null | Promise<Verdict | null>;
-  /** A rule about quality: it refuses the same step once (holds.ts). What the answer says when the step then goes through. */
-  once?: (call: PipelineCall) => { about: string; doubt: string };
+  /** A rule about quality: it refuses the same step once (holds.ts). What the answer says when the step then goes through; null where the second time would lose something, and the rule stays hard. */
+  once?: (call: PipelineCall, turn: Turn) => { about: string; doubt: string } | null;
 }
 
 export interface Decision { call: PipelineCall; notes: string[]; stop?: Extract<Verdict, { kind: 'done' | 'refuse' }>; by?: string }
@@ -64,7 +64,8 @@ export async function decide<Turn>(policies: readonly Policy<Turn>[], first: Pip
       if (policy.tools && !policy.tools.includes(call.tool)) continue;
       const verdict = await policy.decide(call, turn);
       if (!verdict) continue;
-      if (verdict.kind === 'refuse' && policy.once && holds) { const { about, doubt } = policy.once(call); if (!holds.hold(policy.id, about, doubt)) continue; }
+      const once = verdict.kind === 'refuse' && holds ? policy.once?.(call, turn) : null;
+      if (once && !holds!.hold(policy.id, once.about, once.doubt)) continue;
       if (verdict.kind === 'done' || verdict.kind === 'refuse') { noted(policy, verdict, call); return { call, notes, stop: verdict, by: policy.id }; }
       // The same policy changes a call once; two policies cannot send a call to and fro.
       if (used.has(policy.id) || used.size >= MAX_TURNS) continue;

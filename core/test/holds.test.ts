@@ -2,6 +2,10 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { NO_OTHER_WAY, QualityHolds, SaidNo } from '../runtime/holds';
 import { decide, type Policy } from '../runtime/toolPipeline';
+import { TOOL_POLICIES } from '../runtime/toolPolicies';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { createPiHarness, type PiHarness } from './support/piHarness';
 
 let h: PiHarness | null = null; afterEach(async () => { await h?.close(); h = null; });
@@ -26,6 +30,18 @@ describe('how often a rule says no', () => {
     const soft: Policy<null> = { id: 'soft', once: () => ({ about: 'a.md', doubt: 'a doubt' }), decide: () => no }; const hard: Policy<null> = { id: 'hard', decide: () => no };
     expect((await decide([soft], call, null, undefined, q)).stop).toBeTruthy(); expect((await decide([soft], call, null, undefined, q)).stop).toBeUndefined(); expect(q.doubts()).toEqual(['a doubt']);
     for (let i = 0; i < 3; i++) expect((await decide([hard], call, null, undefined, q)).stop).toBeTruthy();
+  });
+});
+
+describe('a file that is there is never replaced by one made from scratch', () => {
+  it('is refused every time; a new file is held back once', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kept-')); fs.writeFileSync(path.join(dir, 'costs.xlsx'), 'old');
+    const holds = new QualityHolds();
+    const turn = { requestText: 'Change costs.xlsx: set the rent to 900', workspace: dir, calls: [], has: () => false, earlierRequests: () => [] } as never;
+    const send = async (output: string) => (await decide(TOOL_POLICIES.filter((p) => p.id === 'existing-file-not-rebuilt'), { tool: 'create_office_document', args: { output } } as never, turn, undefined, holds)).stop?.kind;
+    expect([await send('costs.xlsx'), await send('costs.xlsx'), await send('costs.xlsx')]).toEqual(['refuse', 'refuse', 'refuse']);
+    expect([await send('other.xlsx'), await send('other.xlsx')]).toEqual(['refuse', undefined]);
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });
 

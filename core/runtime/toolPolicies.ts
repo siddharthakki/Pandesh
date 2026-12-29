@@ -225,7 +225,8 @@ export const TOOL_POLICIES: readonly Policy<TurnFacts>[] = [
     const { source: _source, ...rest } = args;
     return { kind: 'args', args: { ...rest, markdown, output: text(args.output) || withEnding(source, '.pdf') }, note: `the PDF holds the headings, text, lists and tables of ${base(source)}, not Word's own page layout` };
   } },
-  { id: 'existing-file-not-rebuilt', once: ({ args }) => ({ about: text(args.output), doubt: `${base(text(args.output))} was made from scratch, so something of the file or the picture you named may be missing in it` }), event: 'office_rebuild_refused', tools: ['create_office_document'], decide: ({ args }, turn) => refuse(officeRebuildRefusal(turn.requestText, turn.workspace, text(args.output) || null)) },
+  // Hard where a file is there: built from scratch in its place, it would lose what it holds.
+  { id: 'existing-file-not-rebuilt', once: ({ args }, turn) => (!text(args.output) || fs.existsSync(full(text(args.output), turn)) ? null : { about: text(args.output), doubt: `${base(text(args.output))} was made from scratch, so something of the file or the picture you named may be missing in it` }), event: 'office_rebuild_refused', tools: ['create_office_document'], decide: ({ args }, turn) => refuse(officeRebuildRefusal(turn.requestText, turn.workspace, text(args.output) || null)) },
   { id: 'saved-in-the-app-not-by-file', once: ({ args }) => ({ about: fileOf(args), doubt: `${base(fileOf(args))} was written directly, not saved in the app you named` }), event: 'operator_bypass_refused', tools: ['write_file'], decide: ({ tool, args }, turn) => refuse(operatorBypassRefusal(tool, fileOf(args), turn.workspace, [...turn.calls], turn.requestText)) },
   // "Leave notes.md as it is, save it as notes-2.md": the write goes to the name the person gave.
   { id: 'kept-file', event: 'kept_file_not_replaced', tools: ['write_file'], decide: ({ args }, turn) => {
