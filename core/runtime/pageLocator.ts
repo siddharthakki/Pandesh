@@ -65,6 +65,16 @@ export function describeLocator(locator: PageLocator): string {
  * template interpolation so it can be injected verbatim.
  */
 export const PAGE_LOCATOR_RUNTIME = `
+/* What can be used on the page now: without it a wrong name was guessed up to seven times in a row (29 Dec 2026). */
+function kdkOffered() {
+  const seen = {}; const out = [];
+  document.querySelectorAll('button,a[href],input,select,textarea,summary,[role=button],[role=tab],[role=checkbox],[role=radio]').forEach(function (el) {
+    if (out.length >= 14 || el.type === 'hidden' || !el.getClientRects().length || getComputedStyle(el).visibility === 'hidden') return;
+    const name = String(kdkAccessibleName(el) || kdkVisibleText(el) || el.name || el.id || '').slice(0, 40); if (!name) return;
+    const line = el.tagName.toLowerCase() + ' "' + name + '"' + (el.disabled ? ' (disabled)' : ''); if (seen[line]) return; seen[line] = 1; out.push(line);
+  });
+  return out.length ? '. On the page now: ' + out.join(', ') : '. Nothing on the page can be used now';
+}
 function kdkVisibleText(el) {
   return String(el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim();
 }

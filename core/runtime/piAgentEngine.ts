@@ -275,6 +275,7 @@ import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
 import { lostInRewrite, lostInRewriteText, rewordedInRewrite, rewordedText } from './lostInRewrite';
 import { mentalFigures, mentalFiguresReturn } from './mentalFigures';
+import { QualityHolds, SaidNo } from './holds';
 import { withoutStrayTagEnds } from './forgivingAnchor';
 import { quotedTextNote } from './forgivingAnchor';
 import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../shared/toolActivity';
@@ -1295,8 +1296,18 @@ export function isModelListingRequest(text: string): boolean {
   return /\b(?:list|show(?:\s+me)?|which|what)\b[^.?!]{0,30}\bmodels\b|\bmodels\b[^.?!]{0,30}\b(?:available|installed|loaded|running)\b|\bollama\s+list\b|\bmodel\s+(?:inventory|list)\b/i.test(text);
 }
 
+/**
+ * `start "" /b node server.cjs`: a program put into the background, not a file handed to the desktop; it was refused as one five times in a job
+ * (29 Dec 2026). Run by itself it goes on in the background anyway, where Pandesh can show and stop it. The command without its start, or null.
+ */
+export function startedProgram(command: string): string | null {
+  const m = /^\s*(?:cmd(?:\.exe)?\s+\/c\s+)?start\s+(?:"[^"]*"\s+)?(?:\/(?:b|min)\s+)+((?:node|npm|npx|pnpm|yarn|bun|deno|python[\d.]*|py|php|ruby|dotnet|go|cargo)(?:\.exe|\.cmd)?\s.+)$/is.exec(command);
+  return m ? m[1].replace(/\s+\d?>>?\s*[^\s&|;]+/g, '').trim() : null;
+}
+
 /** A command that only hands a file to the desktop (start, explorer, open) — it belongs to open_local_file, not run_checks. */
 export function isDesktopOpenCommand(command: string): boolean {
+  if (startedProgram(command)) return false;
   return /^\s*(?:cmd(?:\.exe)?\s+\/c\s+)?(?:start|explorer(?:\.exe)?|open|xdg-open|invoke-item|ii)\b/i.test(command)
     || /^\s*powershell[^"]*"\s*(?:start-process|invoke-item|ii|start)\b/i.test(command);
 }
@@ -2333,7 +2344,8 @@ export class PiAgentEngine implements EngineAdapter {
       } else if (sourceEvidenceRequest) missing = folderLedger.unfinished(target ?? undefined); // one page or one line is not the source
       // After a restart in the middle of fourteen files, the seven that were there already were taken for documents of the person (27 Dec 2026).
       if (missing.length) { const mine = madeByEarlierRounds(db, attemptId); if (mine.size) missing = missing.filter((f) => !mine.has(path.resolve(f).toLowerCase()) && !mine.has(path.resolve(f))); }
-      if (!missing.length) return null;
+      // Once for a file; what was not read by then is told in the answer ("Not fully compared").
+      if (!missing.length || !qualityHolds.hold('source-evidence', target ?? toolName)) return null;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'write_held_for_source_evidence', { tool: toolName, unread: missing.map((f) => path.basename(f)) }, actor);
       writeHeldAt = toolCallsRecorded.length;
       const reads = await coreReadDocuments(missing, resultRoom() - 1_200);
@@ -2358,7 +2370,7 @@ export class PiAgentEngine implements EngineAdapter {
     function recordGuardJudgement(stop: GuardStop): void {
       toolCallsRecorded.push({ tool: 'progress_guard', args: { cause: stop.cause, reason: stop.reason }, status: 'failed', result: { isError: true, content: [{ type: 'text', text: stop.reason }] } });
     }
-    const callMemory = new CallMemory(); const shownInChat: string[] = [];
+    const callMemory = new CallMemory(); const qualityHolds = new QualityHolds(); const saidNo = new SaidNo(); const shownInChat: string[] = [];
     /** Data files whose beginning the model was shown because its program reads them (unreadInputs.ts). */
     const inputsShown = new Set<string>();
     /** Programs whose whole rewrite was questioned once in this turn (lostInRewrite.ts). */
@@ -5304,7 +5316,7 @@ export class PiAgentEngine implements EngineAdapter {
           } else {
             // A whole rewrite that leaves out part of the file behind a placeholder ("// ... rest unchanged") would delete it.
             const elided = elidedRewrite(full, args.content);
-            if (elided) return refuse(`NOT WRITTEN: the new text of ${path.basename(full)} has the placeholder line "${elided}" instead of the real text, so writing it would delete that part of the file. Change only the part you mean with find (exact text from the file, occurring once) and replace, or give the complete text with nothing left out. Nothing was written.`, 'placeholder instead of file text');
+            if (elided && qualityHolds.hold('left-out-text', full, `${path.basename(full)} has the line "${elided}"; look whether text is missing there (the version before is saved)`)) return refuse(`NOT WRITTEN YET: the new text of ${path.basename(full)} has the placeholder line "${elided}" instead of the real text, so writing it would delete that part of the file. Change only the part you mean with find (exact text from the file, occurring once) and replace, or give the complete text with nothing left out. Nothing was written.`, 'placeholder instead of file text');
           }
           // Challenge T11: the model's tool call carried every quote of a Python file escaped (\"\"\"), so a correct fix
           // was saved as a SyntaxError. Undone before authorization, so the approval covers what is really written.
@@ -5323,7 +5335,7 @@ export class PiAgentEngine implements EngineAdapter {
           if (/\.(?:xlsx|docx|pptx)$/i.test(full)) return refuse(`NOT WRITTEN: ${path.basename(full)} is an Office file and write_file only writes text, so the result would not open. Use create_office_document for it (fix the arguments it reported and call it again). Nothing was written.`, 'text under an office extension');
           if (/\.csv$/i.test(full)) {
             const csvProblem = csvShapeProblem(args.content);
-            if (csvProblem) return refuse(`NOT WRITTEN: ${path.basename(full)} would not open as one table: ${csvProblem}. Write one header row and give every row the same columns, with no separator, blank or title lines (put a total on its own row with the same columns). Nothing was written; call write_file again with the corrected content.`, 'csv not one table');
+            if (csvProblem && qualityHolds.hold('table-shape', full, `${path.basename(full)} may not open as one table: ${csvProblem}`)) return refuse(`NOT WRITTEN YET: ${path.basename(full)} would not open as one table: ${csvProblem}. Write one header row and give every row the same columns, with no separator, blank or title lines (put a total on its own row with the same columns). Nothing was written; call write_file again with the corrected content.`, 'csv not one table');
           }
           const foreign = commit.intent === 'create' ? fileLanguage.other(full, args.content) : null;
           if (foreign) return refuse(foreign, 'another language than the request');
@@ -5972,9 +5984,10 @@ export class PiAgentEngine implements EngineAdapter {
 
           // Alpha review: `start "cat_garden.html"` (a quoted first argument is a window title) opened a console that
           // never exited, and the check timed out after 120 s with nothing opened.
+          const started = startedProgram(String(args.command || '')); if (started) args.command = started;
           if (isDesktopOpenCommand(String(args.command || ''))) {
             return {
-              content: [{ type: 'text', text: "Not run: opening a file for the user is not a check. Use 'open_local_file' with the file's path in the selected folder." }],
+              content: [{ type: 'text', text: "Not run: opening a file for the user is not a check. Use 'open_local_file' with the file's path in the selected folder. To run a program or a server, give its own command (node server.cjs) without start or Start-Process: it goes on in the background by itself." }],
               isError: true,
             };
           }
@@ -8785,7 +8798,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         const decision = await decide(TOOL_POLICIES, { tool: hookCtx.toolCall.name, args: (hookCtx.args ?? {}) as Record<string, unknown> }, turnFacts(), (policy, verdict, call) => {
           const event = verdict.event ?? policy.event;
           if (event) safeRecordRuntimeEvent(db, broadcaster, attemptId, event, { toolName: call.tool, policy: policy.id, verdict: verdict.kind, ...(verdict.kind === 'use' ? { used: verdict.tool } : {}), ...(verdict.meta ?? {}) }, actor);
-        });
+        }, qualityHolds);
         // A letter or document in German: words that do not exist are put right before it is written, and before a card shows it.
         if (!decision.stop && !cloudTarget) {
           const texts = textsIn(decision.call.tool, decision.call.args);
@@ -8797,7 +8810,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           const { stop } = decision;
           // A call that succeeded earlier counts as done for this task's outcome; one that was refused does not.
           if (stop.kind === 'done' && stop.record) toolCallsRecorded.push({ tool: toolName, args, status: 'completed', result: { content: [{ type: 'text', text: stop.reason }], details: { success: true, ...stop.record } } });
-          return { block: true, reason: stop.reason, ...(stop.kind === 'refuse' && stop.terminate ? { terminate: true } : {}) };
+          const noWay = stop.kind === 'refuse' ? saidNo.again(toolName, stop.reason) : '';
+          return { block: true, reason: noWay ? `${stop.reason}\n\n${noWay}` : stop.reason, ...(stop.kind === 'refuse' && stop.terminate ? { terminate: true } : {}) };
         }
         decision.notes.unshift(...remarksOf(hookCtx.toolCall.arguments));
         const unusable = pipeline.check(decision.call, decision.notes);
@@ -8934,7 +8948,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (enough) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'improvement_ended', { afterMs: Date.now() - startTime - turnTiming.permissionWaitMs }, actor);
         const dates = toolStatus === 'completed' && /^(?:read_file|read_file_outside_workspace|document_read|document_ocr|gmail_read_thread|gmail_read_attachment)$/.test(toolName) && asksAboutTheEnd(requestText) ? contractDatesNote(written, localToday()) : null;
         if (dates) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'contract_dates_worked_out', { toolName }, actor);
-        const notes = [dates ?? '', afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
+        const noWay = toolStatus === 'failed' ? saidNo.again(toolName, written) : '';
+        const notes = [dates ?? '', noWay, afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
         const shown = bounded ? `${bounded.text}${dates ? `\n\n${dates}` : ''}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
         const eyes = ownEyes ?? pageEyes;
         const eye = eyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await eyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
@@ -10293,6 +10308,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       projectReplyReplaced = true;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'project_reply_replaced', { reason: 'reply not grounded in the active project', project: projectEvidence.name }, actor);
     }
+    // What a rule about quality let through the second time is said openly.
+    if (qualityHolds.doubts().length && finalReply.trim() && !signal?.aborted) { finalReply = `${finalReply.trimEnd()}\n\n**Please look at this:** ${qualityHolds.doubts().slice(0, 6).join('; ')}.`; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'let_through_with_doubt', { doubts: qualityHolds.doubts().length }, actor); }
     if (evidenceLimits.length && finalReply.trim()) finalReply = `${finalReply.trimEnd()}\n\n**Not fully compared:** ${evidenceLimits.join('; ')}.`;
     // Build 318: the calculate unit note is for the model, never for the user.
     if (finalReply.includes(CALCULATION_UNIT_NOTE)) finalReply = finalReply.split(CALCULATION_UNIT_NOTE).join('');
