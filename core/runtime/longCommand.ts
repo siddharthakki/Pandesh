@@ -104,7 +104,7 @@ export function serverAddress(command: string, output: string): string | null {
   // eslint-disable-next-line no-control-regex
   const plain = output.replace(/\u001b\[[0-9;]*m/g, '');
   const m = /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|\[::1?\]|0\.0\.0\.0)(?::\d{2,5})?(?:\/[^\s'")]*)?/i.exec(plain) ?? /\bServing HTTP on \S+ port (\d{2,5})\b/i.exec(plain);
-  return m ? (m[1] ? `http://127.0.0.1:${m[1]}/` : m[0].replace('0.0.0.0', '127.0.0.1').replace('[::]', '127.0.0.1')) : null;
+  return m ? (m[1] ? `http://127.0.0.1:${m[1]}/` : m[0].replace(/0\.0\.0\.0|\[::\]/, '127.0.0.1')) : null;
 }
 /** What is said of a server that is up. */
 export function serverRunsText(id: string, address: string, o: { maxSeconds: number }): string {
