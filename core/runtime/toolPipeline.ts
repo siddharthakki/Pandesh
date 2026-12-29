@@ -87,6 +87,8 @@ export function resultText(text: string, failed: boolean, notes: readonly string
 export interface PipelineTool extends RepairableTool {
   execute: (id: string, args: Args, ...rest: unknown[]) => Promise<any>;
   prepareArguments?: (args: unknown) => unknown;
+  /** The library runs a step's calls at the same time only when none of them is 'sequential'. */
+  executionMode?: 'sequential' | 'parallel';
   /** Step 2: the reason that this call cannot do anything, without side effects. */
   check?: (args: Args) => ToolProblem | null;
   /** Arguments that are right, for the example in a refusal. */
@@ -133,11 +135,13 @@ export class ToolPipeline {
   private readonly own = new Map<string, boolean>();
   private readonly refusals = new Map<string, number>();
   private serial = 0;
-  constructor(private readonly tools: () => readonly PipelineTool[], private readonly host: PipelineHost) {}
+  /** `together`: lookups that may run at the same time as each other. Every other tool keeps its turn. */
+  constructor(private readonly tools: () => readonly PipelineTool[], private readonly host: PipelineHost, private readonly together: ReadonlySet<string> = new Set()) {}
 
   /** Every tool runs through here from now on. */
   adopt(): void {
     for (const tool of this.tools()) {
+      if (tool) tool.executionMode = this.together.has(tool.name) && !tool.consequential && !isConsequentialTool(tool.name) ? 'parallel' : 'sequential';
       if (typeof tool?.execute !== 'function' || this.raw.has(tool.name)) continue;
       this.raw.set(tool.name, tool.execute.bind(tool));
       tool.execute = (id, args, ...rest) => this.execute(tool, id, args, rest);

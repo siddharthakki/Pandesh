@@ -67,6 +67,19 @@ const MAX_METADATA_LOOKUPS = MAX_LIST_RESULTS;
  *  fetch at most this many in parallel instead of strictly one at a time. Kept
  *  small so a single search never floods the account's API quota. */
 export const MAX_METADATA_CONCURRENCY = 5;
+/** The same for all searches together: several accounts, or several searches of one step, run at the same time. */
+export const MAX_METADATA_TOTAL = 15;
+let lookupsRunning = 0;
+const lookupsWaiting: Array<() => void> = [];
+async function inLookupSlot<T>(run: () => Promise<T>): Promise<T> {
+  // A finished lookup hands its place on, so the count never passes the limit.
+  if (lookupsRunning >= MAX_METADATA_TOTAL) await new Promise<void>((resolve) => { lookupsWaiting.push(resolve); });
+  else lookupsRunning += 1;
+  try { return await run(); } finally {
+    const next = lookupsWaiting.shift();
+    if (next) next(); else lookupsRunning -= 1;
+  }
+}
 
 export type { GmailDraftContent };
 
@@ -381,7 +394,7 @@ async function runGmailSearch(args: Record<string, unknown>, deps: CallDeps): Pr
   }
 
   const lookups = stubs.slice(0, MAX_METADATA_LOOKUPS);
-  const resolved = await mapWithConcurrency(lookups, MAX_METADATA_CONCURRENCY, async (stub) => {
+  const resolved = await mapWithConcurrency(lookups, MAX_METADATA_CONCURRENCY, (stub) => inLookupSlot(async () => {
     const getParams = {
       userId: 'me',
       id: stub.id,
@@ -408,7 +421,7 @@ async function runGmailSearch(args: Record<string, unknown>, deps: CallDeps): Pr
       // Only when asked for: each attachment's id, name, type and size, ready for gmail_read_attachment with this message's id.
       ...(includeAttachments ? { attachments: summary.attachments.map((a) => ({ id: a.id, filename: a.filename, mimeType: a.mimeType, size: a.size })) } : {}),
     };
-  });
+  }));
   // Keep the user-facing list in the same order as the `list` returned; drop the
   // slots that failed so `failedLookups` stays an honest count of what was lost.
   const results = resolved.filter((r): r is NonNullable<typeof r> => r !== null);

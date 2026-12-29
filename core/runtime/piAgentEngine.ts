@@ -341,7 +341,7 @@ import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_C
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { modelSpeedReport } from './modelSpeed';
 import { mailForModel } from './connectors/mailForModel';
-import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
+import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, GOOGLE_TOGETHER_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import { accountReads, mergeAccountReads } from './assistantBrief';
 import { MODEL_HIDDEN_CONNECTOR_TOOLS } from './connectors/connectorCapability';
 import type { ToolExecutionResult } from './toolRunner';
@@ -2344,7 +2344,7 @@ export class PiAgentEngine implements EngineAdapter {
       // Counted before the tool runs, so parallel calls and Core's own cannot pass the limit.
       started: () => { toolExecutions += 1; },
       note: (event, metadata) => safeRecordRuntimeEvent(db, broadcaster, attemptId, event, metadata, actor),
-    });
+    }, GOOGLE_TOGETHER_TOOLS);
     /** move_file, copy_file, delete_file: for one file or a list, with one card (fileActions.ts). */
     const fileActions = new FileActions({
       workspace: selectedWorkspace || null, requestText, anywhere: () => fullAccessNow(),
@@ -6577,15 +6577,26 @@ ${String(args.objective ?? '').slice(0, 600)}`,
 
     const askedMailPeriod = mailPeriod(requestText, Date.now(), localTimeZone);
     let mailPeriodSearched = false;
-    async function runConnectorTool(toolName: string, args: Record<string, unknown>): Promise<ReturnType<typeof connectorText>> {
+    type ConnectorBridge = NonNullable<typeof ctx.connectors>;
+    /** `sent`: the call of one account that is on its way already; only its answer is read here. */
+    async function runConnectorTool(toolName: string, args: Record<string, unknown>, sent?: ReturnType<ConnectorBridge['dispatch']>): Promise<ReturnType<typeof connectorText>> {
       const bridge = ctx.connectors;
       if (!bridge) return connectorText('Google services are not available in this run.', true);
-      // "all" accounts: one call per account, so every result carries handles of its own account.
+      // A period the person named ("this week") is searched by its real dates, in every account that is searched. A later search without any date is left alone: it looks for the last mail there was.
+      if (toolName === 'gmail_search' && askedMailPeriod && !args.pageToken && !sent) {
+        const query = String(args.query ?? '');
+        if (!mailPeriodSearched || hasDateOperator(query)) args = { ...args, query: withPeriod(query, askedMailPeriod, localTimeZone) };
+        mailPeriodSearched = true;
+      }
+      // "all" accounts: one call per account, so every result carries handles of its own account. The accounts are asked at the same
+      // time; their answers are read in the order of the accounts, so handles are numbered the same way every time.
       // Calendar reads are merged by the Google account scope itself (one result, events tagged by account), not joined here.
       const choice = GOOGLE_FAN_OUT_TOOLS.has(toolName) && !CALENDAR_MERGED_TOOLS.has(toolName) && listGoogleAccounts().length > 1 ? resolveGoogleAccount(args.account) : null;
       if (choice?.kind === 'all') {
+        const calls = choice.accountEmails.map((email) => { const own = { ...args, account: email }; return { own, sent: bridge.dispatch(toolName, own) }; });
+        await Promise.allSettled(calls.map((c) => c.sent));
         const parts = [];
-        for (const email of choice.accountEmails) parts.push(await runConnectorTool(toolName, { ...args, account: email }));
+        for (const c of calls) parts.push(await runConnectorTool(toolName, c.own, c.sent));
         const texts = parts.map((p) => p.content.map((c) => c.text).join('\n'));
         const merged = mergeActivities(parts.map((p) => ('details' in p ? (p.details as { activity?: ToolActivity } | undefined)?.activity : undefined)));
         return connectorText(texts.join('\n\n'), parts.every((p) => 'isError' in p && p.isError === true), merged);
@@ -6597,13 +6608,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         if (!resolved.ok) return connectorText(resolved.message, true);
         args = resolved.args;
       }
-      // A period the person named ("this week") is searched by its real dates. A later search without any date is left alone: it looks for the last mail there was.
-      if (toolName === 'gmail_search' && askedMailPeriod && !args.pageToken) {
-        const query = String(args.query ?? '');
-        if (!mailPeriodSearched || hasDateOperator(query)) args = { ...args, query: withPeriod(query, askedMailPeriod, localTimeZone) };
-        mailPeriodSearched = true;
-      }
-      let outcome = await bridge.dispatch(toolName, args);
+      let outcome = await (sent ?? bridge.dispatch(toolName, args));
       if (outcome.outcome === 'approval_required') {
         const decision = await awaitConnectorApproval(outcome.approval.id);
         if (decision !== 'approved') {
@@ -8711,7 +8716,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (prepared.compacted) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'context_compacted', { ...prepared.compacted, tokensAfter: prepared.tokens, limitTokens: prepared.limitTokens, fits: prepared.fits }, actor);
         return prepared.messages;
       },
-      toolExecution: 'sequential',
+      // One after another, except a step of nothing but Google lookups: adopt() marks every other tool 'sequential'.
+      toolExecution: 'parallel',
       beforeToolCall: async (hookCtx: any) => {
         // Cooperative yield at tool-call boundary for interactive responsiveness
         const toolYielded = await interactiveLane.yieldToInteractiveAtTool(attemptId, signal, DEFAULT_MAX_TOOL_YIELD_MS);
