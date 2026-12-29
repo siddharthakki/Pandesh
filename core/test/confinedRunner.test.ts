@@ -328,6 +328,11 @@ suite('prepareConfinedFolder proves the folder with a real confined write', () =
     expect(noGrant.ok).toBe(false);
     expect(noGrant.reason).toMatch(/could not label the folder.*ask for each command/);
     expect(seen.some((a) => a.includes('/grant') || a.includes('/remove'))).toBe(false);
+    // The folder alone was tried, not the thousands of files in it, and the refusal is remembered: no 24 seconds before each command.
+    expect(seen.some((a) => a.includes('/T'))).toBe(false); const calls = seen.length;
+    const again = await prepareConfinedFolder(target, { launcherPath: launcher2, hooks: { icacls: failing, owner: async () => ({ ownerIsMe: true, mySid: 'S-1-5-21-1-2-3-1001' }) } });
+    expect(again).toMatchObject({ ok: false, reason: noGrant.reason }); expect(seen).toHaveLength(calls);
+    forgetLabelledFoldersForTests();
     // icacls says nothing and exits 0, but the read-back finds no label: still not ok.
     const silent = async (args: string[]) => {
       if (args.includes('/save')) { fs.writeFileSync(args[2], Buffer.from('D:AI(A;;FA;;;BA)', 'utf16le')); return { code: 0, out: '' }; }
