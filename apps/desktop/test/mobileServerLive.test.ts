@@ -75,7 +75,7 @@ describe('sending from the phone', () => {
     const { post } = await pairedServer(session);
     const res = await post('/api/submit', { message: 'and then email me the summary', clientMessageId: 'msg-busy-000001' });
     expect(await res.json()).toMatchObject({ ok: true, routed: 'queued' });
-    expect(session.sendWhileRunning).toHaveBeenCalledWith('and then email me the summary');
+    expect(session.sendWhileRunning).toHaveBeenCalledWith('and then email me the summary', undefined);
     expect(session.submitTask).not.toHaveBeenCalled();
   });
 
@@ -90,7 +90,7 @@ describe('sending from the phone', () => {
   it('a spoken message is marked as spoken (voice turn id) for Core', async () => {
     const { session, post } = await pairedServer();
     await (await post('/api/submit', { message: 'remind me at five', voiceTurnId: 'turn-abc123' })).json();
-    expect(session.submitTask).toHaveBeenCalledWith('remind me at five', undefined, 'turn-abc123', 'mobile', []);
+    expect(session.submitTask).toHaveBeenCalledWith('remind me at five', undefined, 'turn-abc123', 'mobile', [], undefined);
   });
 });
 

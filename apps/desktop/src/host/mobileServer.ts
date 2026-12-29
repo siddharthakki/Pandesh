@@ -220,6 +220,7 @@ export class MobileServer {
   /** The plan of the job running now, kept while no phone is connected, so a page opened mid-job shows it at once. */
   private readonly planTracker = new PhonePlanTracker();
   private readonly tokenBuffer = new Map<string, string>();
+  private readonly tokenChats = new Map<string, string>();
   private tokenTimer: NodeJS.Timeout | null = null;
   private stateTimer: NodeJS.Timeout | null = null;
   /** Lets the notices kept during quiet hours out again, regularly; does nothing while the window is on or nothing is kept. */
@@ -274,7 +275,7 @@ export class MobileServer {
   private async shownReceipts(): Promise<any[]> {
     try {
       const snap = this.session.snapshot();
-      const id = snap.selectedConversationId ?? snap.activeConversationId;
+      const id = snap.selectedConversationId;
       if (!id) return [];
       const r = await this.session.household('receiptList', { id }) as { receipts?: unknown } | undefined;
       return Array.isArray(r?.receipts) ? r.receipts : [];
@@ -569,6 +570,7 @@ export class MobileServer {
       if (!event.text) return;
       const key = event.attemptId ?? '';
       this.tokenBuffer.set(key, (this.tokenBuffer.get(key) ?? '') + event.text);
+      if (event.conversationId) this.tokenChats.set(key, event.conversationId);
       if (!this.tokenTimer) this.tokenTimer = setTimeout(() => this.flushTokens(), TOKEN_FLUSH_MS);
       return;
     }
@@ -581,8 +583,8 @@ export class MobileServer {
   private flushTokens(): void {
     if (this.tokenTimer) clearTimeout(this.tokenTimer);
     this.tokenTimer = null;
-    for (const [attemptId, text] of this.tokenBuffer) this.broadcast('token', { attemptId, text });
-    this.tokenBuffer.clear();
+    for (const [attemptId, text] of this.tokenBuffer) this.broadcast('token', { attemptId, text, ...(this.tokenChats.has(attemptId) ? { conversationId: this.tokenChats.get(attemptId) } : {}) });
+    this.tokenBuffer.clear(); this.tokenChats.clear();
   }
 
   private scheduleState(): void {
@@ -800,14 +802,15 @@ export class MobileServer {
     if (gone.length) { try { this.session.releaseOwnedAttachments(gone); } catch { /* the staging folder is emptied at the next start */ } }
   }
 
-  private async runSubmit(text: string, voiceTurnId: string | undefined, workerId: string | undefined, fileIds: readonly string[] = []): Promise<SubmitOutcome> {
+  /** `chat`: the chat the person wrote it in. It goes there, also when the PC has opened another one meanwhile. */
+  private async runSubmit(text: string, voiceTurnId: string | undefined, workerId: string | undefined, fileIds: readonly string[] = [], chat?: string): Promise<SubmitOutcome> {
     try {
       const session = this.session as DesktopSession & { isBusy?: () => boolean };
       if (fileIds.length) {
         const files = fileIds.map((id) => this.phoneFiles.get(id)?.file);
         if (files.some((f) => !f)) return { ok: false, status: 409, error: 'A file is no longer on the PC. Attach it again.' };
         const staged = files as StagedForSend[]; const busy = typeof session.isBusy === 'function' && session.isBusy();
-        const sending = this.session.submitTask(text, workerId, voiceTurnId, 'mobile', staged);
+        const sending = this.session.submitTask(text, workerId, voiceTurnId, 'mobile', staged, chat);
         // Behind a running task it waits with its files; the phone is told so at once.
         if (busy) {
           sending.then(() => this.dropPhoneFiles(fileIds), (err) => { this.log(`[MOBILE] queued message with files was not sent: ${err instanceof Error ? err.message : String(err)}`); });
@@ -819,11 +822,11 @@ export class MobileServer {
       // Same as the desktop composer: while work runs, Stop wording stops it and anything else steers it, is answered
       // alongside it, or waits in Core's durable queue. The phone gets an answer at once instead of hanging.
       if (typeof session.isBusy === 'function' && session.isBusy() && typeof session.sendWhileRunning === 'function') {
-        const routed = await session.sendWhileRunning(text);
+        const routed = await session.sendWhileRunning(text, chat);
         return { ok: true, ...routed };
       }
       // Never the desktop composer's staged files: those belong to the message being written on the PC.
-      const result = await this.session.submitTask(text, workerId, voiceTurnId, 'mobile', []);
+      const result = await this.session.submitTask(text, workerId, voiceTurnId, 'mobile', [], chat);
       return { ok: true, ...result };
     } catch (err) {
       return { ok: false, status: 422, error: err instanceof Error ? err.message : String(err) };
@@ -1031,9 +1034,83 @@ export class MobileServer {
       let conversationId: string | null = null;
       try {
         const snap = this.session.snapshot();
-        conversationId = snap.selectedConversationId ?? snap.activeConversationId ?? null;
+        conversationId = snap.selectedConversationId ?? null; // a new chat is empty, also while another one is still being answered
       } catch { /* starting */ }
       this.json(res, 200, { conversationId, messages });
+      return;
+    }
+
+    // The chats of the PC: addresses for the session's own listConversations, searchConversations,
+    // openConversation and newConversation — no second way into the conversation store. The phone sees
+    // titles, times and snippets, never a path or anything internal; a POST from another origin is
+    // refused by the origin check above, a too-large body by readJson, and an unknown route simply
+    // falls through to the 404 below, so an older page on a newer PC and a newer page on an older PC
+    // both stay without errors.
+    if (pathname === '/api/chats' && req.method === 'GET') {
+      const limitParam = Number.parseInt(parsedUrl.searchParams.get('limit') || '', 10);
+      const limit = Math.min(Math.max(Number.isFinite(limitParam) ? limitParam : 50, 1), 2_000);
+      const entries = await this.session.listConversations(false);
+      // Newest first, pinned on top; archived ones are not in the list at all.
+      const live = entries
+        .filter((entry) => !entry.archivedAt)
+        .sort((a, b) => {
+          const pinned = Number(Boolean(b.pinnedAt)) - Number(Boolean(a.pinnedAt));
+          if (pinned !== 0) return pinned;
+          return (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0);
+        });
+      // The chat open on the PC can sit beyond the first `limit`; its title comes from the full list.
+      let currentId: string | null = null;
+      try {
+        const snap = this.session.snapshot();
+        currentId = snap.selectedConversationId ?? null;
+      } catch { /* starting */ }
+      // An archived chat can still be the one that is open.
+      const current = currentId ? entries.find((entry) => entry.id === currentId) ?? (await this.session.listConversations(true)).find((entry) => entry.id === currentId) : null;
+      this.json(res, 200, {
+        chats: live.slice(0, limit).map((entry) => ({ id: entry.id, title: entry.title, updatedAt: entry.updatedAt, pinnedAt: entry.pinnedAt })),
+        hasMore: live.length > limit,
+        currentId,
+        currentTitle: current ? current.title : null,
+      });
+      return;
+    }
+
+    if (pathname === '/api/chats/search' && req.method === 'GET') {
+      const query = (parsedUrl.searchParams.get('q') || '').trim();
+      if (!query) { this.json(res, 200, { results: [] }); return; }
+      if (query.length > 200) { this.json(res, 400, { error: 'The search text is too long.' }); return; }
+      const results = await this.session.searchConversations(query);
+      this.json(res, 200, {
+        results: results.slice(0, 50).map((result) => ({
+          conversationId: result.conversationId,
+          messageId: result.messageId,
+          title: result.title,
+          snippet: result.snippet,
+          updatedAt: result.updatedAt,
+        })),
+      });
+      return;
+    }
+
+    if (pathname === '/api/chats/open' && req.method === 'POST') {
+      const body = await this.readJson(req);
+      const conversationId = typeof body?.conversationId === 'string' ? body.conversationId.trim() : '';
+      if (!conversationId || conversationId.length > 200) throw new HttpError(400, 'A conversation id is required.');
+      // The session's own openConversation: the PC now shows that chat, so the phone and the PC show the
+      // same one, as they do for the chat that is open today. A chat that cannot be opened (deleted on
+      // the PC meanwhile) gets a plain word; the PC's own error, which may name internal details, never travels.
+      const opened = await this.session.openConversation(conversationId).catch(() => null);
+      if (!opened) { this.json(res, 404, { error: 'That chat is no longer on your PC.' }); return; }
+      // Only which chat it is: its messages come from the address they always come from.
+      this.json(res, 200, { conversationId: opened.conversation.id, title: opened.conversation.title });
+      this.scheduleState();
+      return;
+    }
+
+    if (pathname === '/api/chats/new' && req.method === 'POST') {
+      await this.session.newConversation();
+      this.json(res, 200, { ok: true });
+      this.scheduleState();
       return;
     }
 
@@ -1195,7 +1272,8 @@ export class MobileServer {
         : null;
       const voiceTurnId = typeof body.voiceTurnId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.voiceTurnId) ? body.voiceTurnId : undefined;
       const workerId = body.worker ? String(body.worker).trim() : undefined;
-      const outcome = await this.submitOnce(clientMessageId, () => this.runSubmit(text, voiceTurnId, workerId, files));
+      const chat = typeof body.conversationId === 'string' && /^[\w-]{1,120}$/.test(body.conversationId) ? body.conversationId : undefined;
+      const outcome = await this.submitOnce(clientMessageId, () => this.runSubmit(text, voiceTurnId, workerId, files, chat));
       this.log('[MOBILE] result delivered');
       this.scheduleState();
       if (outcome.ok) this.json(res, 200, outcome);
