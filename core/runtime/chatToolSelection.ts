@@ -284,6 +284,8 @@ export const BASE_TOOLS = new Set([
  * file or "now" is not one.
  */
 const KNOWLEDGE_QUESTION_START = /^\s*(?:what|who|whom|whose|when|where|why|how|which|explain|define|tell me about)\b/i;
+/** A question about what the person has, pays or wrote. Not "my daughter is 9", and not a wish for advice ("what do I cook"). */
+const ASKS_OWN = /\b(?:do|did|have|am|was) (?:i|we) (?:still |already |ever |also )?(?:pay|spend|spent|paid|owe|own|have|own|buy|bought|earn|get|got|need to pay|still)\b|\b(?:which|what|how much|how many|where|when)\b[^.?!]{0,40}\b(?:my|our)\b|(?<!\p{L})(?:zahle|bezahle|habe|hatte|kaufe|gebe) ich(?!\p{L})|(?<!\p{L})(?:welche|was|wie viel|wieviel|wo|wann)(?!\p{L})[^.?!]{0,40}(?<!\p{L})(?:mein|unser)\p{L}*/iu;
 const NOT_PLAIN_KNOWLEDGE = /\b(?:this|these|those|here|there|my|our|your|me|i|we|file|files|folder|directory|disk|drive|pc|computer|machine|screen|window|app|project|email|mail|calendar|today|tomorrow|yesterday|now|current(?:ly)?|latest|running|installed|remember|remind|note|task|saved|stored)\b/i;
 /** A short follow-up to a plain knowledge question ("And in one sentence, what is a hash collision?"): same tools, so the prompt prefix stays cacheable. */
 export function continuesKnowledgeQuestion(text: string, previousUserText: string | undefined): boolean {
@@ -548,7 +550,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // Build 310: the trim no longer needs a short message or a question mark ("Add 10% extra.", "Put them in order of importance, most urgent first."):
   // what decides is that nothing points at a tool group, nothing names a file, the PC or the user's records, and the message is not one that
   // asksToMakeSomething (the existing make/act classifier) or starts with a PC or file action.
-  const plainChat = matched.size === 0 && !making.kinds.size && words <= PLAIN_CHAT_MAX_WORDS
+  // With a folder open a question about the person's own things can be answered from it: "which things do I pay for again and again?" had no
+  // tool to read the bank file that lay there (29 December 2026).
+  const plainChat = matched.size === 0 && !making.kinds.size && words <= PLAIN_CHAT_MAX_WORDS && !(input.folderOpen && ASKS_OWN.test(input.requestText))
     && !NOT_PLAIN_THING.test(input.requestText) && !ACT_ON_PC_START.test(input.requestText) && !FILE_TOKEN.test(input.requestText) && !GERMAN_THING.test(input.requestText) && !GERMAN_ACT_START.test(input.requestText) && !asksToMakeSomething(input.requestText);
   const knowledgeOnly = plainChat || (inGeneral !== null && matched.size === 0) || (!making.kinds.size && [...matched.keys()].every((g) => g === 'personal') && (isPlainKnowledgeQuestion(input.requestText) || continuesKnowledgeQuestion(input.requestText, input.previousUserText)));
   for (const name of allNames) {

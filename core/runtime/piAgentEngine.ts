@@ -79,7 +79,8 @@ import { draftsAText, writesALetter } from './draftText';
 import { greets, proofread, proofreadArguments } from './proofread';
 import { inOneLanguage } from './oneLanguage';
 import { ACADEMY_ROUTINE } from './academyRoutine';
-import { talkedAboutFact } from './talkedAbout';
+import { earlierChatFact, talkedAboutFact } from './talkedAbout';
+import { folderGlanceFact, namesThatFit } from './folderGlance';
 import { feetInchesFact } from '../shared/feetInches';
 import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
@@ -297,7 +298,7 @@ import { isApprovedLocalModel } from '../shared/approvedModels';
 import { createPiCloudFetch, LOCAL_ENGINE_IDLE_LIMIT_MS, localEngineReasoningEffort, LOCAL_ENGINE_SILENCE_LIMIT_MS, LOCAL_ENGINE_TOOL_IDLE_LIMIT_MS, resolvePiCloudTarget } from './piCloudTarget';
 import { callsThatDecide, environmentBlockOf, stepFailedTwice, CLOUD_OFFER_DECLINED_REPLY, classifyOfferReply, cloudOfferAcceptedReply, coreRuleNotice, pendingCloudOffer, permissionBlockNotice, permissionBlockOf, PLAN_ONLY_BLOCK, READ_ONLY_FOLDER_BLOCK, withoutWrongRemedy } from './escalation';
 import { coreRuleRefusalOf } from './routing/turnFailureFacts';
-import { toolsWithheldForOwnData } from './chatToolSelection';
+import { isPlainKnowledgeQuestion, toolsWithheldForOwnData } from './chatToolSelection';
 import { personsRequest } from './scheduledRequest';
 import { sheetGapOf } from './sheetRecalc';
 import { orderedSort, sortFor, sortProof, SortWatch } from './sortRule';
@@ -562,7 +563,7 @@ export function buildToolEvidenceSynthesisPrompt(request: string, results: Array
     budget -= text.length;
   }
   return `User request: "${request}"\n\nResults of the tools that ran for this request (real outputs, read on this PC):\n\n${blocks.join('\n\n')}\n\n`
-    + 'Answer the user request now, completely, using only these results. If something the request needs is not in the results, say exactly what is missing. Do not call tools and do not describe this instruction.';
+    + 'Answer the user request now, completely, using only these results. If something the request needs is not in the results, say exactly what is missing. Write to the person in plain words, what was found and what to do next, not a list of what each tool returned. Do not call tools and do not describe this instruction.';
 }
 
 /** Build 280: a short follow-up asking to open/read/show the file just named ("yes open it", "read that one", "show me the sheet"). */
@@ -1128,6 +1129,9 @@ export function isPublicResearchTask(text: string | null | undefined): boolean {
 
   return false;
 }
+
+/** From this many words on a text that the model ended by itself is an answer, whatever its last character. */
+const WHOLE_ANSWER_WORDS = 40;
 
 export function isResearchStubReply(
   text: string | null | undefined,
@@ -3566,10 +3570,14 @@ export class PiAgentEngine implements EngineAdapter {
             const granted = await ensureSearchPermission(unauthorized, 'search inside files');
             if (granted.outcome !== 'granted') return { content: [{ type: 'text', text: searchPermissionRefusal(granted, unauthorized) }], isError: true };
           }
-          const r = await searchContent({ pattern, roots, glob: args?.glob ? String(args.glob) : undefined, regex: args?.regex === true, caseSensitive: args?.caseSensitive === true, maxResults: Number(args?.maxResults ?? 50), signal, exclude: (p) => isCredentialFilePath(p) });
+          const look = (regex: boolean) => searchContent({ pattern, roots, glob: args?.glob ? String(args.glob) : undefined, regex, caseSensitive: args?.caseSensitive === true, maxResults: Number(args?.maxResults ?? 50), signal, exclude: (p) => isCredentialFilePath(p) });
+          let r = await look(args?.regex === true);
+          // "internet|tariff|offer" means one of these words, also when it was not said to be a pattern.
+          if (!r.matches.length && args?.regex !== true && /^[^|]+(?:\|[^|]+)+$/.test(pattern)) { try { r = await look(true); } catch { /* no pattern after all */ } }
+          const named = r.matches.length ? [] : namesThatFit(roots, pattern).filter((f) => !isCredentialFilePath(f));
           const lines = r.matches.map((m) => `${m.path}:${m.line}: ${redactCredentialShapes(m.text)}${m.also?.length ? ` (the same line again: ${m.also.slice(0, 5).join(', ')}${m.also.length > 5 ? ` and ${m.also.length - 5} more` : ''})` : ''}`);
           const head = r.matches.length === 0
-            ? `No matches for ${JSON.stringify(pattern)} in ${roots.join(', ')}${r.note ? ` (${r.note})` : ''}.`
+            ? `No matches for ${JSON.stringify(pattern)} in ${roots.join(', ')}${r.note ? ` (${r.note})` : ''}.${named.length ? ` But the name of ${named.length === 1 ? 'this file' : 'these files'} fits; read ${named.length === 1 ? 'it' : 'them'} before you say there is nothing: ${named.join('; ')}` : ''}`
             : `${r.matches.length} matching line(s) in ${r.files} file(s)${r.truncated ? ' (more exist; narrow the pattern, glob or folder)' : ''}${r.note ? ` (${r.note})` : ''}:`;
           return {
             content: [{ type: 'text', text: [head, ...lines].join('\n') }],
@@ -7778,6 +7786,13 @@ ${memoryWriteRulesText}` : '';
     const isIncompleteReply = (text: string, research: boolean): boolean => isResearchStubReply(text, research, isTruncationArtifact)
       || ((modelCalls[modelCalls.length - 1]?.contextExhausted || modelCalls[modelCalls.length - 1]?.finishReason === 'length') && !/[.!?…)"'\]}`*%€$\d]$/.test((text ?? '').trim()));
 
+    /**
+     * Nothing to show the person: incomplete, and not a whole answer that only ends on a colon or an open code fence. Such an answer
+     * ("... Which of these shall I do:") was thrown away and written again from the raw tool results; it read like a log (29 December 2026).
+     */
+    const nothingToShow = (text: string, research: boolean): boolean => isIncompleteReply(text, research)
+      && !(!isTruncationArtifact(text) && modelCalls[modelCalls.length - 1]?.finishReason !== 'length' && (text ?? '').trim().split(/\s+/).length >= WHOLE_ANSWER_WORDS);
+
     function isTruncationArtifact(text: string): boolean {
       if (!text) return true;
       const trimmed = text.trim();
@@ -8131,7 +8146,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (theirDay) addTurnFact(DAY_FACT);
     if (tripCosts) addTurnFact(TRIP_COSTS_FACT);
     addTurnFact(feetInchesFact(ctx.currentMessage ?? requestText));
-    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) addTurnFact(talkedAboutFact(db, ctx.currentMessage ?? requestText, conversationId || null));
+    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) { addTurnFact(talkedAboutFact(db, ctx.currentMessage ?? requestText, conversationId || null)); addTurnFact(earlierChatFact(db, ctx.currentMessage ?? requestText, conversationId || null)); }
     if (asksForAVersion(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'read_file')) addTurnFact(VERSION_FACT);
     { const kind = kindToSort(ctx.currentMessage ?? requestText); if (kind && tools.some((t) => t.name === 'move_file')) addTurnFact(kindFact(kind)); }
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
@@ -8150,6 +8165,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // The message holds the items to work on ("Which of these tasks look stale? A: updated 2 days ago; ..."): measured 2026-11-29, the model fetched the owner's real task list instead of using them.
     // A chosen folder is where the user's own words point: "the inbox folder", "data/sales.csv" are relative to it. Measured on a scratch instance (2026-11-29): models searched Documents/Downloads/Desktop for them instead and stopped at a consent card.
     if (selectedWorkspace && !cloudTarget && (has('list_directory') || has('read_file'))) addTurnFact(`WORKSPACE FIRST: folders and files named in the request ("the inbox folder", "data/sales.csv", "this folder") are inside ${selectedWorkspace}. Look there first with list_directory and read_file, elsewhere only if the name is not found in it, and do not ask for the path. search_files finds names only: "no match" from it says nothing about contents.`);
+    if (selectedWorkspace && !cloudTarget && !isPlainKnowledgeQuestion(ctx.currentMessage ?? requestText)) addTurnFact(folderGlanceFact(selectedWorkspace));
     const personWrote = listMessages(db, conversationId).filter((m) => m.role === 'user' && m.content).map((m) => String(m.content));
     addTurnFact(agreedTextNote(ctx.currentMessage ?? requestText, personWrote.slice(0, -1)));
     addTurnFact(answerLanguageNote(personWrote));
@@ -10170,13 +10186,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     // D15: the model ended a turn that had real tool results with no answer. Answer from those results alone with one
     // tool-free call (a few thousand tokens instead of the ~26K full context) before giving up.
-    if (!isPublicResearch && !signal?.aborted && isIncompleteReply(finalReply, false)) {
+    if (!isPublicResearch && !signal?.aborted && nothingToShow(finalReply, false)) {
       const evidence = toolCallsRecorded
         .filter((t) => t.status === 'completed' && t.result)
         .map((t) => ({ tool: t.tool, text: extractToolResultText(t.result) }))
         .filter((r) => r.text.trim());
       if (evidence.length > 0) {
-        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_evidence_synthesis_started', { results: evidence.length }, actor);
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_evidence_synthesis_started', { results: evidence.length, had: finalReply.length, ended: finalReply.trim().slice(-12) }, actor);
         try {
           const synthStream = models.streamSimple(
             models.getModel(piProviderId, engineModel),
@@ -10206,7 +10222,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         }
       }
     }
-    const isStubReply = isIncompleteReply(finalReply, isPublicResearch);
+    const isStubReply = nothingToShow(finalReply, isPublicResearch);
     if (isStubReply) {
       const successfulTools = toolCallsRecorded.filter((t) => t.status === 'completed' && t.result);
       if (successfulTools.length > 0) {
