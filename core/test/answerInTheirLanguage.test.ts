@@ -58,6 +58,13 @@ describe('BUG-language: an English question answered in German', () => {
     expect(await inTheirLanguage(async () => KEPT, QUESTION, REPLY)).toBe(KEPT);
     expect(await inTheirLanguage(async () => ENGLISH_DATES, QUESTION, REPLY)).toBe(ENGLISH_DATES);
   });
+  it('also when a long order says in which languages the thing is to be, but not when it says how to answer', async () => {
+    const order = `This folder is the website of my shop. Make every page of it in German and in English. ${'The guest should see at once what is in the basket and what it costs, and the button to go on. '.repeat(8)}`;
+    const reply = 'Alles ist repariert und geprüft. Die Auswahl steht jetzt fest unten und ist immer zu sehen. Die Leiste mit den Kategorien ist nur noch eine Zeile hoch, und der runde Knopf ist weg. Die Seite wurde gebaut und auf dem Handy und am Rechner angesehen.';
+    let asked = 0; const ask = async () => { asked += 1; return 'Everything is repaired and checked. The selection now stands at the bottom and is always to be seen. The bar with the categories is only one line high, and the round button is gone. The page was built and looked at on the phone and on the computer.'; };
+    expect(await inTheirLanguage(ask, order, reply)).toMatch(/^Everything is repaired/); expect(asked).toBe(1);
+    expect(await inTheirLanguage(ask, `${order} Answer me in German when it is done.`, reply)).toBeNull(); expect(await inTheirLanguage(ask, 'Make the page in German and in English.', reply)).toBeNull(); expect(asked).toBe(1);
+  });
   it('is still refused when the translation loses or changes a figure', async () => {
     expect(await inTheirLanguage(async () => KEPT.replace('26,000', '16,000'), QUESTION, REPLY)).toBeNull();
     expect(await inTheirLanguage(async () => ENGLISH_DATES.replace('since 21 July 2026', ''), QUESTION, REPLY)).toBeNull();
