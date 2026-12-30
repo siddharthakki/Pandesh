@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
-import { notCompared } from './derivedContent';
+import { notCompared, tablesProven } from './derivedContent';
 import { classifyEffect, type JournalRef } from '../domain/toolJournal';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { moveFollowsRule, sortFor, type PlainSort } from './sortRule';
@@ -472,6 +472,7 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
     ? { result: 'contradicted', checks: [...empty.slice(0, 5).map((p) => ({ tool: 'receipt', name: 'file_not_empty', ok: false, detail: p })), ...baseCorrectness.checks].slice(0, 20) }
     : baseCorrectness;
   const open = correctness.result === 'confirmed' ? notCompared(input.db, input.attemptId, { made: uniq([...evidence.filesCreated, ...evidence.filesModified, ...(input.deliverables?.present ?? []).map((p) => (path.isAbsolute(p) || !input.selectedFolder ? p : path.join(input.selectedFolder, p)))]), requestText: input.requestText, checks: input.judged.checks }) : null;
+  if (correctness.result === 'confirmed') for (const f of tablesProven(input.db, input.attemptId, uniq([...evidence.filesCreated, ...evidence.filesModified]))) correctness.checks = [{ tool: 'receipt', name: 'table_agrees_with_its_files', ok: true, detail: f }, ...correctness.checks].slice(0, 20);
   // The state stays: the checks did pass, and learning and the skill ledger go by them. What the person reads says what is open (receiptView stateWords).
   if (open) correctness.notCompared = open;
   const dimensions: ReceiptDimensions = {
