@@ -67,6 +67,7 @@ export function retryEligible(state: string): boolean {
 
 /** What each check shows, in plain words. A name that is not here is shown as it is. */
 const CHECK_WORDS: Record<string, string> = {
+  table_agrees_with_its_files: 'each amount is the one its own file asks for and the total adds up',
   file_exists: 'the file is there', destination_exists: 'the file is at its new place', source_gone: 'it is no longer at the old place', same_content: 'its content is unchanged', content_as_written: 'it holds what was written', texts_saved: 'the texts are in the file',
   cells_as_written: 'the cells hold what was written', opens_as_package: 'the file opens', has_main_part: '', parses: 'its format is valid', file_not_empty: 'it is not empty', file_named_in_request: '', named_in_request: '', type_as_named: '', file_asked_for: '', holds_what_was_stated: 'it says what you asked for',
   check_passed_after_change: 'the check that was run passed after the change', content_as_requested: 'it says what you asked for', covers_request: 'it says what you asked for', time_as_requested: 'the time is the one you asked for', row_exists: 'the entry is stored',

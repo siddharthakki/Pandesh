@@ -20,7 +20,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
-import { notCompared } from './derivedContent';
+import { notCompared, tablesProven } from './derivedContent';
 import { classifyEffect, type JournalRef } from '../domain/toolJournal';
 import { PLAN_RECORD_TOOL_NAMES, SELF_LOOKUP_TOOL_NAMES } from './bookkeepingTools';
 import { moveFollowsRule, sortFor, type PlainSort } from './sortRule';
@@ -376,7 +376,11 @@ function madeByThisList(db: CoreDatabase, attemptId: string): Set<string> {
   try {
     const own = db.get<{ m: string; i: number }>('SELECT s.missionId AS m, s.idx AS i FROM attempts t JOIN attempts c ON c.requestId = t.requestId JOIN mission_steps s ON s.childAttemptId = c.id WHERE t.id = ? LIMIT 1', [attemptId]);
     if (!own) return new Set();
-    return new Set(db.all<{ e: string }>('SELECT r.evidenceJson AS e FROM mission_steps s JOIN attempt_receipts r ON r.attemptId = s.childAttemptId WHERE s.missionId = ? AND s.idx < ?', [own.m, own.i]).flatMap((r) => parseJson<Partial<TurnEvidence>>(r.e, {}).filesCreated ?? []).map(norm));
+    // With every earlier try: a second try, or an item done again because its source changed, goes on with the file of the first.
+    const tries = db.all<{ id: string }>(`WITH RECURSIVE tries(id) AS (
+      SELECT childAttemptId FROM mission_steps WHERE missionId = ? AND idx <= ? AND childAttemptId IS NOT NULL UNION SELECT a.predecessorAttemptId FROM attempts a JOIN tries t ON t.id = a.id WHERE a.predecessorAttemptId IS NOT NULL
+    ) SELECT id FROM tries`, [own.m, own.i]).map((r) => r.id).filter((id) => id !== attemptId);
+    return new Set(tries.flatMap((id) => { const r = db.get<{ e: string }>('SELECT evidenceJson AS e FROM attempt_receipts WHERE attemptId = ?', [id]); return r ? parseJson<Partial<TurnEvidence>>(r.e, {}).filesCreated ?? [] : []; }).map(norm));
   } catch { return new Set(); }
 }
 
@@ -468,6 +472,7 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
     ? { result: 'contradicted', checks: [...empty.slice(0, 5).map((p) => ({ tool: 'receipt', name: 'file_not_empty', ok: false, detail: p })), ...baseCorrectness.checks].slice(0, 20) }
     : baseCorrectness;
   const open = correctness.result === 'confirmed' ? notCompared(input.db, input.attemptId, { made: uniq([...evidence.filesCreated, ...evidence.filesModified, ...(input.deliverables?.present ?? []).map((p) => (path.isAbsolute(p) || !input.selectedFolder ? p : path.join(input.selectedFolder, p)))]), requestText: input.requestText, checks: input.judged.checks }) : null;
+  if (correctness.result === 'confirmed') for (const f of tablesProven(input.db, input.attemptId, uniq([...evidence.filesCreated, ...evidence.filesModified]))) correctness.checks = [{ tool: 'receipt', name: 'table_agrees_with_its_files', ok: true, detail: f }, ...correctness.checks].slice(0, 20);
   // The state stays: the checks did pass, and learning and the skill ledger go by them. What the person reads says what is open (receiptView stateWords).
   if (open) correctness.notCompared = open;
   const dimensions: ReceiptDimensions = {

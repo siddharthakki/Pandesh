@@ -16,7 +16,8 @@ export const WHOLE_TEXT_ATTACHMENT_BYTES = 50 * 1024;
 export class SeenContent {
   private readonly turn = new Set<string>();
   private readonly byCall = new Map<string, string[]>();
-  constructor(private readonly db: CoreDatabase, private readonly conversationId: string | null | undefined) {}
+  /** `tries`: the earlier tries of the same work. Their own conversations are others, and what they wrote is this work's own text. */
+  constructor(private readonly db: CoreDatabase, private readonly conversationId: string | null | undefined, private readonly tries: () => readonly string[] = () => []) {}
 
   /** The model has this content in full, by this call: read, or written by itself. */
   note(callId: string, sha256: string | null | undefined): void {
@@ -28,7 +29,18 @@ export class SeenContent {
   /** What is kept with the call, so that later turns of the conversation know it. */
   evidenceOf(callId: string): { contentSeen?: string[] } { const seen = this.byCall.get(callId); return seen ? { contentSeen: seen } : {}; }
 
-  has(sha256: string): boolean { return this.turn.has(sha256) || this.earlier(sha256); }
+  has(sha256: string): boolean { return this.turn.has(sha256) || this.earlier(sha256) || this.writtenByAnEarlierTry(sha256); }
+
+  /**
+   * An item whose first try had written march.csv when the PC went off ran again, wrote the same table and was refused: nobody had "read" it. The
+   * finished month was called failed, and the year was left out (30 December 2026). Only the very bytes that try wrote count.
+   */
+  private writtenByAnEarlierTry(sha256: string): boolean {
+    try {
+      return this.tries().some((id) => this.db.all<{ evidence: string }>("SELECT evidence FROM tool_invocations WHERE attemptId = ? AND toolName = 'write_file' AND status = 'succeeded' AND evidence LIKE ?", [id, `%${sha256}%`])
+        .some((r) => { try { return Object.values((JSON.parse(r.evidence) as { fileSha256?: Record<string, string> }).fileSha256 ?? {}).includes(sha256); } catch { return false; } }));
+    } catch { return false; }
+  }
 
   private earlier(sha256: string): boolean {
     if (!this.conversationId) return false;

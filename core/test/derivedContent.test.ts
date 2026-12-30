@@ -55,6 +55,13 @@ describe('figures and facts taken from other files', () => {
     expect(open(receipt('Write report.md from sales.csv', [read('sales.csv', '1: Oslo;100;old 90'), write('report.md', 'Oslo 90')]))).toBe(FIGURES_NOT_CHECKED);
   });
 
+  it('a table that Core held against its letters is checked, and one with a wrong amount is not', () => {
+    for (const [f, sum] of [['l1.txt', '10.50'], ['l2.txt', '20.00']]) fs.writeFileSync(at(f!), `Please pay ${sum} euros. Your last bill was 9.45 euros.`);
+    const reads = [read('l1.txt'), read('l2.txt')]; const made = (first: string) => receipt('Make may.csv from l1.txt and l2.txt with one line for each', [...reads, write('may.csv', `file,amount\nl1.txt,${first}\nl2.txt,20.00\nTOTAL,${(Number(first) + 20).toFixed(2)}\n`)]);
+    const good = made('10.50'); expect(open(good)).toBeUndefined(); expect(checkedWords(good.dimensions.correctness.checks)).toMatch(/each amount is the one its own file asks for and the total adds up/); expect(closeItem(good, 'Made it.')).toEqual({ status: 'succeeded', open: [] });
+    expect(open(made('9.45'))).toMatch(/whether the amount is right for l1\.txt/);
+  });
+
   it('a text without figures: whether it agrees with its sources', () => {
     expect(open(receipt('Summarise meeting.txt in summary.md', [read('meeting.txt'), write('summary.md', 'They agreed on the blue door.')]))).toBe(FACTS_NOT_CHECKED);
   });

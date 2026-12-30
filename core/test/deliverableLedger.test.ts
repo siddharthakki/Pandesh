@@ -28,6 +28,8 @@ describe('named output files', () => {
     expect(namedOutputFiles('Write a summary of report.pdf into summary.md')).toEqual([]); // conservative: an 'of' clause is dropped
     expect(namedOutputFiles('Generate a file from data.csv using template.html')).toEqual([]);
     expect(namedOutputFiles('Save it as https://example.com/a.txt')).toEqual([]);
+    expect(namedOutputFiles('Using the four CSV files created in the workspace (january.csv, february.csv, march.csv, april.csv), write year.md in the workspace root containing the totals.')).toEqual(['year.md']);
+    expect(namedOutputFiles('The files created yesterday are a.csv and b.csv. Compare them.')).toEqual([]);
   });
   it('skips templated names and finds the index in the S21 prompt', () => {
     expect(namedOutputFiles(S21)).toEqual(['analysis/index.md']);
@@ -41,6 +43,15 @@ describe('one output per input', () => {
     expect(perInputRequirement('Write one summary for every file in inbox', ws)).toEqual({ folder: 'inbox', count: 3 });
     expect(perInputRequirement('Write a summary', ws)).toBeNull();
     expect(perInputRequirement('Write a summary for each file in ../elsewhere', ws)).toBeNull();
+    for (const q of ['For each file in inbox make a short translation.', 'Create a picture card for every document in the inbox folder', 'Read every file in inbox. Then write a summary for each file in inbox.']) expect(perInputRequirement(q, ws), q).toMatchObject({ count: 3 });
+  });
+  it('is not one output each when every file is only read, or gets a part of one result', () => {
+    put('inbox/a.txt'); put('inbox/b.txt'); put('inbox/c.txt');
+    for (const q of [
+      'Read every letter file in the inbox folder (inbox/a.txt through c.txt). Extract for each letter: the file name, the sender and the amount. Write january.csv in the workspace root with one line per letter and a final line giving the total.',
+      'Count the files in the inbox folder and write the number to reports/inbox-count.txt. Look at every file in the inbox folder.', 'Write one line for each file in inbox into list.csv', 'Make table.csv with a row for every file in inbox',
+      'Write a summary for each file in inbox into one document', 'Create overview.md with a section for each document in inbox', 'Go through each file in inbox and write me what is urgent', 'For every file in inbox write one sentence', 'Write a one-line summary of each file in inbox into summary.md',
+    ]) expect(perInputRequirement(q, ws), q).toBeNull();
   });
 });
 

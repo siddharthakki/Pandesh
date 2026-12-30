@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
 import type { JournalRef } from '../domain/toolJournal';
+import { proveTable, type TableProof } from './tableProof';
 
 export const FIGURES_NOT_CHECKED = 'whether the figures are right';
 export const FACTS_NOT_CHECKED = 'whether what it says agrees with the files it was made from';
@@ -71,6 +72,21 @@ function givenTo(rows: Row[]): string | null {
   return out.length ? out.join('\n') : null;
 }
 
+/** The proof of a table against the files that were read for it, one line each; null when it is no such table. */
+function tableProofOf(db: CoreDatabase, attemptId: string, file: string): TableProof | null {
+  if (!/\.(?:csv|tsv)$/i.test(file)) return null;
+  try {
+    const rows = db.all<{ toolName: string; refsJson: string }>("SELECT toolName, refsJson FROM tool_execution_journal WHERE attemptId = ? AND status = 'succeeded'", [attemptId]).filter((r) => CONTENT_READS.has(r.toolName));
+    const files = [...new Map(rows.flatMap((r) => parse<JournalRef[]>(r.refsJson, [])).filter((x) => x.role === 'read' && x.id && path.isAbsolute(String(x.id)) && /\.(?:txt|md|markdown|eml)$/i.test(String(x.id)) && key(String(x.id)) !== key(file)).map((x) => [key(String(x.id)), String(x.id)])).values()].slice(0, 300);
+    if (files.length < 2) return null;
+    const small = (f: string) => { const st = fs.statSync(f); if (st.size > MAX_TEXT) throw new Error('too large'); return fs.readFileSync(f, 'utf8'); };
+    const siblings = [...new Set(files.map((f) => path.dirname(f)))].flatMap((d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isFile() && key(path.join(d, e.name)) !== key(file) && files.some((f) => path.dirname(f) === d && path.extname(f).toLowerCase() === path.extname(e.name).toLowerCase())).map((e) => path.join(d, e.name)));
+    return proveTable(small(file), files.map((f) => ({ file: f, text: small(f) })), siblings);
+  } catch { return null; }
+}
+/** The tables made here that Core itself held against their sources and found right. */
+export const tablesProven = (db: CoreDatabase, attemptId: string, made: readonly string[]): string[] => made.filter((f) => tableProofOf(db, attemptId, f)?.proven);
+
 /** What nobody compared, in words that follow "Not checked:", or null when there is nothing of the kind. */
 export function notCompared(db: CoreDatabase, attemptId: string, input: { made: string[]; requestText: string; checks: ReadonlyArray<{ name: string; ok: boolean }> }): string | null {
   const documents = input.made.filter((f) => DOCUMENT.test(f));
@@ -90,8 +106,10 @@ export function notCompared(db: CoreDatabase, attemptId: string, input: { made: 
   const own = documents.filter((f) => written.includes(path.win32.basename(key(f))));
   const byCommand = rows.some((r) => COMMANDS.test(r.toolName) && !isNonMutatingShellCommand(String(parse<{ command?: string }>(r.argsJson, {}).command ?? '')))
     ? documents.filter((f) => !rows.some((r) => refsOf(r, ['created', 'modified']).some((x) => path.win32.basename(key(x)) === path.win32.basename(key(f))))) : [];
-  const derived = [...(sources || figuresFromElsewhere ? own : []), ...byCommand];
+  const tables = new Map(documents.map((f) => [f, tableProofOf(db, attemptId, f)] as const));
+  const derived = [...(sources || figuresFromElsewhere ? own : []), ...byCommand].filter((f) => !tables.get(f)?.proven);
   if (!derived.length) return null;
+  const said = derived.map((f) => tables.get(f)?.open).filter(Boolean); if (said.length) return said.join('; ').slice(0, 400);
 
   const known = figuresIn(input.requestText);
   for (const r of rows) {

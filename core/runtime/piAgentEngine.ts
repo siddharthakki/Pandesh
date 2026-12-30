@@ -2279,7 +2279,7 @@ export class PiAgentEngine implements EngineAdapter {
     const evidenceFolder = namedSubfolder(requestText, selectedWorkspace) ?? selectedWorkspace;
     const folderLedger = new FolderReadLedger(requestText, evidenceFolder === selectedWorkspace ? null : evidenceFolder);
     /** The file contents the model has seen in full in this conversation: only those may be replaced as a whole. */
-    const seenContent = new SeenContent(db, conversationId);
+    const seenContent = new SeenContent(db, conversationId, () => predecessorChain(db, attemptId));
     /** Audit D12: Core-verified reports of this turn's coding delegations, appended to the final reply. */
     const delegationReports: string[] = [];
     /** Core's own check of each file written this turn (syntax + values grounded in what was read), latest per path. */

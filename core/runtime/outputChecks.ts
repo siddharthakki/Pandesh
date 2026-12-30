@@ -185,6 +185,15 @@ export function parsesNow(file: string, run?: SyncRunner): boolean {
   try { return parseProblem(file, fs.readFileSync(file, 'utf8'), run).ok === true; } catch { return false; }
 }
 
+/** A reset of all margins, and a dialog nobody gave its place back: two of two pages with a detail window had it (30 December 2026). */
+export function dialogInTheCorner(file: string, content: string): boolean {
+  if (!/\.(?:html?|css|[cm]?[jt]sx?|vue|svelte|py|php)$/i.test(file) || !/<dialog\b/i.test(content) || !/\.showModal\s*\(/.test(content)) return false;
+  const rules = [...content.matchAll(/([^{}]+)\{([^{}]*)\}/g)];
+  if (!rules.some((r) => /(?:^|[\s,>;])\*\s*(?:,|$)/.test(r[1].trim()) && /(?:^|[\s;])margin\s*:\s*0/.test(r[2]))) return false;
+  const names = [...content.matchAll(/<dialog\b([^>]*)>/gi)].flatMap((m) => [...m[1].matchAll(/\b(id|class)\s*=\s*["']([^"']+)["']/gi)].flatMap((a) => a[2].split(/\s+/).map((n) => (a[1].toLowerCase() === 'id' ? '#' : '.') + n)));
+  return !rules.some((r) => (/(?:^|[\s,>])dialog(?![\w-])/i.test(r[1]) || names.some((n) => r[1].includes(n))) && !/::backdrop/.test(r[1]) && /(?:^|[\s;])(?:margin(?:-\w+)?|inset|top|left|bottom|right|transform|translate|place-self)\s*:/.test(r[2]));
+}
+
 export function checkWrittenOutput(file: string, content: string, corpus: string, run?: SyncRunner): OutputCheck {
   const { ok, problem } = parseProblem(file, content, run);
   const ungrounded = REPORT_LIKE.test(file) && corpus.trim() ? ungroundedValues(visibleText(file, content), corpus) : [];
@@ -192,5 +201,6 @@ export function checkWrittenOutput(file: string, content: string, corpus: string
   if (ok === true) parts.push(`it parses (${path.extname(file).slice(1)})`);
   if (ok === false) parts.push(`PROBLEM — ${problem}. Fix it and write the file again`);
   if (ungrounded.length) parts.push(`these values are not in anything read or computed this turn, so they are unverified: ${ungrounded.join(', ')}. Replace them with values from a tool result (use calculate for totals), or remove them`);
+  if (dialogInTheCorner(file, content)) parts.push('its <dialog> opens in the top left corner: the rule * { margin: 0 } takes away what keeps it in the middle. Give the dialog margin: auto');
   return { summary: parts.length ? `Pandesh checked ${path.basename(file)}: ${parts.join('; ')}.` : '', syntaxOk: ok, syntaxProblem: problem, ungrounded };
 }

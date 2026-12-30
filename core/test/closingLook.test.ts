@@ -19,7 +19,9 @@ import { shortfallsIn } from '../runtime/closingItem';
 import { closeItem, MIN_FREE_BYTES } from '../runtime/missionList';
 import { MissionRunner } from '../runtime/missionRunner';
 import { unsupportedActionClaim } from '../runtime/actionClaims';
-import { ungroundedValues } from '../runtime/outputChecks';
+import { checkWrittenOutput, dialogInTheCorner, ungroundedValues } from '../runtime/outputChecks';
+import { requiresWholeFolder } from '../runtime/folderCompleteness';
+import { SeenContent } from '../runtime/seenContent';
 import { personsLines } from '../runtime/personsLines';
 import { buildTurnReceipt, saveTurnReceipt } from '../runtime/turnReceipt';
 
@@ -126,6 +128,30 @@ describe('a list in an Auto folder after a restart', () => {
   });
 });
 
+describe('the PC goes off right after an item was done', () => {
+  const cut = (id: string, idx: number, child: 'completed' | 'cancelled') => {
+    const s = getMission(db, id).steps; db.run("UPDATE missions SET status = 'running' WHERE id = ?", [id]); db.run("UPDATE mission_steps SET status = 'running', resultText = NULL, artifactsJson = NULL WHERE id = ?", [s[idx].id]);
+    db.run("UPDATE attempts SET status = ? WHERE id = ?", [child, s[idx].childAttemptId]); for (const x of s.slice(idx + 1)) db.run("UPDATE mission_steps SET status = 'pending', childAttemptId = NULL, handoffId = NULL WHERE id = ?", [x.id]);
+    interruptRunningMissionsOnBoot(db); reopenMission(db, id);
+  };
+  it('its result is taken, and only what comes after it runs; an item that was cut off runs again', async () => {
+    for (const [child, again] of [['completed', ['c']], ['cancelled', ['b', 'c']]] as const) {
+      const m = list(['a', 'b', 'c']); const one = runner((t) => `${t}.md`); one.r.start(m.id); await settle(one.r, m.id); const first = getMission(db, m.id).steps[1].childAttemptId;
+      cut(m.id, 1, child); const two = runner((t) => `${t}.md`); two.r.start(m.id); const done = await settle(two.r, m.id);
+      expect(two.ran, child).toEqual(again); expect(done.status).toBe('completed'); expect(done.steps[1].childAttemptId === first).toBe(child === 'completed'); expect(done.steps[1].resultText).toMatch(/Wrote .*b\.md/); expect(done.list?.endedUnseen ?? {}).toEqual({});
+    }
+  });
+  it('takes it once: over hundreds of starts nothing is written, and a second try is a real one', async () => {
+    const m = list(['a', 'b', 'c']); const one = runner((t) => `${t}.md`); one.r.start(m.id); await settle(one.r, m.id); cut(m.id, 1, 'completed');
+    db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [m.id]); const before = JSON.stringify(getMission(db, m.id)); for (let i = 0; i < 300; i++) interruptRunningMissionsOnBoot(db); expect(JSON.stringify(getMission(db, m.id))).toBe(before);
+  });
+  it('a second try may write its own file anew, not one that somebody changed since', () => {
+    const a = lead('Make march.csv').attemptId; const b = lead('Make march.csv').attemptId; const sha = 'a'.repeat(64);
+    db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [newId('tinv'), a, 'write_file', '{}', 'succeeded', nowIso(), nowIso(), JSON.stringify({ fileSha256: { 'c:\\march.csv': sha } })]);
+    expect(new SeenContent(db, null, () => [a]).has(sha)).toBe(true); expect(new SeenContent(db, null, () => [a]).has('b'.repeat(64))).toBe(false); expect(new SeenContent(db, null, () => [b]).has(sha)).toBe(false);
+  });
+});
+
 describe('receipts that do not doubt good work', () => {
   const seen = (attemptId: string, tool: string, effect: string, file: string | null) => { const inv = startToolInvocation(db, { attemptId, toolName: tool, argsSummary: {}, actor: 'c' }); const at = new Date(Date.now() + (n += 1)).toISOString();
     db.run('INSERT INTO tool_execution_journal (invocationId, attemptId, toolName, argsJson, status, effect, refsJson, startedAt, endedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)', [inv.id, attemptId, tool, '{}', 'succeeded', effect, JSON.stringify(file ? [{ kind: 'file', id: file, role: effect }] : []), at, at]); };
@@ -149,6 +175,10 @@ describe('receipts that do not doubt good work', () => {
     const m = list(['m1', 'm2']); const { r } = runner((t) => `${t}.mjs`); r.start(m.id); const done = await settle(r, m.id); const second = done.steps[1].childAttemptId!;
     seen(second, 'edit_file', 'modified', path.join(dir, 'm1.mjs')); seen(second, 'edit_file', 'modified', path.join(dir, 'mine.mjs'));
     expect(build(second, 'Write m2.mjs').dimensions.scope.extras.map((e) => path.basename(e.target))).toEqual(['mine.mjs']);
+    // The first item is done again: what its first try made is its own.
+    const again = lead('Write it again').attemptId; db.run('UPDATE attempts SET predecessorAttemptId = ? WHERE id = ?', [done.steps[0].childAttemptId, again]); db.run('UPDATE mission_steps SET childAttemptId = ? WHERE id = ?', [again, done.steps[0].id]);
+    seen(again, 'edit_file', 'modified', path.join(dir, 'm1.mjs')); seen(again, 'edit_file', 'modified', path.join(dir, 'mine.mjs'));
+    expect(build(again, 'Write other.mjs').dimensions.scope.extras.map((e) => path.basename(e.target))).toEqual(['mine.mjs']);
   });
 
   it('seconds rounded from the milliseconds of a run have a source', () => {
@@ -173,5 +203,19 @@ describe('receipts that do not doubt good work', () => {
   it('how the work is planned is no claim that tests passed', () => {
     expect(unsupportedActionClaim("I've started the build: parts 1 to 16 in order (each with its own tests passing before the next begins).", [])).toBeNull();
     for (const claim of ['All tests passed before the release.', 'The tests are passing.', 'All 12 tests pass.']) expect(unsupportedActionClaim(claim, [])?.kind, claim).toBe('tests_passed');
+  });
+});
+
+describe('two pages and what went wrong with them', () => {
+  it('a program that goes into this folder is no question about the documents in it', () => {
+    for (const q of ['Create serve.mjs in this folder: it shows the plants of plants.csv, and a click shows all about one', 'Write the page start.html into my folder with every price I told you']) expect(requiresWholeFolder(q), q).toBe(false);
+    for (const q of ['Which offer in this folder is the cheapest?', 'Write report.md in this folder: which supplier is cheapest?', 'Create sum.mjs in this folder and compare all invoices in this folder with it', 'Summarize all documents in this folder']) expect(requiresWholeFolder(q), q).toBe(true);
+  });
+
+  it('a dialog that a reset pushed into the corner is told when the page is written', () => {
+    const page = (css: string) => `<!doctype html><html><head><style>${css}</style></head><body><main><h1>Plants</h1><dialog id="one" class="card"><p>Aloe</p></dialog><script>document.getElementById('one').showModal();</script></main></body></html>`;
+    for (const css of ['*{margin:0;padding:0}', '*, *::before { box-sizing: border-box; margin: 0; } dialog { border: 0; padding: 1rem; } dialog::backdrop { inset: 0; }']) expect(dialogInTheCorner('a.html', page(css)), css).toBe(true);
+    for (const css of ['*{box-sizing:border-box}', '*{margin:0} dialog{margin:auto}', '*{margin:0} #one{margin:auto}', '*{margin:0} .card{inset:0;margin:auto}', 'body{margin:0}', '*{margin:0} @media (min-width:1px){ dialog{top:20%;left:30%} }']) expect(dialogInTheCorner('a.html', page(css)), css).toBe(false);
+    expect(checkWrittenOutput('a.html', page('*{margin:0}'), '').summary).toMatch(/top left corner/);
   });
 });
