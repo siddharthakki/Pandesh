@@ -20,6 +20,7 @@ import { recoverRepositoryPath } from './repositoryPathRecovery';
 import { resolveHostBrowserBin } from './hostBrowserBin';
 import { resolveBrowserTargetUrl } from './browserHostPolicy';
 import { installPageClock, letPass, LONGEST_WAIT_MS } from './pageClock';
+import { bareLines, READ_BARE } from './pageBare';
 import {
   PAGE_LOCATOR_RUNTIME,
   describeLocator,
@@ -88,6 +89,8 @@ export interface BrowserInspectionResult {
   viewport: { width: number; height: number };
   snapshot: string;
   screenshotPath: string;
+  /** Parts nobody gave a look (pageBare.ts), for the one who is making this page. */
+  measured?: string[];
 }
 
 export type BrowserInspectionRunner = (
@@ -723,6 +726,7 @@ export const defaultBrowserInspectionRunner: BrowserInspectionRunner = async (re
       text: (document.body && document.body.innerText || '').slice(0, 4000),
     })`);
     fs.writeFileSync(screenshotPath, await pictureOfPage(cdp, sessionId, request.viewportWidth, request.viewportHeight));
+    const bare = bareLines(await evaluate(cdp, sessionId, READ_BARE).catch(() => null));
     const snapshot = snapshotValue && typeof snapshotValue === 'object'
       ? snapshotValue as { title?: string; url?: string; text?: string }
       : {};
@@ -732,6 +736,7 @@ export const defaultBrowserInspectionRunner: BrowserInspectionRunner = async (re
       viewport: { width: request.viewportWidth, height: request.viewportHeight },
       snapshot: bound(String(snapshot.text ?? '')),
       screenshotPath,
+      ...(bare.length ? { measured: bare } : {}),
     };
   });
 };

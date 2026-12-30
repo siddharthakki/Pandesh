@@ -512,6 +512,7 @@ export function createBrowserCapabilityAdapter(options: BrowserCapabilityOptions
             url: result.url,
             viewport: result.viewport,
             screenshotPath: result.screenshotPath,
+            ...(result.measured?.length ? { measured: result.measured.map((m) => `If you are making or changing this page: ${m}.`) } : {}),
             snapshot: result.snapshot,
           })),
           resultCategory: 'browser_inspect_succeeded',
