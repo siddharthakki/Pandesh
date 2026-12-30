@@ -279,6 +279,7 @@ import { lostInRewrite, lostInRewriteText, oldExpectationsGone, oldExpectationsT
 import { JUDGED_COMMAND, withoutOwnDeletes, writesNewFiles } from '../domain/plainCommand';
 import { missionForAttempt, getMission, personSeenSince } from '../domain/missions';
 import { cardWaitMs } from './missionList';
+import { nearRightMessage, repairsMade } from './nearRight';
 import { mentalFigures, mentalFiguresReturn } from './mentalFigures';
 import { QualityHolds, SaidNo } from './holds';
 import { withoutStrayTagEnds } from './forgivingAnchor';
@@ -2391,7 +2392,7 @@ export class PiAgentEngine implements EngineAdapter {
     /** Data files whose beginning the model was shown because its program reads them (unreadInputs.ts). */
     const inputsShown = new Set<string>();
     /** Files as they were before the turn first wrote them, and the old tests among them that expect something else now. */
-    const testsAsTheyWere = new Map<string, string>(); const oldTestsChanged = new Set<string>();
+    let nearLooked = false; const testsAsTheyWere = new Map<string, string>(); const oldTestsChanged = new Set<string>();
     /** Programs whose whole rewrite was questioned once in this turn (lostInRewrite.ts). */
     const rewritesQuestioned = new Set<string>();
     /** Every tool call of this turn, the model's and Core's own, goes through here (toolPipeline.ts). */
@@ -10179,6 +10180,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       looksAtAnswers: () => searchesDone() > 0,
       toLookAt: async (now) => {
         const research = agentScope ? null : await researchLook(now); if (research) return research;
+        // A repair is asked for what it may have broken, in the item of a list as well: that is where most repairs are made.
+        if (!nearLooked && selectedWorkspace && !signal?.aborted && tools.some((t) => t.name === 'run_checks')) {
+          const repairs = repairsMade(requestText, testsAsTheyWere, selectedWorkspace);
+          if (repairs.length) { nearLooked = true; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'repair_looked_at', { files: repairs.map((r) => r.file) }, actor); return { id: 'near_right', toLookAt: true, say: redactCredentialShapes(nearRightMessage(repairs)), facts: [String(repairs.length)], tools: ['run_checks', 'read_file', 'write_file', 'edit_file'] }; }
+        }
         if (cloudTarget || !selectedWorkspace || agentScope) return null;
         const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
         if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }

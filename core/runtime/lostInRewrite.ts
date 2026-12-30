@@ -47,6 +47,7 @@ export function rewordedInRewrite(before: string, after: string, request = '', m
 }
 
 const TEST_FILE = /(?:^|[\\/])(?:tests?|__tests__|specs?)[\\/]|[._-](?:test|spec)\.[^.\\/]+$|(?:^|[\\/])test_[^\\/]+$/i;
+export const isTestFile = (file: string): boolean => TEST_FILE.test(file);
 /**
  * What a test file expected before this turn and does not expect any more. Pandesh was sure of a law, changed a deadline that was right and then the three
  * old tests that said so (its own job on its code, 30 December 2026). A line that only got something added to it still says what it said.
