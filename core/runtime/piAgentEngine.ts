@@ -13,7 +13,7 @@ import { cloudRunProvenance, cloudSandbox, cloudSandboxFact, sandboxExport, sand
 import { CLOUD_LOCAL_OUTPUT_TOOLS, cloudBoundaryFact, cloudMayOpen, cloudOutputReceipt, cloudVisibleHistory, insideChosenFolder, isCloudAllowedTool, isCloudProvider, isCloudSafeTool, partitionCloudTools, scrubLocalPaths } from './cloudDataBoundary';
 import { asksProviderReadiness } from './providerReadiness';
 const safeJson = (v: unknown): string => { try { return JSON.stringify(v ?? '').slice(0, 800); } catch { return ''; } };
-import { buildLedger, cannotVerifyReply, evidenceRetryPrompt, ledgerForLead, ledgerNeedsStatement, ledgerStatement, taskNeedsEvidence, userWordsOf, type EvidenceLedger } from './delegationEvidence';
+import { buildLedger, cannotVerifyReply, evidenceRetryPrompt, helperFacts, ledgerForLead, ledgerNeedsStatement, ledgerStatement, taskNeedsEvidence, userWordsOf, type EvidenceLedger } from './delegationEvidence';
 import { ownerSkillPrivateTexts } from '../platform/skills/skillEgress';
 import { checkPublicQuery, derivePublicQuery, explicitlyRequestsWebSearch, referencesLocalContent } from './publicQueryGuard';
 import { commandOpinionWarnings, readCommandReviewSettings, recordCommandReview, reviewCommand, warmCommandReview, type CommandOpinion, type CommandReviewOutcome } from './commandSecondOpinion';
@@ -7216,8 +7216,9 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             const requiresEvidence = taskNeedsEvidence(ctx.currentMessage ?? prompt) || taskNeedsEvidence(userWordsOf(brief));
             DELEGATION_LEDGERS.set(attemptId, [...(DELEGATION_LEDGERS.get(attemptId) ?? []), { name, ledger, requiresEvidence }]);
             if (ledgerNeedsStatement(ledger, requiresEvidence)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'handoff_unverified_evidence', { agent: toAgentId, verified: ledger.verified.map((v) => v.tool), unbacked: ledger.unbacked, totalCalls: ledger.totalCalls }, actor);
+            const recorded = helperFacts(getTurnReceipt(db, childAttemptId));
             return {
-              content: [{ type: 'text', text: `${ledgerForLead(name, ledger)}${String.fromCharCode(10)}${String.fromCharCode(10)}RESULT FROM THE ${name.toUpperCase()} AGENT (completed in ${secs}s; its task runs in its own conversation "${name} · ${brief.slice(0, 60)}"):
+              content: [{ type: 'text', text: `${ledgerForLead(name, ledger)}${recorded ? `\n\n${recorded}` : ''}${String.fromCharCode(10)}${String.fromCharCode(10)}RESULT FROM THE ${name.toUpperCase()} AGENT (completed in ${secs}s; its task runs in its own conversation "${name} · ${brief.slice(0, 60)}"):
 
 ${out.answer.length > HELPER_ANSWER_CHARS ? `${headTailWithNotice(out.answer, HELPER_ANSWER_CHARS)}\n(The ${name} agent wrote more than is shown here. Say so if it matters, and do not claim to have seen the part that is left out.)` : out.answer}
 

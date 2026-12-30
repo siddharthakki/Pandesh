@@ -114,6 +114,29 @@ export function ledgerForLead(agentName: string, ledger: EvidenceLedger): string
   return lines.join('\n');
 }
 
+/** What Core judged and recorded about a helper's own turn, as far as the turn that gave the work needs it. */
+export interface HelperTurn { state: string; reason: string; evidence: { filesCreated?: string[]; filesModified?: string[]; unfinished?: string[] } }
+const HELPER_STATE: Record<string, string> = {
+  VERIFIED: 'done, and checked by Pandesh', PARTIAL: 'only partly done', FAILED: 'not done', BLOCKED: 'not done, something was missing or not allowed',
+  UNVERIFIED: 'finished, but not checked by Pandesh', OUT_OF_SCOPE: 'did something that was not asked for',
+};
+
+/**
+ * The files a helper made or changed and what it left open, from the record of its turn: told in its words alone, a file it forgot to name was lost,
+ * and "all done" hid the part that was not. Empty when nothing was recorded.
+ */
+export function helperFacts(turn: HelperTurn | null): string {
+  if (!turn) return '';
+  const names = (l: string[] | undefined): string => { const all = [...new Set(l ?? [])]; return all.slice(0, 20).join(', ') + (all.length > 20 ? ` and ${all.length - 20} more` : ''); };
+  const lines: string[] = [];
+  if (HELPER_STATE[turn.state]) lines.push(`- Judged by Pandesh: ${HELPER_STATE[turn.state]}${/^(?:PARTIAL|FAILED|BLOCKED|OUT_OF_SCOPE)$/.test(turn.state) && turn.reason ? ` (${turn.reason.slice(0, 300)})` : ''}.`);
+  if (turn.evidence.filesCreated?.length) lines.push(`- Files it created: ${names(turn.evidence.filesCreated)}.`);
+  const changed = (turn.evidence.filesModified ?? []).filter((f) => !turn.evidence.filesCreated?.includes(f));
+  if (changed.length) lines.push(`- Files it changed: ${names(changed)}.`);
+  if (turn.evidence.unfinished?.length) lines.push(`- Left open: ${turn.evidence.unfinished.slice(0, 10).map((u) => u.slice(0, 160)).join('; ')}.`);
+  return lines.length ? `WHAT PANDESH RECORDED ABOUT ITS WORK:\n${lines.join('\n')}` : '';
+}
+
 /** Whether the final reply needs Core's own statement (anything unverified or unbacked). */
 export function ledgerNeedsStatement(ledger: EvidenceLedger, requiresEvidence: boolean): boolean {
   return ledger.unbacked.length > 0 || (requiresEvidence && ledger.verified.length === 0);

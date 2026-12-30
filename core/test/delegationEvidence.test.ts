@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildLedger, cannotVerifyReply, citedTools, evidenceRetryPrompt, ledgerForLead, ledgerNeedsStatement, ledgerStatement, taskNeedsEvidence, userWordsOf } from '../runtime/delegationEvidence';
+import { buildLedger, cannotVerifyReply, citedTools, evidenceRetryPrompt, helperFacts, ledgerForLead, ledgerNeedsStatement, ledgerStatement, taskNeedsEvidence, userWordsOf } from '../runtime/delegationEvidence';
 
 const KNOWN = ['find_skill', 'read_skill', 'read_file', 'calculate', 'update_task_outcome'];
 
@@ -70,5 +70,18 @@ describe('delegation evidence ledger', () => {
     expect(buildLedger([{ toolName: 'provider_readiness', status: 'succeeded' }], '', ['provider_readiness'], 'Check whether my provider settings are safe').verified.length).toBe(1);
     expect(buildLedger([{ toolName: 'search_files', status: 'succeeded', args: '{"query":"invoice"}' }], '', ['search_files'], 'Verify the invoice totals').verified.length).toBe(1);
     expect(buildLedger([{ toolName: 'calculate', status: 'succeeded', args: '{"expression":"1+1"}' }], '', ['calculate'], 'Verify the provider settings').verified).toEqual([]);
+  });
+});
+
+describe('what Pandesh recorded about a helper goes back with its report', () => {
+  it('names the files and what is left open, whatever the report says', () => {
+    const t = helperFacts({ state: 'PARTIAL', reason: 'march.csv was not made', evidence: { filesCreated: ['january.csv', 'february.csv'], filesModified: ['january.csv', 'notes.md'], unfinished: ['march.csv'] } });
+    expect(t).toMatch(/only partly done \(march\.csv was not made\)/);
+    expect(t).toContain('Files it created: january.csv, february.csv.'); expect(t).toContain('Files it changed: notes.md.'); expect(t).toContain('Left open: march.csv.');
+  });
+  it('is silent when there is nothing to say, and short when there is much', () => {
+    expect(helperFacts(null)).toBe(''); expect(helperFacts({ state: 'ANSWERED', reason: 'x', evidence: {} })).toBe('');
+    const many = helperFacts({ state: 'VERIFIED', reason: 'all of it', evidence: { filesCreated: Array.from({ length: 200 }, (_, i) => `f${i}.txt`) } });
+    expect(many).toContain('and 180 more'); expect(many).not.toContain('all of it'); expect(many.length).toBeLessThan(400);
   });
 });
