@@ -944,7 +944,7 @@ export async function dispatchCapability(db: CoreDatabase, registry: GovernedCap
   }
 
   // A step in a window of the person's: the card says in words what will be done, and what one OK covers (windowSteps.ts).
-  const windowCard = input.connectorPresentation ? null : windowStepCard(input.toolName, input.arguments);
+  const windowCard = input.connectorPresentation ? null : windowStepCard(input.toolName, input.arguments) ?? registry.card(input.toolName, input.arguments);
   if (windowCard) input = { ...input, connectorPresentation: { cardText: windowCard } };
 
   // An action that cannot happen (the file to read does not exist) gets no approval card: the model is told at once.

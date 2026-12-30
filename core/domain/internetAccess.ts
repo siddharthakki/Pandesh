@@ -24,7 +24,7 @@ export const ALWAYS_ONLINE_TOOLS: ReadonlySet<string> = new Set([
   // They read mail and calendar as part of their work.
   'get_briefing_data', 'household_scan_obligations',
   // Other programs with their own way online, or with a cloud model.
-  'delegate_to_coding_agent', 'delegate_to_opencode', 'dev_stories_dispatch', 'dev_story_retry', 'hermes_invoke_skill', 'n8n_run_workflow', 'n8n_run_readonly_workflow',
+  'delegate_to_coding_agent', 'delegate_to_opencode', 'dev_stories_dispatch', 'dev_story_retry', 'hermes_invoke_skill', 'n8n_run_workflow', 'n8n_run_readonly_workflow', 'plugin_tools', 'plugin_use', 'plugin_add',
   'operate_browser_search', 'operate_browser_send',
 ]);
 /** Sent to the paired phone through the person's own network: not the internet. */

@@ -97,6 +97,8 @@ export interface GovernedCapabilityAdapter {
    * a fresh approval, because the first result describes a moment that has passed (audit F-26).
    */
   replayable?(toolName: string): boolean;
+  /** Optional: what the approval card says, in the person's words. */
+  card?(toolName: string, args: Record<string, unknown>): string | null;
   run(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult>;
 }
 
@@ -170,6 +172,11 @@ export class GovernedCapabilityRegistry implements ToolRunner {
   precheck(toolName: string, args: Record<string, unknown>, context?: { cwd?: string; correlationId?: string }): string | null {
     const adapter = this.adaptersByTool.get(toolName);
     try { return adapter?.precheck ? adapter.precheck(toolName, args, context) : null; } catch { return null; }
+  }
+
+  card(toolName: string, args: Record<string, unknown>): string | null {
+    const adapter = this.adaptersByTool.get(toolName);
+    try { return adapter?.card?.(toolName, args) ?? null; } catch { return null; }
   }
 
   /** The file a consequential read would open, when the adapter declares it. */

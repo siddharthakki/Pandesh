@@ -33,6 +33,7 @@ import { retireUnprovenGrants } from './domain/grantProvenance';
 import { purgeExpiredResearchContent } from './domain/researchProvenance';
 import { createWeatherCapabilityAdapter } from './runtime/weatherCapability';
 import { createN8nCapabilityAdapter } from './runtime/n8nCapability';
+import { createPluginCapabilityAdapter, stopPlugins } from './runtime/pluginCapability';
 import { createFilesystemCapabilityAdapter } from './runtime/filesystemCapability';
 import { createNetworkDriveCapabilityAdapter } from './runtime/networkDriveCapability';
 import { createSystemManagementCapabilityAdapter } from './runtime/systemManagementCapability';
@@ -435,6 +436,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     .register(createHermesSkillCapabilityAdapter())
     .register(createWeatherCapabilityAdapter())
     .register(n8n)
+    .register(createPluginCapabilityAdapter({ db, dataDir }))
     .register(createFilesystemCapabilityAdapter())
     .register(createNetworkDriveCapabilityAdapter())
     .register(createSystemManagementCapabilityAdapter())
@@ -871,6 +873,7 @@ async function main(): Promise<void> {
     await companion.close().catch(() => undefined);
     await closeAllBrowserSessions();
     // Commands that went on in the background end with the app.
+    await stopPlugins().catch(() => 0);
     const commands = await stopRunningCommands();
     if (commands > 0) redactedLog(`shutdown: ${commands} background command(s) stopped`);
     // This Core's own operation-driver children: only this process can talk to them, so they are ended here when

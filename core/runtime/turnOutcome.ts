@@ -151,6 +151,7 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   // an open followed by a failed send was judged "partly done" instead of failed (operatorCarryRequirements test).
   // core/test/toolReliabilityBatch326.test.ts fails when a registry-consequential tool is neither here nor on its exempt list.
   'n8n_run_workflow',
+  'plugin_use', 'plugin_add', 'plugin_remove',
   'bot_create',
   'bot_schedule',
   'bot_set_status',

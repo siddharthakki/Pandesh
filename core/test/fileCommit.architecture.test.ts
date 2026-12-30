@@ -13,7 +13,7 @@ const WRITES = /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|copyFile(?:Sync)?|cp
 const OWN_DATA = `api/companionServer api/toolHubRoutes attachments/parakeetEngine attachments/storage discovery/record domain/projectRegistry domain/revenuePipeline
 domain/workshops platform/hostVoicePreference platform/logRotation platform/renameRetry platform/repo/graphStore platform/skills/practiceSkill platform/skills/skillAdmin
 platform/skills/skillCatalog platform/skills/skillExam platform/skills/sharedSkills platform/skills/skillWorkflow runtime/academy runtime/academyExerciseKit runtime/academyPractice
-runtime/academyPracticeRunner runtime/aiRadar runtime/bots/botStore runtime/bots/hermesBotRuntime runtime/browserInspection runtime/commandLeftovers runtime/browserCapability runtime/browserSession
+runtime/academyPracticeRunner runtime/aiRadar runtime/bots/botStore runtime/bots/hermesBotRuntime runtime/browserInspection runtime/pluginCapability runtime/commandLeftovers runtime/browserCapability runtime/browserSession
 runtime/companionVault runtime/confinedRunner runtime/connectors/gmailPayments runtime/executor runtime/fileWriteStyle runtime/freeModelRegistryService runtime/fusion runtime/intelligenceScout
 runtime/jugaad/households runtime/jugaad/uploads runtime/kandev/devStories runtime/kandev/pandaBridge runtime/kandev/storyAcceptance runtime/kandev/workerProfile
 runtime/kandev/workspaceSweep runtime/launchLedger runtime/mail/outlookConnector runtime/missionList runtime/multiverse runtime/officeCom runtime/personalApps
