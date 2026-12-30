@@ -17,14 +17,12 @@ export const WORK_SKILLS: ReadonlyArray<Omit<SkillText, 'requires'> & { intents?
     description: 'Something crashes, hangs, is slow or only sometimes wrong and nobody knows why: make it repeatable first, then find the cause.',
     tags: ['bug', 'bugs', 'debug', 'crash', 'crashes', 'crashing', 'freezes', 'hangs', 'broken', 'sometimes', 'randomly', 'slow', 'slower', 'regression', 'diagnose', 'cause', 'why', 'fehler', 'absturz', 'kaputt', 'langsam', 'manchmal'],
     minTags: 2, taskClasses: ['debug'],
-    body: '1. Before any theory: ONE command that shows exactly this fault (a test, a script with a fixed input, a request). Run it and see it fail. No such command, no guess at the cause.\n'
-      + '2. Make it quick and the same each time: fixed clock, fixed random start, only this case. Only sometimes wrong? Repeat it a hundred times until it fails often enough.\n'
-      + '3. Is it the fault the person described, or another one next to it? Then take away input and settings one by one while it still fails.\n'
-      + '4. Write down three to five possible causes, the likeliest first, each with what would have to happen if it were true. Test one at a time, change one thing at a time.\n'
-      + '5. Marks you put into the code all start with the same word, so they can be found and removed.\n'
-      + '6. Slow: measure first, then halve the search. Do not speed up what you have not measured.\n'
-      + '7. Keep the small case as a test. See it fail, repair the cause and not the symptom, see it pass; then run the command of step 1 again with the full case, and inputs that were right before.\n'
-      + '8. Remove marks and trial files. Say what the cause was and how you know.\n'
+    // Shorter since 30 December 2026: on five bugs the long form took nearly twice the time and found no more (24 of 27 checks against 25).
+    body: '1. Read the code the complaint goes through. Is the cause plain? Go to 3.\n'
+      + '2. Not plain: one small script that shows the fault, the same each time (fixed clock, fixed input). Only sometimes wrong: a hundred times. Slow: with 1,000, 2,000 and 4,000, never the full amount. Then the likeliest three causes, tested one at a time.\n'
+      + '3. Write the small case as a test, see it fail, repair the cause and not the symptom, see it pass. Try inputs that were right before.\n'
+      + '4. The same cause nearly always sits in a second place. Read every other function of the files you touched and whatever calls them: does one count, copy, compare or wait the same way? It is wrong too, though nobody has complained yet. Test and repair it.\n'
+      + '5. Keep the test, delete trial files and marks. Say what the cause was, where else it sat, and how you know.\n'
       + 'If it cannot be made to fail: say so, list what you tried, and ask for a log, a file or the exact steps. Never show passwords or keys from a log.',
   },
   {
