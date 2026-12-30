@@ -9,6 +9,7 @@ import { allSkillRecords } from '../platform/skills/skillLedger';
 import { demoteLearned, listLearned, promoteLearned } from '../platform/skills/skillWorkflow';
 import { exportSkill, inspectSkill, lastUsedSkill, listCatalog, listRecycled, recycleSkill, restoreSkill, setEnabled, setNextTurnSkill } from '../platform/skills/skillAdmin';
 import { importHermesSkill, listHermesSkills } from '../platform/skills/hermesSkillDrafts';
+import { AGENTS, bringIn, giveTo, listShareable, listShared, takeBack, type Agent } from '../platform/skills/sharedSkills';
 import { learnLastVerified } from '../runtime/skillLearning';
 import type { ApiContext, ApiResult } from './context';
 import type { Router } from './router';
@@ -59,6 +60,18 @@ export function registerSkillLearningRoutes(router: Router<ApiContext, ApiResult
     requireHost(ctx);
     if (!deps.dataDir) throw new CoreError('invalid_request', 'no data folder');
     const done = await importHermesSkill(deps.dataDir, match.params.name);
+    if (!done.ok) throw new CoreError('conflict', done.detail);
+    return { status: 200, body: done };
+  });
+  // One shelf for the agents on this PC: what Claude, ChatGPT and Hermes have, and what Pandesh gives them. Each step is a click of the person.
+  const agentOf = (v: string): Agent => { if (!(AGENTS as readonly string[]).includes(v)) throw new CoreError('invalid_request', 'unknown agent'); return v as Agent; };
+  router.get('/v1/skills/shared', (ctx) => { requireHost(ctx); return { status: 200, body: deps.dataDir ? { ...listShared(deps.dataDir), own: listShareable(deps.dataDir) } : { agents: [], skills: [], own: [] } }; });
+  router.post('/v1/skills/shared/:agent/:name/:action', async (ctx, match) => {
+    requireHost(ctx);
+    if (!deps.dataDir) throw new CoreError('invalid_request', 'no data folder');
+    const { name, action } = match.params; const agent = agentOf(match.params.agent);
+    const done = action === 'import' ? await bringIn(deps.dataDir, agent, name) : action === 'give' ? giveTo(deps.dataDir, agent, name) : action === 'take-back' ? takeBack(agent, name) : null;
+    if (!done) throw new CoreError('invalid_request', `unknown action "${action}"`);
     if (!done.ok) throw new CoreError('conflict', done.detail);
     return { status: 200, body: done };
   });

@@ -4156,7 +4156,7 @@ export class DesktopSession {
 
   /**
    * The Skills section's allowlisted actions (host-only Core routes; nothing here grants a permission).
-   * catalog | inspect {id} | action {id, action: enable|disable|promote|demote|delete|export} | restore {recycleId} | setMode {mode}
+   * catalog | inspect {id} | action {id, action: enable|disable|promote|demote|delete|export} | restore {recycleId} | setMode {mode} | shared | share {agent, name, what: import|give|take-back}
    */
   async skills(action: string, args: Record<string, unknown> = {}): Promise<unknown> {
     const client = this.requireClient();
@@ -4171,6 +4171,12 @@ export class DesktopSession {
       }
       case 'restore': return client.skillRestore(String(args.recycleId ?? ''));
       case 'setMode': return client.skillsSetMode(String(args.mode ?? ''));
+      case 'shared': return client.skillsShared();
+      case 'share': {
+        const what = args.what;
+        if (what !== 'import' && what !== 'give' && what !== 'take-back') throw new Error(`unknown sharing action "${String(what)}"`);
+        return client.skillShare(String(args.agent ?? ''), String(args.name ?? ''), what);
+      }
       default: throw new Error(`unknown skills action "${action}"`);
     }
   }
