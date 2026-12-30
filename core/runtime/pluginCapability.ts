@@ -237,6 +237,8 @@ export function createPluginCapabilityAdapter(o: { db: CoreDatabase; dataDir: st
     classify: (tool): CapabilityRisk => (tool === 'plugin_tools' ? 'read_only' : 'consequential'),
     health: (): CapabilityHealth => ({ state: 'available', checkedAt: new Date().toISOString() }),
     replayable: () => false,
+    // The yes is for the entry on the card: its fingerprint is part of what is approved, and is held against the file again before anything is started.
+    prepare: async (tool, a) => (tool === 'plugin_add' ? { ...a, entry: printOf(oneLine(a.name), known()[oneLine(a.name)] ?? entryOf(a)) } : a),
     precheck: (tool, a) => {
       if (tool === 'plugin_tools') return null;
       const { plugins, problem } = readPlugins(o.dataDir); const name = oneLine(tool === 'plugin_use' ? a.plugin : a.name);
@@ -274,7 +276,8 @@ export function createPluginCapabilityAdapter(o: { db: CoreDatabase; dataDir: st
       if (call.name === 'plugin_use') return use(a, ctx);
       const name = oneLine(a.name); const plugins = readPlugins(o.dataDir).plugins;
       if (call.name === 'plugin_remove') { delete plugins[name]; writePlugins(o.dataDir, plugins); agree(name, null); await drop(name); return text('succeeded', `The plugin ${name} is taken away and its program ended.`, 'plugin_removed'); }
-      const entry = plugins[name] ?? entryOf(a); if (!plugins[name]) writePlugins(o.dataDir, { ...plugins, [name]: entry });
+      const entry = plugins[name] ?? entryOf(a);
+      if (typeof a.entry === 'string' && a.entry !== printOf(name, entry)) return text('failed', `Not added: the entry of ${name} in plugins.json changed after the person had seen it. Ask again with plugin_add {"name":"${name}"}. Nothing was started.`, 'plugin_refused'); if (!plugins[name]) writePlugins(o.dataDir, { ...plugins, [name]: entry });
       agree(name, entry);
       try { const l = await connect(name, ctx.signal); return text('succeeded', `The plugin ${name} is added and answers. It has ${l.tools.length} tools: ${cut(l.tools.map((t) => t.name).join(', '), 1_500)}.`, 'plugin_added'); } catch (err) {
         return text('failed', `The plugin ${name} is added, but it cannot be used yet: ${safe((err as Error).message, name)}. If it needs a key, the person writes it into "env" or "headers" of its entry in ${pluginsFile(o.dataDir)}, and then plugin_add is sent once more with only the name; otherwise take it away with plugin_remove.`, 'plugin_not_ready');

@@ -201,6 +201,9 @@ export function commandTools(o: { conversationId: string; show: (output: string)
         if (SECRET_ASKED.test(line)) return no(`it asks for something only the person may type ("${line}"). Tell them, or find a way that needs no such input.`);
         const context = before.split(/\r?\n/).slice(-4).join('\n');
         if (WEIGHTY.test(context) && text.trim() && !/^(?:n|no|nein)$/i.test(text.trim()) && !(o.ask && await o.ask(`A program Pandesh started asks something with consequences.\n\nCommand: ${short(e.process.command)}\n${o.show(context).trim().slice(-600)}\n\nMay Pandesh answer "${text}"?`))) return no('the person did not agree to this answer.');
+        // The card may have been open for minutes. The answer was meant for the question on it, and for no other.
+        if (o.signal?.aborted) return no('the work was stopped in the meantime.');
+        if (!e.end && e.process.output() !== before) return no(`the program went on while the answer was being decided. It is ${stateOf(e)}. Look at it with command_status {"id":"${e.id}"} and answer what it asks now.`);
         if (e.end || !e.process.write?.(`${text}\n`)) return no('the program takes no input any more.');
         // Until it asks again, ends, or has said nothing more for a moment.
         for (let i = 0, still = 0, was = before; i < 100 && !e.end && !o.signal?.aborted; i++) {

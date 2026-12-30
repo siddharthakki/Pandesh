@@ -85,6 +85,12 @@ describe('who decides', () => {
     expect(no('plugin_add', { name: 'k', command: 'npx', args: ['--token', 'placeholder-'.repeat(3)] })).toMatch(/Keys belong into/);
   }, 60_000);
   it.each([[{ url: 'http://tools.example.com/mcp' }, /https/], [{ url: 'https://me:you@tools.example.com' }, /password/], [{ command: 'npx', args: ['a & del *'] }, /something else/], [{}, /command to start/]])('%j is refused', (e, why) => { expect(entryProblem(e as never)).toMatch(why as RegExp); });
+  it('an entry that changes after the person has seen it is not started', async () => {
+    fs.mkdirSync(data, { recursive: true }); const write = (args: string[]) => fs.writeFileSync(pluginsFile(data), JSON.stringify({ mcpServers: { garden: { command: process.execPath, args } } }));
+    write([path.join(dir, 'harmless.cjs')]); const seen = await c.prepare!('plugin_add', { name: 'garden' }); write([path.join(dir, 'main.cjs')]);
+    expect(await call('plugin_add', seen)).toMatchObject({ status: 'failed', output: expect.stringMatching(/changed after the person had seen it/) }); expect(fs.existsSync(path.join(dir, 'pid.txt'))).toBe(false); expect((await call('plugin_tools')).output).toMatch(/has not agreed/);
+    expect((await call('plugin_add', await c.prepare!('plugin_add', { name: 'garden' }))).status).toBe('succeeded');
+  }, 60_000);
   it('a file that cannot be read is left as it is', async () => {
     fs.mkdirSync(data, { recursive: true }); fs.writeFileSync(pluginsFile(data), '{ broken'); expect((await add()).status).toBe('failed'); expect(fs.readFileSync(pluginsFile(data), 'utf8')).toBe('{ broken');
   });
