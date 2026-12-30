@@ -10,6 +10,7 @@ import { plainlyAsksFor } from '../platform/skills/skillMatch';
 import { parseSkillMarkdown } from '../platform/skills/skillRuntime';
 import { readSkill, resetSkillCache } from '../platform/skills/skillService';
 import { selectSkillsForTurn } from '../platform/skills/skillSelection';
+import { librarySkills, searchLibrary } from '../platform/skills/skillLibrary';
 import { promoteLearned } from '../platform/skills/skillWorkflow';
 import { WORK_SKILLS } from '../platform/skills/workSkills';
 
@@ -53,6 +54,22 @@ describe('skills of the others', () => {
   it('a newer text replaces the draft and is shown as changed before', async () => {
     await bringIn(data, 'claude', 'bread', { folders }); claude('bread', `${BODY}4. Let it cool down.`); expect(listShared(data, folders).skills[0]!.state).toBe('changed'); await bringIn(data, 'claude', 'bread', { folders });
     expect(fs.readFileSync(path.join(data, 'skill-proposals', 'claude-bread', 'SKILL.md'), 'utf8')).toMatch(/version: 2[\s\S]*Let it cool down/);
+  });
+});
+
+describe('the skill library of the person', () => {
+  const lib = () => folders.library[0]!;
+  const record = (id: string, over: Record<string, unknown> = {}) => ({ id, name: id.split('/')[1], repo: id.split('/')[0], category: 'Coding', description: 'Water the garden plants with a drip hose in summer.', valid: true, state: 'catalog', path: `catalog/${id}`, flags: [], severity: '-', commit: 'abcdef1234567890', ...over });
+  const fill = (rows: Array<Record<string, unknown>>) => { for (const r of rows) put(path.join(lib(), String(r.path), 'SKILL.md'), `---\nname: x\ndescription: ${String(r.description)}\n---\n# Way\n${'Look at the soil first, then water. '.repeat(5)}`); put(path.join(lib(), 'manifest.json'), `\uFEFF${JSON.stringify({ repos: [{ alias: 'green', repo: 'someone/green-skills' }], skills: rows })}`); put(path.join(lib(), 'picks.json'), JSON.stringify([{ id: 'green/drip' }])); };
+  it('is a source: the best first, with what its check noted; quarantine stays there, and what Claude has already is not shown twice', async () => {
+    fill([record('green/aaa'), record('green/drip', { flags: ['medium:destructive @SKILL.md:3', 'low:network @x'], severity: 'medium' }), record('green/bad', { state: 'quarantine' }), record('green/high', { severity: 'high' }), record('green/on', { state: 'active' })]);
+    const l = listShared(data, folders); expect(l.agents.at(-1)).toMatchObject({ id: 'library', here: true }); const mine = l.skills.filter((s) => s.agent === 'library'); expect(mine.map((s) => [s.name, Boolean(s.problem)])).toEqual([['green-drip', false], ['green-aaa', false], ['green-bad', true], ['green-high', true]]); expect(mine[0]).toMatchObject({ pick: true, category: 'Coding', caution: 'holds commands that delete' });
+    const r = await bringIn(data, 'library', 'green-drip', { folders }); expect(r).toMatchObject({ ok: true, id: 'library-green-drip' }); expect(r.notes.join(' ')).toMatch(/By someone\/green-skills, state abcdef123456\. The library's check noted: holds commands that delete/); expect((await bringIn(data, 'library', 'green-bad', { folders })).ok).toBe(false);
+    expect(searchLibrary('water the plants in the garden', 3, lib()).map((s) => s.name)).toEqual(['green-drip', 'green-aaa', 'green-on']); expect(searchLibrary('write a letter to the bank', 3, lib())).toEqual([]);
+  });
+  it('that is damaged, missing or points outside its own folder gives nothing', () => {
+    expect(listShared(data, folders).agents.map((a) => a.id)).toEqual(['claude', 'chatgpt', 'hermes']); put(path.join(lib(), 'manifest.json'), '{ not json'); expect(librarySkills(lib())).toEqual([]);
+    put(path.join(lib(), 'manifest.json'), JSON.stringify({ skills: [record('green/out', { path: '../../data' }), record('green/abs', { path: 'C:/Windows' }), null, {}] })); expect(librarySkills(lib())).toEqual([]);
   });
 });
 

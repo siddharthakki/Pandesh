@@ -25,6 +25,7 @@ if (!process.env.PANDESH_TEST_PROFILE_ROOT) {
   fs.mkdirSync(local, { recursive: true });
   fs.mkdirSync(roaming, { recursive: true });
   process.env.PANDESH_TEST_PROFILE_ROOT = root;
+  process.env.PANDESH_SKILL_LIBRARY = path.join(root, 'no-skill-library'); // the skill library of whoever runs the tests stays out
   process.env.PANDESH_REAL_LOCALAPPDATA = REAL.LOCALAPPDATA ?? '';
   process.env.LOCALAPPDATA = local;
   process.env.APPDATA = roaming;
