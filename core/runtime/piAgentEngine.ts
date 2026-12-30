@@ -2920,7 +2920,7 @@ export class PiAgentEngine implements EngineAdapter {
     }
     /** The card of a command. `trial`: Core tries the command the person named (trialRun.ts), and the card says so. */
     const commandSummary = (command: string, folder: string, trial = false) => {
-      const destructive = destructiveCommandReason(command); const risk = destructive ?? 'runs code in this workspace (tests, scripts or programs)';
+      const destructive = destructiveCommandReason(command); const risk = destructive ?? (isInstallCommand(command) ? 'downloads packages from the internet, installs them and runs code' : 'runs code in this workspace (tests, scripts or programs)');
       // What it deletes of its own making needs nobody in an Auto folder; a card, where one is due, still names it.
       const judged = destructive ? withoutOwnDeletes(command, folder, (file) => folderLedger.createdThisTurn(file) || madeByOwnCommand(db, attemptId, folder, file)) : command;
       return {

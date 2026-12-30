@@ -165,9 +165,9 @@ export async function installedPrograms(options: { runScript?: typeof runPowerSh
   return { programs, parts };
 }
 
-/** What the model reads: the ones of the last days with their places, or all by name. */
+/** What the model reads: the ones of the last days, or all by name. Never a place on this PC: with one, a search about a program would count as knowing something private. */
 export function installedProgramsText(l: { programs: InstalledProgram[]; parts: number }, o: { days?: number; now?: Date } = {}): string {
-  const line = (p: InstalledProgram): string => `- ${p.since ?? 'day unknown'}: ${p.name}${p.version && !p.name.includes(p.version) ? ` ${p.version}` : ''}${p.publisher ? ` (${p.publisher})` : ''}${p.path ? `, ${p.path}` : ''}`;
+  const line = (p: InstalledProgram): string => `- ${p.since ?? 'day unknown'}: ${p.name}${p.version && !p.name.includes(p.version) ? ` ${p.version}` : ''}${p.publisher ? ` (${p.publisher})` : ''}`;
   if (o.days) {
     const from = new Date((o.now ?? new Date()).getTime() - o.days * 86_400_000).toISOString().slice(0, 10);
     const fresh = l.programs.filter((p) => p.since && p.since >= from).sort((a, b) => b.since!.localeCompare(a.since!)); const unknown = l.programs.filter((p) => !p.since).length;

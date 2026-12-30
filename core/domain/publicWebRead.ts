@@ -32,7 +32,7 @@ export interface PublicWebFacts {
   privateSeen: boolean;
   /** What public pages and searches of this chat said. */
   publicText?: string;
-  /** Names of this PC and its account: they never go out unasked, wherever they were seen. */
+  /** Names of this PC and its account: they go out without a card only where the person wrote them in this chat. */
   ownNames?: readonly string[];
 }
 
@@ -64,6 +64,13 @@ const ABOUT_A_FLIGHT = /^(?:flight|flights|flug|flüge|departure|arrival|abflug|
 const SENSITIVE = /^(?:diabet|cancer|krebs|tumou?r|hiv|aids|pregnan|schwanger|depress|anxiety|autis|adhd|diagnos|therap|medicat|medikament|disease|illness|krank|disab|behinder|insulin|salar|gehalt|lohn|debt|schuld|bankrupt|insolven|loan|kredit|lawsuit|klage|court|gericht|divorc|scheidung|custody|sorgerecht|visa|asyl|relig|church|kirche|muslim|christian|jewish|hindu|gay|lesbian|transgender|sexual|union|gewerkschaft)/;
 
 const words = (text: string): string[] => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Whether a text holds a name, however it is joined: "Kitchen-PC", "kitchen pc" and "kitchenpc" are one. */
+export function holdsName(text: string, name: string): boolean {
+  const parts = words(name); const joined = parts.join(''); if (joined.length < 3) return false;
+  const all = words(text); if (all.includes(joined)) return true;
+  return parts.length > 1 && all.some((_w, i) => parts.every((p, k) => all[i + k] === p));
+}
 
 /** The words of `text` the person did not write (fillers and this year aside). */
 export function wordsNotThePersons(text: string, personText: string, year = new Date().getFullYear()): string[] {
@@ -121,8 +128,7 @@ export function publicWebVerdict(toolName: string, args: Record<string, unknown>
   const own = new Set(words(facts.personText));
   const added = words(text).find((w) => SENSITIVE.test(w) && !own.has(w));
   if (added) return no(`"${added}" is a private subject you did not mention in this chat`);
-  const name = facts.ownNames?.map((n) => n.toLowerCase()).find((n) => n.length >= 3 && words(text).includes(n) && !own.has(n));
-  if (name) return no('it holds the name of this PC or its account');
+  if (facts.ownNames?.some((n) => holdsName(text, n) && !holdsName(facts.personText, n))) return no('it holds the name of this PC or its account');
   if (facts.privateSeen && (detail === 'a public web search' ? searchWordsThatAsk(text, facts.personText, facts.publicText) : wordsNotThePersons(text, facts.personText)).length) return no('this chat has seen private information, and the text that would go out is not only your own words');
   return { covered: true, detail };
 }

@@ -13,7 +13,7 @@ const ROWS = [
 describe('the programs of this PC', () => {
   it('the last days: newest first, each once, without parts of Windows', async () => {
     const l = await from(ROWS); expect(l.parts).toBe(2); const t = installedProgramsText(l, { days: 14, now: NOW });
-    expect(t).toMatch(/^2 programs came/); expect(t.indexOf('Portable Pad')).toBeLessThan(t.indexOf('Teapot Studio 2.1.0 (Kettle Ltd), C:\\Teapot')); expect(t).not.toMatch(/Old Paint|Runtime|Uninstall|KB5031234/); expect(t).toMatch(/Of 1 more Windows knows no day/);
+    expect(t).toMatch(/^2 programs came/); expect(t.indexOf('Portable Pad')).toBeLessThan(t.indexOf('Teapot Studio 2.1.0 (Kettle Ltd)')); expect(t).not.toMatch(/[A-Z]:\\/); expect(t).not.toMatch(/Old Paint|Runtime|Uninstall|KB5031234/); expect(t).toMatch(/Of 1 more Windows knows no day/);
   });
   it('all by name', async () => { expect(installedProgramsText(await from(ROWS))).toMatch(/^4 programs[\s\S]*Lonely; Old Paint; Portable Pad; Teapot Studio$/); });
   it('says so when Windows does not answer', async () => { await expect(installedPrograms({ runScript: (async () => ({ succeeded: false, output: 'timed out' })) as never })).rejects.toThrow('timed out'); });
