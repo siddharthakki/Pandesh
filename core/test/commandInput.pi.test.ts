@@ -10,14 +10,15 @@ let h: PiHarness | null = null; afterEach(async () => { await stopRunningCommand
 it.each(['Project name:', 'package name: (garden) ', 'Continue? (y/n)', 'Overwrite it? [y/N] ', 'Which one do you want? ›', '? Select a colour:', 'Enter a number between 1 and 5: ', 'Name des Projekts? '])('"%s" is a question', (l) => { expect(asksFor(`some text\n${l}`)).toBe(l.trim()); });
 it.each(['Downloading:', 'step 3 of 9 ...', 'Name: Rose\n', 'Done.', 'Building modules: 45%', '', 'What is new?\n', 'http://localhost:3000/'])('"%s" is none', (l) => { expect(asksFor(`some text\n${l}`)).toBeNull(); });
 
+/** A program that has said `output`; what was typed into it ends up in `typed`. */
+function program(command: string, output: string, yes?: boolean, meanwhile?: (say: (t: string) => void, stop: () => void) => void) {
+  const typed: string[] = []; const cards: string[] = []; let end!: (e: CommandEnd) => void; let said = output; const stopped = new AbortController();
+  const id = keepRunning('c1', { pid: 999_999_9, command, cwd: '.', startedAt: Date.now(), output: () => said, stop: async () => end({ code: null, stopped: true }), write: (t) => { typed.push(t); said += '\nthank you\n'; end({ code: 0, stopped: false }); return true; }, ended: new Promise((r) => { end = r; }) })!;
+  const tool = commandTools({ conversationId: 'c1', show: (o) => o, signal: stopped.signal, ask: async (c) => { cards.push(c); meanwhile?.((t) => { said += t; }, () => stopped.abort()); return yes === true; } }).find((t) => t.name === 'command_input');
+  return { typed, cards, type: async (text: string) => String((await tool.execute('x', { id, text })).content[0].text) };
+}
+
 describe('what is typed into a program', () => {
-  /** A program that has said `output`; what was typed into it ends up in `typed`. */
-  function program(command: string, output: string, yes?: boolean) {
-    const typed: string[] = []; const cards: string[] = []; let end!: (e: CommandEnd) => void; let said = output;
-    const id = keepRunning('c1', { pid: 999_999_9, command, cwd: '.', startedAt: Date.now(), output: () => said, stop: async () => end({ code: null, stopped: true }), write: (t) => { typed.push(t); said += '\nthank you\n'; end({ code: 0, stopped: false }); return true; }, ended: new Promise((r) => { end = r; }) })!;
-    const tool = commandTools({ conversationId: 'c1', show: (o) => o, ask: async (c) => { cards.push(c); return yes === true; } }).find((t) => t.name === 'command_input');
-    return { typed, cards, type: async (text: string) => String((await tool.execute('x', { id, text })).content[0].text) };
-  }
   it('an ordinary answer goes in without a card, and what the program says next comes back', async () => {
     const p = program('npm init', 'package name: '); expect(await p.type('garden')).toMatch(/^Typed\.[\s\S]*thank you/); expect([p.typed, p.cards]).toEqual([['garden\n'], []]);
   });
@@ -31,6 +32,12 @@ describe('what is typed into a program', () => {
     const yes = program('tidy', q, true); await yes.type('y'); expect(yes.typed).toEqual(['y\n']); expect(yes.cards[0]).toMatch(/delete 12 files/);
     const stop = program('tidy', q, false); await stop.type('n'); expect([stop.typed, stop.cards]).toEqual([['n\n'], []]);
   });
+});
+
+it('an answer the person agreed to never goes to another question, nor into stopped work', async () => {
+  const q = 'This will overwrite notes.txt. Continue? (y/n) ';
+  const other = program('tidy', q, true, (say) => say('\nTime is up. Delete the whole folder? (y/n) ')); expect(await other.type('y')).toMatch(/went on while the answer was being decided[\s\S]*Delete the whole folder/); expect(other.typed).toEqual([]);
+  const ended = program('tidy', q, true, (_say, stop) => stop()); expect(await ended.type('y')).toMatch(/was stopped/); expect(ended.typed).toEqual([]);
 });
 
 it('a program that asks is handed over while it waits, answered, and runs to its end', async () => {

@@ -22,6 +22,8 @@ type Book = Record<string, FinishCheck[]>;
 
 /** By the name Windows gives the folder, so that a link or a short name finds the same checks. */
 const keyOf = (folder: string): string => { try { return fs.realpathSync.native(folder).toLowerCase(); } catch { return path.resolve(folder).toLowerCase(); } };
+/** Whether a command that names this folder ran in the folder of the work; one that names none did. */
+const inFolder = (at: unknown, root: string | null): boolean => typeof at !== 'string' || !at.trim() || Boolean(root && keyOf(path.resolve(root, at)) === keyOf(root));
 const line = (command: unknown): string => String(command ?? '').replace(/\s+/g, ' ').trim();
 const book = (db: CoreDatabase): Book => { try { return getMetadata<Book>(db, KEY) ?? {}; } catch { return {}; } };
 
@@ -77,7 +79,7 @@ export function lastFileChange(calls: readonly Call[], textOf: (result: unknown)
 /** The checks that have not passed since the last change. */
 export function checksToRun(checks: readonly FinishCheck[], calls: readonly Call[], root: string, textOf: (result: unknown) => string): FinishCheck[] {
   const from = lastFileChange(calls, textOf, checks);
-  const here = (c: Call): boolean => { const at = (c.args as { workspacePath?: unknown } | undefined)?.workspacePath; return typeof at !== 'string' || !at.trim() || path.resolve(root, at).toLowerCase() === path.resolve(root).toLowerCase(); };
+  const here = (c: Call): boolean => inFolder((c.args as { workspacePath?: unknown } | undefined)?.workspacePath, root);
   return checks.filter((f) => !calls.slice(from + 1).some((c) => c.status === 'completed' && commandOf(c) === line(f.command) && here(c)));
 }
 
@@ -98,11 +100,12 @@ export function endsTheWork(db: CoreDatabase, attemptId: string): { ends: boolea
  * Whether the work of a list ended with a change that no run of these checks followed, by the records of all its items. Who did the last item says nothing:
  * the one that wrote left the checks to the end, and the last one only read (review of 30 December 2026). A run that did not pass counts here; its item is open.
  */
-export function leftUnchecked(db: CoreDatabase, m: { steps: ReadonlyArray<{ childAttemptId: string | null }> }, checks: readonly FinishCheck[]): boolean {
+export function leftUnchecked(db: CoreDatabase, m: { workspaceRoot: string | null; steps: ReadonlyArray<{ childAttemptId: string | null }> }, checks: readonly FinishCheck[]): boolean {
   const ids = m.steps.map((s) => s.childAttemptId).filter((x): x is string => Boolean(x)); if (!checks.length || !ids.length) return false;
   const within = `(SELECT t.id FROM attempts t JOIN attempts c ON c.requestId = t.requestId WHERE c.id IN (${ids.map(() => '?').join(',')}))`;
   const calls = db.all<{ n: string; a: string | null; s: string; at: string }>(`SELECT toolName AS n, argsSummary AS a, status AS s, startedAt AS at FROM tool_invocations WHERE attemptId IN ${within} ORDER BY startedAt, rowid`, ids);
-  const command = (a: string | null): string => { try { return line((JSON.parse(a ?? '') as { command?: unknown }).command); } catch { return ''; } };
+  // The same words in another folder check something else.
+  const command = (a: string | null): string => { try { const c = JSON.parse(a ?? '') as { command?: unknown; workspacePath?: unknown }; return inFolder(c.workspacePath, m.workspaceRoot) ? line(c.command) : ''; } catch { return ''; } };
   const isCheck = (c: { n: string; a: string | null }): boolean => c.n === 'run_checks' && checks.some((f) => line(f.command) === command(c.a));
   const byCommand = db.all<{ at: string }>(`SELECT createdAt AS at FROM runtime_events WHERE eventType = 'command_changed_files' AND entityId IN ${within}`, ids).map((e) => e.at);
   // A command is on record from its start, what it changed from its end: the call that was at work then made the change.
