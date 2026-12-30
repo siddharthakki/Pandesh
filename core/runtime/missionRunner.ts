@@ -365,7 +365,8 @@ export class MissionRunner {
       if (changed.length) { stopReason = this.changedReason(changed); paused = true; break; }
       const needs = openNeeds(db, m, next);
       if (needs.length) {
-        const text = `it needs item ${needs.map((s) => `${s.idx + 1} (${s.title})`).join(' and item ')}, which is open`;
+        // Named are the first of them; what is open only because of those says nothing new.
+        const text = `it needs item ${needs.slice(0, 3).map((s) => `${s.idx + 1} (${s.title})`).join(' and item ')}${needs.length > 3 ? ` and ${needs.length - 3} more` : ''}, which ${needs.length > 1 ? 'are' : 'is'} open`;
         updateMissionStep(db, next.id, { status: 'skipped', error: `Not started: ${text}`, cause: { kind: 'item', text }, completedAt: nowIso() });
         show();
         continue; // neither a success nor a new failure: the open item it needs was already counted

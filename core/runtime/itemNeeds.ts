@@ -71,6 +71,16 @@ export function usesFile(text: string, file: string): boolean {
   return [...text.matchAll(whole)].some((m) => !noNeed(text, m.index ?? 0));
 }
 
+/**
+ * A file that this item writes to like many others: a log, a list of findings. Each adds its own line, and none needs the line before it. An open
+ * item 5 of 42 took all 37 after it along, because every one of them "adds a line to FINDINGS.md" (30 December 2026).
+ */
+function sharedFiles(m: Pick<Mission, 'steps'>, step: MissionStep, lines: readonly string[]): Set<string> {
+  const own = madeBy(step, lines[step.idx] ?? ''); if (!own.length || m.steps.length < 4) return new Set();
+  const times = new Map<string, number>(); for (const s of m.steps) for (const f of madeBy(s, lines[s.idx] ?? '')) times.set(f, (times.get(f) ?? 0) + 1);
+  return new Set(own.filter((f) => (times.get(f) ?? 0) >= 4));
+}
+
 export interface ItemNeeds { proven: Set<number>; claimed: Set<number> }
 /**
  * Indexes (from 0): `proven` by the words, and `claimed` by the plan, or by a brief that adds to what the person said. When the person's own
@@ -78,10 +88,10 @@ export interface ItemNeeds { proven: Set<number>; claimed: Set<number> }
  * "and a line on prices.md", which job 3 could not make (live 2026-12-23).
  */
 export function needsOf(m: Pick<Mission, 'steps'>, step: MissionStep, lines: readonly string[] = []): ItemNeeds {
-  const line = lines[step.idx] ?? '';
+  const line = lines[step.idx] ?? ''; const shared = sharedFiles(m, step, lines);
   const uses = (words: string, wrote: 'person' | 'model') => {
     const found = new Set([...itemsNamedIn(words, step.idx + 1, wrote)].map((n) => n - 1));
-    for (const earlier of m.steps.slice(0, step.idx)) if (!found.has(earlier.idx) && madeBy(earlier, lines[earlier.idx] ?? '').some((f) => usesFile(words, f))) found.add(earlier.idx);
+    for (const earlier of m.steps.slice(0, step.idx)) if (!found.has(earlier.idx) && madeBy(earlier, lines[earlier.idx] ?? '').some((f) => !shared.has(f) && usesFile(words, f))) found.add(earlier.idx);
     return found;
   };
   const person = uses(line, 'person'); const model = uses(step.brief, 'model');

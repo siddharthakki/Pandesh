@@ -64,6 +64,12 @@ describe('the file', () => {
   it('an adjusted close also adjusts the opening price', () => {
     expect(readPrices('Date,Open,High,Low,Close,Adj Close,Volume\n2024-06-03,200,210,190,200,100,1\n').prices).toEqual([{ day: '2024-06-03', open: 100, close: 100 }]);
   });
+  it('"1.300" is thirteen hundred in a file with decimal commas, and 1.3 in every other', () => {
+    const closes = (csv: string) => readPrices(csv).prices.map((p) => p.close);
+    expect(closes('Datum;Kurs\n03.01.2025;1.250,50\n04.01.2025;1.300\n')).toEqual([1250.5, 1300]); expect(closes('Datum,Kurs\n03.01.2025,"1.250,50"\n04.01.2025,"1.300"\n')).toEqual([1250.5, 1300]);
+    // The comma between date and price is no decimal comma: these would have been a thousand times too high.
+    expect(closes('Date,Close\n2025-01-03,12.500\n2025-01-04,1.300\n')).toEqual([12.5, 1.3]); expect(closes('Date;Close\n2025-01-03;1.300\n')).toEqual([1.3]);
+  });
   it('says what is missing', () => {
     expect(() => readPrices('a,b\n1,2')).toThrow(/no heading/); const p = csvOf(walk(300, 3));
     expect(() => strategyAnswer(p, 'x', { rule: 'average_cross' })).toThrow(/a year after them/); expect(() => strategyAnswer(p, 'x', {})).toThrow(/rule is missing/);

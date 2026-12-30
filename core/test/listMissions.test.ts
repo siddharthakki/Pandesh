@@ -387,6 +387,14 @@ describe('an order is no need', () => {
     expect([...needsOf(m, m.steps[2], [lines[0], lines[1], 'Write note.md with the most important points.']).proven]).toEqual([0, 1]);
   });
 
+  it('a file every item adds its line to is no need, a file that one item makes and the next changes is', async () => {
+    const log = (n: number) => `Read ${n}.ts and repair it, then add one line to FINDINGS.md`;
+    const m = chained('Go through the files one by one', [1, 2, 3, 4, 5].map((n) => [`f${n}`, log(n), `${n}.ts is read; FINDINGS.md line added`] as [string, string, string]));
+    const { done } = await walk(m, 'f2'); expect(done.steps.map((s) => s.status)).toEqual(['succeeded', 'failed', 'succeeded', 'succeeded', 'succeeded']);
+    const two = chained('Do these', [['make', 'Write prices.csv with the prices', 'prices.csv is there'], ['add', 'Add a line with the total to prices.csv', 'prices.csv has a total'], ['c', 'Write c.txt', 'c.txt is there'], ['d', 'Write d.txt', 'd.txt is there']]);
+    expect((await walk(two, 'make')).done.steps.map((s) => s.status)).toEqual(['failed', 'skipped', 'succeeded', 'succeeded']);
+  });
+
   it('compares whole file names', () => {
     const m = list([item('a', { brief: 'Write a.txt with the names', doneWhen: 'a.txt has the names' }), item('b', { brief: 'Count the lines of data.txt', doneWhen: 'the number is known' }), item('c', { brief: 'Print a.txt', doneWhen: 'it is printed' }), item('d', { brief: 'Leave a.txt as it is and never open a.txt', doneWhen: 'nothing happened' })]);
     expect(m.steps.map((s) => [...needsOf(m, s).proven])).toEqual([[], [], [0], [0]]);

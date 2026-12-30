@@ -80,7 +80,7 @@ function utc(iso: string): string {
 export function renderOpenGmailPlansSection(plans: readonly OpenGmailPlan[]): string {
   if (plans.length === 0) return '';
   const lines = plans.map((p) => {
-    const query = p.query.length > 120 ? `${p.query.slice(0, 120)}…` : p.query;
+    const query = p.query.length > 120 ? `${p.query.slice(0, 120).replace(/[\uD800-\uDBFF]$/, '')}…` : p.query; // never half an emoji
     return `- planId ${p.planId}: ${p.change}; ${p.messages} message${p.messages === 1 ? '' : 's'}${query ? `; found with: ${query}` : ''}; made ${utc(p.createdAt)}, open until ${utc(p.expiresAt)}`;
   });
   return 'GMAIL PREVIEWS STILL OPEN IN THIS CONVERSATION (made with gmail_plan_changes; nothing in the mailbox has changed yet), newest first. '

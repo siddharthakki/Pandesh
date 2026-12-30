@@ -31,6 +31,13 @@ describe.runIf(process.platform === 'win32')('PowerShell in an Auto folder', () 
   });
 });
 
+describe('a script in quotes for node or python', () => {
+  it('is no riddle for the shell', () => {
+    for (const c of [`node -e "const s=w=>w.length>5?w.replace(/(?:ions?|ing|ed|es|s)$/,''):w.replace(/s$/,''); console.log(s('extract'))"`, `node --input-type=module -e "const {a}=await import('./a.mjs'); console.log(a)"`, `python -c "import re; print(re.sub(r's$', '', 'invoices'))"`]) expect(folderAutoEscalation({ command: c }, dir), c).toBeNull();
+    for (const c of ['node -e "x" & %TOOL% y', 'node -e "x" | cmd', 'cmd /c %X% "node -e"', 'node -e "x" && del bank.csv', 'node -e "x"; npm install left-pad -g']) expect(folderAutoEscalation({ command: c }, dir), c).not.toBeNull();
+  });
+});
+
 describe.runIf(process.platform === 'win32')('a delete of what the job made', () => {
   it('needs nobody', () => {
     for (const c of ['del .tmp\\probe.mjs', 'del /q ".tmp\\probe.mjs" && npx vitest run a.test.ts', 'npx tsc --noEmit > out.txt 2>&1 & del out.txt',

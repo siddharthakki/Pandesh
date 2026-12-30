@@ -22,9 +22,10 @@ export const RULE_SETTINGS: Record<StrategyRule, { a: string; b: string | null; 
 const TAX = 0.26375;
 const DAYS_A_YEAR = 365.25;
 
-function amountOf(raw: string): number | null {
+/** `german`: the file writes its decimals with a comma, so "1.300" in it is thirteen hundred. */
+function amountOf(raw: string, german = false): number | null {
   let s = raw.replace(/["'\s€$£]/g, '');
-  if (/^-?\d{1,3}(?:\.\d{3})*,\d+$/.test(s) || /^-?\d+,\d+$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,(?=\d{3}(?:\D|$))/g, '');
+  if (german && /^\d{1,3}(?:\.\d{3})+$/.test(s)) s = s.replace(/\./g, ''); else if (/^-?\d{1,3}(?:\.\d{3})*,\d+$/.test(s) || /^-?\d+,\d+$/.test(s)) s = s.replace(/\./g, '').replace(',', '.'); else s = s.replace(/,(?=\d{3}(?:\D|$))/g, '');
   const n = Number(s); return s && Number.isFinite(n) && n > 0 ? n : null;
 }
 function dayOf(raw: string): string | null {
@@ -42,12 +43,14 @@ export function readPrices(csv: string): { prices: Price[]; unread: number } {
   const head = cells(lines[at], sep).map((h) => h.trim().toLowerCase()); const find = (...res: RegExp[]) => { for (const re of res) { const i = head.findIndex((h) => re.test(h)); if (i >= 0) return i; } return -1; };
   const iDay = find(/^(?:date|datum|day|tag)\b/), iAdj = find(/^adj/), iClose = iAdj >= 0 ? iAdj : find(/^(?:close|schluss|zuletzt|last)/, /kurs|price/), iRaw = find(/^close/), iOpen = find(/^(?:open|eröffnung|erster|erö)/);
   if (iDay < 0 || iClose < 0) throw new MoneyInputError('the file has no column with a date or none with a closing price');
+  // Read from the cells, not from the lines: in "2025-01-03,12.500" the comma separates. Three digits after a comma say nothing ("1,250" is English too).
+  const german = lines.slice(at + 1).some((l) => cells(l, sep).some((c) => /^-?(?:\d+|\d{1,3}(?:\.\d{3})+),(?:\d{1,2}|\d{4,})$/.test(c.replace(/["'\s€$£]/g, ''))));
   const byDay = new Map<string, Price>(); let unread = 0;
   for (const line of lines.slice(at + 1)) {
-    const c = cells(line, sep); const day = dayOf(c[iDay] ?? ''); const close = amountOf(c[iClose] ?? '');
+    const c = cells(line, sep); const day = dayOf(c[iDay] ?? ''); const close = amountOf(c[iClose] ?? '', german);
     if (!day || close === null) { unread += 1; continue; }
     // With an adjusted close the opening price is adjusted by the same factor: a dividend or a split is no gain of the rule.
-    const raw = iAdj >= 0 && iRaw >= 0 ? amountOf(c[iRaw] ?? '') : null; const open = iOpen >= 0 ? amountOf(c[iOpen] ?? '') : null;
+    const raw = iAdj >= 0 && iRaw >= 0 ? amountOf(c[iRaw] ?? '', german) : null; const open = iOpen >= 0 ? amountOf(c[iOpen] ?? '', german) : null;
     byDay.set(day, { day, open: open === null || (iAdj >= 0 && raw === null) ? null : raw ? open * close / raw : open, close });
   }
   return { prices: [...byDay.values()].sort((x, y) => (x.day < y.day ? -1 : 1)), unread };
