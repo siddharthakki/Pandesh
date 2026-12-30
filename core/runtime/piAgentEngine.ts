@@ -11051,6 +11051,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       receipt = buildTurnReceipt({
         db, attemptId, requestId, conversationId: conversationId || null, requestText,
         judged, cancelled: Boolean(signal?.aborted), withheldClaims: withheldCount, leadLine: leadAdded,
+        run: (command, args) => { const r = cp.spawnSync(command, args, { encoding: 'utf8', timeout: 15_000, windowsHide: true }); return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''), error: r.error }; },
         ...(deliverables ? { deliverables: { expected: [...deliverables.present, ...deliverables.missing], present: [...deliverables.present], missing: [...deliverables.missing] } } : {}),
         unfinished: planNote ? turnPlan.filter((item) => item.status !== 'completed').map((item) => item.content) : [],
         selectedFolder: selectedWorkspace, model: selectedModel, provider: cloudTarget?.provider ?? 'local', durationMs: Date.now() - startTime,

@@ -10,6 +10,7 @@ import { plainlyAsksFor } from '../platform/skills/skillMatch';
 import { parseSkillMarkdown } from '../platform/skills/skillRuntime';
 import { readSkill, resetSkillCache } from '../platform/skills/skillService';
 import { selectSkillsForTurn } from '../platform/skills/skillSelection';
+import { librarySkills, searchLibrary } from '../platform/skills/skillLibrary';
 import { promoteLearned } from '../platform/skills/skillWorkflow';
 import { WORK_SKILLS } from '../platform/skills/workSkills';
 
@@ -56,6 +57,23 @@ describe('skills of the others', () => {
   });
 });
 
+describe('the skill library of the person', () => {
+  const lib = () => folders.library[0]!;
+  const record = (id: string, over: Record<string, unknown> = {}) => ({ id, name: id.split('/')[1], repo: id.split('/')[0], category: 'Coding', description: 'Water the garden plants with a drip hose in summer.', valid: true, state: 'catalog', path: `catalog/${id}`, flags: [], severity: '-', commit: 'abcdef1234567890', ...over });
+  const fill = (rows: Array<Record<string, unknown>>) => { for (const r of rows) put(path.join(lib(), String(r.path), 'SKILL.md'), `---\nname: x\ndescription: ${String(r.description)}\n---\n# Way\n${'Look at the soil first, then water. '.repeat(5)}`); put(path.join(lib(), 'manifest.json'), `\uFEFF${JSON.stringify({ repos: [{ alias: 'green', repo: 'someone/green-skills' }], skills: rows })}`); put(path.join(lib(), 'picks.json'), JSON.stringify([{ id: 'green/drip' }])); };
+  it('is a source: the best first, with what its check noted; quarantine stays there, and what Claude has already is not shown twice', async () => {
+    fill([record('green/aaa'), record('green/drip', { flags: ['medium:destructive @SKILL.md:3', 'low:network @x'], severity: 'medium' }), record('green/bad', { state: 'quarantine' }), record('green/high', { severity: 'high' }), record('green/on', { state: 'active' })]);
+    const l = listShared(data, folders); expect(l.agents.at(-1)).toMatchObject({ id: 'library', here: true }); const mine = l.skills.filter((s) => s.agent === 'library'); expect(mine.map((s) => [s.name, Boolean(s.problem)])).toEqual([['green-drip', false], ['green-aaa', false], ['green-bad', true], ['green-high', true]]); expect(mine[0]).toMatchObject({ pick: true, category: 'Coding', caution: 'holds commands that delete' });
+    const r = await bringIn(data, 'library', 'green-drip', { folders }); expect(r).toMatchObject({ ok: true, id: 'library-green-drip' }); expect(r.notes.join(' ')).toMatch(/By someone\/green-skills, state abcdef123456\. The library's check noted: holds commands that delete/); expect((await bringIn(data, 'library', 'green-bad', { folders })).ok).toBe(false);
+    expect(searchLibrary('water the plants in the garden', 3, lib()).map((s) => s.name)).toEqual(['green-drip', 'green-aaa', 'green-on']); expect(searchLibrary('write a letter to the bank', 3, lib())).toEqual([]);
+    expect(searchLibrary('watering for my plant', 3, lib()).length).toBeGreaterThan(0); // "watering" is "water"
+  });
+  it('that is damaged, missing or points outside its own folder gives nothing', () => {
+    expect(listShared(data, folders).agents.map((a) => a.id)).toEqual(['claude', 'chatgpt', 'hermes']); put(path.join(lib(), 'manifest.json'), '{ not json'); expect(librarySkills(lib())).toEqual([]);
+    put(path.join(lib(), 'manifest.json'), JSON.stringify({ skills: [record('green/out', { path: '../../data' }), record('green/abs', { path: 'C:/Windows' }), null, {}] })); expect(librarySkills(lib())).toEqual([]);
+  });
+});
+
 describe('giving a skill away', () => {
   const given = (id: string) => listShareable(data, folders).find((s) => s.id === id)!.given;
   it('writes it into the folder of that agent alone, in a form they all read, and once', async () => {
@@ -82,9 +100,10 @@ describe('the ways of working', () => {
     ['The app crashes sometimes and I do not know why, find the bug', 'find-hard-bug'], ['Das Programm ist manchmal langsam, finde den Fehler', 'find-hard-bug'],
     ['Build the discount rule test first', 'test-first'], ['Review the changes on this branch', 'review-a-change'], ['Grill me about my idea to open a cafe', 'question-my-plan'], ['Poke holes in my plan to move to the countryside', 'question-my-plan'],
     ['Make a quick prototype with three variants of the start page', 'try-it-out-first'], ['Split this big migration into tickets', 'cut-up-a-big-job'], ['Simplify this overengineered code', 'smallest-change'], ['Teach me chess, I want to learn ten minutes a day', 'teach-me'],
+    ['Build a nice website for my flower shop', 'page-that-looks-good'], ['Create bin/serve.mjs: it serves a nice, phone-friendly page listing tables with columns and row counts', 'page-that-looks-good'], ['Mach mir eine schöne Webseite für den Verein', 'page-that-looks-good'],
   ])('%s opens %s', async (q, id) => { expect((await selectSkillsForTurn(undefined, q, { tools: new Set(['read_skill']) }))?.ids).toContain(id); });
   it('everyday requests open none of them, and two fit in one turn uncut', () => {
-    for (const q of ['Write a letter to my friend', 'Cancel the timer', 'What is 17 times 23?', 'Fix the failing test', 'Make a page with a snow scene', 'Summarize this contract file', 'Create a new project called garden', 'Open the downloads folder', 'Commit and push to git', 'List my projects', 'Plan a birthday party menu', 'What is on my calendar tomorrow?', 'Why is the sky blue?', 'Draft a mail to my landlord', 'Compare these two phones', 'Turn off the slow fan at night', 'Plan my day in town'])
+    for (const q of ['Write a letter to my friend', 'Cancel the timer', 'What is 17 times 23?', 'Fix the failing test', 'Make a page with a snow scene', 'Summarize this contract file', 'Create a new project called garden', 'Open the downloads folder', 'Commit and push to git', 'List my projects', 'Plan a birthday party menu', 'What is on my calendar tomorrow?', 'Why is the sky blue?', 'Draft a mail to my landlord', 'Compare these two phones', 'Turn off the slow fan at night', 'Plan my day in town', 'Read this page and summarize it', 'Call the number on their website', 'Open the website of the library on my phone', 'Which page of the report has the total?'])
       for (const s of WORK_SKILLS) expect(plainlyAsksFor({ intents: [], excludes: [], ...s } as never, q), `${s.id}: ${q}`).toBe(false);
     for (const s of WORK_SKILLS) expect(s.body.length, s.id).toBeLessThan(1_490);
   });

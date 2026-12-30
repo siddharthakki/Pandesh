@@ -2,11 +2,14 @@
  * Ways of working that hold for any project: find a hard bug, write the test first, look over a change, question a plan, try something out, cut a
  * big job into parts, change as little as possible, teach somebody. Method only, short enough that two fit in one turn of a local model.
  *
- * Models for the methods, told here in our own words: "Skills for Real Engineers" by Matt Pocock (MIT, commit 558baad3) for all but one,
- * "Ponytail" by Dietrich Gebert (MIT, commit c0184881) for the smallest change. What needs a second agent, an issue tracker or a file those collections
+ * Models for the methods, told here in our own words: "Skills for Real Engineers" by Matt Pocock (MIT, commit 558baad3) for all but two,
+ * "Ponytail" by Dietrich Gebert (MIT, commit c0184881) for the smallest change. The one about good pages is our own. What needs a second agent, an issue tracker or a file those collections
  * bring along was left out.
  */
 import type { SkillText } from './financeSkills';
+
+const GOOD_LOOKING = ['nice', 'beautiful', 'pretty', 'modern', 'stylish', 'elegant', 'good looking', 'look good', 'phone friendly', 'ugly', 'design', 'redesign', 'schön', 'schöne', 'schöner', 'hübsche', 'moderne', 'gut aussehen'];
+const SHOWN = ['page', 'website', 'homepage', 'webpage', 'landing page', 'dashboard', 'interface', 'ui', 'app', 'seite', 'webseite', 'oberfläche'];
 
 export const WORK_SKILLS: ReadonlyArray<Omit<SkillText, 'requires'> & { intents?: string[] }> = [
   {
@@ -111,6 +114,22 @@ export const WORK_SKILLS: ReadonlyArray<Omit<SkillText, 'requires'> & { intents?
       + '7. New logic leaves one small test behind.\n'
       + '8. Never saved on: checks of what comes from outside, care against losing data, safety, use by keyboard and screen reader, anything the person asked for.\n'
       + '9. End with one or two lines: what you left out, what you did not check, which limit the short way has.',
+  },
+  {
+    id: 'page-that-looks-good', name: 'Good-looking pages',
+    description: 'Design a page, a website or the screen of an app so that people like to use it, on a phone too, and not only so that it works.',
+    tags: ['page', 'website', 'landing', 'screen', 'interface', 'design', 'nice', 'beautiful', 'responsive', 'webseite', 'oberfläche', 'schön'],
+    // A thing to look at together with how it should look: "open the website on my phone" is not about making one.
+    intents: GOOD_LOOKING.flatMap((how) => SHOWN.map((what) => `${how} ${what}`)), taskClasses: [],
+    body: '1. Who opens it, on what device, to do what? The first screen shows what it is and has the most used thing in reach.\n'
+      + '2. Decide before the code, as CSS variables, and use nothing else: background, surface, line, text, quiet text, ONE accent, light and dark; three text sizes with clear steps; distances from 4 8 12 16 24 40.\n'
+      + '3. No bare browser parts: buttons, links, fields, tables, choices each get a look, also under the mouse, with the keyboard, switched off. A choice between things is tabs, cards or a side bar with the chosen one marked, not a row of blue links.\n'
+      + '4. Every state: empty (says what to do), loading, mistake (what and how to go on), one entry and ten thousand, a very long word.\n'
+      + '5. Numbers right, texts left, the head of a table stays, a wide table scrolls in its own box.\n'
+      + '6. Phone first: 360 wide, one column, things to tap 44 high, nothing scrolls sideways. A wide screen uses its width.\n'
+      + '7. Text strong enough against its ground (4.5 to 1), focus to be seen, labels on fields, little motion, none for who switched it off.\n'
+      + '8. One idea that belongs to THIS subject. Not the usual: violet gradient, emoji for icons, three equal cards, invented numbers or praise.\n'
+      + '9. Open it with real data, narrow and wide, and look: what would a stranger call unfinished? Repair, look again.',
   },
   {
     id: 'teach-me', name: 'Teach me something',

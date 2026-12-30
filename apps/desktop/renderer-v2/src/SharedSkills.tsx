@@ -1,13 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText } from './bridge';
-import { countText, findShared, giveLabel, giveQuestion, nameOf, stateText, type Agent, type OwnSkill, type Shelf } from './sharedSkillsModel';
+import { countText, findShared, giveLabel, giveQuestion, libraryText, nameOf, stateText, type Agent, type OwnSkill, type Shelf, type Source } from './sharedSkillsModel';
 
 /** One shelf of skills for Claude, ChatGPT, Hermes and Pandesh (core/platform/skills/sharedSkills.ts). Opened on a click: reading the folders of four programs is not for every visit. */
 export function SharedSkills({ onChanged }: { onChanged: () => Promise<void> | void }) {
   const [shelf, setShelf] = useState<Shelf | null>(null);
   const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [agent, setAgent] = useState<Agent | 'all'>('all');
+  const [agent, setAgent] = useState<Source | 'all'>('all');
   const [words, setWords] = useState('');
   const [chosen, setChosen] = useState('');
   const [asking, setAsking] = useState<{ skill: OwnSkill; agent: Agent; text: string } | null>(null);
@@ -15,13 +15,14 @@ export function SharedSkills({ onChanged }: { onChanged: () => Promise<void> | v
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   const load = async () => { try { const s = await api.skills('shared') as Shelf; if (alive.current) setShelf(s); } catch (err) { if (alive.current) setNotice({ text: errorText(err), error: true }); } };
-  const share = async (to: Agent, name: string, what: 'import' | 'give' | 'take-back', done: string) => {
+  const share = async (to: Source, name: string, what: 'import' | 'give' | 'take-back', done: string) => {
     setBusy(true); setNotice(null); setAsking(null);
     try { await api.skills('share', { agent: to, name, what }); setNotice({ text: done }); } catch (err) { setNotice({ text: errorText(err), error: true }); }
     finally { setBusy(false); await load(); await onChanged(); }
   };
-  const agentName = (id: Agent) => shelf?.agents.find((a) => a.id === id)?.name ?? id;
+  const agentName = (id: Source) => shelf?.agents.find((a) => a.id === id)?.name ?? id;
   const here = shelf?.agents.filter((a) => a.here) ?? [];
+  const givable = here.filter((a): a is typeof a & { id: Agent } => a.id !== 'library');
   const found = shelf ? findShared(shelf.skills, agent, words) : null;
   const own = shelf?.own.find((s) => s.id === chosen) ?? null;
   const give = (skill: OwnSkill, to: Agent) => {
@@ -48,7 +49,7 @@ export function SharedSkills({ onChanged }: { onChanged: () => Promise<void> | v
             {own && <span className="meta">{own.description}</span>}
             {own && (
               <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                {here.map((a) => { const label = giveLabel(a.name, own.given[a.id]); return label
+                {givable.map((a) => { const label = giveLabel(a.name, own.given[a.id]); return label
                   ? <button key={a.id} type="button" className="btn small" data-testid={`share-give-${a.id}`} disabled={busy} onClick={() => give(own, a.id)}>{label}</button>
                   : <span key={a.id} className="meta">{a.name} has its own changed copy; it stays as it is.</span>; })}
               </div>
@@ -65,10 +66,10 @@ export function SharedSkills({ onChanged }: { onChanged: () => Promise<void> | v
           </div>
 
           <div role="group" aria-label="Bring a skill of another agent into Pandesh" style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-            <label className="meta" htmlFor="share-find">Bring one of theirs into Pandesh. It comes as a suggestion and is not used before you turn it on.</label>
+            <label className="meta" htmlFor="share-find">Bring one of theirs, or one from your skill library, into Pandesh. It comes as a suggestion and is not used before you turn it on.</label>
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <input id="share-find" type="search" placeholder="Search, for example: video" value={words} onChange={(e) => setWords(e.target.value)} style={{ flex: '1 1 180px', minWidth: 0 }} />
-              <select aria-label="Whose skills" value={agent} onChange={(e) => setAgent(e.target.value as Agent | 'all')}>
+              <select aria-label="Whose skills" value={agent} onChange={(e) => setAgent(e.target.value as Source | 'all')}>
                 <option value="all">All</option>{here.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
               </select>
             </div>
@@ -77,6 +78,7 @@ export function SharedSkills({ onChanged }: { onChanged: () => Promise<void> | v
                 <div style={{ minWidth: 0 }}>
                   <div><strong>{nameOf(s.name)}</strong> <span className="meta" style={{ display: 'inline' }}>· {agentName(s.agent)}</span></div>
                   <div className="meta" style={{ overflowWrap: 'anywhere' }}>{s.description}</div>
+                  {libraryText(s) && <div className="meta">{libraryText(s)}</div>}
                   {stateText(s) && <div className="meta">{stateText(s)}</div>}
                 </div>
                 {!s.problem && (s.state === 'new' || s.state === 'changed') && <button type="button" className="btn small" style={{ flex: 'none' }} disabled={busy} onClick={() => void share(s.agent, s.name, 'import', `"${nameOf(s.name)}" is here as a suggestion. Read it and turn it on below.`)}>Bring in</button>}

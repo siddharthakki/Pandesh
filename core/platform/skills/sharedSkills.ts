@@ -1,6 +1,7 @@
 /**
  * One shelf of skills for the agents on this PC: Claude, ChatGPT (its coding side reads the same kind of folder), Hermes and Pandesh. All four use
- * the same file, SKILL.md, each in a folder of its own.
+ * the same file, SKILL.md, each in a folder of its own. The person's skill library (~/.skill-library: skills of many authors with where each is from and what
+ * a check of it found, skillLibrary.ts) is a fifth place to bring one in from.
  *
  * In: a skill of another agent becomes a DRAFT here. Their folders are only read; nothing of theirs is run; what comes along is text (SKILL.md and the
  * .md/.txt files beside it). Same rules as for a draft of Hermes: lines that say not to ask are left out and shown, tool names are translated,
@@ -20,15 +21,19 @@ import { cleanBlock, draftsDir, proposeSkill } from './skillCatalog';
 import { assessSkillText } from './skillCandidates';
 import { MAX_SKILL_BODY_CHARS, MAX_SKILL_FILE_CHARS, scanSkillText, tokens } from './skillRuntime';
 import { READ_SKILL_CHUNK, skillsDir } from './skillService';
+import { librarySkills, skillLibraryRoot } from './skillLibrary';
 import { readWorkflowFile, WORKFLOW_FILE, WORKFLOW_SCHEMA, type SkillWorkflow } from './skillWorkflow';
 
 export type Agent = 'claude' | 'chatgpt' | 'hermes';
 export const AGENTS: readonly Agent[] = ['claude', 'chatgpt', 'hermes'];
-export const AGENT_NAME: Record<Agent, string> = { claude: 'Claude', chatgpt: 'ChatGPT', hermes: 'Hermes' };
+/** A place a skill can come from: an agent, or the person's own library. */
+export type Source = Agent | 'library';
+export const SOURCES: readonly Source[] = [...AGENTS, 'library'];
+export const AGENT_NAME: Record<Source, string> = { claude: 'Claude', chatgpt: 'ChatGPT', hermes: 'Hermes', library: 'your skill library' };
 /** Where each agent looks for skills of its user; the first one is where a skill is given to it. */
-export type AgentFolders = Record<Agent, string[]>;
+export type AgentFolders = Record<Source, string[]>;
 export function agentFolders(home = os.homedir(), hermes: string | null = hermesSkillsRoot()): AgentFolders {
-  return { claude: [path.join(home, '.claude', 'skills')], chatgpt: [path.join(home, '.agents', 'skills'), path.join(home, '.codex', 'skills')], hermes: hermes ? [hermes] : [] };
+  return { claude: [path.join(home, '.claude', 'skills')], chatgpt: [path.join(home, '.agents', 'skills'), path.join(home, '.codex', 'skills')], hermes: hermes ? [hermes] : [], library: [skillLibraryRoot(home)] };
 }
 const isDir = (p: string): boolean => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
 /** The agent is on this PC when its own folder is; ".agents" is shared by several programs, so ChatGPT is known by ".codex". */
@@ -41,7 +46,7 @@ const FIRST_PART = 6_400;
 const PART = READ_SKILL_CHUNK - 1_000;
 const MAX_FILES = 12;
 
-export interface SharedSkill { agent: Agent; name: string; description: string; chars: number; files: number; problem: string | null; state: 'new' | 'draft' | 'active' | 'changed' }
+export interface SharedSkill { agent: Source; /** Of the library: its subject, whether it is one of its best, and what its check noted. */ category?: string; pick?: boolean; caution?: string | null; name: string; description: string; chars: number; files: number; problem: string | null; state: 'new' | 'draft' | 'active' | 'changed' }
 interface Found { dir: string; text: string; body: string; description: string; hash: string }
 const sha = (text: string): string => crypto.createHash('sha256').update(text).digest('hex').slice(0, 12);
 
@@ -56,8 +61,9 @@ function read(dir: string): Found | null {
 }
 /** Real folders only: a link may lead anywhere. */
 const childDirs = (root: string): string[] => { try { return fs.readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.isSymbolicLink() && NAME.test(e.name) && !e.name.startsWith(OURS)).map((e) => e.name); } catch { return []; } };
-function find(folders: AgentFolders, agent: Agent, name: string): Found | null {
+function find(folders: AgentFolders, agent: Source, name: string): Found | null {
   if (!NAME.test(name) || name.startsWith(OURS)) return null;
+  if (agent === 'library') { const s = folders.library.flatMap((r) => librarySkills(r)).find((x) => x.name === name && !x.problem); return s ? read(s.dir) : null; }
   for (const root of folders[agent]) if (childDirs(root).includes(name)) { const f = read(path.join(root, name)); if (f) return f; }
   return null;
 }
@@ -80,21 +86,21 @@ function textsBeside(dir: string): { files: Array<{ rel: string; as: string; tex
 /** Claude's and ChatGPT's own tools. Ordinary words as well, so only as code, or in front of "tool". */
 const SAME: Record<string, string> = { Bash: 'run_checks', PowerShell: 'run_checks', shell: 'run_checks', Read: 'read_file', Write: 'write_file', Edit: 'write_file', MultiEdit: 'write_file', apply_patch: 'write_file', Grep: 'search_content', Glob: 'find_files', WebFetch: 'web_research', WebSearch: 'web_research', web_search: 'web_research',
   Task: 'delegate_to_agent', Agent: 'delegate_to_agent', TodoWrite: 'update_plan', update_plan: 'update_plan', Skill: 'read_skill', AskUserQuestion: 'ask_user' };
-function inOurWords(text: string, agent: Agent): { text: string; renamed: string[]; removed: string[] } {
+function inOurWords(text: string, agent: Source): { text: string; renamed: string[]; removed: string[] } {
   if (agent === 'hermes') return translateTools(text);
   const renamed = new Set<string>(); const swap = (whole: string, tool: string) => { if (!Object.hasOwn(SAME, tool) || SAME[tool] === tool) return whole; renamed.add(tool); return whole.replace(tool, SAME[tool]!); };
   return { text: text.replace(/`([A-Za-z_]+)(?:\([^`\n]*\))?`/g, swap).replace(/\b([A-Z][A-Za-z]+)(?= tool\b)/g, swap), renamed: [...renamed], removed: [] };
 }
 
-const idOf = (agent: Agent, name: string): string => `${agent}-${name.toLowerCase().replace(/_/g, '-')}`.slice(0, 49).replace(/-+$/, '');
-const signature = (agent: Agent, name: string, f: Found): string => `${agent}:${name}@${f.hash}`;
+const idOf = (agent: Source, name: string): string => `${agent}-${name.toLowerCase().replace(/_/g, '-')}`.slice(0, 49).replace(/-+$/, '');
+const signature = (agent: Source, name: string, f: Found): string => `${agent}:${name}@${f.hash}`;
 function stateOf(dataDir: string, id: string, sign: string): SharedSkill['state'] {
   const active = readWorkflowFile(path.join(skillsDir(dataDir), id)); const have = active ?? readWorkflowFile(path.join(draftsDir(dataDir), id));
   return !have ? 'new' : have.signature !== sign ? 'changed' : active ? 'active' : 'draft';
 }
 
 /** Every skill the other agents have, and whether it is here already. Folders that are not there give nothing. */
-export function listShared(dataDir: string, folders: AgentFolders = agentFolders()): { agents: Array<{ id: Agent; name: string; here: boolean }>; skills: SharedSkill[] } {
+export function listShared(dataDir: string, folders: AgentFolders = agentFolders()): { agents: Array<{ id: Source; name: string; here: boolean }>; skills: SharedSkill[] } {
   const skills: SharedSkill[] = [];
   for (const agent of ['claude', 'chatgpt'] as const) {
     const seen = new Set<string>();
@@ -103,8 +109,13 @@ export function listShared(dataDir: string, folders: AgentFolders = agentFolders
       skills.push({ agent, name, description: f.description.slice(0, 220), chars: f.body.length, files: textsBeside(f.dir).files.length, problem: f.body.length < 80 ? 'it holds no way of working of its own' : null, state: stateOf(dataDir, idOf(agent, name), signature(agent, name, f)) });
     }
   }
+  for (const s of folders.library.flatMap((r) => librarySkills(r))) {
+    // One the library has put into Claude's folder stands there already.
+    if (s.active) continue; const f = s.problem ? null : read(s.dir);
+    skills.push({ agent: 'library', name: s.name, description: s.description.slice(0, 220), chars: f?.body.length ?? 0, files: 0, problem: s.problem ?? (f && f.body.length >= 80 ? null : 'it holds no way of working of its own'), state: f ? stateOf(dataDir, idOf('library', s.name), signature('library', s.name, f)) : 'new', category: s.category, pick: s.pick, caution: s.caution });
+  }
   for (const h of listHermesSkills(dataDir, folders.hermes[0] ?? null)) skills.push({ agent: 'hermes', name: h.name, description: h.description, chars: h.chars, files: 0, problem: h.problem, state: h.state });
-  return { agents: AGENTS.map((id) => ({ id, name: AGENT_NAME[id], here: isHere(id, folders) })), skills: skills.sort((a, b) => a.name.localeCompare(b.name)) };
+  return { agents: [...AGENTS.map((id) => ({ id, name: AGENT_NAME[id], here: isHere(id, folders) })), ...(folders.library.some((r) => librarySkills(r).length) ? [{ id: 'library' as const, name: 'Your skill library', here: true }] : [])], skills: skills.sort((a, b) => Number(Boolean(b.pick)) - Number(Boolean(a.pick)) || a.name.localeCompare(b.name)) };
 }
 
 /** The text in pieces, cut before a heading where there is one. */
@@ -120,11 +131,11 @@ const headings = (text: string): string => [...text.matchAll(/^#{1,3}\s+(.+)$/gm
 
 export interface BroughtIn { ok: boolean; id: string; detail: string; notes: string[]; leftOut: string[] }
 /** One skill of another agent as a draft. A newer text of a draft becomes its next version; an active one is left alone. */
-export async function bringIn(dataDir: string, agent: Agent, name: string, input: { folders?: AgentFolders; now?: Date } = {}): Promise<BroughtIn> {
+export async function bringIn(dataDir: string, agent: Source, name: string, input: { folders?: AgentFolders; now?: Date } = {}): Promise<BroughtIn> {
   const folders = input.folders ?? agentFolders();
   if (agent === 'hermes') return importHermesSkill(dataDir, name, { root: folders.hermes[0] ?? null, ...(input.now ? { now: input.now } : {}) });
   const id = idOf(agent, name); const no = (detail: string): BroughtIn => ({ ok: false, id, detail, notes: [], leftOut: [] });
-  const f = find(folders, agent, name); if (!f) return no(`${AGENT_NAME[agent]} has no such skill, or its text could not be read`);
+  const f = find(folders, agent, name); if (!f) return no(`${AGENT_NAME[agent]} has no such skill, keeps it in quarantine, or its text could not be read`);
   if (f.body.length < 80) return no('it holds no way of working of its own');
   const state = stateOf(dataDir, id, signature(agent, name, f));
   if (state === 'draft') return { ok: true, id, detail: 'it is already here as a draft', notes: [], leftOut: [] };
@@ -145,7 +156,9 @@ export async function bringIn(dataDir: string, agent: Agent, name: string, input
   for (const x of beside.files) { const t = ready(x.text); if (scanSkillText(t).some((s) => s.severity === 'block')) { refused.push(x.rel); continue; } files[x.as] = t; index.push(x.as); }
   others += refused.length;
   const more = index.length ? `\n\n## More of this skill\n${rest.length ? 'The text above is its first part. ' : ''}Open what you need with read_skill, id "${id}" and file: ${index.join(', ').slice(0, 700)}` : '';
+  const from = agent === 'library' ? folders.library.flatMap((r) => librarySkills(r)).find((x) => x.name === name) : undefined;
   const notes = [`From ${AGENT_NAME[agent]} on this PC: skill "${name}", text ${f.hash}. Not tried in Pandesh yet.`,
+    ...(from ? [`By ${from.source}, state ${from.commit}.`] : []), ...(from?.caution ? [`The library's check noted: ${from.caution}.`] : []),
     ...(leftOut.length ? [`${leftOut.length} line(s) left out that told the agent not to ask.`] : []), ...(others ? [`${others} other file(s) or folder(s) of it were not brought in: programs, pictures or too long.`] : []),
     ...(renamed.size ? [`Tool names changed to Pandesh's: ${[...renamed].join(', ')}.`] : [])];
   const old = readWorkflowFile(path.join(draftsDir(dataDir), id)); const version = (old?.version ?? 0) + 1; const at = (input.now ?? new Date()).toISOString();

@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { SkillRegistry, resolveSkills, scanSkillText, type SkillManifest } from './skillRuntime';
 import { searchRepositories, formatAssessment } from './skillCandidates';
+import { searchLibrary } from './skillLibrary';
 import { registerBuiltinSkills } from './skillSources';
 import { loadUserSkills, skillsDir } from './skillService';
 import { maskSecrets } from '../../shared/secretMask';
@@ -78,8 +79,9 @@ export async function findSkills(dataDir: string | undefined, task: string, opts
   // case adds no work. Public sources are reached with web_research and judged with assess_skill_candidate.
   let external = '';
   if (localModel && resolved.selected.length === 0) {
-    const repo = await searchRepositories(dataDir, query, 3);
-    if (repo.found.length) external = `\nNot installed, found in ${repo.repos} approved repositor${repo.repos === 1 ? 'y' : 'ies'} (${repo.scanned} skill files read, nothing loaded or run):\n${repo.found.map(formatAssessment).join('\n')}\nIn your answer give each candidate's source, license, dependencies and compatibility exactly as listed, and say they are unreviewed.`;
+    const library = searchLibrary(query); const repo = await searchRepositories(dataDir, query, 3);
+    if (library.length) external = `\nIn the person's own skill library, not in Pandesh yet and not reviewed here:\n${library.map((s) => `- ${s.title} (${s.category || 'other'}, by ${s.source}): ${s.description.slice(0, 200)}${s.caution ? ` Noted by the library's check: ${s.caution}.` : ''}`).join('\n')}\nDo the task now without them. If one would clearly help next time, say so in one sentence: they can bring it in under Skills, "Share skills", "Your skill library".`;
+    else if (repo.found.length) external = `\nNot installed, found in ${repo.repos} approved repositor${repo.repos === 1 ? 'y' : 'ies'} (${repo.scanned} skill files read, nothing loaded or run):\n${repo.found.map(formatAssessment).join('\n')}\nIn your answer give each candidate's source, license, dependencies and compatibility exactly as listed, and say they are unreviewed.`;
     else if (repo.repos === 0) external = '\nNo approved skill repositories are set up (the owner lists folders in skill-repositories.json). For public candidates use web_research on the maker\'s documentation, then assess_skill_candidate on the text you read.';
     else external = `\nNo match in ${repo.repos} approved repositor${repo.repos === 1 ? 'y' : 'ies'} either (${repo.scanned} skill files read).`;
   }

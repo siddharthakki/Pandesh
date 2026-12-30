@@ -9,7 +9,7 @@ import { allSkillRecords } from '../platform/skills/skillLedger';
 import { demoteLearned, listLearned, promoteLearned } from '../platform/skills/skillWorkflow';
 import { exportSkill, inspectSkill, lastUsedSkill, listCatalog, listRecycled, recycleSkill, restoreSkill, setEnabled, setNextTurnSkill } from '../platform/skills/skillAdmin';
 import { importHermesSkill, listHermesSkills } from '../platform/skills/hermesSkillDrafts';
-import { AGENTS, bringIn, giveTo, listShareable, listShared, takeBack, type Agent } from '../platform/skills/sharedSkills';
+import { AGENTS, bringIn, giveTo, listShareable, listShared, SOURCES, takeBack, type Agent, type Source } from '../platform/skills/sharedSkills';
 import { learnLastVerified } from '../runtime/skillLearning';
 import type { ApiContext, ApiResult } from './context';
 import type { Router } from './router';
@@ -69,8 +69,9 @@ export function registerSkillLearningRoutes(router: Router<ApiContext, ApiResult
   router.post('/v1/skills/shared/:agent/:name/:action', async (ctx, match) => {
     requireHost(ctx);
     if (!deps.dataDir) throw new CoreError('invalid_request', 'no data folder');
-    const { name, action } = match.params; const agent = agentOf(match.params.agent);
-    const done = action === 'import' ? await bringIn(deps.dataDir, agent, name) : action === 'give' ? giveTo(deps.dataDir, agent, name) : action === 'take-back' ? takeBack(agent, name) : null;
+    const { name, action, agent } = match.params;
+    if (action === 'import' && !(SOURCES as readonly string[]).includes(agent)) throw new CoreError('invalid_request', 'unknown source');
+    const done = action === 'import' ? await bringIn(deps.dataDir, agent as Source, name) : action === 'give' ? giveTo(deps.dataDir, agentOf(agent), name) : action === 'take-back' ? takeBack(agentOf(agent), name) : null;
     if (!done) throw new CoreError('invalid_request', `unknown action "${action}"`);
     if (!done.ok) throw new CoreError('conflict', done.detail);
     return { status: 200, body: done };

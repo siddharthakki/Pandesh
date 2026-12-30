@@ -25,6 +25,12 @@ describe('the shared shelf', () => {
     await open(); expect(screen.getByText(/Claude: 33 skills · ChatGPT: not on this PC · Hermes: 1 skill$/)).toBeTruthy(); expect(screen.getAllByText('Bring in')).toHaveLength(10);
     await act(async () => { fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'about bread' } }); }); expect(screen.getAllByText('Bring in')).toHaveLength(1); expect(findShared(shelf.skills, 'hermes', '').total).toBe(1);
   });
+  it('shows the library with its subject, its best ones and what its check noted, and gives nothing to it', async () => {
+    shelf.agents.push({ id: 'library', name: 'Your skill library', here: true }); shelf.skills.unshift({ agent: 'library', name: 'mattpocock-tdd', description: 'Test first.', chars: 900, files: 0, problem: null, state: 'new', category: 'Coding', pick: true, caution: 'holds commands that delete' });
+    await open(); expect(screen.getByTestId('shared-library-mattpocock-tdd').textContent).toMatch(/Coding · one of its best · Note: holds commands that delete/); expect(findShared(shelf.skills, 'all', 'coding').total).toBe(1);
+    await act(async () => { fireEvent.change(screen.getByLabelText(/Give one of Pandesh/), { target: { value: 'teach-me' } }); }); expect(screen.queryByTestId('share-give-library')).toBeNull(); expect(screen.getByTestId('share-give-claude')).toBeTruthy();
+    await press(screen.getByTestId('shared-library-mattpocock-tdd').querySelector('button')!); expect(calls).toEqual([{ agent: 'library', name: 'mattpocock-tdd', what: 'import' }]);
+  });
   it('brings one in, and says why when Core refuses', async () => {
     const changed = await open(); const at = (n: string) => screen.getByTestId(`shared-claude-${n}`).querySelector('button')!; await press(at('bread')); expect(calls).toEqual([{ agent: 'claude', name: 'bread', what: 'import' }]); expect(changed).toHaveBeenCalled(); expect(screen.getByRole('status').textContent).toMatch(/here as a suggestion/);
     await press(at('broken')); expect(screen.getByRole('alert').textContent).toMatch(/did not pass the check/); expect(screen.getByTestId('shared-claude-video-cut').querySelector('button')).toBeNull(); expect(screen.getByTestId('shared-hermes-too-big').textContent).toMatch(/Cannot be brought in/);
