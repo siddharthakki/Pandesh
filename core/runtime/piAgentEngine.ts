@@ -352,6 +352,7 @@ import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_C
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { modelSpeedReport } from './modelSpeed';
 import { crawled, crawlNote } from './modelCrawl';
+import { inFolderTurn } from './folderTurn';
 import { detectGpuFresh } from './hardwareCapacity';
 import { mailForModel } from './connectors/mailForModel';
 import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, GOOGLE_TOGETHER_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
@@ -6079,12 +6080,15 @@ export class PiAgentEngine implements EngineAdapter {
               };
             }
           }
-          const ranAt = Date.now();
+          let ranAt = Date.now();
           const timeoutMs = resolveRunChecksTimeoutMs(args.timeoutSeconds);
-          const kept = readOnlyCommand ? null : keepFiles(targetDir); const willMake = writesNewFiles(String(args.command), targetDir);
-          const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
+          let kept: ReturnType<typeof keepFiles> | null = null; const willMake = writesNewFiles(String(args.command), targetDir);
+          // What another job changes while this one waits for its turn is not what this command changed.
+          const turn = <T>(work: () => Promise<T>) => { const now = () => { ranAt = Date.now(); kept = readOnlyCommand ? null : keepFiles(targetDir); return work(); };
+            return readOnlyCommand ? now() : inFolderTurn(conversationId || attemptId, targetDir, now, { signal }).then((t) => { if (t.waitedMs) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_waited_for_folder', { waitedMs: t.waitedMs }, actor); return t.result; }); };
+          const run = await turn(() => runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
             // Only where the model has the tools to look at it and to stop it.
-            conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined, internetOff ? OFFLINE_ENVIRONMENT : {});
+            conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined, internetOff ? OFFLINE_ENVIRONMENT : {}));
           for (const file of willMake) if (fs.existsSync(file)) folderLedger.noteCreated(file);
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
