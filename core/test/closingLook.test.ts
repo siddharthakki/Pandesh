@@ -21,6 +21,7 @@ import { MissionRunner } from '../runtime/missionRunner';
 import { unsupportedActionClaim } from '../runtime/actionClaims';
 import { checkWrittenOutput, dialogInTheCorner, ungroundedValues } from '../runtime/outputChecks';
 import { requiresWholeFolder } from '../runtime/folderCompleteness';
+import { SeenContent } from '../runtime/seenContent';
 import { personsLines } from '../runtime/personsLines';
 import { buildTurnReceipt, saveTurnReceipt } from '../runtime/turnReceipt';
 
@@ -124,6 +125,30 @@ describe('a list in an Auto folder after a restart', () => {
     auto(true); const m = started(); db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [m.id]); expect(missionsToResumeOnBoot(db)).toEqual([m.id]);
     auto(false); expect(missionsToResumeOnBoot(db)).toEqual([]);
     const other = started(); db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [other.id]); auto(true); expect(missionsToResumeOnBoot(db)).toEqual([]); // switched on later: not what was allowed then
+  });
+});
+
+describe('the PC goes off right after an item was done', () => {
+  const cut = (id: string, idx: number, child: 'completed' | 'cancelled') => {
+    const s = getMission(db, id).steps; db.run("UPDATE missions SET status = 'running' WHERE id = ?", [id]); db.run("UPDATE mission_steps SET status = 'running', resultText = NULL, artifactsJson = NULL WHERE id = ?", [s[idx].id]);
+    db.run("UPDATE attempts SET status = ? WHERE id = ?", [child, s[idx].childAttemptId]); for (const x of s.slice(idx + 1)) db.run("UPDATE mission_steps SET status = 'pending', childAttemptId = NULL, handoffId = NULL WHERE id = ?", [x.id]);
+    interruptRunningMissionsOnBoot(db); reopenMission(db, id);
+  };
+  it('its result is taken, and only what comes after it runs; an item that was cut off runs again', async () => {
+    for (const [child, again] of [['completed', ['c']], ['cancelled', ['b', 'c']]] as const) {
+      const m = list(['a', 'b', 'c']); const one = runner((t) => `${t}.md`); one.r.start(m.id); await settle(one.r, m.id); const first = getMission(db, m.id).steps[1].childAttemptId;
+      cut(m.id, 1, child); const two = runner((t) => `${t}.md`); two.r.start(m.id); const done = await settle(two.r, m.id);
+      expect(two.ran, child).toEqual(again); expect(done.status).toBe('completed'); expect(done.steps[1].childAttemptId === first).toBe(child === 'completed'); expect(done.steps[1].resultText).toMatch(/Wrote .*b\.md/); expect(done.list?.endedUnseen ?? {}).toEqual({});
+    }
+  });
+  it('takes it once: over hundreds of starts nothing is written, and a second try is a real one', async () => {
+    const m = list(['a', 'b', 'c']); const one = runner((t) => `${t}.md`); one.r.start(m.id); await settle(one.r, m.id); cut(m.id, 1, 'completed');
+    db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [m.id]); const before = JSON.stringify(getMission(db, m.id)); for (let i = 0; i < 300; i++) interruptRunningMissionsOnBoot(db); expect(JSON.stringify(getMission(db, m.id))).toBe(before);
+  });
+  it('a second try may write its own file anew, not one that somebody changed since', () => {
+    const a = lead('Make march.csv').attemptId; const b = lead('Make march.csv').attemptId; const sha = 'a'.repeat(64);
+    db.run('INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, endedAt, evidence) VALUES (?, ?, ?, ?, ?, ?, ?, ?)', [newId('tinv'), a, 'write_file', '{}', 'succeeded', nowIso(), nowIso(), JSON.stringify({ fileSha256: { 'c:\\march.csv': sha } })]);
+    expect(new SeenContent(db, null, () => [a]).has(sha)).toBe(true); expect(new SeenContent(db, null, () => [a]).has('b'.repeat(64))).toBe(false); expect(new SeenContent(db, null, () => [b]).has(sha)).toBe(false);
   });
 });
 

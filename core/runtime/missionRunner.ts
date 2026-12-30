@@ -782,6 +782,15 @@ export class MissionRunner {
     return { handoff: getHandoff(db, current.handoffId), attemptId: successor.id, conversationId: current.childConversationId };
   }
 
+  private endedUnseen(mission: Mission, step: MissionStep): { handoff: ReturnType<typeof getHandoff>; attemptId: string; conversationId: string | null } | null {
+    const { db } = this.deps; const list = getMission(db, mission.id).list; const attemptId = list?.endedUnseen?.[step.id];
+    if (!list || !attemptId) return null;
+    const { [step.id]: _taken, ...rest } = list.endedUnseen!; updateList(db, mission.id, { endedUnseen: rest }); // once: a second try is a real one
+    const row = db.get<{ h: string; c: string | null }>("SELECT h.id AS h, q.conversationId AS c FROM attempts a JOIN requests q ON q.id = a.requestId JOIN agent_handoffs h ON h.childRequestId = a.requestId WHERE a.id = ? AND a.status = 'completed'", [attemptId]);
+    if (!row || step.childAttemptId !== attemptId) return null;
+    try { return { handoff: getHandoff(db, row.h), attemptId, conversationId: row.c }; } catch { return null; }
+  }
+
   private async runStep(mission: Mission, step: MissionStep, change: StepRetryChange & { cloudTarget?: { provider: string; model: string } } = {}): Promise<'succeeded' | 'failed' | 'cancelled'> {
     const { db, executor } = this.deps;
     const agent = getAgentDefinition(db, step.agentId);
@@ -811,14 +820,15 @@ ${change.lesson}` : '';
     // A review must not change what it reviews: hash the earlier steps' files now, compare when it ends.
     const reviewed = step.kind === 'review' ? snapshotArtifacts(mission.steps.filter((x) => x.idx < step.idx).flatMap((x) => (x.artifacts ?? []).filter((a) => a.exists).map((a) => a.path))) : null;
     let started: { handoff: ReturnType<typeof getHandoff>; attemptId: string | null; conversationId: string | null };
+    const ended = this.endedUnseen(mission, step);
     try {
-      started = change.cloudTarget ? this.startCloudAttempt(mission, step, change.cloudTarget, change.lesson) : startDelegation(db, {
+      started = ended ?? (change.cloudTarget ? this.startCloudAttempt(mission, step, change.cloudTarget, change.lesson) : startDelegation(db, {
         parentAttemptId: mission.parentAttemptId, toAgentId: step.agentId, brief: stepBrief, grant, clientId: mission.clientId,
         defaults: { selectedProvider: mission.selectedProvider, selectedModel: change.model ?? mission.selectedModel },
         workspaceRoot: mission.workspaceRoot, conversation: 'own',
         // A continued mission re-runs this step: its earlier child is the new one's predecessor (replay guard).
         predecessorAttemptId: (() => { try { return getMission(db, mission.id).steps[step.idx].childAttemptId ?? step.childAttemptId ?? null; } catch { return step.childAttemptId ?? null; } })(),
-      });
+      }));
     } catch (err) {
       return fail(`Core refused to start the ${agent.name} agent: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -834,7 +844,9 @@ ${change.lesson}` : '';
 
     try {
       let settledAt = 0;
-      void executor.execute(childAttemptId, { lane: 'background' })
+      // Its work was over when the PC went off; only the list had not taken note. Its result is taken now and judged like any other.
+      if (ended) settledAt = Date.now();
+      else void executor.execute(childAttemptId, { lane: 'background' })
         .catch((err) => { this.deps.log?.(`mission step ${step.id}: ${err instanceof Error ? err.message : String(err)}`); })
         .finally(() => { settledAt = Date.now(); });
       let cancelSentAt = 0;

@@ -76,6 +76,8 @@ export interface MissionList {
   files?: Record<string, SeenFile>;
   /** Items done again because somebody changed what they were made from: how often, and what the item is told. */
   redone?: Record<string, { times: number; text: string }>;
+  /** Items whose work had ended when Core stopped, before the list had taken note of it: step id and the attempt to take the result from. */
+  endedUnseen?: Record<string, string>;
   /** The step that looks at the whole at the end (closingItem.ts); set once in the life of a list. */
   closing?: string;
 }
@@ -565,6 +567,11 @@ export function interruptRunningMissionsOnBoot(db: CoreDatabase, why = 'Pandesh 
     for (const step of db.all<{ childAttemptId: string | null; childConversationId: string | null }>("SELECT childAttemptId, childConversationId FROM mission_steps WHERE missionId = ? AND status = 'running'", [r.id])) {
       try { expireStepApprovals(db, step, `${why} while the mission step that asked was running`); } catch { /* the card expires with its attempt */ }
     }
+    try {
+      const list = getMission(db, r.id).list;
+      const ended = db.all<{ id: string; a: string }>("SELECT s.id AS id, s.childAttemptId AS a FROM mission_steps s JOIN attempts t ON t.id = s.childAttemptId WHERE s.missionId = ? AND s.status = 'running' AND t.status = 'completed'", [r.id]);
+      if (list && ended.length) updateList(db, r.id, { endedUnseen: { ...list.endedUnseen, ...Object.fromEntries(ended.map((e) => [e.id, e.a])) } });
+    } catch { /* then the item runs again, as before */ }
     // Build 236 review (C): interrupted, not cancelled. Nobody stopped it; continuing the mission runs it again (linked to
     // this child, so the replay guard sees what it already did).
     db.run("UPDATE mission_steps SET status = 'failed', error = ?, completedAt = ? WHERE missionId = ? AND status = 'running'", [`Interrupted: ${why} while this step was running. It was not repeated automatically.`, now, r.id]);
