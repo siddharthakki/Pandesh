@@ -52,7 +52,7 @@ export interface MissionStepEvidence {
 export interface MissionArtifact { /** Written by this item, not only read by it. */ made?: boolean; path: string; bytes: number | null; kind: string; exists: boolean }
 
 /** Why a list item is open. `item`: the reason lies in the item itself; the others would stop the next item too. `unknown`: something it did may or may not have happened. `parked`: nobody answered its card. */
-export interface OpenCause { kind: 'item' | 'model' | 'disk' | 'permission' | 'no_progress' | 'unknown'; text: string; parked?: true }
+export interface OpenCause { kind: 'item' | 'model' | 'disk' | 'permission' | 'no_progress' | 'unknown'; text: string; parked?: true; /** Only the step behind the card was left out; the rest of the item was done. */ restDone?: true }
 
 /** A file as it was last seen: size and time tell quickly that it is the same, the digest (none for very large files) decides. */
 export interface SeenFile { size: number; mtimeMs: number; sha: string | null }

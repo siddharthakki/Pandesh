@@ -118,6 +118,12 @@ export const isPause = (last: OpenCause | undefined): boolean => last?.kind === 
 
 /** A card nobody answers for this long parks its item. Shorter than a turn's own wait for a card, so the item ends for this reason. */
 export const PARK_AFTER_MS = 10 * 60_000;
+/**
+ * How long a tool of a list item waits for its card. Shorter than the parking above, so that only this step is left out and the rest of the item
+ * is still done: a job of 47 items lost the end of an item and ten minutes over the delete of one note (30 December 2026). Once nobody answered,
+ * the next card of the item waits a minute.
+ */
+export const cardWaitMs = (usual: number, inList: boolean, nobodyThere: boolean): number => (inList ? Math.min(usual, nobodyThere ? 60_000 : 8 * 60_000) : usual);
 /** The file permission is asked for again when less than this is left ... */
 export const RENEW_BEFORE_MS = 2 * 60 * 60_000;
 /** ... and no item starts with less than this (the longest one try of an item may take). */
@@ -133,7 +139,8 @@ export function openRunOf(m: Mission): OpenCause[] {
   const since = m.list?.continuedAt ?? '';
   const ended = m.steps.filter((s) => s.completedAt && s.completedAt > since && (isItemDone(s) || (s.status === 'failed' && s.cause)))
     .sort((a, b) => a.completedAt!.localeCompare(b.completedAt!) || a.idx - b.idx);
-  return ended.slice(ended.map(isItemDone).lastIndexOf(true) + 1).map((s) => s.cause!);
+  // An item that did everything but the step behind its card is no reason to end the list: the next ones may need no card at all.
+  return ended.slice(ended.map((s) => isItemDone(s) || s.cause?.restDone === true).lastIndexOf(true) + 1).map((s) => s.cause!);
 }
 
 /** The files a list has made or changed, as they are now. One that is gone (a later item moved it) is no longer followed. At most the newest 300. */

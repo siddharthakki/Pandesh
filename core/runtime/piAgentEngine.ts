@@ -277,6 +277,8 @@ import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
 import { lostInRewrite, lostInRewriteText, oldExpectationsGone, oldExpectationsText, rewordedInRewrite, rewordedText } from './lostInRewrite';
 import { JUDGED_COMMAND, withoutOwnDeletes, writesNewFiles } from '../domain/plainCommand';
+import { missionForAttempt, getMission, personSeenSince } from '../domain/missions';
+import { cardWaitMs } from './missionList';
 import { mentalFigures, mentalFiguresReturn } from './mentalFigures';
 import { QualityHolds, SaidNo } from './holds';
 import { withoutStrayTagEnds } from './forgivingAnchor';
@@ -2904,6 +2906,10 @@ export class PiAgentEngine implements EngineAdapter {
     const jobApprovals = new JobApprovals();
     /** How a trial run may ask, by its arguments. */
     const trialRuns = new WeakMap<object, { mayAsk: boolean }>();
+    /** Whether this answer is an item of a list, which works while nobody may be there; and whether a card of it went unanswered already. */
+    const inList = (): boolean => { try { const m = missionForAttempt(db, attemptId); return Boolean(m && getMission(db, m.missionId).list); } catch { return false; } };
+    let nobodyAnswered = false; // in this answer, or in an earlier item since which the person has not been here
+    try { const at = missionForAttempt(db, attemptId); const m = at ? getMission(db, at.missionId) : null; nobodyAnswered = Boolean(m?.list && m.steps.some((s) => s.cause?.parked && s.completedAt && !personSeenSince(db, m.conversationId, s.completedAt))); } catch { /* no list */ }
     async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean; /** No card: without a permission that covers it, it is not done. */ neverAsk?: boolean; /** Only the person answers this card (a delete, a list with something no permission covers). */ mustAsk?: boolean } = {}): Promise<ToolApprovalOutcome> {
       // Auto: a standing authorization in force when this turn started may cover this exact action. Core decides from
       // the actual tool and arguments; the approval is recorded as Core's, never as a person's click.
@@ -3020,7 +3026,7 @@ export class PiAgentEngine implements EngineAdapter {
         console.error('[piAgentEngine] Failed to create tool approval:', err);
         return { outcome: 'not_requested', reason: err instanceof Error ? err.message : String(err) };
       }
-      const pollStart = Date.now();
+      const pollStart = Date.now(); timeoutMs = cardWaitMs(timeoutMs, inList(), nobodyAnswered);
       let current = getApproval(db, approval.id);
       const release = holdAwaitedApproval(approval.id);
       try {
@@ -3055,6 +3061,7 @@ export class PiAgentEngine implements EngineAdapter {
       } catch {}
       // Build 326: say how it really ended. A card replaced by a newer request, or a turn that was stopped, is not "no answer".
       const ended: ApprovalEnded | undefined = current.status === 'superseded' ? 'superseded' : signal?.aborted ? 'stopped' : undefined;
+      if (!ended) nobodyAnswered = true;
       return ended ? { outcome: 'timed_out', ended } : { outcome: 'timed_out' };
     }
 
@@ -6052,7 +6059,7 @@ export class PiAgentEngine implements EngineAdapter {
             }
             if (approved.outcome !== 'approved') {
               return {
-                content: [{ type: 'text', text: `Not run: the user did not approve this command (${risk}). Nothing was changed. Ask the user how to proceed.` }],
+                content: [{ type: 'text', text: `Not run: the user did not approve this command (${risk}). Nothing was changed. ${approved.outcome === 'timed_out' && !approved.ended && inList() ? 'Nobody is there to answer. Do not do it another way; go on with the rest of this item without it and name it after "Still open".' : 'Ask the user how to proceed.'}` }],
                 isError: true,
               };
             }

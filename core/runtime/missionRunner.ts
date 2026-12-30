@@ -47,7 +47,7 @@ import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
 import { guidesNotThere } from './blockedNextStep';
-import { changedAnything, filesWithoutSource, oldTestsChanged, NO_SOURCE, onlyAsksToGoOn, ordersAChange, YES_IS_GIVEN } from './itemActs';
+import { changedAnything, filesWithoutSource, oldTestsChanged, unansweredCard, NO_SOURCE, onlyAsksToGoOn, ordersAChange, YES_IS_GIVEN } from './itemActs';
 import { personsLines } from './personsLines';
 import { completeFromCutOff, notSafeToRepeat, predecessorChain, unknownCalls, callInWords, unknownOutcomes } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
@@ -907,8 +907,10 @@ ${change.lesson}` : '';
         const closed = closeItem(receipt, out.answer, [...(evidence.caveats ?? []), ...oldTestsChanged(db, childAttemptId), ...filesWithoutSource(db, childAttemptId)], kept.length || step.kind === 'review' ? undefined : { orders, changed: [childAttemptId, ...predecessorChain(db, childAttemptId)].some((id) => this.changedIn(id, mission.workspaceRoot)) });
         const checked = checkedIn(receipt); if (checked) evidence.checked = checked;
         if (closed.status === 'failed') {
-          updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open });
-          return fail(closed.reason);
+          // A card nobody answered is why: the item is tried once more when the person is back, like one that was parked.
+          const card = unansweredCard(db, childAttemptId); const text = card ? `nobody answered its question: ${card.slice(0, 200)}` : null;
+          updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open, ...(text ? { cause: { kind: 'permission', text, parked: true, restDone: true } } : {}) });
+          return fail(text ?? closed.reason);
         }
         status = closed.status; open = [...closed.open, ...ranWithout.map((s) => `It ran although item ${s.idx + 1} (${s.title}) is open`)];
       }

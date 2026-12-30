@@ -12,12 +12,12 @@ import { openCoreDatabase } from '../db/openCore';
 import { submitRequest } from '../domain/submission';
 import { appendMessage, createConversation, listMessages } from '../domain/conversations';
 import { newId, nowIso } from '../domain/ids';
-import { createApproval, getApproval, listPendingApprovals, resolveApproval } from '../domain/approvals';
+import { createApproval, getApproval, listPendingApprovals, resolveApproval, expireApproval } from '../domain/approvals';
 import { listCapabilityActions } from '../domain/capabilityDispatch';
 import { missionFileGrantFor, missionGrantFolder } from '../domain/permissionModes';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, missionsToResumeOnBoot, renewFileGrant, reopenMission, requestMissionCancel, requestMissionPause, RENEW_FILES_TOOL, REPEAT_ITEM_TOOL, type MissionStepInput } from '../domain/missions';
 import { askToRenewFiles } from '../domain/missionRenewal';
-import { MIN_FREE_BYTES, seeFiles } from '../runtime/missionList';
+import { MIN_FREE_BYTES, seeFiles, cardWaitMs, PARK_AFTER_MS } from '../runtime/missionList';
 import { recordJournalEntry } from '../domain/toolJournal';
 import { interactiveLane } from '../runtime/interactiveLane';
 import { MissionRunner } from '../runtime/missionRunner';
@@ -285,6 +285,25 @@ describe('a card nobody answers', () => {
     expect(ran).toEqual(['ask', 'b']);
     expect(end.steps[0].cause).toEqual({ kind: 'permission', text: 'nobody answered its question: Run the installer?', parked: true });
     expect(listPendingApprovals(db)).toEqual([]);
+  });
+
+  it('a card that ended without an answer leaves only its step out: the item does the rest, says what it asked, and is tried once more later', async () => {
+    const m = granted([item('ask'), item('b')], 20 * HOUR);
+    const { r, ran } = runner((t) => (t === 'ask' ? { state: 'PARTIAL', reason: 'run_checks did not happen', answer: 'The table is written.\nStill open: the old note is still there.', during: () => {
+      cardOn('ask', m); expireApproval(db, listPendingApprovals(db)[0].id, { actor: 'test', reason: 'no answer' });
+    } } : { state: 'VERIFIED' }));
+    r.start(m.id); const end = await settle(r, m.id);
+    expect(ran).toEqual(['ask', 'b']); expect(end.steps[0].resultText).toContain('The table is written.');
+    expect(end.steps[0].cause).toEqual({ kind: 'permission', text: 'nobody answered its question: Run the installer?', parked: true, restDone: true });
+    // Shorter than the parking of an item, and a minute once it is known that nobody is there. Outside of a list nothing changes.
+    expect(cardWaitMs(15 * 60_000, true, false)).toBeLessThan(PARK_AFTER_MS); expect(cardWaitMs(15 * 60_000, true, true)).toBe(60_000); expect(cardWaitMs(15 * 60_000, false, true)).toBe(15 * 60_000);
+  });
+
+  it('three in a row that did their rest do not pause the list', async () => {
+    const m = granted(['a', 'b', 'c', 'd'].map((t) => item(t)), 20 * HOUR);
+    const { r, ran } = runner((t) => ({ state: 'PARTIAL', reason: 'run_checks did not happen', during: () => { cardOn(t, m); expireApproval(db, listPendingApprovals(db)[0].id, { actor: 'test', reason: 'no answer' }); } }));
+    r.start(m.id); const end = await settle(r, m.id);
+    expect(ran).toEqual(['a', 'b', 'c', 'd']); expect(end.status).toBe('completed_with_issues');
   });
 
   it('three in a row pause the list; continuing tries those again', async () => {
