@@ -27,7 +27,7 @@ const gb = (mb: number): string => `${(mb / 1024).toFixed(1)} GB`;
 export function crawlNote(ms: number, card: CardNumbers | null): string {
   const took = `The model was very slow here: ${Math.round(ms / 60_000)} minutes for one step.`;
   if (card && card.totalVramMb >= 2_048 && card.freeVramMb < FULL_MB) {
-    return `${took} The graphics card is full (${gb(card.freeVramMb)} of ${gb(card.totalVramMb)} free), so part of the model works from the PC's slow memory. Closing windows that use the card helps at once (a browser, a game, 3D, also the Pandesh window: the work goes on without it), and so does a smaller model.`;
+    return `${took} The graphics card is full (${gb(card.freeVramMb)} of ${gb(card.totalVramMb)} free), so part of the model works from the PC's slow memory. Closing windows that use the card helps (a browser, a game, 3D; making them small is not enough), and so does a smaller model.`;
   }
   return `${took} It does not seem to run on the graphics card, or something else keeps the PC busy. A smaller model answers faster.`;
 }
