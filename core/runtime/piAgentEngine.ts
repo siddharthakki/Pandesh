@@ -351,6 +351,8 @@ import {
 import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_COMMON_RULES, checkEgress, checkPathArguments, egressOf, egressPreapproved, getAgentDefinition, isToolAllowed, recordScopeRefusal, chiefDelegationScope, deriveScope } from '../domain/agents';
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { modelSpeedReport } from './modelSpeed';
+import { crawled, crawlNote } from './modelCrawl';
+import { detectGpuFresh } from './hardwareCapacity';
 import { mailForModel } from './connectors/mailForModel';
 import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, GOOGLE_TOGETHER_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import { accountReads, mergeAccountReads } from './assistantBrief';
@@ -2141,6 +2143,9 @@ export class PiAgentEngine implements EngineAdapter {
     let resultsAtLimit = 0;
     let stepCeiling: { modelCalls: number; toolCalls: number; guard?: GuardStop } | null = null;
     let stopTurnForCeiling: (() => void) | null = null;
+    /** The longest call of a model of this PC that took far longer than its work explains. */
+    let slowestCrawlMs = 0;
+    const noteCrawl = (call: Parameters<typeof crawled>[0]): void => { const ms = crawled(call); if (ms && !slowestCrawlMs) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_crawling', { model: selectedModel, totalMs: ms, promptTokens: call.promptTokens, outputTokens: call.outputTokens }, actor); slowestCrawlMs = Math.max(slowestCrawlMs, ms ?? 0); };
     const enforceStepCeiling = (): void => {
       if (stepCeiling || (modelCalls.length < turnCeilings.modelCalls && toolExecutions < turnCeilings.toolCalls)) return;
       if (!cloudTarget) {
@@ -2196,6 +2201,7 @@ export class PiAgentEngine implements EngineAdapter {
           toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars, maxTokens: call.maxTokens,
         });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, engine: otherEngine.id, ...call }, actor);
+        noteCrawl(call);
         if (call.inlineToolCallsRecovered) safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { calls: call.inlineToolCallsRecovered, repairedCalls: call.inlineToolCallsRecovered, textCallsRecovered: call.inlineToolCallsRecovered, engine: otherEngine.id }, actor);
         enforceStepCeiling();
       },
@@ -2222,6 +2228,7 @@ export class PiAgentEngine implements EngineAdapter {
         if (m.status === 'ok' && !cloudTarget && !otherEngine) noteResidentNow(selectedModel, { baseUrl: this.defaultUrl, numCtx: baseNumCtx });
         console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_call model=${m.model} numCtx=${m.numCtx} think=${m.think} promptTokens=${m.promptTokens} cachedTokens=${m.cachedTokens ?? 0} promptMs=${m.promptMs} outputTokens=${m.outputTokens} generationMs=${m.generationMs} loadMs=${m.loadMs} firstTokenMs=${m.firstTokenMs} totalMs=${m.totalMs} toolCalls=${m.toolCalls} tools=${m.toolDefinitions} chars=${JSON.stringify(m.chars)} status=${m.status}`);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { ...m }, actor);
+        noteCrawl({ ...m, totalMs: m.totalMs - (m.loadMs || 0) });
         enforceStepCeiling();
       },
     });
@@ -11049,6 +11056,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (leadAdded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_lead_status_added', { verdict: turnOutcome.verdict, state: judged.state, cause: judged.cause, withheldCount }, actor);
     if (planNeverStarted) finalReply = planNeverStarted;
     else if (finalReply && !signal?.aborted) finalReply = [finalReply.trimEnd(), ...coreNotes].join('\n\n');
+    if (slowestCrawlMs) statusNotes.push(crawlNote(slowestCrawlMs, await detectGpuFresh().catch(() => null)));
     let status: TurnStatus | null = planNeverStarted || !finalReply || signal?.aborted ? null
       : turnStatus({ lead, reply: finalReply, gaps: deliverables?.missing ?? [], after: [planNote ? `**${planNote}**` : null, ...statusNotes] });
 
