@@ -75,6 +75,7 @@ import { wholePcReadable } from './wholePcRead';
 import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
 import { asksForTripCosts, changesTripCosts, TRIP_COSTS_FACT } from './tripCosts';
+import { folderCommandsFact, rememberCommand } from './folderCommands';
 import { draftsAText, writesALetter } from './draftText';
 import { greets, proofread, proofreadArguments } from './proofread';
 import { inOneLanguage } from './oneLanguage';
@@ -697,6 +698,8 @@ export function headTailWithNotice(text: string, max = COMMAND_OUTPUT_CHARS): st
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
  * registered with the Stop-all machinery (SafeModeManager), so a stop reaches a command that is still running.
  * `keep` is asked at the time limit: with an id the command goes on (longCommand.ts holds it), and all of the above still ends it. */
+/** What the assistant gets of a helper's answer. A long finding ended at 6,000 characters without a word about it. */
+const HELPER_ANSWER_CHARS = 14_000;
 /** How long a server has printed nothing more before it counts as up. */
 const SERVER_SETTLES_MS = 1_200;
 export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false, keep?: (running: RunningProcess) => string | null, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean; runningAs?: string }> {
@@ -6104,6 +6107,8 @@ export class PiAgentEngine implements EngineAdapter {
             if (effect) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_changed_files', { putBack: e.putBack.length, notPutBack: e.notPutBack.length, changed: e.changed.length, removed: e.removed.length }, actor);
           } catch (err) { console.error('[piAgentEngine] The files after a command could not be compared:', err); }
           if (run.code === 0 && !run.timedOut) {
+            // How this folder is checked is kept for the next chat and the next part of a job (folderCommands.ts).
+            if (selectedWorkspace && path.resolve(targetDir).toLowerCase() === path.resolve(selectedWorkspace).toLowerCase()) rememberCommand(db, selectedWorkspace, String(args.command), { seconds: (Date.now() - ranAt) / 1000, tests: checkView.tests?.passed });
             return {
               content: [{ type: 'text', text: `Check passed with output:\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}${effect}` }],
               details: { success: true, output: run.stdout, activity: checkView },
@@ -7207,7 +7212,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             return {
               content: [{ type: 'text', text: `${ledgerForLead(name, ledger)}${String.fromCharCode(10)}${String.fromCharCode(10)}RESULT FROM THE ${name.toUpperCase()} AGENT (completed in ${secs}s; its task runs in its own conversation "${name} · ${brief.slice(0, 60)}"):
 
-${out.answer.slice(0, 6000)}
+${out.answer.length > HELPER_ANSWER_CHARS ? `${headTailWithNotice(out.answer, HELPER_ANSWER_CHARS)}\n(The ${name} agent wrote more than is shown here. Say so if it matters, and do not claim to have seen the part that is left out.)` : out.answer}
 
 Report this to the user, saying the ${name} agent did the work. Do not add facts it does not contain.` }],
               details: { handoffId: started.handoff.id, childAttemptId, agentId: toAgentId, activity: { kind: 'document', title: `${name} agent returned (${secs}s)`, excerpt: out.answer.slice(0, 1200) } },
@@ -8206,6 +8211,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (asksForAVersion(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'read_file')) addTurnFact(VERSION_FACT);
     { const kind = kindToSort(ctx.currentMessage ?? requestText); if (kind && tools.some((t) => t.name === 'move_file')) addTurnFact(kindFact(kind)); }
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
+    if (!cloudTarget && !simpleInteractive && selectedWorkspace && tools.some((t) => t.name === 'run_checks') && projectNotesNeeded({ selectedToolGroups, agentId: agentScope?.agentId ?? null })) addTurnFact(folderCommandsFact(db, selectedWorkspace));
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
