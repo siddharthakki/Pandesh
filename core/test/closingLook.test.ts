@@ -13,7 +13,8 @@ import { submitRequest } from '../domain/submission';
 import { appendMessage, createConversation } from '../domain/conversations';
 import { newId, nowIso } from '../domain/ids';
 import { startToolInvocation } from '../domain/toolInvocations';
-import { createMission, getMission, updateMissionStep, type MissionStepInput } from '../domain/missions';
+import { createMission, getMission, interruptRunningMissionsOnBoot, missionsToResumeOnBoot, reopenMission, reportInterruptedMissions, updateMissionStep, type MissionStepInput } from '../domain/missions';
+import { setFolderAuto } from '../domain/permissionModes';
 import { shortfallsIn } from '../runtime/closingItem';
 import { closeItem, MIN_FREE_BYTES } from '../runtime/missionList';
 import { MissionRunner } from '../runtime/missionRunner';
@@ -98,6 +99,29 @@ describe('the closing look', () => {
   it('finds the gaps under German headings too, and none where there is none', () => {
     expect(shortfallsIn('# Bericht\n## Was noch fehlt\nDer Druck.\n## Aufruf\nnode a')).toBe('## Was noch fehlt\nDer Druck.');
     expect(shortfallsIn('# Report\n## What works\nAll.\n```\n# not here\n```')).toBe('');
+  });
+});
+
+describe('a list in an Auto folder after a restart', () => {
+  const folder = () => path.join(dir, 'work');
+  const auto = (on: boolean) => { fs.mkdirSync(folder(), { recursive: true }); return setFolderAuto(db, { folder: folder(), on, actor: 'desktop', hostVerified: true, home: dir }); };
+  const started = () => { const conv = createConversation(db, { mode: 'saath_kar', actor: 'test' });
+    const r = submitRequest(db, { clientId: 'c', currentMessage: 'Build it', requestedMode: 'saath_kar', conversationId: conv.id, workspaceRoot: folder(), capability: { hasWorkspace: true, gitCapable: false }, correlationId: `corr-${++n}`, toolPermissionPolicy: { workspaceAccess: 'read_write' }, selectedProvider: 'ollama', selectedModel: 'zeta:1b' });
+    return createMission(db, { conversationId: conv.id, parentAttemptId: r.attempt.id, clientId: 'c', objective: 'Build it', workspaceRoot: folder(), selectedProvider: 'ollama', selectedModel: 'zeta:1b', steps: ['a', 'b'].map(item), list: { maxWorkMs: 3_600_000, until: null } }); };
+
+  it('goes on by itself while the person\'s Auto is on, once without a finished item, and says so when it does not', () => {
+    auto(true); const m = started(); db.run("UPDATE missions SET status = 'running' WHERE id = ?", [m.id]);
+    interruptRunningMissionsOnBoot(db); expect(missionsToResumeOnBoot(db)).toEqual([m.id]);
+    reopenMission(db, m.id, { automatic: true }); interruptRunningMissionsOnBoot(db);
+    for (let i = 0; i < 200; i++) expect(missionsToResumeOnBoot(db)).toEqual([]);
+    expect(reportInterruptedMissions(db)).toEqual([m.id]);
+    expect(db.get<{ body: string }>('SELECT body FROM notification_outbox')!.body).toMatch(/already been continued once/);
+  });
+
+  it('waits for the person when Auto was switched off, or was never on', () => {
+    auto(true); const m = started(); db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [m.id]); expect(missionsToResumeOnBoot(db)).toEqual([m.id]);
+    auto(false); expect(missionsToResumeOnBoot(db)).toEqual([]);
+    const other = started(); db.run("UPDATE missions SET status = 'interrupted' WHERE id = ?", [other.id]); auto(true); expect(missionsToResumeOnBoot(db)).toEqual([]); // switched on later: not what was allowed then
   });
 });
 

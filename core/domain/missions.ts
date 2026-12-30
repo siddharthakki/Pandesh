@@ -20,6 +20,7 @@ import { isTerminalAttemptStatus } from './attemptTransitions';
 import { appendMessage } from './conversations';
 import { enqueueNotification } from './notificationOutbox';
 import { approvalDecidedByPerson } from './personDecision';
+import { workspaceInFrozenAutoFolder } from './permissionModes';
 
 export type MissionStatus = 'running' | 'completed' | 'completed_with_issues' | 'failed' | 'cancelled' | 'interrupted' | 'paused';
 export type MissionStepStatus = 'pending' | 'running' | 'succeeded' | 'unverified' | 'failed' | 'skipped' | 'cancelled';
@@ -511,10 +512,17 @@ export function missionsToResumeOnBoot(db: CoreDatabase, nowMs = Date.now()): st
       [MAX_AUTO_RESUMES],
     );
   } catch { return []; }
-  return rows
+  const granted = rows
     .filter((r) => Date.parse(r.fileGrantExpiresAt) > nowMs && db.get<{ status: string }>('SELECT status FROM approvals WHERE id = ?', [r.fileGrantApprovalId])?.status === 'approved' && approvalDecidedByPerson(db, r.fileGrantApprovalId))
-    .slice(0, MAX_ACTIVE_MISSIONS)
     .map((r) => r.id);
+  // A list in a folder the person set to Auto has no card of its own: their Auto, still on, is the permission. Before, a database job of an hour
+  // waited after a restart for somebody to press Continue (30 Dec 2026).
+  let inAuto: string[] = [];
+  try {
+    inAuto = db.all<{ id: string; parentAttemptId: string; workspaceRoot: string }>("SELECT id, parentAttemptId, workspaceRoot FROM missions WHERE status = 'interrupted' AND cancelRequestedAt IS NULL AND fileGrantApprovalId IS NULL AND listJson IS NOT NULL AND workspaceRoot IS NOT NULL AND autoResumes < ? ORDER BY updatedAt", [MAX_AUTO_RESUMES])
+      .filter((r) => workspaceInFrozenAutoFolder(db, [r.parentAttemptId], r.workspaceRoot, nowMs)).map((r) => r.id);
+  } catch { /* a database from before lists */ }
+  return [...granted, ...inAuto].slice(0, MAX_ACTIVE_MISSIONS);
 }
 
 /** A step finished after an automatic continuation: the mission is moving, so a later restart may continue it again. Without progress it stays at one. */
@@ -533,7 +541,7 @@ export function reportInterruptedMissions(db: CoreDatabase, now = new Date(), ma
     const m = getMission(db, id);
     const done = m.steps.filter((s) => s.status === 'succeeded' || s.status === 'unverified').length;
     const at = m.steps.find((s) => s.status !== 'succeeded' && s.status !== 'unverified');
-    const why = m.fileGrantApprovalId && !m.fileGrantRevokedAt && m.autoResumes >= MAX_AUTO_RESUMES ? 'It had already been continued once and was cut off again before it finished another step.' : 'Pandesh does not have your permission to continue it alone.';
+    const why = (m.list || (m.fileGrantApprovalId && !m.fileGrantRevokedAt)) && m.autoResumes >= MAX_AUTO_RESUMES ? 'It had already been continued once and was cut off again before it finished another step.' : 'Pandesh does not have your permission to continue it alone.';
     const body = `${done} of ${m.steps.length} steps are finished and kept.${at ? ` It stopped in step ${at.idx + 1} (${at.title}).` : ''} ${why} Press Continue on the mission to go on from there.`;
     db.transaction(() => {
       const sent = enqueueNotification(db, { kind: 'task_blocked', sourceId: `mission-interrupted:${m.id}:${at?.childAttemptId ?? 'start'}`, title: 'A mission was interrupted by a restart', body });
