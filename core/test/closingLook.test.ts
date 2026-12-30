@@ -19,7 +19,8 @@ import { shortfallsIn } from '../runtime/closingItem';
 import { closeItem, MIN_FREE_BYTES } from '../runtime/missionList';
 import { MissionRunner } from '../runtime/missionRunner';
 import { unsupportedActionClaim } from '../runtime/actionClaims';
-import { ungroundedValues } from '../runtime/outputChecks';
+import { checkWrittenOutput, dialogInTheCorner, ungroundedValues } from '../runtime/outputChecks';
+import { requiresWholeFolder } from '../runtime/folderCompleteness';
 import { personsLines } from '../runtime/personsLines';
 import { buildTurnReceipt, saveTurnReceipt } from '../runtime/turnReceipt';
 
@@ -173,5 +174,19 @@ describe('receipts that do not doubt good work', () => {
   it('how the work is planned is no claim that tests passed', () => {
     expect(unsupportedActionClaim("I've started the build: parts 1 to 16 in order (each with its own tests passing before the next begins).", [])).toBeNull();
     for (const claim of ['All tests passed before the release.', 'The tests are passing.', 'All 12 tests pass.']) expect(unsupportedActionClaim(claim, [])?.kind, claim).toBe('tests_passed');
+  });
+});
+
+describe('two pages and what went wrong with them', () => {
+  it('a program that goes into this folder is no question about the documents in it', () => {
+    for (const q of ['Create serve.mjs in this folder: it shows the plants of plants.csv, and a click shows all about one', 'Write the page start.html into my folder with every price I told you']) expect(requiresWholeFolder(q), q).toBe(false);
+    for (const q of ['Which offer in this folder is the cheapest?', 'Write report.md in this folder: which supplier is cheapest?', 'Create sum.mjs in this folder and compare all invoices in this folder with it', 'Summarize all documents in this folder']) expect(requiresWholeFolder(q), q).toBe(true);
+  });
+
+  it('a dialog that a reset pushed into the corner is told when the page is written', () => {
+    const page = (css: string) => `<!doctype html><html><head><style>${css}</style></head><body><main><h1>Plants</h1><dialog id="one" class="card"><p>Aloe</p></dialog><script>document.getElementById('one').showModal();</script></main></body></html>`;
+    for (const css of ['*{margin:0;padding:0}', '*, *::before { box-sizing: border-box; margin: 0; } dialog { border: 0; padding: 1rem; } dialog::backdrop { inset: 0; }']) expect(dialogInTheCorner('a.html', page(css)), css).toBe(true);
+    for (const css of ['*{box-sizing:border-box}', '*{margin:0} dialog{margin:auto}', '*{margin:0} #one{margin:auto}', '*{margin:0} .card{inset:0;margin:auto}', 'body{margin:0}', '*{margin:0} @media (min-width:1px){ dialog{top:20%;left:30%} }']) expect(dialogInTheCorner('a.html', page(css)), css).toBe(false);
+    expect(checkWrittenOutput('a.html', page('*{margin:0}'), '').summary).toMatch(/top left corner/);
   });
 });

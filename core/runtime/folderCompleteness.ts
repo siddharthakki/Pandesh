@@ -50,9 +50,16 @@ export function namedSubfolder(requestText: string, workspace: string | null | u
   return there.length === 1 ? there[0] : null;
 }
 
+/**
+ * "Create serve.mjs in this folder: ... a click shows all about it" says where a program goes. The page of another job that lay there was read,
+ * and the answer explained at length that nothing in it had to be corrected (30 December 2026).
+ */
+const PROGRAM_GOES_THERE = /\b((?:create|make|write|build|save|put|add|erstelle?|schreibe?|baue?)\s+(?:me\s+|mir\s+)?(?:(?:a|an|the|one|eine?n?|die|das)\s+)?(?:(?:file|page|script|program|datei|seite)\s+)?[`"']?[\w.-]+\.(?:[cm]?[jt]sx?|html?|css|py|ps1|sh|cs|java|go|rs|php|rb)[`"']?)\s+(?:in|into|to|inside)\s+(?:this|the|my|that|the\s+selected)\s+folder\b/gi;
+
 export function requiresWholeFolder(requestText: string): boolean {
   if (namesAnotherSource(requestText) || ONLY_NAMES.test(requestText)) return false;
-  return FOLDER_SCOPE.test(requestText) && ACROSS_FILES.test(requestText);
+  const words = requestText.replace(PROGRAM_GOES_THERE, '$1 ');
+  return FOLDER_SCOPE.test(words) && ACROSS_FILES.test(words);
 }
 
 /**
