@@ -276,7 +276,8 @@ export const CATEGORIES: ActionClaimCategory[] = [
     object: /\b(?:tests?|checks?|test suite|suite|re-?runs?|re-?ran)\b/i,
     verbs: '',
     claim: /\b(?:tests?|checks?|suite)\b[^.!?]{0,80}?\b(?:pass(?:ed|es|ing)?|succeed(?:ed|s)?|green)\b|\bre-?r[au]n\b[^.!?]{0,80}?\b(?:pass(?:ed|es)?|succe\w+|green|ok)\b|\b(?:all|\d+)\s+(?:\w+\s+)?tests?\s+(?:now\s+)?(?:ok|pass)/i,
-    exclude: /\b(?:not|never|no longer|cannot|unable|fail(?:s|ed|ing)?|would|should|will|could|if)\b|n't\b/i,
+    // "each part with its own tests passing before the next begins" is how the work is planned (a list that had just started, 30 Dec 2026).
+    exclude: /\b(?:not|never|no longer|cannot|unable|fail(?:s|ed|ing)?|would|should|will|could|if)\b|n't\b|\bpass(?:es|ing)?\s+before\s+(?:the\s+next|it\s+goes|going|moving|starting|anything)\b/i,
     tools: /^run_checks$|^delegate_to_agent$/,
     label: 'passing test run after the last change',
   },

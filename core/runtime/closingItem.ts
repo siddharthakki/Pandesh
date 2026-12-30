@@ -72,7 +72,7 @@ FILES IT MADE (${files.length}): ${files.map((f) => (m.workspaceRoot ? path.rela
 Do it in this order:
 1. Each gap named above that the order asks for, or that follows from a rule in the order, is not a limit but work that is not done. Do it now.
 2. Go through the order sentence by sentence. For each thing it asks for, write small tries that are in no test yet: the plain case, the odd case, and the mistake a person would make. Run them all in one script. If the order names something to measure against and it is on this PC (another program, a format, an example), put the same questions to both, thirty or more, and compare the answers exactly: values, their kind, names and order.
-3. Where the order names an amount or a time, try it the ordinary way a user would, not the way the existing test does it. Doubling the amount must not take four times as long.
+3. Where the order names an amount or a time, try it the ordinary way a user would, not the way the existing test does it. Doubling the amount must not take four times as long. After a repair for speed measure every way of using it, one at a time and all at once, before and after: none may have become slower.
 4. What people will look at, look at as they would: is it as good as the order says, or only there?
 5. Repair what you found at its cause, add a test for each repair, run all tests again, and put the report and the README right.
 Add nothing the order does not ask for. Never change what an existing test expects unless the order says otherwise. Send and publish nothing. Say first how many things you tried, how many were wrong, and which of them are repaired.`;

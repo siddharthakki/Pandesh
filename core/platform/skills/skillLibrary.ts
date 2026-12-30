@@ -33,11 +33,20 @@ export function librarySkills(root = skillLibraryRoot()): LibrarySkill[] {
   kept = { key, skills }; return skills;
 }
 
-/** Skills of the library that fit a task: at least two of its words stand in the name or the description; a word of the name counts double. */
+/** "debug" and "debugging", "crash" and "crashes". */
+const alike = (a: string, b: string): boolean => a === b || (Math.min(a.length, b.length) >= 5 && Math.abs(a.length - b.length) <= 4 && (a.startsWith(b) || b.startsWith(a)));
+
+/**
+ * Skills of the library that fit a task: at least two of its words stand in the name or the description, or one that hardly any other skill has
+ * ("linkedin"). A word of the name counts double.
+ */
 export function searchLibrary(task: string, max = 3, root = skillLibraryRoot()): LibrarySkill[] {
   const want = [...new Set(tokens(task))]; if (want.length < 1) return [];
-  return librarySkills(root).filter((s) => !s.problem).map((s) => {
-    const name = new Set(tokens(s.title.replace(/[-_]/g, ' '))); const all = new Set([...name, ...tokens(s.description)]);
-    const hits = want.filter((w) => all.has(w)).length; return { s, hits, score: hits + want.filter((w) => name.has(w)).length + (s.pick ? 0.5 : 0) };
-  }).filter((x) => x.hits >= Math.min(2, want.length)).sort((a, b) => b.score - a.score || a.s.name.localeCompare(b.s.name)).slice(0, max).map((x) => x.s);
+  const all = librarySkills(root).filter((s) => !s.problem).map((s) => {
+    const name = tokens(s.title.replace(/[-_]/g, ' ')); const words = [...name, ...tokens(s.description)];
+    return { s, hit: want.filter((w) => words.some((x) => alike(x, w))), named: want.filter((w) => name.some((x) => alike(x, w))).length };
+  });
+  const rare = new Set(want.filter((w) => w.length >= 6 && all.filter((x) => x.hit.includes(w)).length <= Math.max(1, all.length / 60)));
+  return all.map((x) => ({ s: x.s, hits: x.hit.length, rare: x.hit.some((w) => rare.has(w)), score: x.hit.length + x.named + (x.hit.some((w) => rare.has(w)) ? 1 : 0) + (x.s.pick ? 0.5 : 0) }))
+    .filter((x) => x.rare || x.hits >= Math.min(2, want.length)).sort((a, b) => b.score - a.score || a.s.name.localeCompare(b.s.name)).slice(0, max).map((x) => x.s);
 }

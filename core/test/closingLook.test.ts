@@ -18,6 +18,7 @@ import { setFolderAuto } from '../domain/permissionModes';
 import { shortfallsIn } from '../runtime/closingItem';
 import { closeItem, MIN_FREE_BYTES } from '../runtime/missionList';
 import { MissionRunner } from '../runtime/missionRunner';
+import { unsupportedActionClaim } from '../runtime/actionClaims';
 import { ungroundedValues } from '../runtime/outputChecks';
 import { personsLines } from '../runtime/personsLines';
 import { buildTurnReceipt, saveTurnReceipt } from '../runtime/turnReceipt';
@@ -167,5 +168,10 @@ describe('receipts that do not doubt good work', () => {
     const m = list(['Part 1: reading', 'Part 2: week', 'Part 3: search', 'Part 4: print', 'Use it once']);
     expect(personsLines(db, m)).toEqual(['Read the entries', 'Show a week', 'Search in it', 'Print it', '']);
     expect(personsLines(db, list(['Part 1: reading', 'Part 3: search', 'Part 2: week', 'Part 4: print', 'Use it once']))).toEqual([]);
+  });
+
+  it('how the work is planned is no claim that tests passed', () => {
+    expect(unsupportedActionClaim("I've started the build: parts 1 to 16 in order (each with its own tests passing before the next begins).", [])).toBeNull();
+    for (const claim of ['All tests passed before the release.', 'The tests are passing.', 'All 12 tests pass.']) expect(unsupportedActionClaim(claim, [])?.kind, claim).toBe('tests_passed');
   });
 });
