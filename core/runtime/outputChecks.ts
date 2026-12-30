@@ -131,6 +131,8 @@ export function ungroundedValues(text: string, corpus: string): string[] {
     const target = Number(plain);
     return corpusNumbers.some((n) => Math.abs(Number(n.toFixed(decimals)) - target) < 1e-9);
   };
+  // "about 4.2 s" under a run that took 4211 ms.
+  const inSeconds = (value: string, next: string) => /^\s*(?:s|sec\w*|sek\w*)\b/i.test(next) && [...hay.matchAll(/(?:duration_ms\s+|(?<![\d.]))(\d+(?:\.\d+)?)(?:\s*ms\b)?/g)].some((m) => /ms/.test(m[0]) && Number((Number(m[1]) / 1000).toFixed(value.split('.')[1]?.length ?? 0)) === Number(value));
   // 11.250,00 in a German letter is 11,250.00 in its translation (packaged app, 27 Dec 2026: called unverified).
   const written = new Set([...corpus.matchAll(NUMBER)].flatMap((m) => readings(m[0])));
   const out = new Set<string>();
@@ -145,7 +147,7 @@ export function ungroundedValues(text: string, corpus: string): string[] {
     // A share of two figures that were read: 346 of 406 is 85.2 percent.
     if (/^\s*(?:%|percent|per cent|prozent)/i.test(next) && corpusNumbers.length <= 400 && corpusNumbers.some((a) => corpusNumbers.some((b) => b !== 0 && [a / b, (a - b) / b].some((q) => Math.abs(Number((q * 100).toFixed(value.split('.')[1]?.length ?? 0)) - Number(value)) < 1e-9)))) continue;
     if (norm(value).some((v) => new RegExp(`(?<![\\d.])${v.replace(/\./g, '\\.')}(?![\\d])`).test(hay))) continue;
-    if (roundsTo(value)) continue;
+    if (roundsTo(value) || inSeconds(value, next)) continue;
     out.add(value);
   }
   workedOut(text, out, (n) => readings(n).some((r) => written.has(r)));
@@ -177,6 +179,11 @@ export function valuesHaveASource(request: string, completedTools: readonly stri
 }
 
 const REPORT_LIKE = /\.(?:html?|md|txt|csv)$/i;
+
+/** Whether the file, as it is on disk now, parses. False too when that cannot be told. */
+export function parsesNow(file: string, run?: SyncRunner): boolean {
+  try { return parseProblem(file, fs.readFileSync(file, 'utf8'), run).ok === true; } catch { return false; }
+}
 
 export function checkWrittenOutput(file: string, content: string, corpus: string, run?: SyncRunner): OutputCheck {
   const { ok, problem } = parseProblem(file, content, run);

@@ -27,6 +27,7 @@ import { moveFollowsRule, sortFor, type PlainSort } from './sortRule';
 import type { JudgedTurn } from './turnOutcome';
 import { isConsequentialTool } from './turnOutcome';
 import { wordsForScope } from './personsLines';
+import { parsesNow, type SyncRunner } from './outputChecks';
 import type { TurnStatus } from '../shared/receiptView';
 
 export const RECEIPT_SCHEMA_VERSION = 1;
@@ -266,7 +267,8 @@ function insideSelectedFolder(file: string, folder: string | null | undefined): 
  * Deterministic extras are final: the judge only ever sees candidates, so it cannot clear a violation found here; without a
  * judge, candidates stay "not assessed" (never "within").
  */
-export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = [], selectedFolder: string | null = null, sort: PlainSort | null = null): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
+const NOT_TO_BE_RUN = /\b(?:don['’]?t|do\s+not|never|without|nicht|ohne|keine?)\b[^.!?\n]{0,40}\b(?:run\w*|execut\w*|tests?|testing|checks?|start\w*|ausführ\w*|laufen)\b|\b(?:run|start|execute)\s+nothing\b/i;
+export function partitionScope(evidence: TurnEvidence, requestText: string, attachments: string[] = [], selectedFolder: string | null = null, sort: PlainSort | null = null, ownMade: ReadonlySet<string> = new Set()): { extras: ScopeExtra[]; candidates: ScopeCandidate[] } {
   const named = uniq([...namedInputs(requestText), ...attachments]);
   const extras: ScopeExtra[] = [];
   const candidates: ScopeCandidate[] = [];
@@ -283,7 +285,8 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
   // A move the request spells out ("images (png, jpg)") is in scope by the facts. Any other move is told to the judge as a move: called "changed
   // the existing file", twelve ordered moves were all judged as not asked for ("move them, change nothing in them", live 2026-12-22).
   const spelledOut = (f: string) => { const from = moves.get(norm(f)); return Boolean(from && moveFollowsRule(from, f, sort, selectedFolder)); };
-  const modified = evidence.filesModified.filter((f) => !created.has(norm(f)) && !spelledOut(f));
+  // A later item that goes on with a file an earlier item of the same list made works on the list's own work.
+  const modified = evidence.filesModified.filter((f) => !created.has(norm(f)) && !ownMade.has(norm(f)) && !spelledOut(f));
   if (named.length) {
     const bare = new Set(named.filter((n) => !/[\\/]/.test(n) && !/^[a-z]:/i.test(n)).map(norm));
     const folders = new Map<string, Set<string>>();
@@ -312,6 +315,8 @@ export function partitionScope(evidence: TurnEvidence, requestText: string, atta
   }
   evidence.externalActions
     .filter((a) => a.status === 'succeeded' || a.status === 'completed' || a.status === 'ok')
+    // Trying out what was just made belongs to the work, unless the words forbid it: "run_checks: the request did not ask for this" stood under a finished part (30 Dec 2026).
+    .filter((a) => a.tool !== 'run_checks' || NOT_TO_BE_RUN.test(requestText) || !(evidence.filesCreated.length || evidence.filesModified.length))
     .forEach((a) => candidate('action', a.target ?? '', a.tool));
   // Last: the judge answers a limited number of questions, and changes and actions must not lose their place to reads.
   for (const file of neighbours) candidate('read', file);
@@ -354,6 +359,27 @@ export function correctnessOf(judged: Pick<JudgedTurn, 'checks' | 'state'>, deli
   return { result: 'not_checked', checks };
 }
 
+/**
+ * A file that did not parse when it was first written and does now is no failed check: the agent saw the fault and put it right. Three finished
+ * parts with all tests green were called "not checked" for a state that no longer existed (30 Dec 2026).
+ */
+function asTheyAreNow(checks: JudgedTurn['checks'], run?: SyncRunner): JudgedTurn['checks'] {
+  return checks.map((c) => {
+    if (c.ok || c.name !== 'parses') return c;
+    const file = checks.find((o) => o.tool === c.tool && o.call === c.call && o.name === 'file_exists')?.detail;
+    return file && parsesNow(file, run) ? { tool: c.tool, ...(c.call !== undefined ? { call: c.call } : {}), name: c.name, ok: true, detail: 'put right after the first try' } : c;
+  });
+}
+
+/** What the earlier items of the same list created, by their receipts. */
+function madeByThisList(db: CoreDatabase, attemptId: string): Set<string> {
+  try {
+    const own = db.get<{ m: string; i: number }>('SELECT s.missionId AS m, s.idx AS i FROM attempts t JOIN attempts c ON c.requestId = t.requestId JOIN mission_steps s ON s.childAttemptId = c.id WHERE t.id = ? LIMIT 1', [attemptId]);
+    if (!own) return new Set();
+    return new Set(db.all<{ e: string }>('SELECT r.evidenceJson AS e FROM mission_steps s JOIN attempt_receipts r ON r.attemptId = s.childAttemptId WHERE s.missionId = ? AND s.idx < ?', [own.m, own.i]).flatMap((r) => parseJson<Partial<TurnEvidence>>(r.e, {}).filesCreated ?? []).map(norm));
+  } catch { return new Set(); }
+}
+
 /** One state from the four dimensions (pure). */
 export function stateOf(judgedState: string, dims: ReceiptDimensions): ReceiptState {
   if (dims.completion.result === 'cancelled') return 'CANCELLED';
@@ -371,6 +397,8 @@ export function stateOf(judgedState: string, dims: ReceiptDimensions): ReceiptSt
 export interface BuildReceiptInput {
   /** The open steps of the turn's plan. */
   unfinished?: readonly string[];
+  /** Runs a parser, to see whether a file that did not parse at first does now. */
+  run?: SyncRunner;
   db: CoreDatabase;
   attemptId: string;
   requestId: string | null;
@@ -425,7 +453,7 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   if (hashes) evidence.fileHashes = hashes;
   // The person's line can only add names to those of the brief. A brief that names no file leaves the question to the judge, who reads both.
   const scopeWords = namedInputs(input.requestText).length ? wordsForScope(input.db, input.attemptId, input.requestText) : input.requestText;
-  const { extras, candidates } = partitionScope(evidence, scopeWords, input.attachments ?? [], input.selectedFolder ?? null, sortFor(input.db, input.attemptId, input.requestText));
+  const { extras, candidates } = partitionScope(evidence, scopeWords, input.attachments ?? [], input.selectedFolder ?? null, sortFor(input.db, input.attemptId, input.requestText), madeByThisList(input.db, input.attemptId));
   const incomplete = (evidence.unjournaledCalls ?? 0) > 0;
   const scope: ReceiptDimensions['scope'] = {
     result: extras.length ? 'exceeded' : candidates.length || incomplete ? 'not_assessed' : 'within',
@@ -435,7 +463,7 @@ export function buildTurnReceipt(input: BuildReceiptInput): TurnReceipt {
   };
   // Review Q7 A5: a deliverable saved with the right name but no content is not a confirmed result.
   const empty = Object.entries(hashes ?? {}).filter(([, h]) => h.size === 0).map(([p]) => p);
-  const baseCorrectness = correctnessOf(input.judged, input.deliverables);
+  const baseCorrectness = correctnessOf({ ...input.judged, checks: asTheyAreNow(input.judged.checks, input.run) }, input.deliverables);
   const correctness: ReceiptDimensions['correctness'] = empty.length
     ? { result: 'contradicted', checks: [...empty.slice(0, 5).map((p) => ({ tool: 'receipt', name: 'file_not_empty', ok: false, detail: p })), ...baseCorrectness.checks].slice(0, 20) }
     : baseCorrectness;

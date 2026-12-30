@@ -57,6 +57,7 @@ import { holdAwaitedApproval } from './cancellationRecovery';
 import { leadModelPicked, modelsLine } from './missionModels';
 import { proofOfSteps } from '../shared/receiptView';
 import { collectHandover } from './jobHandover';
+import { addClosingItem } from './closingItem';
 import { itemsToRedo, checkedIn, closeItem, NOTHING_COMPARED, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
@@ -366,7 +367,12 @@ export class MissionRunner {
       if (!next) {
         const again = this.worthAnotherTry(m);
         if (!again.length && repeat === 'waiting' && !m.list?.pauseRequested) { await sleep(this.deps.pollMs ?? 1000); continue; } // everything else is done: a moment for the answer
-        if (!again.length) break;
+        if (!again.length) {
+          if (!addClosingItem(db, m)) break;
+          this.event(getMission(db, missionId), 'mission_closing_look', { step: m.steps.length });
+          show();
+          continue;
+        }
         reopenItems(db, again);
         continue;
       }

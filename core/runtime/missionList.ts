@@ -17,6 +17,7 @@ import { needsOf, usesFile } from './itemNeeds';
 import { callsOf, changedInputs, inputsInWords, WORK_IT_IN } from './changedInputs';
 import { onlyAsksToGoOn, realQuestionIn } from './itemActs';
 import { personsLines } from './personsLines';
+import { closingContext } from './closingItem';
 import { fileSha256, predecessorChain } from './replayGuard';
 
 export const DEFAULT_LIST_WORK_MS = 8 * 60 * 60_000;
@@ -72,7 +73,7 @@ export function closeItem(receipt: Pick<TurnReceipt, 'state' | 'dimensions'> | n
 function withNote(open: string[], answer: string): string[] {
   const said = [...answer.matchAll(/^[\s>*_-]*still open:?[\s*_]*(.+)$/gim)].pop()?.[1]?.replace(/[*_\s]+$/, '').trim() ?? '';
   // "The overview is not written (item 4 of the list, not part of this item)" is about another item, which has its own line.
-  const nothing = !said || /\b(?:is|was) (?:for )?item \d+\b|\bitem \d+ of the list\b|\bnot (?:part of )?this (?:item|one)\b/i.test(said) || /^(?:nothing|none|no(?:ne)? open points?|n\/a|-)\b[.!]?(?:$|\s*[-–—(;,])/i.test(said);
+  const nothing = !said || /\b(?:is|was) (?:for )?item \d+\b|\bitem \d+ of the list\b|\bnot (?:part of )?this (?:item|one)\b/i.test(said) || /^(?:nothing|none|no(?:ne)? open points?|n\/a|-)\b(?:\s+(?:for|in|on|from|für|bei|in)\s+(?:this|the|diese[rmns]?|der|den)?\s*(?:item|part|punkt|teil|aufgabe)(?:\s+\d+)?)?[.!]?(?:$|\s*[-–—(;,.])/i.test(said);
   return [...new Set(nothing ? open : [...open, `The agent's own note: ${clip(said, 240)}`])].slice(0, 12);
 }
 
@@ -221,6 +222,7 @@ export function claimedButOpen(db: CoreDatabase, m: Mission, step: MissionStep):
  * and `short` (after a full context window) leaves little of it.
  */
 export function listContext(db: CoreDatabase, m: Mission, step: MissionStep, short = false): { text: string; privateTexts: string[] } {
+  if (m.list?.closing === step.id) return { text: closingContext(db, m, step, short), privateTexts: [] };
   const online = getAgentDefinition(db, step.agentId).egress !== 'none';
   const privateTexts: string[] = [];
   const needs = needsOf(m, step, personsLines(db, m));

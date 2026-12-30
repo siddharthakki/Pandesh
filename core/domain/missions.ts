@@ -75,6 +75,8 @@ export interface MissionList {
   files?: Record<string, SeenFile>;
   /** Items done again because somebody changed what they were made from: how often, and what the item is told. */
   redone?: Record<string, { times: number; text: string }>;
+  /** The step that looks at the whole at the end (closingItem.ts); set once in the life of a list. */
+  closing?: string;
 }
 
 export interface MissionStep {

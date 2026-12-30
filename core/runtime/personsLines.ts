@@ -6,11 +6,16 @@ import { getMission, type Mission } from '../domain/missions';
 const LIST_LINE = /^[ \t]*(?:\d{1,3}[.)]|[-*•])[ \t]+(\S.*)$/gm;
 
 /** The person's own lines, one per item, or none when they do not match the items one to one. */
-export function personsLines(db: CoreDatabase, m: Pick<Mission, 'parentAttemptId' | 'steps'>): string[] {
+export function personsLines(db: CoreDatabase, m: Pick<Mission, 'parentAttemptId' | 'steps'> & { list?: Mission['list'] }): string[] {
   try {
     const text = db.get<{ t: string }>('SELECT r.currentMessage AS t FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [m.parentAttemptId])?.t ?? '';
     const lines = [...text.matchAll(LIST_LINE)].map((x) => x[1].trim());
-    return lines.length === m.steps.length ? lines : [];
+    const items = m.steps.filter((s) => s.id !== m.list?.closing); // Core's own item at the end has no line
+    if (lines.length === items.length) return lines;
+    // One more item than lines ("use it once at the end"): each item that names its number has that line, when the numbers fit throughout.
+    const numbered = items.map((s) => Number(/^(?:part|step|point|teil|schritt|punkt|nr\.?|no\.?|#)\s*(\d{1,3})\b/i.exec(s.title.trim())?.[1] ?? 0));
+    const used = numbered.filter(Boolean);
+    return lines.length > 2 && used.length === lines.length && used.every((n, i) => n === i + 1) ? numbered.map((n) => (n ? lines[n - 1] : '')) : [];
   } catch { return []; }
 }
 
