@@ -31,6 +31,8 @@ export const TOOL_SHAPES: Readonly<Record<string, Readonly<Record<string, Fields
   browser_click: { locator: LOCATOR }, browser_fill: { locator: LOCATOR }, browser_submit: { locator: LOCATOR, fields: FREE },
   operate_act: { 'steps[]': CHECKED_BY_TOOL }, operate_send: { 'steps[]': CHECKED_BY_TOOL },
   operate_browser_act: { 'steps[]': BROWSER_STEP }, operate_browser_send: { 'steps[]': BROWSER_STEP },
+  // By the plugin's own description of the tool (pluginCapability.ts precheck).
+  plugin_use: { arguments: CHECKED_BY_TOOL },
   n8n_run_workflow: { data: FREE }, n8n_run_readonly_workflow: { data: FREE }, comfyui_run_workflow: { set: FREE },
   blender_run: { 'ops[]': ['op', 'kind', 'name', 'size', 'location', 'rotation', 'scale', 'text', 'object', 'objects', 'parent', 'type', 'width', 'segments', 'levels', 'count', 'offset', 'ratio', 'thickness', 'apply', 'action', 'amount', 'cuts', 'color', 'roughness', 'metallic', 'emission', 'image', 'energy', 'look_at', 'lens', 'strength', 'fps', 'seconds', 'frame_start', 'frame_end', 'frame', 'radius', 'height', 'turns', 'engine', 'samples', 'output', 'output_dir', 'video', 'format', 'path', 'each',
     'profile', 'wall', 'smooth', 'outline', 'points', 'end_radius', 'glass', 'transmission', 'ior', 'alpha',

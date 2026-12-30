@@ -209,7 +209,8 @@ export function createPluginCapabilityAdapter(o: { db: CoreDatabase; dataDir: st
     const name = oneLine(args.plugin); const tool = oneLine(args.tool); let l: Link | undefined;
     try {
       l = await connect(name, ctx.signal);
-      if (!l.tools.some((t) => t.name === tool)) return text('failed', `The plugin ${name} has no tool "${tool}". It has: ${cut(l.tools.map((t) => t.name).join(', '), 1_500)}.`, 'plugin_unknown_tool');
+      // Only now are its tools known for certain: it may have been asleep when the call was looked at.
+      const no = self.precheck!('plugin_use', args); if (no) return text('failed', `${no} Nothing was done.`, 'plugin_refused');
       l.busy += 1; clearTimeout(l.idle);
       const r = answerOf(await l.rpc('tools/call', { name: tool, arguments: isObject(args.arguments) ? args.arguments : {} }, o.callMs ?? CALL_MS, ctx.signal));
       const said = (Array.isArray(r.content) ? r.content : []).map((c) => (!isObject(c) ? '' : typeof c.text === 'string' ? c.text : isObject(c.resource) && typeof c.resource.text === 'string' ? c.resource.text : `[${oneLine(c.type) || 'something'} that is no text]`)).filter(Boolean).join('\n') || (r.structuredContent !== undefined ? JSON.stringify(r.structuredContent) : '');
@@ -253,6 +254,9 @@ export function createPluginCapabilityAdapter(o: { db: CoreDatabase; dataDir: st
       const tools = links.get(name)?.tools; const t = tools?.find((x) => x.name === oneLine(a.tool));
       if (tools && !t) return `The plugin ${name} has no tool "${oneLine(a.tool)}". It has: ${cut(tools.map((x) => x.name).join(', '), 1_000)}.`;
       const gone = (Array.isArray(t?.schema.required) ? t!.schema.required : []).filter((k) => !(isObject(a.arguments) && String(k) in a.arguments));
+      // A field the tool does not have would be dropped without a word on the other side.
+      const has = isObject(t?.schema.properties) && t!.schema.additionalProperties !== true ? Object.keys(t!.schema.properties) : null; const strange = has && isObject(a.arguments) ? Object.keys(a.arguments).filter((k) => !has.includes(k)) : [];
+      if (strange.length) return `${oneLine(a.tool)} has no ${strange.join(', ')}. In "arguments" it takes: ${has!.join(', ') || 'nothing'}.`;
       return gone.length ? `${oneLine(a.tool)} needs ${gone.join(', ')} in "arguments".` : null;
     },
     card: (tool, a) => {

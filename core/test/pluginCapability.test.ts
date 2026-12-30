@@ -80,6 +80,7 @@ describe('who decides', () => {
     const no = (n: string, a: Record<string, unknown>) => c.precheck!(n, a);
     expect(no('plugin_use', { plugin: 'nix', tool: 'x' })).toMatch(/no plugin "nix"/); await add();
     expect(no('plugin_use', { plugin: 'garden', tool: 'fly' })).toMatch(/no tool "fly"/); expect(no('plugin_use', { plugin: 'garden', tool: 'add', arguments: { a: 1 } })).toMatch(/needs b/);
+    expect(no('plugin_use', { plugin: 'garden', tool: 'add', arguments: { a: 1, b: 2, colour: 'red' } })).toMatch(/has no colour\. In "arguments" it takes: a, b/);
     expect(no('plugin_use', { plugin: 'garden', tool: 'add', arguments: { a: 1, b: 2 } })).toBeNull(); expect(no('plugin_add', { name: 'garden', command: 'x' })).toMatch(/already/);
     expect(no('plugin_add', { name: 'k', command: 'npx', args: ['--token', 'placeholder-'.repeat(3)] })).toMatch(/Keys belong into/);
   }, 60_000);

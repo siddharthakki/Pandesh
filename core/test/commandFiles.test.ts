@@ -47,7 +47,7 @@ describe('the files a command touched', () => {
     expect(undoReceipt(data, 'c1', gone).message).toMatch(/Already undone/); expect(undoOffers('a1', data)).toEqual([]);
   });
   it('a file in a folder that is gone too comes back, and one that was changed and then removed goes back to its first version', () => {
-    put('notes/may.txt', 'one'); const first = run('python a.py', () => put('notes/may.txt', 'two'));
+    put('notes/may.txt', 'one'); const first = run('python a.py', () => put('notes/may.txt', 'second'));
     const e = run('rmdir /s /q notes', () => fs.rmSync(at('notes'), { recursive: true })); expect(first.changed).toHaveLength(1);
     expect(undoTurnFile('a1', e.removed[0].undoId!, data)).toMatchObject({ ok: true, how: 'put_back' }); expect(fs.readFileSync(at('notes/may.txt'), 'utf8')).toBe('one');
   });
