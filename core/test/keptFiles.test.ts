@@ -47,6 +47,12 @@ describe('a rule about a file that is already there', () => {
   ])('is not read into: %s', (text) => {
     expect(keptFilesRule(text)).toBeNull();
   });
+  it('recognises a name with an umlaut as a whole, not only from its first ASCII letter', () => {
+    const text = 'Save it as müller.txt. If that name is taken, do not replace the old file; save it as müller-2.txt instead.';
+    const rule = keptFilesRule(text);
+    expect(rule?.instead).toEqual(['müller-2.txt']);
+    expect(rule && ruleCovers(rule, 'müller.txt')).toBe(true);
+  });
 });
 
 describe('the ledger and the rule', () => {

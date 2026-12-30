@@ -30,7 +30,8 @@ describe('one figure changed in a copy', () => {
   it('a sheet of single amounts', () => expect(recalcGap(sheet([['What', 'Amount'], ['Rent', 900], ['Food', 300], ['Total', f('SUM(B2:B3)')]]), 'The total updates automatically when you change an amount.')).toBeNull());
 });
 it.each(['If you update the lamp price, the total will update automatically.', 'It has live formulas.', 'The totals recalculate automatically.', 'Wenn du einen Preis änderst, wird die Summe automatisch aktualisiert.', 'Die Summe berechnet sich automatisch neu.'])('says it recalculates: %s', (s) => expect(saysItRecalculates(s)).toBe(true));
-it.each(['The total is 170.', 'I updated the table.', 'The total does not update automatically.', 'Should the total update automatically?', 'If you change your mind, tell me.'])('does not: %s', (s) => expect(saysItRecalculates(s)).toBe(false));
+it.each(['The total is 170.', 'I updated the table.', 'The total does not update automatically.', 'Should the total update automatically?', 'If you change your mind, tell me.', 'If you change the price, I will update the file.', 'When you edit a cell, I will update the sheet.', 'If you change the price, tell me and I will update the total.'])('does not: %s', (s) => expect(saysItRecalculates(s)).toBe(false));
+it('a promise about the sheet, not about a person, still counts', () => { expect(saysItRecalculates('If you change a figure, the total changes.')).toBe(true); expect(saysItRecalculates('Once you change a figure, we will update the sheet.')).toBe(false); });
 it('the model is told at once which figures are fixed', () => { expect(fixedFiguresNote([{ rows: fixed }])).toMatch(/D2, D3 are fixed numbers.*"B2\*C2"/); expect(fixedFiguresNote([{ rows: live }])).toBeNull(); expect(fixedFiguresNote([{ rows: [['Year', 'A', 'B'], [2025, 10, 12], [2026, 11, 14]] }])).toBeNull(); });
 
 describe('with a real file', () => {

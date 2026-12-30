@@ -105,7 +105,7 @@ export function fileFormula(formula: string): FileFormula | { problem: string } 
     } else {
       if (value === '@') return { problem: 'uses "@", which Pandesh cannot store; write the formula without it' };
       if (value === '{') dynamic = true;
-      if (value === '(') { const fn = before?.kind === 'name' && tokens[i - 1] === before ? before.value.replace(/^(?:_xl(?:fn|ws)\.)+/i, '').toUpperCase() : ''; frames.push({ fn, arg: 0, names: new Set() }); }
+      if (value === '(') { const fn = before?.kind === 'name' ? before.value.replace(/^(?:_xl(?:fn|ws)\.)+/i, '').toUpperCase() : ''; frames.push({ fn, arg: 0, names: new Set() }); }
       else if (value === ')') frames.pop();
       else if (value === ',' && top) top.arg += 1;
       out += value;

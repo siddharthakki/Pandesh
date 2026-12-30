@@ -95,7 +95,7 @@ export function showText(text: string, view: TextView, room: number, what: strin
     return {
       head: exact.length ? `"${find}" stands in ${count} of the text of ${what}${where} (${total} characters)${left > 0 ? `; the first ${shownPlaces} are shown` : ''}.`
         : `"${find}" does not stand on ${what} in these words${where}. The places with most of the words (of ${total} characters):`,
-      shown: spans.map(([a, b]) => `[at character ${a}]\n${text.slice(a, Math.min(b, a + room)).trim()}`).join('\n\n'),
+      shown: spans.map(([a, b]) => { let at = a; let cut = Math.min(b, a + room); if (at > 0 && /[\uDC00-\uDFFF]/.test(text[at])) at += 1; if (cut > at && /[\uD800-\uDBFF]/.test(text[cut - 1])) cut -= 1; return `[at character ${a}]\n${text.slice(at, cut).trim()}`; }).join('\n\n'),
       next: `${left > 0 && exact.length ? `The other places: ${call({ find, from: places[shownPlaces][0] })}. ` : ''}More around a place: ${call({ from: spans[0][0] })}.`,
     };
   }

@@ -56,6 +56,14 @@ describe('files are worked on directly', () => {
     expect(await go({ action: 'unzip', name: 'evil.zip' })).toMatch(/would land outside the folder; nothing was unpacked/);
     expect(tree()).toEqual(['a.txt', 'evil.zip']); expect(fs.existsSync(path.join(root, 'evil.txt'))).toBe(false);
   });
+  it('says what is missing when the window shows no folder, also for a full path', async () => {
+    put('trip/day1.txt');
+    const evil = new JSZip(); evil.file('x.txt', 'x'); fs.writeFileSync(path.join(here, 'x.zip'), await evil.generateAsync({ type: 'nodebuffer' }));
+    const run = async (step: Record<string, string>) => { const r = await folderStep(step as never, { here: undefined, roots: [root] }); return `${r.state}: ${r.note}`; };
+    expect(await run({ action: 'zip', name: path.join(here, 'trip') })).toMatch(/the window shows no folder/);
+    expect(await run({ action: 'unzip', name: path.join(here, 'x.zip') })).toMatch(/the window shows no folder/);
+    expect(tree()).toEqual(['trip/', 'trip/day1.txt', 'x.zip']);
+  });
   it('says what is there when a name fits nothing, and asks when it fits two', async () => {
     put('plan.txt'); put('plan.docx'); put('dir/x');
     expect(await go({ action: 'rename', name: 'plam.txt', text: 'x' })).toMatch(/no file or folder named "plam.txt".*it holds: "dir", "plan.docx", "plan.txt"/);

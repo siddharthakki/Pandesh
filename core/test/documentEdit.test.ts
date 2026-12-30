@@ -37,6 +37,11 @@ describe('replace_text', () => {
     expect((planEdit(rep('rice', 'potato', { all: true }), 'rice, price') as { said: string }).said).toMatch(/Left alone.*"price"/);
     expect(text(rep('Tür', 'Tor', { all: true, wholeWord: true }), 'Tür, Türe, Haustür Tür')).toBe('Tor, Türe, Haustür Tor');
   });
+  it('refuses when there are more matches than a step can list, instead of planning a change the document does not get', () => {
+    // 10001 matches: the plan used to list 10000 and say "replaced 10000 times" while one was left, and the read-back then failed.
+    expect(text(rep('e', 'x', { all: true }), 'e'.repeat(10_001))).toMatch(/^NO: "e" is there more than 10000 times/);
+    expect(text(rep('e', 'x', { all: true }), 'e'.repeat(10_000))).toBe('x'.repeat(10_000));
+  });
   it('says what is there instead when it does not find it, and takes text out when "text" is empty', () => {
     expect(text(rep('jonas 0170', 'x'), 'Mia\nJonas 0170 2222')).toMatch(/but line 2 is "Jonas 0170 2222"/);
     expect(text(rep('nothing', 'x'), 'Mia')).toMatch(/is not in the document; it begins "Mia"/);

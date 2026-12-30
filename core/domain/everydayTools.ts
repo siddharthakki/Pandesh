@@ -172,10 +172,12 @@ export function listNotes(
     );
     return rows.map(mapNote);
   }
-  const like = `%${query.replace(/[%_]/g, '')}%`;
+  // Escape LIKE wildcards instead of dropping them, so a note containing % or _
+  // is still found by its own text and the characters stay literal.
+  const like = `%${query.replace(/[\\%_]/g, '\\$&')}%`;
   const rows = db.all<Record<string, unknown>>(
     `SELECT * FROM everyday_notes
-     WHERE deletedAt IS NULL AND (title LIKE ? COLLATE NOCASE OR body LIKE ? COLLATE NOCASE)
+     WHERE deletedAt IS NULL AND (title LIKE ? ESCAPE '\\' COLLATE NOCASE OR body LIKE ? ESCAPE '\\' COLLATE NOCASE)
      ORDER BY updatedAt DESC, id DESC LIMIT ?`,
     [like, like, limit],
   );

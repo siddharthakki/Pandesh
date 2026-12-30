@@ -113,7 +113,7 @@ import { createLocalVisionInspector, type ImageInspector } from './localVisionIn
 import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { saidWhileRunning } from '../domain/requestChanges';
-import { jobChain, looksOnly, madeByEarlierRounds, withoutOldFaults } from './jobHandover';
+import { checksOnlyGoneFiles, endsInSearch, jobChain, looksOnly, madeByEarlierRounds, withoutOldFaults } from './jobHandover';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
@@ -2283,6 +2283,8 @@ export class PiAgentEngine implements EngineAdapter {
     const delegationReports: string[] = [];
     /** Core's own check of each file written this turn (syntax + values grounded in what was read), latest per path. */
     const outputChecks = new Map<string, OutputCheck>();
+    /** What a file held before this turn wrote to it: a value that stood there already was not made up now. */
+    const heldBefore = new Map<string, string>();
     /** rwRun2 T13: reading back the file this turn wrote put its own unverified values into the evidence. A read of
      * a file the turn produced is never a source for that file's values. */
     const readsOwnOutput = (t: { tool: string; args?: unknown }): boolean => {
@@ -5488,7 +5490,8 @@ export class PiAgentEngine implements EngineAdapter {
                 const r = cp.spawnSync(command, cmdArgs, { encoding: 'utf8', timeout: 15_000, windowsHide: true });
                 return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''), error: r.error };
               };
-              const base = checkWrittenOutput(full, String(args.content), corpus, runner);
+              if (!heldBefore.has(full)) heldBefore.set(full, predecessorChain(db, attemptId).length ? '' : before);
+              const base = checkWrittenOutput(full, String(args.content), corpus && `${corpus}\n${heldBefore.get(full)}`, runner);
               // Gap 5 (T14: Flask was broken on this PC and nobody noticed): the packages a Python file needs must load.
               const importProblems = base.syntaxOk === false ? [] : thirdPartyImportProblems(full, String(args.content), runner);
               const check: OutputCheck = importProblems.length
@@ -6109,7 +6112,7 @@ export class PiAgentEngine implements EngineAdapter {
             ? timeLimitText({ seconds: timeoutMs / 1000, maxSeconds: Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 1000), printed: Boolean(combined.trim()) })
             : run.code === null ? 'Stopped before it finished (Stop-all or cancel); the command and its child processes were stopped.' : `Exit code ${run.code}.`;
           return {
-            content: [{ type: 'text', text: `Check failed. ${why}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}${effect}` }],
+            content: [{ type: 'text', text: `Check failed. ${why}${run.code === 1 && endsInSearch(args.command) ? ' For a search or a count at the end of a command this only means that nothing was found.' : ''}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}${effect}` }],
             details: { success: false, error: why, activity: checkView },
             isError: true,
           };
@@ -10103,7 +10106,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         evidence, deliverables: ledger && writes ? { ...ledger, missing: [] } : ledger,
         heldWrite: Boolean(local) && writeHeldAt >= 0 && !toolCallsRecorded.slice(writeHeldAt).some((t) => t.tool === 'write_file' && t.status === 'completed'),
         steps: selectedWorkspace ? [
-          ...unfinishedRequestedSteps(requestText, finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool), tools.some((t) => t.name === 'write_file'), toOpen() !== null),
+          ...unfinishedRequestedSteps(requestText, finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool), tools.some((t) => t.name === 'write_file'), toOpen() !== null || !tools.some((t) => t.name === 'open_local_file')), // a helper has no window to open; who gave it the work shows the result
           ...(problems.length ? [`your reply suggests commands that cannot work as written (${problems.join('; ')}); give commands that do work, checked against the files`] : []),
         ] : [],
         plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText, (f) => folderLedger.createdThisTurn(f)) : [], copied: local ? copiedValues(local, requestText, diffsOf(toolCallsRecorded)) : [], lost: local && didRealWork() ? filesLost() : null, tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
@@ -10599,7 +10602,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const lastFailedCheck = lastIndexWhere(done, (t) => isRealCheck(t) && t.status === 'failed');
       const checkedAfterWrite = done.some((t, i) => i > lastWrite && isRealCheck(t));
       const failedArgs = (lastFailedCheck >= 0 ? done[lastFailedCheck].args : null) as Record<string, unknown> | null;
-      if (lastWrite >= 0 && lastFailedCheck >= 0 && lastFailedCheck < lastWrite && !checkedAfterWrite && typeof failedArgs?.command === 'string') {
+      if (lastWrite >= 0 && lastFailedCheck >= 0 && lastFailedCheck < lastWrite && !checkedAfterWrite && typeof failedArgs?.command === 'string' && !endsInSearch(failedArgs.command) && !checksOnlyGoneFiles(failedArgs.command, typeof failedArgs.workspacePath === 'string' ? failedArgs.workspacePath : selectedWorkspace || null)) {
         const command = failedArgs.command;
         const rerun = await coreRunTool('run_checks', { command, ...(typeof failedArgs.workspacePath === 'string' ? { workspacePath: failedArgs.workspacePath } : {}) }, 'core_verify_after_fix');
         const tail = rerun.text.split(/\r?\n/).slice(-12).join('\n').trim();
@@ -10665,7 +10668,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       for (const [file, c] of outputChecks) if (c.ungrounded.length) {
         // In the file as it stands: a value that its own sum explains is seen only there.
         const inFile = readReport(file);
-        const ungrounded = inFile ? ungroundedValues(inFile, finalCorpus).filter((v) => c.ungrounded.includes(v)) : ungroundedValues(c.ungrounded.join(' '), finalCorpus);
+        const ungrounded = inFile ? ungroundedValues(inFile, `${finalCorpus}\n${heldBefore.get(file) ?? ''}`).filter((v) => c.ungrounded.includes(v)) : ungroundedValues(c.ungrounded.join(' '), finalCorpus);
         outputChecks.set(file, { ...c, ungrounded });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_values_checked_again', { path: file, ungrounded }, actor);
       }

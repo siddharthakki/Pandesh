@@ -208,6 +208,21 @@ export function looksOnly(command: unknown, folder: string | null): boolean {
   return all.length > 0 && all.every((c) => /^echo\b[^>|]*$/i.test(c) || /^git\s+(?:status|diff|log|show|branch)\b[^>|]*$/i.test(c) || (Boolean(folder) && isWorkspaceReadCommand(c, folder!)));
 }
 
+/**
+ * A command that ends in a search or a count ("tsc | find /c "error TS"", "npm test | findstr FAIL"). Windows ends those with 1 when nothing was
+ * found, which is an answer and no failure: "0 errors" was run again and called "the fix did not make it pass" (30 December 2026).
+ */
+export function endsInSearch(command: unknown): boolean {
+  if (/&&/.test(String(command ?? ''))) return false; // the first part may be the one that failed
+  const last = String(command ?? '').replace(/"(?:[^"\\]|\\.)*"|'[^']*'/g, '""').split(/\|\||;|(?<![>\d])&(?!\d)/).pop() ?? '';
+  return /(?:^|\|)\s*(?:findstr|find(?:\.exe)?\s+(?:\/[cniv]\s+)*""|grep|egrep|rg|select-string|sls)(?![\w-])[^|]*$/i.test(last);
+}
+/** The program files a check names, when all of them are gone: a note the model deleted after it had used it. */
+export function checksOnlyGoneFiles(command: unknown, folder: string | null): boolean {
+  const named = [...String(command ?? '').matchAll(/(?<![\w])[\w@./\\:-]+\.(?:[cm]?[jt]sx?|py|ps1|cmd|bat|sh)\b/g)].map((m) => m[0]).filter((p) => !/node_modules/.test(p));
+  return named.length > 0 && Boolean(folder) && named.every((p) => !fs.existsSync(path.resolve(folder!, p)));
+}
+
 /** The files a delete_file call names: `path`, or `items` with a path each. */
 const pathsIn = (args: unknown): string[] => { const a = (args ?? {}) as { path?: unknown; items?: unknown }; return [a.path, ...(Array.isArray(a.items) ? a.items.map((i: { path?: unknown } | null) => i?.path) : [])].filter((p): p is string => typeof p === 'string'); };
 

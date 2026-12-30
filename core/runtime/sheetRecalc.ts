@@ -94,7 +94,7 @@ export function recalcGap(sheets: readonly SheetRows[], sentence: string): Recal
 const LIVE = new RegExp([
   String.raw`\b(?:totals?|sums?|sheet|spreadsheet|table|figures|numbers|costs?|per\s+person|everything|rest|cells?|it|they)\b[^.!?\n]{0,60}\b(?:updates?|recalculates?|adjusts?|changes?|re-?computes?)\b[^.!?\n]{0,20}\b(?:automatically|accordingly|by\s+(?:itself|themselves)|on\s+(?:its|their)\s+own|instantly|too|as\s+well)\b`,
   String.raw`\b(?:automatically|instantly)\s+(?:updates?|recalculates?|adjusts?|re-?computes?)\b`,
-  String.raw`\b(?:if|when|whenever|once)\s+you\s+(?:\w+\s+)?(?:change|update|edit|adjust|enter|modify)\b[^.!?\n]{0,120}\b(?:updates?|recalculates?|adjusts?|changes?|follows?)\b`,
+  String.raw`\b(?:if|when|whenever|once)\s+you\s+(?:\w+\s+)?(?:change|update|edit|adjust|enter|modify)\b[^.!?\n]{0,120}\b(?<!\b(?:I|we)\s+(?:will|would|shall|can|could)\s+)(?<!\bI['’](?:ll|d)\s+)(?:updates?|recalculates?|adjusts?|changes?|follows?)\b`,
   String.raw`\blive\s+formulas?\b`, String.raw`\b(?:recalculates?|updates?)\s+(?:itself|automatically)\b`,
   String.raw`(?:aktualisier|berechne|rechne|änder|pass)\p{L}*\s[^.!?\n]{0,60}(?:automatisch|von\s+selbst|von\s+allein\p{L}*|neu)`, String.raw`(?:automatisch|von\s+selbst)\s+(?:\p{L}+\s+)?(?:aktualisiert|(?:neu\s+)?berechnet|angepasst)`,
 ].join('|'), 'iu');

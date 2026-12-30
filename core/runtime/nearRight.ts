@@ -40,4 +40,5 @@ Your test shows the input that was wrong. The change also reaches inputs that we
 - the two plainest ones, as people write them every day (short, small numbers, no special signs);
 - two in the other usual way of writing (German and English, with and without a space, another separator, one line instead of many);
 - two in which the sign or word that the new lines look for stands there for another reason.
+An input for which the old and the new lines cannot differ proves nothing: a day and a month that are the same number, a text with nothing in it that the new lines touch. Take ones that would come out differently if the change went too far.
 Run all six through the changed code now, in one command, and compare each with what the old lines gave. If one is worse than before, make the change narrower, add that input to the test and run it again. If none is, change nothing and give your answer as it was, with one sentence that names what you tried.`;

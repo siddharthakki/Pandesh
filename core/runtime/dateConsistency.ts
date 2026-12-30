@@ -10,8 +10,9 @@ const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 
 const MONTH_RE = '(January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\\.?';
 const WEEKDAY_RE = '(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)';
 // "Tuesday, November 11th" / "Tuesday November 11" and "Tuesday, 11 November" / "Tuesday the 11th of November"
-const WEEKDAY_MONTH_DAY = new RegExp(`\\b${WEEKDAY_RE},?\\s+${MONTH_RE}\\s+(\\d{1,2})(st|nd|rd|th)?\\b`, 'g');
-const WEEKDAY_DAY_MONTH = new RegExp(`\\b${WEEKDAY_RE},?\\s+(?:the\\s+)?(\\d{1,2})(st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH_RE}\\b`, 'g');
+// Case-insensitive like the PAIRS below and the lookups in fix(): a reply that writes "tuesday, november 11th" carries the same C2 slip.
+const WEEKDAY_MONTH_DAY = new RegExp(`\\b${WEEKDAY_RE},?\\s+${MONTH_RE}\\s+(\\d{1,2})(st|nd|rd|th)?\\b`, 'gi');
+const WEEKDAY_DAY_MONTH = new RegExp(`\\b${WEEKDAY_RE},?\\s+(?:the\\s+)?(\\d{1,2})(st|nd|rd|th)?\\s+(?:of\\s+)?${MONTH_RE}\\b`, 'gi');
 
 function monthIndex(name: string): number {
   const n = name.toLowerCase().replace('.', '');

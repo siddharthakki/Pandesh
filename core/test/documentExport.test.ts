@@ -46,6 +46,20 @@ describe('renderMarkdownToHtmlBody', () => {
   it('leaves underscores inside file names alone', () => {
     expect(renderMarkdownToHtmlBody('saved as catering_report_final.pdf')).not.toContain('<em>');
   });
+
+  it('renders a table whose separator cells have a single dash, instead of leaving the pipes as text', () => {
+    // |-|-| and |:-|:-| are valid Markdown table separator rows (one hyphen per cell is enough);
+    // the PDF must show a table, not the literal |-|-| line.
+    const single = renderMarkdownToHtmlBody('Item|Preis\n|-|-|\nSuppe|3 €\n');
+    expect(single).toContain('<table>');
+    expect(single).toContain('<th>Item</th>');
+    expect(single).toContain('<td>Suppe</td>');
+    expect(single).not.toContain('|-|-|');
+    expect(renderMarkdownToHtmlBody('Tea | coffee\n-\n')).not.toContain('<table>');
+    const aligned = renderMarkdownToHtmlBody('a|b\n|:-:|-:|\n1|2\n');
+    expect(aligned).toContain('<th style="text-align:center">a</th>');
+    expect(aligned).toContain('<td style="text-align:right">2</td>');
+  });
 });
 
 describe('resolveWorkspaceRelativeArgs (audit D10)', () => {

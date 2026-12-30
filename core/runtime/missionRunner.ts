@@ -650,7 +650,9 @@ export class MissionRunner {
         // The model server went away after the step had already changed something. The next run is this child's successor, so the replay
         // guard keeps what was done from being done again; the model is what is missing, and that is waited for. (Whether it may
         // run again at all is decided below, for every cause that is waited for.)
-        if (cause === 'side_effect_applied' && modelWasUnavailable(getAttempt(db, childId).failureReason ?? null)) cause = 'engine_down';
+        // A turn refused before its first word leaves no cause at all: the engine was silent for a moment, the item ended after 24 seconds without
+        // one wait, and a list of 37 stopped for the night (30 December 2026).
+        if ((cause === 'side_effect_applied' || cause === 'none') && modelWasUnavailable(getAttempt(db, childId).failureReason ?? null)) cause = 'engine_down';
         model = getAttemptContext(db, childId).selectedModel ?? null;
       } catch { return outcome; }
       if (model && !usedModels.includes(model)) usedModels.push(model);
@@ -665,7 +667,7 @@ export class MissionRunner {
       // (A cloud permission the person gave for this very mission holds for a picked model too.)
       const localUsedUp = picked || Boolean(this.deps.nextLocalModel) && (tried.includes('escalate_model') || !candidate);
       const cloudTarget = localUsedUp && !tried.includes('escalate_cloud') ? this.cloudTargetFor(mission, step) : null;
-      const plan = planStepRecovery(cause, { tried }, { strongerLocalModelAvailable: Boolean(candidate), cloudModelAvailable: Boolean(cloudTarget) });
+      const plan = planStepRecovery(cause, { tried }, { strongerLocalModelAvailable: Boolean(candidate), cloudModelAvailable: Boolean(cloudTarget), inList: Boolean(mission.list) });
       if (plan.kind === 'stop') {
         this.event(mission, 'mission_step_recovery_stopped', { step: step.idx, cause, reason: plan.reason, tried });
         if (tried.length) {

@@ -15,6 +15,7 @@ import { dispatchCapability } from '../domain/capabilityDispatch';
 import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import { runAgentReach } from '../runtime/agentReachTool';
 import { createResearchEvidenceRunner } from '../runtime/researchCapability';
+import { showText } from '../runtime/pageText';
 
 const OPEN = '--- BEGIN UNTRUSTED PAGE CONTENT';
 const CLOSE = '--- END UNTRUSTED PAGE CONTENT ---';
@@ -209,3 +210,31 @@ describe('the plain web tools', () => {
     expect(out.trim()).toMatch(/\.$|\d$/);
   });
 });
+
+describe('a find snippet never shows half of a character', () => {
+  // partEnd guards against cutting a surrogate pair; the find view must keep the same promise,
+  // or the model reads a broken emoji (JSON "\ude00" garbage) at the edge of the page text.
+  const halves = (s: string): number => {
+    const c = [...s].map((ch) => ch.codePointAt(0)!);
+    return c.filter((x, i) => (x >= 0xd800 && x <= 0xdbff && !(c[i + 1] >= 0xdc00 && c[i + 1] <= 0xdfff)) || (x >= 0xdc00 && x <= 0xdfff && !(c[i - 1] >= 0xd800 && c[i - 1] <= 0xdbff))).length;
+  };
+  const call = (v: { from?: number; find?: string }) => `browser_read ${JSON.stringify(v)}`;
+
+  it('ends the snippet before an emoji that the room would cut in two', () => {
+    const room = 110;
+    const text = 'A'.repeat(50) + ' NEEDLE ' + 'x'.repeat(51) + '😀 filler text after the emoji, long enough for the sentence finder yes. more words here still, ok';
+    const out = showText(text, { find: 'needle' }, room, 'the page', call);
+    expect(out.shown).toContain('NEEDLE');
+    expect(halves(out.shown), out.shown.slice(-6)).toBe(0);
+    expect(out.shown).not.toContain('😀'); // the pair is left out whole, never shown half
+  });
+
+  it('does not start the snippet on the second half of an emoji', () => {
+    const text = 'z'.repeat(94) + '😀' + 'z'.repeat(399) + 'NEEDLE ' + 'filler words after the match to give the cut something to find. ok yes';
+    const out = showText(text, { find: 'needle' }, 2000, 'the page', call);
+    expect(out.shown).toContain('NEEDLE');
+    expect(halves(out.shown), out.shown.slice(0, 6)).toBe(0);
+    expect(out.shown).not.toContain('😀');
+  });
+});
+

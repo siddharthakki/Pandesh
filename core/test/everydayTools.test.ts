@@ -43,6 +43,20 @@ describe('everyday notes', () => {
     expect(() => everyday.getNote(db, created.id)).toThrow(/not found/);
   });
 
+  it('finds a note by text that contains % or _, and does not treat them as wildcards', () => {
+    everyday.createNote(db, { body: 'Nudeln 100% Vollkorn, Rezept in projekt_x.md' });
+    everyday.createNote(db, { body: 'Milch kaufen' });
+    // The note's own text must be findable, even with % and _ inside.
+    expect(everyday.listNotes(db, { query: '100% Vollkorn' })).toHaveLength(1);
+    expect(everyday.listNotes(db, { query: 'projekt_x.md' })).toHaveLength(1);
+    // A bare wildcard is a literal character now: only the note that really
+    // contains "%" is found, not "everything".
+    const percent = everyday.listNotes(db, { query: '%' });
+    expect(percent).toHaveLength(1);
+    expect(percent[0].body).toContain('100%');
+    expect(everyday.listNotes(db, { query: 'Vollkorn' })).toHaveLength(1);
+  });
+
   it('persists across reopen of the same Core database file', () => {
     const dbPath = path.join(dir, 'core.db');
     everyday.createNote(db, { body: 'Remember that my printer uses A4' });

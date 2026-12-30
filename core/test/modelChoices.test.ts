@@ -69,7 +69,7 @@ describe('model choices', () => {
     let never = 0;
     const down = { id: 'swap', baseUrl: engine.url, listModelsOrNull: async () => { never++; return null; }, listModels: async () => [], resident: async () => [] } as unknown as EngineAdapter;
     expect(await checkModelChoice('swap#qwen-3b', deps({ engines: { swap: down } }))).toMatchObject({ selectable: false, code: 'engine_unreachable' });
-    expect(never).toBe(2);
+    expect(never).toBe(6); // asked twice, and twice again after each of two short pauses
   });
 
   it('an Ollama model is refused only on positive evidence (its list can lag a fresh pull)', async () => {

@@ -145,7 +145,7 @@ export function evaluateFormula(formula: string, value: (row: number, col: numbe
       i += fn[0].length;
       const name = fn[1].toUpperCase();
       const xs = args();
-      if (name === 'ROUND') { if (xs.length !== 2) fail(); const k = 10 ** xs[1]; return Math.round(xs[0] * k) / k; }
+      if (name === 'ROUND') { if (xs.length !== 2) fail(); const k = 10 ** xs[1]; const scaled = xs[0] * k; return (scaled < 0 ? -Math.round(-scaled) : Math.round(scaled)) / k; } // Excel rounds halves away from zero; Math.round rounds toward +∞.
       if (!FUNCS[name]) fail();
       return FUNCS[name](xs);
     }

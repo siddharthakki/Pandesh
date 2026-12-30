@@ -33,6 +33,13 @@ describe('trigger matching', () => {
     expect(requestTriggers('weekly report for X', 'what is a report')).toBe(false);
     expect(requestTriggers('report', 'report')).toBe(false); // one common word is not a trigger
   });
+  it('treats a bracketed placeholder, even one with spaces inside, as the variable part', () => {
+    // PLACEHOLDER explicitly allows {…}, <…> and […}; a trigger written that way must still fire later.
+    expect(triggerShape('weekly report for {client name}')).toEqual({ fixed: ['weekly', 'report', 'for'], variable: true });
+    expect(requestTriggers('weekly report for {client name}', 'weekly report for acme corp')).toBe(true);
+    expect(triggerShape('standup notes for <the file>')).toEqual({ fixed: ['standup', 'notes', 'for'], variable: true });
+    expect(requestTriggers('standup notes for <the file>', 'standup notes for monday')).toBe(true);
+  });
 });
 
 describe('taughtRoutinesFact', () => {

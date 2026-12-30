@@ -16,7 +16,10 @@ const words = (s: string): string[] => s.toLowerCase().replace(/[{}<>\[\]"'`]/g,
 /** The fixed words of a trigger phrase and whether it has a variable part. */
 export function triggerShape(subject: string): { fixed: string[]; variable: boolean } {
   const raw = subject.replace(/^(?:when i say|if i say|whenever i say|on)\s+/i, '').trim();
-  const parts = raw.split(/\s+/).filter(Boolean);
+  // PLACEHOLDER allows {...}, <...> and [...] with spaces inside ("weekly report for {client name}"); mask such a span
+  // before splitting so its words do not become fixed words that no later request can contain.
+  const masked = raw.replace(/\{[^}]*\}|<[^>]*>|\[[^\]]*\]/g, ' x ');
+  const parts = masked.split(/\s+/).filter(Boolean);
   const fixed: string[] = [];
   let variable = false;
   for (const p of parts) {

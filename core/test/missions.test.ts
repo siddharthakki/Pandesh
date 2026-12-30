@@ -750,6 +750,15 @@ describe('mission failure ladder (missionRecovery.ts)', () => {
     expect(executor.started).toHaveLength(5); // step 1 once, step 2 four times
     expect(events(m.id, 'mission_step_recovery').map((e) => e.rung)).toEqual(['wait_retry', 'wait_retry', 'wait_retry']);
   });
+  it('a turn that the silent engine refused before its first word is waited for as well', async () => {
+    const m = mission([{ agentId: 'operations' }]);
+    let calls = 0;
+    const { r, executor } = runner(({ agentId }) => ((calls += 1) === 1 ? { status: 'failed', failureReason: 'llama-swap#q cannot run this turn: the local engine "llama-swap" is not answering' } : ok(agentId)), { recoveryWaitMs: 1 });
+    r.start(m.id);
+    expect((await settle(r, m.id)).status).toBe('completed');
+    expect(executor.started).toHaveLength(2);
+    expect(events(m.id, 'mission_step_recovery')).toMatchObject([{ cause: 'engine_down', rung: 'wait_retry' }]);
+  });
   it('a model that never comes back ends the mission with that reason; a step it left after a write is waited for as well', async () => {
     const m = mission([{ agentId: 'operations' }]);
     const { r, executor } = runner(() => ({ status: 'failed', failureReason: GONE, tools: [{ name: 'write_file' }] }), { recoveryWaitMs: 1, isMutatingTool: (n) => n === 'write_file' });

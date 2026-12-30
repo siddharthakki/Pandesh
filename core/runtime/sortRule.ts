@@ -116,7 +116,7 @@ export function plainSortOf(request: string | null | undefined): PlainSort | nul
   const [only] = sources;
 
   const counts = new Set<number>();
-  text = text.replace(/(?<![\p{L}\p{N}.])(\d{1,5}|\p{L}+)\s+(?=(?:files?|dateien)\b)/giu, (whole, n: string) => {
+  text = text.replace(/(?<![\p{L}\p{N}.])(\d{1,5}|\p{L}+)\s+(?=(?:files?|datei(?:en)?)\b)/giu, (whole, n: string) => {
     const value = /^\d/.test(n) ? Number(n) : NUMBERS[n.toLowerCase()];
     if (value === undefined) return whole; counts.add(value); return ' ';
   });
