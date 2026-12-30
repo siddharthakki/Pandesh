@@ -7,6 +7,7 @@
  * gives the folder back. Every command has a time limit, so every wait ends. Whoever waited too long, or was stopped while waiting, does not start at all:
  * the caller is told so and can try again later. Kept in memory: after a crash nothing is held.
  */
+import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 interface Holder { who: string; dir: string; done: Promise<void> }
@@ -14,7 +15,8 @@ const holders = new Set<Holder>();
 /** Longer than this nobody waits; the command is then not run. */
 export const folderTurnLimits = { longestWaitMs: 10 * 60_000 };
 
-const plain = (dir: string): string => { const p = path.resolve(dir).replace(/[\\/]+$/, ''); return process.platform === 'win32' ? p.toLowerCase() : p; };
+/** One folder has several names on Windows (RUNNER~1, a link, a drive letter that stands for a folder): the lock goes by the one Windows itself gives. */
+const plain = (dir: string): string => { let p = path.resolve(dir); try { p = fs.realpathSync.native(p); } catch { /* not there (yet): as it is written */ } p = p.replace(/[\\/]+$/, ''); return process.platform === 'win32' ? p.toLowerCase() : p; };
 const touch = (a: string, b: string): boolean => a === b || a.startsWith(b + path.sep) || b.startsWith(a + path.sep);
 
 export type FolderTurn<T> = { ran: true; result: T; waitedMs: number } | { ran: false; why: 'busy' | 'stopped'; waitedMs: number };

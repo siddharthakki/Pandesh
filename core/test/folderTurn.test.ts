@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { folderBusyText, inFolderTurn } from '../runtime/folderTurn';
 
@@ -15,6 +17,10 @@ describe('commands of two jobs in one folder', () => {
     const r = await together([['list', dir], ['chat', dir], ['other', path.join(dir, 'beds')], ['list2', dir]]);
     expect(r.met).toEqual([]); expect(r.done.map((d) => d.ran && d.result)).toEqual([0, 1, 2, 3]);
     expect(r.done[0]!.waitedMs).toBe(0); expect(r.done[1]!.waitedMs).toBeGreaterThan(10);
+  });
+  it('take turns in one folder that is called by two names', async () => {
+    const at = fs.mkdtempSync(path.join(os.tmpdir(), 'turn-')); const real = path.join(at, 'garden'); const link = path.join(at, 'link'); fs.mkdirSync(real); fs.symlinkSync(real, link, 'junction');
+    try { expect((await together([['list', real], ['chat', link]])).met).toEqual([]); } finally { fs.unlinkSync(link); fs.rmSync(at, { recursive: true, force: true }); }
   });
   it('run side by side in other folders, with a name that only begins the same, and within one job', async () => {
     expect((await together([['list', dir], ['chat', `${dir}-new`]])).met).toEqual(['0+1']);
