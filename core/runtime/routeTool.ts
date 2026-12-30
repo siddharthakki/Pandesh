@@ -77,7 +77,8 @@ export function routeTool(deps: RouteDeps = {}) {
     execute: async (_id: string, args: { from?: unknown; to?: unknown; by?: unknown }, signal?: AbortSignal) => {
       const from = oneLine(args?.from).slice(0, 200); const to = oneLine(args?.to).slice(0, 200);
       const by: RouteBy = args?.by === 'bike' || args?.by === 'car' ? args.by : 'walk';
-      if (from.length < 3 || to.length < 3 || /^(?:here|my (?:current )?(?:location|position)|current location|hier)$/i.test(from)) return say('NOT DONE: name both places, each with its street or town. Pandesh does not know where the user stands right now: ask, or take the place of their last calendar event. Without a start, give the link: https://www.google.com/maps/dir/?api=1&destination=<place>', true);
+      const PLACEHOLDER = /^(?:here|my (?:current )?(?:location|position)|current location|hier)$/i;
+      if (from.length < 3 || to.length < 3 || PLACEHOLDER.test(from) || PLACEHOLDER.test(to)) return say('NOT DONE: name both places, each with its street or town. Pandesh does not know where the user stands right now: ask, or take the place of their last calendar event. Without a start, give the link: https://www.google.com/maps/dir/?api=1&destination=<place>', true);
       const link = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(from)}&destination=${encodeURIComponent(to)}&travelmode=${GOOGLE[by]}`;
       const failed = (why: string) => say(`NOT DONE: ${why}. Say that the time of the way is not known, and give this link, which shows it: ${link}`, true);
       try {

@@ -53,8 +53,9 @@ export function withLiveFigures(rows: readonly (readonly CellInput[])[]): CellIn
  */
 export function pulledIntoColumns(rows: readonly (readonly CellInput[])[]): CellInput[][] {
   const out = rows.map((r) => [...r]);
-  const width = out[0]?.length ?? 0; const empty = (v: CellInput | undefined): boolean => v === undefined || v === null || v === '';
-  if (width < 2 || width > 60 || out[0].some(empty)) return out;
+  const header = out.find((r) => r.length >= 2); // a title row above the table is no column layout
+  const width = header?.length ?? 0; const empty = (v: CellInput | undefined): boolean => v === undefined || v === null || v === '';
+  if (!header || width < 2 || width > 60 || header.some(empty)) return out;
   const read = new Set(out.flatMap((r) => r.flatMap((v) => (v && typeof v === 'object' ? [...v.formula.replace(/"[^"]*"/g, '').matchAll(/(?<![\w!'.:$])\$?([A-Z]{1,3})\$?(\d{1,7})(?![\w(!:])/gi)].map((m) => `${m[1].toUpperCase()}${m[2]}`) : []))));
   out.forEach((r, y) => {
     const over = r.length - width; const last = r[r.length - 1];

@@ -154,7 +154,7 @@ function orders(message: string, is: (name: string) => 'yes' | 'perhaps' | 'no')
   let answer: 'perhaps' | 'no' = 'no';
   for (const s of sentencesOf(message)) {
     // What a limit says is no order.
-    let text = s.marked; for (const [, , re] of RULES) text = text.replace(re, ' … ');
+    let text = s.marked; for (const [, , re] of RULES) text = text.replace(new RegExp(re.source, re.flags + 'g'), ' … ');
     if (ALL_FREE.test(text)) return 'yes';
     for (const re of [DIRECT, INTO, MAY]) for (const m of text.matchAll(re)) { const hit = picked(s, m.groups!.files).map(is); if (hit.includes('yes')) return 'yes'; if (hit.includes('perhaps')) answer = 'perhaps'; }
     if (MAYBE_FREE.test(text) || (ANY_ORDER.test(text) && picked(s, text).some((n) => is(n) !== 'no'))) answer = 'perhaps';

@@ -277,6 +277,7 @@ import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
 import { lostInRewrite, lostInRewriteText, oldExpectationsGone, oldExpectationsText, rewordedInRewrite, rewordedText } from './lostInRewrite';
 import { JUDGED_COMMAND, withoutOwnDeletes, writesNewFiles } from '../domain/plainCommand';
+import { madeByOwnCommand } from './ownTrialFiles';
 import { missionForAttempt, getMission, personSeenSince } from '../domain/missions';
 import { cardWaitMs } from './missionList';
 import { nearRightMessage, repairsMade } from './nearRight';
@@ -2897,7 +2898,7 @@ export class PiAgentEngine implements EngineAdapter {
     const commandSummary = (command: string, folder: string, trial = false) => {
       const destructive = destructiveCommandReason(command); const risk = destructive ?? 'runs code in this workspace (tests, scripts or programs)';
       // What it deletes of its own making needs nobody in an Auto folder; a card, where one is due, still names it.
-      const judged = destructive ? withoutOwnDeletes(command, folder, (file) => folderLedger.createdThisTurn(file)) : command;
+      const judged = destructive ? withoutOwnDeletes(command, folder, (file) => folderLedger.createdThisTurn(file) || madeByOwnCommand(db, attemptId, folder, file)) : command;
       return {
         toolName: 'run_checks', command, workingDirectory: folder, risk, ...(judged !== command ? { [JUDGED_COMMAND]: judged } : {}),
         ...(destructive && runChecksAlwaysAsks(judged, frozenPermissionFor(db, [attemptId]).confinedRunner === true) ? { alwaysAsk: true } : {}),

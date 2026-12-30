@@ -113,6 +113,49 @@ describe('Weather governed capability', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
+  it('labels the evening line with the hour the values are actually for, not always 18:00', async () => {
+    // The evening lookup accepts the 18:00 or the 20:00 slot; when the provider's series has no 18:00 the 20:00
+    // value was labelled "18:00 local", so the person read a 20:00 temperature as an 18:00 one.
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('geocoding-api')) return new Response(JSON.stringify({ results: [{ name: 'Ulm', country: 'Germany', latitude: 48.4, longitude: 9.98 }] }), { status: 200 });
+      return new Response(JSON.stringify({
+        current: { time: '2026-12-08T18:00', temperature_2m: 1, weather_code: 0 },
+        current_units: { temperature_2m: '°C', wind_speed_10m: 'km/h' },
+        hourly: { time: ['2026-12-08T00:00', '2026-12-09T20:00'], temperature_2m: [0, 4.5] },
+      }), { status: 200 });
+    });
+    const adapter = createWeatherCapabilityAdapter({ fetchImpl: fetchImpl as typeof fetch });
+    const result = await adapter.run({ name: 'get_weather', arguments: { location: 'Ulm' } }, { cwd: process.cwd() });
+    expect(result.status).toBe('succeeded');
+    expect(result.output).toContain('tomorrow evening (2026-12-09 20:00 local)');
+  });
+
+  it('does not treat a place with no country as matching a requested country', async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.includes('geocoding-api')) return new Response(JSON.stringify({ results: [{ name: 'Springfield', latitude: 39.78, longitude: -89.65 }] }), { status: 200 });
+      return new Response(JSON.stringify({ current: { temperature_2m: 10 }, current_units: {} }), { status: 200 });
+    });
+    const adapter = createWeatherCapabilityAdapter({ fetchImpl: fetchImpl as typeof fetch });
+    const result = await adapter.run({ name: 'get_weather', arguments: { location: 'Springfield in France' } }, { cwd: process.cwd() });
+    expect(result.status).toBe('failed');
+    expect(result.resultCategory).toBe('weather_location_not_found');
+    expect(fetchImpl.mock.calls.some(([u]) => String(u).includes('/v1/forecast'))).toBe(false);
+  });
+
+  it('looks the name up once, not twice, when the first results hold no place in the requested country', async () => {
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      const name = new URL(String(input)).searchParams.get('name') ?? '';
+      return new Response(JSON.stringify({ results: name === 'Zaragoza' ? [{ name: 'Zaragoza', country: 'Spain', latitude: 41.65, longitude: -0.88 }] : [] }), { status: 200 });
+    });
+    const adapter = createWeatherCapabilityAdapter({ fetchImpl: fetchImpl as typeof fetch });
+    const result = await adapter.run({ name: 'get_weather', arguments: { location: 'Zaragoza in France' } }, { cwd: process.cwd() });
+    expect(result.status).toBe('failed');
+    const zaragoza = fetchImpl.mock.calls.filter(([u]) => new URL(String(u)).searchParams.get('name') === 'Zaragoza');
+    expect(zaragoza).toHaveLength(1);
+  });
+
   it('surfaces a provider HTTP failure without throwing', async () => {
     const fetchImpl = vi.fn(async () => new Response('', { status: 503 }));
     const adapter = createWeatherCapabilityAdapter({ fetchImpl: fetchImpl as typeof fetch });

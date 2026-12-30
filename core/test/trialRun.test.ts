@@ -79,6 +79,15 @@ describe('what is said', () => {
     const own = Object.entries(outs).filter(([c]) => c !== 'node boats.mjs show data/a.json').map(([c, o]) => ran(c, `Check passed with output:\n${o}`));
     expect(await tryAsked({ requestText: text, root, calls: [change, ...own], run: async () => null })).toMatchObject({ kind: 'same', command: both[0].command });
   });
+  it('an option written with =value keeps it in the sibling commands', async () => {
+    const files = { 'boats.mjs': "const c = process.argv[2]; if (c === 'list') {} else if (c === 'show') {}" };
+    const text = 'Can you make the list and show give knots when I put --unit=knots at the end, like: node boats.mjs show data/a.json --unit=knots?';
+    expect(askedCommand(text, folder(files))?.option).toBe('--unit');
+    expect(siblingCommands(askedCommand(text, root)!, text, root)).toEqual([{ command: 'node boats.mjs list --unit=knots', without: 'node boats.mjs list' }]);
+    // The sibling is really tried with the option, so a different output is not claimed "same".
+    const outs: Record<string, string> = { 'node boats.mjs show data/a.json --unit=knots': '5 kn', 'node boats.mjs show data/a.json': '9', 'node boats.mjs list --unit=knots': 'A 5 kn', 'node boats.mjs list': 'A 9' };
+    expect(await tryAsked({ requestText: text, root, calls: [change], run: async (c) => ok(outs[c]) })).toBeNull();
+  });
   it('without a change of code nothing is tried', async () => expect(await go({}, [])).toEqual({ kind: null, started: [] }));
 });
 

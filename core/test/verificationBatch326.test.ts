@@ -335,6 +335,7 @@ describe('V3 mission_manage scoping (audit C2)', () => {
     const mine = make(here, 'failed');
     expect(text(await manage.execute('t', { action: 'continue' }))).toMatch(/MISSION CONTINUED/);
     expect(started).toEqual([mine.id]);
+    await new Promise((r) => setTimeout(r, 5)); appendMessage(db, here.conversationId, { role: 'user', content: 'stop it', actor: 'test' }); // the model stops nothing it started in the same answer
     expect(text(await manage.execute('t', { action: 'cancel' }))).toMatch(/CANCEL REQUESTED/);
     expect(cancelled).toEqual([mine.id]);
   });

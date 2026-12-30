@@ -78,7 +78,8 @@ export function siblingCommands(asked: AskedCommand, request: string, root: stri
   // "but the list stays in euros": then the same output is right.
   if (/\b(?:not|except|only|stays?|remains?|unchanged|as before|without)\b|(?<!\p{L})(?:nicht|außer|nur|bleib\p{L}*|wie bisher|ohne)(?!\p{L})/iu.test(sentence.replace(asked.command, ''))) return [];
   const named = [...new Set(sentence.match(/[\p{L}\d_-]+/gu) ?? [])].map((w) => w.toLowerCase()).filter((w) => w !== own && known.has(w));
-  const option = words.slice(words.lastIndexOf(asked.option) < 0 ? words.length : words.lastIndexOf(asked.option));
+  const optAt = words.map((w) => w === asked.option || w.startsWith(`${asked.option}=`)).lastIndexOf(true);
+  const option = words.slice(optAt < 0 ? words.length : optAt);
   return named.slice(0, 2).map((w) => { const base = [...words.slice(0, at), w]; return { command: [...base, ...option].join(' '), without: base.join(' ') }; });
 }
 

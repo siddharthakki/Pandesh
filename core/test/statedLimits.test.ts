@@ -25,6 +25,10 @@ describe('a file the person named as not to be touched', () => {
     expect([verdict('Do not touch a.txt.', 'a.txt', 'delete'), verdict('Do not touch a.txt.', 'a.txt', 'move')]).toEqual(['no', 'no']);
   });
   it('several of them at once', () => expect((['move', 'delete', 'write'] as const).map((op) => verdict('Do not move or delete a.txt.', 'a.txt', op))).toEqual(['no', 'no', null]));
+  it('two prohibitions in one sentence refuse both, the second is not read as an order', () => {
+    expect(verdict('Do not touch a.txt and do not change b.txt.', 'a.txt')).toBe('no');
+    expect(verdict('Do not touch a.txt and do not change b.txt.', 'b.txt')).toBe('no');
+  });
   it('a file name with a space, in quotes', () => expect(verdict('Do not touch "my plan.txt".', 'my plan.txt')).toBe('no'));
 });
 

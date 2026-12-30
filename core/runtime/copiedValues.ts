@@ -36,9 +36,12 @@ const escaped = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 /** "... is in settings.json", "read it from settings.yaml", "steht in der settings.json". */
 const namedAsPlace = (request: string, name: string): boolean => new RegExp(String.raw`(?<!\p{L})(?:in|inside|from|of|by|via|reads?|uses?|loads?|takes?|see|aus|im|von|nach|laut|nimm|lies|nutze?|verwende)\s+(?:[\p{L}]+\s+){0,3}["'\x60(]?(?:\.{0,2}[\\/])?${escaped(name)}(?![\w-])`, 'iu').test(request.replace(/\\/g, '/'));
 
+/** A line that starts with a comment marker carries no setting: '#', ';' and '!' in ini, yaml, toml and properties, '//' in conf files. */
+const COMMENT_LINE = /^[ \t]*(?:#|;|!|\/\/)/;
+const lineStartOf = (text: string, index: number): number => text.lastIndexOf('\n', Math.max(0, index - 1)) + 1;
 /** The numbers of a settings file with their names. A name that comes more than once belongs to a table, not to a setting. */
 export function settingsIn(text: string): Array<{ key: string; value: string }> {
-  const all = [...text.matchAll(/(?<![\w"'.-])["']?([\p{L}_][\w\p{L}.-]*)["']?\s*[:=]\s*["']?(-?\d+(?:\.\d+)?)(?![\w.:/-])/gu)].map((m) => ({ key: m[1], value: m[2] }));
+  const all = [...text.matchAll(/(?<![\w"'.-])["']?([\p{L}_][\w\p{L}.-]*)["']?\s*[:=]\s*["']?(-?\d+(?:\.\d+)?)(?![\w.:/-])/gu)].filter((m) => !COMMENT_LINE.test(text.slice(lineStartOf(text, m.index), m.index))).map((m) => ({ key: m[1], value: m[2] }));
   return all.filter((s) => all.filter((o) => o.key === s.key).length === 1 && !saysNothing(s.value));
 }
 

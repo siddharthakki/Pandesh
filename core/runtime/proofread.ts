@@ -59,7 +59,8 @@ export async function proofread(deps: AnswerCheckDeps, text: string): Promise<{ 
   let slips: Array<{ wrong: string; right: string }>;
   try { slips = (JSON.parse(await ask(FIND, clean, { maxTokens: 500, format: SLIPS }) ?? '') as { slips: typeof slips }).slips.slice(0, MAX_SLIPS); } catch { return same; }
   const now = { ...same, found: twins + slips.length };
-  for (const { wrong, right } of slips) {
+  for (const slip of slips) {
+    const { wrong, right } = (slip ?? {}) as { wrong?: unknown; right?: unknown };
     if (typeof wrong !== 'string' || typeof right !== 'string' || !plausible(now.text, wrong, right)) continue;
     const at = now.text.indexOf(wrong);
     const [from, to] = sentenceAround(now.text, at, at + wrong.length);

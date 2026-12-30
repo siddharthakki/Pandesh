@@ -200,6 +200,11 @@ function matchesCountry(result: GeocodePlace, exp: string): boolean {
   if ((normExp === 'uk' || normExp === 'united kingdom') && (cCode === 'gb' || cName.includes('united kingdom'))) return true;
   if (normExp === 'france' && (cCode === 'fr' || cName === 'france')) return true;
   if (normExp === 'india' && (cCode === 'in' || cName === 'bharat')) return true;
+  if (!normExp) return true; // an empty expected country filters nothing, as before
+  if (!cName) { // a place without the name of its country: its code says it, or nothing does
+    let byCode = ''; try { byCode = cCode ? (new Intl.DisplayNames(['en'], { type: 'region' }).of(cCode.toUpperCase()) ?? '').toLowerCase() : ''; } catch { /* no such code */ }
+    return byCode !== '' && (byCode.includes(normExp) || normExp.includes(byCode));
+  }
   return cName.includes(normExp) || normExp.includes(cName);
 }
 
@@ -244,14 +249,7 @@ export function createWeatherCapabilityAdapter(options: WeatherCapabilityOptions
       ) as GeocodeResult;
       let candidates = geocode.results ?? [];
 
-      if (expectedCountry && (!candidates.some((c) => matchesCountry(c, expectedCountry!)))) {
-        const cityGeocode = await json(
-          `https://geocoding-api.open-meteo.com/v1/search?count=10&name=${encodeURIComponent(cityName)}`,
-        ) as GeocodeResult;
-        if (cityGeocode.results?.length) {
-          candidates = cityGeocode.results;
-        }
-      }
+      // No second lookup here: it fetched the very same URL as the one above, so its results could never differ.
 
       const matchedCandidates = expectedCountry
         ? candidates.filter((c) => matchesCountry(c, expectedCountry!))
@@ -326,7 +324,8 @@ export function createWeatherCapabilityAdapter(options: WeatherCapabilityOptions
           const tEve = forecast.hourly.temperature_2m[eveningIdx];
           const cEve = forecast.hourly.weather_code?.[eveningIdx];
           const lEve = cEve != null ? WEATHER_CODE_LABELS[cEve] ?? 'clear' : 'clear';
-          summaryParts.push(`tomorrow evening (${tomorrowIso} 18:00 local): ${lEve}, ${tEve}${tempUnit}`);
+          const eveHour = forecast.hourly.time[eveningIdx].slice(11, 16); // the slot actually matched (18:00 or 20:00)
+          summaryParts.push(`tomorrow evening (${tomorrowIso} ${eveHour} local): ${lEve}, ${tEve}${tempUnit}`);
         } else if (forecast.daily?.temperature_2m_max?.[1] != null) {
           const dMax = forecast.daily.temperature_2m_max[1];
           const dMin = forecast.daily.temperature_2m_min?.[1];

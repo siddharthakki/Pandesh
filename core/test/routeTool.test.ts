@@ -53,4 +53,12 @@ describe('get_route', () => {
     for (const name of ['City of London', 'Kansas City', 'Centre Pompidou, Paris', 'Arndale Centre']) expect(waysToWrite(name)).toEqual([name]);
     const p = (name: string, lat: number) => ({ name, lat, lon: 0, weight: 0 }); expect(nearestPair([p('a', 0)], [p('a', 0)])).toBeNull();
   });
+  it('a placeholder end point is refused like a placeholder start, and the map is not asked for it', async () => {
+    const n = net(); const before = n.asked.length;
+    for (const to of ['here', 'Hier', 'my current location', 'my position']) {
+      const r = await n.run({ from: 'Star Tower, Harbour', to });
+      expect(r.isError).toBe(true); expect(r.text).toMatch(/does not know where the user stands/); expect(r.text).toMatch(/name both places/);
+    }
+    expect(n.asked).toHaveLength(before);
+  });
 });

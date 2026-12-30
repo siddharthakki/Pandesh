@@ -45,6 +45,15 @@ describe.runIf(process.platform === 'win32')('a delete of what the job made', ()
       `npx tsc > out.txt 2>&1 & powershell -NoProfile -Command "(Select-String -Path out.txt -Pattern 'error TS').Count" & del out.txt`]) expect(asks(c), c).toBeNull();
     fs.rmSync(at('.tmp/probe.mjs')); expect(asks('rmdir .tmp 2>nul & echo DONE')).toBeNull();
   });
+  it('nor does tidying up its trial files in the ways a job really wrote it (30 December 2026)', () => {
+    for (const f of ['.tmp/probe-out.txt', '.tmp/probe2.txt', 'compare.ps1']) fs.writeFileSync(at(f), 'x'); const mine = (f: string) => /probe|compare/.test(f);
+    const judge = (command: string) => { const judged = withoutOwnDeletes(command, dir, mine); return folderAutoEscalation({ command, ...(judged !== command ? { [JUDGED_COMMAND]: judged } : {}) }, dir); };
+    for (const c of ['del .tmp\\probe.mjs .tmp\\probe-out.txt && dir /b .tmp\\pro* 2>nul & echo CLEANUP-DONE', 'del /q .tmp\\probe.mjs 2>nul & del /q .tmp\\probe*.txt 2>nul & echo CLEANED', 'del /q .tmp\\probe.mjs 2>nul & if exist .tmp\\probe.mjs (echo STILL_THERE) else (echo REMOVED)',
+      'powershell -NoProfile -Command "Remove-Item .tmp\\probe.mjs, compare.ps1, .tmp\\probe2.txt -Force; Get-ChildItem data\\*.csv | Select-Object Name, Length"', 'powershell -NoProfile -Command "Remove-Item compare.ps1"']) expect(judge(c), c).toBeNull();
+    fs.writeFileSync(at('.tmp/problem.txt'), 'mine');
+    for (const c of ['del .tmp\\pro*.txt', 'del .tmp\\*.txt', 'del *\\probe2.txt', 'powershell -NoProfile -Command "Remove-Item compare.ps1, data\\bank.csv"', 'powershell -NoProfile -Command "Remove-Item compare.ps1 -Recurse"', 'powershell -NoProfile -Command "Remove-Item compare.ps1; iex $x"', 'powershell -NoProfile -Command "Remove-Item .tmp\\pro*.txt"', 'del compare.ps1 & git reset']) expect(judge(c), c).not.toBeNull();
+    expect(ps(`Select-String -Path 'a.ts' -Pattern 'export function (one|two)' | ForEach-Object { \\"$($_.LineNumber): $($_.Line.Trim())\\" }`)).toBeNull(); expect(ps(`Get-ChildItem | ForEach-Object { \\"$($_.Delete())\\" }`)).not.toBeNull();
+  });
   it('asks for everything else', () => {
     for (const c of ['del data\\bank.csv', 'del .tmp\\probe.mjs data\\bank.csv', 'del .tmp\\*', 'del .tmp', 'rmdir /s /q .tmp', 'rmdir /s /q data', 'del ..\\x.txt', 'del C:\\x.txt', 'del %TEMP%\\x.json', 'cd data && del bank.csv', 'cd .. && del nothing.txt',
       'del /s bank.csv', 'dir /b | del .tmp\\probe.mjs', 'del .tmp\\probe.mjs & git reset', 'del .tmp\\probe.mjs & del data\\bank.csv', 'for %f in (*) do del %f', 'rm -rf data']) expect(asks(c), c).not.toBeNull();
