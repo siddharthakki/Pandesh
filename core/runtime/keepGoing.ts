@@ -37,6 +37,8 @@ import { listEntriesForAttempt } from '../domain/toolJournal';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { heldAndLocal } from './heldCommand';
 import { argsHash } from './replayGuard';
+import { changedInputs } from './changedInputs';
+import { snapshotFiles } from './delegationVerification';
 import { READ_TOOLS } from './readTools';
 import { isConsequentialTool, REFUSED_PATTERN } from './turnOutcome';
 import { getTurnReceipt, provenByCheck } from './turnReceipt';
@@ -597,6 +599,8 @@ export function repeatedCommandRefusal(db: CoreDatabase, attemptId: string, args
   const changed = chain.flatMap((id) => listEntriesForAttempt(db, id)).some((e) => e.status === 'succeeded' && e.endedAt > since && isConsequentialTool(e.toolName)
     && e.refs.some((r) => (r.role === 'created' || r.role === 'modified') && (named.has(r.id.toLowerCase().split(/[\\/]/).pop()!) || COMMAND_INPUT.test(r.id))));
   if (changed) return null;
+  // The person corrected a letter while the job stood still: the script that adds the letters up has something new to read.
+  if (changedInputs(db, chain, { root, folder: root ? snapshotFiles(root).keys() : [] }).length) return null;
   return { kind: 'done', reason: `ALREADY DONE: an earlier round of this job ran exactly this command (finished ${since}) and nothing it depends on has changed since, so it was NOT run again. Go on with what is still missing.` };
 }
 

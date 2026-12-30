@@ -8895,7 +8895,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           invocationMap.set(callId, invRec.id);
         }
         // Taken before the read: a change during it makes the digest old, and the file is read once more before it is overwritten.
-        if (toolName === 'read_file' && predecessorChain(db, attemptId).length) callFileShas.set(callId, shasForRead(args ?? {}, selectedWorkspace ?? null));
+        // Kept for a first round too: whoever goes on with the job after a break can then tell which of its sources changed (changedInputs.ts).
+        if (toolName === 'read_file') callFileShas.set(callId, shasForRead(args ?? {}, selectedWorkspace ?? null));
 
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_call', {
           toolName,

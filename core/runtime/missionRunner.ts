@@ -57,7 +57,7 @@ import { holdAwaitedApproval } from './cancellationRecovery';
 import { leadModelPicked, modelsLine } from './missionModels';
 import { proofOfSteps } from '../shared/receiptView';
 import { collectHandover } from './jobHandover';
-import { checkedIn, closeItem, NOTHING_COMPARED, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { itemsToRedo, checkedIn, closeItem, NOTHING_COMPARED, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
@@ -343,6 +343,7 @@ export class MissionRunner {
     show();
     stopReason = this.lookBeforeGoingOn(missionId);
     paused = stopReason !== null;
+    let lookedBefore: string | null = null; // the item before which the sources of the finished ones were last looked at
     while (!stopReason) {
       if (this.shuttingDown) return;
       let m = getMission(db, missionId);
@@ -352,6 +353,15 @@ export class MissionRunner {
       if (stopReason) { paused = isPause(openRun.at(-1)); break; }
       const repeat = this.askAboutUnknown(m);
       if (repeat === 'reopened') continue;
+      const before = m.steps.find((s) => s.status === 'pending')?.id ?? 'the end';
+      const redo = m.list?.pauseRequested || before === lookedBefore ? {} : itemsToRedo(db, m);
+      lookedBefore = before;
+      if (Object.keys(redo).length) {
+        db.transaction(() => { updateList(db, m.id, { redone: { ...m.list?.redone, ...redo } }); reopenItems(db, Object.keys(redo)); });
+        this.event(m, 'mission_items_again', { steps: m.steps.filter((s) => redo[s.id]).map((s) => s.idx), why: 'what they were made from was changed by somebody else' });
+        show();
+        continue;
+      }
       const next = m.steps.find((s) => s.status === 'pending');
       if (!next) {
         const again = this.worthAnotherTry(m);

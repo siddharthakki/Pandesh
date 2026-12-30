@@ -22,6 +22,7 @@ import { applyPlanUpdate, type PlanItem } from './turnPlan';
 import { PLAN_RECORD_TOOL_NAMES } from './bookkeepingTools';
 import { isWorkspaceReadCommand } from '../domain/permissionModes';
 import { snapshotFiles } from './delegationVerification';
+import { changedInputs, inputsInWords, WORK_IT_IN, type ChangedInput } from './changedInputs';
 import { goesOnAsServer, saysServerRuns } from './longCommand';
 import { IN_PARTS, mapLines, outlineOf } from './codeOutline';
 import { isProgramFile } from './folderCompleteness';
@@ -53,6 +54,8 @@ export interface HandoverFacts {
   toolCalls: number;
   startedAt: string;
   files: HandoverFile[];
+  /** What the job read and somebody else changed since, and what came into its folder after its last call. */
+  inputsChanged?: ChangedInput[];
   /** What stands in the work folder since the job began and no file tool wrote: a program of the job made it. By folder, with how many. */
   byCommands: string[];
   /** Checks and commands that ended without an error the last time they ran. */
@@ -376,6 +379,7 @@ export function collectHandover(db: CoreDatabase, attemptId: string): HandoverFa
     toolCalls,
     startedAt: first.createdAt,
     files: [...files.values()],
+    inputsChanged: changedInputs(db, chain, { root: folder, folder: folder ? snapshotFiles(folder).keys() : [] }),
     byCommands: folder && [...checks.values()].some((c) => c.passed) ? madeByCommands(folder, Date.parse(first.createdAt), [...files.values()].map((f) => f.path)) : [],
     checksPassed: [...checks.values()].filter((c) => c.passed).map((c) => (c.at < lastWrite ? `${c.what} (files were written after it: run it again before relying on it)` : c.what)),
     checksFailing: [...checks.values()].filter((c) => !c.passed && !c.old).map((c) => ({ what: c.what, why: c.why })),
@@ -461,6 +465,7 @@ export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions)
   lines.push(`GOAL, in the person's own words:\n${one(f.goal, 1_200)}`);
   if (f.changes.length) lines.push(clampTo(changesForModel(f.changes), 2_000));
   if (f.decisions.length) lines.push(`DECISIONS AND LIMITS OF THE PERSON:\n- ${decisionLines(f.decisions).join('\n- ')}\n- Every permission is as before: nothing wider. What needed a card still needs its card.`);
+  if (f.inputsChanged?.length) lines.push(`CHANGED BY SOMEBODY ELSE SINCE THIS JOB USED IT (Core compared the files with what the job read): ${inputsInWords(f.inputsChanged, f.folder)}.\n${WORK_IT_IN}`);
   const proven = provenLines(f, 30);
   lines.push(proven.length ? `DONE AND PROVEN (do not do it again):\n${proven.join('\n')}` : 'DONE AND PROVEN: nothing yet. No file was written and no check passed.');
   if (f.byCommands.length) lines.push(`ALSO NEW IN THE FOLDER, made by programs of this job (not checked): ${few(f.byCommands, 20)}`);
@@ -488,6 +493,7 @@ export function renderHandover(f: HandoverFacts, options: HandoverRenderOptions)
  */
 export function renderFreshLook(f: HandoverFacts): string {
   const files = f.files.filter((x) => x.onDisk);
+  const moved = f.inputsChanged?.length ? `\n\nCHANGED BY SOMEBODY ELSE SINCE IT WAS USED: ${inputsInWords(f.inputsChanged, f.folder)}.\n${WORK_IT_IN}` : '';
   return clampTo(`A FRESH LOOK (from Pandesh Core, not from the user). The work for the request below was made in ${f.toolCalls} steps, and its maker says that it is finished. You did not make it. You are the strict person who ordered it: do not believe the maker, and do not start anew.
 
 1. Take the request apart, sentence by sentence, and look for each whether it is really so. Use the thing as its user would and do not only read its code: run the program; open the page at the width of a phone and of a desk and look at the picture; go every way through to its last step, once with right and once with wrong entries. Compare every sum and every number wherever it stands again.
@@ -495,10 +501,10 @@ export function renderFreshLook(f: HandoverFacts): string {
 3. Look at it with eyes: what covers something else, is crooked, cut off, hard to read, empty or dull?
 4. Write your findings down for yourself, the worst first. Then repair them in that order with small changes, and look at each again before you call it repaired. What is good stays as it is.
 
-Your last answer takes the place of the maker's: what there is now, what you found and repaired, what you could not look at, and what the person still has to give. If you found nothing, say what you looked at.
+Your last answer takes the place of the maker's${moved ? ' (first work in what is named at the end)' : ''}: what there is now, what you found and repaired, what you could not look at, and what the person still has to give. If you found nothing, say what you looked at.
 
 MADE (by Core's own record):
-${files.slice(0, 40).map((x) => `- ${fileLine(x, f.folder)}`).join('\n')}${files.length > 40 ? `\n- and ${files.length - 40} more` : ''}${f.changes.length ? `\n\n${clampTo(changesForModel(f.changes), 1_500)}` : ''}${f.decisions.length ? `\n\nDECISIONS AND LIMITS OF THE PERSON:\n- ${decisionLines(f.decisions).join('\n- ')}` : ''}`, HANDOVER_MAX_CHARS);
+${files.slice(0, 40).map((x) => `- ${fileLine(x, f.folder)}`).join('\n')}${files.length > 40 ? `\n- and ${files.length - 40} more` : ''}${moved}${f.changes.length ? `\n\n${clampTo(changesForModel(f.changes), 1_500)}` : ''}${f.decisions.length ? `\n\nDECISIONS AND LIMITS OF THE PERSON:\n- ${decisionLines(f.decisions).join('\n- ')}` : ''}`, HANDOVER_MAX_CHARS);
 }
 
 export function durationWords(ms: number): string {

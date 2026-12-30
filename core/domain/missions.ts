@@ -73,6 +73,8 @@ export interface MissionList {
   triedAgain?: string[];
   /** The files the items made or changed, as the list last left them: how Core notices that somebody else changed one. */
   files?: Record<string, SeenFile>;
+  /** Items done again because somebody changed what they were made from: how often, and what the item is told. */
+  redone?: Record<string, { times: number; text: string }>;
 }
 
 export interface MissionStep {
