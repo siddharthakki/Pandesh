@@ -86,15 +86,60 @@ describe('working through a list', () => {
     expect(listSummary(done)).toBe('4 of 6 done, 1 of them not checked, 2 open');
     expect(done.steps.every((s) => s.status === 'skipped' || s.workMs > 0)).toBe(true);
     // The last item sees the full results it needs and one line for the others.
-    expect(facts.at(-1)).toContain('[Result of item 2 · invoices]');
-    expect(facts.at(-1)).toContain('1. sort: done');
-    expect(facts.at(-1)).not.toContain('[Result of item 1');
+    const last = facts.filter((f) => f.includes('item 6 of 6')).at(-1);
+    expect(last).toContain('[Result of item 2 · invoices]');
+    expect(last).toContain('1. sort: done');
+    expect(last).not.toContain('[Result of item 1');
     const report = listMessages(db, m.conversationId).at(-1)!.content;
     expect(report).toMatch(/List worked through, with points left/);
     expect(report.indexOf('prices.pdf could not be found')).toBeLessThan(report.indexOf('**Done and checked**'));
     const view = fs.readFileSync(listViewFile(path.join(dir, 'data', 'lists'), m.id), 'utf8');
     expect(view).toContain('4 of 6 done');
     expect(view).toContain('To change the list, tell Pandesh');
+  });
+
+  it('gives an item that failed one more try when the rest is done, tells it how the first ended, and then does what waited for it', async () => {
+    const m = list([item('january'), item('march'), item('april'), item('year', { dependsOn: [1], brief: 'Create the file year.txt from march.txt' })]);
+    let tries = 0;
+    const { r, ran, briefs } = runner((t) => (t === 'march' && ++tries === 1 ? { state: 'BLOCKED', reason: 'write_file wanted the last row with 4 fields', tools: [{ name: 'write_file', status: 'failed' }], answer: 'Not written.' } : { state: 'VERIFIED' }));
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(done.status).toBe('completed');
+    expect(ran.slice(-3)).toEqual(['april', 'march', 'year']);
+    expect(briefs.at(-2)).toMatch(/ONCE MORE.*wanted the last row with 4 fields/);
+    expect(db.all('SELECT 1 FROM runtime_events WHERE eventType = ?', ['mission_items_once_more'])).toHaveLength(1);
+  });
+
+  it('gives that try once: an item that fails again stays open, and the list ends', async () => {
+    const m = list([item('a'), item('b'), item('c'), item('d')]);
+    const { r, ran } = runner((t) => (t === 'd' ? { state: 'VERIFIED' } : { state: 'BLOCKED', reason: 'the form was wrong', tools: [{ name: 'write_file', status: 'failed' }], answer: 'No.' }), {});
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    // three in a row with one cause stop a list before its end; then nothing is tried again
+    expect(done.resultSummary).toMatch(/same reason/);
+    const two = list([item('a'), item('b'), item('d')]); const second = runner((t) => (t === 'd' ? { state: 'VERIFIED' } : { state: 'BLOCKED', reason: 'the form was wrong', tools: [{ name: 'write_file', status: 'failed' }], answer: 'No.' }));
+    second.r.start(two.id);
+    const ended = await settle(second.r, two.id);
+    expect(ended.status).toBe('completed_with_issues');
+    expect(statuses(ended)).toEqual(['failed', 'failed', 'succeeded']);
+    const inTheFirstRound = second.ran.indexOf('d'); const after = second.ran.slice(inTheFirstRound + 1);
+    expect([...new Set(after)].sort()).toEqual(['a', 'b']);
+    expect(after.length).toBeLessThanOrEqual(inTheFirstRound);
+    expect(ran.length).toBeGreaterThan(0);
+  });
+
+  it('never tries again what was sent, what was declined, or what a rule refused', async () => {
+    const m = list([item('mail'), item('declined'), item('rule'), item('last')]);
+    const { r, ran } = runner((t) => (t === 'last' ? { state: 'VERIFIED' } : { state: 'FAILED', reason: `${t} did not work`, tools: [t === 'mail' ? { name: 'gmail_send' } : { name: 'write_file', status: 'failed' }], answer: 'No.',
+      during: () => {
+        const a = db.get<{ id: string }>("SELECT childAttemptId AS id FROM mission_steps WHERE title = ? AND missionId = ?", [t, m.id])!.id;
+        if (t === 'declined') db.run("INSERT INTO approvals (id, attemptId, kind, summary, status, requestedAt) VALUES (?, ?, 'tool', 'x', 'rejected', ?)", [newId('appr'), a, nowIso()]);
+        if (t === 'rule') db.run("UPDATE attempts SET cancelRequestedAt = ? WHERE id = ?", [nowIso(), a]);
+      } }));
+    r.start(m.id);
+    const done = await settle(r, m.id);
+    expect(ran.slice(ran.indexOf('last') + 1)).toEqual([]);
+    expect(statuses(done).at(-1)).toBe('succeeded');
   });
 
   it('runs only the open items again when it is continued', async () => {
@@ -163,7 +208,8 @@ describe('working through a list', () => {
     expect(openRunOf(getMission(db, m.id))).toEqual([]);
     const third = runner((t) => (t === 'c' ? { state: 'VERIFIED' } : same));
     third.r.start(m.id); await settle(third.r, m.id);
-    expect(third.ran).toEqual(['a', 'b', 'c', 'd']);
+    expect(third.ran.slice(0, 4)).toEqual(['a', 'b', 'c', 'd']);
+    expect(third.ran.slice(4)).toEqual(['a', 'b', 'd']); // the open ones once more at the end, and that is all
   });
 
   it('a list cut off right after its third open item does not start a fourth', async () => {

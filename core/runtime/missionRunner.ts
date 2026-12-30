@@ -46,6 +46,7 @@ import { classifyRequestKind } from './makeIntent';
 import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
+import { permissionBlockOf } from './escalation';
 import { guidesNotThere } from './blockedNextStep';
 import { changedAnything, filesWithoutSource, oldTestsChanged, unansweredCard, NO_SOURCE, onlyAsksToGoOn, ordersAChange, YES_IS_GIVEN } from './itemActs';
 import { personsLines } from './personsLines';
@@ -69,6 +70,8 @@ const ACTOR = 'core:mission';
 export const HELPER_TOOLS: ReadonlySet<string> = new Set([...SELF_LOOKUP_TOOL_NAMES, 'propose_skill', 'memory_remember', 'hermes_list_skills', 'pc_capability_inventory']);
 /** Longest one step may take, approvals included. The specialist's own limits (steps, tool calls) apply inside. */
 const STEP_WALL_MS = 45 * 60_000;
+/** Less than this left, and a list that has run ends as it is: it is not to end as "stopped at its time limit" because of one more try. */
+const NEEDED_FOR_ONE_MORE_MS = 5 * 60_000;
 /**
  * Build 334: with up to 20 steps a mission also has one limit for the whole of it: the time its steps have worked, added up from
  * the stored step times (so it carries across restarts and a continued mission). Past it, no further step starts.
@@ -536,14 +539,41 @@ export class MissionRunner {
 
   /**
    * At the end of a list: the open items for which something has changed. One that was parked, once, when the person has been here
-   * since; one that waited for an item that is done by now. Anything else would only fail again.
+   * since; one that waited for an item that is done by now; one that failed of itself, once, now that the others are done.
    */
   private worthAnotherTry(m: Mission): string[] {
     const triedAgain = new Set(m.list?.triedAgain ?? []);
     const parked = m.steps.filter((s) => s.status === 'failed' && s.cause?.parked && !triedAgain.has(s.id) && s.completedAt && personSeenSince(this.deps.db, m.conversationId, s.completedAt));
     if (parked.length) updateList(this.deps.db, m.id, { triedAgain: [...triedAgain, ...parked.map((s) => s.id)] }); // once in all: a restart does not give another
     const freed = m.steps.filter((s) => s.status === 'skipped' && s.cause && !openNeeds(this.deps.db, m, s).length);
-    return [...parked, ...freed].map((s) => s.id);
+    const once = this.failedOfItself(m);
+    if (once.length) {
+      updateList(this.deps.db, m.id, { oneMore: { ...m.list?.oneMore, ...Object.fromEntries(once.map((s) => [s.id, (s.cause?.text ?? s.error ?? 'it did not finish').slice(0, 300)])) } });
+      this.event(m, 'mission_items_once_more', { steps: once.map((s) => s.idx) });
+    }
+    return [...parked, ...freed, ...once].map((s) => s.id);
+  }
+
+  /**
+   * The items worth one more try with fresh eyes. One of five items had its table refused over a comma, the list ended after one minute of its four
+   * hours, the year overview was never begun, and the person was to say "continue" (30 December 2026).
+   *
+   * Never: what a person or a rule said no to, what lacks its input, what may have happened, and what Core could not keep from happening twice.
+   * A tool that wanted its input in another form is no such no.
+   */
+  private failedOfItself(m: Mission): MissionStep[] {
+    const { db } = this.deps;
+    if (!m.list || m.list.pauseRequested || m.cancelRequestedAt) return [];
+    const left = m.list.maxWorkMs - m.steps.reduce((n, s) => n + s.workMs, 0) + (m.list.workedBefore ?? 0);
+    if (left < NEEDED_FOR_ONE_MORE_MS || (m.list.until && Date.parse(m.list.until) - Date.now() < NEEDED_FOR_ONE_MORE_MS)) return [];
+    return m.steps.filter((s) => {
+      if (s.status !== 'failed' || !s.childAttemptId || !s.cause || s.cause.parked || s.cause.restDone || (s.cause.kind !== 'item' && s.cause.kind !== 'permission') || m.list!.oneMore?.[s.id] !== undefined) return false;
+      try {
+        const facts = turnFailureFacts(db, s.childAttemptId, { isMutatingTool: this.deps.isMutatingTool ?? (() => true), permissionBlock: permissionBlockOf(db, s.childAttemptId) !== null });
+        if (facts.permissionBlock || facts.policyBlock || facts.consentDeclined || facts.cancelRequested || facts.lifecycle === 'cancelled' || facts.judgedCause === 'input_not_found') return false;
+        return !this.unknownIn(s) && !notSafeToRepeat(db, s.childAttemptId).length;
+      } catch { return false; }
+    });
   }
 
   /**
@@ -637,7 +667,9 @@ export class MissionRunner {
     const { db } = this.deps;
     const tried: StepRung[] = [];
     const usedModels: string[] = [];
-    let change: StepRetryChange & { cloudTarget?: { provider: string; model: string } } = {};
+    const before = mission.list?.oneMore?.[step.id];
+    let change: StepRetryChange & { cloudTarget?: { provider: string; model: string } } = before === undefined ? {}
+      : { lesson: `ONCE MORE (from Pandesh Core): the rest of the list has run; this item is still open. Its first try ended so: ${before.replace(/\s+/g, ' ')}. Look first at what is there by now, then do what is missing. When a tool says how it wants its input, give it that. When a rule or the person said no, do not look for a way around it: say so.` };
     let toldYes = false;
     for (;;) {
       const outcome = await this.runStep(mission, step, change);
