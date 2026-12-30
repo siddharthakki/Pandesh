@@ -71,6 +71,7 @@ describe('what counts as a public web read', () => {
     for (const q of ['Kitchen-PC slow', 'kitchen pc slow', 'KITCHENPC slow', 'who is mira k', 'Mira.K']) expect(covered('web_research', { query: q }, f)).toBe(false);
     expect(covered('web_research', { query: 'kitchen radio for a pc' }, f)).toBe(true); expect(covered('browser_open_site', { url: 'https://example.com/kitchen-pc' }, f)).toBe(false);
     expect(covered('web_research', { query: 'Kitchen-PC slow' }, { ...f, personText: 'Why is my kitchen PC slow?' })).toBe(true);
+    expect(covered('web_research', { query: 'jo teapot' }, { ...open, ownNames: ['jo'] })).toBe(false);
   });
 
   it('a word from a public result may be searched for, never put into an address; the name of this PC never goes out unasked', () => {

@@ -20,6 +20,7 @@ export const PUBLIC_RESULT_TOOLS: ReadonlySet<string> = new Set([
 export const PC_FACT_TOOLS: ReadonlySet<string> = new Set(['pc_capability_inventory', 'installed_programs', 'software_updates', 'resolve_time', 'money_calculator']);
 const LOOKED_AT = [...PC_FACT_TOOLS, 'read_skill'];
 const PLACE_ON_THIS_PC = /(?<![\p{L}\d])[a-z]:[\\/](?!\/)|\\\\[\p{L}\d]|%[a-z_()\d]+%|file:\/\//iu;
+/** The one exception among the PC's own names: words Windows or a shop gives to every PC. They name nobody, and with an account called "User" each search for a user guide would ask. */
 const NOBODYS_NAME = /^(?:admin(?:istrator)?|user|owner|home|desktop|laptop|pc|test|guest|default)$/i;
 const ownNames = (): string[] => { const out = [os.hostname()]; try { out.push(os.userInfo().username); } catch { /* the PC's name alone */ } return out.filter((n) => !NOBODYS_NAME.test(n)); };
 

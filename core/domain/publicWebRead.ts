@@ -32,7 +32,7 @@ export interface PublicWebFacts {
   privateSeen: boolean;
   /** What public pages and searches of this chat said. */
   publicText?: string;
-  /** Names of this PC and its account: they go out without a card only where the person wrote them in this chat. */
+  /** Names of this PC and its account: they go out without a card only where the person wrote them, in this message or an earlier one of this chat. */
   ownNames?: readonly string[];
 }
 
@@ -67,7 +67,7 @@ const words = (text: string): string[] => text.normalize('NFKC').toLowerCase().m
 
 /** Whether a text holds a name, however it is joined: "Kitchen-PC", "kitchen pc" and "kitchenpc" are one. */
 export function holdsName(text: string, name: string): boolean {
-  const parts = words(name); const joined = parts.join(''); if (joined.length < 3) return false;
+  const parts = words(name); const joined = parts.join(''); if (!joined) return false;
   const all = words(text); if (all.includes(joined)) return true;
   return parts.length > 1 && all.some((_w, i) => parts.every((p, k) => all[i + k] === p));
 }
