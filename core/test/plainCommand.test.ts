@@ -18,6 +18,7 @@ describe.runIf(process.platform === 'win32')('PowerShell in an Auto folder', () 
       `$out = npx tsc --noEmit 2>&1; Write-Host ('ERRORS=' + ($out | Select-String 'error TS').Count); Write-Host ('EXIT=' + $LASTEXITCODE); $out | Select-Object -First 5`,
       `$o = npx tsc --noEmit 2>&1 | Out-String; $e = ([regex]::Matches($o,'error TS')).Count; Write-Output ('N=' + $e)`,
       `npx vitest run a.test.ts 2>&1 | Select-String -Pattern 'Tests |FAIL' | ForEach-Object { $_.Line }; npx tsc --noEmit; if ($LASTEXITCODE -eq 0) { 'OK' } else { \\"FAIL $LASTEXITCODE\\" }`,
+      `Get-ChildItem -Recurse 'node_modules\\x' -Filter *.js | Select-String -Pattern 'shared' | Select-Object -First 30 | ForEach-Object { $_.Path.Replace((Get-Location).Path + '\\', '') + ':' + $_.LineNumber }`,
       `$c = Get-Content out.txt | Where-Object { $_ -match 'error TS' }; Write-Host ('ERRORS: ' + $c.Count)`,
     ]) expect(ps(inner), inner).toBeNull();
   });
