@@ -4,8 +4,9 @@
  * What the person said about a file that is already there comes before the list of names the request mentions. fileCommit.ts holds every
  * tool to it.
  */
-const FILE = String.raw`(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[\w./\\()-]*[\w)-]\.[A-Za-z0-9]{1,8}(?![\w])`;
-const FILE_G = new RegExp(FILE, 'g');
+// \w has no umlauts: "müller.txt" was read as "ller.txt", so the rule never covered the real file. \p{L} keeps names whole.
+const FILE = String.raw`(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[\w\p{L}./\\()-]*[\w\p{L})-]\.[A-Za-z0-9]{1,8}(?![\w\p{L}])`;
+const FILE_G = new RegExp(FILE, 'gu');
 const OLD = String.raw`(?:old(?:er)?|existing|previous|original|current|first|other|earlier)`;
 const THING = String.raw`(?:files?|ones?|versions?|documents?|copy|copies|notes?|lists?|sheets?)`;
 const ALT = String.raw`(?:alte|ältere|bestehende|vorhandene|vorige|bisherige|erste|ursprüngliche|existierende)[nrs]?`;
@@ -55,7 +56,7 @@ export function keptFilesRule(requestText: string): KeptFilesRule | null {
   for (const sentence of sentences) {
     const names = namesIn(sentence);
     // Quoted text is what the file shall hold, never a rule about files.
-    const words = sentence.replace(/"[^"\n]*"|“[^”\n]*”|„[^“”\n]*[“”]/g, (q) => (new RegExp(FILE).test(q) && !/\s/.test(q.trim()) ? q : '""'));
+    const words = sentence.replace(/"[^"\n]*"|“[^”\n]*”|„[^“”\n]*[“”]/g, (q) => (new RegExp(FILE, 'u').test(q) && !/\s/.test(q.trim()) ? q : '""'));
     const taken = TAKEN.some((r) => r.test(words));
     const clauses = words.split(/\s*(?:,|;|\b(?:and|but|und|aber|sondern)\b)\s*/i);
     const rules = clauses.filter((c) => KEEP.some((r) => r.test(c)) && !INSIDE.test(c));

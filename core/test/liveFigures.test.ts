@@ -69,4 +69,16 @@ describe('a total that slipped out of its column', () => {
     expect(rows[4]).toHaveLength(5); // nothing reads it: it stays where it was put
   });
   it('stays when the formula reads it where it stands', () => { expect(pulledIntoColumns(table('E4/4') as never)).toEqual(table('E4/4')); });
+  it('also with a title row above the table: the total goes where the formula looks for it', () => {
+    const rows = pulledIntoColumns([
+      ['Holiday costs'],
+      ['Item', 'Amount', 'Price', 'Total'],
+      ['Flat', 7, 118, { formula: 'B3*C3' }],
+      ['Train', 4, 64.5, { formula: 'B4*C4' }],
+      ['TOTAL', '', '', '', { formula: 'SUM(D3:D4)' }],
+      ['Per person', '', '', '', { formula: 'D5/4' }],
+    ] as never);
+    expect(rows[4]).toEqual(['TOTAL', '', '', { formula: 'SUM(D3:D4)' }]);
+    expect(rows[5]).toHaveLength(5); // nothing reads E6: it stays where it was put
+  });
 });

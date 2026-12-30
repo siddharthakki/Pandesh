@@ -69,6 +69,8 @@ export interface ModelChoiceDeps {
   labels?: () => Record<string, { label: string; kind: string; baseUrl: string }>;
   problems?: () => string[];
   approved?: readonly string[];
+  /** The first pause before a silent engine is asked again (tests: 0). */
+  pauseMs?: number;
 }
 
 const ENGINE_LIST_TIMEOUT_MS = 3_000;
@@ -83,6 +85,7 @@ function resolveDeps(deps: ModelChoiceDeps) {
     labels: deps.labels ?? (() => Object.fromEntries(config.entries.map((e) => [e.id, { label: e.label ?? e.id, kind: e.kind, baseUrl: e.baseUrl }]))),
     problems: deps.problems ?? (() => config.problems),
     approved: deps.approved ?? APPROVED_LOCAL_MODELS,
+    pauseMs: deps.pauseMs,
   };
 }
 
@@ -187,7 +190,9 @@ export async function checkModelChoice(ref: string, deps: ModelChoiceDeps = {}):
   }
   const engine = d.engine(engineId);
   if (!engine) return { selectable: false, code: 'engine_not_configured', reason: `the local engine "${engineId}" is not configured on this PC` };
-  const listed = await engineModels(engine);
+  let listed = await engineModels(engine);
+  // Work that was already going lost its next turn to a silence of a few seconds (30 December 2026). An engine that is off refuses at once, so this costs four seconds then.
+  for (let again = 1; !listed.reachable && again <= 2; again += 1) { await new Promise((r) => setTimeout(r, (d.pauseMs ?? 1_300) * again)); listed = await engineModels(engine); }
   if (!listed.reachable) return { selectable: false, code: 'engine_unreachable', reason: `the local engine "${engineId}" is not answering` };
   const info = listed.models.find((m) => m.id === model);
   if (!info) return { selectable: false, code: 'model_not_installed', reason: `${model} is not available on ${engineId}` };

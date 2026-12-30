@@ -606,6 +606,8 @@ export function judgeTurn(input: JudgeTurnInput): JudgedTurn {
     const call = ordinal.get(k.tool) ?? 0; ordinal.set(k.tool, call + 1);
     for (const c of k.v?.checks ?? []) checks.push({ tool: k.tool, call, ...c });
     if (recovered(k)) continue;
+    // Pointed to the tool that opens files: nothing of the work is missing for it. Seven finished items of a list stood as open (30 December 2026).
+    if (k.kind === 'refused' && k.tool === 'run_checks' && /^Not run: opening a file for the user is not a check\b/.test(resultText(k.call!.result))) continue;
     const readBackBad = Boolean(k.v && (!k.v.ok || k.v.coversObjective === false));
     if (k.kind === 'refused') { refusedInv.push(k); continue; }
     // A check that ran and failed is a finding, not a broken task: it counts as performed (never as verified).

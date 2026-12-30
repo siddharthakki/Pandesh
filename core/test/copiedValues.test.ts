@@ -43,6 +43,14 @@ describe('quiet', () => {
   });
   it('the file with the value was made in this turn', () => expect(look({ 'settings.json': SETTINGS, 'a.mjs': 'const tax = 0.077;' })).toEqual([]));
   it('rows of a table are no settings', () => expect(settingsIn('[{ "price": 12.35 }, { "price": 9.85 }]')).toEqual([]));
+  it('a commented-out line is no setting', () => {
+    expect(settingsIn('# tax = 0.077\n; limit = 1375\n! old = 5\nmaxWeight = 1375')).toEqual([{ key: 'maxWeight', value: '1375' }]);
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-copied-'));
+    fs.writeFileSync(path.join(root, 'settings.ini'), '# tax = 0.077\nmaxWeight = 1375\n');
+    fs.writeFileSync(path.join(root, 'sum.mjs'), 'const tax = 0.077;\n');
+    const r = copiedValues(root, 'Add the tax to the total. The tax is in settings.ini.', [{ file: path.join(root, 'sum.mjs'), diff: '+const tax = 0.077;' }]);
+    expect(r).toEqual([]);
+  });
   it.each(['0', '1', '0.5', '0.25', '0.1', '0.01', '12', '60', '1000', '1024', '255', '2026'])('%s says nothing', (n) => expect(saysNothing(n)).toBe(true));
   it('lines stay where they are when comments go', () => expect(bareCode('a /* b\nc */ d\n"http://x" e', 'a.js').split('\n')).toHaveLength(3));
 });

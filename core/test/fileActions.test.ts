@@ -8,6 +8,7 @@ const bin: string[] = []; let binAnswer: null | { ok: false; why: string } = nul
 vi.mock('../runtime/recycleBin', () => ({ recycleFile: async (file: string) => { if (binAnswer) return binAnswer; bin.push(path.basename(file)); fs.rmSync(file); return { ok: true }; } }));
 
 import { batchProblem, itemsOf } from '../runtime/fileBatch';
+import { FileActions } from '../runtime/fileActions';
 import { afterToolResult, createPiHarness, sequence, type PiHarness, type PiHarnessOptions, type TurnRecord } from './support/piHarness';
 
 let h: PiHarness | undefined;
@@ -86,4 +87,31 @@ describe('deleting a file', () => {
     expect(await one({ path: 'a.txt' })).toMatchObject({ text: expect.stringMatching(/^NOT DELETED: .*gone for good\. Nothing was changed/), cards: 1, files: 2 });
     expect(bin).toEqual([]);
   }, 90_000);
+
+});
+
+// FileActions on its own: the full engine path also runs the same old '..' check inside reallyInside
+// (core/platform/realLocation.ts), which is not this file, so the host here answers "authorized" for the folder.
+describe('a file whose name begins with two dots', () => {
+  it('is deleted as the file inside the folder it lies in, not refused as outside it', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fileactions-'));
+    try {
+      const file = path.join(root, '..notes.txt');
+      fs.writeFileSync(file, 'notes');
+      const recycled: string[] = [];
+      const actions = new FileActions({
+        workspace: root, requestText: 'Delete ..notes.txt', anywhere: () => false, planOnly: () => false, readOnly: () => false,
+        authorized: () => true, fullAccess: () => false, protectedReason: () => null,
+        approve: async () => ({ outcome: 'approved' as const }), covered: () => false, note: () => {},
+        undo: {}, moved: () => {}, verified: (v) => v,
+        recycle: async (f) => { recycled.push(f); fs.rmSync(f); return { ok: true as const }; },
+        steps: () => ({}) as never, stopped: () => false, single: async () => ({ ok: true, text: '' }),
+      });
+      const reply = await actions.run('delete_file', { path: '..notes.txt' });
+      expect(reply.isError).toBeUndefined();
+      expect(reply.content[0].text).toMatch(/^Deleted \.\.notes\.txt/);
+      expect(recycled).toEqual([file]);
+      expect(fs.existsSync(file)).toBe(false);
+    } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  });
 });

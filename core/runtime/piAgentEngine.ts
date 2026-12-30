@@ -113,7 +113,7 @@ import { createLocalVisionInspector, type ImageInspector } from './localVisionIn
 import { hasOwnNumbers, lastChange, printedMessage, printedNow, trialLeft, tryAsked, type Trial } from './trialRun';
 import { copiedValues, nameCopied } from './copiedValues';
 import { saidWhileRunning } from '../domain/requestChanges';
-import { jobChain, looksOnly, madeByEarlierRounds, withoutOldFaults } from './jobHandover';
+import { checksOnlyGoneFiles, endsInSearch, jobChain, looksOnly, madeByEarlierRounds, withoutOldFaults } from './jobHandover';
 import { claimedButMissing, committedFiles, deliverablesNow, diffsOf, filesWritten, inputExists, leftoversNow, pagesOf, previousAnswer, tasksNotStored } from './turnFacts';
 import { claimsWork, commandRunDirs, extractToolResultText, IN_PAGE_BROWSER_STEP, LOOKUP_ONLY_TOOL, OPENS_A_PAGE_TOOL, replyAdmitsNotDone, replyAsksUser, replyDeclinesOrWaits } from './replyReading';
 export { askedToProceed, commandRunDirs, endsOnAnnouncingColon, extractToolResultText, IN_PAGE_BROWSER_STEP, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAdmitsNotDone, replyAsksUser, stoppedWithOpenSteps } from './replyReading';
@@ -275,8 +275,12 @@ import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
 import { WriteCircles } from './writeCircles';
 import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
-import { lostInRewrite, lostInRewriteText, rewordedInRewrite, rewordedText } from './lostInRewrite';
-import { JUDGED_COMMAND, withoutOwnDeletes } from '../domain/plainCommand';
+import { lostInRewrite, lostInRewriteText, oldExpectationsGone, oldExpectationsText, rewordedInRewrite, rewordedText } from './lostInRewrite';
+import { JUDGED_COMMAND, withoutOwnDeletes, writesNewFiles } from '../domain/plainCommand';
+import { madeByOwnCommand } from './ownTrialFiles';
+import { missionForAttempt, getMission, personSeenSince } from '../domain/missions';
+import { cardWaitMs } from './missionList';
+import { nearRightMessage, repairsMade } from './nearRight';
 import { mentalFigures, mentalFiguresReturn } from './mentalFigures';
 import { QualityHolds, SaidNo } from './holds';
 import { withoutStrayTagEnds } from './forgivingAnchor';
@@ -2280,6 +2284,8 @@ export class PiAgentEngine implements EngineAdapter {
     const delegationReports: string[] = [];
     /** Core's own check of each file written this turn (syntax + values grounded in what was read), latest per path. */
     const outputChecks = new Map<string, OutputCheck>();
+    /** What a file held before this turn wrote to it: a value that stood there already was not made up now. */
+    const heldBefore = new Map<string, string>();
     /** rwRun2 T13: reading back the file this turn wrote put its own unverified values into the evidence. A read of
      * a file the turn produced is never a source for that file's values. */
     const readsOwnOutput = (t: { tool: string; args?: unknown }): boolean => {
@@ -2388,6 +2394,8 @@ export class PiAgentEngine implements EngineAdapter {
     const callMemory = new CallMemory(); const qualityHolds = new QualityHolds(); const saidNo = new SaidNo(); const shownInChat: string[] = [];
     /** Data files whose beginning the model was shown because its program reads them (unreadInputs.ts). */
     const inputsShown = new Set<string>();
+    /** Files as they were before the turn first wrote them, and the old tests among them that expect something else now. */
+    let nearLooked = false; const testsAsTheyWere = new Map<string, string>(); const oldTestsChanged = new Set<string>();
     /** Programs whose whole rewrite was questioned once in this turn (lostInRewrite.ts). */
     const rewritesQuestioned = new Set<string>();
     /** Every tool call of this turn, the model's and Core's own, goes through here (toolPipeline.ts). */
@@ -2890,7 +2898,7 @@ export class PiAgentEngine implements EngineAdapter {
     const commandSummary = (command: string, folder: string, trial = false) => {
       const destructive = destructiveCommandReason(command); const risk = destructive ?? 'runs code in this workspace (tests, scripts or programs)';
       // What it deletes of its own making needs nobody in an Auto folder; a card, where one is due, still names it.
-      const judged = destructive ? withoutOwnDeletes(command, folder, (file) => folderLedger.createdThisTurn(file)) : command;
+      const judged = destructive ? withoutOwnDeletes(command, folder, (file) => folderLedger.createdThisTurn(file) || madeByOwnCommand(db, attemptId, folder, file)) : command;
       return {
         toolName: 'run_checks', command, workingDirectory: folder, risk, ...(judged !== command ? { [JUDGED_COMMAND]: judged } : {}),
         ...(destructive && runChecksAlwaysAsks(judged, frozenPermissionFor(db, [attemptId]).confinedRunner === true) ? { alwaysAsk: true } : {}),
@@ -2902,6 +2910,10 @@ export class PiAgentEngine implements EngineAdapter {
     const jobApprovals = new JobApprovals();
     /** How a trial run may ask, by its arguments. */
     const trialRuns = new WeakMap<object, { mayAsk: boolean }>();
+    /** Whether this answer is an item of a list, which works while nobody may be there; and whether a card of it went unanswered already. */
+    const inList = (): boolean => { try { const m = missionForAttempt(db, attemptId); return Boolean(m && getMission(db, m.missionId).list); } catch { return false; } };
+    let nobodyAnswered = false; // in this answer, or in an earlier item since which the person has not been here
+    try { const at = missionForAttempt(db, attemptId); const m = at ? getMission(db, at.missionId) : null; nobodyAnswered = Boolean(m?.list && m.steps.some((s) => s.cause?.parked && s.completedAt && !personSeenSince(db, m.conversationId, s.completedAt))); } catch { /* no list */ }
     async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean; /** No card: without a permission that covers it, it is not done. */ neverAsk?: boolean; /** Only the person answers this card (a delete, a list with something no permission covers). */ mustAsk?: boolean } = {}): Promise<ToolApprovalOutcome> {
       // Auto: a standing authorization in force when this turn started may cover this exact action. Core decides from
       // the actual tool and arguments; the approval is recorded as Core's, never as a person's click.
@@ -3018,7 +3030,7 @@ export class PiAgentEngine implements EngineAdapter {
         console.error('[piAgentEngine] Failed to create tool approval:', err);
         return { outcome: 'not_requested', reason: err instanceof Error ? err.message : String(err) };
       }
-      const pollStart = Date.now();
+      const pollStart = Date.now(); timeoutMs = cardWaitMs(timeoutMs, inList(), nobodyAnswered);
       let current = getApproval(db, approval.id);
       const release = holdAwaitedApproval(approval.id);
       try {
@@ -3053,6 +3065,7 @@ export class PiAgentEngine implements EngineAdapter {
       } catch {}
       // Build 326: say how it really ended. A card replaced by a newer request, or a turn that was stopped, is not "no answer".
       const ended: ApprovalEnded | undefined = current.status === 'superseded' ? 'superseded' : signal?.aborted ? 'stopped' : undefined;
+      if (!ended) nobodyAnswered = true;
       return ended ? { outcome: 'timed_out', ended } : { outcome: 'timed_out' };
     }
 
@@ -5478,7 +5491,8 @@ export class PiAgentEngine implements EngineAdapter {
                 const r = cp.spawnSync(command, cmdArgs, { encoding: 'utf8', timeout: 15_000, windowsHide: true });
                 return { status: r.status, stdout: String(r.stdout ?? ''), stderr: String(r.stderr ?? ''), error: r.error };
               };
-              const base = checkWrittenOutput(full, String(args.content), corpus, runner);
+              if (!heldBefore.has(full)) heldBefore.set(full, predecessorChain(db, attemptId).length ? '' : before);
+              const base = checkWrittenOutput(full, String(args.content), corpus && `${corpus}\n${heldBefore.get(full)}`, runner);
               // Gap 5 (T14: Flask was broken on this PC and nobody noticed): the packages a Python file needs must load.
               const importProblems = base.syntaxOk === false ? [] : thirdPartyImportProblems(full, String(args.content), runner);
               const check: OutputCheck = importProblems.length
@@ -5492,9 +5506,16 @@ export class PiAgentEngine implements EngineAdapter {
             // Verified completion: every write is read back from disk; a file Core could not parse is not verified.
             const verification = verifyFileWrite(full, writtenText, outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
+            // An existing test: compared with what it was when the turn first wrote it, so that lines put back count as put back.
+            let oldTest = '';
+            if (existedBefore && !folderLedger.createdThisTurn(full)) {
+              const first = testsAsTheyWere.get(full.toLowerCase()) ?? before; testsAsTheyWere.set(full.toLowerCase(), first);
+              const gone = oldExpectationsGone(full, first, writtenText); oldTest = redactCredentialShapes(oldExpectationsText(gone));
+              if (gone.length || oldTestsChanged.has(full)) { oldTestsChanged.add(full); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'old_test_changed', { path: full, lines: gone.length }, actor); }
+            }
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
             const receiptNote = `${done.undoId && !done.note?.includes(done.undoId) ? `\n${existedBefore ? `Replaced ${path.basename(full)}; its previous version is saved` : `Created ${path.basename(full)}`} — undo available (receipt ${done.undoId}).` : ''}${done.note ? `\n${done.note}` : ''}`;
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}${existedBefore && typeof args.find !== 'string' && commit.intent === 'replace' ? redactCredentialShapes(rewordedText(rewordedInRewrite(before, writtenText, requestText))) : ''}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}${oldTest}${existedBefore && typeof args.find !== 'string' && commit.intent === 'replace' ? redactCredentialShapes(rewordedText(rewordedInRewrite(before, writtenText, requestText))) : ''}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
@@ -6043,17 +6064,18 @@ export class PiAgentEngine implements EngineAdapter {
             }
             if (approved.outcome !== 'approved') {
               return {
-                content: [{ type: 'text', text: `Not run: the user did not approve this command (${risk}). Nothing was changed. Ask the user how to proceed.` }],
+                content: [{ type: 'text', text: `Not run: the user did not approve this command (${risk}). Nothing was changed. ${approved.outcome === 'timed_out' && !approved.ended && inList() ? 'Nobody is there to answer. Do not do it another way; go on with the rest of this item without it and name it after "Still open".' : 'Ask the user how to proceed.'}` }],
                 isError: true,
               };
             }
           }
           const ranAt = Date.now();
           const timeoutMs = resolveRunChecksTimeoutMs(args.timeoutSeconds);
-          const kept = readOnlyCommand ? null : keepFiles(targetDir);
+          const kept = readOnlyCommand ? null : keepFiles(targetDir); const willMake = writesNewFiles(String(args.command), targetDir);
           const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
             // Only where the model has the tools to look at it and to stop it.
             conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined, internetOff ? OFFLINE_ENVIRONMENT : {});
+          for (const file of willMake) if (fs.existsSync(file)) folderLedger.noteCreated(file);
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
             kind: 'code', title: `Ran ${String(args.command).slice(0, 120)}`, ...(run.confined ? { confined: true } : {}), excerpt: combined.slice(-1_200),
@@ -6091,7 +6113,7 @@ export class PiAgentEngine implements EngineAdapter {
             ? timeLimitText({ seconds: timeoutMs / 1000, maxSeconds: Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 1000), printed: Boolean(combined.trim()) })
             : run.code === null ? 'Stopped before it finished (Stop-all or cancel); the command and its child processes were stopped.' : `Exit code ${run.code}.`;
           return {
-            content: [{ type: 'text', text: `Check failed. ${why}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}${effect}` }],
+            content: [{ type: 'text', text: `Check failed. ${why}${run.code === 1 && endsInSearch(args.command) ? ' For a search or a count at the end of a command this only means that nothing was found.' : ''}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}${effect}` }],
             details: { success: false, error: why, activity: checkView },
             isError: true,
           };
@@ -8874,7 +8896,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           invocationMap.set(callId, invRec.id);
         }
         // Taken before the read: a change during it makes the digest old, and the file is read once more before it is overwritten.
-        if (toolName === 'read_file' && predecessorChain(db, attemptId).length) callFileShas.set(callId, shasForRead(args ?? {}, selectedWorkspace ?? null));
+        // Kept for a first round too: whoever goes on with the job after a break can then tell which of its sources changed (changedInputs.ts).
+        if (toolName === 'read_file') callFileShas.set(callId, shasForRead(args ?? {}, selectedWorkspace ?? null));
 
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_call', {
           toolName,
@@ -10085,7 +10108,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         evidence, deliverables: ledger && writes ? { ...ledger, missing: [] } : ledger,
         heldWrite: Boolean(local) && writeHeldAt >= 0 && !toolCallsRecorded.slice(writeHeldAt).some((t) => t.tool === 'write_file' && t.status === 'completed'),
         steps: selectedWorkspace ? [
-          ...unfinishedRequestedSteps(requestText, finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool), tools.some((t) => t.name === 'write_file'), toOpen() !== null),
+          ...unfinishedRequestedSteps(requestText, finalReply, toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => t.tool), tools.some((t) => t.name === 'write_file'), toOpen() !== null || !tools.some((t) => t.name === 'open_local_file')), // a helper has no window to open; who gave it the work shows the result
           ...(problems.length ? [`your reply suggests commands that cannot work as written (${problems.join('; ')}); give commands that do work, checked against the files`] : []),
         ] : [],
         plan: turnPlan, leftovers: local ? leftoversNow(toolCallsRecorded, local, requestText, (f) => folderLedger.createdThisTurn(f)) : [], copied: local ? copiedValues(local, requestText, diffsOf(toolCallsRecorded)) : [], lost: local && didRealWork() ? filesLost() : null, tasks: cloudTarget ? [] : tasksNotStored(requestText, toolCallsRecorded),
@@ -10162,6 +10185,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       looksAtAnswers: () => searchesDone() > 0,
       toLookAt: async (now) => {
         const research = agentScope ? null : await researchLook(now); if (research) return research;
+        // A repair is asked for what it may have broken, in the item of a list as well: that is where most repairs are made.
+        if (!nearLooked && selectedWorkspace && !signal?.aborted && tools.some((t) => t.name === 'run_checks')) {
+          const repairs = repairsMade(requestText, testsAsTheyWere, selectedWorkspace);
+          if (repairs.length) { nearLooked = true; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'repair_looked_at', { files: repairs.map((r) => r.file) }, actor); return { id: 'near_right', toLookAt: true, say: redactCredentialShapes(nearRightMessage(repairs)), facts: [String(repairs.length)], tools: ['run_checks', 'read_file', 'write_file', 'edit_file'] }; }
+        }
         if (cloudTarget || !selectedWorkspace || agentScope) return null;
         const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
         if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
@@ -10576,7 +10604,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const lastFailedCheck = lastIndexWhere(done, (t) => isRealCheck(t) && t.status === 'failed');
       const checkedAfterWrite = done.some((t, i) => i > lastWrite && isRealCheck(t));
       const failedArgs = (lastFailedCheck >= 0 ? done[lastFailedCheck].args : null) as Record<string, unknown> | null;
-      if (lastWrite >= 0 && lastFailedCheck >= 0 && lastFailedCheck < lastWrite && !checkedAfterWrite && typeof failedArgs?.command === 'string') {
+      if (lastWrite >= 0 && lastFailedCheck >= 0 && lastFailedCheck < lastWrite && !checkedAfterWrite && typeof failedArgs?.command === 'string' && !endsInSearch(failedArgs.command) && !checksOnlyGoneFiles(failedArgs.command, typeof failedArgs.workspacePath === 'string' ? failedArgs.workspacePath : selectedWorkspace || null)) {
         const command = failedArgs.command;
         const rerun = await coreRunTool('run_checks', { command, ...(typeof failedArgs.workspacePath === 'string' ? { workspacePath: failedArgs.workspacePath } : {}) }, 'core_verify_after_fix');
         const tail = rerun.text.split(/\r?\n/).slice(-12).join('\n').trim();
@@ -10642,7 +10670,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       for (const [file, c] of outputChecks) if (c.ungrounded.length) {
         // In the file as it stands: a value that its own sum explains is seen only there.
         const inFile = readReport(file);
-        const ungrounded = inFile ? ungroundedValues(inFile, finalCorpus).filter((v) => c.ungrounded.includes(v)) : ungroundedValues(c.ungrounded.join(' '), finalCorpus);
+        const ungrounded = inFile ? ungroundedValues(inFile, `${finalCorpus}\n${heldBefore.get(file) ?? ''}`).filter((v) => c.ungrounded.includes(v)) : ungroundedValues(c.ungrounded.join(' '), finalCorpus);
         outputChecks.set(file, { ...c, ungrounded });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'output_values_checked_again', { path: file, ungrounded }, actor);
       }

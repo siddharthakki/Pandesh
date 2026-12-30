@@ -44,6 +44,8 @@ export interface StepRecoveryContext {
   cloudModelAvailable?: boolean;
   /** The person picked the model for the mission: a capability failure never swaps it silently. */
   explicitSelection?: boolean;
+  /** A step of a long list: waiting for the model may go on for longer. */
+  inList?: boolean;
 }
 
 /** Hard ceiling per step, whatever the causes: the ladder is bounded, never a loop. */
@@ -53,6 +55,8 @@ const WAIT_CAUSES: ReadonlySet<TurnFailureCause> = new Set(['oom', 'partial_offl
 
 /** How long the first, second and third wait for the model takes: a busy GPU, a restarting server, a server someone has to start. */
 export const WAIT_RETRY_MS = [20_000, 2 * 60_000, 10 * 60_000] as const;
+/** A list works while nobody is there, so it waits on like a chat does: about an hour and three quarters in all, then it pauses. */
+export const LIST_WAIT_RETRY_MS = [...WAIT_RETRY_MS, 30 * 60_000, 60 * 60_000] as const;
 
 /** Rungs a cause may use, best first. An empty list means "stop". */
 export function rungsFor(cause: TurnFailureCause, ctx: StepRecoveryContext): StepRung[] {
@@ -77,7 +81,8 @@ export function planStepRecovery(cause: TurnFailureCause, state: StepRecoverySta
   if (!rungs.length) {
     return { kind: 'stop', reason: base.kind === 'report' ? base.reason : cause === 'none' ? 'no recoverable cause was recorded' : `no recovery is defined for "${cause}"` };
   }
-  if (state.tried.length >= MAX_STEP_RECOVERIES) {
+  const onlyWaits = Boolean(ctx.inList) && rungs[0] === 'wait_retry' && state.tried.every((r) => r === 'wait_retry');
+  if (state.tried.length >= (onlyWaits ? LIST_WAIT_RETRY_MS.length : MAX_STEP_RECOVERIES)) {
     return { kind: 'stop', reason: `the recovery ladder is exhausted (${state.tried.join(', ')}); the cause was ${cause.replace(/_/g, ' ')}` };
   }
   const next = rungs.find((r) => r === 'wait_retry' || !state.tried.includes(r));
@@ -111,6 +116,6 @@ export function retryChangeFor(rung: StepRung, failure: { cause: TurnFailureCaus
     case 'reset_context':
       return { compactContext: true, lesson: 'RECOVERY (from Pandesh Core): the previous attempt of this step filled the model\'s context window. You start fresh with only a short summary of earlier steps: read files on demand instead of pasting them, and keep every tool result short.' };
     case 'wait_retry':
-      return { waitMs: WAIT_RETRY_MS[Math.min(waitsBefore, WAIT_RETRY_MS.length - 1)] };
+      return { waitMs: LIST_WAIT_RETRY_MS[Math.min(waitsBefore, LIST_WAIT_RETRY_MS.length - 1)] };
   }
 }

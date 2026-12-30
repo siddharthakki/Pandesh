@@ -73,7 +73,8 @@ export class FileActions {
       if (!given) return no('missing argument', 'delete_file needs the file (path).');
       if (!host.workspace && !(host.anywhere() && path.isAbsolute(given))) return no('no folder selected', 'no folder is selected for this conversation, so there is no file Pandesh may delete.');
       const root = path.resolve(host.workspace ?? path.dirname(given)); const from = path.resolve(root, given);
-      const rel = path.relative(root, from); const inside = Boolean(rel) && !rel.startsWith('..') && !path.isAbsolute(rel);
+      // A name that only begins with two dots ("..notes.txt") is inside the folder; only a real ".." step leaves it.
+      const rel = path.relative(root, from); const inside = Boolean(rel) && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !rel.startsWith('../') && !path.isAbsolute(rel);
       if (!inside && !host.anywhere()) return no('outside the selected folder', `${given} is outside the selected folder ${root}.`);
       const relFrom = inside ? rel.replace(/\\/g, '/') : from;
       let stat: fs.Stats;

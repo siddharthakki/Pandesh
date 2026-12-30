@@ -119,7 +119,7 @@ function scrub(text: unknown): string {
 /** One line: no newlines and no header markers. */
 function clean(text: unknown, max: number): string { return scrub(text).replace(/\s+/g, ' ').replace(/^-{3,}\s*|\s*-{3,}$/g, '').trim().slice(0, max); }
 /** Several lines: a line that is only `---` would end the header early, so it is neutralised. */
-function cleanBlock(text: unknown, max: number): string { return scrub(text).replace(/^\s*-{3,}\s*$/gm, '- - -').trim().slice(0, max); }
+export function cleanBlock(text: unknown, max: number): string { return scrub(text).replace(/^\s*-{3,}\s*$/gm, '- - -').trim().slice(0, max); }
 /** A source is a place, not a secret: no credentials, query string or fragment. */
 function cleanSource(text: unknown): string {
   const raw = String(text ?? '').trim();

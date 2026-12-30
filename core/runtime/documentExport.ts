@@ -43,7 +43,8 @@ function splitRow(line: string): string[] {
   return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((cell) => cell.trim());
 }
 
-const TABLE_SEPARATOR = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+// One dash for each cell is enough, but a line that is only "-" is an empty point of a list.
+const TABLE_SEPARATOR = /^(?!\s*:?-:?\s*$)\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
 
 /** A deliberately small Markdown renderer: headings, paragraphs, lists, tables, quotes, code, rules. */
 export function renderMarkdownToHtmlBody(markdown: string): string {

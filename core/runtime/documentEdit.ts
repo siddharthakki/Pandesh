@@ -25,8 +25,9 @@ function normal(raw: string): { text: string; at: (i: number) => number } {
 
 function places(text: string, find: string, wholeWord: boolean): number[] {
   const re = new RegExp(`${wholeWord ? '(?<![\\p{L}\\p{N}_])' : ''}${esc(find)}${wholeWord ? '(?![\\p{L}\\p{N}_])' : ''}`, 'gu');
+  // One slot more than a step can change: a list that fills up means there are more matches than 10000, which planEdit refuses.
   const out: number[] = []; let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) && out.length < 10_000) { out.push(m.index); if (!m[0].length) break; }
+  while ((m = re.exec(text)) && out.length < 10_001) { out.push(m.index); if (!m[0].length) break; }
   return out;
 }
 /**
@@ -74,6 +75,8 @@ export function planEdit(step: EditStep, held: string): EditPlan {
     const spared = step.all && step.wholeWord === undefined ? wordsLeftAlone(doc.text, find) : null;
     const at = places(doc.text, find, step.wholeWord === true || spared !== null);
     if (!at.length) return { refusal: notThere(doc.text, find, step.wholeWord === true) };
+    // More matches than a step can list: a plan for the first 10000 would claim a change the document does not get.
+    if (at.length > 10_000) return { refusal: `${quoted(find)} is there more than 10000 times, which is more than this step can list and change at once. Give more of the text around the places you mean, or change them line by line` };
     if (at.length > 1 && !step.all) {
       // The step that would be right stands first, ready to send: told only in words, a small model sent the same step five times (2026-12-23).
       const every = JSON.stringify({ action: 'replace_text', find: step.find, text: step.text, all: true, ...(step.wholeWord ? { whole_word: true } : {}) });

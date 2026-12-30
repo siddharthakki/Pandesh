@@ -35,7 +35,7 @@ export function attachmentSeen(registry: object, messageId: string, handle: stri
 }
 
 /** One line, without the signs that turn or hide text ("gpj.exe" shown as "exe.jpg"). */
-const oneLine = (v: unknown): string => String(v ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+const oneLine = (v: unknown, max = 160): string => String(v ?? '').replace(/[\u0000-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
 
 export type SavePlan = { ok: true; file: string; folder: string; name: string; createsFolder: boolean; warning: string | null } | { ok: false; text: string };
 
@@ -50,7 +50,13 @@ export function planAttachmentSave(attachment: MailAttachment, folder: string): 
   const file = path.join(path.resolve(folder), name);
   let there = true; try { fs.lstatSync(file); } catch (e) { there = (e as NodeJS.ErrnoException).code !== 'ENOENT' && (e as NodeJS.ErrnoException).code !== 'ENOTDIR'; }
   if (there) return no(`"${name}" is already in ${path.dirname(file)} and was left as it is`);
-  let createsFolder = false; try { if (!fs.statSync(path.dirname(file)).isDirectory()) return no(`${path.dirname(file)} is not a folder`); } catch { createsFolder = true; }
+  let createsFolder = false; try { if (!fs.statSync(path.dirname(file)).isDirectory()) return no(`${path.dirname(file)} is not a folder`); } catch {
+    // "does not exist" also covers "a part of the path is a file" (ENOTDIR shows as ENOENT on Windows), so walk up to the first part that exists and check that it is a folder.
+    let probe = path.dirname(file); let isFolder = false;
+    while (!fs.existsSync(probe)) { const parent = path.dirname(probe); if (parent === probe) break; probe = parent; }
+    try { isFolder = fs.statSync(probe).isDirectory(); } catch { isFolder = false; }
+    if (!isFolder) return no(`${path.dirname(file)} cannot be made into a folder`); createsFolder = true;
+  }
   return { ok: true, file, folder: path.dirname(file), name, createsFolder, warning: MAY_CARRY.test(name) ? 'CAREFUL: this kind of file can carry a program (a macro, a script or packed files). It is only saved, not opened.' : null };
 }
 
@@ -114,7 +120,8 @@ export function shownCopyFile(dataDir: string, filename: string, now = Date.now(
     try { if (e.isDirectory() && /^[0-9a-f-]{36}$/.test(e.name) && now - fs.statSync(dir).mtimeMs > SHOWN_DAYS * 86_400_000) fs.rmSync(dir, { recursive: true, force: true }); } catch { /* in use: next time */ }
   }
   const dir = path.join(root, crypto.randomUUID()); fs.mkdirSync(dir);
-  const name = oneLine(path.win32.basename(filename)).replace(/[<>:"/\\|?*]/g, '_').slice(-120) || 'attachment.pdf';
+  // A long name must keep its ending: the display cap of oneLine would eat it before the tail slice below, so the name gets a cap that does not cut.
+  const name = oneLine(path.win32.basename(filename), 100_000).replace(/[<>:"/\\|?*]/g, '_').slice(-120) || 'attachment.pdf';
   return path.join(dir, name);
 }
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { api, errorText } from './bridge';
+import { SharedSkills } from './SharedSkills';
 import {
   ACTION_LABEL, MODE_TEXT, NO_PERMISSION_NOTE, confirmText, countsOf, groupSkills, lastRunText, stateWord, stepLine, usageText,
   type Filter, type LearningMode, type RecycledRow, type SkillAction, type SkillCatalog, type SkillDetail, type SkillRow,
@@ -76,6 +77,8 @@ export function Skills({ initialFilter }: { initialFilter?: { filter: Filter; n:
           {counts.learned} learned · {counts.suggested} suggested · {counts.needs_repair} need repair · {counts.user} yours · {counts.imported} imported · {counts.disabled} off · {counts['built-in']} built in
         </span>
       </div>
+
+      <SharedSkills onChanged={load} />
 
       {groups.length === 0 && <div className="empty" style={{ color: 'var(--faint-ink)' }}>{filter === 'today' ? 'Nothing was learned today.' : 'No skills yet.'}</div>}
       {groups.map((g) => (

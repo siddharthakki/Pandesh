@@ -49,6 +49,16 @@ describe('a formula in the form an .xlsx file holds it', () => {
     expect(['SUM(A1:A3)', 'VLOOKUP(A2,Products!A:C,3,FALSE)', 'SUMIFS(C:C,A:A,A2,B:B,">1")', 'COUNTIF(Orders!B:B,A2)/2', 'IFERROR(MATCH(A2,B:B,0),0)', 'STDEV.S(1,2)', 'A1+B1'].filter(dynamic)).toEqual([]);
   });
 
+  it('keeps the names of LET and LAMBDA and the plain mark even with a space before the bracket', () => {
+    // Excel accepts "SUM (A1:A3)" and "LET (x,1,x)"; the space must not hide the function name.
+    expect(of('LET (x,1,x)').text).toBe('_xlfn.LET (_xlpm.x,1,_xlpm.x)');
+    expect(of('LET (x,1,x)').unknown).toEqual([]);
+    expect(of('LAMBDA (x,y,x+y) (1,2)').text).toBe('_xlfn.LAMBDA (_xlpm.x,_xlpm.y,_xlpm.x+_xlpm.y) (1,2)');
+    expect(of('LAMBDA (x,y,x+y) (1,2)').unknown).toEqual([]);
+    expect(of('SUM (A1:A3)').dynamic).toBe(false);
+    expect(of('SUM (A1:A3)').text).toBe('SUM (A1:A3)');
+  });
+
   it('names what it does not know, and refuses what it cannot store', () => {
     expect(of('SUMME(A1:A3)+FOO.BAR(1)*rate')).toMatchObject({ text: 'SUMME(A1:A3)+FOO.BAR(1)*rate', unknown: ['SUMME', 'FOO.BAR', 'rate'] });
     expect(of('GROUPBY(A1:A3,B1:B3,LAMBDA(x,SUM(x)))').unknown).toEqual(['GROUPBY']); // newer than the list

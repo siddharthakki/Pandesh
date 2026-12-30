@@ -16,7 +16,9 @@ const MAX_ITEM_CHARS = 80;
 const STATUSES: readonly PlanStatus[] = ['pending', 'in_progress', 'completed'];
 
 function clean(text: unknown): string {
-  return String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_ITEM_CHARS);
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, MAX_ITEM_CHARS);
+  // Never end on a lone high surrogate: a cut through an emoji pair leaves an invalid character that renders broken in the checklist.
+  return /[\uD800-\uDBFF]$/.test(s) ? s.slice(0, -1) : s;
 }
 
 /**

@@ -47,7 +47,7 @@ import { getTurnReceipt } from './turnReceipt';
 import { classifyTurnFailure } from './routing/failureCause';
 import { turnFailureFacts } from './routing/turnFailureFacts';
 import { guidesNotThere } from './blockedNextStep';
-import { changedAnything, filesWithoutSource, NO_SOURCE, onlyAsksToGoOn, ordersAChange, YES_IS_GIVEN } from './itemActs';
+import { changedAnything, filesWithoutSource, oldTestsChanged, unansweredCard, NO_SOURCE, onlyAsksToGoOn, ordersAChange, YES_IS_GIVEN } from './itemActs';
 import { personsLines } from './personsLines';
 import { completeFromCutOff, notSafeToRepeat, predecessorChain, unknownCalls, callInWords, unknownOutcomes } from './replayGuard';
 import { modelWasUnavailable } from './scheduledInstruction';
@@ -57,7 +57,7 @@ import { holdAwaitedApproval } from './cancellationRecovery';
 import { leadModelPicked, modelsLine } from './missionModels';
 import { proofOfSteps } from '../shared/receiptView';
 import { collectHandover } from './jobHandover';
-import { checkedIn, closeItem, NOTHING_COMPARED, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
+import { itemsToRedo, checkedIn, closeItem, NOTHING_COMPARED, freeBytesOf, isPause, itemInstructions, NEEDED_FOR_ITEM_MS, PARK_AFTER_MS, RENEW_ANSWER_MS, RENEW_BEFORE_MS, claimedButOpen, listContext, listSummary, NO_PROGRESS_MS, openCauseOf, openRunOf, changedSince, seeFiles, openNeeds, QUIET_BEFORE_ITEM_MS, renderListReport, stopAfterOpen, stopBeforeItem, writeListFile } from './missionList';
 import { filesAfterItem } from './listFiles';
 import { changedArtifacts, snapshotArtifacts } from './missionArtifactGuard';
 import { buildLedger, isRelevantEvidence, ledgerNeedsStatement, requestTopics, taskNeedsEvidence } from './delegationEvidence';
@@ -343,6 +343,7 @@ export class MissionRunner {
     show();
     stopReason = this.lookBeforeGoingOn(missionId);
     paused = stopReason !== null;
+    let lookedBefore: string | null = null; // the item before which the sources of the finished ones were last looked at
     while (!stopReason) {
       if (this.shuttingDown) return;
       let m = getMission(db, missionId);
@@ -352,6 +353,15 @@ export class MissionRunner {
       if (stopReason) { paused = isPause(openRun.at(-1)); break; }
       const repeat = this.askAboutUnknown(m);
       if (repeat === 'reopened') continue;
+      const before = m.steps.find((s) => s.status === 'pending')?.id ?? 'the end';
+      const redo = m.list?.pauseRequested || before === lookedBefore ? {} : itemsToRedo(db, m);
+      lookedBefore = before;
+      if (Object.keys(redo).length) {
+        db.transaction(() => { updateList(db, m.id, { redone: { ...m.list?.redone, ...redo } }); reopenItems(db, Object.keys(redo)); });
+        this.event(m, 'mission_items_again', { steps: m.steps.filter((s) => redo[s.id]).map((s) => s.idx), why: 'what they were made from was changed by somebody else' });
+        show();
+        continue;
+      }
       const next = m.steps.find((s) => s.status === 'pending');
       if (!next) {
         const again = this.worthAnotherTry(m);
@@ -365,7 +375,8 @@ export class MissionRunner {
       if (changed.length) { stopReason = this.changedReason(changed); paused = true; break; }
       const needs = openNeeds(db, m, next);
       if (needs.length) {
-        const text = `it needs item ${needs.map((s) => `${s.idx + 1} (${s.title})`).join(' and item ')}, which is open`;
+        // Named are the first of them; what is open only because of those says nothing new.
+        const text = `it needs item ${needs.slice(0, 3).map((s) => `${s.idx + 1} (${s.title})`).join(' and item ')}${needs.length > 3 ? ` and ${needs.length - 3} more` : ''}, which ${needs.length > 1 ? 'are' : 'is'} open`;
         updateMissionStep(db, next.id, { status: 'skipped', error: `Not started: ${text}`, cause: { kind: 'item', text }, completedAt: nowIso() });
         show();
         continue; // neither a success nor a new failure: the open item it needs was already counted
@@ -649,7 +660,9 @@ export class MissionRunner {
         // The model server went away after the step had already changed something. The next run is this child's successor, so the replay
         // guard keeps what was done from being done again; the model is what is missing, and that is waited for. (Whether it may
         // run again at all is decided below, for every cause that is waited for.)
-        if (cause === 'side_effect_applied' && modelWasUnavailable(getAttempt(db, childId).failureReason ?? null)) cause = 'engine_down';
+        // A turn refused before its first word leaves no cause at all: the engine was silent for a moment, the item ended after 24 seconds without
+        // one wait, and a list of 37 stopped for the night (30 December 2026).
+        if ((cause === 'side_effect_applied' || cause === 'none') && modelWasUnavailable(getAttempt(db, childId).failureReason ?? null)) cause = 'engine_down';
         model = getAttemptContext(db, childId).selectedModel ?? null;
       } catch { return outcome; }
       if (model && !usedModels.includes(model)) usedModels.push(model);
@@ -664,7 +677,7 @@ export class MissionRunner {
       // (A cloud permission the person gave for this very mission holds for a picked model too.)
       const localUsedUp = picked || Boolean(this.deps.nextLocalModel) && (tried.includes('escalate_model') || !candidate);
       const cloudTarget = localUsedUp && !tried.includes('escalate_cloud') ? this.cloudTargetFor(mission, step) : null;
-      const plan = planStepRecovery(cause, { tried }, { strongerLocalModelAvailable: Boolean(candidate), cloudModelAvailable: Boolean(cloudTarget) });
+      const plan = planStepRecovery(cause, { tried }, { strongerLocalModelAvailable: Boolean(candidate), cloudModelAvailable: Boolean(cloudTarget), inList: Boolean(mission.list) });
       if (plan.kind === 'stop') {
         this.event(mission, 'mission_step_recovery_stopped', { step: step.idx, cause, reason: plan.reason, tried });
         if (tried.length) {
@@ -904,11 +917,13 @@ ${change.lesson}` : '';
         const orders = [step.brief, personsLines(db, mission)[step.idx] ?? ''].some(ordersAChange);
         const guides = guidesNotThere(step.brief, mission.workspaceRoot ?? null, records.map((r) => ({ tool: r.toolName, status: r.status === 'succeeded' ? 'completed' : 'failed' })));
         if (guides.length) evidence.caveats = [...(evidence.caveats ?? []), `Not there: ${guides.join(', ')}, which it was to read first. The work was done without it`];
-        const closed = closeItem(receipt, out.answer, [...(evidence.caveats ?? []), ...filesWithoutSource(db, childAttemptId)], kept.length || step.kind === 'review' ? undefined : { orders, changed: [childAttemptId, ...predecessorChain(db, childAttemptId)].some((id) => this.changedIn(id, mission.workspaceRoot)) });
+        const closed = closeItem(receipt, out.answer, [...(evidence.caveats ?? []), ...oldTestsChanged(db, childAttemptId), ...filesWithoutSource(db, childAttemptId)], kept.length || step.kind === 'review' ? undefined : { orders, changed: [childAttemptId, ...predecessorChain(db, childAttemptId)].some((id) => this.changedIn(id, mission.workspaceRoot)) });
         const checked = checkedIn(receipt); if (checked) evidence.checked = checked;
         if (closed.status === 'failed') {
-          updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open });
-          return fail(closed.reason);
+          // A card nobody answered is why: the item is tried once more when the person is back, like one that was parked.
+          const card = unansweredCard(db, childAttemptId); const text = card ? `nobody answered its question: ${card.slice(0, 200)}` : null;
+          updateMissionStep(db, step.id, { resultText: out.answer.slice(0, 12_000), evidence, artifacts, open: closed.open, ...(text ? { cause: { kind: 'permission', text, parked: true, restDone: true } } : {}) });
+          return fail(text ?? closed.reason);
         }
         status = closed.status; open = [...closed.open, ...ranWithout.map((s) => `It ran although item ${s.idx + 1} (${s.title}) is open`)];
       }

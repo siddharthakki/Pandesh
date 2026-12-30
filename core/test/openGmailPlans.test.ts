@@ -118,6 +118,12 @@ describe('Gmail previews still open in a conversation', () => {
     expect(listOpenGmailPlans(db, conv, { nowMs: NOW, limit: 1 }).map((p) => p.planId)).toEqual([newer]);
   });
 
+  it('cuts a long search without breaking an emoji in half', () => {
+    const store = createGmailOrganizeStore(db, () => NOW); const conv = conversation(); const id = newPlanId();
+    store.save(plan(id, { query: `${'x'.repeat(119)}\u{1F600}${'y'.repeat(200)}` })); turnWithPreview(conv, previewOutput(id));
+    const section = renderOpenGmailPlansSection(listOpenGmailPlans(db, conv, { nowMs: NOW })); expect(section).toContain('xxx…'); expect(section).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+  });
+
   it('is empty when no preview is open', () => {
     const conv = conversation();
     expect(listOpenGmailPlans(db, conv, { nowMs: NOW })).toEqual([]);

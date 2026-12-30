@@ -104,6 +104,14 @@ describe('Office files Pandesh writes and reads back (Build 256)', () => {
     expect(r.get('4:2')).toBe(10);
     expect(r.get('5:2')).toBeCloseTo(11.9);
   });
+  it('rounds halves away from zero, as Excel does, also for negative amounts', () => {
+    expect(evaluateFormula('ROUND(-1.5,0)', () => null)).toBe(-2);
+    expect(evaluateFormula('ROUND(-2.5,0)', () => null)).toBe(-3);
+    expect(evaluateFormula('ROUND(1.5,0)', () => null)).toBe(2);
+    expect(evaluateFormula('ROUND(-1.25,1)', () => null)).toBe(-1.3);
+    // The saved result must be the one Excel shows after it recalculates, or the file changes under the person's eyes.
+    expect(evaluateFormula('ROUND(A1,0)', (_r, _c) => -1.5)).toBe(-2);
+  });
   it('a cell that depends on something Pandesh cannot evaluate is not known, never 0 (2026-12-22)', () => {
     const f = (formula: string) => ({ formula });
     const r = computeSheet([

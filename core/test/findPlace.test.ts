@@ -32,6 +32,18 @@ describe('a folder found from a vague name', () => {
     const same = make('b', 'tradebot'); make('a', 'trading-bot'); const closed = make('c', 'tradebot-secret');
     expect((await search('tradebot', { allowed: (d: string) => d !== closed })).places.map((p) => p.path)).toEqual([same, path.join(root, 'a', 'trading-bot')]);
   });
+  it('the same name is the same name even without Latin letters to compare', () => {
+    expect(nameLikeness('Отчёт', 'Отчёт')).toBe(1);
+    expect(nameLikeness('数据报告', '数据报告')).toBe(1);
+    expect(nameLikeness('Отчёт', 'Отчёты')).toBe(0); // not the same name, nothing to compare: still unknown
+    expect(nameLikeness('', '')).toBe(0); // two empty names are not a match either
+  });
+  it('a folder named without Latin letters is found by its own name', async () => {
+    const rep = make('Отчёт');
+    const r = await search('Отчёт');
+    expect(r.places.map((p) => p.path)).toEqual([rep]);
+    expect(r.places[0].likeness).toBe(1);
+  });
   it('stops at its time limit and says so; a drive that is gone is named', async () => {
     make('a', 'b'); let t = 0;
     expect((await search('zzz', { budgetMs: 5, now: () => (t += 3) })).complete).toBe(false);

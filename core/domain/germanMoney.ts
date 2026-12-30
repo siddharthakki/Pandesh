@@ -188,7 +188,7 @@ function nextWorkingDay(day: Date): Date {
 
 /**
  * Last day to object to a German tax assessment: sent + 4 days (section 122 AO, since 2025), then one month (section 355 AO); an end on a weekend or a
- * holiday moves to the next working day (section 108 (3) AO). Only holidays of the whole country are known here, so a state's own holiday can only make it later.
+ * holiday moves to the next working day (section 108 (3) AO). BOTH ends move: the fourth day too (Bundesfinanzhof, 14 October 2003, IX R 68/98). Only holidays of the whole country are known here, so a state's own holiday can only make it later.
  */
 export function objectionDeadline(letterDate: string): { arrives: string; lastDay: string } {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(letterDate.trim()); const sent = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : null;

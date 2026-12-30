@@ -63,6 +63,19 @@ const parse = (s: string | null | undefined): Record<string, unknown> => { try {
  * Files the tries of an item left behind whose content has no source: values that were in nothing the agent read or computed (Core's check when
  * the file was written, repeated at the end of the turn), or a file written although the input was not found. They stay where they are; the person is told.
  */
+/** The question of a card of this attempt that ended because nobody answered. */
+export function unansweredCard(db: CoreDatabase, attemptId: string): string | null {
+  const row = db.get<{ summary: string | null }>("SELECT summary FROM approvals WHERE attemptId = ? AND status = 'expired' ORDER BY requestedAt DESC LIMIT 1", [attemptId]); if (!row) return null;
+  const s = parse(row.summary ?? undefined); return String(s.cardText ?? s.toolName ?? 'an action').replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** Tests that were there before the item and that it made expect something else, for the person to look at. */
+export function oldTestsChanged(db: CoreDatabase, attemptId: string): string[] {
+  const lines = new Map<string, number>();
+  for (const id of [...predecessorChain(db, attemptId)].reverse().concat(attemptId)) for (const e of db.all<{ metadata: string }>("SELECT metadata FROM runtime_events WHERE entityId = ? AND eventType = 'old_test_changed' ORDER BY sequence", [id])) { const m = parse(e.metadata); if (typeof m.path === 'string') lines.set(m.path, Number(m.lines) || 0); }
+  return [...lines].filter(([, n]) => n > 0).map(([p, n]) => `Look at this: it changed what an old test expects (${p.split(/[\\/]/).pop()}, ${n} line${n === 1 ? '' : 's'})`);
+}
+
 export function filesWithoutSource(db: CoreDatabase, attemptId: string): string[] {
   const latest = new Map<string, string[]>(); const written = new Set<string>();
   let missing: string | null = null;

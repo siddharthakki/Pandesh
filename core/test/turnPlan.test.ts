@@ -34,6 +34,14 @@ describe('the turn plan (harness slice)', () => {
     expect(applyPlanUpdate([], { items: ['x'.repeat(200)] }).items[0].content).toHaveLength(80);
   });
 
+  it('never cuts a step text through the middle of an emoji pair', () => {
+    // The 80-character cut used to be able to land between the two halves of an emoji, leaving a lone surrogate:
+    // the checklist showed a broken character and the recorded plan event carried an invalid JSON escape.
+    const step = applyPlanUpdate([], { items: [{ content: 'a'.repeat(79) + '\u{1F600} emoji step' }] }).items[0].content;
+    expect(step).toHaveLength(79);
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(step)).toBe(false);
+  });
+
   it('recognises a request with several distinct steps, and not a single ask', () => {
     expect(multiStepRequest('Three things please: work out the current time in Tokyo and in New York, calculate how many hours apart they are, and then tell me how many hours from now it will be 9am in Tokyo.')).toBe(3);
     expect(multiStepRequest('1. Read budget.txt\n2. Make a spreadsheet from it\n3. Check the totals\n4. Email it to me')).toBe(4);

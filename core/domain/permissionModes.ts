@@ -896,6 +896,9 @@ const RUNTIME_WORD = /^[@"'`(]*(?:\$|%|![A-Za-z_])/;
 export function commandIdentityUnclear(command: string): boolean {
   if (verbInCommandPosition(command, /^(?:iex|invoke-expression|eval)$/)) return true;
   if (/\b(?:powershell|pwsh)(?:\.exe)?\b[^|;&\n]*\s-e(?:c|nc\w*)?\s/i.test(command)) return true;
+  // A script handed to node or python in quotes is text for that program, not for the shell (unless the shell fills something in): "$/" in a pattern was
+  // taken for a variable that names the command. What such a script does is as open as that of a file, which is not asked about either.
+  command = command.replace(/\b(node|python|python3|py)((?:\.exe)?(?:\s+--?[\w=-]+)*?\s+(?:-e|-p|-pe|--eval|--print|-c)\s+)"((?:[^"\\]|\\.)*)"/gi, (all, program: string, flags: string, script: string) => (/%\w+%|![A-Za-z_]\w*!/.test(script) ? all : `${program}${flags}""`));
   if (/\$\(|`[^`\n]+`/.test(command)) return true;
   if (/\|\s*(?:cmd|powershell|pwsh|bash|sh|wsl)(?:\.exe)?(?![\w.-])/i.test(command)) return true;
   for (const seg of command.split(/[;&|\n(){}]+/)) {

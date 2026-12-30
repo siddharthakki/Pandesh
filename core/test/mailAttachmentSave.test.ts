@@ -33,6 +33,10 @@ describe('what may be saved', () => {
     for (const name of ['costs.xlsm', 'photos.zip', 'letter.doc']) expect((planAttachmentSave(mail(name), dir) as { warning: string }).warning, name).toMatch(/can carry a program/);
     expect(planAttachmentSave(mail('order.pdf'), 'somewhere')).toMatchObject({ ok: false });
   });
+  it('a folder under a file is refused before any card, not promised', () => {
+    fs.writeFileSync(path.join(dir, 'afile'), 'x');
+    expect(planAttachmentSave(mail('order.pdf'), path.join(dir, 'afile', 'sub'))).toMatchObject({ ok: false });
+  });
   it('a file that is there stays, also one made after the card', () => {
     const file = path.join(dir, 'order.pdf'); const key = allowOneSave(file); fs.writeFileSync(file, 'mine');
     expect(planAttachmentSave(mail('order.pdf'), dir)).toMatchObject({ ok: false });
@@ -151,6 +155,10 @@ describe('whole turns', () => {
     const data = path.join(dir, 'data'); const [old, fresh] = [shownCopyFile(data, 'a.pdf'), shownCopyFile(data, '..\\b?.pdf')]; for (const f of [old, fresh]) fs.writeFileSync(f, PDF);
     const other = path.join(data, 'mail-shown', 'mine'); fs.mkdirSync(other); const past = new Date(Date.now() - 15 * 86_400_000); for (const d of [path.dirname(old), other]) fs.utimesSync(d, past, past);
     shownCopyFile(data, 'c.pdf'); expect(fs.existsSync(old)).toBe(false); expect(fs.existsSync(fresh)).toBe(true); expect(fs.existsSync(other)).toBe(true); expect(path.basename(fresh)).toBe('b_.pdf');
+  });
+  it('a very long attachment name keeps its ending in the shown copy', () => {
+    const f = shownCopyFile(dir, `${'x'.repeat(170)}.pdf`);
+    expect(path.basename(f), path.basename(f)).toMatch(/\.pdf$/); expect(path.basename(f).length).toBeLessThanOrEqual(120);
   });
   it('declined: nothing is fetched and nothing is there', async () => {
     answer = 'rejected'; const t = await turn('order.pdf', save());

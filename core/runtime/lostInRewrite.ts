@@ -46,6 +46,21 @@ export function rewordedInRewrite(before: string, after: string, request = '', m
   return WANTS_LESS.test(request) ? pairs : [...pairs, ...without.map((was) => ({ was, now: '' }))].slice(0, max);
 }
 
+const TEST_FILE = /(?:^|[\\/])(?:tests?|__tests__|specs?)[\\/]|[._-](?:test|spec)\.[^.\\/]+$|(?:^|[\\/])test_[^\\/]+$/i;
+export const isTestFile = (file: string): boolean => TEST_FILE.test(file);
+/**
+ * What a test file expected before this turn and does not expect any more. Pandesh was sure of a law, changed a deadline that was right and then the three
+ * old tests that said so (its own job on its code, 30 December 2026). A line that only got something added to it still says what it said.
+ */
+export function oldExpectationsGone(file: string, before: string, after: string): string[] {
+  if (!PROGRAM.test(file) || !TEST_FILE.test(file)) return [];
+  const all = (s: string) => s.split(/\r?\n/).map((l) => l.trim()).filter((l) => /[\p{L}\d]/u.test(l) && !/^(?:\/\/|#|\*|\/\*|import\b|from\b|export\b)/.test(l));
+  const bare = (l: string) => l.replace(/\s*\/\/ .*$/, ''); const words = (l: string) => bare(l).match(/[\p{L}\d]+/gu) ?? [];
+  const now = all(after); const same = new Set(now.map(bare)); const had = new Set(all(before)); const fresh = now.filter((l) => !had.has(l)).map((l) => new Set(words(l)));
+  return all(before).filter((l) => !same.has(bare(l)) && !fresh.some((n) => words(l).every((w) => n.has(w))));
+}
+export const oldExpectationsText = (gone: readonly string[]): string => (gone.length ? `\nTHIS TEST WAS HERE BEFORE YOUR CHANGE, and it no longer expects what it did:\n${gone.slice(0, 6).map((l) => `- ${l.slice(0, 200)}`).join('\n')}${gone.length > 6 ? `\nand ${gone.length - 6} more` : ''}\nAn old test that fails after your change usually means that the change is wrong. What you know by heart about a law, a rule or a format is no proof against it: open a source that says so, or put the old lines back and take your change out. Unless the request asks for these tests to change, name this in your answer.` : '');
+
 export const rewordedText = (pairs: ReadonlyArray<{ was: string; now: string }>): string => (pairs.length ? `\nLOOK AT THIS: ${pairs.length === 1 ? `a line that was there before ${pairs[0].now ? 'now reads differently' : 'is gone'}` : `${pairs.length} lines that were there before ${pairs.every((p) => p.now) ? 'now read differently' : 'now read differently or are gone'}`}:\n${pairs.map((p) => (p.now ? `- was: ${around(p.was, p.now)}\n  now: ${around(p.now, p.was)}` : `- gone: ${p.was.length > 260 ? `${p.was.slice(0, 260)}…` : p.was}`)).join('\n')}\nWhere the request does not ask for the change, put the old wording back now (write_file with find and replace), and next time add to this file with find and replace instead of writing it all again.` : '');
 
 /** A long line cut to the place where the two differ. */

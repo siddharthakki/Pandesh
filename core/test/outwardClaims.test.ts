@@ -86,6 +86,17 @@ it('a page after sending is proof only when it shows what was sent', () => {
   expect(receiptVerification([{ field: 'Name', text: 'Sam' }], [], 'Thank you. Name: Sam').left).toEqual(['web']); expect(receiptVerification([{ field: 'Name', text: 'Sam' }], [], 'Thank you.').left).toBeUndefined();
 });
 
+describe('two acts in one sentence', () => {
+  it.each([
+    ['I have emailed Anna and posted the update to the website.', ['email'], 'I have emailed Anna. I have not posted it'], ['I have emailed Anna and Ben, posted the update and saved the file.', ['email'], 'I have emailed Anna and Ben. I have not posted it'],
+    ['I printed the letter and sent it.', ['print'], 'I printed the letter. I have not sent it'], ['I emailed Anna the offer for "Garden 2" and then booked the table.', ['email'], 'I emailed Anna the offer for "Garden 2". I have not booked it'],
+    ['Ich habe Anna gemailt und den Beitrag veröffentlicht.', ['email'], 'Ich habe Anna gemailt. Ich habe es nicht veröffentlicht'], ['Ich habe den Brief gedruckt und an Ben geschickt.', ['print'], 'Ich habe den Brief gedruckt. Ich habe es nicht'],
+  ] as const)('%s: the proven half stays, the other is not claimed', (text, proved, starts) => { const r = run(text, { asked: true, proved: [...proved] }); expect(r.withheld).toHaveLength(1); expect(r.text.startsWith(starts), r.text).toBe(true); });
+  it.each(['I emailed Anna and Ben the offer.', 'I emailed the offer to Anna and sent a copy to Ben.', 'I emailed Anna the tickets you booked and the invoice you paid.', 'I emailed Anna that you have ordered the table and paid the deposit.', 'I emailed Anna and attached the printed form.', 'I emailed the report and the numbers you posted yesterday.',
+    'I emailed your tax adviser the bills you paid and the forms you printed.', 'I emailed Anna about the paid invoices, ordered by date.', 'I sent the mail to Anna, printed forms included.', 'I sent the mail and called the file "plan.txt".', 'I sent the mail and put the meeting into the calendar.', 'I replied to Anna and thanked her for the call.', 'I emailed Ben, who had booked the room and paid it.',
+    'Ich habe die Mail an Anna und Ben geschickt.', 'Ich habe die Mail verschickt und die Datei gespeichert.', 'Ich habe Anna die Tickets und die von dir bezahlte Rechnung gemailt.', 'Ich habe Anna gemailt, dass du den Tisch bestellt und bezahlt hast.', 'Ich habe Anna gemailt und die Rechnung, die du bezahlt hast, abgelegt.'])('%s: stands, since one mail went out', (text) => { expect(run(text, { asked: true, proved: ['email'] }).text).toBe(text); });
+});
+
 describe('whole turns', () => {
   let h: PiHarness | undefined; afterEach(async () => { await h?.close(); h = undefined; });
   it('a letter was written and never sent: the person is told so, and the turn is not done', async () => {

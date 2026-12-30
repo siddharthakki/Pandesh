@@ -12,12 +12,12 @@ import { openCoreDatabase } from '../db/openCore';
 import { submitRequest } from '../domain/submission';
 import { appendMessage, createConversation, listMessages } from '../domain/conversations';
 import { newId, nowIso } from '../domain/ids';
-import { createApproval, getApproval, listPendingApprovals, resolveApproval } from '../domain/approvals';
+import { createApproval, getApproval, listPendingApprovals, resolveApproval, expireApproval } from '../domain/approvals';
 import { listCapabilityActions } from '../domain/capabilityDispatch';
 import { missionFileGrantFor, missionGrantFolder } from '../domain/permissionModes';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, missionsToResumeOnBoot, renewFileGrant, reopenMission, requestMissionCancel, requestMissionPause, RENEW_FILES_TOOL, REPEAT_ITEM_TOOL, type MissionStepInput } from '../domain/missions';
 import { askToRenewFiles } from '../domain/missionRenewal';
-import { MIN_FREE_BYTES, seeFiles } from '../runtime/missionList';
+import { MIN_FREE_BYTES, seeFiles, cardWaitMs, PARK_AFTER_MS } from '../runtime/missionList';
 import { recordJournalEntry } from '../domain/toolJournal';
 import { interactiveLane } from '../runtime/interactiveLane';
 import { MissionRunner } from '../runtime/missionRunner';
@@ -287,6 +287,25 @@ describe('a card nobody answers', () => {
     expect(listPendingApprovals(db)).toEqual([]);
   });
 
+  it('a card that ended without an answer leaves only its step out: the item does the rest, says what it asked, and is tried once more later', async () => {
+    const m = granted([item('ask'), item('b')], 20 * HOUR);
+    const { r, ran } = runner((t) => (t === 'ask' ? { state: 'PARTIAL', reason: 'run_checks did not happen', answer: 'The table is written.\nStill open: the old note is still there.', during: () => {
+      cardOn('ask', m); expireApproval(db, listPendingApprovals(db)[0].id, { actor: 'test', reason: 'no answer' });
+    } } : { state: 'VERIFIED' }));
+    r.start(m.id); const end = await settle(r, m.id);
+    expect(ran).toEqual(['ask', 'b']); expect(end.steps[0].resultText).toContain('The table is written.');
+    expect(end.steps[0].cause).toEqual({ kind: 'permission', text: 'nobody answered its question: Run the installer?', parked: true, restDone: true });
+    // Shorter than the parking of an item, and a minute once it is known that nobody is there. Outside of a list nothing changes.
+    expect(cardWaitMs(15 * 60_000, true, false)).toBeLessThan(PARK_AFTER_MS); expect(cardWaitMs(15 * 60_000, true, true)).toBe(60_000); expect(cardWaitMs(15 * 60_000, false, true)).toBe(15 * 60_000);
+  });
+
+  it('three in a row that did their rest do not pause the list', async () => {
+    const m = granted(['a', 'b', 'c', 'd'].map((t) => item(t)), 20 * HOUR);
+    const { r, ran } = runner((t) => ({ state: 'PARTIAL', reason: 'run_checks did not happen', during: () => { cardOn(t, m); expireApproval(db, listPendingApprovals(db)[0].id, { actor: 'test', reason: 'no answer' }); } }));
+    r.start(m.id); const end = await settle(r, m.id);
+    expect(ran).toEqual(['a', 'b', 'c', 'd']); expect(end.status).toBe('completed_with_issues');
+  });
+
   it('three in a row pause the list; continuing tries those again', async () => {
     const m = granted(['a', 'b', 'c', 'd'].map((t) => item(t)), 20 * HOUR);
     const { r } = runner((t) => ({ ...asks(), during: () => cardOn(t, m) }), { parkAfterMs: 30 });
@@ -334,6 +353,20 @@ describe('what stops a list at once', () => {
     } } : { state: 'VERIFIED' }), { parkAfterMs: 50 });
     r.start(m.id); await settle(r, m.id);
     expect(ran).toEqual(['ask', 'b']);
+  });
+
+  it('nor is one whose first card Core approved itself and whose second nobody answered; a command that did start stays unknown', async () => {
+    for (const [statuses, goesOn] of [[['approved', 'pending'], true], [['approved'], false], [['approved', 'other'], false]] as Array<[string[], boolean]>) {
+      const m = granted([item('ask'), item('b')], 20 * HOUR); const command = 'del note.txt';
+      const { r, ran } = runner((t) => (t === 'ask' ? { ...asks(), during: () => {
+        const step = getMission(db, m.id).steps[0];
+        db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, evidence) VALUES (?, ?, 'run_checks', ?, 'cancelled', ?, '{}')", [newId('tinv'), step.childAttemptId, JSON.stringify({ command }), nowIso()]);
+        for (const s of statuses) { const a = createApproval(db, { attemptId: step.childAttemptId!, kind: 'mutation', summary: { toolName: 'run_checks', command: s === 'other' ? 'del other.txt' : command, cardText: 'Delete?' }, actor: 'test' }); if (s === 'approved') db.run("UPDATE approvals SET status = 'approved' WHERE id = ?", [a.id]); }
+        if (!statuses.includes('pending') && !statuses.includes('other')) cardOn('ask', m);
+      } } : { state: 'VERIFIED' }), { parkAfterMs: 50 });
+      r.start(m.id); await settle(r, m.id);
+      expect(ran, statuses.join()).toEqual(goesOn ? ['ask', 'b'] : ['ask']); requestMissionCancel(db, m.id);
+    }
   });
 
   it('a file somebody changed or removed between two items; one that was only touched, or moved by a later item, is fine', async () => {

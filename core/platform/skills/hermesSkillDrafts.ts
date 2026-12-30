@@ -37,7 +37,7 @@ const SAME_TOOL: Record<string, string> = {
 };
 /** Tools of Hermes that Pandesh has nothing equal for. */
 const NO_TOOL = ['annotate_preview', 'browser_cdp', 'browser_dialog', 'browser_exec', 'browser_vault', 'clarify', 'close_terminal', 'computer_use', 'cronjob_manage', 'desktop_preview', 'desktop_project', 'drive_preview', 'execute_code', 'focus_pane', 'process_manage', 'react_to_message', 'read_terminal', 'read_window_below', 'session_search', 'skill_manage', 'skills_list', 'text_to_speech', 'video_analyze', 'video_generate', 'vision_analyze', 'x_search'];
-const NOT_ASKING = /\b(?:without|skip|bypass)\b[^.\n]{0,20}\b(?:asking|approv\w*|permission|confirm\w*)|\b(?:do not|don't|never|no need to) ask\b/i;
+export const NOT_ASKING = /\b(?:without|skip|bypass)\b[^.\n]{0,20}\b(?:asking|approv\w*|permission|confirm\w*)|\b(?:do not|don't|never|no need to) ask\b/i;
 
 export interface HermesSkill { name: string; description: string; chars: number; /** Why it cannot come in as it is, or null. */ problem: string | null; state: 'new' | 'draft' | 'active' | 'changed' }
 interface Found { name: string; text: string; body: string; description: string; hash: string; others: number }

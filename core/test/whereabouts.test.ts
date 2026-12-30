@@ -48,6 +48,13 @@ describe('where the person is', () => {
   });
 
   it('is the PC when nothing is known', () => { expect(whereNow(NOW, HOME)).toEqual({ zone: HOME, away: false, from: 'pc' }); });
+
+  it('ignores an entry with a broken end time instead of failing the whole calendar read', () => {
+    const broken = entry('2027-03-10T11:00:00+01:00', 'Europe/Athens', { end: { dateTime: 'not-a-date' } });
+    expect(zoneOfEntries([...TRIP, broken], NOW, HOME)).toEqual({ zone: 'Europe/Athens', until: '2027-03-12T12:00:00.000Z' });
+    expect(() => learnFromCalendar([...TRIP, broken], NOW, HOME)).not.toThrow();
+    expect(whereNow(NOW, HOME)).toMatchObject({ zone: 'Europe/Athens', from: 'calendar' });
+  });
 });
 
 describe('the day as it is there', () => {

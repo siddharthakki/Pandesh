@@ -83,7 +83,7 @@ export function folderPath(dataDir: string, folder: SkillFolder): string {
 function statusOf(folder: SkillFolder, workflow: SkillWorkflow | null, front: Record<string, string>): SkillStatus {
   if (folder === DISABLED_DIR) return 'disabled';
   if (folder === 'skill-proposals') return workflow?.needsRepair ? 'needs_repair' : 'suggested';
-  if (workflow) return workflow.provenance.origin === 'hermes' ? 'imported' : 'learned';
+  if (workflow) return workflow.provenance.origin === 'hermes' || workflow.provenance.origin === 'shared' ? 'imported' : 'learned';
   return /^https?:\/\//i.test(front.source ?? '') || /^(?:true|yes)$/i.test(front.imported ?? '') ? 'imported' : 'user';
 }
 
@@ -147,7 +147,7 @@ export async function inspectSkill(dataDir: string | undefined, id: string, db: 
   return {
     id, name: row.name, status: row.status, text: (readSkillText(dir) ?? '').slice(0, MAX_TEXT), versions,
     steps: (w?.steps ?? []).map((s) => ({ tool: s.tool, params: s.params.map((p) => p.name), checks: s.checks, asksFirst: s.consequential })),
-    origin: w?.provenance.origin === 'hermes' ? `${HERMES_ORIGIN}; not tried in Pandesh yet` : w ? `learned from ${w.counters.learned} verified run(s)` : null,
+    origin: w?.provenance.origin === 'hermes' ? `${HERMES_ORIGIN}; not tried in Pandesh yet` : w?.provenance.origin === 'shared' ? `Brought in from ${w.provenance.from ?? 'another agent'} on this PC` : w ? `learned from ${w.counters.learned} verified run(s)` : null,
   };
 }
 

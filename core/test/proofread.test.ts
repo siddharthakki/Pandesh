@@ -64,6 +64,11 @@ describe('a second look at a text for somebody else', () => {
     const down = { baseUrl: 'http://x', model: 'm', fetchImpl: (async () => { throw new Error('down'); }) as unknown as typeof fetch };
     expect((await proofread(down, LETTER)).text).toBe(LETTER);
   });
+  it('a slip entry that is not an object is skipped, not fatal', async () => {
+    const raw = JSON.stringify({ slips: [null, { wrong: 'leider können wir leider nicht', right: 'leider können wir nicht' }] });
+    const { d } = deps(raw, (a) => (a.includes('wir leider') ? 'B' : 'A'));
+    expect(await proofread(d, LETTER)).toEqual({ text: LETTER.replace('wir leider nicht', 'wir nicht'), corrected: 1, found: 2 });
+  });
   it('English text and very short or long ones cost nothing', () => {
     expect(wantsProofreading('Hi team, the meeting is moved to Friday because the room is not free on Monday.')).toBe(false);
     expect(wantsProofreading(`Here is a polite German version of it:\n\n${LETTER}`)).toBe(true);

@@ -32,6 +32,17 @@ describe('Excel operations are checked before anything opens', () => {
     // A block is held to its column's pattern like single cells are.
     expect(ok({ op: 'set_range', sheet: 'S', cell: 'D2', rows: [['=B2*C2'], ['=B3*C4'], ['=B4*C4'], ['=B5*C5']] })).toMatch(/S!D3 =B3\*C4 breaks the pattern/);
   });
+  it('refuses a set_cell value that no cell can hold, before the card', () => {
+    // planCell says why such a value cannot be a cell; the pre-check must say it too, not let it reach the worker.
+    expect(ok({ op: 'set_cell', sheet: 'S', cell: 'A1', value: [1, 2] })).toMatch(/is not text, a number/);
+    expect(ok({ op: 'set_cell', sheet: 'S', cell: 'A1', value: { note: 'see sheet' } })).toMatch(/is not text, a number/);
+    expect(ok({ op: 'set_cell', sheet: 'S', cell: 'A1', value: NaN })).toMatch(/is not a finite number/);
+    // The forms a cell does take still pass, however they are written.
+    expect(ok({ op: 'set_cell', sheet: 'S', cell: 'A1', value: 'Tea' })).toBeNull();
+    expect(ok({ op: 'set_cell', sheet: 'S', cell: 'A1', value: 7 })).toBeNull();
+    expect(ok({ op: 'set_cell', sheet: 'S', cell: 'A1', value: { formula: 'B2*C2' } })).toBeNull();
+    expect(ok({ op: 'set_cell', sheet: 'S', cell: 'A1', value: '2026-03-01' })).toBeNull();
+  });
   it('hands a cell to Excel so that it stays what was asked', () => {
     const send = (v: unknown) => { const c = planCell(v); return 'problem' in c ? c.problem : c.send; };
     expect([send('12.5'), send(3), send(true), send(''), send(null)]).toEqual([12.5, 3, true, null, null]);

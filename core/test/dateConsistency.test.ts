@@ -17,6 +17,16 @@ describe('correctWeekdayDates', () => {
     expect(out.text).toBe('Due Tuesday 10 November at 14:00.');
   });
 
+  it('corrects the C2 slip in a lower-case or mixed-case reply too', () => {
+    // The lookup inside fix() is case-insensitive and correctComingWeekdays matches any case;
+    // only these two patterns were case-sensitive, so "tuesday, november 11th" slipped through.
+    expect(correctWeekdayDates('due tuesday, november 11th at 14:00.', ['due Tue 10 Nov, 14:00.'], NOW).text)
+      .toBe('due tuesday, november 10th at 14:00.');
+    expect(correctWeekdayDates('Due Tuesday, november 11th at 14:00.', ['due Tue 10 Nov, 14:00'], NOW).corrections).toHaveLength(1);
+    expect(correctWeekdayDates('Due tuesday 11 november at 14:00.', ['due Tue 10 Nov, 14:00'], NOW).text)
+      .toBe('Due tuesday 10 november at 14:00.');
+  });
+
   it('leaves a consistent date alone, and does nothing without a confident tool date', () => {
     expect(correctWeekdayDates('On Tuesday, November 10th.', ['due Tue 10 Nov'], NOW).corrections).toHaveLength(0);
     expect(correctWeekdayDates('On Tuesday, November 11th.', [], NOW).corrections).toHaveLength(0);

@@ -21,7 +21,8 @@ function distance(a: string, b: string): number {
 /** 0 to 1. The same name is 1, a name that holds it 0.9; otherwise how alike they are, and only when they begin alike. */
 export function nameLikeness(name: string, wanted: string): number {
   const a = plain(name); const b = plain(wanted);
-  if (!a || !b) return 0;
+  // Names without Latin letters (Cyrillic, Chinese, …) compare to nothing here; the same name is still the same name.
+  if (!a || !b) return name.trim() !== '' && name.trim().toLowerCase() === wanted.trim().toLowerCase() ? 1 : 0;
   if (a === b) return 1;
   if (b.length >= 4 && a.includes(b)) return 0.9;
   if (a.length >= 5 && b.includes(a)) return 0.75;

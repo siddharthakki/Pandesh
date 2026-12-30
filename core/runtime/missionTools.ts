@@ -16,11 +16,12 @@ import { getAgentDefinition, listAgentDefinitions } from '../domain/agents';
 import {
   createMission, findMission, getMission, listMissions, reopenMission, requestMissionCancel, similarFinishedMissions,
   addListItems, canContinueMission, checkMissionPlan, isItemDone, requestMissionPause, MAX_LIST_ITEMS, MAX_MISSION_STEPS, MISSION_FILE_GRANT_HOURS, type Mission, type MissionList, type MissionStepInput,
+  personSeenSince,
 } from '../domain/missions';
 import { confinedRunnerFact, missionGrantFolder, NEW_DOCUMENTS_LINE } from '../domain/permissionModes';
 import { cloudProviderLabel } from './attemptModelBackend';
 import { leadModelPicked } from './missionModels';
-import { NOT_COMPLETE, planRefusedText, repairNeeds, whoDoesIt, type PlanProblem, type RepairedStep } from './planRepair';
+import { filesLeftOut, NOT_COMPLETE, planRefusedText, repairNeeds, whoDoesIt, type PlanProblem, type RepairedStep } from './planRepair';
 import { DEFAULT_LIST_WORK_MS, durationWords, isOpen, listSummary, listViewFile, MAX_LIST_WORK_MS } from './missionList';
 
 /**
@@ -367,6 +368,9 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const rosterNow = roster();
   // No enum: a name that is only nearly right would fail before Core can put it right (planRepair).
   const agentIds = `One of: ${rosterNow.filter((r) => r.ready).map((r) => r.id).join(', ')}.`;
+  /** What the person wrote for this answer; '' when it cannot be read. */
+  const theirWords = (): string => { try { return db.get<{ t: string }>('SELECT r.currentMessage AS t FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [deps.attemptId])?.t ?? ''; } catch { return ''; } };
+  let askedForLeftOut = false;
   const refused = (p: PlanProblem) => text(planRefusedText(p), true, { planProblem: p });
 
   const start = {
@@ -436,6 +440,11 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
           brief: `Independently check the result of this mission against its objective: "${objective.slice(0, 600)}". The mission context lists the files the earlier steps left on disk and their reports. Inspect the real output with your tools (list_directory and read_file for text; media_inspect for a video, audio or image file, with a question naming what must be visible when the content of the pictures matters); do not rely on what the earlier agents say they did. Say which parts you measured, which you looked at, and which you could not check; list anything the objective asked for that is missing or empty. Report the verdict first (ready, fix first, or cannot verify), then each problem with the file it is in, then what you could not check. Change nothing.`,
         });
       }
+      const leftOut = limits ? filesLeftOut(theirWords(), steps) : [];
+      if (leftOut.length && !askedForLeftOut) {
+        askedForLeftOut = true; deps.record('mission_plan_unclear', { reason: 'files of the request without an item', files: leftOut.length });
+        return refused({ reason: `the user's list has ${leftOut.length} file${leftOut.length === 1 ? '' : 's'} that no item names: ${leftOut.slice(0, 40).join(', ')}. Give each its item, in the user's order`, person: 'the list I made left out some of your files', todo: 'Send it again; if that does not help, send fewer files at a time.' });
+      }
       try { checkMissionPlan(db, { objective, steps, list: limits }); } catch (err) {
         const why = err instanceof Error ? err.message : String(err);
         if (/already running/.test(why)) return text(`NOT DONE (mission refused by Core): ${why}. Nothing was started and the user was not asked. Tell the user exactly that.`, true);
@@ -494,7 +503,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       deps.runner.start(mission.id);
       if (mission.list) {
         const items = mission.steps.map((s) => `${s.idx + 1}. ${s.title}${doneBy(s.idx)}`).join('\n');
-        return text(`LIST STARTED in the background (id ${mission.id}): ${mission.steps.length} items, at most ${durationWords(mission.list.maxWorkMs)} of work.\n${items.slice(0, 4_000)}\n${mission.workspaceRoot ? `Folder: ${mission.workspaceRoot}\n` : ''}${deps.runner.listViewFolder ? `The list with its state (a view only): ${listViewFile(deps.runner.listViewFolder, mission.id)}\n` : ''}\nThe items run on their own, one after another, and wait while the user is being answered. Progress shows on the card in this conversation; Core posts the report here when the list ends or stops. Your turn is finished: say in two sentences that you started and how many items there are. Do not describe any result: none exists yet.`, false,
+        return text(`LIST STARTED in the background (id ${mission.id}): ${mission.steps.length} items, at most ${durationWords(mission.list.maxWorkMs)} of work.\n${items.slice(0, 4_000)}\n${mission.workspaceRoot ? `Folder: ${mission.workspaceRoot}\n` : ''}${deps.runner.listViewFolder ? `The list with its state (a view only): ${listViewFile(deps.runner.listViewFolder, mission.id)}\n` : ''}\n${leftOut.length ? `NOT IN THE LIST, although the user named them: ${leftOut.slice(0, 40).join(', ')}. Add them now with mission_manage (action add), or tell the user.\n` : ''}The items run on their own, one after another, and wait while the user is being answered. Progress shows on the card in this conversation; Core posts the report here when the list ends or stops. Your turn is finished: say in two sentences that you started and how many items there are. Do not describe any result: none exists yet.`, false,
           { missionId: mission.id, activity: { kind: 'tool', title: `List started: ${mission.steps.length} items`, excerpt: items.slice(0, 1_000) } });
       }
       const plan = mission.steps.map((s) => `${s.idx + 1}. ${usable.get(s.agentId)?.name ?? s.agentId}: ${s.title}`).join('\n');
@@ -567,6 +576,10 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         return text(`PAUSE REQUESTED: the list finishes the item it is on and then waits. Nothing is lost; "continue" goes on from there.\n${describeMission(db, mission, 'line')}`);
       }
       if (action === 'cancel') {
+        // Only the person takes back what they asked for. One started in this very answer is not wrong because an item is missing.
+        if (mission.parentAttemptId === deps.attemptId && mission.status === 'running' && !personSeenSince(db, mission.conversationId, mission.createdAt)) {
+          return text(`NOT CANCELLED: you started this in this answer and the user did not ask to stop it. It goes on. ${mission.list ? 'If items are missing, add them with action "add". ' : ''}Then tell the user in two sentences what is running.\n${describeMission(db, mission, 'line')}`, true);
+        }
         if (mission.status !== 'running' && mission.status !== 'paused') return text(`Nothing to cancel: ${describeMission(db, mission, 'line')}.`);
         requestMissionCancel(db, mission.id);
         deps.runner.cancel(mission.id);

@@ -1400,6 +1400,8 @@ export class CoreClient {
   async skillInspect(id: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/inspect`); }
   async skillAction(id: string, action: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/item/${encodeURIComponent(id)}/${encodeURIComponent(action)}`, { method: 'POST', body: { confirm: true } }); }
   async skillRestore(recycleId: string): Promise<unknown> { return this.requestAsHost(`/v1/skills/recycle/${encodeURIComponent(recycleId)}/restore`, { method: 'POST', body: {} }); }
+  async skillsShared(): Promise<unknown> { return this.requestAsHost('/v1/skills/shared'); }
+  async skillShare(agent: string, name: string, action: 'import' | 'give' | 'take-back'): Promise<unknown> { return this.requestAsHost(`/v1/skills/shared/${encodeURIComponent(agent)}/${encodeURIComponent(name)}/${action}`, { method: 'POST', body: {} }); }
   async skillsSetMode(mode: string): Promise<unknown> { return this.requestAsHost('/v1/skills/learning/mode', { method: 'PATCH', body: { mode } }); }
   async skillsNextTurn(body: { skillId?: string; useLast?: boolean; conversationId?: string | null }): Promise<{ ok: boolean; skillId?: string; name?: string; reason?: string }> { return this.requestAsHost('/v1/skills/next-turn', { method: 'POST', body }); }
   async skillsLearnLast(conversationId: string | null): Promise<{ ok: boolean; id?: string; name?: string; steps?: number; version?: number; message: string }> { return this.requestAsHost('/v1/skills/learn-last', { method: 'POST', body: { conversationId } }); }

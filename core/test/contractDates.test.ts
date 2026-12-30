@@ -19,6 +19,10 @@ describe('the end of a contract and the last day for a notice', () => {
     expect(contractDatesNote('Begins on 1 October 2025, runs for 18 months. It is extended by 12 months if nobody gives notice two months before it ends.', TODAY)).toMatch(/ends on Wednesday 31 March 2027\. A notice has to have arrived by Sunday 31 January 2027 \(a weekend.*Without a notice it goes on until Friday 31 March 2028/);
     expect(contractDatesNote('Start: 1 January 2026. Term: 12 months. Notice: one month before the end.', TODAY)).toMatch(/last day for a notice WAS Monday 30 November 2026/);
   });
+  it('works out a notice written as a word the list missed: five months, sieben Tage', () => {
+    expect(of('Starts on 1 October 2025, runs for 18 months. Notice: five months before the end.')).toEqual(['2027-03-31', '2026-10-31', 0]);
+    expect(of('Beginn: 10. Juni 2024. Laufzeit: 3 Jahre. Kündigungsfrist: sieben Tage vor Ablauf.')).toEqual(['2027-06-09', '2027-06-02', 0]);
+  });
   it('two contracts, no term, or no date: nothing is said', () => {
     for (const t of ['Start: 1 March 2025, term 12 months.\nStart: 1 May 2025, term 24 months.', 'Starts on 1 March 2025.', 'The film runs for 2 hours.', 'Term: 12 months.', 'Start: 31.02.2025, term 12 months']) expect(contractDates(t, TODAY)).toBeNull();
   });

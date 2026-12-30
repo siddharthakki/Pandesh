@@ -110,6 +110,20 @@ export function repairNeeds(items: ReadonlyArray<{ brief: string; doneWhen?: str
   return { items: kept, dropped };
 }
 
+const FILE = String.raw`[\p{L}\d_][\p{L}\d_./\\-]*\.[a-z][a-z0-9]{0,5}(?![\p{L}\d])`;
+/** Files the person wrote one after the other: "a.ts, b.ts and c.ts", or one to a line. */
+const IN_A_ROW = new RegExp(String.raw`${FILE}(?:\s*(?:[,;]|\n|\band\b|\bund\b)\s*(?:[-*•]\s*|\d+[.)]\s*)?${FILE}){3,}`, 'giu');
+const nameOf = (file: string) => file.replace(/\\/g, '/').split('/').pop()!.toLowerCase();
+/**
+ * The files of the person's own list that no job names. A list of 41 files became 37 jobs; the model saw it a moment later, stopped what it had
+ * just started, and nothing ran all night (30 December 2026). Only when most of them are there: then the plan means to do them all.
+ */
+export function filesLeftOut(request: string, steps: ReadonlyArray<{ title: string; brief: string; doneWhen?: string }>): string[] {
+  const wanted = [...new Map([...request.matchAll(IN_A_ROW)].flatMap((run) => [...run[0].matchAll(new RegExp(FILE, 'giu'))].map((m) => [nameOf(m[0]), m[0].replace(/\\/g, '/').split('/').pop()!] as const))).entries()];
+  const said = new Set(steps.flatMap((s) => [...`${s.title}\n${s.brief}\n${s.doneWhen ?? ''}`.matchAll(new RegExp(FILE, 'giu'))].map((m) => nameOf(m[0]))));
+  const missing = wanted.filter(([key]) => !said.has(key)); return missing.length && missing.length < wanted.length * 0.5 ? missing.map(([, name]) => name) : [];
+}
+
 // ---------------------------------------------------------------------------------------------------------------------
 // A plan that is refused after all
 // ---------------------------------------------------------------------------------------------------------------------

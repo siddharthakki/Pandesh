@@ -98,11 +98,29 @@ function isTheAct(act: Act, sentence: string, from: string, mine: boolean): bool
   return true;
 }
 
-interface Claim { act: Act; channel: LeftThisPc | null }
+interface Claim { act: Act; channel: LeftThisPc | null; /** The proven half before it: "I have emailed Anna" before "and posted the update". */ keep?: string }
 /** A trade as a word of its own in a command, not a part of a file name ("node order.js"). */
 const IN_A_PROGRAM: Partial<Record<Act, RegExp>> = { order: /\s(?:buy|sell|order|purchase|kaufe?n?|bestellen?)(?:\s|$)/im, book: /\s(?:book|reserve|buchen?)(?:\s|$)/im, pay: /\s(?:pay|bezahlen?|zahlen?)(?:\s|$)/im };
 
-function claimIn(raw: string, facts: OutwardFacts): Claim | null {
+/**
+ * "I have emailed Anna and posted the update": one mail proves no post. Looked for only where the same person goes on: the act stands right after "and"
+ * or a comma, and nobody else comes in before it. "The invoice you paid" and "the printed form" are no acts of Pandesh.
+ */
+const GOES_ON = new RegExp(String.raw`(?:,\s*|${B}(?:and|then)\s+)(?:have\s+)?${LY}(?=(?:${ANY_EN})${E}(?!\s+(?:bills|invoices|orders|rooms|tickets|items|forms|copies)${E}))`, 'giu');
+const GEHT_WEITER = new RegExp(String.raw`${B}und\s+(?:dann\s+|auch\s+|danach\s+)?(?=[^.!?;:,]{0,90}?${B}(?:${ANY_DE})\s*(?:$|[.!,;]|und${E}))`, 'giu');
+const AN_ACT = re(String.raw`${B}(?:${ANY_EN}|${ANY_DE})${E}`);
+const SOMEBODY_ELSE = re(String.raw`${B}(?:you|he|she|they|that|which|who|whether|if|because|saying|telling|du|dir|er|ihr|dass|ob|weil|hast|hat|haben|ist|sind|war|waren|wird|wurden?)${E}`);
+function unprovenSecond(raw: string, after: string, facts: OutwardFacts): Claim | null {
+  for (const [goes, start] of [[GOES_ON, 'I '], [GEHT_WEITER, 'Ich habe ']] as const) for (const m of after.matchAll(goes)) {
+    const rest = after.slice(m.index + m[0].length); if (SOMEBODY_ELSE.test(start === 'I ' ? after.slice(0, m.index) : after)) return null;
+    const claim = claimIn(start + rest, facts, false); if (!claim || provedBy(claim, facts.proved)) continue;
+    const at = raw.lastIndexOf(rest.split(/[…·]/)[0]!); const head = at > 0 ? raw.slice(0, at).replace(/[\s,]*(?:(?<!\p{L})(?:and|und|then)(?!\p{L}))?(?:\s+(?:have|then|also|now|already|dann|auch|danach))*\s*$/iu, '').trim() : '';
+    return { ...claim, ...(head ? { keep: `${head}.` } : {}) };
+  }
+  return null;
+}
+
+function claimIn(raw: string, facts: OutwardFacts, lookOn = true): Claim | null {
   const sentence = raw.replace(/[“„«"][^“”„»"]*[”“»"]/g, ' … ').replace(/[*_`]/g, '').replace(/[.:](?=\S)/g, '·'); // the dot in "letter.txt" and "10:30" ends no clause
   if (/^\s*(?:>|(?:subject|betreff|sent|gesendet|from|to|date|von|an|datum)\s*:)/i.test(sentence) || /\?\s*$/.test(sentence)) return null;
   for (const [act, pattern] of IN_OTHER_WORDS) {
@@ -131,7 +149,9 @@ function claimIn(raw: string, facts: OutwardFacts): Claim | null {
     // A meeting put into the calendar is judged by the calendar's own rule.
     if (act === 'book' && re(String.raw`${B}(?:meetings?|appointments?|events?|calendar|termine?|kalender|besprechung(?:en)?)${E}`).test(sentence)) continue;
     if (act === 'order' && /\bplaced\b/i.test(said) && !/\border/i.test(sentence)) continue;
-    return { act, channel: channelOf(sentence) };
+    const claim: Claim = { act, channel: channelOf(sentence) };
+    const whole = said + after; const verb = AN_ACT.exec(whole); // the German pattern runs on to the last verb of the sentence
+    return (lookOn && mine && verb && provedBy(claim, facts.proved) ? unprovenSecond(raw, whole.slice(verb.index + verb[0].length), facts) : null) ?? claim;
   }
   return null;
 }
@@ -223,7 +243,7 @@ export function withholdOutwardClaims(reply: string, facts: OutwardFacts): { tex
       if (!claim || provedBy(claim, facts.proved)) return sentence;
       changed = true;
       const german = re(String.raw`${B}(?:ich|die|der|das|den|deine?|wurden?|ist|sind|hat|und|erledigt)${E}`).test(sentence) && !re(String.raw`${B}(?:the|has|have|is|your|and|been)${E}`).test(sentence);
-      const plain = instead(claim.act, german, facts.attempted); const first = stillTrue(sentence, facts);
+      const plain = instead(claim.act, german, facts.attempted); const first = claim.keep ?? stillTrue(sentence, facts);
       const said = unasked || told.has(plain) ? first ?? '' : first ? `${first} ${plain}` : plain;
       told.add(plain); withheld.push({ kind: 'outward', claim: sentence.replace(/\s+/g, ' ').trim().slice(0, 600), instead: said, plain: claim.channel !== null });
       return said;

@@ -43,7 +43,7 @@ export interface SkillWorkflow {
   /** What must be there before it can work: the tools of its steps, and an open folder when it worked in one. */
   needs?: { folder: boolean; tools: string[] };
   steps: WorkflowStep[];
-  provenance: { /** learned: the tool order of a verified turn. practice, recovery: a lesson in words (practiceSkill.ts). hermes: brought in as text (hermesSkillDrafts.ts). */ origin: 'learned' | 'practice' | 'recovery' | 'hermes'; attemptIds: string[]; models: string[]; firstLearnedAt: string; lastLearnedAt: string };
+  provenance: { /** learned: the tool order of a verified turn. practice, recovery: a lesson in words (practiceSkill.ts). hermes, shared: brought in as text (hermesSkillDrafts.ts, sharedSkills.ts). */ origin: 'learned' | 'practice' | 'recovery' | 'hermes' | 'shared'; /** shared: the agent it came from. */ from?: string; attemptIds: string[]; models: string[]; firstLearnedAt: string; lastLearnedAt: string };
   counters: { learned: number };
   /** Always empty: a learned skill asks for no capability. */
   requires: string[];

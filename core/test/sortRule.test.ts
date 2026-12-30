@@ -31,6 +31,8 @@ describe('a plain sorting request', () => {
     ['Sort the 12 files in the folder "inbox" into four subfolders of "inbox": images (png, jpg), documents (txt), data (csv), audio (wav, mp3). Move them, change nothing in them.', { source: 'inbox', count: 12, images: 'jpg png', documents: 'txt', data: 'csv', audio: 'mp3 wav' }],
     // "By type" and plain names: the endings are the usual ones (2026-12-23).
     ['Sort the files in Messy into folders by type: Pictures, Music, Videos and Texts.', { source: 'messy', count: null, pictures: 'bmp gif heic jpeg jpg png svg tif tiff webp', music: 'aac flac m4a mp3 ogg wav wma', videos: 'avi mkv mov mp4 webm wmv', texts: 'md txt' }],
+    // A number in front of the singular "Datei" is a count as well, as in English "the 1 file" (the lookahead only knew "dateien").
+    ['Sortiere die 1 Datei im Ordner eingang in Unterordner: "Texte" (txt).', { source: 'eingang', count: 1, texte: 'txt' }],
     ['Sortiere die Dateien in Chaos nach Typ: Bilder und Musik', { source: 'chaos', count: null, bilder: 'bmp gif heic jpeg jpg png svg tif tiff webp', musik: 'aac flac m4a mp3 ogg wav wma' }],
     ['Move the mp3 and wav files into music, mp4 into films', { source: null, count: null, music: 'mp3 wav', films: 'mp4' }],
     // The text an item really has, with what Core puts around it (run 6 of the acceptance).

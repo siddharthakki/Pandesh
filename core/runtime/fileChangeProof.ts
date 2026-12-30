@@ -22,7 +22,9 @@ const textOf = (file: string): { text?: string } => { try { const b = fs.readFil
 const squeeze = (s: string) => s.replace(/^\uFEFF/, '').split(/\r\n?|\n/).map((l) => l.trim()).filter(Boolean);
 /** Lines the file held when the turn began and does not hold any more, for a request that only adds to it. */
 export function lostLines(requestText: string, ctx: ProofContext): { file: string; lines: string[] } | null {
-  if (!ADDS_ONLY.test(requestText.split(/(?<=[.!?])\s+|\n+/).filter((s) => !DENIED.test(s)).join(' '))) return null;
+  // The names of files are no orders: "a mistake in add.mjs, please repair it" was taken for "add", and the model was told to put the mistake back.
+  const said = fileNamesIn(requestText).reduce((t, name) => t.split(name).join(' '), requestText);
+  if (!ADDS_ONLY.test(said.split(/(?<=[.!?])\s+|\n+/).filter((s) => !DENIED.test(s)).join(' '))) return null;
   for (const w of ctx.watched) {
     if (!w.text || !changesTheFile(requestText, [w])) continue;
     let now: string[]; try { now = squeeze(fs.readFileSync(w.path, 'utf8')); } catch { now = []; }
@@ -32,7 +34,7 @@ export function lostLines(requestText: string, ctx: ProofContext): { file: strin
   }
   return null;
 }
-const ADDS_ONLY = /^(?!.*\b(?:replace|change|correct|delete|remove|rewrite)\b)(?!.*(?:ersetz|änder|lösch|entfern|korrigier)).*(?:\b(?:append|add)\b|(?<!\p{L})(?:anhäng|häng|ergänz|füg)\p{L}*)/isu;
+const ADDS_ONLY = /^(?!.*\b(?:replace|change|correct|delete|remove|rewrite|repair|fix|bugs?|mistakes?|refactor)\b)(?!.*(?:ersetz|änder|lösch|entfern|korrigier|reparier|behebe|beheben|fehler)).*(?:\b(?:append|add)\b|(?<!\p{L})(?:anhäng|häng|ergänz|füg)\p{L}*)/isu;
 
 /** What the files the request names hold when the turn begins. */
 export function watchFiles(requestText: string, workspace: string | null | undefined): WatchedFile[] {

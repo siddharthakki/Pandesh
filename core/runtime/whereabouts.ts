@@ -52,7 +52,7 @@ export function zoneOfEntries(events: readonly PlacedEvent[], nowMs: number, hom
   for (const e of near) count.set(e.zone, (count.get(e.zone) ?? 0) + 1);
   const best = [...count].filter(([zone]) => zone !== home).sort((a, b) => b[1] - a[1])[0];
   if (!best || best[1] < 2 || best[1] <= (count.get(home) ?? 0)) return null;
-  const last = Math.max(...placed.filter((e) => e.zone === best[0] && e.from < nowMs + 14 * DAY).map((e) => e.to));
+  const last = Math.max(...placed.filter((e) => e.zone === best[0] && Number.isFinite(e.to) && e.from < nowMs + 14 * DAY).map((e) => e.to));
   return { zone: best[0], until: new Date(last + 3 * 3_600_000).toISOString() };
 }
 

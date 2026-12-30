@@ -135,6 +135,7 @@ async function doStep(step: FolderStep, { here, roots, undo }: FolderPlace): Pro
 
   if (step.action === 'zip') {
     const target = full(/\.zip$/i.test(text) ? text : `${text || path.parse(found.length > 1 ? path.basename(from) : found[0]).name}.zip`)!;
+    if (!target) return failed('the window shows no folder; open one with {action: "open_folder", text: "<full path>"}');
     if (!inside(target)) return failed(only);
     if (BAD_NAME.test(path.basename(target)) || !isDir(path.dirname(target))) return failed(`"${text}" cannot be the name of a ZIP file here`);
     if (fs.existsSync(target)) return failed(`${path.basename(target)} is already there; nothing was replaced`);
@@ -156,6 +157,7 @@ async function doStep(step: FolderStep, { here, roots, undo }: FolderPlace): Pro
   // unzip: every file to a place where nothing is, so that nothing can be replaced.
   if (found.length > 1 || !/\.zip$/i.test(found[0])) return failed('unzip takes one .zip file in "name"');
   const dest = full(text || path.parse(found[0]).name)!;
+  if (!dest) return failed('the window shows no folder; open one with {action: "open_folder", text: "<full path>"}');
   if (!inside(dest)) return failed(only);
   if (fs.statSync(sources[0]).size > ZIP_LIMIT.bytes) return failed('the ZIP file is too big for this step');
   const zip = await JSZip.loadAsync(fs.readFileSync(sources[0]), { checkCRC32: true }).catch(() => null);

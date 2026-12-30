@@ -118,6 +118,10 @@ export function excelOpsProblem(ops: OfficeOp[]): string | null {
         const bad = formulaSyntaxProblem(String(op.formula));
         if (bad) return `${where}: the formula =${String(op.formula).replace(/^=/, '')} ${bad}`;
         const rc = cellRef(String(op.cell))!; note(op.sheet, rc[0], rc[1], String(op.formula));
+      } else {
+        // The value must be one a cell can hold, as every rows operation is checked; otherwise the worker dies on it after the card.
+        const c = planCell(op.value);
+        if ('problem' in c) return `${where}: the value ${c.problem}`;
       }
     } else if (HAS_ROWS(op)) {
       const top = op.op === 'set_range' ? cellRef(String(op.cell ?? '').split(':')[0]) : [1, 1];
