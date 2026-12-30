@@ -527,6 +527,7 @@ export interface JudgedTurn {
  *  refusal, failure, missing deliverable, withheld claim or uncovered need → partial · 10 every performed call read back
  *  ok and covers its objective, every need covered → verified · 11 otherwise → executed_unverified.
  */
+const NOTE_FILE = /\.(?:md|txt|log)$/i;
 function passedCheckAfterChange(
   kinds: ReadonlyArray<{ tool: string; index: number; kind: string; call?: TurnToolCall; v?: CallVerification }>,
   performedInv: ReadonlyArray<{ tool: string; index: number; call?: TurnToolCall; v?: CallVerification }>,
@@ -534,7 +535,10 @@ function passedCheckAfterChange(
 ): string | null {
   const writes = performedInv.filter((k) => k.tool === 'write_file');
   if (!writes.length || !writes.every((k) => k.v?.ok === true)) return null;
-  const lastWrite = Math.max(...writes.map((k) => k.index));
+  // The note about the work is written after the test run, and no test reads it: 30 December 2026, repairs with 72 passing tests stood as "not checked"
+  // because their line in FINDINGS.md came last. A program or a page that was written later still needs its own check.
+  const tested = writes.filter((k) => !NOTE_FILE.test(String((k.call?.args as { filePath?: unknown } | undefined)?.filePath ?? '')));
+  const lastWrite = Math.max(...(tested.length ? tested : writes).map((k) => k.index));
   const checks = kinds.filter((k) => k.tool === 'run_checks' && k.call && !/^(?:Not run:|SERVER RUNNING\b)/.test(resultText(k.call.result)));
   const last = checks.reduce<(typeof checks)[number] | null>((a, k) => (!a || k.index > a.index ? k : a), null);
   if (!last || last.kind !== 'performed' || last.index <= lastWrite) return null;

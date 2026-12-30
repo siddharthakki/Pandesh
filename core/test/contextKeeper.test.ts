@@ -122,6 +122,18 @@ describe('a long turn', () => {
     expect(p.fits).toBe(true);
     expect(wire(p.messages)).toContain('Write the names in capitals, like BANANA-42.');
   });
+
+  it('a message the user sends while the turn works keeps their own words, not a 200-character gist of the wrapper', () => {
+    // The engine injects mid-turn messages with the prefixes of steerText (piAgentEngine.ts:1657) and
+    // correctionSteerText (piAgentEngine.ts:1662): "[Written by the user while you were working." and
+    // "[CORRECTION from the user...". Their own words follow the bracket and must stay whole.
+    const { keeper, messages } = longTurn(4);
+    messages.push({ role: 'user', content: [{ type: 'text', text: `[Written by the user while you were working. Do not restart. If it changes what they asked for, it replaces the earlier wording there and the rest of the request stays; what you already did on the old wording you put right, and you say so. If it adds something, include it. If it is something else, finish this first and then do it. Do not repeat an action that is done.]\nSchreibe die Namen in GROSSBUCHSTABEN, wie BANANA-42. Größe und Umlaute bleiben, wie sie sind.` }] });
+    for (let i = 5; i < 40; i += 1) messages.push(assistant(`x${i}`, 'read_file', { path: `t/${i}.md` }), result(`x${i}`, 'word '.repeat(600)));
+    const p = keeper.prepare(messages, { requestIndex: 3, tools: TOOLS });
+    expect(p.fits).toBe(true);
+    expect(wire(p.messages)).toContain('Schreibe die Namen in GROSSBUCHSTABEN, wie BANANA-42. Größe und Umlaute bleiben, wie sie sind.');
+  });
 });
 
 describe('the skill the model opened', () => {

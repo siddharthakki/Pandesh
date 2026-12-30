@@ -26,6 +26,9 @@ describe('the map of a file', () => {
   it('reads the lines of a page, and leaves another text alone', () => {
     expect(readPage(page('a.js', program('w', 10), 21, 40))).toMatchObject({ path: 'C:\\work\\a.js', from: 21, to: 40, of: 200 }); expect(readPage('Nothing was found.')).toBeNull();
   });
+  it('reads a page whose file name holds a bracket, so its map is not lost', () => {
+    expect(readPage(page('rep[ort].js', program('w', 10)))).toMatchObject({ path: 'C:\\work\\rep[ort].js', from: 1, to: 200, of: 200 });
+  });
 });
 
 describe('a turn that runs out of room', () => {

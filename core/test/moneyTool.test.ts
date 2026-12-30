@@ -34,6 +34,15 @@ describe('money_calculator', () => {
     // Every field a sum names in its needs is one the model can send.
     for (const m of MONEY_PARAMETERS.properties.what.description.matchAll(/\b([a-z]+(?:_[a-z]+)+)\b/g)) if (!(MONEY_SUMS as readonly string[]).includes(m[1])) expect(Object.keys(MONEY_PARAMETERS.properties), m[1]).toContain(m[1]);
   });
+  it('a deadline read shortly after midnight counts the day on the person\'s clock, not the UTC one', () => {
+    // Local times on purpose: the clock of the PC decides, whatever its zone is.
+    const letter = moneyAnswer({ what: 'objection_deadline', letter_date: '2026-10-27' }, new Date(2026, 11, 2, 0, 30));
+    expect(letter.text).toMatch(/the last day to object is 2026-12-02 \(0 days left\)/);
+    expect(moneyAnswer({ what: 'filing_deadline', year: 2022 }, new Date(2027, 0, 1, 0, 30)).text).toMatch(/until 2026-12-31 \(over\)/);
+  });
+  it('an empty partner_taxable is no partner at all', () => {
+    expect(say({ what: 'net_pay', gross: 60_000, partner_taxable: '' })).not.toMatch(/of both partners/);
+  });
   it('a savings plan without a return shows three, never one as a promise', () => {
     expect(say({ what: 'savings_plan', monthly: 200, years: 20 }).match(/% a year/g)).toHaveLength(3);
   });

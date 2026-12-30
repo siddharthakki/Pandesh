@@ -80,11 +80,14 @@ export async function look(trigger: Trigger, before: TriggerState | null, deps: 
     const soon = events.filter((e) => e.start.length > 10 && e.startMs > now && e.startMs - now <= trigger.minutes * 60_000);
     return fresh(soon.map((e) => ({ id: short(`${e.id}|${e.start}`), at: now, text: `${told(e)} begins in ${Math.round((e.startMs - now) / 60_000)} minutes` })));
   }
-  const was = before?.events ?? {}; const is: NonNullable<TriggerState['events']> = {}; const happened: Happened[] = [];
-  for (const e of events) { is[e.id] = { text: told(e), startMs: e.startMs }; const old = was[e.id]; if (!old && e.startMs <= now + (days - 1) * 86_400_000) happened.push({ id: short(`new|${e.id}|${told(e)}`), text: `new in the calendar: ${told(e)}` }); else if (old && old.text !== is[e.id].text) happened.push({ id: short(`changed|${e.id}|${is[e.id].text}`), text: `changed: ${old.text} is now ${is[e.id].text}` }); }
+  const was = before?.events ?? {}; const is: NonNullable<TriggerState['events']> = {}; const happened: Array<Happened & { event: string }> = [];
+  for (const e of events) { is[e.id] = { text: told(e), startMs: e.startMs }; const old = was[e.id]; if (!old && e.startMs <= now + (days - 1) * 86_400_000) happened.push({ id: short(`new|${e.id}|${told(e)}`), text: `new in the calendar: ${told(e)}`, event: e.id }); else if (old && old.text !== is[e.id].text) happened.push({ id: short(`changed|${e.id}|${is[e.id].text}`), text: `changed: ${old.text} is now ${is[e.id].text}`, event: e.id }); }
   // A list that is full may simply not have shown it.
-  if (events.length < 50) for (const [id, old] of Object.entries(was)) if (!is[id] && old.startMs > now) happened.push({ id: short(`gone|${id}|${old.text}`), text: `no longer in the calendar: ${old.text}` });
-  return before ? { ok: true, happened: happened.slice(0, MOST_TOLD), state: { seen: [], events: is } } : { ok: true, happened: [], state: { seen: [], events: is } };
+  if (events.length < 50) for (const [id, old] of Object.entries(was)) if (!is[id] && old.startMs > now) happened.push({ id: short(`gone|${id}|${old.text}`), text: `no longer in the calendar: ${old.text}`, event: id });
+  if (!before) return { ok: true, happened: [], state: { seen: [], events: is } };
+  // More than fits in one run waits for the next one: such an event is remembered the way it was before, so the next look finds the change again.
+  for (const h of happened.slice(MOST_TOLD)) { if (was[h.event]) is[h.event] = was[h.event]; else delete is[h.event]; }
+  return { ok: true, happened: happened.slice(0, MOST_TOLD).map(({ id, text }) => ({ id, text })), state: { seen: [], events: is } };
 }
 
 /** What a job waits for, out of the arguments of schedule_task. */

@@ -25,7 +25,7 @@ const MEANT_TO = /(?:^|\s)(?:-u|--update(?:-?snapshots?)?|--fix|--write)\b/i;
  * spelled "test" in character codes to get its own note written (29 Dec 2026).
  */
 const writesItself = (command: string, file: string): boolean =>
-  new RegExp(`(?:\\b(?:Set-Content|Add-Content|Out-File|Tee-Object|WriteAll(?:Text|Lines)|AppendAllText|tee)\\b|>)[^;|\\n]{0,240}?${path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`, 'i').test(command);
+  new RegExp(`(?:\\b(?:Set-Content|Add-Content|Out-File|Tee-Object|WriteAll(?:Text|Lines)|AppendAllText|tee)\\b|>)[^;|\\n]{0,240}?(?<![\\w.-])${path.basename(file).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w.-])`, 'i').test(command);
 
 export interface FilesKept { dir: string; signs: FileSnapshot; bytes: Map<string, Buffer> }
 

@@ -37,6 +37,14 @@ describe('a passing check after the last change verifies a turn that asked for c
     expect(judge([passedRun(), write()]).state).toBe('executed_unverified');
   });
 
+  it('a note written after the test run does not make the run old, a program does', () => {
+    const file = (filePath: string) => call('write_file', ok(`Successfully wrote file: ${filePath}`, fileReadBack), 'completed', { filePath });
+    expect(judge([write(), passedRun(), file('FINDINGS.md')]).state).toBe('verified');
+    expect(judge([write(), passedRun(), file('FINDINGS.md'), file('b.py')]).state).toBe('executed_unverified');
+    // Only a note was written: no test says anything about it.
+    expect(judge([passedRun(), file('FINDINGS.md')]).state).toBe('executed_unverified');
+  });
+
   it('a failed final check is never verified', () => {
     const j = judge([write(), failedRun()]);
     expect(j.state).not.toBe('verified');

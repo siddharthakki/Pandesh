@@ -13,7 +13,7 @@ import { appendMessage, createConversation, listMessages } from '../domain/conve
 import { newId, nowIso } from '../domain/ids';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, reopenMission, requestMissionCancel, MAX_LIST_ITEMS, type MissionStepInput, type OpenCause } from '../domain/missions';
 import { interactiveLane, PATIENT_MAX_YIELD_MS } from '../runtime/interactiveLane';
-import { closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, renderListReport, stopAfterOpen } from '../runtime/missionList';
+import { closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, outcomeOf, renderListReport, stopAfterOpen } from '../runtime/missionList';
 import { itemsNamedIn, needsOf } from '../runtime/itemNeeds';
 import { groupsForText } from '../runtime/chatToolSelection';
 import { MissionRunner } from '../runtime/missionRunner';
@@ -311,6 +311,24 @@ describe('how an item closes', () => {
   });
 });
 
+describe('the report of a long list', () => {
+  it('says what came out of an item, from the first sentence of its agent', () => {
+    for (const [said, came] of [
+      ['Item 9 of 28 done — **two mistakes found and repaired**.\n\n**What was done**\n- Read it.', 'two mistakes found and repaired'],
+      ['**NOT COMPLETE** (checked by Pandesh Core): run_checks reported a failure.\n\nItem 5 of 28 (run a2cyh) done — **one mistake found**.', 'one mistake found'],
+      ['The letter to Anna is written; her second question is still open. It is in answers.', 'The letter to Anna is written; her second question is still open'],
+      ['Item 1 of 28 (run 937fw) — done.\n\n**What was done**', ''], ['## Result:\n- a', ''], ['', ''], [null, ''],
+    ] as const) expect(outcomeOf(said), String(said)).toBe(came);
+  });
+  it('says once what many items share, and names the file an item changed, not the one they all write in', () => {
+    const file = (f: string) => ({ path: path.join('C:\\w', f), bytes: 1, kind: 'document', exists: true, made: true });
+    const steps = [0, 1, 2, 3, 4].map((idx) => ({ idx, title: `File ${idx}`, status: 'unverified', cause: null, error: null, open: ['Not checked: x'], evidence: { checked: 'the file is there' }, artifacts: [...(idx === 2 ? [file('b.ts')] : []), file('FINDINGS.md')], workMs: 1, agentId: 'a', resultText: idx === 2 ? 'One mistake found and repaired.' : 'Nothing found here.' }));
+    const report = renderListReport({ status: 'completed_with_issues', objective: 'Go through the files', workspaceRoot: 'C:\\w', steps } as never, () => 'A', null);
+    expect(report.match(/Not checked: x/g)).toHaveLength(1); expect(report).toContain('All of these: Not checked: x');
+    expect(report).toContain('3. File 2: One mistake found and repaired\n   - File: `b.ts`'); expect(report.match(/FINDINGS\.md/g)).toHaveLength(1);
+  });
+});
+
 describe('an order is no need', () => {
   /** The plan as a small model writes it: every job needs the one before it. */
   const chained = (message: string, briefs: Array<[title: string, brief: string, doneWhen: string]>) => {
@@ -377,7 +395,7 @@ describe('an order is no need', () => {
     const m = chained('Do these:\n1. Write captions.csv with one line per photo\n2. Zip the folder receipts', [['captions', 'Write one caption per photo to captions.csv', 'captions.csv has one line per photo'], ['zip', 'Zip the folder receipts into receipts.zip', 'receipts.zip opens']]);
     const { done } = await walk(m, 'captions');
     expect(done.steps[1]).toMatchObject({ status: 'succeeded', open: ['It ran although item 1 (captions) is open'] });
-    expect(listMessages(db, m.conversationId).at(-1)!.content).toMatch(/\*\*Done and checked\*\*\n2\. zip\n[^*]*It ran although item 1 \(captions\) is open/);
+    expect(listMessages(db, m.conversationId).at(-1)!.content).toMatch(/\*\*Done and checked\*\*\n2\. zip[^\n]*\n[^*]*It ran although item 1 \(captions\) is open/);
   });
 });
 

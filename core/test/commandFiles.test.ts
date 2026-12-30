@@ -47,6 +47,10 @@ describe('the files a command touched', () => {
     expect(run('npx vitest run -u', () => put('rules.json', '9')).putBack).toEqual([]);
     expect(effectInWords(run('npm test', () => put('bank.csv', 'mine'), (p) => p.endsWith('bank.csv')))).toBe('');
   });
+  it('a run of tests that writes a file whose name ends with the person\'s is not taken for a write of it', () => {
+    const e = run('npx vitest run > myrules.json', () => { put('rules.json', 'x'); put('myrules.json', 'y'); });
+    expect(e.putBack).toEqual(['rules.json']);
+  });
   it('the same bytes written again are no change', () => {
     expect(effectInWords(run('node app.js', () => { fs.writeFileSync(at('rules.json'), RULES); fs.utimesSync(at('rules.json'), 1, 1); }))).toBe('');
   });

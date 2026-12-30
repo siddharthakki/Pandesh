@@ -75,11 +75,24 @@ function plainNumbers(expression: string): string {
   });
 }
 
-/** Splits at commas and semicolons that stand outside of parentheses. */
-function parts(list: string): string[] {
+/** Splits at the separators that stand outside of parentheses. */
+function splitAt(list: string, separates: (at: number) => boolean): string[] {
   const out = ['']; let depth = 0;
-  for (const ch of list) { if (ch === '(') depth += 1; if (ch === ')') depth -= 1; if ((ch === ',' || ch === ';') && depth === 0) out.push(''); else out[out.length - 1] += ch; }
+  for (let i = 0; i < list.length; i += 1) { const ch = list[i]; if (ch === '(') depth += 1; if (ch === ')') depth -= 1; if (depth === 0 && separates(i)) out.push(''); else out[out.length - 1] += ch; }
   return out;
+}
+/**
+ * The values of a call. "sum(1,2)" separates with the comma alone. Where the values stand apart, by ";" or by a comma with a space, a comma inside a
+ * number belongs to it: "sum(1,250.00, 2,040.00)" gave 293 without a word (found by Pandesh in its own code, 30 December 2026). "sum(1,2, 3)" has two
+ * readings and is asked about.
+ */
+const GROUPED = /(?<!\d)\d{1,3}(?:(?:,\d{3})+\.\d|(?:,\d{3}){2,}(?!\d))/;
+function parts(list: string): string[] {
+  const semicolons = splitAt(list, (i) => list[i] === ';'); if (semicolons.length > 1) return semicolons;
+  const apart = splitAt(list, (i) => list[i] === ',' && /\s/.test(list[i + 1] ?? '')); if (apart.length < 2) return splitAt(list, (i) => list[i] === ',');
+  const unclear = apart.find((p) => splitAt(p, (i) => p[i] === ',').length > 1 && !GROUPED.test(p));
+  if (unclear) throw new Error(`"${unclear.trim()}" can be read in two ways; put a space after every comma that separates two values, and write numbers with a dot for the decimals`);
+  return apart;
 }
 
 const NAMED: Record<string, (values: string[]) => string> = {

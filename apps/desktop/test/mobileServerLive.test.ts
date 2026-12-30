@@ -24,7 +24,7 @@ describe('live updates', () => {
     try {
       const hello = await events.waitFor((e) => e.event === 'hello');
       expect(hello.data).toMatchObject({ device: { id: expect.any(String), name: expect.any(String) }, secure: false });
-      expect((await events.waitFor((e) => e.event === 'state')).data).toMatchObject({ coreState: 'connected', model: 'gemma4:12b' });
+      expect((await events.waitFor((e) => e.event === 'state')).data).toMatchObject({ coreState: 'connected', model: 'Gemma4 12B' });
 
       for (const word of ['The ', 'tide ', 'is ', 'high.']) session.emit({ kind: 'token', at: 'x', attemptId: 'att-9', summary: 'token', text: word });
       session.emit({ kind: 'activity', at: 'x', attemptId: 'att-9', summary: 'Reading', toolName: 'read_file', toolArgs: { path: 'C:\\private\\notes.txt' } });

@@ -80,6 +80,9 @@ export const MONEY_PARAMETERS = {
 
 const euro = (n: number) => `${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} EUR`;
 
+/** The calendar day a person means at that moment: their clock, not UTC (a deadline read at 00:30 local is that day, not the day before). */
+const localDay = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
+
 /** The statement as the model reads it: sums per group, then the payments, the largest first. */
 export function statementAnswer(csv: string, name: string): MoneyAnswer {
   const s = scanStatement(csv); const shown = [...s.candidates].sort((a, b) => b.cents - a.cents).slice(0, 80);
@@ -91,7 +94,7 @@ export function statementAnswer(csv: string, name: string): MoneyAnswer {
 }
 
 /** What repeats in the statement, with the total per month. */
-export function recurringAnswer(csv: string, name: string, monthTable = false, today = new Date().toISOString().slice(0, 10)): MoneyAnswer {
+export function recurringAnswer(csv: string, name: string, monthTable = false, today = localDay(new Date())): MoneyAnswer {
   const s = scanStatement(csv); const notes = paymentsOfStatement(s.rows, name);
   const days = notes.map((n) => n.on).sort(); const last = days[days.length - 1] ?? today;
   // A statement ends on its last booking: what came until then is running, whatever the day it is read.
@@ -162,8 +165,9 @@ export function moneyAnswer(args: Record<string, unknown>, today: Date = new Dat
       return { text: `Income tax ${year} for ${who} on ${euro(must('taxable_income'))} of taxable income: ${euro(r.incomeTax)}. Solidarity surcharge ${euro(r.solidarity)}, church tax ${euro(r.churchTax)}. Together ${euro(r.total)}.\nThe next euro is taxed with ${r.marginalPercent} %, on average it is ${r.averagePercent} %.\nRule: section 32a EStG ${year}, sections 3 and 4 SolzG. Not in it: wage tax paid already, child allowance, income that only raises the rate (parental or unemployment benefit).${yearNote(year) ? `\n${yearNote(year)}` : ''}`, details: { ...r } };
     }
     case 'net_pay': {
-      const r = netPay({ gross: must('gross'), year, children: n('children'), saxony: args.saxony === true, extraHealthPercent: n('extra_health_percent'), churchPercent: church, partnerTaxable: n('partner_taxable') });
-      const both = args.partner_taxable !== undefined ? ' of both partners' : '';
+      const partnerTaxable = n('partner_taxable');
+      const r = netPay({ gross: must('gross'), year, children: n('children'), saxony: args.saxony === true, extraHealthPercent: n('extra_health_percent'), churchPercent: church, partnerTaxable });
+      const both = partnerTaxable !== undefined ? ' of both partners' : '';
       return { text: `Of ${euro(must('gross'))} gross in ${year} about ${euro(r.net)} stay, ${euro(r.perMonth)} a month over twelve months.\nPension ${euro(r.pension)}, unemployment ${euro(r.unemployment)}, health ${euro(r.health)}, care ${euro(r.care)}; taxable income about ${euro(r.taxable)}, income tax${both} ${euro(r.tax.incomeTax)}, solidarity surcharge ${euro(r.tax.solidarity)}, church tax ${euro(r.tax.churchTax)}.\nThis is the year as the assessment sees it, for an employee in the public health insurance with ${n('children') ?? 0} children. The monthly payslip differs with extra payments and the tax class (single: I, single parent: II; III, IV and V are only for couples).${r.note ? `\n${r.note}` : ''}${yearNote(year) ? `\n${yearNote(year)}` : ''}`, details: { ...r } };
     }
     case 'work_costs': {
@@ -197,11 +201,11 @@ export function moneyAnswer(args: Record<string, unknown>, today: Date = new Dat
       return { text: `Paid in over ${years} years: ${euro(rows[0].paidIn)}.\n${rows.map((r) => `- at ${r.returnPercent} % a year: ${euro(r.end)}, worth ${euro(r.inTodaysMoney)} in today's money`).join('\n')}\nThe return is an assumption, not a forecast; a share portfolio can stand 50 % lower for years. Tax is not taken off.`, details: { rows } };
     }
     case 'objection_deadline': {
-      const r = objectionDeadline(String(args.letter_date ?? '')); const left = Math.ceil((Date.parse(r.lastDay) - Date.parse(today.toISOString().slice(0, 10))) / 86_400_000);
+      const r = objectionDeadline(String(args.letter_date ?? '')); const left = Math.ceil((Date.parse(r.lastDay) - Date.parse(localDay(today))) / 86_400_000);
       return { text: `Letter of ${String(args.letter_date)}: it counts as received on ${r.arrives}, the last day to object is ${r.lastDay} (${left >= 0 ? `${left} days left` : `${-left} days ago: too late, unless there is a special reason (section 110 AO)`}).\nRule: sections 108, 122 and 355 AO. The notice in the letter itself decides; the objection must be THERE on that day.`, details: { ...r, daysLeft: left } };
     }
     case 'filing_deadline': {
-      const year = must('year'); const d = filingDeadline(year); const now = today.toISOString().slice(0, 10); const left = (day: string) => (day >= now ? `still open, ${Math.ceil((Date.parse(day) - Date.parse(now)) / 86_400_000)} days` : 'over');
+      const year = must('year'); const d = filingDeadline(year); const now = localDay(today); const left = (day: string) => (day >= now ? `still open, ${Math.ceil((Date.parse(day) - Date.parse(now)) / 86_400_000)} days` : 'over');
       return { text: [
         `Income tax return for ${year}:`,
         `- Need not file (most employees in tax class I or IV with one job; the name for it is Antragsveranlagung, a voluntary return): until ${d.voluntary} (${left(d.voluntary)}). No fee for being late within that time.`,

@@ -46,6 +46,16 @@ describe('the calendar', () => {
     expect(r.happened.map((h) => h.text)).toEqual([expect.stringMatching(/^changed: "Flight" at .*10:00 is now .*11:00/), expect.stringMatching(/^new in the calendar: "Dentist"/), expect.stringMatching(/^no longer in the calendar: "Flight" at 27/)]);
     expect((await good(t, r.state, deps({ events: [ev('1', '2026-12-26T11:00:00Z'), ev('3', '2026-12-28T10:00:00Z', 'Dentist'), ev('5', '2027-01-08T10:00:00Z', 'Far')] }))).happened).toEqual([]);
   });
+  it('more than ten changes at once are not lost: the rest waits for the next look', async () => {
+    const t: Trigger = { kind: 'calendar_change' };
+    const all = (tag: string) => Array.from({ length: 12 }, (_, i) => ev(String(i), '2026-12-26T10:00:00Z', `${tag} ${i}`));
+    const base = await good(t, null, deps({ events: all('One') }));
+    const a = await good(t, base.state, deps({ events: all('Two') }));
+    expect(a.happened).toHaveLength(10);
+    const b = await good(t, a.state, deps({ events: all('Two') }));
+    expect(b.happened).toHaveLength(2);
+    expect((await good(t, b.state, deps({ events: all('Two') }))).happened).toEqual([]);
+  });
 });
 
 describe('several accounts', () => {

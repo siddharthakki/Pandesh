@@ -14,6 +14,7 @@
  * Every decision here is deterministic and reuses the existing approval record (`createApproval` with
  * `initialResolution`) and runtime-event audit trail; nothing executes from this module.
  */
+import { JUDGED_COMMAND, openedPowershell } from './plainCommand';
 import * as cp from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -845,6 +846,8 @@ export function commandChangesOrMovesWork(command: string, where?: string | null
 /** Words that hand the rest of a command line to another command (cmd /c, powershell -Command, for ... do, xargs, find -exec ...). */
 const COMMAND_WRAPPERS = new Set(['call', 'start', 'npx', 'cmd', 'powershell', 'pwsh', 'xargs', 'sudo', 'exec', 'nohup', 'time', 'env', 'do', 'then', 'else', 'bash', 'sh', 'wsl', 'if', 'for', 'forfiles', '-exec', '-execdir', '-ok']);
 const FORMAT_VERB = /^format$/;
+/** PowerShell deletes with a method too: (Get-Item a).Delete(), [IO.File]::Delete('a'), ... | ForEach-Object Delete. */
+const POWERSHELL_DELETE = /\b(?:powershell|pwsh)\b.*(?:\.|::|\bforeach-object\s+|%\s+)delete\b/i;
 const DELETE_VERBS = /^(?:del|erase|rm|rmdir|rd|remove-item|ri)$/;
 /** A word as a command name: no quotes or leading @, no folder, no .exe/.cmd/.bat/.com. */
 const commandName = (word: string): string => word.replace(/^[@"'`]+|["'`]+$/g, '').toLowerCase().replace(/^.*[\\/]/, '').replace(/\.(?:exe|cmd|bat|com)$/, '');
@@ -924,14 +927,17 @@ export function commandIdentityUnclear(command: string): boolean {
  */
 export function folderAutoEscalation(args: Record<string, unknown>, where?: string | null, confined = false): string | null {
   if (args.alwaysAsk === true) return 'this action always asks';
-  const rawCommand = typeof args.command === 'string' ? args.command : Array.isArray(args.command) ? args.command.map(String).join(' ') : '';
+  const settled = (args as Record<symbol, unknown>)[JUDGED_COMMAND];
+  const rawCommand = typeof settled === 'string' ? settled : typeof args.command === 'string' ? args.command : Array.isArray(args.command) ? args.command.map(String).join(' ') : '';
   if (!rawCommand) return null;
-  const command = withoutLocalInstalls(rawCommand, where);
-  if (!confined && commandIdentityUnclear(rawCommand)) return 'which command runs is only decided when it runs: this asks, even in an Auto folder';
+  // PowerShell that only reads and counts is judged by what stands in it; every other PowerShell stays a wrapper whose content is unclear.
+  const opened = confined ? { command: rawCommand, settled: rawCommand } : openedPowershell(rawCommand);
+  const command = withoutLocalInstalls(opened.command, where);
+  if (!confined && commandIdentityUnclear(opened.settled)) return 'which command runs is only decided when it runs: this asks, even in an Auto folder';
   if (/\b(?:git\s+(?:push|remote|fetch|pull|clone)|npm\s+(?:publish|install|i|ci|uninstall|add)|pnpm\s+(?:add|install|i)|yarn\s+(?:add|install)|pip3?\s+install|uv\s+(?:add|pip)|winget|choco|curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|ssh|scp|shutdown|restart-computer|stop-computer|reg\s+(?:add|delete|import)|set-itemproperty|new-itemproperty|schtasks|sc\s+(?:create|delete|config))\b/i.test(command) || verbInCommandPosition(command, FORMAT_VERB)) {
     return 'installs, network and system commands always ask, even in an Auto folder';
   }
-  if ((!confined && verbInCommandPosition(command, DELETE_VERBS)) || /\bgit\s+(?:reset|clean)\b/i.test(command)) {
+  if ((!confined && (verbInCommandPosition(command, DELETE_VERBS) || POWERSHELL_DELETE.test(command))) || /\bgit\s+(?:reset|clean)\b/i.test(command)) {
     return 'permanent deletes always ask, even in an Auto folder';
   }
   const moves = confined ? commandDiscardsGitChanges(command) : commandChangesOrMovesWork(command, where);

@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs'; import * as path from 'node:path';
 import { rewordedInRewrite, rewordedText } from '../runtime/lostInRewrite';
 import { createPiHarness, type PiHarness } from './support/piHarness';
@@ -25,3 +25,14 @@ it('the model hears it with the result of the write, and puts the line back', as
   await h.run('Add a constant named added with the text a new rule to rules.ts.');
   expect(told).toContain('LOOK AT THIS'); expect(told).toContain('and run commands there'); const now = fs.readFileSync(path.join(h.workspace, 'rules.ts'), 'utf8'); expect(now).toContain('and run commands there'); expect(now).toContain('added');
 }, 60_000);
+
+describe('a line that went without one like it', () => {
+  const FILE = [...LINES, `['Search for libraries that read bank statements', 'find-code'],`, `['Is the rent of my landlord too high?', 'guide'],`].join('\n');
+  const NEW = FILE.replace('libraries that read bank statements', 'repositories with trading robots').replace('of my landlord', 'of the landlord');
+  it('is named as gone, next to the ones that read differently', () => {
+    const pairs = rewordedInRewrite(FILE, NEW, 'Add a test for midnight.');
+    expect(pairs).toHaveLength(2); expect(pairs[0].now).toContain('of the landlord'); expect(pairs[1]).toEqual({ was: "['Search for libraries that read bank statements', 'find-code'],", now: '' });
+    expect(rewordedText(pairs)).toMatch(/2 lines that were there before now read differently or are gone:[\s\S]*- gone: \['Search for libraries/);
+  });
+  it('not when the person wants lines to go', () => { expect(rewordedInRewrite(FILE, NEW, 'Remove the question about libraries.')).toHaveLength(1); });
+});

@@ -229,7 +229,7 @@ export function createContextKeeper(options: ContextKeeperOptions): ContextKeepe
       if (m.role === 'user') {
         const said = textOf(m.content).trim();
         // The user's own words during the work stay whole; Core's own prompts to the model only need their gist.
-        lines.push({ text: /^\[(?:Added by the user while|CORRECTION from the user)/.test(said) ? `- ${said}` : `- Pandesh asked: ${oneLine(said, 200)}` });
+        lines.push({ text: /^\[(?:Added by the user while|Written by the user while|CORRECTION from the user)/.test(said) ? `- ${said}` : `- Pandesh asked: ${oneLine(said, 200)}` });
         continue;
       }
       if (m.role !== 'assistant') continue;

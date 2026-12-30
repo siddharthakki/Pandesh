@@ -16,8 +16,13 @@ const MADE_UP_ANYWAY = /(?<!\p{L})(?:fictional|imaginary|made-up|invented|exampl
 /** Whether the order is about a page that speaks for somebody, and its words are therefore theirs to say. */
 export const speaksForThem = (request: string): boolean => FORBIDS.test(request) || (THEIRS.test(request) && !MADE_UP_ANYWAY.test(request));
 
-const ENTITIES: Record<string, string> = { amp: '&', nbsp: ' ', mdash: '—', ndash: '–', euro: '€', rsquo: '’', lsquo: '‘', quot: '"', copy: '©', hellip: '…', middot: '·', '#39': "'" };
-const decode = (s: string): string => s.replace(/&(#?\w+);/g, (all, n: string) => ENTITIES[n.toLowerCase()] ?? all);
+const ENTITIES: Record<string, string> = { amp: '&', nbsp: ' ', mdash: '—', ndash: '–', euro: '€', rsquo: '’', lsquo: '‘', quot: '"', copy: '©', hellip: '…', middot: '·', '#39': "'", auml: 'ä', ouml: 'ö', uuml: 'ü', szlig: 'ß', eacute: 'é', egrave: 'è', agrave: 'à', ccedil: 'ç' };
+/** A sign this table does not know becomes a space: a ";" left in a sentence would make it look like code, and the whole claim would go unread. */
+const decode = (s: string): string => s.replace(/&(#x[\da-f]{1,6}|#\d{1,7}|[a-z]\w{1,9});/gi, (_all, n: string) => {
+  const name = n.toLowerCase(); if (ENTITIES[name]) return ENTITIES[name];
+  const code = name.startsWith('#x') ? Number.parseInt(name.slice(2), 16) : name.startsWith('#') ? Number(name.slice(1)) : 0;
+  return code > 31 && code <= 0x10ffff ? String.fromCodePoint(code) : ' ';
+});
 const clean = (s: string): string => decode(s.replace(/<[^>]*>/g, ' ')).replace(/\s+/g, ' ').trim();
 
 /** The sentences of a page as its reader meets them: the text between its tags, and the texts its script puts there. */
