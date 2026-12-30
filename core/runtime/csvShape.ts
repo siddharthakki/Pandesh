@@ -32,6 +32,12 @@ export function parseCsvRows(text: string, separator = ','): string[][] {
   return rows;
 }
 
+/**
+ * Whether the first row is a line of the table already and not the names of its columns: it holds an amount where the lines below hold theirs.
+ * Four right tables without column names lost their first line in the check, and were called not checked (30 December 2026).
+ */
+export const firstRowIsALine = (rows: readonly string[][], amountAt: number): boolean => /\d/.test(rows[0]?.[amountAt] ?? '') && !/\p{L}/u.test((rows[0]![amountAt]!).replace(/\b(?:eur|euros?|usd|gbp)\b/giu, '')) && !/^\s*(?:19|20)\d{2}\s*$/.test(rows[0]![amountAt]!);
+
 export function csvShapeProblem(text: string): string | null {
   const separator = separatorOf(text); const rows = parseCsvRows(text.replace(/^\uFEFF/, ''), separator);
   while (rows.length > 0 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0].trim() === '') rows.pop();

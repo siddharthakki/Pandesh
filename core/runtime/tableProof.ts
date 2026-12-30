@@ -6,7 +6,7 @@
  * (one said to be paid already, or to be the last one, does not count), and the total is the sum. Otherwise it says which line to look at.
  */
 import * as path from 'node:path';
-import { parseCsvRows, separatorOf } from './csvShape';
+import { firstRowIsALine, parseCsvRows, separatorOf } from './csvShape';
 
 export interface TableProof { proven: boolean; /** What is open, in words that follow "Not checked:". */ open: string | null }
 
@@ -38,14 +38,16 @@ const show = (c: number) => (c / 100).toFixed(2);
  */
 export function proveTable(csv: string, sources: ReadonlyArray<{ file: string; text: string }>, siblings: readonly string[]): TableProof | null {
   const rows = parseCsvRows(csv.replace(/^\uFEFF/, '').trimEnd(), separatorOf(csv)).filter((r) => r.some((c) => c.trim()));
-  if (rows.length < 3 || sources.length < 2) return null;
+  if (rows.length < 2 || sources.length < 2) return null;
   const norm = (f: string) => f.trim().replace(/\\/g, '/').toLowerCase();
   const of = (cell: string) => { const c = norm(cell).replace(/^\.\//, ''); if (!c) return null; const hits = sources.filter((s) => norm(s.file) === c || norm(s.file).endsWith(`/${c}`)); return hits.length === 1 ? hits[0]! : null; };
-  const width = rows[0]!.length; const last = rows.at(-1)!; const hasTotal = last.some((c) => TOTAL.test(c)) && !last.some((c) => of(c)); const lines = rows.slice(1, hasTotal ? -1 : undefined);
-  const nameAt = Array.from({ length: width }, (_, i) => i).find((i) => lines.length > 1 && lines.every((r) => of(r[i] ?? '')));
+  const width = rows[0]!.length; const last = rows.at(-1)!; const hasTotal = last.some((c) => TOTAL.test(c)) && !last.some((c) => of(c)); const end = hasTotal ? -1 : undefined; let lines = rows.slice(1, end);
+  const nameAt = Array.from({ length: width }, (_, i) => i).find((i) => lines.length > 0 && lines.every((r) => of(r[i] ?? '')));
   if (nameAt === undefined) return null;
   const amountAt = Array.from({ length: width }, (_, i) => width - 1 - i).find((i) => i !== nameAt && lines.every((r) => cents(r[i] ?? '') !== null));
   if (amountAt === undefined) return null;
+  if (of(rows[0]![nameAt] ?? '') && firstRowIsALine(rows, amountAt)) lines = rows.slice(0, end); // a table without names for its columns
+  if (lines.length < 2) return null;
 
   const used = lines.map((r) => of(r[nameAt]!)!); const open: string[] = [];
   const twice = used.filter((s, i) => used.indexOf(s) !== i).map((s) => path.basename(s.file)); if (twice.length) open.push(`${[...new Set(twice)].join(', ')} has more than one line`);

@@ -6,7 +6,7 @@
  * sentence without a figure) stays open. Nothing is guessed, and no model is asked.
  */
 import * as path from 'node:path';
-import { parseCsvRows, separatorOf } from './csvShape';
+import { firstRowIsALine, parseCsvRows, separatorOf } from './csvShape';
 import { cents, type TableProof } from './tableProof';
 
 const TOTAL_ROW = /^\W*(?:grand\s+)?(?:total|sum|summe|gesamt\p{L}*|zusammen)\b/iu;
@@ -38,20 +38,26 @@ function readTables(tables: ReadonlyArray<{ file: string; text: string }>): Tabl
     let i = names.findIndex((x) => x.kind === n.kind && x.column === n.column && x.key === n.key); if (i < 0) i = names.push(n) - 1;
     const w = keyOf(word); if (w.length >= 3 && /\p{L}/u.test(w)) { const was = words.get(w); words.set(w, was === undefined || was === i ? i : -1); } // -1: it could be two things
   };
+  const all = tables.map((table) => parseCsvRows(table.text.replace(/^\uFEFF/, '').trimEnd(), separatorOf(table.text)).filter((r) => r.some((c) => c.trim())));
+  /** The names of the columns of the tables that have none: those of another table with as many. */
+  const headed = new Map<number, string[]>();
   for (const [t, table] of tables.entries()) {
-    const rows = parseCsvRows(table.text.replace(/^\uFEFF/, '').trimEnd(), separatorOf(table.text)).filter((r) => r.some((c) => c.trim()));
+    const rows = all[t]!;
     if (rows.length < 2) return null;
-    const last = rows.at(-1)!; const hasTotal = rows.length > 2 && last.some((c) => TOTAL_ROW.test(c)); const body = rows.slice(1, hasTotal ? -1 : undefined);
+    const last = rows.at(-1)!; const hasTotal = rows.length > 2 && last.some((c) => TOTAL_ROW.test(c)); let body = rows.slice(1, hasTotal ? -1 : undefined);
     const numeric = rows[0]!.map((_, i) => i).filter((i) => body.every((r) => cents(r[i] ?? '') !== null));
     if (numeric.length !== 1) return null;
-    const at = numeric[0]!; const file = path.basename(table.file); const label = file.replace(/\.[^.]+$/, '');
+    const at = numeric[0]!; let head = rows[0]!;
+    if (firstRowIsALine(rows, at)) { body = rows.slice(0, hasTotal ? -1 : undefined); head = headed.get(head.length) ?? all.find((r) => r[0]?.length === head.length && !firstRowIsALine(r, at))?.[0] ?? head.map((_, i) => String(i)); }
+    headed.set(head.length, head);
+    const file = path.basename(table.file); const label = file.replace(/\.[^.]+$/, '');
     add({ kind: 'table', column: '', key: String(t), shown: label }, label.replace(/[-_]+/g, ' '));
     let sum = 0;
     for (const r of body) {
       const amount = cents(r[at]!)!; sum += amount; const own: string[] = [];
       for (const [i, cell] of r.entries()) {
         const c = plain(cell); if (i === at || !/\p{L}/u.test(c) || FILE_CELL.test(c) || c.replace(DATE, '').trim() === '') continue;
-        const column = keyOf(rows[0]![i] ?? String(i)); own.push(`${column}\n${keyOf(c)}`);
+        const column = keyOf(head[i] ?? String(i)); own.push(`${column}\n${keyOf(c)}`);
         add({ kind: 'group', column, key: keyOf(c), shown: c }, c);
         const short = c.split(',')[0]!.trim(); if (short !== c && short.length >= 5) add({ kind: 'group', column, key: keyOf(c), shown: c }, short);
       }

@@ -22,6 +22,15 @@ describe('a table against its letters', () => {
     expect(open(table(...right, right[1]!))).toMatch(/l2\.txt has more than one line/);
     expect(open(table(...right), files(['10.50'], ['20.00', 'With delivery it is 24.00 euros.'], ['1.234,50']))).toMatch(/several amounts was taken from l2\.txt/);
   });
+  it('is read as well when nobody named its columns', () => {
+    const bare = (...l: string[]) => `${l.join('\n')}\n`;
+    expect(proveTable(bare(...right, 'total,,1265.00'), all, names)).toEqual({ proven: true, open: null });
+    expect(proveTable(bare(...right), all, names)?.proven).toBe(true);
+    expect(proveTable(bare(right[0]!, right[1]!), all.slice(0, 2), names.slice(0, 2))?.proven).toBe(true);
+    expect(proveTable(bare(...right, 'total,,1254.50'), all, names)?.open).toBe('the total: it says 1254.50, the lines give 1265.00');
+    expect(proveTable(bare(right[1]!, right[2]!), all, names)?.open).toBe('l1.txt has no line');
+    expect(proveTable(bare(right[0]!.replace('10.50', '11.50'), right[1]!, right[2]!), all, names)?.open).toMatch(/right for l1\.txt \(11\.50\)/);
+  });
   it('is not judged when it is another kind of table', () => {
     expect(proveTable('month,sum\nmay,10\njune,20\n', all, names)).toBeNull();
     expect(proveTable(table('may/l1.txt,Garden Shop,ten', 'may/l2.txt,Garden Shop,20'), all, names)).toBeNull();

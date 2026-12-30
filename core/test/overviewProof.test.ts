@@ -39,6 +39,14 @@ describe('an overview against its tables', () => {
     ['a claim without a figure', ['## Totals by sender', 'The bills became much cheaper because of the mild winter.\n\n## Totals by sender'], /1 sentence without a figure/],
   ])('does not prove %s', (_n, [from, to], open) => { expect(GOOD).toContain(from); const r = proveOverview(GOOD.replace(from!, to!), TABLES); expect(r?.proven).toBe(false); expect(r?.open).toMatch(open); });
 
+  it('reads tables without column names, all of them or one of them, and a table of years stays another kind', () => {
+    const bare = TABLES.map((x) => ({ ...x, text: x.text.split('\n').slice(1).join('\n') }));
+    for (const tables of [bare, [bare[0]!, TABLES[1]!], [TABLES[0]!, bare[1]!]]) {
+      expect(proveOverview(GOOD, tables)).toEqual({ proven: true, open: null });
+      expect(proveOverview(GOOD.replace('460.00', '470.00'), tables)?.proven).toBe(false);
+    }
+    expect(proveOverview('Beans: 5.00 euros in all.', [{ file: 'C:\\x\\years.csv', text: 'what,2025\nbeans,5\npeas,7\n' }])?.open ?? null).toBeNull();
+  });
   it('reads a wide table: the sender in the line, the month over the column', () => {
     const wide = (x: string) => `| Sender | January | February | Total |\n|---|---|---|---|\n| Green Power | ${x} | 70.25 | 150.75 |\n| Roof Hansen | 400.00 | 60.00 | 460.00 |\n`;
     expect(proveOverview(wide('80.50'), TABLES)).toEqual({ proven: true, open: null });
