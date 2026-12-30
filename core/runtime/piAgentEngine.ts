@@ -353,6 +353,7 @@ import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, sta
 import { modelSpeedReport } from './modelSpeed';
 import { crawled, crawlNote } from './modelCrawl';
 import { inFolderTurn } from './folderTurn';
+import { endedByName, endsByNameReason, endsSharedPrograms } from './endsByName';
 import { detectGpuFresh } from './hardwareCapacity';
 import { mailForModel } from './connectors/mailForModel';
 import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, GOOGLE_TOGETHER_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
@@ -825,10 +826,14 @@ function runArgvCommand(file: string, args: string[], cwd: string, env: Record<s
   });
 }
 
+/** A command on its card. A long one is shown with its end: what it does last (a delete, a kill) stood behind the cut. */
+const shownCommand = (command: string): string => command.length <= 900 ? command : `${command.slice(0, 550)}\n … (${command.length - 900} characters in between are not shown) …\n${command.slice(-350)}`;
+
 /** Returns why a shell command needs human approval, or null when it does not
  * clearly destroy data / publish / alter the system. Ordinary builds, tests,
  * listings and moves within the authorized workspace run without a prompt. */
 export function destructiveCommandReason(command: string): string | null {
+  const byName = endsByNameReason(command); if (byName) return byName;
   for (const [pattern, reason] of DESTRUCTIVE_COMMANDS) {
     if (pattern.test(command)) return reason;
   }
@@ -843,6 +848,7 @@ export function destructiveCommandReason(command: string): string | null {
  */
 export function runChecksAlwaysAsks(command: string, confinedRunner: boolean): boolean {
   const matched = DESTRUCTIVE_COMMANDS.filter(([pattern]) => pattern.test(command));
+  if (endedByName(command).length) return true;
   if (!matched.length) return false;
   if (!confinedRunner) return true;
   const onlyDelete = matched.length === 1 && matched[0][1] === 'deletes files or folders' && !/\b(rimraf|shred|clear-content|clear-recyclebin)\b/i.test(command);
@@ -2913,8 +2919,8 @@ export class PiAgentEngine implements EngineAdapter {
       return {
         toolName: 'run_checks', command, workingDirectory: folder, risk, ...(judged !== command ? { [JUDGED_COMMAND]: judged } : {}),
         ...(destructive && runChecksAlwaysAsks(judged, frozenPermissionFor(db, [attemptId]).confinedRunner === true) ? { alwaysAsk: true } : {}),
-        cardText: trial ? `Pandesh wants to try the command you named, to see that it works after the change. It runs the program in ${folder}:\n${command.slice(0, 600)}`
-          : `Pandesh wants to run a command that ${risk} in ${folder}:\n${command.slice(0, 600)}${jobCovers({ toolName: 'run_checks', command, workingDirectory: folder, ...(destructive ? { alwaysAsk: true } : {}) }) ? `\n${JOB_LINE}` : ''}`,
+        cardText: trial ? `Pandesh wants to try the command you named, to see that it works after the change. It runs the program in ${folder}:\n${shownCommand(command)}`
+          : `Pandesh wants to run a command that ${risk} in ${folder}:\n${shownCommand(command)}${jobCovers({ toolName: 'run_checks', command, workingDirectory: folder, ...(destructive ? { alwaysAsk: true } : {}) }) ? `\n${JOB_LINE}` : ''}`,
       };
     };
     /** The folders in which the person allowed this answer to run commands. */
@@ -6046,6 +6052,9 @@ export class PiAgentEngine implements EngineAdapter {
               isError: true,
             };
           }
+          // No card and no permission covers this: whoever says yes does not see whose programs end.
+          const others = endsSharedPrograms(String(args.command || ''), targetDir);
+          if (others) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_ends_others_refused', { names: endedByName(String(args.command || '')).slice(0, 5) }, actor); return { content: [{ type: 'text', text: others }], isError: true }; }
           const copy = conversationId ? alreadyRunning(conversationId, String(args.command || ''), targetDir) : null;
           if (copy) return { content: [{ type: 'text', text: copy }], ...(saysServerRuns(copy) ? { details: { success: true } } : { isError: true }) };
           // Only plain read commands (dir, git status/diff/log/show) run unasked. Anything else runs code in the workspace
