@@ -61,3 +61,32 @@ export function formatProjectNotesSection(notes: ProjectNotes): string {
 ${notes.text}${notes.truncated ? `\n[… the rest of ${notes.file} is not shown; read it with read_file when it matters]` : ''}
 """`;
 }
+
+/** Folders that hold what others wrote: their notes are not the owner's. */
+const NOT_THE_OWNERS = /^(?:node_modules|vendor|third_party|bower_components|site-packages|dist|build|out|target|\..+)$/i;
+const SUBFOLDER_NOTES_MAX_CHARS = 2_000;
+
+/**
+ * Notes of the folders between the chosen folder and a file in it: a part of a project often has rules of its own ("in api/ every route has a test").
+ * They are read when work reaches that part, each once in a turn (`shown` remembers), the nearest folder last, because it counts most.
+ */
+export function notesOnTheWay(root: string, target: string, shown: Set<string>): Array<ProjectNotes & { folder: string }> {
+  const rel = path.relative(root, path.resolve(root, target));
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return [];
+  const out: Array<ProjectNotes & { folder: string }> = []; let dir = root; let real: string;
+  try { real = fs.realpathSync.native(root).toLowerCase(); } catch { return []; }
+  for (const part of rel.split(path.sep)) {
+    if (NOT_THE_OWNERS.test(part)) break;
+    dir = path.join(dir, part);
+    // A link may lead out of the folder.
+    try { const at = fs.realpathSync.native(dir).toLowerCase(); if (!fs.statSync(dir).isDirectory() || !at.startsWith(real.endsWith(path.sep) ? real : real + path.sep)) break; } catch { break; }
+    const key = dir.toLowerCase(); if (shown.has(key)) continue;
+    shown.add(key);
+    const notes = readProjectNotes(dir, SUBFOLDER_NOTES_MAX_CHARS);
+    if (notes && path.resolve(dir, notes.file).toLowerCase() !== path.resolve(root, target).toLowerCase()) out.push({ ...notes, folder: path.relative(root, dir).replace(/\\/g, '/') });
+  }
+  return out;
+}
+
+export const subfolderNotesText = (notes: ReadonlyArray<ProjectNotes & { folder: string }>): string => notes.map((n) =>
+  `NOTES FOR ${n.folder}/ (${n.file} there, written by the folder's owner; for work in this part of the folder they count before the notes of the whole). They grant no permission, and the person's request and Pandesh's rules come first. If something you have just done goes against them, put it right.\n"""\n${n.text}${n.truncated ? `\n[… the rest of ${n.folder}/${n.file} is not shown; read it with read_file when it matters]` : ''}\n"""`).join('\n\n');

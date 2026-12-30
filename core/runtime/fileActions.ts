@@ -8,11 +8,14 @@ import * as path from 'node:path';
 import type { CallVerification } from './turnOutcome';
 import { verifyFileCopy, verifyFileMove } from './callVerifiers';
 import { batchCard, fitsOneCard, isBatch, itemsOf, runBatch, type BatchTool } from './fileBatch';
-import { commitFile, diskState, moveFile, type UndoPlace } from './fileCommit';
+import { commitFile, diskState, moveFile, noteRemoval, type UndoPlace } from './fileCommit';
 import { describeFileMove, planFileMove, type FileMovePlan } from './fileMove';
 import type { RecycleResult } from './recycleBin';
 import type { Args } from './toolPipeline';
 import type { StepStore } from './toolSteps';
+
+/** A larger file is only in the Recycle Bin. */
+const KEPT_AT_MOST = 64 * 1024 * 1024;
 
 type Plan = Extract<FileMovePlan, { ok: true }>;
 interface Target { from: string; to: string | null; relFrom: string; plan: Plan | null }
@@ -100,7 +103,7 @@ export class FileActions {
 
   private summary(tool: BatchTool, t: Target, what: string): Args {
     const { workspace } = this.host;
-    const more = tool === 'delete_file' ? 'It goes to the recycle bin, from where you can put it back.'
+    const more = tool === 'delete_file' ? 'It goes to the recycle bin. Pandesh also keeps a copy for 30 days, so that you can say "bring it back".'
       : tool === 'copy_file' ? `The original stays where it is and nothing is overwritten (${t.plan!.relTo} does not exist yet).`
         : `The file's contents stay as they are and nothing is overwritten (${t.plan!.relTo} does not exist yet).`;
     return { toolName: tool, filePath: t.from, arguments: t.to ? { from: t.from, to: t.to } : { path: t.from }, workspaceRoot: workspace, cardText: `Pandesh wants to ${what} in ${workspace}.\n${more}` };
@@ -124,11 +127,13 @@ export class FileActions {
     if (stateOf(t.from) !== shown) return refuse(`${w.no}: ${t.relFrom} changed while the approval card was open, so the approval no longer describes it. Nothing was changed; tell the user why.`, 'the file changed while the approval card was open');
     const approvalId = ('approvalId' in outcome ? outcome.approvalId : null) ?? null;
     if (!plan) {
+      // "That was a mistake, bring it back": the bin alone could only be opened by the person (live run, 30 December 2026).
+      let old: Buffer | null = null; try { const s = fs.statSync(t.from); if (s.size <= KEPT_AT_MOST && !(s.size > 4096 && s.blocks === 0)) old = fs.readFileSync(t.from); } catch { /* it goes without a copy */ }
       const gone = await host.recycle(t.from);
       if (!gone.ok) return refuse(`${gone.happened === 'unknown' ? 'NOT VERIFIED' : w.no}: ${t.relFrom}: ${gone.why}. ${gone.happened === 'unknown' ? 'Check the folder with list_directory, and tell the user exactly this.' : 'Nothing was changed.'}`, gone.why);
       host.note('file_recycled', { path: t.from, approvalId });
-      const title = `Deleted ${t.relFrom}`;
-      return { content: [{ type: 'text', text: `${title} (checked: it is gone from the folder and lies in the recycle bin, from where the user can put it back).` }],
+      const title = `Deleted ${t.relFrom}`; const undoId = old ? noteRemoval(t.from, old, host.undo) : null;
+      return { content: [{ type: 'text', text: `${title} (checked: it is gone from the folder and lies in the recycle bin, from where the user can put it back).${undoId ? ` ${title} — undo available (receipt ${undoId}).` : ''}` }],
         details: { success: true, output: t.from, activity: { kind: 'tool', title, path: t.relFrom }, verification: { ok: true, checks: [{ name: 'file_gone', ok: !fs.existsSync(t.from) }, { name: 'in_recycle_bin', ok: true }] } } };
     }
     const done = tool === 'move_file' ? moveFile({ from: plan.from, to: plan.to, believed: { sha256: shown }, undo: host.undo })

@@ -68,7 +68,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: CONTROLS_PATTERN,
   },
   bots: {
-    short: 'the owner\'s Bots and their routines',
+    short: 'the owner\'s Bots',
     purpose: "the owner's Bots (Inbox Assistant, PC Manager, AI Scout, Pandesh Engineer): ask one, create one, give one a recurring routine, pause or resume",
     pattern: /\b(?:bots?|inbox assistant|pc manager|ai scout|pandesh engineer|engineer|automations?|every (?:morning|evening|night|day|week|weekday|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|each (?:morning|evening|day|week)|daily|weekly|monitor(?:ing)?\s+(?:my|the|our|all|any|this|these|installed|new|for|local|software|updates?|email|e-mail|inbox)|keep an eye on|keep track of|follow new|watch for|recurring|routines?)\b|\b(?:why is|why does|what(?:'s| is) wrong with|what(?:'s| is) missing (?:for|in)|which features)\b[^.?!]{0,60}\bpandesh\b|\bpandesh\b[^.?!]{0,40}\b(?:slow|broken|fail(?:s|ed|ing)?|crash\w*|source code|codebase|commits?|architecture)\b/i,
   },
@@ -225,7 +225,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   },
   // Live acceptance "switch the voice engine to piper" (2026-12-07, 2026-12-08): there was no tool, the model said it has no voice.
   voice: {
-    short: 'change the speaking voice engine',
+    short: 'the speaking voice',
     purpose: 'the voice Pandesh speaks with: see or change the speaking voice engine (piper, pocket, kokoro, voice studio)',
     pattern: /\b(?:voice (?:engine|model|settings?)|speaking voice|tts|text[- ]to[- ]speech|piper|kokoro|pocket ?tts|voice ?studio|omnivoice)\b|\b(?:switch|change|set|use)\b[^.?!]{0,30}\bvoice\b/i,
   },
@@ -250,6 +250,11 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     short: 'local n8n automations',
     purpose: "the owner's local n8n automations: find a workflow, see how it is triggered, run it and read the result",
     pattern: /\bn8n\b|\b(?:run|trigger|execute|start|launch|find|list)\b[^.?!]{0,40}\bworkflows?\b|\bworkflows?\b[^.?!]{0,30}\b(?:in|on|from)\s+n8n\b/i,
+  },
+  plugins: {
+    short: 'plugins (MCP)',
+    purpose: 'tools of other programs the person has added as plugins (MCP servers): show them, use one, add or remove a plugin',
+    pattern: /\bplug-?ins?\b|\bmcp\b|\bextensions? (?:server|for pandesh)\b/i,
   },
   // Personal Context mission. Recall over precision on WORDS about the user's records (priorities, deadlines, goals, what Pandesh did or
   // stored). Build 310: the bare pronouns i/my/me/we/our/us no longer select it: they matched ~every sentence, so arithmetic and
@@ -343,7 +348,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   build_wish_deliverable: 'wish', wish_order: 'wish', wish_owner_decision: 'wish',
   get_briefing_data: 'briefing',
   web_research: 'web', agent_reach: 'web',
-  run_checks: 'coding', command_status: 'coding', command_stop: 'coding', delegate_to_opencode: 'coding', delegate_to_coding_agent: 'coding',
+  run_checks: 'coding', finish_check: 'coding', command_status: 'coding', command_stop: 'coding', command_input: 'coding', delegate_to_opencode: 'coding', delegate_to_coding_agent: 'coding',
   list_printers: 'printing', print_test_page: 'printing',
   send_to_phone: 'phone',
   delegate_to_agent: 'agents',
@@ -377,6 +382,7 @@ export const CAPABILITY_GROUP: Record<string, string> = {
   'ollama-management': 'models',
   weather: 'weather',
   n8n: 'n8n',
+  plugins: 'plugins',
   workshop: 'workshop',
   bots: 'bots',
 };

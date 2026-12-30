@@ -138,3 +138,9 @@ describe('a Blender project is read back by the tool itself (ship in a bottle, 2
     expect(withholdUnsupportedActionClaims(said, ['blender_run']).withheld).toEqual([]); expect(withholdUnsupportedActionClaims(said, ['open_local_file']).withheld).toHaveLength(1);
   });
 });
+
+it('a rule that Pandesh has just taken over is no empty promise; anything else still is', () => {
+  const facts = { activeWorker: false, canNotify: false, notifyStatement: '' };
+  const said = "Noted. From now on I'll run it after every change before calling a job here done, and send the work back if it fails.";
+  expect(auditPromises(said, { ...facts, ruleKept: true })).toBeNull(); expect(auditPromises(`${said} I'm starting the build now.`, { ...facts, ruleKept: true })).toMatch(/nothing is running/);
+});

@@ -125,6 +125,8 @@ export const AUTHORITATIVE_PROCESS_SPAWN_ALLOWLIST: ReadonlySet<string> = new Se
   // folder, never model input) with fixed argv (`serve --embedded --socket <own pipe>`, `mcp --embedded --socket`), no
   // shell, and on stop force-kills only the PIDs it started itself (taskkill /PID, fixed argv).
   'core/runtime/operatorCapability.ts',
+  // Starts the programs the person added as plugins, each after a card with the exact command.
+  'core/runtime/pluginCapability.ts',
   // Local OCR and PDF text extraction: runs Poppler's `pdftoppm`/`pdftotext`
   // and Tesseract with a fixed argv (no shell, no model-supplied flags), a
   // sanitized child environment, a bounded timeout and a verified

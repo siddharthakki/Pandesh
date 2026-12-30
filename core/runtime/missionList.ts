@@ -17,6 +17,7 @@ import { needsOf, usesFile } from './itemNeeds';
 import { callsOf, changedInputs, inputsInWords, WORK_IT_IN } from './changedInputs';
 import { onlyAsksToGoOn, realQuestionIn } from './itemActs';
 import { personsLines } from './personsLines';
+import { CHECKS_ITEM_TITLE } from './finishChecks';
 import { closingContext } from './closingItem';
 import { fileSha256, predecessorChain } from './replayGuard';
 
@@ -223,7 +224,7 @@ export function claimedButOpen(db: CoreDatabase, m: Mission, step: MissionStep):
  * and `short` (after a full context window) leaves little of it.
  */
 export function listContext(db: CoreDatabase, m: Mission, step: MissionStep, short = false): { text: string; privateTexts: string[] } {
-  if (m.list?.closing === step.id) return { text: closingContext(db, m, step, short), privateTexts: [] };
+  if (m.list?.closing === step.id && step.title !== CHECKS_ITEM_TITLE) return { text: closingContext(db, m, step, short), privateTexts: [] };
   const online = getAgentDefinition(db, step.agentId).egress !== 'none';
   const privateTexts: string[] = [];
   const needs = needsOf(m, step, personsLines(db, m));

@@ -4,16 +4,18 @@
  *
  * Before a command the files of the folder are kept in memory, within limits. After it:
  *  - a run of tests that overwrote or removed a file with the person's data: Pandesh puts it back and says so;
- *  - any other command: what it changed or removed is said, and the old version can be brought back with undo.
+ *  - any other command: what it changed or removed is said, and the old version of either can be brought back with undo.
  * Files that the turn made itself, and what tools keep for themselves (locks, caches, snapshots), are none of the person's.
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { diffSnapshots, snapshotFiles, type FileSnapshot } from './delegationVerification';
-import { believedNow, commitFile, diskState, noteChangeByOther, type UndoPlace } from './fileCommit';
+import { believedNow, commitFile, diskState, noteChangeByOther, noteRemoval, type UndoPlace } from './fileCommit';
 
 const MAX_FILES = 600; const MAX_FILE = 4 * 1024 * 1024; const MAX_ALL = 48 * 1024 * 1024;
+/** So many removed files are kept one by one; a command that clears a whole folder of things it made is not worth more. */
+const MAX_REMOVED_KEPT = 200;
 const CODE = /\.(?:py|[cm]?[jt]sx?|rb|go|rs|java|cs|php|c|h|cpp|swift|kt|css|scss|sh|ps1|bat|cmd)$/i;
 const OF_TOOLS = /(?:^|\/)(?:coverage|test-results|playwright-report|__snapshots__|snapshots|\.[^/]+|target|bin|obj)\/|(?:^|\/)(?:package-lock\.json|[^/]*\.lock|[^/]*lock\.ya?ml|\.[^/]*|[^/]*\.(?:snap|log|pyc|tsbuildinfo|tmp|cache|lcov|pid))$/i;
 const OF_TESTS = /(?:^|\/)(?:tests?|__tests__|specs?|fixtures?|testdata)\//i;
@@ -43,7 +45,7 @@ export function keepFiles(dir: string): FilesKept {
 
 const shaOf = (b: Buffer): string => createHash('sha256').update(b).digest('hex');
 
-export interface CommandEffect { putBack: string[]; changed: Array<{ file: string; undoId: string | null }>; removed: string[]; notPutBack: string[] }
+export interface CommandEffect { putBack: string[]; changed: Array<{ file: string; undoId: string | null }>; removed: Array<{ file: string; undoId: string | null }>; notPutBack: string[] }
 
 /** Compares the folder with what was kept. `own`: files this turn made or wrote. */
 export function afterCommand(kept: FilesKept, command: string, own: (full: string) => boolean, undo: UndoPlace): CommandEffect {
@@ -57,20 +59,21 @@ export function afterCommand(kept: FilesKept, command: string, own: (full: strin
     if (tests && !writesItself(command, f) && old && !CODE.test(f) && !OF_TESTS.test(f)) {
       const back = commitFile({ path: full, content: { bytes: old }, believed: believedNow(now), intent: now.kind === 'absent' ? 'create' : 'replace', order: { by: 'approval', namedLoss: true }, undo });
       (back.ok ? out.putBack : out.notPutBack).push(f);
-    } else if (now.kind === 'absent') out.removed.push(f);
+    } else if (now.kind === 'absent') out.removed.push({ file: f, undoId: old && out.removed.length < MAX_REMOVED_KEPT ? noteRemoval(full, old, undo) : null });
     else out.changed.push({ file: f, undoId: old ? noteChangeByOther(full, old, undo) : null });
   }
   return out;
 }
 
 const some = (files: readonly string[]): string => files.slice(0, 8).join(', ') + (files.length > 8 ? ` and ${files.length - 8} more` : '');
+const undoable = (c: { file: string; undoId: string | null }): string => (c.undoId ? `${c.file} (undo: ${c.undoId})` : c.file);
 /** For the model, after the output of the command; '' when the command left the files alone. */
 export function effectInWords(e: CommandEffect): string {
   const said = [
     ...(e.putBack.length ? [`PUT BACK by Pandesh: this run of tests had overwritten or removed ${some(e.putBack)}, which ${e.putBack.length === 1 ? 'belongs' : 'belong'} to the person. A test uses files of its own in a temporary folder (tempfile, os.tmpdir()), never one of the project's: change the test.`] : []),
     ...(e.notPutBack.length ? [`DAMAGED: this run of tests overwrote or removed ${some(e.notPutBack)}, and it could not be put back. Tell the person.`] : []),
-    ...(e.changed.length ? [`Files that were there before and that this command changed: ${some(e.changed.map((c) => (c.undoId ? `${c.file} (undo: ${c.undoId})` : c.file)))}.`] : []),
-    ...(e.removed.length ? [`Files that this command removed: ${some(e.removed)}.`] : []),
+    ...(e.changed.length ? [`Files that were there before and that this command changed: ${some(e.changed.map(undoable))}.`] : []),
+    ...(e.removed.length ? [`Files that this command removed: ${some(e.removed.map(undoable))}.`] : []),
   ];
   return said.length ? `\n\n${said.join('\n')}` : '';
 }

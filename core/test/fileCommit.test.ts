@@ -8,7 +8,7 @@ import { anchoredWriteContent } from '../runtime/anchoredWrite';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 import { proofFor } from '../runtime/fileChangeProof';
 import { printsTitle } from '../runtime/officeDocuments';
-import { believedNow, checkCommit, commitFile, commitUnderFreeName, diskState, moveFile, noteRequest, numbered, provenChange, snapshot, undoForModel, undoInWords, undoOffers, undoTurnFile, verify, type CommitInput } from '../runtime/fileCommit';
+import { believedNow, checkCommit, commitFile, commitUnderFreeName, diskState, moveFile, noteRequest, numbered, provenChange, snapshot, undoForModel, undoInWords, undoOffers, undoTurnFile, verify, type CommitInput, asksToUndo, undoesTheWholeStep } from '../runtime/fileCommit';
 import { beforeImagesDir, listReceipts, undoReceipt } from '../runtime/undoReceipts';
 
 let root: string; let ws: string; let data: string; let n = 0; let conv: string;
@@ -250,4 +250,11 @@ describe('an Office file that is written again', () => {
     expect([printsTitle('Cancellation', letter as never), printsTitle('Rules ', plain as never), printsTitle('House rules', plain as never), printsTitle(undefined, plain as never)]).toEqual([false, false, true, false]);
     expect((await make({ output: at('letter.docx'), title: 'Cancellation', blocks: letter })).status).toBe('succeeded'); expect((await make({ output: at('rules.docx'), title: 'House rules', blocks: plain })).status).toBe('succeeded');
   });
+});
+
+describe('which words ask for an undo', () => {
+  it.each(['bring it back', 'That was a mistake, bring it back.', 'Can you get old.txt back?', 'I want it back', 'recover the file', 'Hol die Datei zurück', 'undo that', 'put it back'])('"%s" does', (t) => { expect(asksToUndo(t)).toBe(true); });
+  it.each(['Write back to the baker', 'I am back', 'get back to me tomorrow', 'What came back from the search?', 'Bring the notes into one file', 'Move the pictures back up the list into a new folder called back'])('"%s" does not', (t) => { expect(asksToUndo(t)).toBe(false); });
+  it.each(['That was a mistake, bring it back.', 'bring both back', 'Das war falsch, hol es zurück', 'undo that'])('"%s" means the whole last step', (t) => { expect(undoesTheWholeStep(t)).toBe(true); });
+  it.each(['bring old.txt back', 'get back to me'])('"%s" does not mean all of it', (t) => { expect(undoesTheWholeStep(t)).toBe(false); });
 });

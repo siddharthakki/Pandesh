@@ -12,7 +12,7 @@ import * as crypto from 'node:crypto';
 import { renameWithRetrySync } from '../platform/renameRetry';
 import { dropLeftFolders } from './madeFolders';
 
-export type ReceiptKind = 'created' | 'copied' | 'moved' | 'replaced';
+export type ReceiptKind = 'created' | 'copied' | 'moved' | 'replaced' | 'removed';
 
 export interface UndoReceipt {
   id: string;
@@ -32,7 +32,7 @@ export interface UndoReceipt {
   /** Full Access writes: the staging file, and where the replaced version is moved while the new one is put in place. */
   temp?: string;
   aside?: string;
-  /** replaced: the saved previous version and its hash. */
+  /** replaced, removed: the saved previous version and its hash. */
   before?: BeforeImage;
 }
 
@@ -364,7 +364,9 @@ export function getReceipt(dataDir: string, id: string): UndoReceipt | null {
 
 /** Journals an effect that has just happened. Returns null when the result cannot be read back (nothing is recorded). */
 export function recordReceipt(dataDir: string, input: { attemptId: string; conversationId?: string | null; kind: ReceiptKind; from?: string | null; to: string; before?: BeforeImage }, now = new Date()): UndoReceipt | null {
-  const fp = fingerprint(input.to);
+  const gone = input.kind === 'removed';
+  if (gone && (!input.before || fs.existsSync(input.to))) return null;
+  const fp = gone ? { sha256: input.before!.sha256, size: input.before!.size, mtimeMs: 0 } : fingerprint(input.to);
   if (!fp) return null;
   const r: UndoReceipt = {
     id: `rcpt_${crypto.randomBytes(6).toString('hex')}`,
@@ -449,6 +451,20 @@ export function undoReceipt(dataDir: string, conversationId: string | null, rece
     }
     dropBeforeImage(r.before);
     return done(`Put back the previous version of ${name}.${kept}`);
+  }
+
+  if (r.kind === 'removed') {
+    if (!r.before) return refuse('the receipt has no saved version.');
+    if (unchanged) return done(`${name} is there again already, as it was.`);
+    if (fs.existsSync(r.to)) return refuse(`there is a new ${name} in its place, and nothing is overwritten.`);
+    if (fingerprint(r.before.file)?.sha256 !== r.before.sha256) return refuse('the saved version is no longer kept.');
+    try {
+      fs.mkdirSync(path.dirname(r.to), { recursive: true });
+      fs.copyFileSync(r.before.file, r.to, fs.constants.COPYFILE_EXCL);
+    } catch (err: any) { return refuse(`${name} could not be put back (${String(err?.message ?? err)}).`); }
+    if (fingerprint(r.to)?.sha256 !== r.before.sha256) return { ok: false, message: `NOT UNDONE (receipt ${r.id}): ${name} was written back but does not hold what it held. The saved version is kept at ${r.before.file}.`, receipt: r };
+    dropBeforeImage(r.before);
+    return done(`Put ${name} back where it was.`);
   }
 
   // moved: put it back only if the moved file is unchanged and the old path is free.

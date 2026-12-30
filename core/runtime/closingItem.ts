@@ -10,6 +10,7 @@ import path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { addListItems, isItemDone, MAX_LIST_ITEMS, updateList, type Mission, type MissionStep } from '../domain/missions';
 import { getAgentDefinition } from '../domain/agents';
+import { CHECKS_ITEM_TITLE, finishChecksOf, leftUnchecked } from './finishChecks';
 
 /** Fewer items than this, and the item's own check has seen the whole thing. */
 const ITEMS_AT_LEAST = 4;
@@ -41,13 +42,25 @@ function orderOf(db: CoreDatabase, m: Pick<Mission, 'parentAttemptId' | 'objecti
 /** Adds the closing look as one more item, once in the life of a list; false when there is nothing to look at. */
 export function addClosingItem(db: CoreDatabase, m: Mission): boolean {
   if (!m.list || m.list.closing || m.list.pauseRequested || m.status !== 'running' || m.steps.length >= MAX_LIST_ITEMS) return false;
+  const checks = finishChecksOf(db, m.workspaceRoot); const runsCommands = (agentId: string) => getAgentDefinition(db, agentId).tools.includes('run_checks');
+  // The person's own checks run at the end of the last item. Where they did not (it may not run commands, or it only read), an item of the coding agent does it.
+  const checksItem = (): boolean => {
+    if (!leftUnchecked(db, m, checks)) return false;
+    db.transaction(() => {
+      const more = addListItems(db, m.id, [{ agentId: 'coding', title: CHECKS_ITEM_TITLE,
+        brief: `Run in this folder: ${checks.map((c) => `\`${c.command}\``).join(', then ')}. Where one does not pass, find the cause in what this list made, repair it and run it again. Change nothing else.`,
+        doneWhen: 'each of them has passed after the last change, or what stands in the way is named' }]);
+      updateList(db, m.id, { closing: more.steps.at(-1)!.id });
+    });
+    return true;
+  };
   const left = m.list.maxWorkMs - m.steps.reduce((n, s) => n + s.workMs, 0) + (m.list.workedBefore ?? 0);
-  if (left < TIME_FOR_IT_MS || (m.list.until && Date.parse(m.list.until) - Date.now() < TIME_FOR_IT_MS)) return false;
+  if (left < TIME_FOR_IT_MS || (m.list.until && Date.parse(m.list.until) - Date.now() < TIME_FOR_IT_MS)) return checksItem();
   const makers = m.steps.filter((s) => isItemDone(s) && s.artifacts.some((a) => a.made && a.exists && PROGRAM.test(a.path)));
-  if (makers.length < ITEMS_AT_LEAST) return false;
+  if (makers.length < ITEMS_AT_LEAST) return checksItem();
   db.transaction(() => {
     const more = addListItems(db, m.id, [{
-      agentId: makers.at(-1)!.agentId, title: 'Closing look at the whole',
+      agentId: checks.length && !runsCommands(makers.at(-1)!.agentId) ? 'coding' : makers.at(-1)!.agentId, title: 'Closing look at the whole',
       brief: 'Hold the whole order against what is there now: try out each thing it asks for, repair what is missing or wrong, and run all tests again.',
       doneWhen: 'each thing the order asks for was tried out, what was missing is repaired or named, and all tests pass',
     }]);

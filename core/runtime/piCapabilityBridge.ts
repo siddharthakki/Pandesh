@@ -225,6 +225,7 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
   if (groups.has('weather')) caps.add('weather');
   // Build 300: the owner's local n8n workflows (core/runtime/n8nCapability.ts), only when n8n or a workflow run is named.
   if (groups.has('n8n')) caps.add('n8n');
+  if (groups.has('plugins')) caps.add('plugins');
 
   return Array.from(caps);
 }
@@ -270,7 +271,7 @@ export interface BuildPiCapabilityBridgeOptions {
 }
 
 /** Chat capabilities the intent selection can add beyond the bounded set. */
-export const CHAT_EXPANDABLE_CAPABILITY_IDS = [...CHAT_CAPABILITY_IDS, 'system-management', 'port-management', 'computer-use', 'operator', 'pc-organizer', 'revenue', 'workshop', 'media-production', 'bots', 'windows-controls', 'blender'] as const;
+export const CHAT_EXPANDABLE_CAPABILITY_IDS = [...CHAT_CAPABILITY_IDS, 'plugins', 'system-management', 'port-management', 'computer-use', 'operator', 'pc-organizer', 'revenue', 'workshop', 'media-production', 'bots', 'windows-controls', 'blender'] as const;
 
 /**
  * Builds the bridge, or returns undefined when this build's registry owns none

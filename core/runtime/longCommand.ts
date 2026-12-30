@@ -24,8 +24,24 @@ export interface RunningProcess {
   /** Everything kept of what it has printed. */
   output(): string;
   stop(): Promise<void>;
+  /** Types a line into the program; false when it takes no input any more. */
+  write?(text: string): boolean;
   ended: Promise<CommandEnd>;
 }
+
+// ------------------------------------------------------------------ programs that ask something
+
+const lastLine = (output: string): string => output.replace(/\u001b\[[0-9;?]*[a-zA-Z]/g, '').split(/\r?\n|\r/).at(-1)!.trim();
+const ASKS = /\?\s*(?:[([][^)\]]{0,60}[)\]]\s*)?[:>›]?\s*$|[([](?:y(?:es)?\s*[/|]\s*no?|j\s*\/\s*n)[)\]]\s*[:?>]?\s*$|\b(?:enter|type|name|choose|select|password|input|press|answer|value|number|version|description|continue|username|path|port|email|license)\b[^:]{0,60}:\s*(?:[([][^)\]]{0,60}[)\]]\s*:?\s*)?$/i;
+/** The question a program stopped at: its last line has no end and reads like one. Null while it only works. */
+export function asksFor(output: string): string | null { const l = lastLine(output); return l && l.length <= 300 && ASKS.test(l) ? l : null; }
+/** What only the person may type. */
+const SECRET_ASKED = /pass(?:word|phrase|code|wort)|\bpin\b|\btoken\b|api[ _-]?key|secret|one-time|\botp\b|\b2fa\b|verification code|credit card|\biban\b/i;
+/** A yes here does something that cannot be taken back, leaves the PC, costs money or agrees to something. */
+const WEIGHTY = /\b(?:delet|remov|overwrit|eras|format|drop|wipe|destroy|reset|replac|publish|deploy|upload|send|push|pay|purchas|buy|accept|agree|terms|licen[cs]e agreement|log ?in|sign ?in|lösch|überschreib)/i;
+/** An open shell or interpreter takes whole programs as input, and none of them would have been looked at. */
+const OPEN_SHELL = /(?:^|[&|;]\s*)(?:"?[^"&|;\s]*[\\/])?(?:cmd|powershell|pwsh|bash|sh|wsl|python3?|py|node|deno|irb|php|sqlite3?|psql|mysql|ssh|telnet|ftp|sftp|diskpart)(?:\.exe)?"?(?:\s+(?:-i|-q|-NoExit|-NoLogo|-NoProfile|\/k|\/q))*\s*$/i;
+const SHELL_PROMPT = /^(?:>>>|\.\.\.|(?:PS )?[A-Za-z]:\\.*>|.*[#$]|sqlite>|mysql>|.*=[#>])\s*$/;
 
 /** The longest a command may run in all, however it was started. */
 export const LAST_LIMIT_MS = 30 * 60_000;
@@ -88,6 +104,8 @@ export const runsNow = (conversationId: string): boolean => live(conversationId)
 export const hasCommands = (conversationId: string): boolean => [...entries.values()].some((e) => e.conversationId === conversationId);
 
 function stateOf(e: Entry): string {
+  const asks = e.end ? null : asksFor(e.process.output());
+  if (asks) return `waiting for an answer to "${asks}", for ${lasted(Date.now() - e.process.startedAt)} in all`;
   if (!e.end) return `still running, for ${lasted(Date.now() - e.process.startedAt)}`;
   const after = lasted(e.end.at - e.process.startedAt);
   if (e.end.stopped) return `stopped after ${after}${e.stoppedBy ? ` (${e.stoppedBy})` : ''}`;
@@ -132,14 +150,15 @@ export function timeLimitText(o: { seconds: number; maxSeconds: number; printed:
 }
 
 /** What is said of a command that goes on. */
-export function stillRunningText(id: string, o: { seconds: number; maxSeconds: number; printed: boolean }): string {
+export function stillRunningText(id: string, o: { seconds: number; maxSeconds: number; printed: boolean; /** The question it stopped at. */ asks?: string | null }): string {
+  if (o.asks) return `STILL RUNNING as ${id}: it waits for an answer to "${o.asks}". Give it with command_input {"id":"${id}","text":"..."} (one line; empty for Enter alone), or end it with command_stop {"id":"${id}"}. It has not ended: do not say that it passed, and do not start it again. Where the program has options that answer everything at once (such as --yes), those are the better way. What it has printed so far:`;
   return `STILL RUNNING after ${o.seconds} s, so it goes on in the background as ${id} (at most ${lasted(Math.min(LAST_LIMIT_MS, o.maxSeconds * 1000))} in all). It has not ended: do not say that it passed, and do not start it again. `
     + `Look at it, or wait for its end: command_status {"id":"${id}"}. End it: command_stop {"id":"${id}"}. ${SERVER_NOTE} When its output says that it is ready, it is. `
     + (o.printed ? 'What it has printed so far:' : 'It has printed nothing so far.');
 }
 
 /** The two tools. `show` makes output fit for the model (redacted, and cut to the room there is). */
-export function commandTools(o: { conversationId: string; show: (output: string) => string; signal?: AbortSignal }): any[] {
+export function commandTools(o: { conversationId: string; show: (output: string) => string; signal?: AbortSignal; /** Shows a card; true when the person agreed. */ ask?: (cardText: string) => Promise<boolean> }): any[] {
   const say = (text: string, isError = false) => ({ content: [{ type: 'text', text }], ...(isError ? { isError: true } : {}) });
   const entryFor = (args: any): Entry | string => {
     const own = [...entries.values()].filter((e) => e.conversationId === o.conversationId);
@@ -164,6 +183,34 @@ export function commandTools(o: { conversationId: string; show: (output: string)
         const wait = Math.min(MAX_WAIT_SECONDS, Math.max(0, Number(args?.waitSeconds) || 0)) * 1000;
         if (wait && !e.end) await waitFor(e.process.ended, wait, o.signal);
         return say(report(e));
+      },
+    },
+    {
+      name: 'command_input', label: 'command_input',
+      description: 'Answer a question of a program that went on in the background after run_checks and waits for input ("Project name:", "Continue? (y/n)"). Types one line and Enter, then shows what the program says next. Never for passwords or codes, and not for a shell: a command goes through run_checks.',
+      parameters: { type: 'object', properties: { id, text: { type: 'string', description: 'The line to type; empty for Enter alone.' } }, required: ['id', 'text'] },
+      execute: async (_id: string, args: any) => {
+        const e = entryFor(args);
+        if (typeof e === 'string') return say(e, true);
+        if (e.end) return say(`${report(e)}\nNothing was typed: it is over.`, true);
+        const text = String(args?.text ?? '');
+        const no = (why: string) => say(`Not typed: ${why}`, true);
+        if (/[\r\n]/.test(text) || text.length > 500) return no('an answer is one line of at most 500 characters.');
+        const before = e.process.output(); const line = lastLine(before);
+        if (OPEN_SHELL.test(e.process.command.trim()) || SHELL_PROMPT.test(line)) return no('this is an open shell, and what is typed there runs as a program. Put the commands into run_checks instead, and end this one with command_stop.');
+        if (SECRET_ASKED.test(line)) return no(`it asks for something only the person may type ("${line}"). Tell them, or find a way that needs no such input.`);
+        const context = before.split(/\r?\n/).slice(-4).join('\n');
+        if (WEIGHTY.test(context) && text.trim() && !/^(?:n|no|nein)$/i.test(text.trim()) && !(o.ask && await o.ask(`A program Pandesh started asks something with consequences.\n\nCommand: ${short(e.process.command)}\n${o.show(context).trim().slice(-600)}\n\nMay Pandesh answer "${text}"?`))) return no('the person did not agree to this answer.');
+        if (e.end || !e.process.write?.(`${text}\n`)) return no('the program takes no input any more.');
+        // Until it asks again, ends, or has said nothing more for a moment.
+        for (let i = 0, still = 0, was = before; i < 100 && !e.end && !o.signal?.aborted; i++) {
+          await waitFor(e.process.ended, 150, o.signal); const now = e.process.output();
+          still = now === was ? still + 1 : 0; was = now;
+          if (now !== before && still >= (asksFor(now) ? 3 : 20)) break;
+        }
+        const now = e.process.output(); if (e.end) e.reported = true;
+        const more = o.show(now.startsWith(before) ? now.slice(before.length) : now).trim();
+        return say(`Typed. ${e.id} ${e.end ? `has ${stateOf(e as Entry)}` : `is ${stateOf(e)}`}.\n${more ? `What it said after that:\n${more}` : 'It has said nothing after that.'}`);
       },
     },
     {
