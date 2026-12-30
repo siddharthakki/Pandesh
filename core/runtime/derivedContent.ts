@@ -13,6 +13,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
 import type { JournalRef } from '../domain/toolJournal';
+import { proveOverview } from './overviewProof';
 import { proveTable, type TableProof } from './tableProof';
 
 export const FIGURES_NOT_CHECKED = 'whether the figures are right';
@@ -72,14 +73,17 @@ function givenTo(rows: Row[]): string | null {
   return out.length ? out.join('\n') : null;
 }
 
-/** The proof of a table against the files that were read for it, one line each; null when it is no such table. */
+/** The proof of a table against the files that were read for it, one line each, or of an overview against the tables that were read for it; null when it is neither. */
 function tableProofOf(db: CoreDatabase, attemptId: string, file: string): TableProof | null {
-  if (!/\.(?:csv|tsv)$/i.test(file)) return null;
+  const overview = /\.(?:md|markdown|txt)$/i.test(file);
+  if (!overview && !/\.(?:csv|tsv)$/i.test(file)) return null;
+  const wanted = overview ? /\.(?:csv|tsv)$/i : /\.(?:txt|md|markdown|eml)$/i;
   try {
     const rows = db.all<{ toolName: string; refsJson: string }>("SELECT toolName, refsJson FROM tool_execution_journal WHERE attemptId = ? AND status = 'succeeded'", [attemptId]).filter((r) => CONTENT_READS.has(r.toolName));
-    const files = [...new Map(rows.flatMap((r) => parse<JournalRef[]>(r.refsJson, [])).filter((x) => x.role === 'read' && x.id && path.isAbsolute(String(x.id)) && /\.(?:txt|md|markdown|eml)$/i.test(String(x.id)) && key(String(x.id)) !== key(file)).map((x) => [key(String(x.id)), String(x.id)])).values()].slice(0, 300);
-    if (files.length < 2) return null;
+    const files = [...new Map(rows.flatMap((r) => parse<JournalRef[]>(r.refsJson, [])).filter((x) => x.role === 'read' && x.id && path.isAbsolute(String(x.id)) && wanted.test(String(x.id)) && key(String(x.id)) !== key(file)).map((x) => [key(String(x.id)), String(x.id)])).values()].slice(0, 300);
     const small = (f: string) => { const st = fs.statSync(f); if (st.size > MAX_TEXT) throw new Error('too large'); return fs.readFileSync(f, 'utf8'); };
+    if (overview) return proveOverview(small(file), files.map((f) => ({ file: f, text: small(f) })));
+    if (files.length < 2) return null;
     const siblings = [...new Set(files.map((f) => path.dirname(f)))].flatMap((d) => fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isFile() && key(path.join(d, e.name)) !== key(file) && files.some((f) => path.dirname(f) === d && path.extname(f).toLowerCase() === path.extname(e.name).toLowerCase())).map((e) => path.join(d, e.name)));
     return proveTable(small(file), files.map((f) => ({ file: f, text: small(f) })), siblings);
   } catch { return null; }
