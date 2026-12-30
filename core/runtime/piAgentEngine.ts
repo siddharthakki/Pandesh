@@ -127,7 +127,7 @@ import { searchBrainForChat, searchEarlierConversations } from '../domain/second
 import { getMemoryLearningPolicy } from '../domain/memoryLearning';
 import { readUpdateState } from './software/updates';
 import { collectListeningPorts } from './software/inventory';
-import { findInstalledApp, formatInstalledAppLookup, validAppQuery } from './installedAppLookup';
+import { findInstalledApp, formatInstalledAppLookup, installedPrograms, installedProgramsText, validAppQuery } from './installedAppLookup';
 import { believedNow, changesSince, checkCommit, commitFile, decodeText, diskState, dropBeforeImage, moveFile, noteRequest, saveBeforeImage, undoesTheWholeStep, undoForModel, undoWholeTurn, type BeforeImage, type CommitInput } from './fileCommit';
 import { didYouMean, fileNameMatches } from './fileNameMatch';
 import { describePdfPlan, performPdfPlan, planPdfAnnotate, planPdfExtract, planPdfMerge } from './pdfTools';
@@ -227,7 +227,7 @@ import { FILE_STEPS, explorerWorkOrdered, operatorChangedFiles, operatorSavePath
 import { canonicalPath, predecessorChain, readWhole, shasForRead } from './replayGuard';
 import { unbackedWorkingClaim, type LedgerResult } from './deliverableLedger';
 import { asksToChangeAFile, lostLines, proofFor, targetStillUnchanged, watchFiles, type ProofContext } from './fileChangeProof';
-import { resolveActiveProject, isProjectInspectionRequest, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
+import { resolveActiveProject, isProjectInspectionRequest, namesAProject, gatherProjectEvidence, formatProjectEvidenceForModel, composeEvidenceAnswer, isReplyGroundedInProject, isLocalModelEndpoint } from './projectContext';
 import { resolveTimeExpression, localWallTimeToIso as zonedWallToIso, utcOffsetLabel as zoneOffsetLabel, upcomingDaysTable, calendarWeek, isValidTimeZone, hostTimeZone } from '../domain/timeResolution';
 import { waitingRunLines } from '../domain/scheduledRuns';
 import { cancelScheduledTask, createScheduledTask, findDuplicateScheduledTask, listScheduledTasks, resolveOneTimeRunAt, scheduleModelForAttempt } from '../domain/scheduledTasks';
@@ -339,6 +339,8 @@ import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from '.
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
 import { argumentsWereTheProblem, expectedParametersHint, remark, remarksOf, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
+import { asksOlderChats, olderChatsFact, searchChatsTool } from './chatSearch';
+import { READ_TOOLS } from './readTools';
 import { formatProjectNotesSection, notesOnTheWay, readProjectNotes, subfolderNotesText } from './projectNotes';
 import { checksToRun, endsTheWork, FINISH_CHECK_ROUNDS, finishCheckMessage, finishCheckNote, finishChecksFact, finishChecksOf, finishCheckTool, lastFileChange, speaksOfFinishChecks, type CheckRun } from './finishChecks';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
@@ -4804,7 +4806,7 @@ export class PiAgentEngine implements EngineAdapter {
               jobSearchAsks += 1;
               if (jobSearchAsks === 1) { webResearchCount -= 1; seenResearchQueries.delete(normQuery); }
               const facts = publicWebFacts(db, { conversationId: conversationId || null, attemptId, currentMessage: ctx.currentMessage ?? requestText });
-              return { content: [{ type: 'text', text: jobSearchNotSent(facts?.privateSeen ? searchWordsThatAsk(query, facts.personText) : [], decision.outcome === 'timed_out') }], isError: true };
+              return { content: [{ type: 'text', text: jobSearchNotSent(facts?.privateSeen ? searchWordsThatAsk(query, facts.personText, facts.publicText) : [], decision.outcome === 'timed_out') }], isError: true };
             }
             if (decision.outcome === 'rejected') webResearchDeclined = true;
             if (decision.outcome !== 'approved') {
@@ -5761,6 +5763,19 @@ export class PiAgentEngine implements EngineAdapter {
             return { content: [{ type: 'text', text: `${ports.length} listening TCP sockets (read from Get-NetTCPConnection now):\n${lines.join('\n')}` }], details: { activity: { kind: 'tool', title: `${ports.length} listening ports`, excerpt: lines.slice(0, 40).join('\n') } } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `NOT AVAILABLE: listening ports could not be read: ${err?.message ?? String(err)}` }], isError: true };
+          }
+        },
+      },
+      {
+        name: 'installed_programs',
+        label: 'installed_programs',
+        description: 'What programs this PC has. With days: those installed or renewed in the last days ("what did I install lately"), with their places. Without: all by name, to see which one fits a job ("is there a program here that can ..."). Read-only and offline.',
+        parameters: { type: 'object', properties: { days: { type: 'number', description: 'How many days back, e.g. 14.' } } },
+        execute: async (_id: string, args: any) => {
+          if (process.platform !== 'win32') return { content: [{ type: 'text', text: 'NOT AVAILABLE: this reads Windows, and this PC is not running it.' }], isError: true };
+          const days = Number(args?.days) > 0 ? Math.min(3_650, Math.ceil(Number(args.days))) : undefined;
+          try { const text = installedProgramsText(await installedPrograms(), { days }); return { content: [{ type: 'text', text }], details: { activity: { kind: 'tool', title: days ? `Programs of the last ${days} days` : 'Programs on this PC', excerpt: text.slice(0, 1500) } } }; } catch (err: any) {
+            return { content: [{ type: 'text', text: `NOT AVAILABLE: Windows did not answer: ${err?.message ?? String(err)}` }], isError: true };
           }
         },
       },
@@ -7608,7 +7623,8 @@ ${memoryWriteRulesText}` : '';
     const promptMentionsNonWorkspace = NON_WORKSPACE_MARKERS.some(([, pattern]: readonly [string, RegExp]) => pattern.test(askedPrompt));
     // "This project" / "here" / "how do I run it" refer to the SELECTED workspace. Resolve it from the real folder
     // before anything else: the persona-only shortcut below has no workspace and would answer as KarkeDikha.
-    const projectInspection = isProjectInspectionRequest(requestText) && !suppliesItsOwnData(requestText) && !listsItsOwnItems(requestText);
+    // Without a folder, a bare "how do I use it?" is no question about a project: it was refused before a model saw it.
+    const projectInspection = isProjectInspectionRequest(requestText) && (Boolean(selectedWorkspace) || namesAProject(requestText)) && !suppliesItsOwnData(requestText) && !listsItsOwnItems(requestText);
     const projectResolution = projectInspection ? resolveActiveProject(ctx.workspaceRoot) : null;
     const projectEvidence = projectResolution?.ok ? gatherProjectEvidence(projectResolution.root) : null;
     const ollamaEndpoint = (defaultOllamaUrl()).replace(/\/$/, '');
@@ -7803,6 +7819,12 @@ ${memoryWriteRulesText}` : '';
     if (!agentScope && conversationId) {
       tools.push(...commandTools({ conversationId, signal, ask: async (cardText) => (await requestToolApproval({ toolName: 'command_input', cardText })).outcome === 'approved', show: (output) => headTailWithNotice(redactCredentialShapes(output), resultRoom() - COMMAND_OUTPUT_MARGIN_CHARS) }));
       if (hasCommands(conversationId)) for (const name of ['command_status', 'command_stop', 'command_input']) activeToolNames.add(name);
+    }
+
+    // What was said in other chats, however long ago (chatSearch.ts).
+    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) {
+      tools.push(searchChatsTool({ db, conversationId: conversationId || null, room: () => resultRoom() }));
+      if (asksOlderChats(ctx.currentMessage ?? requestText) || /\b(?:remember|recall|(?:earlier|other|old(?:er)?|previous) (?:chats?|conversations?)|last time)\b|(?<!\p{L})(?:erinner|letztes mal|früher)/iu.test(ctx.currentMessage ?? requestText)) activeToolNames.add('search_chats');
     }
 
     // The person's own checks before work in this folder is finished (finishChecks.ts).
@@ -8104,7 +8126,7 @@ ${hasBriefing ? `- Daily briefing (also "daily brief", "my brief", "Tagesüberbl
     const memoryWritePromptRules = memoryWriteToolsOffered ? memoryWriteRulesText : '';
     const memoryPromptSection = availableToolNames.has('memory_recall') || availableToolNames.has('memory_remember') ? `9. DURABLE MEMORY:
 - You have a durable, scoped memory. Before answering anything that depends on what the user previously said, decided, preferred, promised or committed to ("we discussed yesterday", "as I said last time", "my preference", "what did I promise"), call 'memory_recall' with a 'query' of the key words (e.g. query "coffee" for a drink preference) and the scopeType if you know it; use 'subject' only when you know the exact remembered subject. Do not rely on the visible transcript alone — it may be a different conversation.
-${availableToolNames.has('search_second_brain') ? `- When the user refers back to something discussed before ("the NAS thing from earlier") and 'memory_recall' has nothing, call 'search_second_brain': it also searches earlier conversations. Never say there is no record before you have tried it.
+${availableToolNames.has('search_second_brain') ? `- When the user refers back to something discussed before ("the NAS thing from earlier") and 'memory_recall' has nothing, call 'search_second_brain'. What was said in other chats, also months ago, is found with 'search_chats' (when it is not offered: request_tools, group personal). Never say there is no record before you have tried both.
 ` : ''}${memoryWritePromptRules}
 ` : '';
 
@@ -8245,7 +8267,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (theirDay) addTurnFact(DAY_FACT);
     if (tripCosts) addTurnFact(TRIP_COSTS_FACT);
     addTurnFact(feetInchesFact(ctx.currentMessage ?? requestText));
-    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) { addTurnFact(talkedAboutFact(db, ctx.currentMessage ?? requestText, conversationId || null)); addTurnFact(earlierChatFact(db, ctx.currentMessage ?? requestText, conversationId || null)); }
+    if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) { addTurnFact(talkedAboutFact(db, ctx.currentMessage ?? requestText, conversationId || null)); const older = olderChatsFact(db, ctx.currentMessage ?? requestText, conversationId || null); if (older) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'older_chats_searched', { chars: older.length }, actor); addTurnFact(older ?? earlierChatFact(db, ctx.currentMessage ?? requestText, conversationId || null)); }
     if (asksForAVersion(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'read_file')) addTurnFact(VERSION_FACT);
     { const kind = kindToSort(ctx.currentMessage ?? requestText); if (kind && tools.some((t) => t.name === 'move_file')) addTurnFact(kindFact(kind)); }
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
@@ -8336,7 +8358,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       systemPrompt += "\n\nPROJECTS: \"my projects\", \"project tasks\", \"current tasks\" mean Pandesh's Projects workspace → 'list_projects' (real saved projects and their task status). Never substitute files in a folder or a test run for them.";
     }
     if (availableToolNames.has('listening_ports') || availableToolNames.has('software_updates') || availableToolNames.has('find_installed_app')) {
-      systemPrompt += `\n\nPC FACTS:${availableToolNames.has('listening_ports') ? " listening ports / open ports / what is listening → 'listening_ports' (every process on this PC); 'port_list_services' lists only Pandesh's own managed services, so never present it as the PC's ports." : ''}${availableToolNames.has('software_updates') ? " Updates / outdated software / versions → 'software_updates' (the stored check, offline); say when it was checked, and never state a version or 'up to date' without it." : ''}${availableToolNames.has('find_installed_app') ? " Where is <app> / is <app> installed → 'find_installed_app' first. If Windows does not list it, propose ONE search of the fixed drives it names for <name>.exe (request_search_permission, then search_files); never ask the user where to look." : ''}`;
+      systemPrompt += `\n\nPC FACTS:${availableToolNames.has('listening_ports') ? " listening ports / open ports / what is listening → 'listening_ports' (every process on this PC); 'port_list_services' lists only Pandesh's own managed services, so never present it as the PC's ports." : ''}${availableToolNames.has('software_updates') ? " Updates / outdated software / versions → 'software_updates' (the stored check, offline); say when it was checked, and never state a version or 'up to date' without it." : ''}${availableToolNames.has('find_installed_app') ? " Where is <app> / is <app> installed → 'find_installed_app' first. If Windows does not list it, propose ONE search of the fixed drives it names for <name>.exe (request_search_permission, then search_files); never ask the user where to look." : ''}${availableToolNames.has('installed_programs') ? " What was installed lately, or which program here can do a job → 'installed_programs'. When the user wants something done and Pandesh's own tools do not cover it, look there first; only when nothing fits, name the best free program from a web search and ask before anything is downloaded." : ''}`;
     }
     // Audit D11: totals are computed by the calculate tool, not by the model.
     if (availableToolNames.has('calculate')) {
@@ -10742,7 +10764,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       const lastWrite = lastIndexWhere(done, (t) => t.status === 'completed' && (WRITE_TOOL.test(t.tool) || t.tool === 'create_office_document'));
       // file_hash and download_file measure the bytes on disk (Build 305: "I verified the SHA-256" was withheld after
       // file_hash had succeeded, and the reply lost the hash it was asked for).
-      const lastLook = lastIndexWhere(done, (t) => t.status === 'completed' && /^(?:run_checks|read_file|inspect_page|verify_web_artifact|file_hash|download_file|create_office_document|export_document_pdf)$/.test(t.tool)); // the last two open what they wrote
+      const lastLook = lastIndexWhere(done, (t) => t.status === 'completed' && ((lastWrite < 0 && READ_TOOLS.has(t.tool)) || /^(?:run_checks|read_file|inspect_page|verify_web_artifact|file_hash|download_file|create_office_document|export_document_pdf)$/.test(t.tool))); // the last two open what they wrote. Where nothing was written, any look verifies ("I verified it's installed").
       // Values flagged at write time are checked again against everything the turn produced (F13d computed them with
       // calculate afterwards); what remains wrong is shown under the answer, whatever the model says.
       const finalCorpus = [requestText, ctx.currentMessage ?? '', changedWords, HANDOFF_FACTS.get(attemptId) ?? '', ...toolCallsRecorded.filter((t) => t.status === 'completed' && !OWN_OUTPUT_TOOLS.test(t.tool) && !readsOwnOutput(t)).map((t) => `${JSON.stringify(t.args ?? '')}\n${extractToolResultText(t.result)}`)].join('\n');

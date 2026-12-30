@@ -64,6 +64,11 @@ const CONVERSATION_RECALL = /\b(?:i|we)\s+(?:gave|told|said|mentioned|asked|sent
  *  not a question about the project; it was answered with a folder overview and nothing was searched. */
 const CONTENT_SEARCH = /\bmention(?:s|ed|ing)?\b|\b(?:word|text|string|phrase|term|code ?word)\s+["'\u201c]?[A-Za-z0-9][\w-]{2,}|\bsearch (?:for|through|the files)\b|\bgrep\b/i;
 
+/** "I installed Freefall recently. What is it and how do I use it?": the thing is named in the message, and it is a program (30 December 2026). */
+const NAMES_A_PROGRAM = /\b(?:i|we)(?:'ve| have)?\s+(?:just\s+|recently\s+|now\s+)?(?:installed|downloaded|bought|got|set up|found)\s+(?!(?:this|the|it|my|our|its)\b)[\p{L}\d]/iu;
+/** Names a project or a folder itself; a bare "how do I use it?" does not. */
+export const namesAProject = (text: string): boolean => DEICTIC_PROJECT.test(text);
+
 /** True when the request asks about the selected project itself ("this project", "here", "how do I run it"). */
 export function isProjectInspectionRequest(text: string): boolean {
   const t = String(text || '').trim();
@@ -75,7 +80,7 @@ export function isProjectInspectionRequest(text: string): boolean {
   if (CONVERSATION_RECALL.test(t)) return false;
   if (CONTENT_SEARCH.test(t)) return false;
   if (DEICTIC_PROJECT.test(t) && INSPECTION_QUESTION.test(t)) return true;
-  if (ASSISTANT_TOPIC.test(t)) return false;
+  if (ASSISTANT_TOPIC.test(t) || NAMES_A_PROGRAM.test(t)) return false;
   return PRONOUN_FOLLOW_UP.test(t);
 }
 

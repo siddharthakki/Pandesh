@@ -65,6 +65,11 @@ describe('what counts as a public web read', () => {
     expect(searchWordsThatAsk('Hotel Schneider Lissabon', 'a hotel in Lissabon')).toEqual(['schneider']);
   });
 
+  it('a word from a public result may be searched for, never put into an address; the name of this PC never goes out unasked', () => {
+    const f = { personText: 'Compare free slideshow tools on GitHub.', privateSeen: true, publicText: 'slideshow-video by 0x464e, npm package, last release 2024', ownNames: ['mira', 'KITCHEN-PC'] };
+    expect(covered('web_research', { query: '0x464e slideshow-video npm last release' }, f)).toBe(true); expect(covered('web_research', { query: '0x464e slideshow-video lighthouse' }, f)).toBe(false);
+    expect(covered('browser_open_site', { url: 'https://tools.example.com/0x464e' }, f)).toBe(false); expect(covered('web_research', { query: '0x464e slideshow mira' }, { ...f, privateSeen: false })).toBe(false);
+  });
   it('a private subject the person did not mention asks, also when nothing private was read', () => {
     expect(covered('web_research', { query: 'diabetes friendly restaurants Berlin' })).toBe(false);
     expect(covered('web_research', { query: 'diabetes friendly restaurants Berlin' }, { personText: 'I have diabetes, where can I eat in Berlin?', privateSeen: false })).toBe(true);
