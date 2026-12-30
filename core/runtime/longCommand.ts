@@ -54,7 +54,7 @@ export function keepRunning(conversationId: string, process_: RunningProcess, la
   }
   const entry: Entry = { id: `cmd_${crypto.randomBytes(3).toString('hex')}`, conversationId, process: process_ };
   entries.set(entry.id, entry);
-  void noteRunning(entry.id, process_.pid, process_.command);
+  void noteRunning(entry.id, process_.pid, process_.command, process_.startedAt);
   const timer = setTimeout(() => { entry.stoppedBy ??= `its last limit of ${lasted(lastLimitMs)}`; void process_.stop(); }, left);
   timer.unref?.();
   void process_.ended.then((end) => {

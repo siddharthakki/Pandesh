@@ -119,9 +119,8 @@ describe('pause after this item', () => {
     const again = runner(done);
     again.r.start(m.id);
     const end = await settle(again.r, m.id);
-    expect(again.ran).toEqual(['c', 'd']); // the open item stays open until the list has come to its end
-    expect(end.status).toBe('completed_with_issues');
-    expect(canContinueMission(end)).toBe(true);
+    expect(again.ran).toEqual(['c', 'd', 'bad']); // the open item waits until the list has come to its end, and gets its one more try there
+    expect(end.status).toBe('completed');
     expect(renewalCard()).toBeUndefined();
   });
 
@@ -170,8 +169,8 @@ describe('a restart in the middle', () => {
     const again = runner(done);
     again.r.start(m.id);
     const end = await settle(again.r, m.id);
-    expect(again.ran).toEqual(['cut', 'd']);
-    expect(statuses(end)).toEqual(['succeeded', 'failed', 'succeeded', 'succeeded']);
+    expect(again.ran).toEqual(['cut', 'd', 'bad']); // it comes last, once
+    expect(statuses(end)).toEqual(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
   });
 
   it('retires the open question for more time, so no dead card stays behind', () => {

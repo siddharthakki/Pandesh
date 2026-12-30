@@ -95,7 +95,7 @@ describe('a job the person has allowed', () => {
 
   it('is open, never done, when it asks again', async () => {
     const r = await run({ jobs: [JOB], files: { 'seeds.txt': 'beans' }, script: (call) => (after(call) ? { text: ASKS } : { tool: { name: 'list_directory', args: { dirPath: '.' } } }) });
-    expect(r.tries.filter((t) => /the yes is already given/i.test(t))).toHaveLength(1);
+    expect(r.tries.filter((t) => /the yes is already given/i.test(t))).toHaveLength(2); // once in the first try, once in the one more it gets at the end
     expect(r.m.steps[0].status).toBe('failed');
     expect(r.report).not.toContain('Done, but not checked');
   }, 180_000);

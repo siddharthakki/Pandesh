@@ -749,8 +749,12 @@ async function main(): Promise<void> {
   }
 
   // The same for programs a job left running in the background. Not waited for: the start of Pandesh does not hang on it.
-  void startLeftovers({ file: path.join(dataDir, 'running-commands.json'), identities: (pids) => liveIdentities(pids), below: async (pid) => (await captureProcessTree(pid)).descendants, kill: defaultKillTree })
-    .then((r) => { if (r.ended) redactedLog(`command recovery: ended ${r.ended} program(s) that a cut-off Pandesh had left running`); }).catch(() => undefined);
+  const endLeftovers = async (triesLeft: number): Promise<void> => {
+    const r = await startLeftovers({ file: path.join(dataDir, 'running-commands.json'), identities: (pids) => liveIdentities(pids), below: async (pid) => (await captureProcessTree(pid)).descendants, kill: defaultKillTree });
+    if (r.ended) redactedLog(`command recovery: ended ${r.ended} program(s) that a cut-off Pandesh had left running`);
+    if (r.unseen && triesLeft > 0) setTimeout(() => { void endLeftovers(triesLeft - 1).catch(() => undefined); }, 60_000).unref();
+  };
+  void endLeftovers(2).catch(() => undefined);
 
   // Register this Core instance as a Pandesh-managed service so launcher and
   // port tools can discover its endpoint and prove ownership (PID + start).
