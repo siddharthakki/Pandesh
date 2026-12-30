@@ -11,7 +11,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   'find_project_roots', 'get_project_context', 'list_projects', 'search_recent_projects', 'document_read', 'document_ocr', 'media_inspect', 'blender_inspect', 'sandbox_list', 'sandbox_read', 'verify_web_artifact',
   // this PC
   'system_query', 'system_folder_sizes', 'system_hardware_telemetry', 'system_list_models', 'system_list_processes', 'system_list_services', 'system_list_startup_items', 'run_system_diagnostics', 'software_updates', 'command_status',
-  'pc_right_now', 'pc_capability_inventory', 'pc_organize_plan', 'find_installed_app', 'listening_ports', 'port_check_setup', 'port_list_services', 'port_service_health', 'list_printers', 'printer_list_devices',
+  'pc_right_now', 'pc_capability_inventory', 'pc_organize_plan', 'find_installed_app', 'installed_programs', 'listening_ports', 'port_check_setup', 'port_list_services', 'port_service_health', 'list_printers', 'printer_list_devices',
   'list_network_drives', 'list_system_drives', 'desktop_screenshot', 'desktop_windows_list', 'operate_read', 'operate_browser_read', 'browser_read', 'inspect_page',
   'ollama_list_models', 'comfyui_status', 'image_list_checkpoints', 'workshop_status',
   // the web
@@ -22,7 +22,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   // questions to the person
   'ask_user', 'request_search_permission', 'preview_spell',
   // Pandesh's own records
-  'personal_overview', 'search_second_brain', 'get_briefing_data', 'activity_report', 'recall_decisions', 'memory_export', 'memory_impact', 'list_tasks', 'list_reminders', 'list_commitments', 'list_scheduled_tasks',
+  'personal_overview', 'search_second_brain', 'search_chats', 'get_briefing_data', 'activity_report', 'recall_decisions', 'memory_export', 'memory_impact', 'list_tasks', 'list_reminders', 'list_commitments', 'list_scheduled_tasks',
   'routine_list', 'household_obligations', 'jugaad_status', 'revenue_list', 'wish_status', 'wish_assess_opportunities', 'wish_production_options', 'scout_list_watches', 'dev_stories_status', 'bot_list', 'hermes_list_skills',
   'n8n_find_workflows', 'n8n_workflow_details', 'n8n_execution_result',
 ]);

@@ -7,6 +7,9 @@
  * that is not made only of the person's own words could carry some of it out, for instance because a page told the model to put
  * it in a link. Then the person sees the card with the exact text, as before.
  *
+ * A word that stands in a public page or search result of this chat is public: it may go into a further search (30 December 2026: the comparison of three
+ * tools from GitHub stopped at a card, because one of them is by "0x464e"). Into an address it may not: that goes to whoever wrote the page.
+ *
  * Facts Pandesh remembers are in every prompt and do not count as "seen". So a word about health, money, law, faith or family that
  * the person did not write in this chat asks too, and the public-query check still refuses addresses, numbers and copied text.
  *
@@ -27,6 +30,10 @@ export interface PublicWebFacts {
   personText: string;
   /** This chat has seen something private (default deny: only known public tools do not count). */
   privateSeen: boolean;
+  /** What public pages and searches of this chat said. */
+  publicText?: string;
+  /** Names of this PC and its account: they go out without a card only where the person wrote them, in this message or an earlier one of this chat. */
+  ownNames?: readonly string[];
 }
 
 export type PublicWebVerdict = { covered: true; detail: string } | { covered: false; reason: string };
@@ -58,6 +65,13 @@ const SENSITIVE = /^(?:diabet|cancer|krebs|tumou?r|hiv|aids|pregnan|schwanger|de
 
 const words = (text: string): string[] => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
+/** Whether a text holds a name, however it is joined: "Kitchen-PC", "kitchen pc" and "kitchenpc" are one. */
+export function holdsName(text: string, name: string): boolean {
+  const parts = words(name); const joined = parts.join(''); if (!joined) return false;
+  const all = words(text); if (all.includes(joined)) return true;
+  return parts.length > 1 && all.some((_w, i) => parts.every((p, k) => all[i + k] === p));
+}
+
 /** The words of `text` the person did not write (fillers and this year aside). */
 export function wordsNotThePersons(text: string, personText: string, year = new Date().getFullYear()): string[] {
   const own = new Set(words(personText));
@@ -70,8 +84,9 @@ export function onlyPersonsWords(text: string, personText: string, year?: number
 }
 
 /** The words of a search that need the person once something private was seen: theirs, fillers and one flight number do not. */
-export function searchWordsThatAsk(query: string, personText: string): string[] {
-  const added = wordsNotThePersons(query, personText);
+export function searchWordsThatAsk(query: string, personText: string, publicText = ''): string[] {
+  const known = publicText ? new Set(words(publicText)) : null;
+  const added = wordsNotThePersons(query, personText).filter((w) => !known?.has(w));
   return added.length === 1 && FLIGHT.test(added[0]) && words(query).some((w) => ABOUT_A_FLIGHT.test(w)) ? [] : added;
 }
 
@@ -113,7 +128,8 @@ export function publicWebVerdict(toolName: string, args: Record<string, unknown>
   const own = new Set(words(facts.personText));
   const added = words(text).find((w) => SENSITIVE.test(w) && !own.has(w));
   if (added) return no(`"${added}" is a private subject you did not mention in this chat`);
-  if (facts.privateSeen && (detail === 'a public web search' ? searchWordsThatAsk(text, facts.personText) : wordsNotThePersons(text, facts.personText)).length) return no('this chat has seen private information, and the text that would go out is not only your own words');
+  if (facts.ownNames?.some((n) => holdsName(text, n) && !holdsName(facts.personText, n))) return no('it holds the name of this PC or its account');
+  if (facts.privateSeen && (detail === 'a public web search' ? searchWordsThatAsk(text, facts.personText, facts.publicText) : wordsNotThePersons(text, facts.personText)).length) return no('this chat has seen private information, and the text that would go out is not only your own words');
   return { covered: true, detail };
 }
 

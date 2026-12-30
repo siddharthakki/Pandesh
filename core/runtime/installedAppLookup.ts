@@ -117,3 +117,61 @@ export function formatInstalledAppLookup(r: InstalledAppLookup): string {
   return `"${r.query}" is not listed among the installed apps on this PC (registered app paths, installed programs, Store apps, Start menu shortcuts and PATH were checked). `
     + `It may be a portable app. Next step: propose ONE search of the fixed drives (${drives.join(', ')}) for "${exe}" — call request_search_permission with proposedRoots ${JSON.stringify(drives)} and purpose "find ${exe}", then, if granted, search_files with query "${exe}". Do not ask the user where to look.`;
 }
+// ------------------------------------------------------------------ what is on this PC, and since when
+
+export interface InstalledProgram { name: string; version: string | null; publisher: string | null; path: string | null; since: string | null }
+/** Parts of Windows and of other programs, which nobody opens. */
+const NO_PROGRAM = /\b(?:redistributable|runtime|laufzeit\w*|targeting pack|host ?fx|manifest|workload|apphost|shared framework|language pack|sprachpaket|licensing component|localization component|extensibility component|sdk (?:component|arm|x64|x86)|driver|treiber|update (?:for|health)|hotfix|bootstrapper|appx|prerequisites|templates)\b|\bKB\d{6,}/i;
+
+/** Installed programs with the day they came: as the installer wrote it, else the day their folder or their Start menu entry was made. Read-only. */
+export const PROGRAMS_SCRIPT = String.raw`
+$ErrorActionPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$out = New-Object System.Collections.ArrayList
+foreach ($root in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall')) {
+  foreach ($k in @(Get-ChildItem -LiteralPath $root)) {
+    $e = Get-ItemProperty -LiteralPath $k.PSPath
+    if (-not $e.DisplayName -or $e.SystemComponent -eq 1 -or $e.ParentKeyName) { continue }
+    $icon = $null; if ($e.DisplayIcon) { $icon = ($e.DisplayIcon -replace ',\s*-?\d+$', '').Trim('"') }
+    $p = $null; if ($e.InstallLocation) { $p = $e.InstallLocation.Trim('"') } elseif ($icon -and $icon.ToLower().EndsWith('.exe')) { $p = $icon }
+    $d = $null; if ($e.InstallDate -match '^(\d{4})(\d{2})(\d{2})$') { $d = "$($Matches[1])-$($Matches[2])-$($Matches[3])" } elseif ($p) { $i = Get-Item -LiteralPath $p; if ($i) { $d = $i.CreationTime.ToString('yyyy-MM-dd') } }
+    [void]$out.Add([pscustomobject]@{ name = $e.DisplayName; version = $e.DisplayVersion; publisher = $e.Publisher; path = $p; since = $d })
+  }
+}
+$shell = New-Object -ComObject WScript.Shell
+foreach ($dir in @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")) {
+  foreach ($l in @(Get-ChildItem -LiteralPath $dir -Recurse -Filter *.lnk)) {
+    $t = $shell.CreateShortcut($l.FullName).TargetPath
+    if ($t -and $t.ToLower().EndsWith('.exe') -and $t -notlike "$env:windir\*") { [void]$out.Add([pscustomobject]@{ name = $l.BaseName; version = $null; publisher = $null; path = $t; since = $l.CreationTime.ToString('yyyy-MM-dd'); link = $true }) }
+  }
+}
+ConvertTo-Json -InputObject @($out) -Depth 3 -Compress
+`;
+
+export async function installedPrograms(options: { runScript?: typeof runPowerShellScript } = {}): Promise<{ programs: InstalledProgram[]; parts: number }> {
+  const result = await (options.runScript ?? runPowerShellScript)(PROGRAMS_SCRIPT, { timeoutMs: 45_000, maxOutputChars: 600_000 });
+  if (!result.succeeded) throw new Error(result.output || 'Windows did not answer');
+  const raw = JSON.parse(result.output.trim() || '[]') as Array<Record<string, unknown>>; const text = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const plain = (n: string): string => n.toLowerCase().replace(/\(.*?\)|\b(?:version|x64|x86|64-bit|32-bit|user|launcher)\b|[\d.]+|[^\p{L}\d]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  const programs: InstalledProgram[] = []; let parts = 0; const known = new Map<string, InstalledProgram>();
+  for (const r of raw) {
+    const name = text(r.name); if (!name) continue;
+    if (NO_PROGRAM.test(name)) { if (!r.link) parts += 1; continue; }
+    if (r.link && /\b(?:uninstall|deinstall|readme|help|hilfe|website|manual|license|documentation)\b/i.test(name)) continue;
+    const key = plain(name) || name.toLowerCase(); const was = known.get(key); const since = text(r.since);
+    if (was) { was.path ??= text(r.path); was.since ??= since; continue; }
+    const p = { name, version: text(r.version), publisher: text(r.publisher), path: text(r.path), since }; known.set(key, p); programs.push(p);
+  }
+  return { programs, parts };
+}
+
+/** What the model reads: the ones of the last days, or all by name. Never a place on this PC: with one, a search about a program would count as knowing something private. */
+export function installedProgramsText(l: { programs: InstalledProgram[]; parts: number }, o: { days?: number; now?: Date } = {}): string {
+  const line = (p: InstalledProgram): string => `- ${p.since ?? 'day unknown'}: ${p.name}${p.version && !p.name.includes(p.version) ? ` ${p.version}` : ''}${p.publisher ? ` (${p.publisher})` : ''}`;
+  if (o.days) {
+    const from = new Date((o.now ?? new Date()).getTime() - o.days * 86_400_000).toISOString().slice(0, 10);
+    const fresh = l.programs.filter((p) => p.since && p.since >= from).sort((a, b) => b.since!.localeCompare(a.since!)); const unknown = l.programs.filter((p) => !p.since).length;
+    return `${fresh.length} programs came or were renewed on this PC since ${from}, as Windows has it (an update sets the day anew; read-only, nothing was opened):\n${fresh.slice(0, 80).map(line).join('\n') || '- none'}${unknown ? `\nOf ${unknown} more Windows knows no day.` : ''}\nParts of Windows and of other programs are left out.`;
+  }
+  return `${l.programs.length} programs on this PC, as Windows lists them (read-only, nothing was opened; portable ones are not in it). Choose by what they are for; find_installed_app tells the place of one:\n${l.programs.map((p) => p.name).sort((a, b) => a.localeCompare(b)).slice(0, 400).join('; ')}`;
+}

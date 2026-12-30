@@ -354,10 +354,10 @@ export const NATIVE_GROUP: Record<string, string> = {
   delegate_to_agent: 'agents',
   find_skill: 'skills', read_skill: 'skills', propose_skill: 'skills', assess_skill_candidate: 'skills',
   provider_readiness: 'providers',
-  software_updates: 'pc', listening_ports: 'pc', find_installed_app: 'pc',
+  software_updates: 'pc', listening_ports: 'pc', find_installed_app: 'pc', installed_programs: 'pc',
   create_project: 'projects', list_projects: 'projects',
   add_task: 'projects', update_task: 'projects', list_tasks: 'projects',
-  personal_overview: 'personal', search_second_brain: 'personal', activity_report: 'personal',
+  personal_overview: 'personal', search_second_brain: 'personal', search_chats: 'personal', activity_report: 'personal',
 };
 
 /** Governed capability id → group. */
