@@ -35,6 +35,14 @@ describe('evaluateExpression (the calculate tool)', () => {
     for (const bad of ['sqrt(-1)', 'alert(1)', 'sin()x']) expect(() => evaluateExpression(bad), bad).toThrow();
   });
 
+  it('a comma inside an amount does not cut it in two when the values stand apart', () => {
+    for (const [sum, value] of [['sum(1,250.00, 2,040.00)', '3290'], ['sum(1.250,00; 2.040,00)', '3290'], ['min(1,250.00, 389.90)', '389.9'], ['sum(12,5; 7,5)', '20'],
+      // The comma alone separates, as in every program.
+      ['sum(1,2,3)', '6'], ['max(100,200,300)', '300'], ['round(3.14159,2)', '3.14'], ['pow(2,3)', '8'], ['max(4500,4200.50)', '4500'], ['sum(1, -2, .5)', '-0.5'], ['sum(1,-2,3)', '2'], ['sum(1,234,567.00, 3)', '1234570'], ['sum(round(3.14159,2), 5)', '8.14'], ['max(7, 1,234.56)', '1234.56']]) expect(evaluateExpression(sum), sum).toBe(value);
+    // 1250 or 1.25: asked, never guessed.
+    for (const unclear of ['sum(1,250, 2,040)', 'sum(1,2, 3)']) expect(() => evaluateExpression(unclear), unclear).toThrow(/two ways/);
+  });
+
   it('refuses anything that is not arithmetic', () => {
     expect(() => evaluateExpression('process.exit(1)')).toThrow();
     expect(() => evaluateExpression('1 / 0')).toThrow(/division by zero/);

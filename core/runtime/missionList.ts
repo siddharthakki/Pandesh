@@ -71,13 +71,13 @@ export function closeItem(receipt: Pick<TurnReceipt, 'state' | 'dimensions'> | n
 function withNote(open: string[], answer: string): string[] {
   const said = [...answer.matchAll(/^[\s>*_-]*still open:?[\s*_]*(.+)$/gim)].pop()?.[1]?.replace(/[*_\s]+$/, '').trim() ?? '';
   // "The overview is not written (item 4 of the list, not part of this item)" is about another item, which has its own line.
-  const nothing = !said || /\b(?:is|was) (?:for )?item \d+\b|\bitem \d+ of the list\b|\bnot (?:part of )?this (?:item|one)\b/i.test(said) || /^(?:nothing|none|no(?:ne)? open points?|n\/a|-)\b[.!]?$/i.test(said);
+  const nothing = !said || /\b(?:is|was) (?:for )?item \d+\b|\bitem \d+ of the list\b|\bnot (?:part of )?this (?:item|one)\b/i.test(said) || /^(?:nothing|none|no(?:ne)? open points?|n\/a|-)\b[.!]?(?:$|\s*[-–—(;,])/i.test(said);
   return [...new Set(nothing ? open : [...open, `The agent's own note: ${clip(said, 240)}`])].slice(0, 12);
 }
 
 /** What an item's agent is told beyond its brief. */
 export function itemInstructions(step: Pick<MissionStep, 'doneWhen'>): string {
-  return `${step.doneWhen ? `\nDone when: ${step.doneWhen}` : ''}\nDo only this item. The person allowed this list before it started and nobody is there to answer: do the work with your tools, do not ask whether to go on. If something it needs is missing, say so and stop; never invent it. End with one line "Still open: ..." that names what you did not do or could not check, or "Still open: nothing".`;
+  return `${step.doneWhen ? `\nDone when: ${step.doneWhen}` : ''}\nDo only this item. The person allowed this list before it started and nobody is there to answer: do the work with your tools, do not ask whether to go on. If something it needs is missing, say so and stop; never invent it. Begin your answer with one plain sentence that says what came out of this item (what you found, made or changed), in the words of the person who will read the list. End with one line "Still open: ..." that names what you did not do or could not check, or "Still open: nothing".`;
 }
 
 const MODEL_CAUSES = new Set<TurnFailureCause>(['engine_down', 'model_not_found', 'load_timeout', 'oom', 'partial_offload', 'lease_refused', 'lease_wait']);
@@ -237,15 +237,29 @@ function proofOf(s: MissionStep): string {
   return s.evidence?.checked ? `Checked: ${s.evidence.checked}` : '';
 }
 
+/** What came out of the item, in one line, from the first sentence of its agent. Core's own line above it and "Item 5 of 28 is done" are not that. */
+export function outcomeOf(result: string | null | undefined): string {
+  const first = (result ?? '').split(/\r?\n/).map((l) => l.trim()).find((l) => /[\p{L}\d]/u.test(l) && !/^\*\*[A-Z ]{4,}\*\* \(checked by Pandesh Core\)/.test(l)) ?? '';
+  const said = first.replace(/\*\*|__/g, '').replace(/^#+\s*/, '').replace(/^(?:item|punkt|aufgabe)\s+\d+(?:\s+(?:of|von)\s+\d+)?(?:\s*\([^)]*\))?/i, '').replace(/^[\s—–:,-]*(?:is\s+|ist\s+)?(?:done|completed?|finished|fertig|erledigt)\b/i, '').replace(/^[\s—–:,.;-]+/, '');
+  const sentence = /^.*?[.!?](?=\s|$)/.exec(said)?.[0] ?? said;
+  return sentence.length < 12 || /:$/.test(sentence) ? '' : clip(sentence, 200).replace(/\.$/, '');
+}
+
 /** The list as text: the same content for the report in the chat and for the view on disk. */
 export function renderList(m: Mission, agentName: (id: string) => string, note: string | null): string {
   const out: string[] = [];
   const section = (title: string, items: MissionStep[], body: (s: MissionStep) => string[]) => {
     if (!items.length) return;
     out.push('', `**${title}**`);
-    for (const s of items) out.push(`${s.idx + 1}. ${s.title}`, ...body(s).filter(Boolean).map((l) => `   - ${l}`));
+    // What several items share is said once. A list of 28 said "no check compared the result…" fourteen times and never what was found (30 December 2026).
+    const lines = items.map((s) => body(s).filter(Boolean)); const times = new Map<string, number>(); for (const l of lines.flat()) times.set(l, (times.get(l) ?? 0) + 1);
+    const shared = items.length >= 4 ? [...times].filter(([, n]) => n >= 3) : []; const said = new Set(shared.map(([l]) => l));
+    items.forEach((s, i) => { const came = isItemDone(s) ? outcomeOf(s.resultText) : ''; out.push(`${s.idx + 1}. ${s.title}${came ? `: ${came}` : ''}`, ...lines[i].filter((l) => !said.has(l)).map((l) => `   - ${l}`)); });
+    if (shared.length) out.push('', ...shared.map(([l, n]) => `${n === items.length ? 'All of these' : `${n} of these`}: ${l}`));
   };
-  const made = (s: MissionStep) => { const f = files(s, m.workspaceRoot); return f.length ? [`File${f.length > 1 ? 's' : ''}: ${f.slice(0, 6).map((x) => `\`${x}\``).join(', ')}${f.length > 6 ? ` and ${f.length - 6} more` : ''}`] : []; };
+  const often = new Map<string, number>(); for (const s of m.steps) for (const f of files(s, m.workspaceRoot)) often.set(f, (often.get(f) ?? 0) + 1);
+  /** The one file that every item adds its line to stands apart: next to it the file an item really changed can be seen. */
+  const made = (s: MissionStep) => { const all = files(s, m.workspaceRoot); const own = m.steps.length >= 4 ? all.filter((f) => often.get(f)! < Math.max(3, m.steps.length / 2)) : all; const f = own.length ? own : all; return f.length ? [`File${f.length > 1 ? 's' : ''}: ${f.slice(0, 6).map((x) => `\`${x}\``).join(', ')}${f.length > 6 ? ` and ${f.length - 6} more` : ''}`] : []; };
   if (note) out.push('', note);
   section('Open', m.steps.filter(isOpen), (s) => [s.cause?.text ?? s.error ?? 'it did not finish', ...s.open, ...made(s)]);
   section('Done, but not checked', m.steps.filter((s) => s.status === 'unverified'), (s) => [...s.open, proofOf(s), ...made(s)]);
@@ -259,7 +273,7 @@ export function renderListReport(m: Mission, agentName: (id: string) => string, 
   const c = listCounts(m);
   const head = m.status === 'completed' ? 'List finished, every item checked' : m.status === 'cancelled' ? 'List stopped at your request' : m.status === 'paused' ? 'List paused' : m.status === 'failed' ? 'List stopped before its end' : c.open || c.waiting ? 'List worked through, with points left' : 'List worked through';
   const worked = m.steps.reduce((n, s) => n + s.workMs, 0);
-  return [`**${head}: ${m.objective.slice(0, 200)}**`, '', `${listSummary(m)}. Worked for ${durationWords(worked)}.`, '', renderList(m, agentName, note),
+  return [`**${head}: ${clip(m.objective, 120)}**`, '', `${listSummary(m)}. Worked for ${durationWords(worked)}.`, '', renderList(m, agentName, note),
     ...(c.open || c.waiting ? ['', m.status === 'paused' ? 'Say "continue the list" to go on from here.' : 'Say "continue the list" to try the open items again and do the rest.'] : [])].join('\n');
 }
 

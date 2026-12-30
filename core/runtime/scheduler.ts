@@ -171,9 +171,13 @@ export function startScheduledTaskLoop(
   };
   const timer = setInterval(tick, intervalMs);
   timer.unref?.();
-  setTimeout(tick, 5_000).unref?.();
+  // Build 236 pattern (cancellationRecovery.ts): the first tick is cleared too, or it survives stop() and fires on a
+  // closed database ("database is not open") after a shutdown within 5 s of start.
+  const first = setTimeout(tick, 5_000);
+  first.unref?.();
   return () => {
     clearInterval(timer);
+    clearTimeout(first);
     // A run that waits, or is running now, stays on record; the next start continues it.
     instructions.close();
   };

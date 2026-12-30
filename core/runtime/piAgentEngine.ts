@@ -622,6 +622,18 @@ export function projectPythonEnvironment(cwd: string, source: NodeJS.ProcessEnv 
 }
 
 /**
+ * With Git's own tools first on PATH (Pandesh started from Git Bash, or Git set up that way) `find /c "error"` is no search in a text: it walks the
+ * whole disk until the time is up. In a job of 145 minutes it took 45, and it made finished work look failed (30 December 2026).
+ * Only then System32 goes before them; every other order on PATH stays as it is.
+ */
+export function windowsToolsBeforeGit(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const key = platform === 'win32' ? Object.keys(env).find((k) => k.toLowerCase() === 'path') : undefined; if (!key) return env;
+  const dirs = (env[key] ?? '').split(';'); const git = dirs.findIndex((d) => /[\\/]usr[\\/]bin[\\/]?$/i.test(d)); const system = dirs.findIndex((d) => /[\\/]system32[\\/]?$/i.test(d));
+  if (git < 0 || system < 0 || system < git) return env;
+  return { ...env, [key]: [...dirs.slice(0, git), dirs[system], ...dirs.slice(git)].join(';') };
+}
+
+/**
  * Build 326: bounded capture of a command's output that keeps the START and the END. The old capture stopped growing at
  * 200,000 characters, so for a long output the final pass/fail lines were lost. Memory stays bounded (head + about two
  * tails); when characters were left out the text says how many, between the head and the tail.
@@ -692,7 +704,7 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
       resolve({ code: 1, stdout: '', stderr: 'Not run: the confined runner is not available, so this command was not started (it was approved only to run held inside its folder).', timedOut: false, confined: true });
       return;
     }
-    const childEnv = createCredentialFreeEnvironment(process.env, { ...projectPythonEnvironment(cwd), ...extraEnv });
+    const childEnv = windowsToolsBeforeGit(createCredentialFreeEnvironment(process.env, { ...projectPythonEnvironment(cwd), ...extraEnv }));
     const child = launcher
       ? spawnConfined({ launcherPath: launcher, command, cwd, env: childEnv })
       : cp.spawn(command, { cwd, shell: true, windowsHide: true, env: childEnv });
@@ -5479,7 +5491,7 @@ export class PiAgentEngine implements EngineAdapter {
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
             const receiptNote = `${done.undoId && !done.note?.includes(done.undoId) ? `\n${existedBefore ? `Replaced ${path.basename(full)}; its previous version is saved` : `Created ${path.basename(full)}`} — undo available (receipt ${done.undoId}).` : ''}${done.note ? `\n${done.note}` : ''}`;
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}${existedBefore && typeof args.find !== 'string' && commit.intent === 'replace' ? redactCredentialShapes(rewordedText(rewordedInRewrite(before, writtenText))) : ''}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}${existedBefore && typeof args.find !== 'string' && commit.intent === 'replace' ? redactCredentialShapes(rewordedText(rewordedInRewrite(before, writtenText, requestText))) : ''}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }

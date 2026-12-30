@@ -21,7 +21,7 @@ const MARKS: RegExp[] = [/(['"]\/api\/[\w/-]+['"])/, /^(#{1,3}\s+\S.{0,50})/, /^
 
 /** The numbered lines of a read ("12: text"), or null when the text is no such read. */
 export function readPage(result: string): { path: string; from: number; to: number; of: number; lines: Array<[number, string]> } | null {
-  const head = /\[([^\n\]]+) \(lines (\d+)-(\d+) of (\d+)\)\]:\n/.exec(result.slice(0, 900));
+  const head = /\[([^\n]+?) \(lines (\d+)-(\d+) of (\d+)\)\]:\n/.exec(result.slice(0, 900));
   if (!head) return null;
   const lines = result.slice(head.index + head[0].length).split('\n').flatMap((l): Array<[number, string]> => { const m = /^(\d+): ?(.*)$/.exec(l.replace(/\r$/, '')); return m ? [[Number(m[1]), m[2]]] : []; });
   return { path: head[1], from: Number(head[2]), to: Number(head[3]), of: Number(head[4]), lines };

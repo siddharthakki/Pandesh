@@ -44,6 +44,10 @@ describe('what a page says in somebody’s name (29 Dec 2026: "every job is done
     expect(speaksForThem('Make a snake game for my school')).toBe(false);
     expect(saidOnPage({ requestText: 'Make a page about volcanoes', files: [put('index.html', '<p>Lava reaches surprising temperatures underground.</p>')] })).toBeNull();
   });
+  it('a page that writes its apostrophes and umlauts as entities still shows what it says', () => {
+    const r = saidOnPage({ requestText: ORDER, files: [put('index.html', '<h1>Rose &amp; Thorn</h1><p>Wir binden f&uuml;r Sie jeden Strau&#223; von Hand &check; und liefern frisch&#x2019; nach Hause.</p>')] });
+    expect(r?.said).toEqual(['Wir binden für Sie jeden Strauß von Hand und liefern frisch’ nach Hause.']);
+  });
   it('code is no sentence, and a hint how to go on is no claim', () => {
     expect(sentencesOf("a.querySelector('input:not([disabled]), select, textarea'); b('we ship within two days');", 'js')).toEqual(['we ship within two days']);
     expect(notFromTheOrder(['Please choose another convenient weekday.', 'Handmade ribbons included always.'], ORDER)).toEqual(['Handmade ribbons included always.']);

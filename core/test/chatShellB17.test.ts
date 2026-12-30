@@ -13,7 +13,7 @@ import { createConversation } from '../domain/conversations';
 import { submitRequest } from '../domain/submission';
 import { classifyChatToolCall, decidePermission, folderAutoEscalation, isWorkspaceReadCommand, setFolderAuto } from '../domain/permissionModes';
 import { isNonMutatingShellCommand } from '../domain/mutationPolicy';
-import { projectPythonEnvironment, resolveRunChecksTimeoutMs, runShellCommand } from '../runtime/piAgentEngine';
+import { projectPythonEnvironment, resolveRunChecksTimeoutMs, runShellCommand, windowsToolsBeforeGit } from '../runtime/piAgentEngine';
 import { LocalAutonomySecurityKernel } from '../security/kernel';
 import { isInstallCommand, RUN_CHECKS_INSTALL, withholdUnsupportedActionClaims } from '../runtime/actionClaims';
 
@@ -207,7 +207,7 @@ describe('fix 5: stop reaches the running command and its children', () => {
     // Build 334: the same call, plus the flag that sends an auto-approved command through the confined runner; the plain
     // shell still gets the credential-free environment.
     expect(src).toContain('runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder)');
-    expect(src).toContain('const childEnv = createCredentialFreeEnvironment(process.env, { ...projectPythonEnvironment(cwd), ...extraEnv })');
+    expect(src).toContain('createCredentialFreeEnvironment(process.env, { ...projectPythonEnvironment(cwd), ...extraEnv })');
     expect(src).toContain('cp.spawn(command, { cwd, shell: true, windowsHide: true, env: childEnv })');
   });
 });
@@ -219,6 +219,11 @@ describe('the folder\'s own Python environment is the one a command gets', () =>
 
   it('no environment in the folder: nothing is changed', () => {
     expect(projectPythonEnvironment(dir, { Path: 'C:\\Windows' })).toEqual({});
+    // "find /c" with Git's find first walks the whole disk. Only then the tools of Windows go before Git's.
+    const git = 'C:\\Program Files\\Git\\usr\\bin'; const system = 'C:\\WINDOWS\\system32';
+    expect(windowsToolsBeforeGit({ Path: `C:\\node;${git};${system};C:\\x` }, 'win32').Path).toBe(`C:\\node;${system};${git};${system};C:\\x`);
+    for (const right of [`${system};${git}`, 'C:\\node']) expect(windowsToolsBeforeGit({ Path: right }, 'win32').Path).toBe(right);
+    expect(windowsToolsBeforeGit({ PATH: `/usr/bin:/bin` }, 'linux').PATH).toBe('/usr/bin:/bin');
   });
 
   it('.venv present: its Scripts directory comes first on the existing PATH key and VIRTUAL_ENV is set', () => {
