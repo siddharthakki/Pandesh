@@ -300,8 +300,13 @@ const GOES_ON_ALONE = /\b(?:background|meanwhile|in\s+a\s+few|minutes?|hours?|re
 const OFFERS = /\b(?:i can|i could|i'd|i would)\b/i; const ASKS_LEAVE = /^\W*(?:(?:do you )?want me to|shall i|should i|would you like|may i|is that ok|ok(?:ay)?\s*\?)/i;
 const withoutOffers = (reply: string): string => reply.split(/(?<=[.!?])\s+|\n+/).filter((s, i, all) => !(NEEDS_AN_ANSWER.test(s) && !GOES_ON_ALONE.test(s) && !START_NOW.test(s)) && !(OFFERS.test(s) && ASKS_LEAVE.test(all[i + 1] ?? ''))).join('\n');
 
-export function auditPromises(reply: string, facts: { activeWorker: boolean; canNotify: boolean; notifyStatement: string; nothingMade?: boolean }): string | null {
+/** "The server is still running in the background (up to 30 minutes)" is true while it does, and stood corrected as false (30 December 2026). */
+const PROGRAM_RUNS = /\b(?:server|program|command|script|page|site|app|it|localhost|127\.0\.0\.1)\b[^.!?\n]{0,80}\b(?:running|runs|up|live|reachable)\b|\brunning\b[^!?\n]{0,40}\b(?:localhost|127\.0\.0\.1)/i;
+const withoutRunningProgram = (reply: string): string => reply.split(/(?<=[.!?])\s+|\n+/).filter((s) => !(PROGRAM_RUNS.test(s) && !/\b(?:i(?:'ll|\s+will|'m|\s+am)|retry\w*)\b/i.test(s))).join('\n');
+
+export function auditPromises(reply: string, facts: { activeWorker: boolean; canNotify: boolean; notifyStatement: string; nothingMade?: boolean; /** A program or server that this chat started is still running. */ programRuns?: boolean }): string | null {
   if (facts.activeWorker) return null;
+  if (facts.programRuns) reply = withoutRunningProgram(reply);
   reply = withoutOffers(withoutExplanations(reply));
   const parts: string[] = [];
   const startsWork = START_NOW.test(reply);

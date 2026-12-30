@@ -10480,6 +10480,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // else, not Pandesh promising background work (master suite v2 MS-18-02). Operational turns are audited as before.
       const correction = chatTextOnlyRequest && !buildWanted ? null : auditPromises(finalReply, {
         activeWorker: hasActiveWorker(db, conversationId, attemptId),
+        programRuns: Boolean(conversationId) && hasCommands(conversationId),
         canNotify: capability.canNotify,
         notifyStatement: capability.statement,
         nothingMade: (buildWanted || stillInProgress) && !producedSomething,
