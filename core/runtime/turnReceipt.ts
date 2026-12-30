@@ -376,7 +376,11 @@ function madeByThisList(db: CoreDatabase, attemptId: string): Set<string> {
   try {
     const own = db.get<{ m: string; i: number }>('SELECT s.missionId AS m, s.idx AS i FROM attempts t JOIN attempts c ON c.requestId = t.requestId JOIN mission_steps s ON s.childAttemptId = c.id WHERE t.id = ? LIMIT 1', [attemptId]);
     if (!own) return new Set();
-    return new Set(db.all<{ e: string }>('SELECT r.evidenceJson AS e FROM mission_steps s JOIN attempt_receipts r ON r.attemptId = s.childAttemptId WHERE s.missionId = ? AND s.idx < ?', [own.m, own.i]).flatMap((r) => parseJson<Partial<TurnEvidence>>(r.e, {}).filesCreated ?? []).map(norm));
+    // With every earlier try: a second try, or an item done again because its source changed, goes on with the file of the first.
+    const tries = db.all<{ id: string }>(`WITH RECURSIVE tries(id) AS (
+      SELECT childAttemptId FROM mission_steps WHERE missionId = ? AND idx <= ? AND childAttemptId IS NOT NULL UNION SELECT a.predecessorAttemptId FROM attempts a JOIN tries t ON t.id = a.id WHERE a.predecessorAttemptId IS NOT NULL
+    ) SELECT id FROM tries`, [own.m, own.i]).map((r) => r.id).filter((id) => id !== attemptId);
+    return new Set(tries.flatMap((id) => { const r = db.get<{ e: string }>('SELECT evidenceJson AS e FROM attempt_receipts WHERE attemptId = ?', [id]); return r ? parseJson<Partial<TurnEvidence>>(r.e, {}).filesCreated ?? [] : []; }).map(norm));
   } catch { return new Set(); }
 }
 

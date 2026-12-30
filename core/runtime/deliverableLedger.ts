@@ -73,7 +73,9 @@ export function namedOutputFiles(requestText: string): string[] {
   const wayOut = new Set((keptFilesRule(requestText)?.instead ?? []).map((n) => path.posix.basename(n).toLowerCase()));
   const found: string[] = [];
   for (const sentence of requestText.split(/(?<=[.!?])\s+|\n+/)) {
-    const verb = OUTPUT_VERB.exec(sentence);
+    // "Using the four files created before (january.csv, ...), write year.md": those are there already. Read as an order, they were called missing and
+    // written a second time (30 December 2026).
+    const verb = OUTPUT_VERB.exec(sentence.replace(/\bcreated\b/gi, '-------'));
     if (!verb) continue;
     // "do not create x", "make sure y is not changed": a negated sentence names no deliverable (review finding).
     if (NEGATED_SENTENCE.test(sentence)) continue;
@@ -126,12 +128,29 @@ export function requestedFileText(requestText: string): { file: string; text: st
   return { file: files[0], text: hits[0] };
 }
 
+const NAME_PATTERN = /[\w/\\.-]*<[^<>\n]{2,40}>[\w.-]*\.\w{1,8}\b/;
+const PART_OF_ONE = /\b(?:lines?|rows?|entr(?:y|ies)|sections?|sentences?|paragraphs?|bullets?|points?|columns?|cells?|headings?|chapters?|slides?|items?|words?|records?|totals?|counts?)\b/i;
+const INTO_ONE = /\b(?:in|into|to|as)\s+(?:(?:a|one|the|this)\s+)?(?:(?:single|same|common)\s+)?(?:[\w./\\-]+\.\w{1,5}\b|(?:file|table|list|document|page|sheet|report|overview)\b)/i;
+/**
+ * Whether the words order an output FOR each file, and not that each file is read. "Read every letter file in the january folder. Write january.csv
+ * with one line per letter": the list was told that 5 files were missing, twice, and made 18 that nobody wanted (30 December 2026).
+ */
+function oneOutputEach(requestText: string): boolean {
+  if (NAME_PATTERN.test(requestText)) return true;
+  return requestText.split(/(?<=[.;!?])\s+|\n/).some((sentence) => {
+    const after = new RegExp(`${OUTPUT_VERB.source}(.{0,80}?)\\b(?:for|per)\\s+(?:each|every)\\b(.*)`, 'i').exec(sentence);
+    const before = after ? null : new RegExp(`\\b(?:for|per)\\s+(?:each|every)\\b.{0,60}?${OUTPUT_VERB.source}(.*)`, 'i').exec(sentence);
+    const thing = after?.[2] ?? before?.[2]; if (thing === undefined) return false;
+    return !PART_OF_ONE.test(before ? thing.slice(0, 60) : thing) && !(after && /[\w-]+\.\w{1,5}\b/.test(thing)) && !INTO_ONE.test(after ? after[3] : thing);
+  });
+}
+
 /** "one analysis for each file in inbox": how many outputs, and the folder that decides it. Exported for tests. */
 export function perInputRequirement(requestText: string, workspace: string): { folder: string; count: number } | null {
   const m = /\b(?:for|of|per)\s+(?:each|every)\s+(?:of\s+the\s+)?(?:\w+\s+){0,3}?(?:files?|documents?|pages?|sources?)\s+(?:in|inside|of|from)\s+(?:the\s+)?[`"']?([\w./\\-]+?)[`"']?(?:\s+(?:folder|directory))?(?=[\s,.;:!?)]|$)/i.exec(requestText)
     ?? /\b(?:each|every)\s+(?:of\s+the\s+)?(?:\w+\s+){0,3}?(?:files?|documents?)\s+in\s+(?:the\s+)?[`"']?([\w./\\-]+?)[`"']?(?:\s+(?:folder|directory))?(?=[\s,.;:!?)]|$)/i.exec(requestText);
   if (!m) return null;
-  if (!OUTPUT_VERB.test(requestText)) return null;
+  if (!OUTPUT_VERB.test(requestText) || !oneOutputEach(requestText)) return null;
   const folder = path.resolve(workspace, m[1]);
   if (!isInside(folder, workspace)) return null;
   try {

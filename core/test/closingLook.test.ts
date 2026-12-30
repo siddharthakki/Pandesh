@@ -150,6 +150,10 @@ describe('receipts that do not doubt good work', () => {
     const m = list(['m1', 'm2']); const { r } = runner((t) => `${t}.mjs`); r.start(m.id); const done = await settle(r, m.id); const second = done.steps[1].childAttemptId!;
     seen(second, 'edit_file', 'modified', path.join(dir, 'm1.mjs')); seen(second, 'edit_file', 'modified', path.join(dir, 'mine.mjs'));
     expect(build(second, 'Write m2.mjs').dimensions.scope.extras.map((e) => path.basename(e.target))).toEqual(['mine.mjs']);
+    // The first item is done again: what its first try made is its own.
+    const again = lead('Write it again').attemptId; db.run('UPDATE attempts SET predecessorAttemptId = ? WHERE id = ?', [done.steps[0].childAttemptId, again]); db.run('UPDATE mission_steps SET childAttemptId = ? WHERE id = ?', [again, done.steps[0].id]);
+    seen(again, 'edit_file', 'modified', path.join(dir, 'm1.mjs')); seen(again, 'edit_file', 'modified', path.join(dir, 'mine.mjs'));
+    expect(build(again, 'Write other.mjs').dimensions.scope.extras.map((e) => path.basename(e.target))).toEqual(['mine.mjs']);
   });
 
   it('seconds rounded from the milliseconds of a run have a source', () => {
