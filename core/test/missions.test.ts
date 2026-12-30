@@ -619,6 +619,7 @@ describe('the lead\'s mission tools', () => {
     await start.execute('t1', { objective: 'Inspect the disks and report free space', steps: [{ agent: 'operations', title: 'Inspect disks', brief: 'Measure free space on every drive and report it.' }] });
     const id = started[0];
     expect(text(await manage.execute('m1', { action: 'status' }))).toMatch(/Operations · Inspect disks: waiting/);
+    await new Promise((r) => setTimeout(r, 5)); appendMessage(db, getMission(db, id).conversationId, { role: 'user', content: 'Stop it please', actor: 'test' }); // only at the person's word
     expect(text(await manage.execute('m2', { action: 'cancel' }))).toMatch(/CANCEL REQUESTED/);
     expect(cancelled).toEqual([id]);
     expect(getMission(db, id).cancelRequestedAt).toBeTruthy();

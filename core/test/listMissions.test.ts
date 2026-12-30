@@ -14,6 +14,7 @@ import { newId, nowIso } from '../domain/ids';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, reopenMission, requestMissionCancel, MAX_LIST_ITEMS, type MissionStepInput, type OpenCause } from '../domain/missions';
 import { interactiveLane, PATIENT_MAX_YIELD_MS } from '../runtime/interactiveLane';
 import { closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, outcomeOf, renderListReport, stopAfterOpen } from '../runtime/missionList';
+import { filesLeftOut } from '../runtime/planRepair';
 import { itemsNamedIn, needsOf } from '../runtime/itemNeeds';
 import { groupsForText } from '../runtime/chatToolSelection';
 import { MissionRunner } from '../runtime/missionRunner';
@@ -456,6 +457,24 @@ describe('the record and the tools', () => {
     expect(await run(undefined, [2])).toMatch(/LIST STARTED/);
     expect(await run([0, 3], [1], [9])).toMatch(/LIST STARTED/);
     expect(started.slice(1).map((id) => getMission(db, id).steps.map((s) => s.dependsOn))).toEqual([[[], []], [[], [0], []]]);
+  });
+
+  it('asks once for the files of the person\'s list that no item names', async () => {
+    const l = lead('Go through these files, one after the other:\nin src: seeds.ts, beds.ts, water.ts, tools.ts\nin web: page.js, app.js, sun.js and rain.js. Run npx tsc -p tsconfig.core.json at the end.'); const started: string[] = [];
+    const [start] = tools(l, started, []); const plan = (...names: string[]) => ({ objective: 'Go through the files', list: true, steps: names.map((n) => ({ agent: 'coding', title: `Check ${n}`, brief: `Read src/${n} and repair it`, done_when: `${n} is checked` })) });
+    expect((await start.execute('c', plan('seeds.ts', 'beds.ts', 'water.ts', 'tools.ts', 'sun.js', 'rain.js'))).content[0].text).toMatch(/plan refused[^]*2 files that no item names: page\.js, app\.js\. Give each its item/); expect(started).toEqual([]);
+    expect((await start.execute('c', plan('seeds.ts', 'beds.ts', 'water.ts', 'tools.ts', 'sun.js', 'rain.js', 'page.js'))).content[0].text).toMatch(/LIST STARTED[^]*NOT IN THE LIST, although the user named them: app\.js/); expect(started).toHaveLength(1);
+    // A few names in a sentence are no list, and a plan that does something else with them is not questioned.
+    const said = (q: string, ...names: string[]) => filesLeftOut(q, names.map((n) => ({ title: n, brief: '' })));
+    expect(said('Read a.ts and b.ts, then write c.md', 'a.ts')).toEqual([]); expect(said('a.ts, b.ts, c.ts, d.ts', 'all.zip')).toEqual([]); expect(said('- a.ts\n- b.ts\n- c.ts\n- d.ts', 'a.ts', 'b.ts', 'C.TS')).toEqual(['d.ts']);
+  });
+
+  it('a list started in this answer is not stopped by the model, only at the person\'s word', async () => {
+    const l = lead(); const started: string[] = []; const [start, manage] = tools(l, started, []);
+    await start.execute('c', { objective: 'Do the jobs of the garden list', list: true, steps: [{ agent: 'coding', title: 'a', brief: 'Create a.txt', done_when: 'a.txt exists' }] });
+    expect((await manage.execute('c', { action: 'cancel' })).content[0].text).toMatch(/^NOT CANCELLED: you started this in this answer/); expect(getMission(db, started[0]).cancelRequestedAt).toBeNull();
+    await new Promise((r) => setTimeout(r, 5)); appendMessage(db, l.conversationId, { role: 'user', content: 'stop it', actor: 'test' });
+    expect((await manage.execute('c', { action: 'cancel' })).content[0].text).toMatch(/CANCEL REQUESTED/);
   });
 
   it('a second plan that names no item 0 still counts from 1', async () => {
