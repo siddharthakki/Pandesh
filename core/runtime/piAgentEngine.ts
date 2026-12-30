@@ -276,6 +276,7 @@ import { WriteCircles } from './writeCircles';
 import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
 import { lostInRewrite, lostInRewriteText, rewordedInRewrite, rewordedText } from './lostInRewrite';
+import { JUDGED_COMMAND, withoutOwnDeletes } from '../domain/plainCommand';
 import { mentalFigures, mentalFiguresReturn } from './mentalFigures';
 import { QualityHolds, SaidNo } from './holds';
 import { withoutStrayTagEnds } from './forgivingAnchor';
@@ -2888,9 +2889,11 @@ export class PiAgentEngine implements EngineAdapter {
     /** The card of a command. `trial`: Core tries the command the person named (trialRun.ts), and the card says so. */
     const commandSummary = (command: string, folder: string, trial = false) => {
       const destructive = destructiveCommandReason(command); const risk = destructive ?? 'runs code in this workspace (tests, scripts or programs)';
+      // What it deletes of its own making needs nobody in an Auto folder; a card, where one is due, still names it.
+      const judged = destructive ? withoutOwnDeletes(command, folder, (file) => folderLedger.createdThisTurn(file)) : command;
       return {
-        toolName: 'run_checks', command, workingDirectory: folder, risk,
-        ...(destructive && runChecksAlwaysAsks(command, frozenPermissionFor(db, [attemptId]).confinedRunner === true) ? { alwaysAsk: true } : {}),
+        toolName: 'run_checks', command, workingDirectory: folder, risk, ...(judged !== command ? { [JUDGED_COMMAND]: judged } : {}),
+        ...(destructive && runChecksAlwaysAsks(judged, frozenPermissionFor(db, [attemptId]).confinedRunner === true) ? { alwaysAsk: true } : {}),
         cardText: trial ? `Pandesh wants to try the command you named, to see that it works after the change. It runs the program in ${folder}:\n${command.slice(0, 600)}`
           : `Pandesh wants to run a command that ${risk} in ${folder}:\n${command.slice(0, 600)}${jobCovers({ toolName: 'run_checks', command, workingDirectory: folder, ...(destructive ? { alwaysAsk: true } : {}) }) ? `\n${JOB_LINE}` : ''}`,
       };
