@@ -4,6 +4,8 @@ import { appendMessage } from '../domain/conversations';
 import { completeResearch, getResearchSession, listResearchSources, recordCitations, recordResearchSource } from '../domain/research';
 import type { ModelBackend } from './modelBackend';
 import { partEnd } from './pageText';
+import { SEARCH_PROVIDER_BLOCKED } from './searchBlocked';
+import { sharedPace } from './searchPace';
 
 // Keep result processing and network fetches independently bounded. We retain
 // rejected candidates as durable provenance while fetching only four URLs.
@@ -40,8 +42,7 @@ export function searchRegion(timeZone: string = Intl.DateTimeFormat().resolvedOp
   return SEARCH_REGION_BY_TIME_ZONE[timeZone] ?? null;
 }
 
-/** The search provider refused to answer (bot check or rate limit). This is not "no results". */
-export const SEARCH_PROVIDER_BLOCKED = 'search_provider_blocked';
+export { SEARCH_PROVIDER_BLOCKED };
 
 /** True when the search endpoint returned its bot-check page instead of a result list. */
 export function isSearchChallenge(status: number, html: string): boolean {
@@ -78,11 +79,13 @@ export class GovernedResearchRunner {
   private async run(sessionId: string): Promise<void> {
     const session = getResearchSession(this.db, sessionId);
     if (session.state !== 'running') return;
-    const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+    let deadline = Date.now() + TOTAL_TIMEOUT_MS;
     try {
       const results = this.providerUrl
         ? await this.search(this.providerUrl, session.normalizedQuery, deadline)
-        : await this.searchDuckDuckGo(session.normalizedQuery, deadline);
+        : this.options.fetchFn ? await this.searchDuckDuckGo(session.normalizedQuery, deadline)
+          : await sharedPace.run(() => this.searchDuckDuckGo(session.normalizedQuery, Date.now() + REQUEST_TIMEOUT_MS));
+      deadline = Date.now() + TOTAL_TIMEOUT_MS; // waiting for its turn takes nothing from the reading
       if (results.length === 0) { this.finish(sessionId, 'insufficient_evidence', 'no_results', 'I could not find enough accessible evidence to answer that research question.'); return; }
       const seen = new Set<string>(); let rank = 0;
       for (const result of results) {
