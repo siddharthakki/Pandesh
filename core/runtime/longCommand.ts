@@ -6,11 +6,13 @@
  *
  * Nothing here starts a process or decides that one may run: runShellCommand (piAgentEngine.ts) hands over the process it started
  * itself, still registered with Stop-all. It ends by itself, by command_stop, by Stop-all, by Stop in the turn that started it, at
- * its last limit, or with the app; always through the same verified stop of exactly that process and its children. In memory only.
+ * its last limit, or with the app; always through the same verified stop of exactly that process and its children. The list is in memory only; for
+ * an app that is cut off, commandLeftovers.ts keeps the ids, and the next start ends them.
  */
 import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { killPidTreeSync } from './browserInspection';
+import { noteEnded, noteRunning } from './commandLeftovers';
 
 export interface CommandEnd { code: number | null; stopped: boolean }
 /** A process its starter keeps hold of. */
@@ -52,10 +54,12 @@ export function keepRunning(conversationId: string, process_: RunningProcess, la
   }
   const entry: Entry = { id: `cmd_${crypto.randomBytes(3).toString('hex')}`, conversationId, process: process_ };
   entries.set(entry.id, entry);
+  void noteRunning(entry.id, process_.pid, process_.command);
   const timer = setTimeout(() => { entry.stoppedBy ??= `its last limit of ${lasted(lastLimitMs)}`; void process_.stop(); }, left);
   timer.unref?.();
   void process_.ended.then((end) => {
     clearTimeout(timer);
+    void noteEnded(entry.id);
     entry.end = { ...end, at: Date.now() };
     const over = [...entries.values()].filter((e) => e.end);
     for (const e of over.slice(0, Math.max(0, over.length - MAX_ENDED_KEPT))) entries.delete(e.id);
@@ -79,6 +83,8 @@ export function runningCommandsFact(conversationId: string): string {
   return lines.length ? `COMMANDS YOU STARTED that went on in the background (as of now):\n${lines.join('\n')}\nDo not start one of them again while it runs: command_status {"id"} shows it, command_stop {"id"} ends it.` : '';
 }
 
+/** A command of this conversation runs right now. */
+export const runsNow = (conversationId: string): boolean => live(conversationId).length > 0;
 export const hasCommands = (conversationId: string): boolean => [...entries.values()].some((e) => e.conversationId === conversationId);
 
 function stateOf(e: Entry): string {

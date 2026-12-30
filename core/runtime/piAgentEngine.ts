@@ -296,7 +296,7 @@ import { boundToolResultText, endsMidSentence, historyBudgetChars as historyBudg
 import { createContextKeeper, NOT_SENT_TOO_LONG } from './contextKeeper';
 import { createCutReplyNotice } from './cutReply';
 import { createModelRetry } from './modelRetry';
-import { alreadyRunning, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, saysServerRuns, serverAddress, serverRunsText, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
+import { alreadyRunning, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, runsNow, saysServerRuns, serverAddress, serverRunsText, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -10480,7 +10480,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // else, not Pandesh promising background work (master suite v2 MS-18-02). Operational turns are audited as before.
       const correction = chatTextOnlyRequest && !buildWanted ? null : auditPromises(finalReply, {
         activeWorker: hasActiveWorker(db, conversationId, attemptId),
-        programRuns: Boolean(conversationId) && hasCommands(conversationId),
+        programRuns: Boolean(conversationId) && runsNow(conversationId),
         canNotify: capability.canNotify,
         notifyStatement: capability.statement,
         nothingMade: (buildWanted || stillInProgress) && !producedSomething,
