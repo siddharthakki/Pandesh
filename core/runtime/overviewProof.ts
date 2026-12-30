@@ -85,6 +85,9 @@ export function proveOverview(text: string, tables: ReadonlyArray<{ file: string
     for (const [i, s] of [where.segment, ...where.around].entries()) { const l = tokens(s); if (!l.length) continue; const at = i ? s.length : where.at; group = nearest(l, at, 'group'); table = nearest(l, at, 'table'); from = s; break; }
     // A sender in the line and the month over the whole table or in the heading: the month counts too.
     if (group && !table) for (const s of where.around) { const l = tokens(s).filter((x) => x.name.kind === 'table'); if (l.length && !tokens(s).some((x) => x.name.kind === 'group')) { table = l.at(-1)!.name; break; } }
+    // "Hansen: 460.05 (January 398.75 + February 61.30)": the month in the bracket belongs to the sender before it.
+    const before = !group && table ? where.around.flatMap((s) => tokens(s).filter((x) => x.name.kind === 'group')).at(-1)?.name ?? null : null;
+    if (before && add(of(before, table)) === value) { right += 1; return; }
     const several = !group && new Set(tokens(from).filter((x) => x.name.kind === 'table').map((x) => x.name.key)).size > 1;
     const lines = of(group, table); const sum = add(lines); const whole = add(T.lines); const saysAll = ALL.test(line) || where.around.some((s) => ALL.test(s));
     if (group || table) {
@@ -95,8 +98,21 @@ export function proveOverview(text: string, tables: ReadonlyArray<{ file: string
     } else if (saysAll && value === whole) { right += 1; return; }
     else if (!/[.,]/.test(raw) && saysAll && (value === T.count * 100 || value === T.lines.length * 100)) { right += 1; return; }
     const who = [group?.shown, table?.shown].filter(Boolean).join(', ');
-    if (who && !several && /[.,]\d{2}$/.test(raw) && !OTHER_MATHS.test(line)) wrong.push(`${who}: it says ${raw}, the tables give ${show(sum)}`);
+    if (who && !several && !before && /[.,]\d{2}$/.test(raw) && !OTHER_MATHS.test(line)) wrong.push(`${who}: it says ${raw}, the tables give ${show(sum)}`);
     else unsure.push(raw);
+  };
+
+  /** The parts of a sum written out without names ("716.50 + 303.25"): right when they are, all of them, the months, or the lines of the name before them. */
+  const partsOfASum = (line: string): Set<number> => {
+    const out = new Set<number>();
+    for (const m of line.matchAll(/(?<![\p{L}\p{N}_.,])\d[\d.,'’]*(?:\s*(?:€|\$|£|EUR))?(?:\s*\+\s*\d[\d.,'’]*(?:\s*(?:€|\$|£|EUR))?)+/gu)) {
+      const numbers = [...m[0].matchAll(NUMBER)]; const values = numbers.map((x) => cents(x[0])); if (values.includes(null)) continue;
+      const same = (l: number[]) => l.length === values.length && [...l].sort((a, b) => a - b).join() === (values as number[]).slice().sort((a, b) => a - b).join();
+      const group = nearest(tokens(line.slice(0, m.index)), m.index, 'group'); const table = nearest(tokens(line.slice(0, m.index)), m.index, 'table');
+      const perTable = (g: Name | null) => Array.from({ length: T.count }, (_, t) => T.lines.filter((l) => l.table === t && (!g || has(l, g)))).filter((l) => l.length).map(add);
+      if (group || table ? same(of(group, table).map((l) => l.amount)) || same(perTable(group)) : same(perTable(null))) for (const x of numbers) out.add(m.index + x.index);
+    }
+    return out;
   };
 
   let heading = ''; let columns: string[] | null = null; let fence = false;
@@ -125,11 +141,12 @@ export function proveOverview(text: string, tables: ReadonlyArray<{ file: string
       for (const [i, c] of cells.entries()) for (const m of c.matchAll(NUMBER)) if (c[m.index - 1] !== '\uE000' && !/^(?:19|20)\d{2}$/.test(m[0])) {
         const v = cents(m[0]); if (v === null) unsure.push(m[0]); else judge(m[0], v, { segment: c, at: m.index, around: [c === label ? '' : label, columns[i] ?? '', heading].filter(Boolean) }, `${label} ${columns[i] ?? ''} ${c}`);
       }
-    } else for (const m of numbers) {
+    } else { const parts = partsOfASum(line); for (const m of numbers) {
+      if (parts.has(m.index)) { right += 1; continue; }
       const v = cents(m[0]); if (v === null) { unsure.push(m[0]); continue; }
       const before = line.slice(0, m.index); const cut = Math.max(-1, ...[...before.matchAll(/[;()+]|,\s|\.\s|\s[—–-]\s/g)].map((x) => x.index)); const after = line.slice(m.index + m[0].length); const end = after.search(/[;()+]|,\s|\.\s|\s[—–-]\s/);
       judge(m[0], v, { segment: line.slice(cut + 1, end < 0 ? undefined : m.index + m[0].length + end), at: m.index - cut - 1, around: [before.slice(0, cut + 1), heading].filter(Boolean) }, line);
-    }
+    } }
     if (isHeading) heading = line;
     else if (!numbers.length && !isRow && !MOST.test(line) && !LEAST.test(line) && line.replace(/\([^)]*\)/g, ' ').replace(TOKEN, ' x ').split(/\s+/).filter((w) => /\p{L}/u.test(w)).length > 6) sentences += 1;
   }

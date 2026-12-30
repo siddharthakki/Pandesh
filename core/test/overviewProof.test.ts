@@ -44,6 +44,13 @@ describe('an overview against its tables', () => {
     expect(proveOverview(wide('80.50'), TABLES)).toEqual({ proven: true, open: null });
     expect(proveOverview(wide('70.25'), TABLES)?.open).toMatch(/Green Power, january: it says 70\.25, the tables give 80\.50/);
   });
+  it('reads a sum written out, with the months behind the sender and without any name', () => {
+    const t2 = (a: string, b: string) => `# Overview\n\n**Grand total: 742.75 €** (${a} = 742.75)\n\n**Roof Hansen — 460.00 €** (${b})\n`;
+    expect(proveOverview(t2('612.50 + 130.25', 'January 400.00 € + February 60.00 €'), TABLES)).toEqual({ proven: true, open: null });
+    expect(proveOverview(t2('612.50 + 130.25', '400.00 + 60.00'), TABLES)).toEqual({ proven: true, open: null });
+    expect(proveOverview(t2('600.00 + 142.75', '400.00 + 60.00'), TABLES)?.open).toMatch(/whether these are right: 600\.00, 142\.75/);
+    const swapped = proveOverview(t2('612.50 + 130.25', 'January 60.00 € + February 400.00 €'), TABLES); expect(swapped?.proven).toBe(false); expect(swapped?.open).not.toMatch(/the tables give/);
+  });
   it('reads German sums and words', () => {
     const de = [{ file: 'C:/x/januar.csv', text: 'Absender;Grund;Betrag\nStadtwerke;Strom;80,50\nDachdecker;Rinne;1.400,00\n' }];
     expect(proveOverview('# Januar\n\n- Stadtwerke: 80,50 €\n- Dachdecker: 1.400,00 €\n\nInsgesamt: 1.480,50 €\n\nAm meisten bekommt der Dachdecker.\n', de)).toEqual({ proven: true, open: null });

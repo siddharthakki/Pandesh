@@ -113,7 +113,7 @@ export function notCompared(db: CoreDatabase, attemptId: string, input: { made: 
   const tables = new Map(documents.map((f) => [f, tableProofOf(db, attemptId, f)] as const));
   const derived = [...(sources || figuresFromElsewhere ? own : []), ...byCommand].filter((f) => !tables.get(f)?.proven);
   if (!derived.length) return null;
-  const said = derived.map((f) => tables.get(f)?.open).filter(Boolean); if (said.length) return said.join('; ').slice(0, 400);
+  const said = [...new Set(derived.map((f) => tables.get(f)?.open).filter(Boolean))]; if (said.length) return said.join('; ').slice(0, 400);
 
   const known = figuresIn(input.requestText);
   for (const r of rows) {
