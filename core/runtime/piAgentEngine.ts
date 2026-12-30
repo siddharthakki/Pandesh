@@ -352,7 +352,7 @@ import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_C
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { modelSpeedReport } from './modelSpeed';
 import { crawled, crawlNote } from './modelCrawl';
-import { inFolderTurn } from './folderTurn';
+import { folderBusyText, inFolderTurn, type FolderTurn } from './folderTurn';
 import { endedByName, endsByNameReason, endsSharedPrograms } from './endsByName';
 import { detectGpuFresh } from './hardwareCapacity';
 import { mailForModel } from './connectors/mailForModel';
@@ -6093,11 +6093,16 @@ export class PiAgentEngine implements EngineAdapter {
           const timeoutMs = resolveRunChecksTimeoutMs(args.timeoutSeconds);
           let kept: ReturnType<typeof keepFiles> | null = null; const willMake = writesNewFiles(String(args.command), targetDir);
           // What another job changes while this one waits for its turn is not what this command changed.
-          const turn = <T>(work: () => Promise<T>) => { const now = () => { ranAt = Date.now(); kept = readOnlyCommand ? null : keepFiles(targetDir); return work(); };
-            return readOnlyCommand ? now() : inFolderTurn(conversationId || attemptId, targetDir, now, { signal }).then((t) => { if (t.waitedMs) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_waited_for_folder', { waitedMs: t.waitedMs }, actor); return t.result; }); };
-          const run = await turn(() => runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
+          const turn = async <T>(work: () => Promise<T>): Promise<FolderTurn<T>> => { const now = () => { ranAt = Date.now(); kept = readOnlyCommand ? null : keepFiles(targetDir); return work(); };
+            if (readOnlyCommand) return { ran: true, result: await now(), waitedMs: 0 };
+            const t = await inFolderTurn(conversationId || attemptId, targetDir, now, { signal });
+            if (t.waitedMs || !t.ran) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_waited_for_folder', { waitedMs: t.waitedMs, ...(t.ran ? {} : { notRun: t.why }) }, actor);
+            return t; };
+          const got = await turn(() => runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
             // Only where the model has the tools to look at it and to stop it.
             conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined, internetOff ? OFFLINE_ENVIRONMENT : {}));
+          if (!got.ran) return { content: [{ type: 'text', text: got.why === 'busy' ? folderBusyText(got.waitedMs) : 'Not run: stopped before it started (Stop-all or cancel). Nothing was changed.' }], isError: true };
+          const run = got.result;
           for (const file of willMake) if (fs.existsSync(file)) folderLedger.noteCreated(file);
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
