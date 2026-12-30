@@ -11,6 +11,7 @@ import { foreignIdsInMessage, type JournalScope } from '../domain/toolJournal';
 import { isBatch, isBatchTool, itemsOf } from './fileBatch';
 import { asksAReader, NOT_ASKED_REFUSAL } from './continuePush';
 import { believedNow, checkCommit, diskState } from './fileCommit';
+import { wasFolderBusy } from './folderTurn';
 import { keptFilesRule, ruleCovers } from './keptFiles';
 import { repeatedCommandRefusal } from './keepGoing';
 import { noSuchDocument } from './missingAttachment';
@@ -65,6 +66,8 @@ export const heldBack = (text: string): boolean => text.startsWith('NOT WRITTEN 
 export class CallMemory {
   private readonly failedCalls = new Map<string, string>();
   private readonly results = new Map<string, { shape: string; count: number }>();
+  /** Commands that did not start because another job was at work in the folder: each may be sent once more. */
+  private readonly busy = new Set<string>();
   private refused = 0;
 
   /** The text of a refusal, and whether the turn ends (the third one); null when the call may run. */
@@ -84,6 +87,7 @@ export class CallMemory {
   after(call: PipelineCall, text: string, outcome: { failed: boolean; stopped: boolean }): boolean {
     const key = signature(call.tool, call.args);
     if (outcome.failed) {
+      if (wasFolderBusy(text) && !this.busy.has(key)) { this.busy.add(key); return false; }
       // A write held back for missing evidence may be repeated once that is read; placeholder content sent again is decided on the card.
       if (!outcome.stopped && !heldBack(text) && !text.startsWith(PLACEHOLDER_ONLY)) this.failedCalls.set(key, text || 'it failed');
       return false;
