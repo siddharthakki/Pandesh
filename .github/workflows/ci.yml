@@ -60,6 +60,9 @@ jobs:
       # The same reason: a new address that listens beyond this PC must never pass unseen.
       - name: Network and window hardening
         run: npx vitest run apps/desktop/test/releaseHardening.test.ts
+      # The same reason again: they read the source of every module. The first one was red on main for days, and nobody saw it (30 December 2026).
+      - name: One way to write a person's files, and every tool classified
+        run: npx vitest run core/test/fileCommit.architecture.test.ts core/test/chatToolClassification.test.ts core/test/toolNameListsDrift.test.ts
   # A large change reaches more than 600 test files, and one machine was cut off at 45 minutes with every test green (2026-12-23). Four
   # machines share them; each file runs on exactly one.
   unit:

@@ -162,6 +162,14 @@ export function noteChangeByOther(file: string, old: Buffer, undo: UndoPlace): s
   note({ path: file, before: was, after: now.sha256, undoId, how: 'app' }, undo);
   return undoId;
 }
+/** The same for a file that somebody else removed: its last version is kept, so that it can be brought back. */
+export function noteRemovalByOther(file: string, old: Buffer, undo: UndoPlace): string | null {
+  const dataDir = undoDir(undo); if (diskState(file).kind !== 'absent') return null;
+  const was = createHash('sha256').update(old).digest('hex'); const before = dataDir ? saveBeforeBytes(dataDir, old, was) : null;
+  const undoId = dataDir && before ? recordReceipt(dataDir, { attemptId: undo.attemptId ?? '', conversationId: undo.conversationId ?? null, kind: 'removed', to: path.resolve(file), before })?.id ?? null : null;
+  note({ path: file, before: was, after: null, undoId, how: 'app' }, undo);
+  return undoId;
+}
 export const changesSince = (sinceMs: number, conversationId?: string | null): readonly FileChange[] => changes.filter((c) => c.atMs >= sinceMs && !otherChat(c.conversationId, conversationId));
 /**
  * What Pandesh itself knows about this file since that moment: 'changed' (it holds what Pandesh put there, and that is not what was there
@@ -352,7 +360,7 @@ function undoOne(dataDir: string, conversationId: string | null, receiptId?: str
   if (r.ok && r.receipt) for (const p of [r.receipt.to, r.receipt.from]) {
     if (!p) continue;
     const now = diskState(p);
-    note({ path: p, before: r.receipt.sha256, after: now.kind === 'file' ? now.sha256 : null, undoId: null, how: 'undo' }, { conversationId });
+    note({ path: p, before: r.receipt.kind === 'removed' ? null : r.receipt.sha256, after: now.kind === 'file' ? now.sha256 : null, undoId: null, how: 'undo' }, { conversationId });
   }
   return r;
 }
@@ -361,7 +369,7 @@ function undoOne(dataDir: string, conversationId: string | null, receiptId?: str
 
 /** One file of a turn that can be put back to what it was before the turn. */
 export interface UndoOffer { id: string; path: string }
-const canBePutBack = (r: UndoReceipt): boolean => r.status === 'active' && stillAsLeft(r) && (r.kind !== 'replaced' || Boolean(r.before && fs.existsSync(r.before.file))) && (r.kind !== 'moved' || Boolean(r.from && (sameFile(r.from, r.to) || !fs.existsSync(r.from))));
+const canBePutBack = (r: UndoReceipt): boolean => r.kind === 'removed' ? r.status === 'active' && !fs.existsSync(r.to) && Boolean(r.before && fs.existsSync(r.before.file)) : r.status === 'active' && stillAsLeft(r) && (r.kind !== 'replaced' || Boolean(r.before && fs.existsSync(r.before.file))) && (r.kind !== 'moved' || Boolean(r.from && (sameFile(r.from, r.to) || !fs.existsSync(r.from))));
 /** The files of a turn that can still be undone, the latest change first: one offer per file, named after its last change. */
 export function undoOffers(attemptId: string, dataDir: string | null = defaultDataDir): UndoOffer[] {
   if (!dataDir || !attemptId) return [];
@@ -391,10 +399,10 @@ export function undoTurnFile(attemptId: string, undoId: string, dataDir: string 
     const step = undoOne(dataDir, r.conversationId, r.id);
     if (!step.ok) return done ? { ok: true, path: last.to, how: 'put_back', message: `${done.message} It could not go back further: ${step.message}` } : { ok: false, path: r.to, message: step.message };
     done = step; last = r;
-    const was: string | undefined = r.kind === 'replaced' ? r.before?.sha256 : undefined; const at: string = r.createdAt; const id: string = r.id;
+    const was: string | undefined = r.kind === 'replaced' || r.kind === 'removed' ? r.before?.sha256 : undefined; const at: string = r.createdAt; const id: string = r.id;
     r = was ? of.find((x) => x.id !== id && x.createdAt <= at && x.sha256 === was && (x.kind === 'replaced' || x.kind === 'created') && getReceipt(dataDir, x.id)?.status === 'active') ?? null : null;
   }
-  return { ok: true, path: last.to, how: last.kind === 'moved' ? 'moved_back' : last.kind === 'replaced' ? 'put_back' : 'removed', message: done!.message };
+  return { ok: true, path: last.to, how: last.kind === 'moved' ? 'moved_back' : last.kind === 'replaced' || last.kind === 'removed' ? 'put_back' : 'removed', message: done!.message };
 }
 
 /** The receipt as it is shown: with what can be undone at this moment. */

@@ -77,9 +77,9 @@ export function makesDrawing(request: string): boolean {
   return Boolean(bench?.page || bench?.solid) && MAKES.test(request) && !/^\s*(?:what|why|how|which|who|when|where|is|are|does|did|was|wie|warum|wieso|welche\p{L}*|wer|wann|wo)(?!\p{L})/iu.test(request);
 }
 
-const ALWAYS = new Set(['request_tools', 'calculate', 'update_task_outcome', 'update_plan', 'list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'open_local_file', 'move_file', 'copy_file', 'delete_file', 'run_checks', 'command_status', 'command_stop']);
+const ALWAYS = new Set(['request_tools', 'calculate', 'update_task_outcome', 'update_plan', 'list_directory', 'read_file', 'write_file', 'search_files', 'search_content', 'open_local_file', 'move_file', 'copy_file', 'delete_file', 'run_checks', 'command_status', 'command_stop', 'command_input']);
 /** For a page or a scene this is the whole table: ten tools at most, as at the program that drew best (match of 25 December 2026). */
-const MAKING = new Set(['request_tools', 'list_directory', 'read_file', 'write_file', 'open_local_file', 'run_checks', 'command_status', 'command_stop']);
+const MAKING = new Set(['request_tools', 'list_directory', 'read_file', 'write_file', 'open_local_file', 'run_checks', 'command_status', 'command_stop', 'command_input']);
 const FOR_PAGES = new Set(['verify_web_artifact', 'inspect_page']);
 /** Everything else can still be asked for with request_tools. */
 export const onWorkbench = (tool: string, bench: Workbench): boolean => (bench.files ? ALWAYS : MAKING).has(tool) || (bench.page && FOR_PAGES.has(tool)) || (bench.files === true && tool === 'request_search_permission') || (bench.long === true && tool === 'media_inspect') || (bench.solid && tool.startsWith('blender_'));

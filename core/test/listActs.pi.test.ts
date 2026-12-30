@@ -12,6 +12,7 @@ import { createConversation, listMessages } from '../domain/conversations';
 import { createMission, getMission, reopenMission } from '../domain/missions';
 import { NEW_DOCUMENTS_LINE, newDocumentsIn } from '../domain/permissionModes';
 import { submitRequest } from '../domain/submission';
+import { addFinishCheck } from '../runtime/finishChecks';
 import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 
 let h: PiHarness;
@@ -159,5 +160,18 @@ describe('a command that ends programs by their name', () => {
     expect(listPendingApprovals(h.db)).toEqual([]); expect(h.db.all("SELECT 1 FROM approvals WHERE summary LIKE '%pkill%'")).toEqual([]);
     expect(h.db.all("SELECT 1 FROM runtime_events WHERE eventType = 'command_ends_others_refused'").length).toBeGreaterThan(0);
     expect(fs.existsSync(path.join(r.folder, 'seen.md'))).toBe(true);
+  }, 180_000);
+});
+
+describe("the person's own check before finishing", () => {
+  it('runs once, after the last item of a list, and not halfway', async () => {
+    const seen: string[] = []; const item = (n: string) => ({ title: n, brief: `Write the word ${n} into '${n}.md'.`, doneWhen: `'${n}.md' exists` });
+    const r = await run({ jobs: [item('beans'), item('peas')], files: { 'both.mjs': "import fs from 'node:fs'; fs.appendFileSync('runs.log', 'x'); process.exit(fs.existsSync('beans.md') && fs.existsSync('peas.md') ? 0 : 1);\n" }, script: (call) => {
+      if (!seen.length) { seen.push('set'); addFinishCheck(h.db, fs.realpathSync.native(h.workspace), 'node both.mjs'); h.answer = 'approve'; }
+      if (after(call)) return { text: 'I wrote the file.\nStill open: nothing' };
+      const n = /peas\.md/.test(JSON.stringify(call.messages.at(-1))) ? 'peas' : 'beans'; return { tool: { name: 'write_file', args: { filePath: `${n}.md`, content: `${n}\n` } } };
+    } });
+    expect(fs.readFileSync(path.join(r.folder, 'runs.log'), 'utf8')).toBe('x');
+    expect(r.m.steps.map((s) => s.status === 'succeeded' || s.status === 'unverified')).toEqual([true, true, true]); expect(r.m.steps[2].title).toBe('Your checks before finishing');
   }, 180_000);
 });

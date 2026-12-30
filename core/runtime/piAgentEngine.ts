@@ -99,7 +99,7 @@ import { fitReply, turnStatus } from './wordChecks';
 import { alreadyThere, orderInDoubt, wasAnOrder } from './orderOrAnswer';
 import { freshCase, freshMessage, lookWithFreshEyes } from './freshEyes';
 import { saidMessage, saidOnPage } from './saidOnPage';
-import { runCompletionGate, stepsFinished, type Evidence, type TurnNow } from './turnEndGate';
+import { runCompletionGate, stepsFinished, type Evidence, type Finding, type TurnNow } from './turnEndGate';
 import { factsLeftOut, leftOutMessage, leftOutNote } from './leftOutFacts';
 import { withCircleGuard } from './circleGuard';
 import { answerRoom, PI_MAX_OUTPUT_TOKENS, PI_REASONING_MAX_OUTPUT_TOKENS } from './answerRoom';
@@ -297,7 +297,7 @@ import { boundToolResultText, endsMidSentence, historyBudgetChars as historyBudg
 import { createContextKeeper, NOT_SENT_TOO_LONG } from './contextKeeper';
 import { createCutReplyNotice } from './cutReply';
 import { createModelRetry } from './modelRetry';
-import { alreadyRunning, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, runsNow, saysServerRuns, serverAddress, serverRunsText, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
+import { alreadyRunning, asksFor, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, runsNow, saysServerRuns, serverAddress, serverRunsText, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -339,7 +339,8 @@ import { hasRememberedPrompt, promptBlocksFromText, stableSystemPrompt } from '.
 import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
 import { argumentsWereTheProblem, expectedParametersHint, remark, remarksOf, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
-import { formatProjectNotesSection, readProjectNotes } from './projectNotes';
+import { formatProjectNotesSection, notesOnTheWay, readProjectNotes, subfolderNotesText } from './projectNotes';
+import { checksToRun, endsTheWork, FINISH_CHECK_ROUNDS, finishCheckMessage, finishCheckNote, finishChecksFact, finishChecksOf, finishCheckTool, lastFileChange, speaksOfFinishChecks, type CheckRun } from './finishChecks';
 import { offersGoogleTools, pcFactsNeeded, PROJECT_NOTES_LEAD_MAX_CHARS, projectNotesNeeded } from './turnContextGates';
 import { interactiveLane, DEFAULT_MAX_TOOL_YIELD_MS } from './interactiveLane';
 import {
@@ -706,6 +707,8 @@ export function headTailWithNotice(text: string, max = COMMAND_OUTPUT_CHARS): st
 const HELPER_ANSWER_CHARS = 14_000;
 /** How long a server has printed nothing more before it counts as up. */
 const SERVER_SETTLES_MS = 1_200;
+/** How long a program has been silent after what reads like a question before it counts as waiting. */
+const QUESTION_SETTLES_MS = 4_000;
 export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false, keep?: (running: RunningProcess) => string | null, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean; runningAs?: string }> {
   return new Promise((resolve) => {
     const spawnedAtMs = Date.now();
@@ -727,7 +730,8 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
     let settled = false;
     // A server that says where it can be reached is up: the turn goes on then, and not only when the time of the command is over.
     let up: NodeJS.Timeout | undefined;
-    const heard = () => { if (!keep || settled || timedOut || !serverAddress(command, `${outCapture.text()}\n${errCapture.text()}`)) return; clearTimeout(up); up = setTimeout(() => { if (!settled && !timedOut && !killPromise) atItsTime(); }, SERVER_SETTLES_MS); up.unref?.(); };
+    // One that stopped at a question is handed over as well, after a longer silence: it would wait there until its time is over.
+    const heard = () => { if (!keep || settled || timedOut) return; clearTimeout(up); if (asksFor(outCapture.text()) ?? asksFor(errCapture.text())) { up = setTimeout(() => { if (!settled && !timedOut && !killPromise) atItsTime(); }, QUESTION_SETTLES_MS); return; } if (!serverAddress(command, `${outCapture.text()}\n${errCapture.text()}`)) return; clearTimeout(up); up = setTimeout(() => { if (!settled && !timedOut && !killPromise) atItsTime(); }, SERVER_SETTLES_MS); up.unref?.(); };
     child.stdout?.on('data', (d) => { outCapture.push(String(d)); heard(); });
     child.stderr?.on('data', (d) => { errCapture.push(String(d)); heard(); });
     let unregister: (() => void) | undefined;
@@ -781,6 +785,7 @@ export function runShellCommand(command: string, cwd: string, timeoutMs: number,
         pid: child.pid, command, cwd, startedAt: spawnedAtMs,
         output: () => [outCapture.text(), errCapture.text(), endNote].filter(Boolean).join('\n'),
         stop: async () => { stopped = true; await killTree(); finish(null); },
+        write: (text) => { if (settled || !child.stdin || child.stdin.destroyed || !child.stdin.writable) return false; child.stdin.write(text); return true; },
         ended: new Promise<CommandEnd>((r) => { tellEnd = r; }),
       }) : null;
       if (runningAs) resolve({ code: null, stdout: outCapture.text(), stderr: errCapture.text(), timedOut, runningAs, ...(launcher ? { confined: true } : {}) });
@@ -1986,7 +1991,7 @@ export class PiAgentEngine implements EngineAdapter {
     /** A drawn work that has its answer already is being improved, and the time for that is over: it ends after the next change that is saved. */
     let handOverNow: () => boolean = () => false; const improvementEnd = new ImprovementEnd();
     /** The maker of a drawn work sees its pictures itself (ownEyes.ts). */
-    let ownEyes: OwnEyes | null = null; /** Every other turn: what it opens to look at (a page, a picture). */ let pageEyes: OwnEyes | null = null; const callsBegan = new Map<string, number>();
+    let ownEyes: OwnEyes | null = null; /** Every other turn: what it opens to look at (a page, a picture). */ let pageEyes: OwnEyes | null = null; const callsBegan = new Map<string, number>(); /** Subfolders whose notes this turn has seen. */ const partNotesShown = new Set<string>();
     if (!cloudTarget) {
       try { for (const g of activeFolderReadGrants(db)) rememberedReadRoots.add(g.folder); } catch { /* fail closed: ask as before */ }
     }
@@ -6111,7 +6116,7 @@ export class PiAgentEngine implements EngineAdapter {
             tests: parseTestSummary(combined),
           };
           if (run.runningAs) {
-            for (const name of ['command_status', 'command_stop']) activeToolNames.add(name);
+            for (const name of ['command_status', 'command_stop', 'command_input']) activeToolNames.add(name);
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_goes_on', { id: run.runningAs, afterMs: Date.now() - ranAt }, actor);
             const at = serverAddress(String(args.command), combined);
             if (at) return {
@@ -6119,7 +6124,7 @@ export class PiAgentEngine implements EngineAdapter {
               details: { success: true, activity: { ...checkView, title: `Server running: ${String(args.command).slice(0, 120)}`, timedOut: false } },
             };
             return {
-              content: [{ type: 'text', text: `${stillRunningText(run.runningAs, { seconds: timeoutMs / 1000, maxSeconds: Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 1000), printed: Boolean(combined.trim()) })}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}` }],
+              content: [{ type: 'text', text: `${stillRunningText(run.runningAs, { seconds: timeoutMs / 1000, maxSeconds: Math.round(RUN_CHECKS_MAX_TIMEOUT_MS / 1000), printed: Boolean(combined.trim()), asks: asksFor(redactCredentialShapes(run.stdout)) ?? asksFor(redactCredentialShapes(run.stderr)) })}\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS * 2)}` }],
               details: { success: false, error: 'It is still running.', activity: { ...checkView, title: `Still running: ${String(args.command).slice(0, 120)}`, timedOut: false } },
               isError: true,
             };
@@ -7796,8 +7801,15 @@ ${memoryWriteRulesText}` : '';
 
     // Commands that went on in the background (longCommand.ts); offered once this conversation has one.
     if (!agentScope && conversationId) {
-      tools.push(...commandTools({ conversationId, signal, show: (output) => headTailWithNotice(redactCredentialShapes(output), resultRoom() - COMMAND_OUTPUT_MARGIN_CHARS) }));
-      if (hasCommands(conversationId)) for (const name of ['command_status', 'command_stop']) activeToolNames.add(name);
+      tools.push(...commandTools({ conversationId, signal, ask: async (cardText) => (await requestToolApproval({ toolName: 'command_input', cardText })).outcome === 'approved', show: (output) => headTailWithNotice(redactCredentialShapes(output), resultRoom() - COMMAND_OUTPUT_MARGIN_CHARS) }));
+      if (hasCommands(conversationId)) for (const name of ['command_status', 'command_stop', 'command_input']) activeToolNames.add(name);
+    }
+
+    // The person's own checks before work in this folder is finished (finishChecks.ts).
+    if (!agentScope && !cloudTarget && selectedWorkspace) {
+      tools.push(finishCheckTool({ db, folder: selectedWorkspace, ask: async (cardText) => (await requestToolApproval({ toolName: 'finish_check', action: 'remove', cardText })).outcome === 'approved',
+        changed: (what) => safeRecordRuntimeEvent(db, broadcaster, attemptId, 'finish_check_changed', { what }, actor) }));
+      if (speaksOfFinishChecks(ctx.currentMessage ?? requestText)) activeToolNames.add('finish_check');
     }
 
     // Provider readiness is a fact, never a key (providerReadiness.ts).
@@ -8238,6 +8250,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     { const kind = kindToSort(ctx.currentMessage ?? requestText); if (kind && tools.some((t) => t.name === 'move_file')) addTurnFact(kindFact(kind)); }
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
     if (!cloudTarget && !simpleInteractive && selectedWorkspace && tools.some((t) => t.name === 'run_checks') && projectNotesNeeded({ selectedToolGroups, agentId: agentScope?.agentId ?? null })) addTurnFact(folderCommandsFact(db, selectedWorkspace));
+    if (!cloudTarget && !simpleInteractive) addTurnFact(finishChecksFact(finishChecksOf(db, selectedWorkspace)));
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
@@ -9024,12 +9037,16 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         if (dates) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'contract_dates_worked_out', { toolName }, actor);
         const noWay = toolStatus === 'failed' ? saidNo.again(toolName, written) : '';
         const notes = [dates ?? '', noWay, afterGuard.note, again, firstNow && !late && !ownEyes ? FIRST_VERSION_NOTE : '', late].filter(Boolean).join('\n\n');
+        let withPart = '';
         const shown = bounded ? `${bounded.text}${dates ? `\n\n${dates}` : ''}${late ? `\n\n${late}` : ''}` : notes ? `${modelText}\n\n${notes}` : modelText;
+        const ofPart = toolStatus === 'completed' && !cloudTarget && selectedWorkspace && /^(?:read_file|write_file|edit_file|list_directory)$/.test(toolName) ? notesOnTheWay(selectedWorkspace, String(toolArgs?.filePath ?? toolArgs?.path ?? toolArgs?.dirPath ?? ''), partNotesShown) : [];
+        if (ofPart.length) { withPart = `${shown}\n\n${subfolderNotesText(ofPart)}`; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'subfolder_notes_shown', { folders: ofPart.map((n) => n.folder) }, actor); }
         const eyes = ownEyes ?? pageEyes;
         const eye = eyes && !enough && (toolStatus === 'completed' || toolName === 'verify_web_artifact') ? await eyes.after({ tool: toolName, args: toolArgs, text: String(output?.content?.[0]?.text ?? ''), from: callsBegan.get(callId) ?? Date.now() }) : null;
         if (eye) { modelConfig.input = ['text', 'image']; if (agent.state.model) agent.state.model.input = ['text', 'image']; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'maker_saw_its_work', { look: eyes!.looks, toolName }, actor); }
         // A picture in the result stays with it.
-        return shown === written && !eye ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: eye ? `${shown}\n\n${eye.note}` : shown }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text'), ...(eye?.images ?? [])] };
+        const last = withPart || shown;
+        return last === written && !eye ? (enough ? { terminate: true } : undefined) : { ...(enough ? { terminate: true } : {}), content: [{ type: 'text', text: eye ? `${last}\n\n${eye.note}` : last }, ...(Array.isArray(output?.content) ? output.content : []).filter((c: any) => c?.type && c.type !== 'text'), ...(eye?.images ?? [])] };
       },
     });
     stopTurnForCeiling = () => agent.abort();
@@ -10214,29 +10231,53 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       improving = faults.length > 0 && !last && drawnHere;
       return faults.length && !last ? { id: 'own_look', key: String(eyes), toLookAt: true, say: lookMessage(found, eyes === 2 || Date.now() - startTime > improveUntil(firstVersionMs) - IMPROVE_UNTIL_MS / 2), facts: [String(faults.length)], pictures: picturesToShow(found), tools: ['blender_run', 'write_file', 'edit_file', 'read_file', 'run_checks'] } : null;
     };
+    // The person's own checks: after the last change, by Pandesh itself (finishChecks.ts). In a list, only where nothing else is left to run.
+    const ownChecks = cloudTarget || !selectedWorkspace || !tools.some((t) => t.name === 'run_checks') || (agentScope && !listItem) ? [] : finishChecksOf(db, selectedWorkspace);
+    const checkRuns = new Map<string, CheckRun>(); let checkedAt = -2; let checkRounds = 0;
+    const runOwnChecks = async (): Promise<CheckRun[]> => {
+      const change = lastFileChange(toolCallsRecorded, extractToolResultText, ownChecks);
+      if (!ownChecks.length || change === checkedAt || signal?.aborted) return [];
+      const at = endsTheWork(db, attemptId); if (!at.ends || (change < 0 && !at.closing)) return [];
+      checkedAt = change; const due = checksToRun(ownChecks, toolCallsRecorded, selectedWorkspace!, extractToolResultText);
+      for (const c of ownChecks) if (!due.includes(c)) checkRuns.set(c.command, { command: c.command, state: 'passed', text: '' });
+      for (const c of due) {
+        if (signal?.aborted) break;
+        const r = await coreRunTool('run_checks', { command: c.command }, 'core_finish_check');
+        const state = r.ok ? 'passed' : /^Check failed\b/.test(r.text) ? 'failed' : 'not_run';
+        checkRuns.set(c.command, { command: c.command, state, text: r.text });
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'finish_check_run', { state, round: checkRounds }, actor);
+      }
+      return [...checkRuns.values()].filter((r) => r.state === 'failed');
+    };
+    const looksOfPandesh = async (now: TurnNow): Promise<Finding | null> => {
+      const research = agentScope ? null : await researchLook(now); if (research) return research;
+      // A repair is asked for what it may have broken, in the item of a list as well: that is where most repairs are made.
+      if (!nearLooked && selectedWorkspace && !signal?.aborted && tools.some((t) => t.name === 'run_checks')) {
+        const repairs = repairsMade(requestText, testsAsTheyWere, selectedWorkspace);
+        if (repairs.length) { nearLooked = true; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'repair_looked_at', { files: repairs.map((r) => r.file) }, actor); return { id: 'near_right', toLookAt: true, say: redactCredentialShapes(nearRightMessage(repairs)), facts: [String(repairs.length)], tools: ['run_checks', 'read_file', 'write_file', 'edit_file'] }; }
+      }
+      if (cloudTarget || !selectedWorkspace || agentScope) return null;
+      const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
+      if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
+      const said = saidLooked || requestKind !== 'action' || toolCallsRecorded.length >= LOOK_AFTER_CALLS ? null : saidOnPage({ requestText, files: madeNow() });
+      if (said) { saidLooked = true; return { id: 'said_on_page', toLookAt: true, say: saidMessage(said), facts: [String(said.said.length)], tools: ['read_file', 'edit_file', 'write_file', 'verify_web_artifact'] }; }
+      const eye = await seen(now); if (eye) return eye;
+      const second = await secondOpinion(); if (second) return second;
+      const change = lastChange(toolCallsRecorded);
+      if (looks >= 2 || change < 0 || change === lookedAt || !canTry()) return null;
+      lookedAt = change;
+      const printed = await printedNow({ requestText, reply: now.reply, root: selectedWorkspace, calls: toolCallsRecorded, run: (command) => tryCommand(command, { mayAsk: false }) });
+      if (!printed) return null;
+      looks += 1;
+      return { id: 'printed', key: String(looks), toLookAt: true, say: printedMessage(printed, hasOwnNumbers(selectedWorkspace, madeNow())), facts: [String(printed.length)], tools: ['write_file', 'edit_file', 'read_file', 'run_checks'] };
+    };
     const gate = await runCompletionGate({
       looksAtAnswers: () => searchesDone() > 0,
       toLookAt: async (now) => {
-        const research = agentScope ? null : await researchLook(now); if (research) return research;
-        // A repair is asked for what it may have broken, in the item of a list as well: that is where most repairs are made.
-        if (!nearLooked && selectedWorkspace && !signal?.aborted && tools.some((t) => t.name === 'run_checks')) {
-          const repairs = repairsMade(requestText, testsAsTheyWere, selectedWorkspace);
-          if (repairs.length) { nearLooked = true; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'repair_looked_at', { files: repairs.map((r) => r.file) }, actor); return { id: 'near_right', toLookAt: true, say: redactCredentialShapes(nearRightMessage(repairs)), facts: [String(repairs.length)], tools: ['run_checks', 'read_file', 'write_file', 'edit_file'] }; }
-        }
-        if (cloudTarget || !selectedWorkspace || agentScope) return null;
-        const missing = factsNamed ? null : await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn });
-        if (missing) { factsNamed = true; return { id: 'facts_left_out', toLookAt: true, say: leftOutMessage(missing), facts: [String(missing.facts.length)], tools: ['create_office_document', 'office_app_edit', 'write_file', 'edit_file', 'read_file'] }; }
-        const said = saidLooked || requestKind !== 'action' || toolCallsRecorded.length >= LOOK_AFTER_CALLS ? null : saidOnPage({ requestText, files: madeNow() });
-        if (said) { saidLooked = true; return { id: 'said_on_page', toLookAt: true, say: saidMessage(said), facts: [String(said.said.length)], tools: ['read_file', 'edit_file', 'write_file', 'verify_web_artifact'] }; }
-        const eye = await seen(now); if (eye) return eye;
-        const second = await secondOpinion(); if (second) return second;
-        const change = lastChange(toolCallsRecorded);
-        if (looks >= 2 || change < 0 || change === lookedAt || !canTry()) return null;
-        lookedAt = change;
-        const printed = await printedNow({ requestText, reply: now.reply, root: selectedWorkspace, calls: toolCallsRecorded, run: (command) => tryCommand(command, { mayAsk: false }) });
-        if (!printed) return null;
-        looks += 1;
-        return { id: 'printed', key: String(looks), toLookAt: true, say: printedMessage(printed, hasOwnNumbers(selectedWorkspace, madeNow())), facts: [String(printed.length)], tools: ['write_file', 'edit_file', 'read_file', 'run_checks'] };
+        const other = await looksOfPandesh(now); if (other || checkRounds >= FINISH_CHECK_ROUNDS) return other;
+        const failed = await runOwnChecks(); if (!failed.length) return null;
+        checkRounds += 1;
+        return { id: 'finish_check', key: String(checkRounds), toLookAt: true, say: finishCheckMessage(failed), facts: [String(failed.length)], tools: ['run_checks', 'read_file', 'edit_file', 'write_file'] };
       },
       trial: async () => {
         if (!canTry() || !selectedWorkspace) return null;
@@ -10271,6 +10312,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         return verdict === 'acknowledges' ? { id: 'not_done', reason: 'acknowledged_without_answer', say: ANSWER_CONTINUATION_PROMPT } : null;
       },
     });
+    // However the turn came to its end, what changed last is checked; what does not pass leaves the work open.
+    await runOwnChecks();
     let deliverables: LedgerResult | null = gate.now.deliverables;
     const show = signal?.aborted || isUnanswered || gate.now.settledOtherwise || deliverables?.missing.length ? null : toOpen();
     const shown = show ? await coreRunTool('open_local_file', { path: show }, 'core_opened_result') : null;
@@ -10278,6 +10321,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     /** Something the request needs that the records do not show. It is said once, where the reply is put together. */
     const addGap = (what: string): void => { deliverables = deliverables ?? { expected: [], missing: [], present: [] }; deliverables.expected.push(what); deliverables.missing.push(what); };
     gate.now.tasks.forEach(addGap);
+    for (const r of checkRuns.values()) if (r.state !== 'passed') addGap(r.state === 'failed' ? `the check "${r.command}" passes` : `the check "${r.command}" is run`);
     // A page that does not do what was asked for is unfinished; one whose checks do not fit it is only not verified.
     const buildCheckNotes: string[] = [];
     let webBuildUnverified = false;
@@ -10610,7 +10654,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     /** Said beside the answer, not in it. */
     const statusNotes: string[] = [];
     const eyeNote = lookNote(lastSeen as Look[] | null, requestText);
-    const coreNotes: string[] = [...buildCheckNotes, ...(eyeNote ? [eyeNote] : []), ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
+    const coreNotes: string[] = [...buildCheckNotes, ...(checkRuns.size ? [finishCheckNote([...checkRuns.values()])] : []), ...(eyeNote ? [eyeNote] : []), ...(show && shown?.ok ? [`**Opened by Pandesh:** ${path.basename(show)}`] : [])];
     // "It may mean something else there" was a guess, and a guess is no note under an answer: the model was told, the person is not alarmed.
     if (leftAtTheEnd.length > leftForSure.length) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'old_value_elsewhere', { places: namePlaces(leftAtTheEnd.filter((l) => l.value.kind === 'weak')).slice(0, 300) }, actor);
     const stillOut = factsNamed && !signal?.aborted && selectedWorkspace ? await factsLeftOut({ requestText, root: selectedWorkspace, calls: toolCallsRecorded, made: madeNow(), isNew: newThisTurn }) : null;

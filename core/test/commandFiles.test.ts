@@ -4,6 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { afterCommand, effectInWords, keepFiles } from '../runtime/commandFiles';
+import { undoOffers, undoTurnFile } from '../runtime/fileCommit';
 import { undoReceipt } from '../runtime/undoReceipts';
 
 let dir: string; let data: string;
@@ -35,10 +36,20 @@ describe('the files a command touched', () => {
   });
   it('another command may change a file; it is said, and can be undone', () => {
     const e = run('python convert.py rules.json', () => { put('rules.json', '{}'); fs.rmSync(at('bank.csv')); });
-    expect(e).toMatchObject({ putBack: [], removed: ['bank.csv'], changed: [{ file: 'rules.json', undoId: expect.stringMatching(/^rcpt_/) }] });
+    expect(e).toMatchObject({ putBack: [], removed: [{ file: 'bank.csv', undoId: expect.stringMatching(/^rcpt_/) }], changed: [{ file: 'rules.json', undoId: expect.stringMatching(/^rcpt_/) }] });
     expect(effectInWords(e)).toContain(`rules.json (undo: ${e.changed[0].undoId})`);
     expect(undoReceipt(data, 'c1', e.changed[0].undoId).ok).toBe(true);
     expect(fs.readFileSync(at('rules.json'), 'utf8')).toBe(RULES);
+    // The removed file comes back as well, once, and never over a new one.
+    const gone = e.removed[0].undoId!; expect(undoOffers('a1', data).map((o) => path.basename(o.path))).toEqual(['bank.csv']);
+    put('bank.csv', 'new'); expect(undoReceipt(data, 'c1', gone)).toMatchObject({ ok: false }); expect(fs.readFileSync(at('bank.csv'), 'utf8')).toBe('new');
+    fs.rmSync(at('bank.csv')); expect(undoReceipt(data, 'c1', gone).ok).toBe(true); expect(fs.readFileSync(at('bank.csv'), 'utf8')).toBe('date;text\n');
+    expect(undoReceipt(data, 'c1', gone).message).toMatch(/Already undone/); expect(undoOffers('a1', data)).toEqual([]);
+  });
+  it('a file in a folder that is gone too comes back, and one that was changed and then removed goes back to its first version', () => {
+    put('notes/may.txt', 'one'); const first = run('python a.py', () => put('notes/may.txt', 'two'));
+    const e = run('rmdir /s /q notes', () => fs.rmSync(at('notes'), { recursive: true })); expect(first.changed).toHaveLength(1);
+    expect(undoTurnFile('a1', e.removed[0].undoId!, data)).toMatchObject({ ok: true, how: 'put_back' }); expect(fs.readFileSync(at('notes/may.txt'), 'utf8')).toBe('one');
   });
   it('leaves alone what tests may write: code, locks, fixtures, snapshots asked for, and what the turn made itself', () => {
     const e = run('npm test', () => { put('package-lock.json', '{"a":1}'); put('new.json', '1'); });
