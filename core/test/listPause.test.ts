@@ -336,6 +336,20 @@ describe('what stops a list at once', () => {
     expect(ran).toEqual(['ask', 'b']);
   });
 
+  it('nor is one whose first card Core approved itself and whose second nobody answered; a command that did start stays unknown', async () => {
+    for (const [statuses, goesOn] of [[['approved', 'pending'], true], [['approved'], false], [['approved', 'other'], false]] as Array<[string[], boolean]>) {
+      const m = granted([item('ask'), item('b')], 20 * HOUR); const command = 'del note.txt';
+      const { r, ran } = runner((t) => (t === 'ask' ? { ...asks(), during: () => {
+        const step = getMission(db, m.id).steps[0];
+        db.run("INSERT INTO tool_invocations (id, attemptId, toolName, argsSummary, status, startedAt, evidence) VALUES (?, ?, 'run_checks', ?, 'cancelled', ?, '{}')", [newId('tinv'), step.childAttemptId, JSON.stringify({ command }), nowIso()]);
+        for (const s of statuses) { const a = createApproval(db, { attemptId: step.childAttemptId!, kind: 'mutation', summary: { toolName: 'run_checks', command: s === 'other' ? 'del other.txt' : command, cardText: 'Delete?' }, actor: 'test' }); if (s === 'approved') db.run("UPDATE approvals SET status = 'approved' WHERE id = ?", [a.id]); }
+        if (!statuses.includes('pending') && !statuses.includes('other')) cardOn('ask', m);
+      } } : { state: 'VERIFIED' }), { parkAfterMs: 50 });
+      r.start(m.id); await settle(r, m.id);
+      expect(ran, statuses.join()).toEqual(goesOn ? ['ask', 'b'] : ['ask']); requestMissionCancel(db, m.id);
+    }
+  });
+
   it('a file somebody changed or removed between two items; one that was only touched, or moved by a later item, is fine', async () => {
     for (const [act, stops] of [
       [() => fs.writeFileSync(out('a.txt'), 'my own words'), true], [() => fs.rmSync(out('a.txt')), true], [() => fs.utimesSync(out('a.txt'), new Date(), new Date(Date.now() + 9_000)), false],

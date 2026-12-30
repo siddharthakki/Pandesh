@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs'; import * as path from 'node:path';
-import { rewordedInRewrite, rewordedText } from '../runtime/lostInRewrite';
+import { oldExpectationsGone, oldExpectationsText, rewordedInRewrite, rewordedText } from '../runtime/lostInRewrite';
 import { createPiHarness, type PiHarness } from './support/piHarness';
 
 let h: PiHarness | null = null; afterEach(async () => { await h?.close(); h = null; });
@@ -35,4 +35,22 @@ describe('a line that went without one like it', () => {
     expect(rewordedText(pairs)).toMatch(/2 lines that were there before now read differently or are gone:[\s\S]*- gone: \['Search for libraries/);
   });
   it('not when the person wants lines to go', () => { expect(rewordedInRewrite(FILE, NEW, 'Remove the question about libraries.')).toHaveLength(1); });
+});
+
+describe('an old test that expects something else now', () => {
+  const OLD = "import { a } from './a';\nit.each([\n  ['2026-03-04', '2026-03-09'], // a Sunday\n  ['2026-08-27', '2026-08-31'],\n])('%s', () => {});\nexpect(sum(1, 2)).toBe(3);\n";
+  it('is named, a test that only grew is not', () => {
+    expect(oldExpectationsGone('core/test/tax.test.ts', OLD, OLD.replace('03-09', '03-08'))).toEqual(["['2026-03-04', '2026-03-09'], // a Sunday"]);
+    for (const more of [OLD + "it('new', () => expect(1).toBe(1));\n", OLD.replace('{ a }', '{ a, b }'), OLD.replace('// a Sunday', '// a Sunday, so Monday'), OLD.replace('sum(1, 2)).toBe(3)', 'sum(1, 2), "adds").toBe(3)')]) expect(oldExpectationsGone('core/test/tax.test.ts', OLD, more), more).toEqual([]);
+    expect(oldExpectationsGone('core/tax.ts', OLD, 'x')).toEqual([]); expect(oldExpectationsText([])).toBe(''); expect(oldExpectationsText(['a'])).toContain('- a\n');
+  });
+  it('the model hears it with the write, and no more once the old line is back', async () => {
+    const heard: string[] = []; let n = 0; const find = (a: string, b: string) => ({ tool: { name: 'write_file', args: { filePath: 'test/tax.test.mjs', find: a, replace: b } } });
+    h = await createPiHarness({ answer: 'approve', files: { 'test/tax.test.mjs': OLD }, script: (call) => {
+      if (!call.tools.length) return { text: 'GOOD' }; n += 1; heard.push(JSON.stringify(call.messages.at(-1)));
+      return n === 1 ? { tool: { name: 'read_file', args: { filePath: 'test/tax.test.mjs' } } } : n === 2 ? find('2026-03-09', '2026-03-08') : n === 3 ? find('2026-03-08', '2026-03-09') : { text: 'The test is as it was.' };
+    } });
+    await h.run('Look at the dates in test/tax.test.mjs and repair what is wrong.');
+    expect(heard[2]).toContain('THIS TEST WAS HERE BEFORE YOUR CHANGE'); expect(heard[3]).not.toContain('THIS TEST WAS HERE'); expect(fs.readFileSync(path.join(h.workspace, 'test/tax.test.mjs'), 'utf8')).toBe(OLD);
+  }, 60_000);
 });

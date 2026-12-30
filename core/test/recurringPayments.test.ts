@@ -48,6 +48,15 @@ describe('what repeats is worked out from dates and amounts', () => {
     expect(r.totals[0]).toMatchObject({ perMonth: 0, withNamed: 64000 });
   });
 
+  it('takes the rhythm of the newest letter, not of the order the mails arrive in', () => {
+    const jan = mail('Landlord <o@home.example>', 'Mieterhöhung', 'Die neue Miete beträgt 640,00 € monatlich ab 1. Oktober.', '2026-01-03');
+    const sep = mail('Landlord <o@home.example>', 'Neue Miete', 'Die Miete beträgt 700,00 € jährlich ab 1. Januar.', '2026-09-03');
+    // The September letter is the newest and says yearly; the amount already came from it. The rhythm followed the arrival order.
+    const r = recurringPayments(read(sep, jan), TODAY);
+    expect(r.items[0]).toMatchObject({ every: 'year', basis: 'named', cents: 70000 });
+    expect(recurringText(recurringPayments(read(jan, sep), TODAY), { source: 's', coverage: 'c' })).toBe(recurringText(r, { source: 's', coverage: 'c' }));
+  });
+
   it('separates cancelled, failed and quiet ones, and leaves them out of the total', () => {
     const old = (who: string, to: number) => months(1, to).map((m) => mail(`${who} <x@${who.toLowerCase()}.example>`, 'Your receipt', 'Amount paid €10.00', `${m}-05`));
     const notes = read(...old('Socks', 5), mail('Socks <x@socks.example>', 'Goodbye', 'Your subscription has been cancelled.', '2026-05-20'),

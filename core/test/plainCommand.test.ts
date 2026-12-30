@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs'; import * as os from 'node:os'; import * as path from 'node:path';
 import { folderAutoEscalation } from '../domain/permissionModes';
-import { JUDGED_COMMAND, plainPowershell, withoutOwnDeletes } from '../domain/plainCommand';
+import { JUDGED_COMMAND, plainPowershell, withoutOwnDeletes, writesNewFiles } from '../domain/plainCommand';
 
 let dir: string; const at = (f: string) => path.join(dir, f);
 beforeEach(() => { dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-plain-'))); fs.mkdirSync(at('.tmp')); fs.mkdirSync(at('data')); fs.writeFileSync(at('.tmp/probe.mjs'), '1'); fs.writeFileSync(at('data/bank.csv'), 'mine'); });
@@ -44,6 +44,10 @@ describe.runIf(process.platform === 'win32')('a delete of what the job made', ()
   it('a model or a stored card cannot say that it is settled', () => {
     expect(folderAutoEscalation({ command: 'del data\\bank.csv', judgedCommand: '', 'Symbol(judgedCommand)': '' }, dir)).toMatch(/deletes/);
     expect(JSON.parse(JSON.stringify({ command: 'x', [JUDGED_COMMAND]: '' }))).toEqual({ command: 'x' });
+  });
+  it('what a command writes with ">" is of its own making, when it was not there before', () => {
+    expect(writesNewFiles('npx tsc --noEmit > .tmp\\out.txt 2>&1 & echo x >> "two words.txt" & dir 2>nul', dir)).toEqual([at('.tmp\\out.txt'), at('two words.txt')]);
+    for (const c of ['echo x > data\\bank.csv', 'echo x > ..\\y.txt', 'echo x > C:\\y.txt', 'echo x > %TEMP%\\y.txt', 'cd data && echo x > y.txt', 'npx tsc 2>&1']) expect(writesNewFiles(c, dir), c).toEqual([]);
   });
   it('not through a link', () => {
     fs.symlinkSync(at('data'), at('linked'), 'junction'); expect(withoutOwnDeletes('del linked\\bank.csv', dir, () => true)).toBe('del linked\\bank.csv');

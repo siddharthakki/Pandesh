@@ -285,7 +285,8 @@ export function recurringPayments(notes: readonly PaymentNote[], today: string):
     const payments = group.filter((n) => n.kind === 'paid' || n.kind === 'due');
     const agreed = group.filter((n) => n.kind === 'stated');
     let series = seriesOf(onePaymentEach(payments));
-    if (!series.length && agreed.length) series = [{ every: agreed[agreed.length - 1].every!, basis: 'named', paid: onePaymentEach(agreed) }];
+    // The newest letter counts for the rhythm too, by its date and not by the order in which the mails were read.
+    if (!series.length && agreed.length) series = [{ every: [...agreed].sort((a, b) => a.on.localeCompare(b.on)).at(-1)!.every!, basis: 'named', paid: onePaymentEach(agreed) }];
     const cancelled = endings(group[0].key, 'cancelled'); const failed = endings(group[0].key, 'failed');
     for (const s of series) {
       const lastPaid = s.paid[s.paid.length - 1]; const last = lastPaid.on;

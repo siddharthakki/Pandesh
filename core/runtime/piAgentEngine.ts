@@ -275,8 +275,8 @@ import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
 import { WriteCircles } from './writeCircles';
 import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
-import { lostInRewrite, lostInRewriteText, rewordedInRewrite, rewordedText } from './lostInRewrite';
-import { JUDGED_COMMAND, withoutOwnDeletes } from '../domain/plainCommand';
+import { lostInRewrite, lostInRewriteText, oldExpectationsGone, oldExpectationsText, rewordedInRewrite, rewordedText } from './lostInRewrite';
+import { JUDGED_COMMAND, withoutOwnDeletes, writesNewFiles } from '../domain/plainCommand';
 import { mentalFigures, mentalFiguresReturn } from './mentalFigures';
 import { QualityHolds, SaidNo } from './holds';
 import { withoutStrayTagEnds } from './forgivingAnchor';
@@ -2388,6 +2388,8 @@ export class PiAgentEngine implements EngineAdapter {
     const callMemory = new CallMemory(); const qualityHolds = new QualityHolds(); const saidNo = new SaidNo(); const shownInChat: string[] = [];
     /** Data files whose beginning the model was shown because its program reads them (unreadInputs.ts). */
     const inputsShown = new Set<string>();
+    /** Files as they were before the turn first wrote them, and the old tests among them that expect something else now. */
+    const testsAsTheyWere = new Map<string, string>(); const oldTestsChanged = new Set<string>();
     /** Programs whose whole rewrite was questioned once in this turn (lostInRewrite.ts). */
     const rewritesQuestioned = new Set<string>();
     /** Every tool call of this turn, the model's and Core's own, goes through here (toolPipeline.ts). */
@@ -5492,9 +5494,16 @@ export class PiAgentEngine implements EngineAdapter {
             // Verified completion: every write is read back from disk; a file Core could not parse is not verified.
             const verification = verifyFileWrite(full, writtenText, outputChecks.get(full), requestText);
             if (!verification.ok) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_read_back_mismatch', { tool: 'write_file', path: full, detail: verification.detail, checks: verification.checks }, actor);
+            // An existing test: compared with what it was when the turn first wrote it, so that lines put back count as put back.
+            let oldTest = '';
+            if (existedBefore && !folderLedger.createdThisTurn(full)) {
+              const first = testsAsTheyWere.get(full.toLowerCase()) ?? before; testsAsTheyWere.set(full.toLowerCase(), first);
+              const gone = oldExpectationsGone(full, first, writtenText); oldTest = redactCredentialShapes(oldExpectationsText(gone));
+              if (gone.length || oldTestsChanged.has(full)) { oldTestsChanged.add(full); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'old_test_changed', { path: full, lines: gone.length }, actor); }
+            }
             const readBackNote = verification.ok || /does not parse/.test(verification.detail ?? '') ? '' : `\nNOT VERIFIED: ${verification.detail}.`;
             const receiptNote = `${done.undoId && !done.note?.includes(done.undoId) ? `\n${existedBefore ? `Replaced ${path.basename(full)}; its previous version is saved` : `Created ${path.basename(full)}`} — undo available (receipt ${done.undoId}).` : ''}${done.note ? `\n${done.note}` : ''}`;
-            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}${existedBefore && typeof args.find !== 'string' && commit.intent === 'replace' ? redactCredentialShapes(rewordedText(rewordedInRewrite(before, writtenText, requestText))) : ''}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
+            return { content: [{ type: 'text', text: `Successfully wrote file: ${workspaceRelative(full) ?? full}${quotedNote}${unescapeNote}${checkNote}${readBackNote}${receiptNote}${oldTest}${existedBefore && typeof args.find !== 'string' && commit.intent === 'replace' ? redactCredentialShapes(rewordedText(rewordedInRewrite(before, writtenText, requestText))) : ''}` }], details: { success: true, activity: { ...changeView, kind: 'code' }, verification, absolutePath: full, ...(existedBefore ? { preexistingPaths: [full] } : {}) } };
           } catch (err: any) {
             return { content: [{ type: 'text', text: `Error writing file: ${err.message}` }], isError: true };
           }
@@ -6050,10 +6059,11 @@ export class PiAgentEngine implements EngineAdapter {
           }
           const ranAt = Date.now();
           const timeoutMs = resolveRunChecksTimeoutMs(args.timeoutSeconds);
-          const kept = readOnlyCommand ? null : keepFiles(targetDir);
+          const kept = readOnlyCommand ? null : keepFiles(targetDir); const willMake = writesNewFiles(String(args.command), targetDir);
           const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
             // Only where the model has the tools to look at it and to stop it.
             conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined, internetOff ? OFFLINE_ENVIRONMENT : {});
+          for (const file of willMake) if (fs.existsSync(file)) folderLedger.noteCreated(file);
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
             kind: 'code', title: `Ran ${String(args.command).slice(0, 120)}`, ...(run.confined ? { confined: true } : {}), excerpt: combined.slice(-1_200),

@@ -526,22 +526,27 @@ function changingCalls(db: CoreDatabase, attemptId: string): ChangingCall[] {
 /**
  * The tools of this attempt of which nobody can say whether their last call happened: it was cut off, or it failed without its end being
  * seen (a send that timed out). `cardAttemptIds` are the attempts its approval cards sit on. Not counted:
- *  - a call that never ran, because its card was not answered or was refused;
+ *  - a call that never ran, because its last card was not answered or was refused. The first may be Core's own yes, which did not stand because the
+ *    command could not be held in its folder: a list of 47 items ended at the fifth over a command that never started (30 December 2026);
  *  - a command that Windows held inside the mission's own folder (approved under the mission's file permission): it can have changed only
  *    files there, and those are looked at anyway; and a command that ran into its time limit, which was ended and says so;
  *  - a call the person allowed to be done again (repeatAllowed).
  */
 export const unknownOutcomes = (db: CoreDatabase, attemptId: string, cardAttemptIds: readonly string[] = [attemptId]): string[] => namesOf(unknownCalls(db, attemptId, cardAttemptIds));
 export function unknownCalls(db: CoreDatabase, attemptId: string, cardAttemptIds: readonly string[] = [attemptId]): ChangingCall[] {
-  const calls = changingCalls(db, attemptId).filter((r) => ['pending', 'running', 'outcome_unknown', 'cancelled'].includes(r.status) || (r.status === 'failed' && !COMMAND_TOOLS.has(r.toolName) && END_NOT_SEEN.test(r.said)));
+  const all = changingCalls(db, attemptId); const calls = all.filter((r) => ['pending', 'running', 'outcome_unknown', 'cancelled'].includes(r.status) || (r.status === 'failed' && !COMMAND_TOOLS.has(r.toolName) && END_NOT_SEEN.test(r.said)));
   if (!calls.length) return [];
   const ids = [...new Set([attemptId, ...cardAttemptIds])];
-  const cards = db.all<{ status: string; requestedAt: string; summary: string | null }>(`SELECT status, requestedAt, summary FROM approvals WHERE attemptId IN (${ids.map(() => '?').join(',')})`, ids)
+  const cards = db.all<{ status: string; requestedAt: string; summary: string | null }>(`SELECT status, requestedAt, summary FROM approvals WHERE attemptId IN (${ids.map(() => '?').join(',')}) ORDER BY requestedAt, rowid`, ids)
     .map((c) => { let s: Record<string, unknown> = {}; try { s = JSON.parse(c.summary ?? '{}') as Record<string, unknown>; } catch { /* no facts on it */ } return { ...c, s }; });
   return calls.filter((r) => {
     if (repeatAllowed(db, r.id)) return false;
     const own = cards.filter((c) => c.s.toolName === r.toolName && c.requestedAt >= r.startedAt);
     if (own.length && own.every((c) => c.status !== 'approved')) return false;
+    // Its own cards alone: those before the next call of this tool, and for a command those that name it.
+    const next = all.find((o) => o.toolName === r.toolName && o.startedAt > r.startedAt)?.startedAt;
+    const last = own.filter((c) => (!next || c.requestedAt < next) && (!r.command || c.s.command === r.command)).at(-1);
+    if (last && last.status !== 'approved') return false;
     return !(COMMAND_TOOLS.has(r.toolName) && r.command && own.some((c) => c.status === 'approved' && c.s.standingAuthorizationCategory === 'mission_files' && c.s.command === r.command));
   });
 }

@@ -40,6 +40,15 @@ export function withoutOwnDeletes(command: string, where: string, own: (file: st
   return kept.length === parts.length ? command : kept.join('').replace(/^[\s;&|]+|[\s;&|]+$/g, '');
 }
 
+/** The files that the command writes with ">" and that are not there yet: once it has run they are of its own making. */
+export function writesNewFiles(command: string, where: string): string[] {
+  if (!path.isAbsolute(where) || /(?:^|[;&|(]\s*)(?:cd|chdir|pushd|popd|set-location|sl)\b/i.test(command)) return [];
+  return [...command.replace(/\d?>&\d/g, ' ').matchAll(/>>?\s*("[^"]*"|[^\s;&|<>()]+)/g)].flatMap((m) => {
+    const n = NAME.exec(m[1]); const name = n?.[1] ?? n?.[2]; if (!name || /^nul$/i.test(name)) return [];
+    const full = path.resolve(where, name); const inside = path.relative(where, full); return !inside || inside.startsWith('..') || path.isAbsolute(inside) || fs.existsSync(full) ? [] : [full];
+  });
+}
+
 const CMDLETS = new Set(['get-content', 'gc', 'select-string', 'sls', 'select-object', 'select', 'where-object', 'where', '?', 'foreach-object', '%', 'measure-object', 'measure', 'sort-object', 'sort', 'group-object', 'group', 'out-string', 'write-output', 'write-host', 'echo', 'test-path', 'get-childitem', 'gci', 'get-item', 'format-table', 'ft', 'format-list', 'fl', 'compare-object', 'convertfrom-json', 'convertto-json', 'get-date', 'join-path', 'split-path',
   'if', 'else', 'elseif', 'foreach', 'in',
   // The programs of a workspace: an Auto folder runs them without PowerShell around them too.
