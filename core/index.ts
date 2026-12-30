@@ -80,6 +80,9 @@ import { createWishCapabilityAdapter } from './runtime/wishCapability';
 import { resolveHostBrowserBin } from './runtime/hostBrowserBin';
 import { closeAllBrowserSessions, reapOrphanedBrowsers } from './runtime/browserSession';
 import { stopRunningCommands } from './runtime/longCommand';
+import { startLeftovers } from './runtime/commandLeftovers';
+import { captureProcessTree, defaultKillTree } from './runtime/processTree';
+import { liveIdentities } from './api/processRoutes';
 import { buildConnectorAdapters, CONNECTOR_CREDENTIAL_ENV } from './runtime/connectors/connectorDefinitions';
 import type { ConnectorAdapter } from './runtime/connectors/connectorCapability';
 import { createGwsGmailProbe, createGwsGmailExecutor, createGwsGmailPrepare, defaultGwsGmailConfigDir, type GwsGmailAdapterConfig, type GwsGmailDraftBindingStore } from './runtime/connectors/gwsGmailAdapter';
@@ -744,6 +747,14 @@ async function main(): Promise<void> {
   } catch (err) {
     redactedLog(`browser recovery: failed to reap orphaned browsers: ${err instanceof Error ? err.message : String(err)}`);
   }
+
+  // The same for programs a job left running in the background. Not waited for: the start of Pandesh does not hang on it.
+  const endLeftovers = async (triesLeft: number): Promise<void> => {
+    const r = await startLeftovers({ file: path.join(dataDir, 'running-commands.json'), identities: (pids) => liveIdentities(pids), below: async (pid) => (await captureProcessTree(pid)).descendants, kill: defaultKillTree });
+    if (r.ended) redactedLog(`command recovery: ended ${r.ended} program(s) that a cut-off Pandesh had left running`);
+    if (r.unseen && triesLeft > 0) setTimeout(() => { void endLeftovers(triesLeft - 1).catch(() => undefined); }, 60_000).unref();
+  };
+  void endLeftovers(2).catch(() => undefined);
 
   // Register this Core instance as a Pandesh-managed service so launcher and
   // port tools can discover its endpoint and prove ownership (PID + start).

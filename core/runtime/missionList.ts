@@ -135,11 +135,12 @@ export const RENEW_ANSWER_MS = 15 * 60_000;
 
 /**
  * The open items since the last one that was done, in the order in which they ended: read from the stored items each time, so a restart
- * forgets none. What was open before the person continued the list does not count (MissionList.continuedAt).
+ * forgets none. What was open before the person continued the list does not count (MissionList.continuedAt). Nor does an item that failed in its
+ * one more try at the end: nothing comes after it that it could hold up.
  */
 export function openRunOf(m: Mission): OpenCause[] {
   const since = m.list?.continuedAt ?? '';
-  const ended = m.steps.filter((s) => s.completedAt && s.completedAt > since && (isItemDone(s) || (s.status === 'failed' && s.cause)))
+  const ended = m.steps.filter((s) => s.completedAt && s.completedAt > since && (isItemDone(s) || (s.status === 'failed' && s.cause && !(m.list?.oneMore?.[s.id] !== undefined && (s.cause.kind === 'item' || s.cause.kind === 'permission')))))
     .sort((a, b) => a.completedAt!.localeCompare(b.completedAt!) || a.idx - b.idx);
   // An item that did everything but the step behind its card is no reason to end the list: the next ones may need no card at all.
   return ended.slice(ended.map((s) => isItemDone(s) || s.cause?.restDone === true).lastIndexOf(true) + 1).map((s) => s.cause!);

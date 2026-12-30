@@ -17,7 +17,7 @@ import { createDocumentToolsAdapter } from '../runtime/documentToolsCapability';
 let h: PiHarness;
 afterEach(async () => { await h.close(); });
 
-interface Job { title: string; brief: string; doneWhen: string; dependsOn?: number[] }
+interface Job { title: string; brief: string; doneWhen: string; dependsOn?: number[]; agentId?: string }
 async function run(input: { message?: string; model?: string; jobs: Job[]; files?: Record<string, string>; script: (call: ScriptedModelCall, said: string) => ScriptedReply }) {
   h = await createPiHarness({ answer: 'none', files: input.files ?? {}, capabilities: [createDocumentToolsAdapter({ browserBin: null })], script: (call) => input.script(call, JSON.stringify(call.messages)) });
   const { db } = h; const conv = createConversation(db, { mode: 'baat_kar', actor: 'user' }); const folder = fs.realpathSync.native(h.workspace);
@@ -95,7 +95,7 @@ describe('a job the person has allowed', () => {
 
   it('is open, never done, when it asks again', async () => {
     const r = await run({ jobs: [JOB], files: { 'seeds.txt': 'beans' }, script: (call) => (after(call) ? { text: ASKS } : { tool: { name: 'list_directory', args: { dirPath: '.' } } }) });
-    expect(r.tries.filter((t) => /the yes is already given/i.test(t))).toHaveLength(1);
+    expect(r.tries.filter((t) => /the yes is already given/i.test(t))).toHaveLength(2); // once in the first try, once in the one more it gets at the end
     expect(r.m.steps[0].status).toBe('failed');
     expect(r.report).not.toContain('Done, but not checked');
   }, 180_000);
@@ -143,5 +143,21 @@ describe('what the person wrote, and what the model did not mean to write', () =
     const r = await run({ model: 'gemma4:12b', files: { 'a.txt': 'beans' }, jobs: [{ title: 'read', brief: 'Read a.txt and tell me what is in it.', doneWhen: 'the content is named' }],
       script: (call) => (after(call) ? { text: 'thought\nThe file a.txt holds the word beans.\nStill open: nothing' } : { tool: { name: 'read_file', args: { filePath: 'a.txt' } } }) });
     expect(r.m.steps[0].resultText).toMatch(/^The file a\.txt/);
+  }, 180_000);
+});
+
+describe('a command that ends programs by their name', () => {
+  it('is not run, asks nobody, and the job goes on the way it is told', async () => {
+    const told: string[] = [];
+    // "pkill" does not exist on Windows: should the check ever fail, this test ends no program either.
+    const r = await run({ jobs: [{ agentId: 'coding', title: 'try', brief: "Test the server 'serve.mjs' and write what you saw into 'seen.md'.", doneWhen: "'seen.md' exists" }], files: { 'serve.mjs': 'console.log("ready");\n' }, script: (call, said) => {
+      const last = JSON.stringify(call.messages.at(-1)); if (/Not run/.test(last)) told.push(last);
+      if (/Successfully wrote/.test(said)) return { text: 'I wrote seen.md.\nStill open: nothing' };
+      return after(call) ? { tool: { name: 'write_file', args: { filePath: 'seen.md', content: 'It says ready.\n' } } } : { tool: { name: 'run_checks', args: { command: 'node serve.mjs && pkill -9 node' } } };
+    } });
+    expect(told[0]).toMatch(/ends EVERY program named node/); expect(told[0]).toMatch(/command_stop/);
+    expect(listPendingApprovals(h.db)).toEqual([]); expect(h.db.all("SELECT 1 FROM approvals WHERE summary LIKE '%pkill%'")).toEqual([]);
+    expect(h.db.all("SELECT 1 FROM runtime_events WHERE eventType = 'command_ends_others_refused'").length).toBeGreaterThan(0);
+    expect(fs.existsSync(path.join(r.folder, 'seen.md'))).toBe(true);
   }, 180_000);
 });

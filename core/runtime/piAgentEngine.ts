@@ -13,7 +13,7 @@ import { cloudRunProvenance, cloudSandbox, cloudSandboxFact, sandboxExport, sand
 import { CLOUD_LOCAL_OUTPUT_TOOLS, cloudBoundaryFact, cloudMayOpen, cloudOutputReceipt, cloudVisibleHistory, insideChosenFolder, isCloudAllowedTool, isCloudProvider, isCloudSafeTool, partitionCloudTools, scrubLocalPaths } from './cloudDataBoundary';
 import { asksProviderReadiness } from './providerReadiness';
 const safeJson = (v: unknown): string => { try { return JSON.stringify(v ?? '').slice(0, 800); } catch { return ''; } };
-import { buildLedger, cannotVerifyReply, evidenceRetryPrompt, ledgerForLead, ledgerNeedsStatement, ledgerStatement, taskNeedsEvidence, userWordsOf, type EvidenceLedger } from './delegationEvidence';
+import { buildLedger, cannotVerifyReply, evidenceRetryPrompt, helperFacts, ledgerForLead, ledgerNeedsStatement, ledgerStatement, taskNeedsEvidence, userWordsOf, type EvidenceLedger } from './delegationEvidence';
 import { ownerSkillPrivateTexts } from '../platform/skills/skillEgress';
 import { checkPublicQuery, derivePublicQuery, explicitlyRequestsWebSearch, referencesLocalContent } from './publicQueryGuard';
 import { commandOpinionWarnings, readCommandReviewSettings, recordCommandReview, reviewCommand, warmCommandReview, type CommandOpinion, type CommandReviewOutcome } from './commandSecondOpinion';
@@ -74,7 +74,8 @@ import { realLocation, reallyInside } from '../platform/realLocation';
 import { wholePcReadable } from './wholePcRead';
 import { asksForOwnBooking, OWN_BOOKING_FACT } from './ownBookings';
 import { asksAboutTheDay, DAY_FACT } from './dayQuestion';
-import { asksForTripCosts, TRIP_COSTS_FACT } from './tripCosts';
+import { asksForTripCosts, changesTripCosts, TRIP_COSTS_FACT } from './tripCosts';
+import { folderCommandsFact, rememberCommand } from './folderCommands';
 import { draftsAText, writesALetter } from './draftText';
 import { greets, proofread, proofreadArguments } from './proofread';
 import { inOneLanguage } from './oneLanguage';
@@ -296,7 +297,7 @@ import { boundToolResultText, endsMidSentence, historyBudgetChars as historyBudg
 import { createContextKeeper, NOT_SENT_TOO_LONG } from './contextKeeper';
 import { createCutReplyNotice } from './cutReply';
 import { createModelRetry } from './modelRetry';
-import { alreadyRunning, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, saysServerRuns, serverAddress, serverRunsText, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
+import { alreadyRunning, commandTools, hasCommands, keepRunning, LAST_LIMIT_MS, runningCommandsFact, runsNow, saysServerRuns, serverAddress, serverRunsText, stillRunningText, timeLimitText, type CommandEnd, type RunningProcess } from './longCommand';
 import { createPiOllamaFetch, describeOllamaCallFailure, onlyCompleteJsonValues, type OllamaCallMetrics } from './piOllamaNativeFetch';
 import { parseInlineToolCalls } from './inlineToolCalls';
 import { projectAssistantText } from './toolProtocolText';
@@ -350,6 +351,10 @@ import {
 import { agentScopeForAttempt, allowedMemoryScopes, BUILTIN_AGENTS, SPECIALIST_COMMON_RULES, checkEgress, checkPathArguments, egressOf, egressPreapproved, getAgentDefinition, isToolAllowed, recordScopeRefusal, chiefDelegationScope, deriveScope } from '../domain/agents';
 import { delegationOutcome, isTerminalAttemptStatus as isTerminalDelegation, startDelegation } from '../domain/delegation';
 import { modelSpeedReport } from './modelSpeed';
+import { crawled, crawlNote } from './modelCrawl';
+import { inFolderTurn } from './folderTurn';
+import { endedByName, endsByNameReason, endsSharedPrograms } from './endsByName';
+import { detectGpuFresh } from './hardwareCapacity';
 import { mailForModel } from './connectors/mailForModel';
 import { accountKeyForCall, accountLine as googleAccountLine, CALENDAR_MERGED_TOOLS, GOOGLE_FAN_OUT_TOOLS, GOOGLE_TOGETHER_TOOLS, googleAccountsTurnFact, googleFailureReason, underAccountLine, unwrapGoogleAccountText } from './connectors/googleAccountScope';
 import { accountReads, mergeAccountReads } from './assistantBrief';
@@ -697,6 +702,8 @@ export function headTailWithNotice(text: string, max = COMMAND_OUTPUT_CHARS): st
  * so no orphaned child keeps writing to the workspace after the tool has returned. With a `kernel` the child is also
  * registered with the Stop-all machinery (SafeModeManager), so a stop reaches a command that is still running.
  * `keep` is asked at the time limit: with an id the command goes on (longCommand.ts holds it), and all of the above still ends it. */
+/** What the assistant gets of a helper's answer. A long finding ended at 6,000 characters without a word about it. */
+const HELPER_ANSWER_CHARS = 14_000;
 /** How long a server has printed nothing more before it counts as up. */
 const SERVER_SETTLES_MS = 1_200;
 export function runShellCommand(command: string, cwd: string, timeoutMs: number, signal?: AbortSignal, kernel?: LocalAutonomySecurityKernel, confined = false, keep?: (running: RunningProcess) => string | null, extraEnv: Readonly<Record<string, string>> = {}): Promise<{ code: number | null; stdout: string; stderr: string; timedOut: boolean; confined?: boolean; runningAs?: string }> {
@@ -819,10 +826,14 @@ function runArgvCommand(file: string, args: string[], cwd: string, env: Record<s
   });
 }
 
+/** A command on its card. A long one is shown with its end: what it does last (a delete, a kill) stood behind the cut. */
+const shownCommand = (command: string): string => command.length <= 900 ? command : `${command.slice(0, 550)}\n … (${command.length - 900} characters in between are not shown) …\n${command.slice(-350)}`;
+
 /** Returns why a shell command needs human approval, or null when it does not
  * clearly destroy data / publish / alter the system. Ordinary builds, tests,
  * listings and moves within the authorized workspace run without a prompt. */
 export function destructiveCommandReason(command: string): string | null {
+  const byName = endsByNameReason(command); if (byName) return byName;
   for (const [pattern, reason] of DESTRUCTIVE_COMMANDS) {
     if (pattern.test(command)) return reason;
   }
@@ -837,6 +848,7 @@ export function destructiveCommandReason(command: string): string | null {
  */
 export function runChecksAlwaysAsks(command: string, confinedRunner: boolean): boolean {
   const matched = DESTRUCTIVE_COMMANDS.filter(([pattern]) => pattern.test(command));
+  if (endedByName(command).length) return true;
   if (!matched.length) return false;
   if (!confinedRunner) return true;
   const onlyDelete = matched.length === 1 && matched[0][1] === 'deletes files or folders' && !/\b(rimraf|shred|clear-content|clear-recyclebin)\b/i.test(command);
@@ -2138,6 +2150,9 @@ export class PiAgentEngine implements EngineAdapter {
     let resultsAtLimit = 0;
     let stepCeiling: { modelCalls: number; toolCalls: number; guard?: GuardStop } | null = null;
     let stopTurnForCeiling: (() => void) | null = null;
+    /** The longest call of a model of this PC that took far longer than its work explains. */
+    let slowestCrawlMs = 0;
+    const noteCrawl = (call: Parameters<typeof crawled>[0]): void => { const ms = crawled(call); if (ms && !slowestCrawlMs) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_crawling', { model: selectedModel, totalMs: ms, promptTokens: call.promptTokens, outputTokens: call.outputTokens }, actor); slowestCrawlMs = Math.max(slowestCrawlMs, ms ?? 0); };
     const enforceStepCeiling = (): void => {
       if (stepCeiling || (modelCalls.length < turnCeilings.modelCalls && toolExecutions < turnCeilings.toolCalls)) return;
       if (!cloudTarget) {
@@ -2193,6 +2208,7 @@ export class PiAgentEngine implements EngineAdapter {
           toolCalls: call.toolCalls, thinkingChars: call.reasoningChars, textChars: call.textChars, reasoningChars: call.reasoningChars, maxTokens: call.maxTokens,
         });
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { model: selectedModel, engine: otherEngine.id, ...call }, actor);
+        noteCrawl(call);
         if (call.inlineToolCallsRecovered) safeRecordRuntimeEvent(db, broadcaster, attemptId, TOOL_CALL_REPAIRED_EVENT, { calls: call.inlineToolCallsRecovered, repairedCalls: call.inlineToolCallsRecovered, textCallsRecovered: call.inlineToolCallsRecovered, engine: otherEngine.id }, actor);
         enforceStepCeiling();
       },
@@ -2219,6 +2235,7 @@ export class PiAgentEngine implements EngineAdapter {
         if (m.status === 'ok' && !cloudTarget && !otherEngine) noteResidentNow(selectedModel, { baseUrl: this.defaultUrl, numCtx: baseNumCtx });
         console.log(`[karkedikha-core ${new Date().toISOString()}] attemptId=${attemptId} stage=model_call model=${m.model} numCtx=${m.numCtx} think=${m.think} promptTokens=${m.promptTokens} cachedTokens=${m.cachedTokens ?? 0} promptMs=${m.promptMs} outputTokens=${m.outputTokens} generationMs=${m.generationMs} loadMs=${m.loadMs} firstTokenMs=${m.firstTokenMs} totalMs=${m.totalMs} toolCalls=${m.toolCalls} tools=${m.toolDefinitions} chars=${JSON.stringify(m.chars)} status=${m.status}`);
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'model_call', { ...m }, actor);
+        noteCrawl({ ...m, totalMs: m.totalMs - (m.loadMs || 0) });
         enforceStepCeiling();
       },
     });
@@ -2902,8 +2919,8 @@ export class PiAgentEngine implements EngineAdapter {
       return {
         toolName: 'run_checks', command, workingDirectory: folder, risk, ...(judged !== command ? { [JUDGED_COMMAND]: judged } : {}),
         ...(destructive && runChecksAlwaysAsks(judged, frozenPermissionFor(db, [attemptId]).confinedRunner === true) ? { alwaysAsk: true } : {}),
-        cardText: trial ? `Pandesh wants to try the command you named, to see that it works after the change. It runs the program in ${folder}:\n${command.slice(0, 600)}`
-          : `Pandesh wants to run a command that ${risk} in ${folder}:\n${command.slice(0, 600)}${jobCovers({ toolName: 'run_checks', command, workingDirectory: folder, ...(destructive ? { alwaysAsk: true } : {}) }) ? `\n${JOB_LINE}` : ''}`,
+        cardText: trial ? `Pandesh wants to try the command you named, to see that it works after the change. It runs the program in ${folder}:\n${shownCommand(command)}`
+          : `Pandesh wants to run a command that ${risk} in ${folder}:\n${shownCommand(command)}${jobCovers({ toolName: 'run_checks', command, workingDirectory: folder, ...(destructive ? { alwaysAsk: true } : {}) }) ? `\n${JOB_LINE}` : ''}`,
       };
     };
     /** The folders in which the person allowed this answer to run commands. */
@@ -6035,6 +6052,9 @@ export class PiAgentEngine implements EngineAdapter {
               isError: true,
             };
           }
+          // No card and no permission covers this: whoever says yes does not see whose programs end.
+          const others = endsSharedPrograms(String(args.command || ''), targetDir);
+          if (others) { safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_ends_others_refused', { names: endedByName(String(args.command || '')).slice(0, 5) }, actor); return { content: [{ type: 'text', text: others }], isError: true }; }
           const copy = conversationId ? alreadyRunning(conversationId, String(args.command || ''), targetDir) : null;
           if (copy) return { content: [{ type: 'text', text: copy }], ...(saysServerRuns(copy) ? { details: { success: true } } : { isError: true }) };
           // Only plain read commands (dir, git status/diff/log/show) run unasked. Anything else runs code in the workspace
@@ -6069,12 +6089,15 @@ export class PiAgentEngine implements EngineAdapter {
               };
             }
           }
-          const ranAt = Date.now();
+          let ranAt = Date.now();
           const timeoutMs = resolveRunChecksTimeoutMs(args.timeoutSeconds);
-          const kept = readOnlyCommand ? null : keepFiles(targetDir); const willMake = writesNewFiles(String(args.command), targetDir);
-          const run = await runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
+          let kept: ReturnType<typeof keepFiles> | null = null; const willMake = writesNewFiles(String(args.command), targetDir);
+          // What another job changes while this one waits for its turn is not what this command changed.
+          const turn = <T>(work: () => Promise<T>) => { const now = () => { ranAt = Date.now(); kept = readOnlyCommand ? null : keepFiles(targetDir); return work(); };
+            return readOnlyCommand ? now() : inFolderTurn(conversationId || attemptId, targetDir, now, { signal }).then((t) => { if (t.waitedMs) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_waited_for_folder', { waitedMs: t.waitedMs }, actor); return t.result; }); };
+          const run = await turn(() => runShellCommand(String(args.command), targetDir, timeoutMs, signal, kernel, Boolean(confinedFolder),
             // Only where the model has the tools to look at it and to stop it.
-            conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined, internetOff ? OFFLINE_ENVIRONMENT : {});
+            conversationId && tools.some((t) => t.name === 'command_stop') ? (running) => keepRunning(conversationId, running, Math.min(LAST_LIMIT_MS, RUN_CHECKS_MAX_TIMEOUT_MS)) : undefined, internetOff ? OFFLINE_ENVIRONMENT : {}));
           for (const file of willMake) if (fs.existsSync(file)) folderLedger.noteCreated(file);
           const combined = redactCredentialShapes(`${run.stdout}${run.stderr ? `\n${run.stderr}` : ''}`);
           const checkView = {
@@ -6104,6 +6127,8 @@ export class PiAgentEngine implements EngineAdapter {
             if (effect) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'command_changed_files', { putBack: e.putBack.length, notPutBack: e.notPutBack.length, changed: e.changed.length, removed: e.removed.length }, actor);
           } catch (err) { console.error('[piAgentEngine] The files after a command could not be compared:', err); }
           if (run.code === 0 && !run.timedOut) {
+            // How this folder is checked is kept for the next chat and the next part of a job (folderCommands.ts).
+            if (selectedWorkspace && path.resolve(targetDir).toLowerCase() === path.resolve(selectedWorkspace).toLowerCase()) rememberCommand(db, selectedWorkspace, String(args.command), { seconds: (Date.now() - ranAt) / 1000, tests: checkView.tests?.passed });
             return {
               content: [{ type: 'text', text: `Check passed with output:\n${headTailWithNotice(combined, resultCapChars - COMMAND_OUTPUT_MARGIN_CHARS)}${effect}` }],
               details: { success: true, output: run.stdout, activity: checkView },
@@ -7204,10 +7229,11 @@ ${String(args.objective ?? '').slice(0, 600)}`,
             const requiresEvidence = taskNeedsEvidence(ctx.currentMessage ?? prompt) || taskNeedsEvidence(userWordsOf(brief));
             DELEGATION_LEDGERS.set(attemptId, [...(DELEGATION_LEDGERS.get(attemptId) ?? []), { name, ledger, requiresEvidence }]);
             if (ledgerNeedsStatement(ledger, requiresEvidence)) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'handoff_unverified_evidence', { agent: toAgentId, verified: ledger.verified.map((v) => v.tool), unbacked: ledger.unbacked, totalCalls: ledger.totalCalls }, actor);
+            const recorded = helperFacts(getTurnReceipt(db, childAttemptId));
             return {
-              content: [{ type: 'text', text: `${ledgerForLead(name, ledger)}${String.fromCharCode(10)}${String.fromCharCode(10)}RESULT FROM THE ${name.toUpperCase()} AGENT (completed in ${secs}s; its task runs in its own conversation "${name} · ${brief.slice(0, 60)}"):
+              content: [{ type: 'text', text: `${ledgerForLead(name, ledger)}${recorded ? `\n\n${recorded}` : ''}${String.fromCharCode(10)}${String.fromCharCode(10)}RESULT FROM THE ${name.toUpperCase()} AGENT (completed in ${secs}s; its task runs in its own conversation "${name} · ${brief.slice(0, 60)}"):
 
-${out.answer.slice(0, 6000)}
+${out.answer.length > HELPER_ANSWER_CHARS ? `${headTailWithNotice(out.answer, HELPER_ANSWER_CHARS)}\n(The ${name} agent wrote more than is shown here. Say so if it matters, and do not claim to have seen the part that is left out.)` : out.answer}
 
 Report this to the user, saying the ${name} agent did the work. Do not add facts it does not contain.` }],
               details: { handoffId: started.handoff.id, childAttemptId, agentId: toAgentId, activity: { kind: 'document', title: `${name} agent returned (${secs}s)`, excerpt: out.answer.slice(0, 1200) } },
@@ -7448,7 +7474,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     const attachmentIsInTheMail = speaksOfAnAttachment(requestText) && !carriesADocument(prompt) && !ctx.images?.length && tools.some((t) => t.name === 'gmail_search');
     const ownBooking = !attachmentIsInTheMail && asksForOwnBooking(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'gmail_search');
     let theirDay = false;
-    const tripCosts = !attachmentIsInTheMail && !ownBooking && asksForTripCosts(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'web_research');
+    let tripCosts = !attachmentIsInTheMail && !ownBooking && asksForTripCosts(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'web_research');
     // While Core itself asks the model to go on, and the person asked for no action: only lookups run (continuePush.ts).
     let lookupsOnly = false;
     // The tool_selection event is recorded once the system prompt is final (below), so it can carry the real prompt budget.
@@ -7475,6 +7501,7 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
           ).map((r) => r.toolName);
         } catch { /* selection then rests on this request alone */ }
       }
+      tripCosts ||= !attachmentIsInTheMail && !ownBooking && changesTripCosts(ctx.currentMessage ?? requestText, previousUserText) && tools.some((t) => t.name === 'web_research');
       theirDay = !attachmentIsInTheMail && !ownBooking && asksAboutTheDay(ctx.currentMessage ?? requestText, previousUserText) && tools.some((t) => t.name === 'calendar_list_events');
       const allNames = tools.map((t) => t.name).concat('request_tools');
       const selection = selectChatTools(allNames, { folderOpen: Boolean(selectedWorkspace), inFolder: !cloudTarget && spokenOf(selectedWorkspace, requestText).length > 0, alsoNeeded: attachmentIsInTheMail ? ['email'] : ownBooking || theirDay ? ['email', 'calendar', 'route'] : tripCosts ? ['web'] : [], requestText, previousUserText, recentToolNames, capabilities: capabilityMarks, learningOn: !cloudTarget && getMemoryLearningPolicy(db).enabled });
@@ -8205,6 +8232,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (asksForAVersion(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'read_file')) addTurnFact(VERSION_FACT);
     { const kind = kindToSort(ctx.currentMessage ?? requestText); if (kind && tools.some((t) => t.name === 'move_file')) addTurnFact(kindFact(kind)); }
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
+    if (!cloudTarget && !simpleInteractive && selectedWorkspace && tools.some((t) => t.name === 'run_checks') && projectNotesNeeded({ selectedToolGroups, agentId: agentScope?.agentId ?? null })) addTurnFact(folderCommandsFact(db, selectedWorkspace));
 
     // P0: the journal travels with this message (it changes every turn, so it stays out of the cached system prompt).
     if (journalCtx?.section && !cloudTarget) addTurnFact(journalCtx.section);
@@ -10479,6 +10507,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // else, not Pandesh promising background work (master suite v2 MS-18-02). Operational turns are audited as before.
       const correction = chatTextOnlyRequest && !buildWanted ? null : auditPromises(finalReply, {
         activeWorker: hasActiveWorker(db, conversationId, attemptId),
+        programRuns: Boolean(conversationId) && runsNow(conversationId),
         canNotify: capability.canNotify,
         notifyStatement: capability.statement,
         nothingMade: (buildWanted || stillInProgress) && !producedSomething,
@@ -11041,6 +11070,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (leadAdded) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_lead_status_added', { verdict: turnOutcome.verdict, state: judged.state, cause: judged.cause, withheldCount }, actor);
     if (planNeverStarted) finalReply = planNeverStarted;
     else if (finalReply && !signal?.aborted) finalReply = [finalReply.trimEnd(), ...coreNotes].join('\n\n');
+    if (slowestCrawlMs) statusNotes.push(crawlNote(slowestCrawlMs, await detectGpuFresh().catch(() => null)));
     let status: TurnStatus | null = planNeverStarted || !finalReply || signal?.aborted ? null
       : turnStatus({ lead, reply: finalReply, gaps: deliverables?.missing ?? [], after: [planNote ? `**${planNote}**` : null, ...statusNotes] });
 

@@ -19,6 +19,7 @@ import { brokenValues, READ_VALUES, type BrokenValue } from './pageValues';
 import { fitLine, READ_FIT } from './pageFit';
 import { coverLines, coversIn, READ_COVER } from './pageCover';
 import { openingLines, READ_OPENING } from './pageOpening';
+import { bareLines, READ_BARE } from './pageBare';
 import { READ_SCENE, SCENE_HOOK, sceneLine } from './pageScene';
 import { hardToReadLine, READ_TEXTS, unreadableTexts, type TextOnPage, type UnreadableText } from './pageContrast';
 import * as path from 'node:path';
@@ -497,7 +498,7 @@ export async function checkWebArtifact(input: {
     const fit = async () => { const m = await evaluate(cdp, sessionId, READ_FIT).catch(() => []); return Array.isArray(m) ? m.map(String) : []; };
     const misfits = await fit();
     const hiddenThings = await evaluate(cdp, sessionId, READ_SCENE).then((m) => (Array.isArray(m) ? m.map(String) : [])).catch(() => [] as string[]);
-    const behindBoxes = [...opening, ...coverLines([{ when: '', covers: coversIn(await evaluate(cdp, sessionId, READ_COVER).catch(() => null)) }])];
+    const behindBoxes = [...opening, ...bareLines(await evaluate(cdp, sessionId, READ_BARE).catch(() => null)), ...coverLines([{ when: '', covers: coversIn(await evaluate(cdp, sessionId, READ_COVER).catch(() => null)) }])];
     const values = async () => (await evaluate(cdp, sessionId, READ_VALUES).catch(() => [])) as BrokenValue[];
     const valuesSeen = await values();
     const listens = await inputListeners(cdp, sessionId);

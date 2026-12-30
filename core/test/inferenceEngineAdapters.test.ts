@@ -78,6 +78,36 @@ describe('OllamaAdapter', () => {
   });
 });
 
+describe('a model that takes long to start behind llama-swap', () => {
+  /** A gateway whose chat call never answers; /running tells one state after the other, the last one for good. */
+  const slow = async (states: string[]): Promise<{ url: string; asked: () => number }> => {
+    let n = 0;
+    server = http.createServer((req, res) => {
+      if (req.url !== '/running') return; // the load call hangs
+      const state = states[Math.min(n++, states.length - 1)]!;
+      res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ running: state === 'none' ? [] : [{ model: 'big', state }] }));
+    });
+    await new Promise<void>((r) => server!.listen(0, '127.0.0.1', () => r()));
+    return { url: `http://127.0.0.1:${(server!.address() as AddressInfo).port}`, asked: () => n };
+  };
+  const adapter = (url: string, longestMs = 5_000) => new LlamaSwapAdapter(url, undefined, 'llama-swap', { longestMs, pollMs: 5 });
+  it('is waited for while the gateway says that it is starting', async () => {
+    const g = await slow(['starting', 'starting', 'starting', 'ready']);
+    expect((await adapter(g.url).load('big', { timeoutMs: 50 })).outcome).toBe('ok'); expect(g.asked()).toBe(4);
+  });
+  it('is told when its program did not start, or needs longer than the longest start', async () => {
+    const gone = await slow(['starting', 'none']); const r = await adapter(gone.url).load('big', { timeoutMs: 50 });
+    expect(r).toMatchObject({ outcome: 'load_timeout', detail: expect.stringMatching(/did not start; another program may hold its port/) });
+    server!.closeAllConnections(); server!.close();
+    const ever = await slow(['starting']); const e = await adapter(ever.url, 120).load('big', { timeoutMs: 50 });
+    expect(e).toMatchObject({ outcome: 'load_timeout', detail: expect.stringMatching(/still starting/) });
+  });
+  it('is not waited for after Stop', async () => {
+    const g = await slow(['starting']); const stop = new AbortController(); setTimeout(() => stop.abort(), 80); const t = Date.now();
+    expect((await adapter(g.url, 60_000).load('big', { timeoutMs: 40, signal: stop.signal })).outcome).not.toBe('ok'); expect(Date.now() - t).toBeLessThan(5_000);
+  });
+});
+
 describe('LlamaSwapAdapter', () => {
   it('unload is verified against /running', async () => {
     let running = [{ model: 'llamacpp-gpu', state: 'ready' }];

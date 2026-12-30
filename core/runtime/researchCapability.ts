@@ -18,6 +18,7 @@
  */
 import { redactResearchText } from '../domain/researchProvenance';
 import { partEnd } from './pageText';
+import { sharedPace, type SearchPace } from './searchPace';
 import type { ModelToolDefinition, ModelToolCall } from './modelBackend';
 import type { ToolExecutionContext, ToolExecutionResult } from './toolRunner';
 import type { CapabilityHealth, GovernedCapabilityAdapter } from './governedCapability';
@@ -38,6 +39,8 @@ interface SearchResult { url: string; title: string; snippet?: string; }
 export interface ResearchCapabilityOptions {
   providerUrl?: string;
   fetchFn?: typeof fetch;
+  /** The breath between searches of the public service; the shared one unless a test brings its own. */
+  pace?: SearchPace;
   /** Search region for the keyless endpoint; default is the PC's time zone (researchRunner.searchRegion), null sends none. */
   region?: string | null;
   /** Reads a page that has no text without its scripts (publicPage.ts); only for an address the person sent. */
@@ -72,7 +75,10 @@ function createResearchCapabilityAdapterInternal(options: ResearchCapabilityOpti
     return fetchFn(url, { redirect, signal: controller.signal, headers: RESEARCH_REQUEST_HEADERS }).finally(() => clearTimeout(timer));
   }
 
-  async function search(query: string, deadline: number): Promise<SearchResult[]> {
+  // A search of the public service waits for its turn; a test and the person's own search server do not.
+  const search = (query: string, deadline: number): Promise<SearchResult[]> => providerUrl || (options.fetchFn && !options.pace) ? searchNow(query, deadline)
+    : (options.pace ?? sharedPace).run(() => searchNow(query, Date.now() + REQUEST_TIMEOUT_MS));
+  async function searchNow(query: string, deadline: number): Promise<SearchResult[]> {
     if (!providerUrl) {
       const ddg = new URL('https://html.duckduckgo.com/html/');
       ddg.searchParams.set('q', query);
@@ -149,7 +155,7 @@ function createResearchCapabilityAdapterInternal(options: ResearchCapabilityOpti
   }
 
   async function searchAndRead(query: string, read: ReadonlySet<string>): Promise<ToolExecutionResult> {
-    const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+    let deadline = Date.now() + TOTAL_TIMEOUT_MS;
     try {
       let results = (await search(query, deadline)).filter((r) => !read.has(normalizeSourceUrl(r.url) ?? r.url));
       // Acceptance 568: nothing found -> Core itself tries ONE broader form of the same words (no quotes, no
@@ -160,6 +166,7 @@ function createResearchCapabilityAdapterInternal(options: ResearchCapabilityOpti
       if (results.length === 0) {
         return { status: 'failed', exitCode: null, output: `No accessible research results were found for this query${broader && broader !== query ? `, nor for the broader form ${JSON.stringify(broader)}` : ''}. Tell the user plainly that the web has nothing on it; do not search again.`, resultCategory: 'research_no_results' };
       }
+      deadline = Date.now() + TOTAL_TIMEOUT_MS; // waiting for its turn takes nothing from the reading
       const seen = new Set<string>(); const notRead = new Map<string, string>();
       const evidence: string[] = [];
       const retrievedAt = new Date().toISOString();

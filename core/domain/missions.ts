@@ -72,6 +72,8 @@ export interface MissionList {
   byItself?: boolean;
   /** Parked items that have had their one more try. */
   triedAgain?: string[];
+  /** Items that failed and get one more try when the rest is done: step id and how the first try ended. Once in the life of a list, until the person continues it. */
+  oneMore?: Record<string, string>;
   /** The files the items made or changed, as the list last left them: how Core notices that somebody else changed one. */
   files?: Record<string, SeenFile>;
   /** Items done again because somebody changed what they were made from: how often, and what the item is told. */
@@ -489,7 +491,7 @@ export function reopenMission(db: CoreDatabase, id: string, options: { automatic
   return db.transaction(() => {
     reopenItems(db, again.map((s) => s.id));
     if (m.list) {
-      const { pauseRequested: _p, byItself: _b, triedAgain: _t, ...list } = m.list;
+      const { pauseRequested: _p, byItself: _b, triedAgain: _t, oneMore: _o, ...list } = m.list;
       const next: MissionList = restart ? { ...m.list, byItself: true }
         : { ...list, until: list.until && Date.parse(list.until) > Date.now() ? list.until : null, workedBefore: m.steps.reduce((n, s) => n + s.workMs, 0), continuedAt: nowIso() };
       db.run('UPDATE missions SET listJson = ? WHERE id = ?', [JSON.stringify(next), id]);

@@ -258,24 +258,54 @@ export class OpenAICompatibleAdapter implements EngineAdapter {
   }
 }
 
+/** The longest a model may take to start while the gateway says that it is starting: 20 GB from a slow disk need five minutes and more. */
+const LONGEST_START_MS = 15 * 60_000;
+
 /**
  * llama-swap (InferenceLab, :18090): an OpenAI-compatible proxy that starts the backend for a model key on first use,
  * plus its own residency (`/running`) and unload endpoints.
  * Unload path is configurable until InferenceLab confirms the v270 endpoint (`/api/models/unload/<key>`, else `/unload`).
  */
 export class LlamaSwapAdapter extends OpenAICompatibleAdapter {
-  constructor(baseUrl: string = 'http://127.0.0.1:18090', private readonly unloadPath: (key: string) => string = (key) => `/api/models/unload/${encodeURIComponent(key)}`, id = 'llama-swap') {
+  constructor(baseUrl: string = 'http://127.0.0.1:18090', private readonly unloadPath: (key: string) => string = (key) => `/api/models/unload/${encodeURIComponent(key)}`, id = 'llama-swap', private readonly startTimes = { longestMs: LONGEST_START_MS, pollMs: 3_000 }) {
     super(id, baseUrl);
   }
 
-  override async resident(): Promise<Array<{ model: string }> | undefined> {
+  private async states(): Promise<Array<{ model: string; state: string }> | undefined> {
     const r = await bounded(`${this.baseUrl}/running`, { timeoutMs: 1_500 });
     if (!r.res?.ok) return undefined;
-    try { return ((JSON.parse(r.text) as { running?: Array<{ model: string; state: string }> }).running ?? []).filter((m) => m.state === 'ready').map((m) => ({ model: m.model })); } catch { return undefined; }
+    try { return (JSON.parse(r.text) as { running?: Array<{ model: string; state: string }> }).running ?? []; } catch { return undefined; }
+  }
+
+  override async resident(): Promise<Array<{ model: string }> | undefined> {
+    return (await this.states())?.filter((m) => m.state === 'ready').map((m) => ({ model: m.model }));
+  }
+
+  /**
+   * The request ran out of time, and the gateway is still starting the model: that is no failure. Pandesh gave up on a second model after exactly
+   * five minutes, three times in a row, while its file was still being read (30 December 2026). Waited for as long as the gateway says so.
+   */
+  private async waitWhileStarting(model: string, since: number, signal?: AbortSignal): Promise<'ready' | 'gone' | 'still starting' | 'stopped'> {
+    let unread = 0;
+    for (;;) {
+      if (signal?.aborted) return 'stopped';
+      const list = await this.states(); const state = list?.find((m) => m.model === model)?.state;
+      if (state === 'ready') return 'ready';
+      if (list ? state !== 'starting' : ++unread >= 5) return 'gone';
+      if (list) unread = 0;
+      if (Date.now() - since >= this.startTimes.longestMs) return 'still starting';
+      await new Promise((r) => { setTimeout(r, this.startTimes.pollMs); });
+    }
   }
 
   override async load(model: string, opts: { signal?: AbortSignal; timeoutMs?: number } = {}): Promise<EngineOpResult> {
+    const since = Date.now();
     const r = await super.load(model, opts);
+    if (r.outcome === 'load_timeout' && !opts.signal?.aborted) {
+      const end = await this.waitWhileStarting(model, since, opts.signal); const latencyMs = Date.now() - since;
+      if (end === 'ready') return { outcome: 'ok', engine: this.id, model, latencyMs };
+      return { ...r, latencyMs, detail: end === 'still starting' ? `it was still starting after ${Math.round(latencyMs / 60_000)} minutes` : end === 'gone' ? 'its program did not start; another program may hold its port, or it does not fit in memory' : r.detail };
+    }
     if (r.outcome !== 'ok') return r;
     const ready = (await this.resident())?.some((m) => m.model === model);
     return { outcome: ready ? 'ok' : 'engine_down', engine: this.id, model, latencyMs: r.latencyMs, detail: ready ? undefined : 'not in /running after load' };
