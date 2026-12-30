@@ -25,7 +25,7 @@ export const PANDESH_NEWS: readonly News[] = [
   { build: 410, day: '2026-12-29', news: ['The phone has all your chats: switch, start a new one, search.', 'A long job remembers what stands where in the files and no longer reads everything again.', 'What you write in one chat no longer reaches a job in another.'] },
   { build: 409, day: '2026-12-29', news: ['The phone opens the files a job has changed.', 'A long job is not blamed for older faults.'] },
   { build: 408, day: '2026-12-29', news: ['Changed files and Undo on the phone.'] },
-  { build: 407, day: '2026-12-29', news: ['The phone shows how far a long job is.', 'Commands start without a pause, and Pandesh looks around before it says that something is not there.'] },
+  { build: 407, day: '2026-12-29', news: ['The phone shows how far a long job is.', 'Looks around before it says that something is not there.'] },
   { build: 406, day: '2026-12-29', news: ['Reminders and timers reach the phone, with quiet hours at night.'] },
   { build: 405, day: '2026-12-29', news: ['Long jobs stop less often and look at their own work once more at the end.'] },
   { build: 404, day: '2026-12-29', news: ['A job goes on after a restart.', 'Mails are read without their web code.'] },
