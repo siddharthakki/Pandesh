@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { diffSnapshots, snapshotFiles, type FileSnapshot } from './delegationVerification';
-import { believedNow, commitFile, diskState, noteChangeByOther, noteRemovalByOther, type UndoPlace } from './fileCommit';
+import { believedNow, commitFile, diskState, noteChangeByOther, noteRemoval, type UndoPlace } from './fileCommit';
 
 const MAX_FILES = 600; const MAX_FILE = 4 * 1024 * 1024; const MAX_ALL = 48 * 1024 * 1024;
 /** So many removed files are kept one by one; a command that clears a whole folder of things it made is not worth more. */
@@ -59,7 +59,7 @@ export function afterCommand(kept: FilesKept, command: string, own: (full: strin
     if (tests && !writesItself(command, f) && old && !CODE.test(f) && !OF_TESTS.test(f)) {
       const back = commitFile({ path: full, content: { bytes: old }, believed: believedNow(now), intent: now.kind === 'absent' ? 'create' : 'replace', order: { by: 'approval', namedLoss: true }, undo });
       (back.ok ? out.putBack : out.notPutBack).push(f);
-    } else if (now.kind === 'absent') out.removed.push({ file: f, undoId: old && out.removed.length < MAX_REMOVED_KEPT ? noteRemovalByOther(full, old, undo) : null });
+    } else if (now.kind === 'absent') out.removed.push({ file: f, undoId: old && out.removed.length < MAX_REMOVED_KEPT ? noteRemoval(full, old, undo) : null });
     else out.changed.push({ file: f, undoId: old ? noteChangeByOther(full, old, undo) : null });
   }
   return out;

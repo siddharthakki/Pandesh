@@ -10,7 +10,7 @@ import path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { addListItems, isItemDone, MAX_LIST_ITEMS, updateList, type Mission, type MissionStep } from '../domain/missions';
 import { getAgentDefinition } from '../domain/agents';
-import { CHECKS_ITEM_TITLE, finishChecksOf } from './finishChecks';
+import { CHECKS_ITEM_TITLE, finishChecksOf, leftUnchecked } from './finishChecks';
 
 /** Fewer items than this, and the item's own check has seen the whole thing. */
 const ITEMS_AT_LEAST = 4;
@@ -43,10 +43,9 @@ function orderOf(db: CoreDatabase, m: Pick<Mission, 'parentAttemptId' | 'objecti
 export function addClosingItem(db: CoreDatabase, m: Mission): boolean {
   if (!m.list || m.list.closing || m.list.pauseRequested || m.status !== 'running' || m.steps.length >= MAX_LIST_ITEMS) return false;
   const checks = finishChecksOf(db, m.workspaceRoot); const runsCommands = (agentId: string) => getAgentDefinition(db, agentId).tools.includes('run_checks');
-  // The person's own checks run at the end of the last item. Where that one may not run commands, an item of the coding agent does it; the list ends with it.
+  // The person's own checks run at the end of the last item. Where they did not (it may not run commands, or it only read), an item of the coding agent does it.
   const checksItem = (): boolean => {
-    const done = m.steps.filter(isItemDone); const lastRun = [...done].sort((a, b) => String(a.completedAt ?? '').localeCompare(String(b.completedAt ?? ''))).at(-1);
-    if (!checks.length || !lastRun || runsCommands(lastRun.agentId) || !done.some((s) => s.artifacts.some((a) => a.made && a.exists))) return false;
+    if (!leftUnchecked(db, m, checks)) return false;
     db.transaction(() => {
       const more = addListItems(db, m.id, [{ agentId: 'coding', title: CHECKS_ITEM_TITLE,
         brief: `Run in this folder: ${checks.map((c) => `\`${c.command}\``).join(', then ')}. Where one does not pass, find the cause in what this list made, repair it and run it again. Change nothing else.`,

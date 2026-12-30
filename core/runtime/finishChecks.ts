@@ -94,6 +94,22 @@ export function endsTheWork(db: CoreDatabase, attemptId: string): { ends: boolea
   } catch { return { ends: true, closing: false }; }
 }
 
+/**
+ * Whether the work of a list ended with a change that no run of these checks followed, by the records of all its items. Who did the last item says nothing:
+ * the one that wrote left the checks to the end, and the last one only read (review of 30 December 2026). A run that did not pass counts here; its item is open.
+ */
+export function leftUnchecked(db: CoreDatabase, m: { steps: ReadonlyArray<{ childAttemptId: string | null }> }, checks: readonly FinishCheck[]): boolean {
+  const ids = m.steps.map((s) => s.childAttemptId).filter((x): x is string => Boolean(x)); if (!checks.length || !ids.length) return false;
+  const within = `(SELECT t.id FROM attempts t JOIN attempts c ON c.requestId = t.requestId WHERE c.id IN (${ids.map(() => '?').join(',')}))`;
+  const calls = db.all<{ n: string; a: string | null; s: string; at: string }>(`SELECT toolName AS n, argsSummary AS a, status AS s, startedAt AS at FROM tool_invocations WHERE attemptId IN ${within} ORDER BY startedAt, rowid`, ids);
+  const command = (a: string | null): string => { try { return line((JSON.parse(a ?? '') as { command?: unknown }).command); } catch { return ''; } };
+  const isCheck = (c: { n: string; a: string | null }): boolean => c.n === 'run_checks' && checks.some((f) => line(f.command) === command(c.a));
+  const byCommand = db.all<{ at: string }>(`SELECT createdAt AS at FROM runtime_events WHERE eventType = 'command_changed_files' AND entityId IN ${within}`, ids).map((e) => e.at);
+  // A command is on record from its start, what it changed from its end: the call that was at work then made the change.
+  const changedAt = [...calls.filter((c) => c.s === 'succeeded' && CHANGES.test(c.n)).map((c) => c.at), ...byCommand.flatMap((at) => { const by = calls.filter((c) => c.n === 'run_checks' && c.at <= at).at(-1); return by && !isCheck(by) ? [by.at] : []; })].sort().at(-1);
+  return Boolean(changedAt) && checks.some((f) => !calls.some((c) => c.n === 'run_checks' && c.at >= changedAt! && (c.s === 'succeeded' || c.s === 'failed') && command(c.a) === line(f.command)));
+}
+
 export interface CheckRun { command: string; state: 'passed' | 'failed' | 'not_run'; text: string }
 const tail = (text: string, lines: number, chars: number): string => text.split(/\r?\n/).slice(-lines).join('\n').trim().slice(-chars);
 
@@ -130,7 +146,7 @@ export function finishCheckTool(o: { db: CoreDatabase; folder: string; ask: (car
       const no = addFinishCheck(o.db, o.folder, command);
       if (no) return say(`Not kept. ${no}`, true);
       o.changed('added');
-      return say(`Kept. ${now()} Pandesh runs it after the last change of each job here and sends the work back when it does not pass. It has not been run now.`);
+      return say(`Kept. ${now()} Pandesh runs it after the last change of each job here and sends the work back when it does not pass. That is all it takes: no note or memory entry is needed for it. It has not been run now.`);
     },
   };
 }

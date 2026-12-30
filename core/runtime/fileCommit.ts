@@ -162,8 +162,8 @@ export function noteChangeByOther(file: string, old: Buffer, undo: UndoPlace): s
   note({ path: file, before: was, after: now.sha256, undoId, how: 'app' }, undo);
   return undoId;
 }
-/** The same for a file that somebody else removed: its last version is kept, so that it can be brought back. */
-export function noteRemovalByOther(file: string, old: Buffer, undo: UndoPlace): string | null {
+/** The same for a file that is gone, by a command or into the Recycle Bin: its last version is kept, so that it can be brought back. */
+export function noteRemoval(file: string, old: Buffer, undo: UndoPlace): string | null {
   const dataDir = undoDir(undo); if (diskState(file).kind !== 'absent') return null;
   const was = createHash('sha256').update(old).digest('hex'); const before = dataDir ? saveBeforeBytes(dataDir, old, was) : null;
   const undoId = dataDir && before ? recordReceipt(dataDir, { attemptId: undo.attemptId ?? '', conversationId: undo.conversationId ?? null, kind: 'removed', to: path.resolve(file), before })?.id ?? null : null;
@@ -426,14 +426,14 @@ export function undoInWords(r: TurnUndo, lang: 'en' | 'de' = 'en'): string {
   return r.message.includes('could not go back further') ? (de ? `${name} ist eine Fassung zurückgesetzt; weiter zurück ging es nicht.` : `${name} went back one version; it could not go back further.`) : what;
 }
 
-const ASKS_UNDO = /\b(?:undo|revert|roll(?:ed|ing)?\s?back|restore|put\s+(?:\S+\s+){0,4}back|change\s+(?:\S+\s+){0,3}back|take\s+(?:it|that|this)\s+back)\b|(?<!\p{L})(?:rückgängig|zurücknehmen|zurücksetzen|zurückholen|wiederherstell\p{L}*|nimm\s.{0,40}zurück|mach\p{L}*\s.{0,40}zurück|stell\p{L}*\s.{0,40}wieder\s+her)(?!\p{L})/iu;
+const ASKS_UNDO = /\b(?:undo|revert|roll(?:ed|ing)?\s?back|restore|undelete|recover|(?:put|bring|get|give)\s+(?:\S+\s+){1,4}back|(?:want|need)\s+(?:it|that|them|both|the\s+\S+|my\s+\S+)\s+back|change\s+(?:\S+\s+){0,3}back|take\s+(?:it|that|this)\s+back)\b|(?<!\p{L})(?:rückgängig|zurücknehmen|zurücksetzen|zurückholen|wiederherstell\p{L}*|nimm\s.{0,40}zurück|(?:hol|bring|gib)\p{L}*\s.{0,40}(?:zurück|wieder)|mach\p{L}*\s.{0,40}zurück|stell\p{L}*\s.{0,40}wieder\s+her)(?!\p{L})/iu;
 export const asksToUndo = (requestText: string): boolean => ASKS_UNDO.test(requestText);
 /**
  * The model's undo. With an id: that change, when it is of this chat. Without one: the latest change of this turn; a change of an earlier
  * turn only when the person asks for an undo, and then only of the latest turn that changed something. `reached` is what an earlier call of
  * this turn already went back to: a second call without an id never goes on to the turn before that.
  */
-const BARE_UNDO = /^(?:(?:no|nein|oh|ok(?:ay)?|please|bitte|bro|sorry|hey)[\s,!.]+)*(?:(?:undo|revert|roll\s*back|reverse)(?:\s+(?:that|this|it|them|all|everything|all\s+of\s+(?:it|that|them)|the\s+last\s+(?:step|change|changes|thing)|please))*|(?:take|put)\s+(?:that|it|them|everything)\s+back|(?:mach\w*\s+)?(?:das|es|alles)\s+(?:bitte\s+)?(?:wieder\s+)?rückgängig(?:\s+machen)?|rückgängig(?:\s+machen)?)(?:\s*,?\s*please|\s+bitte)?[\s.!]*$/i;
+const BARE_UNDO = /^(?:(?:no|nein|oh|ok(?:ay)?|please|bitte|bro|sorry|hey|(?:that|this|it)\s+was\s+(?:a\s+mistake|wrong)|das\s+war\s+(?:ein\s+fehler|falsch))[\s,!.:;-]+)*(?:(?:undo|revert|roll\s*back|reverse)(?:\s+(?:that|this|it|them|all|everything|all\s+of\s+(?:it|that|them)|the\s+last\s+(?:step|change|changes|thing)|please))*|(?:take|put|bring|get)\s+(?:that|it|them|both|everything|all\s+of\s+them)\s+back|(?:hol|bring)\w*\s+(?:sie|es|das|alles)\s+(?:bitte\s+)?(?:wieder\s+)?zurück|(?:mach\w*\s+)?(?:das|es|alles)\s+(?:bitte\s+)?(?:wieder\s+)?rückgängig(?:\s+machen)?|rückgängig(?:\s+machen)?)(?:\s*,?\s*please|\s+bitte)?[\s.!]*$/i;
 /** "Undo that" with nothing named: the whole last step is meant, not one file of it. */
 export const undoesTheWholeStep = (text: string): boolean => BARE_UNDO.test(String(text ?? '').trim());
 

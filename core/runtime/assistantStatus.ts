@@ -304,9 +304,14 @@ const withoutOffers = (reply: string): string => reply.split(/(?<=[.!?])\s+|\n+/
 const PROGRAM_RUNS = /\b(?:server|program|command|script|page|site|app|it|localhost|127\.0\.0\.1)\b[^.!?\n]{0,80}\b(?:running|runs|up|live|reachable)\b|\brunning\b[^!?\n]{0,40}\b(?:localhost|127\.0\.0\.1)/i;
 const withoutRunningProgram = (reply: string): string => reply.split(/(?<=[.!?])\s+|\n+/).filter((s) => !(PROGRAM_RUNS.test(s) && !/\b(?:i(?:'ll|\s+will|'m|\s+am)|retry\w*)\b/i.test(s))).join('\n');
 
-export function auditPromises(reply: string, facts: { activeWorker: boolean; canNotify: boolean; notifyStatement: string; nothingMade?: boolean; /** A program or server that this chat started is still running. */ programRuns?: boolean }): string | null {
+/** "From now on I'll run it after every change": true once Pandesh keeps that rule and runs the check itself (finishChecks.ts). */
+const BY_THE_RULE = /\b(?:from now on|every|each|always|whenever|before)\b/i;
+const withoutKeptRule = (reply: string): string => reply.split(/(?<=[.!?])\s+|\n+/).filter((s) => !BY_THE_RULE.test(s)).join('\n');
+
+export function auditPromises(reply: string, facts: { activeWorker: boolean; canNotify: boolean; notifyStatement: string; nothingMade?: boolean; /** A program or server that this chat started is still running. */ programRuns?: boolean; /** A check before finishing was kept in this turn. */ ruleKept?: boolean }): string | null {
   if (facts.activeWorker) return null;
   if (facts.programRuns) reply = withoutRunningProgram(reply);
+  if (facts.ruleKept) reply = withoutKeptRule(reply);
   reply = withoutOffers(withoutExplanations(reply));
   const parts: string[] = [];
   const startsWork = START_NOW.test(reply);

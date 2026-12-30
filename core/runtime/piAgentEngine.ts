@@ -10555,6 +10555,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // send yourself), the reply IS that text; "I will make it work" in a drafted email is the person's words to someone
       // else, not Pandesh promising background work (master suite v2 MS-18-02). Operational turns are audited as before.
       const correction = chatTextOnlyRequest && !buildWanted ? null : auditPromises(finalReply, {
+        ruleKept: toolCallsRecorded.some((t) => t.tool === 'finish_check' && t.status === 'completed'),
         activeWorker: hasActiveWorker(db, conversationId, attemptId),
         programRuns: Boolean(conversationId) && runsNow(conversationId),
         canNotify: capability.canNotify,

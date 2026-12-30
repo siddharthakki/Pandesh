@@ -32,6 +32,15 @@ describe('many equal file actions are one call', () => {
     expect(card).toContain('rename or move 70 files'); expect(card).toContain('f69.txt');
   }, 90_000);
 
+  it('a deleted file comes back when the person says so, one or several, and never over a new one', async () => {
+    const files = { 'a.txt': 'first', 'b.txt': 'second' }; const same = () => ({ conversationId: h!.db.get<{ id: string }>('SELECT id FROM conversations ORDER BY rowid DESC LIMIT 1')!.id }); const said = { text: 'It is done.' };
+    const one = await run('Delete a.txt', [call('delete_file', { path: 'a.txt' }), said, call('undo_last_change', {})], { files, answer: 'approve' }); expect(told(one)[0]).toMatch(/Deleted a\.txt — undo available/); expect(h!.workspaceFiles()).toEqual(['b.txt']);
+    await h!.run('That was a mistake, bring it back', same()); expect(fs.readFileSync(path.join(h!.workspace, 'a.txt'), 'utf8')).toBe('first'); await h!.close();
+    await run('Delete a.txt and b.txt', [call('delete_file', { items: [{ path: 'a.txt' }, { path: 'b.txt' }] }), said, call('undo_last_change', {}), call('undo_last_change', {})], { files, answer: 'approve' }); expect(h!.workspaceFiles()).toEqual([]);
+    fs.writeFileSync(path.join(h!.workspace, 'b.txt'), 'new'); await h!.run('Bring both back', same());
+    expect(h!.workspaceFiles().sort()).toEqual(['a.txt', 'b.txt']); expect(fs.readFileSync(path.join(h!.workspace, 'b.txt'), 'utf8')).toBe('new');
+  }, 90_000);
+
   it('what cannot be done is named, the rest is done, and the call sent again does only what is open', async () => {
     const items = [{ from: 'a.txt', to: 'x/' }, { from: 'nope.txt', to: 'x/' }, { from: 'b.txt', to: 'x/' }];
     const turn = await run('Move a, nope and b into x', [call('move_file', { items }), () => { fs.writeFileSync(path.join(h!.workspace, 'nope.txt'), 'here now'); return call('move_file', { items: [...items].reverse() }); }], { files: { 'a.txt': 'a', 'b.txt': 'b' }, answer: 'approve' });

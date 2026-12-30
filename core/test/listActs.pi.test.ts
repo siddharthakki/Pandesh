@@ -174,4 +174,13 @@ describe("the person's own check before finishing", () => {
     expect(fs.readFileSync(path.join(r.folder, 'runs.log'), 'utf8')).toBe('x');
     expect(r.m.steps.map((s) => s.status === 'succeeded' || s.status === 'unverified')).toEqual([true, true, true]); expect(r.m.steps[2].title).toBe('Your checks before finishing');
   }, 180_000);
+  it('also runs when the last item could run commands but only read', async () => {
+    let set = false; const r = await run({ jobs: [{ title: 'beans', brief: "Write the word beans into 'beans.md'.", doneWhen: "'beans.md' exists" }, { agentId: 'coding', title: 'look', brief: "Read 'beans.md' and say what is in it.", doneWhen: 'the content is named' }],
+      files: { 'both.mjs': "import fs from 'node:fs'; fs.appendFileSync('runs.log', 'x'); process.exit(fs.existsSync('beans.md') ? 0 : 1);\n" }, script: (call) => {
+        if (!set) { set = true; addFinishCheck(h.db, fs.realpathSync.native(h.workspace), 'node both.mjs'); h.answer = 'approve'; }
+        if (after(call)) return { text: 'It is done.\nStill open: nothing' };
+        return /say what is in it/.test(JSON.stringify(call.messages.at(-1))) ? { tool: { name: 'read_file', args: { filePath: 'beans.md' } } } : /both\.mjs/.test(JSON.stringify(call.messages.at(-1))) ? { text: 'Pandesh runs it.\nStill open: nothing' } : { tool: { name: 'write_file', args: { filePath: 'beans.md', content: 'beans\n' } } };
+      } });
+    expect(fs.readFileSync(path.join(r.folder, 'runs.log'), 'utf8')).toBe('x'); expect(r.m.steps).toHaveLength(3); expect(r.m.steps[2].title).toBe('Your checks before finishing');
+  }, 180_000);
 });
