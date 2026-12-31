@@ -237,7 +237,7 @@ import { describeTrigger, LOOK_EVERY_MINUTES, triggerFrom } from './scheduleTrig
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
 import { frozenInternet, internetOffRefusal, internetPolicyOf, INTERNET_OFF_FACT, OFFLINE_ENVIRONMENT, onlyWorksOnline } from '../domain/internetAccess';
-import { type PermissionDecision, fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
+import { type PermissionDecision, folderAutoEscalation, UNCLEAR_COMMAND, fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
 import { PUBLIC_WEB_CATEGORY, searchWordsThatAsk } from '../domain/publicWebRead';
@@ -2937,6 +2937,7 @@ export class PiAgentEngine implements EngineAdapter {
     const trialRuns = new WeakMap<object, { mayAsk: boolean }>();
     /** Whether this answer is an item of a list, which works while nobody may be there; and whether a card of it went unanswered already. */
     const inList = (): boolean => { try { const m = missionForAttempt(db, attemptId); return Boolean(m && getMission(db, m.missionId).list); } catch { return false; } };
+    let askedForPlainer = false;
     let nobodyAnswered = false; // in this answer, or in an earlier item since which the person has not been here
     try { const at = missionForAttempt(db, attemptId); const m = at ? getMission(db, at.missionId) : null; nobodyAnswered = Boolean(m?.list && m.steps.some((s) => s.cause?.parked && s.completedAt && !personSeenSince(db, m.conversationId, s.completedAt))); } catch { /* no list */ }
     async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean; /** No card: without a permission that covers it, it is not done. */ neverAsk?: boolean; /** Only the person answers this card (a delete, a list with something no permission covers). */ mustAsk?: boolean } = {}): Promise<ToolApprovalOutcome> {
@@ -6100,6 +6101,11 @@ export class PiAgentEngine implements EngineAdapter {
                 // Fail closed: it cannot be held inside the folder, so the automatic approval does not stand. Ask the person
                 // as if the confined runner did not exist.
                 // The card says why it appears although the person turned asking off.
+                // Nobody is there: a card would hold the item up for ten minutes and leave it open. Once, the model may write it so that no card is needed.
+                if (!trial && !askedForPlainer && inList() && folderAutoEscalation({ command: String(args.command) }, targetDir) === UNCLEAR_COMMAND) {
+                  askedForPlainer = true;
+                  return { content: [{ type: 'text', text: 'Not run, and nothing was changed: what this command does is only decided while it runs (a variable, a part in brackets, a shell inside a shell), so it needs a click, and nobody is there. A command written out plainly needs none in this folder. Run the program by itself, for example "node make.mjs > out.txt", and compare or look with read_file. If only this form will do, send it once more: then it waits for the person.' }], isError: true };
+                }
                 const why = prepared.ok ? 'the permission or the files changed while Pandesh got ready' : 'Windows does not let Pandesh keep programs inside this folder (your account has no full control of it)';
                 approved = await requestToolApproval({ ...approvalSummary, cardText: `${approvalSummary.cardText}\nIt asks although you allowed this kind of work: ${why}.` }, undefined, { withoutConfinement: true, neverAsk });
               }

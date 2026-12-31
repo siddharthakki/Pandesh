@@ -18,13 +18,22 @@ export const PUBLIC_RESULT_TOOLS: ReadonlySet<string> = new Set([
 
 /** They say which programs this PC has, or work something out. Each result is looked at: one with a place on this PC or a name of its own is private. */
 export const PC_FACT_TOOLS: ReadonlySet<string> = new Set(['pc_capability_inventory', 'installed_programs', 'software_updates', 'resolve_time', 'money_calculator']);
-const LOOKED_AT = [...PC_FACT_TOOLS, 'read_skill', 'run_checks'];
+const LOOKED_AT = [...PC_FACT_TOOLS, 'read_skill', 'run_checks', 'system_query'];
 /** The whole answer to a command in a chat without a folder. Nothing ran, so nothing was seen (31 December 2026: after it, a search for public words asked). */
 export const NOTHING_WAS_RUN = 'Error: No folder is selected, so nothing can be run. The check did NOT run. Ask the user to pick a folder, or answer without claiming the command was verified.';
 const PLACE_ON_THIS_PC = /(?<![\p{L}\d])[a-z]:[\\/](?!\/)|\\\\[\p{L}\d]|%[a-z_()\d]+%|file:\/\//iu;
 /** The one exception among the PC's own names: words Windows or a shop gives to every PC. They name nobody, and with an account called "User" each search for a user guide would ask. */
 const NOBODYS_NAME = /^(?:admin(?:istrator)?|user|owner|home|desktop|laptop|pc|test|guest|default)$/i;
 const ownNames = (): string[] => { const out = [os.hostname()]; try { out.push(os.userInfo().username); } catch { /* the PC's name alone */ } return out.filter((n) => !NOBODYS_NAME.test(n)); };
+
+/** A command that only asks programs who they are: "ffmpeg -hide_banner -version", "where node && node --version", "Get-Command ffmpeg | Select-Object Name, Source". */
+const ASKS_A_PROGRAM = /^(?:(?:where(?:\.exe)?|which)(?:\s+[\w.+-]+)+|[\w.+-]+(?:\s+-hide_banner)?\s+(?:--?version|-V|-v)|Get-Command\s+[\w.+-]+(?:\s*,\s*[\w.+-]+)*(?:\s+-ErrorAction\s+\w+)?(?:\s*\|\s*Select-Object\s+(?:Name|Source|Version)(?:\s*,\s*(?:Name|Source|Version))*)?)$/i;
+const asksPrograms = (command: unknown): boolean => typeof command === 'string' && command.length <= 400 && command.trim().split(/\s*(?:&&|&|;)\s*/).every((part) => ASKS_A_PROGRAM.test(part.trim()));
+/** What a program of this PC said about itself, whole; null when the call was anything else or the record was cut. */
+function saidByAProgram(r: { toolName: string; argsJson: string | null; resultText: string | null }): string | null {
+  if ((r.toolName !== 'run_checks' && r.toolName !== 'system_query') || !r.resultText || r.resultText.length > 20_000 || r.resultText.endsWith('…')) return null;
+  try { return asksPrograms((JSON.parse(r.argsJson ?? '{}') as { command?: unknown }).command) ? r.resultText : null; } catch { return null; }
+}
 
 /** Whether a result that is not from the web says nothing about the person: read from what it says. Not in the journal = not known = private. */
 function saysNothingPrivate(r: { toolName: string; argsJson: string | null; resultText: string | null }, names: readonly string[]): boolean {
@@ -46,7 +55,9 @@ export function publicWebFacts(db: CoreDatabase, input: { conversationId: string
     const attached = input.conversationId
       ? db.get<{ n: number }>('SELECT COUNT(*) AS n FROM message_attachments ma JOIN conversation_messages m ON m.id = ma.messageId WHERE m.conversationId = ?', [input.conversationId])?.n ?? 0
       : 0;
-    return { personText: personText(db, input), privateSeen: attached > 0 || used.some((r) => !PUBLIC_RESULT_TOOLS.has(r.toolName) && !saysNothingPrivate(r, names)), publicText: publicText(db, input), ownNames: names };
+    const notPublic = used.filter((r) => !PUBLIC_RESULT_TOOLS.has(r.toolName) && !saysNothingPrivate(r, names));
+    const held = notPublic.map(saidByAProgram);
+    return { personText: personText(db, input), privateSeen: attached > 0 || held.includes(null), publicText: publicText(db, input), ownNames: names, ...(held.some(Boolean) ? { heldText: held.filter(Boolean).join('\n') } : {}) };
   } catch { return unknown; }
 }
 

@@ -15,6 +15,10 @@ describe('files of the same size in a listing', () => {
     const note = sameSizeNote(dir, put({ 'tea.png': 'aaaa', 'tea (1).png': 'aaaa', 'cup.png': 'bbbbb', 'cup2.png': 'ccccc', 'pot.png': 'dddddd' }))!;
     expect(note).toContain('Identical: tea.png = tea (1).png.'); expect(note).toContain('DIFFERENT content, so not copies: cup.png, cup2.png.'); expect(note).not.toContain('pot.png');
   });
+  it('finds a copy in a folder below', () => {
+    fs.mkdirSync(path.join(dir, 'old')); const items = put({ 'tea.png': 'aaaa', 'cup.png': 'bbbbb' }); fs.writeFileSync(path.join(dir, 'old', 'tea copy.png'), 'aaaa'); fs.writeFileSync(path.join(dir, 'old', 'other.png'), 'zzzzz');
+    const note = sameSizeNote(dir, items)!; expect(note).toContain(`Identical: tea.png = ${path.join('old', 'tea copy.png')}.`); expect(note).toContain(`not copies: cup.png, ${path.join('old', 'other.png')}.`);
+  });
   it('is silent without such files, for empty ones, for one that is gone, and in a synced folder', () => {
     expect(sameSizeNote(dir, put({ 'a.txt': 'a', 'b.txt': 'bb', 'c.txt': '', 'd.txt': '' }))).toBeNull();
     expect(sameSizeNote(dir, [{ name: 'gone1', size: 3 }, { name: 'gone2', size: 3 }])).toBeNull();

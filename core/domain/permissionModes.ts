@@ -921,6 +921,9 @@ export function commandIdentityUnclear(command: string): boolean {
   return false;
 }
 
+/** The reason that can go away when the same thing is written plainly. */
+export const UNCLEAR_COMMAND = 'which command runs is only decided when it runs: this asks, even in an Auto folder';
+
 /**
  * What an Auto folder still asks about (owner rule: installs, network, sending, money, cloud always ask; deletes are permanent here).
  * Exception (B-17): a package install that lands inside the folder's own environment is covered; where is the folder the command runs in.
@@ -936,7 +939,7 @@ export function folderAutoEscalation(args: Record<string, unknown>, where?: stri
   // PowerShell that only reads and counts is judged by what stands in it; every other PowerShell stays a wrapper whose content is unclear.
   const opened = confined ? { command: rawCommand, settled: rawCommand } : openedPowershell(rawCommand);
   const command = withoutLocalInstalls(opened.command, where);
-  if (!confined && commandIdentityUnclear(opened.settled)) return 'which command runs is only decided when it runs: this asks, even in an Auto folder';
+  if (!confined && commandIdentityUnclear(opened.settled)) return UNCLEAR_COMMAND;
   if (/\b(?:git\s+(?:push|remote|fetch|pull|clone)|npm\s+(?:publish|install|i|ci|uninstall|add)|pnpm\s+(?:add|install|i)|yarn\s+(?:add|install)|pip3?\s+install|uv\s+(?:add|pip)|winget|choco|curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|ssh|scp|shutdown|restart-computer|stop-computer|reg\s+(?:add|delete|import)|set-itemproperty|new-itemproperty|schtasks|sc\s+(?:create|delete|config))\b/i.test(command) || verbInCommandPosition(command, FORMAT_VERB)) {
     return 'installs, network and system commands always ask, even in an Auto folder';
   }

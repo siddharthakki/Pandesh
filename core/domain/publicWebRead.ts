@@ -30,6 +30,11 @@ export interface PublicWebFacts {
   personText: string;
   /** This chat has seen something private (default deny: only known public tools do not count). */
   privateSeen: boolean;
+  /**
+   * What this PC's programs said about themselves in this chat (a version, a place): private, but known word for word. So a search may go out unless
+   * it holds one of those words, or one that could stand for them (a number, a long string). For an address it counts like anything private.
+   */
+  heldText?: string;
   /** What public pages and searches of this chat said. */
   publicText?: string;
   /** Names of this PC and its account: they go out without a card only where the person wrote them, in this message or an earlier one of this chat. */
@@ -139,6 +144,11 @@ export function publicWebVerdict(toolName: string, args: Record<string, unknown>
   if (added) return no(`"${added}" is a private subject you did not mention in this chat`);
   if (facts.ownNames?.some((n) => holdsName(text, n) && !holdsName(facts.personText, n))) return no('it holds the name of this PC or its account');
   if (facts.privateSeen && (detail === 'a public web search' ? searchWordsThatAsk(text, facts.personText, facts.publicText) : wordsNotThePersons(text, facts.personText)).length) return no('this chat has seen private information, and the text that would go out is not only your own words');
+  if (facts.heldText) {
+    const held = new Set(words(facts.heldText));
+    const out = detail === 'a public web search' ? searchWordsThatAsk(text, facts.personText, facts.publicText).filter((w) => held.has(w) || /\p{N}/u.test(w) || w.length > 24) : wordsNotThePersons(text, facts.personText);
+    if (out.length) return no('the text that would go out holds something this PC said, or an address that is not only your own words');
+  }
   return { covered: true, detail };
 }
 
@@ -152,6 +162,6 @@ export function webStepsNeedPerson(toolName: string, args: Record<string, unknow
     const action = String(s?.action ?? '').toLowerCase();
     if (action === 'download') return true;
     const out = action === 'type' ? String(s?.text ?? '') : action === 'navigate' ? decoded(String(s?.url ?? '')) : '';
-    return Boolean(out) && facts.privateSeen && !onlyPersonsWords(out, facts.personText);
+    return Boolean(out) && (facts.privateSeen || Boolean(facts.heldText)) && !onlyPersonsWords(out, facts.personText);
   });
 }
