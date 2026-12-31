@@ -27,6 +27,14 @@ describe('a file in another language than the request', () => {
     expect(l.other('D:\\n\\01.md', DE)).toMatch(/asked in English, and this text is in German/); expect(l.other('D:\\n\\02.md', DE)).toMatch(/NOT WRITTEN/); // four files in one step
     expect(l.other('D:\\n\\01.md', EN)).toBeNull(); expect(l.other('D:\\n\\02.md', DE)).toBeNull(); expect(l.other('D:\\n\\03.md', DE)).toBeNull();
   });
+  it('a file that is there keeps its language, unless another was asked for or it is meant', () => {
+    const angry = 'Mr Brandt,\n\nthis is a JOKE. The radiator in the bathroom has been dead since 3 December and I told you TWICE, on the 4th and on the 11th. It is 14 degrees in there. You never answer. If nobody comes by 10 January I will cut the rent and get a lawyer. Do your job for once.';
+    const german = 'Sehr geehrter Herr Brandt,\n\ndie Heizung im Badezimmer ist seit dem 3. Dezember ausgefallen, ich habe dies bereits am 4. und am 11. Dezember gemeldet. Im Raum werden derzeit nur 14 Grad erreicht. Bitte teilen Sie mir mit, wann ein Handwerker kommen kann.';
+    const nicer = 'that letter to the landlord sounds way too angry. make it nicer'; const l = new FileLanguage(nicer, () => [angry]);
+    expect(l.changed('letter.txt', angry, german)).toMatch(/this file is in English, and the new text is in German/); expect(l.changed('letter.txt', angry, german)).toBeNull();
+    expect(new FileLanguage(nicer, () => []).changed('letter.txt', angry, EN)).toBeNull(); expect(new FileLanguage('mach ihn freundlicher', () => []).changed('brief.txt', german, EN)).toMatch(/is in German/);
+    for (const [ask, file, before] of [['make it nicer and in German', 'letter.txt', angry], ['translate it', 'letter.txt', angry], [nicer, 'letter.html', angry], [nicer, 'letter.txt', '']]) expect(new FileLanguage(ask!, () => []).changed(file!, before!, german)).toBeNull();
+  });
   it('is silent where the other language may be right', () => {
     expect(new FileLanguage(ASK, () => [DE, DE, EN]).other('a.md', DE)).toBeNull();
     for (const ask of ['Translate the text of this into my language and save it as a file', 'Write a reply to the mail in the file and save it to the folder', 'Write a note in German for the neighbours, it is about the party']) expect(new FileLanguage(ask, () => []).other('a.md', DE)).toBeNull();

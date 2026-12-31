@@ -22,6 +22,13 @@ describe('odd words in a German text', () => {
   });
   it('words of the person, short forms and numbers are no question', () => {
     expect(oddWords(['Knobbels', 'GKV', 'x1', 'sunkt', 'sunkt', 'ab'], 'Unser Igel heißt Knobbels')).toEqual(['sunkt']);
+    expect(oddWords(['Cern', 'Dorn'], '[nachbar.txt (lines 1-1 of 1)]:\n1: Reihenfolge: Aster, Bolt, Cern, Dorn')).toEqual([]);
+  });
+  it('a word of command in the call of a tool is no word of the text', () => {
+    const call = { output: 'Brief.docx', title: 'paragraph und mehr', blocks: [{ type: 'paragraph', text: 'Das ist financially kein paragraph.' }, { type: 'heading', text: 'Heizung' }], operations: [{ op: 'add_paragraph', text: 'Gruß' }, { op: 'ADD_PARAGRAPH', text: 'Ende' }], anything: 'add_paragraph' };
+    const right: Array<[string, string]> = [['paragraph', 'Paragraph'], ['add_paragraph', 'hinzufügen_Absatz'], ['ADD_PARAGRAPH', 'Absatz'], ['financially', 'finanziell'], ['heading', 'Überschrift']];
+    expect(mapTexts(call, (t) => putRight(t, right))).toEqual({ ...call, title: 'Paragraph und mehr', blocks: [{ type: 'paragraph', text: 'Das ist finanziell kein Paragraph.' }, call.blocks[1]] });
+    expect(textsIn('create_office_document', call).join(' ')).not.toMatch(/add_paragraph|heading/i);
   });
   it('the question gives each word with its sentence', () => { expect(oddWordsPrompt(text, ['sunkt'])).toContain('- sunkt: Die Temperaturnivah sunkt langsam, sagt Kunigunde.'); });
   it('of the answer only pairs that were asked for and are plain words count', () => {

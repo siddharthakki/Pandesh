@@ -2,6 +2,7 @@
  * A file in another language than the request. "Read each of the 74 documents and write a note for it", asked in English: one of the documents was
  * German, and all the notes came out in German (packaged app, 27 Dec 2026). The text goes back once before it is written; when the model
  * writes the same file in the same language again, it means it, and nothing is said any more in this turn.
+ * A file that is there keeps its language: "make the letter nicer" had turned an English letter into a German one (31 December 2026).
  */
 type Language = 'German' | 'English';
 const DE = /(?<!\p{L})(?:der|die|das|den|dem|des|ein|eine|einen|einem|einer|eines|und|oder|ist|sind|war|mit|von|vom|für|auf|im|zu|zum|zur|nicht|als|auch|wird|werden|wurde|bei|nach|über|aus|sich|kein|keine|noch|aber|wenn|dass|sie|ich|wir)(?!\p{L})/giu;
@@ -31,6 +32,16 @@ export class FileLanguage {
   private meant = false;
   /** The languages the turn read, one for each text. */
   constructor(private readonly request: string, private readonly read: () => string[]) {}
+
+  /** The same for a file that is there and gets a new text: its own language counts, not the one of the request. */
+  changed(file: string, before: string, content: string): string | null {
+    if (this.meant || this.returned.size >= 12 || !/\.(?:md|txt)$/i.test(file) || LANGUAGE_NAMED.test(this.request)) return null;
+    const was = proseLanguage(before); const is = proseLanguage(content);
+    if (!was || !is || was === is) return null;
+    const key = file.toLowerCase(); if (this.returned.has(key)) { this.meant = true; return null; }
+    this.returned.add(key);
+    return `NOT WRITTEN yet: this file is in ${was}, and the new text is in ${is}. Nobody asked for another language, so write it in ${was}. Only if it is meant to be in ${is}, call write_file again with the same text.`;
+  }
 
   /** What to tell the model instead of writing the file, or null. */
   other(file: string, content: string): string | null {

@@ -1,6 +1,7 @@
 /** One look, one message, at most two rounds (turnEndGate.ts). */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { bansOf, findings, gateMessage, runCompletionGate, type TurnNow } from '../runtime/turnEndGate';
 import { LOOKUP_ONLY_TOOL } from '../runtime/replyReading';
@@ -159,6 +160,12 @@ describe('the facts', () => {
   it('files come from the calls and the disk, never from the reply', () => {
     expect(filesWritten([wrote('a.md'), { ...wrote('b.md'), status: 'failed' }], 'C:/w').map((f) => path.basename(f))).toEqual(['a.md']);
     expect(claimedButMissing('I created `nowhere-at-all.md` for you.', [], process.cwd())).toEqual(['nowhere-at-all.md']);
+    const box = fs.mkdtempSync(path.join(os.tmpdir(), 'claimed-')); // a name with spaces (31 December 2026)
+    try {
+      fs.writeFileSync(path.join(box, 'mail to choir - friendly.md'), 'x');
+      expect(claimedButMissing('I created the file mail to choir - friendly.md for you.', [], box)).toEqual([]);
+      expect(claimedButMissing('I created `friendly.md` for you.', [], box)).toEqual(['friendly.md']);
+    } finally { fs.rmSync(box, { recursive: true, force: true }); }
   });
   // Before the gate this turn had four messages for the one fact that nothing was written, and the first of them ordered notes.txt.
   it.each(['Create plan.md with three lines about bees', 'Compare all the files in this folder and write summary.md', 'Leg eine Datei plan.md mit drei Zeilen über Bienen an'])('a model that only says "Done" is asked once: %s', async (ask) => {

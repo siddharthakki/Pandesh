@@ -63,7 +63,9 @@ export function readPairs(answer: string, words: readonly string[]): Array<[stri
 
 /** Tools that write a text for people. The words in it are looked at before it is written, and before a card shows it. */
 export const WRITES_TEXT = /^(?:create_office_document|export_document_pdf|office_app_edit|gmail_create_draft|gmail_send|create_note|write_file)$/;
-const NO_TEXT = /(?:path|file|output|folder|^to$|^cc$|^bcc$|^id$|url|template|format|style|formula)/i;
+const NO_TEXT = /(?:path|file|output|folder|^to$|^cc$|^bcc$|^id$|url|template|format|style|formula|^type$|^op$|^kind$|^app$|^action$|^mode$|^align$|^color$|^font$|^sheet$|^cell$|^range$)/i;
+/** A word of command, whatever its name in the call: "paragraph" had become "Paragraph" and "add_paragraph" "hinzufügen_Absatz", so no German letter got into Word (31 December 2026). */
+const COMMAND = /^[a-z]+(?:_[a-z]+)+$/i;
 
 /** Every text inside the arguments of a tool, or [] where it is no text for people (code, a page, a table of data). */
 export function textsIn(tool: string, args: unknown): string[] {
@@ -73,7 +75,7 @@ export function textsIn(tool: string, args: unknown): string[] {
   const out: string[] = []; mapTexts(args, (t) => { out.push(t); return t; }); return out;
 }
 export function mapTexts<T>(value: T, change: (text: string) => string, key = ''): T {
-  if (typeof value === 'string') return (NO_TEXT.test(key) ? value : change(value)) as T;
+  if (typeof value === 'string') return (NO_TEXT.test(key) || COMMAND.test(value) ? value : change(value)) as T;
   if (Array.isArray(value)) return value.map((v) => mapTexts(v, change, key)) as T;
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, mapTexts(v, change, k)])) as T;
   return value;
