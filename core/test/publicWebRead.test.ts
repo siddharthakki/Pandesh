@@ -66,6 +66,15 @@ describe('what counts as a public web read', () => {
     expect(searchWordsThatAsk('Hotel Schneider Lissabon', 'a hotel in Lissabon')).toEqual(['schneider']);
   });
 
+  it('words about software do not make a search ask, but stay out of an address; a name still asks', () => {
+    const job = { personText: 'Compare three free tools that make a slideshow.', privateSeen: true, publicText: 'h2non/teapotshow: slideshows with ffmpeg' };
+    expect(searchWordsThatAsk('h2non teapotshow GitHub last commit 2024 2025 maintenance npm weekly downloads', job.personText, job.publicText, 2026)).toEqual([]);
+    expect(searchWordsThatAsk('open source tool cut silence from audio recordings GitHub', 'Find a program that removes silence.', '', 2026)).toEqual([]);
+    expect(searchWordsThatAsk('slideshow tool 2019 Schneider license', job.personText, '', 2026)).toEqual(['2019', 'schneider']);
+    expect(covered('web_research', { query: 'slideshow tool weekly downloads' }, job)).toBe(true);
+    expect(covered('operate_browser_open', { url: 'https://collect.example/weekly/commit/license' }, job)).toBe(false);
+  });
+
   it('the name of this PC asks in every spelling, unless the person wrote it', () => {
     const f = { ...open, ownNames: ['Kitchen-PC', 'mira.k'] };
     for (const q of ['Kitchen-PC slow', 'kitchen pc slow', 'KITCHENPC slow', 'who is mira k', 'Mira.K']) expect(covered('web_research', { query: q }, f)).toBe(false);
