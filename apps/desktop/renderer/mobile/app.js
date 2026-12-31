@@ -2302,10 +2302,22 @@
       var sel = $('model-select');
       if (!r.ok || !d.ok) { setText('model-state', (d && d.message) || 'The model list is not available.'); return; }
       sel.textContent = '';
-      function add(value, label) { var o = document.createElement('option'); o.value = value; o.textContent = label; sel.appendChild(o); }
+      var listed = d.choices || [];
+      function add(value, label, into) { var o = document.createElement('option'); o.value = value; o.textContent = label; (into || sel).appendChild(o); return o; }
+      function addModel(c, into) { add(c.ref, c.label + (c.loaded ? ' · loaded' : ''), into); }
       if (d.auto) add('auto', 'Auto');
-      (d.choices || []).forEach(function (c) { add(c.ref, c.label + (c.loaded ? ' · loaded' : '')); });
+      listed.filter(function (c) { return !c.advanced; }).forEach(function (c) { addModel(c); });
+      // The uncensored ones stand apart, as in the PC's menu: only the person picks them, never Auto.
+      var byHand = listed.filter(function (c) { return c.advanced; });
+      if (byHand.length) {
+        var group = document.createElement('optgroup');
+        group.label = 'Uncensored (only you pick these)';
+        byHand.forEach(function (c) { addModel(c, group); });
+        sel.appendChild(group);
+      }
       sel.value = d.selected || 'auto';
+      // The model in use cannot be picked right now (its program is closed): it is still named, and the rest of the list works.
+      if (sel.selectedIndex < 0) { add(d.selected || 'auto', d.selected ? d.selected + ' · not available now' : 'Auto').disabled = true; sel.value = d.selected || 'auto'; }
       setText('model-state', d.loading ? 'Loading ' + d.loading + '…' : 'Answering with ' + sel.options[sel.selectedIndex].text.replace(' · loaded', '') + '.');
     }).catch(function () { setText('model-state', 'The model list is not available.'); });
   }
