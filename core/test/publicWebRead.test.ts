@@ -88,6 +88,11 @@ describe('what counts as a public web read', () => {
     expect(covered('web_research', { query: '0x464e slideshow-video npm last release' }, f)).toBe(true); expect(covered('web_research', { query: '0x464e slideshow-video lighthouse' }, f)).toBe(false);
     expect(covered('browser_open_site', { url: 'https://tools.example.com/0x464e' }, f)).toBe(false); expect(covered('web_research', { query: '0x464e slideshow mira' }, { ...f, privateSeen: false })).toBe(false);
   });
+  it('an everyday word that only begins like a private subject does not ask', () => {
+    const asked = (query: string) => publicWebVerdict('web_research', { query }, { personText: 'is it worth it', privateSeen: false, ownNames: [] }).covered;
+    for (const q of ['Balkonkraftwerk lohnt sich 2026', 'wann lohnen sich LED Lampen', 'vegetarische Gerichte schnell', 'disable windows startup sound', 'courtyard hotels Vienna', 'Hamster artgerecht gehalten']) expect(asked(q), q).toBe(true);
+    for (const q of ['Lohn Abrechnung Beispiel', 'Gehalt Pfleger 2026', 'Gericht Termin verschieben', 'disabled parking permit', 'court date']) expect(asked(q), q).toBe(false);
+  });
   it('a private subject the person did not mention asks, also when nothing private was read', () => {
     expect(covered('web_research', { query: 'diabetes friendly restaurants Berlin' })).toBe(false);
     expect(covered('web_research', { query: 'diabetes friendly restaurants Berlin' }, { personText: 'I have diabetes, where can I eat in Berlin?', privateSeen: false })).toBe(true);

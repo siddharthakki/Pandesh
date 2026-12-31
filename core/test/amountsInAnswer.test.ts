@@ -28,6 +28,8 @@ describe('amounts in an answer that nobody read, told or calculated', () => {
   });
   it('is silent where the tools returned no amounts, and about code', () => {
     expect(amountsWithoutSource('A good bike costs 899 €.', { tools: 'opened the page', other: '' })).toEqual([]);
+    // A cell behind a comma: "Jun,57.40" (31 December 2026).
+    expect(amountsWithoutSource('June was 57.40 EUR, June would be 58.40 EUR.', { tools: 'month,amount EUR\nMay,19.99\nJun,57.40\nfrom 1 July 24.99 EUR a month instead of 19.99 EUR', other: '' })).toEqual(['58.40 EUR']);
     expect(missing('```\nprice = 55.55 €\n```')).toEqual([]);
   });
   it('knows several of the amounts together, what is left of the person\'s own money, and a rise by the percentage in the question', () => {

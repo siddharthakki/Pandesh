@@ -15,6 +15,32 @@ const now = (over: Partial<TurnNow> = {}): TurnNow => ({
   settledOtherwise: false, cannot: null, running: false, cutOff: false, planOpen: [], claimsWithoutTool: false, theOne: null, openFolder: null, evidence: [], deliverables: null, heldWrite: false, steps: [], plan: [], leftovers: [], copied: [], lost: null, tasks: [], claimedFiles: [], pages: [], ...over,
 });
 const missing = { expected: ['plan.md'], missing: ['plan.md'], present: [] };
+describe('it looks for a reason before it supposes one', () => {
+  let h: PiHarness | undefined; afterEach(async () => { await h?.close(); h = undefined; });
+  const why = { requestText: 'why was feb so bad', kind: 'answer' as const, actionWanted: false, makes: false, papersRead: true, reply: 'It was usage, not price. Likely culprits: a cold month, or guests.' };
+  const ids = (over: Partial<TurnNow>) => findings(now({ ...why, ...over })).map((f) => f.id);
+  it('sends it to the papers once, and only where there are some', () => {
+    expect(ids({})).toEqual(['supposed']); expect(findings(now(why))[0].say).toContain('Likely culprits');
+    expect(ids({ papersRead: false })).toEqual([]); expect(ids({ papersRead: false, requestText: 'why is my power bill so high in feb' })).toEqual(['supposed']);
+    expect(ids({ calls: [{ tool: 'search_content', args: { query: 'feb' }, status: 'completed', result: {} }] as unknown as Call[] })).toEqual([]);
+    const three = ['a.csv', 'b.txt', 'c.txt'].map((filePath) => ({ tool: 'read_file', args: { filePath }, status: 'completed', result: {} })) as unknown as Call[];
+    expect(ids({ calls: three })).toEqual([]); expect(findings(now({ ...why, calls: three, unseen: ['doctor.txt: 4 June twisted my knee'] }))[0].say).toContain('- doctor.txt: 4 June twisted my knee');
+    expect(ids({ didWork: true })).toEqual([]); expect(ids({ offers: () => false })).toEqual([]); expect(ids({ reply: 'Your notes say it: the heater ran all month.' })).toEqual([]);
+  });
+  it('the note beside the bill is found and becomes the answer', async () => {
+    let n = 0;
+    h = await createPiHarness({ files: { 'power.csv': 'month,kWh\nJan,410\nFeb,655\n', 'notes.txt': 'feb: electric heater in the bathroom, the radiator was broken\n' }, script: () => {
+      n += 1;
+      if (n === 1) return { tool: { name: 'read_file', args: { filePath: 'power.csv' } } };
+      if (n === 2) return { text: 'February took 655 kWh, 245 more than January. That is probably down to a cold month.' };
+      if (n === 3) return { tool: { name: 'search_content', args: { query: 'feb' } } };
+      return { text: 'February took 655 kWh because the electric heater ran in the bathroom: your notes.txt says the radiator was broken.' };
+    } });
+    const t = await h.run('why is feb so high in my power list');
+    expect(t.reply).toContain('electric heater'); expect(t.reply).not.toContain('probably');
+    expect(t.events.filter((e) => e.eventType === 'completion_gate_round')).toHaveLength(1);
+  }, 90_000);
+});
 describe('it looks before it asks', () => {
   const ask = { requestText: 'which of the 2 offers is cheaper over 2 years?', kind: 'answer' as const, actionWanted: false, makes: false };
   const reasons = (over: Partial<TurnNow>) => findings(now({ ...ask, ...over })).map((f) => f.reason);
