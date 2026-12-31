@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { percentNote, percentRepairPrompt, percentsBetter, wrongPercents } from '../runtime/percentCheck';
+import { paybackNote, wrongPaybacks } from '../runtime/paybackCheck';
 import { figuresFromMemory, lookedAround, supposedIn } from '../runtime/supposed';
 
 describe('a percentage is worked out from the figures beside it', () => {
@@ -23,6 +24,18 @@ describe('a percentage is worked out from the figures beside it', () => {
     for (const bad of [dryer, good.replace('600', '700'), good.replace(' A new one costs 600 EUR.', ''), dryer.replace('75%', '40%')]) expect(percentsBetter(dryer, bad, wrong, wrongPercents(bad)), bad).toBe(false);
   });
   it('a very long text takes no time', () => { const from = Date.now(); for (const s of ['1 '.repeat(40_000), '5% '.repeat(30_000), 'x'.repeat(200_000), 'cut '.repeat(40_000)]) wrongPercents(s); expect(Date.now() - from).toBeLessThan(3_000); });
+});
+
+describe('the time until something has paid for itself', () => {
+  const led = 'The LED saves about **55.8 kWh/year ≈ €20.83/year**.\nIf the LED costs, say, €2 more, it pays for itself in about **12 days** of that usage.';
+  it('is the price divided by the saving', () => {
+    const [w] = wrongPaybacks(led); expect(w.right).toBe('35 days'); expect(paybackNote([w])).toBe('**Checked by Pandesh — payback:** 2 at a saving of 20.83 a year is 35 days, not 12 days.');
+    expect(wrongPaybacks(led.replace('12 days', '5 weeks'))).toEqual([]); expect(wrongPaybacks('It saves 80 €/year, so a 500 € fridge pays for itself in ~6 years.')).toEqual([]);
+    expect(wrongPaybacks('Er spart 90 € im Jahr. Bei 600 € Aufpreis rechnet sich das nach 3–5 Jahren.')[0].right).toBe('6.7 years');
+  });
+  it('is silent without both figures', () => {
+    for (const a of ['A heat pump pays for itself in 10 years.', 'It costs 500 €, and pays for itself in 6 years.', 'It saves 80 € a year.', 'You pay back 266 € a month for 4 years.']) expect(wrongPaybacks(a), a).toEqual([]);
+  });
 });
 
 describe('a reason is looked for before one is supposed', () => {

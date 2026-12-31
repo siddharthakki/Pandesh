@@ -87,6 +87,8 @@ import { folderGlanceFact, namesThatFit, sameNameElsewhere, spokenOf } from './f
 import { feetInchesFact } from '../shared/feetInches';
 import { lastingWishOf, mayHoldLater } from './lastingWish';
 import { asksForAVersion, kindToSort, kindFact, VERSION_FACT } from './rightVersion';
+import { unseenLines } from './unseenLines';
+import { paybackNote, paybackRepairPrompt, wrongPaybacks } from './paybackCheck';
 import { percentNote, percentRepairPrompt, percentsBetter, wrongPercents } from './percentCheck';
 import { amountsNote, amountsRepairPrompt, amountsWithoutSource, betterAnswer, saidInGerman } from './amountsInAnswer';
 import { factorNote, factorRepairPrompt, wrongFactor } from './scaleFactor';
@@ -10199,6 +10201,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         theOne: local && requestKind === 'action' && !didRealWork() ? onlyOneThatFits(local, requestText, finalReply) : null,
         openFolder: local && requestKind === 'action' && !didRealWork() && asksWhichFolder(finalReply) ? path.basename(local) : null,
         before: wholeChat.filter((m, i) => i < wholeChat.length - 1 || m.role === 'assistant').map((m) => m.content).join('\n'),
+        unseen: () => (local ? unseenLines(local, requestText, finalReply, `${turnState}\n${toolCallsRecorded.map((t) => extractToolResultText(t.result)).join('\n')}`) : []),
         papersRead: Boolean(local) && (papersReadBefore || toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|document_ocr)$/.test(t.tool))),
         evidence, deliverables: ledger && writes ? { ...ledger, missing: [] } : ledger,
         heldWrite: Boolean(local) && writeHeldAt >= 0 && !toolCallsRecorded.slice(writeHeldAt).some((t) => t.tool === 'write_file' && t.status === 'completed'),
@@ -11029,6 +11032,14 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'percent_corrected', { before: percents.length, after: after.length, taken }, actor);
         if (taken) { finalReply = rewritten; percents = after; }
       } catch { /* the answer stands and the plain case is named */ }
+      let paybacks = wrongPaybacks(finalReply);
+      if (paybacks.length) try {
+        const rewritten = (await askAside('You are Pandesh, a precise local assistant. You put a time in an answer of yours right.', paybackRepairPrompt(finalReply, paybacks), 90_000)).trim().replace(/^<<<\s*|\s*>>>$/g, '');
+        const after = wrongPaybacks(rewritten); const taken = !isTruncationArtifact(rewritten) && after.length < paybacks.length && rewritten.length > finalReply.length * 0.8 && rewritten.length < finalReply.length * 1.25 && !wrongPercents(rewritten, told).length;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'payback_corrected', { before: paybacks.length, after: after.length, taken }, actor);
+        if (taken) { finalReply = rewritten; paybacks = after; }
+      } catch { /* the answer stands and the plain case is named */ }
+      const paybackLine = paybackNote(paybacks); if (paybackLine) coreNotes.push(paybackLine);
       const percentLine = percents.length ? percentNote(wrongPercents(finalReply, `${told}\n${texts(true)}`), saidInGerman(finalReply)) : null; if (percentLine) coreNotes.push(percentLine);
     }
     // Amounts after reading mail, files or statements: one that stands in nothing read, told or calculated is named (web research has its own check).

@@ -21,7 +21,7 @@ import { hardToReadIn } from './pageContrast';
 import type { PlanItem } from './turnPlan';
 import { askedToProceed, asksForApprovalInWords, endsOnAnnouncingColon, extractToolResultText, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAsksUser, replyDeclinesOrWaits, stoppedWithOpenSteps } from './replyReading';
 import type { SheetGap } from './sheetRecalc';
-import { figuresFromMemory, lookedAround, lookForIt, LOOK_THEM_UP, supposedIn } from './supposed';
+import { figuresFromMemory, lookedAround, lookForIt, LOOK_THEM_UP, readThese, supposedIn } from './supposed';
 import { ALL_RIGHT, trialFinding, type Trial } from './trialRun';
 import { succeeded, type Call } from './turnFacts';
 import { isConsequentialTool } from './turnOutcome';
@@ -64,6 +64,8 @@ export interface TurnNow {
   openFolder: string | null;
   /** The talk is about papers of the person: one of theirs was read in this chat, and a folder is open. */
   papersRead?: boolean;
+  /** Lines of the open folder about what was asked, which the turn never saw (unseenLines.ts). Looked for only when it matters. */
+  unseen?: () => string[];
   /** What was said in this chat before this message. */
   before?: string;
   evidence: readonly Evidence[];
@@ -175,9 +177,12 @@ export const CHECKS: readonly Check[] = [
     // "Why was February so bad?": cold weather, guests or appliances, and a note in the same folder said what it was (31 December 2026).
     id: 'supposed', acts: false, givesWayTo: ['cut_off', 'evidence_unread', 'not_done'],
     look: (t) => {
-      if (t.settledOtherwise || t.didWork || t.kind !== 'answer' || !(t.papersRead || KNOWN_THING.test(t.requestText)) || !t.offers('search_content') || lookedAround(t.calls)) return null;
+      if (t.settledOtherwise || t.didWork || t.kind !== 'answer' || !(t.papersRead || KNOWN_THING.test(t.requestText))) return null;
       const sentence = supposedIn(t.requestText, t.reply);
-      return sentence ? { say: lookForIt(sentence), key: 'supposed' } : null;
+      if (!sentence) return null;
+      const lines = t.unseen?.() ?? [];
+      if (lines.length) return { say: readThese(sentence, lines), key: 'supposed', facts: [`${lines.length} lines`] };
+      return t.offers('search_content') && !lookedAround(t.calls) ? { say: lookForIt(sentence), key: 'supposed' } : null;
     },
   },
   {
