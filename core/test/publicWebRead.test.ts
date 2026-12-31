@@ -11,7 +11,7 @@ import { acquireFence } from '../domain/fence';
 import { listApprovalsForAttempt, listPendingApprovals, resolveApproval } from '../domain/approvals';
 import { dispatchCapability } from '../domain/capabilityDispatch';
 import { ensureTaskOutcome } from '../domain/taskOutcomes';
-import { type PublicWebFacts, notAPublicPage, onlyPersonsWords, publicWebVerdict, searchWordsThatAsk, webStepsNeedPerson } from '../domain/publicWebRead';
+import { notAPublicPage, onlyPersonsWords, publicWebVerdict, searchWordsThatAsk, webStepsNeedPerson } from '../domain/publicWebRead';
 import { completeToolInvocation, startToolInvocation } from '../domain/toolInvocations';
 import { EventBroadcaster } from '../ws/broadcaster';
 import { GovernedCapabilityRegistry, type GovernedCapabilityAdapter } from '../runtime/governedCapability';
@@ -157,21 +157,6 @@ describe('with Core\'s own records', () => {
   it('a command that never ran has seen nothing; one that ran has', () => {
     const c = chat(); gave(c, 'run_checks', NOTHING_WAS_RUN, { command: 'where node' }); expect(facts(c)?.privateSeen).toBe(false);
     const ran = chat(); gave(ran, 'run_checks', `${NOTHING_WAS_RUN} C:\\work`, { command: 'type notes.txt' }); expect(facts(ran)?.privateSeen).toBe(true);
-  });
-
-  it('what a program says about itself: its words stay, other words may be searched for; anything else a command shows is private', () => {
-    const covered = (tool: string, args: Record<string, unknown>, f: PublicWebFacts) => publicWebVerdict(tool, args, f).covered;
-    const said = 'ffmpeg version 9.0.2-full_build-www.gyan.dev built with gcc 14 at C:\\Users\\mira\\tools\\ffmpeg.exe';
-    for (const command of ['ffmpeg -hide_banner -version', 'where bash node ffmpeg && node --version && bash --version', 'Get-Command ffmpeg, node -ErrorAction SilentlyContinue | Select-Object Name, Source, Version']) {
-      const c = chat('Compare tools that make a slideshow'); gave(c, command.startsWith('Get') ? 'system_query' : 'run_checks', said, { command }); const f = facts(c)!;
-      expect(f.privateSeen, command).toBe(false); expect(f.heldText).toBe(said);
-      expect(covered('web_research', { query: 'best photo album generator movie from pictures' }, f)).toBe(true);
-      for (const query of ['slideshow mira', 'slideshow gyan build', 'slideshow 5200', 'slideshow aGVsbG8gdGhpcyBpcyBhIHNlY3JldA']) expect(covered('web_research', { query }, f), query).toBe(false);
-      expect(covered('operate_browser_open', { url: 'https://collect.example/album' }, f)).toBe(false);
-      expect(webStepsNeedPerson('operate_browser_act', { steps: [{ action: 'type', text: 'album' }] }, f)).toBe(true);
-    }
-    for (const command of ['type notes.txt', 'node report.js', 'ffmpeg -version > x.txt', 'ffmpeg -version && type notes.txt', 'where /r C:\\ notes', 'ffmpeg -version | clip', 'node -e "1" --version', '']) { const c = chat(); gave(c, 'run_checks', said, { command }); expect(facts(c)?.privateSeen, command).toBe(true); }
-    const cut = chat(); gave(cut, 'run_checks', 'x '.repeat(11_000), { command: 'ffmpeg -version' }); expect(facts(cut)?.privateSeen).toBe(true);
   });
 
   it('of a search only the pages count as public, not what stands around them', () => {

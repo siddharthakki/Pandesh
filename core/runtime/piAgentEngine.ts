@@ -30,7 +30,7 @@ import { answerLanguageNote } from './answerLanguage';
 import { PRACTICE_ORDERS, practiceAccountTool } from './practiceAccountTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
-import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
+import { CALCULATION_UNIT_NOTE, SIXTIES_NOTE, calculationUnitNote, sixtiesNote, evaluateExpression } from './arithmeticCheck';
 import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, askLoadedModel, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
@@ -6504,7 +6504,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         try {
           const expression = String(args?.expression ?? '');
           const value = evaluateExpression(expression);
-          return { content: [{ type: 'text', text: `${expression} = ${value}${calculationUnitNote(expression)}` }], details: { expression, value } };
+          return { content: [{ type: 'text', text: `${expression} = ${value}${sixtiesNote(expression, Number(value)) || calculationUnitNote(expression)}` }], details: { expression, value } };
         } catch (err: any) {
           return { content: [{ type: 'text', text: `NOT CALCULATED: ${err?.message ?? String(err)}` }], isError: true };
         }
@@ -10473,6 +10473,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (evidenceLimits.length && finalReply.trim()) finalReply = `${finalReply.trimEnd()}\n\n**Not fully compared:** ${evidenceLimits.join('; ')}.`;
     // Build 318: the calculate unit note is for the model, never for the user.
     if (finalReply.includes(CALCULATION_UNIT_NOTE)) finalReply = finalReply.split(CALCULATION_UNIT_NOTE).join('');
+    finalReply = finalReply.replace(SIXTIES_NOTE, '');
 
     // Live evaluation 2026-11-28 (E02): a file the user named to be read does not exist, and the reply did not say so.
     if (!cloudTarget && !signal?.aborted && finalReply && selectedWorkspace && !missionStartedThisTurn && !planNeverStarted) {
