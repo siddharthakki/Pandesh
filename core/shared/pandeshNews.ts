@@ -11,7 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
-  { build: 427, day: '2026-12-31', news: ['Asked why, it looks in your files first instead of guessing.', 'Works every percentage out again.', 'Looks prices up.', 'Searches inside PDF, Word and Excel files.'] },
+  { build: 427, day: '2026-12-31', news: ['Asked why, it looks in your files first instead of guessing.', 'Works every percentage out again.', 'Looks prices up.', 'Searches inside PDFs.'] },
   { build: 426, day: '2026-12-31', news: ['German letters go into Word again, with names as in your file.', 'A letter made nicer keeps its language.'] },
   { build: 425, day: '2026-12-31', news: ['A right result no longer fails over a file it need not make.', 'Compares programs from the web without a card.', 'An Auto folder covers Office and PDF files too.', 'Files are copies only when their content is the same.'] },
   { build: 421, day: '2026-12-30', news: ['Finds what you talked about months ago, in every chat.', 'Knows which programs are on this PC and which are new.'] },
