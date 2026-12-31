@@ -11,7 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
-  { build: 426, day: '2026-12-31', news: ['German letters go into Word again, and names stay as your file has them.', 'A letter made nicer keeps its language.'] },
+  { build: 426, day: '2026-12-31', news: ['German letters go into Word again, with names as in your file.', 'A letter made nicer keeps its language.'] },
   { build: 425, day: '2026-12-31', news: ['A right result no longer fails over a file it need not make.', 'Compares programs from the web without a card.', 'An Auto folder covers Office and PDF files too.', 'Files are copies only when their content is the same.'] },
   { build: 421, day: '2026-12-30', news: ['Finds what you talked about months ago, in every chat.', 'Knows which programs are on this PC and which are new.'] },
   { build: 420, day: '2026-12-30', news: ['Your yes counts only for what stood on the card: if a program or plugin changed meanwhile, Pandesh asks again.'] },
@@ -26,7 +26,7 @@ export const PANDESH_NEWS: readonly News[] = [
   { build: 411, day: '2026-12-29', news: ['A check about quality stops a job once and no longer again and again; what you forbade stays forbidden every time.', 'A page made for somebody is read once against the request before it is handed over.', 'A waiting message survives a restart.'] },
   { build: 410, day: '2026-12-29', news: ['The phone has all your chats: switch, start a new one, search.', 'A long job remembers what stands where in the files and no longer reads everything again.', 'What you write in one chat no longer reaches a job in another.'] },
   { build: 409, day: '2026-12-29', news: ['The phone opens the files a job has changed.', 'A long job is not blamed for older faults.'] },
-  { build: 408, day: '2026-12-29', news: ['Changed files and Undo on the phone.'] },
+  { build: 408, day: '2026-12-29', news: ['Undo on the phone.'] },
   { build: 407, day: '2026-12-29', news: ['The phone shows how far a long job is.', 'Looks around before it says that something is not there.'] },
   { build: 406, day: '2026-12-29', news: ['Reminders and timers reach the phone, with quiet hours at night.'] },
   { build: 405, day: '2026-12-29', news: ['Long jobs stop less often and look at their own work once more at the end.'] },
