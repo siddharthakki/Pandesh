@@ -18,7 +18,9 @@ export const PUBLIC_RESULT_TOOLS: ReadonlySet<string> = new Set([
 
 /** They say which programs this PC has, or work something out. Each result is looked at: one with a place on this PC or a name of its own is private. */
 export const PC_FACT_TOOLS: ReadonlySet<string> = new Set(['pc_capability_inventory', 'installed_programs', 'software_updates', 'resolve_time', 'money_calculator']);
-const LOOKED_AT = [...PC_FACT_TOOLS, 'read_skill'];
+const LOOKED_AT = [...PC_FACT_TOOLS, 'read_skill', 'run_checks'];
+/** The whole answer to a command in a chat without a folder. Nothing ran, so nothing was seen (31 December 2026: after it, a search for public words asked). */
+export const NOTHING_WAS_RUN = 'Error: No folder is selected, so nothing can be run. The check did NOT run. Ask the user to pick a folder, or answer without claiming the command was verified.';
 const PLACE_ON_THIS_PC = /(?<![\p{L}\d])[a-z]:[\\/](?!\/)|\\\\[\p{L}\d]|%[a-z_()\d]+%|file:\/\//iu;
 /** The one exception among the PC's own names: words Windows or a shop gives to every PC. They name nobody, and with an account called "User" each search for a user guide would ask. */
 const NOBODYS_NAME = /^(?:admin(?:istrator)?|user|owner|home|desktop|laptop|pc|test|guest|default)$/i;
@@ -27,6 +29,7 @@ const ownNames = (): string[] => { const out = [os.hostname()]; try { out.push(o
 /** Whether a result that is not from the web says nothing about the person: read from what it says. Not in the journal = not known = private. */
 function saysNothingPrivate(r: { toolName: string; argsJson: string | null; resultText: string | null }, names: readonly string[]): boolean {
   if (!r.resultText) return false;
+  if (r.toolName === 'run_checks') return r.resultText === NOTHING_WAS_RUN;
   // A skill of the person may have the id of a built-in one, so the text itself is compared.
   if (r.toolName === 'read_skill') { try { return r.resultText.trim() === readBuiltinSkill(String((JSON.parse(r.argsJson ?? '{}') as { id?: unknown }).id ?? ''))?.trim(); } catch { return false; } }
   return PC_FACT_TOOLS.has(r.toolName) && !PLACE_ON_THIS_PC.test(r.resultText) && !names.some((n) => holdsName(r.resultText!, n));

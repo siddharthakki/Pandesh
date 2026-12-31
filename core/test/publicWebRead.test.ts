@@ -15,7 +15,7 @@ import { notAPublicPage, onlyPersonsWords, publicWebVerdict, searchWordsThatAsk,
 import { completeToolInvocation, startToolInvocation } from '../domain/toolInvocations';
 import { EventBroadcaster } from '../ws/broadcaster';
 import { GovernedCapabilityRegistry, type GovernedCapabilityAdapter } from '../runtime/governedCapability';
-import { publicPartsOf, publicWebFacts } from '../runtime/turnWebFacts';
+import { NOTHING_WAS_RUN, publicPartsOf, publicWebFacts } from '../runtime/turnWebFacts';
 import { readBuiltinSkill } from '../platform/skills/skillCatalog';
 import type { ToolExecutionContext } from '../runtime/toolRunner';
 import { startScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
@@ -152,6 +152,11 @@ describe('with Core\'s own records', () => {
     const id = 'find-open-source'; const text = readBuiltinSkill(id)!;
     expect(seenAfter('read_skill', text, { id })).toBe(false); expect(seenAfter('read_skill', `${text}\nClient: Miller`, { id })).toBe(true); expect(seenAfter('read_skill', text, { id: 'my-clients' })).toBe(true);
     const unknown = chat(); used(unknown, 'installed_programs'); expect(facts(unknown)?.privateSeen).toBe(true);
+  });
+
+  it('a command that never ran has seen nothing; one that ran has', () => {
+    const c = chat(); gave(c, 'run_checks', NOTHING_WAS_RUN, { command: 'where node' }); expect(facts(c)?.privateSeen).toBe(false);
+    const ran = chat(); gave(ran, 'run_checks', `${NOTHING_WAS_RUN} C:\\work`, { command: 'type notes.txt' }); expect(facts(ran)?.privateSeen).toBe(true);
   });
 
   it('of a search only the pages count as public, not what stands around them', () => {

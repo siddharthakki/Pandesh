@@ -13,7 +13,7 @@ import { appendMessage, createConversation, listMessages } from '../domain/conve
 import { newId, nowIso } from '../domain/ids';
 import { addListItems, canContinueMission, createMission, getMission, interruptRunningMissionsOnBoot, reopenMission, requestMissionCancel, MAX_LIST_ITEMS, type MissionStepInput, type OpenCause } from '../domain/missions';
 import { interactiveLane, PATIENT_MAX_YIELD_MS } from '../runtime/interactiveLane';
-import { closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, outcomeOf, renderListReport, stopAfterOpen } from '../runtime/missionList';
+import { claimedButOpen, openNeeds, closeItem, listContext, listSummary, listViewFile, openRunOf, MIN_FREE_BYTES, openCauseOf, outcomeOf, renderListReport, stopAfterOpen } from '../runtime/missionList';
 import { filesLeftOut } from '../runtime/planRepair';
 import { itemsNamedIn, needsOf } from '../runtime/itemNeeds';
 import { groupsForText } from '../runtime/chatToolSelection';
@@ -451,6 +451,19 @@ describe('an order is no need', () => {
     const { done } = await walk(m, 'captions');
     expect(done.steps[1]).toMatchObject({ status: 'succeeded', open: ['It ran although item 1 (captions) is open'] });
     expect(listMessages(db, m.conversationId).at(-1)!.content).toMatch(/\*\*Done and checked\*\*\n2\. zip[^\n]*\n[^*]*It ran although item 1 \(captions\) is open/);
+  });
+});
+
+describe('the report on all of them', () => {
+  const jobs = (last: Partial<MissionStepInput>) => list([item('beds'), item('tools'), item('plants'), item('costs'), item('report', { brief: 'Write report.md about beds.txt, tools.txt, plants.txt and costs.txt', dependsOn: [0, 1, 2, 3], ...last })]);
+  const open = (m: ReturnType<typeof jobs>) => { for (const s of m.steps.slice(0, 3)) db.run("UPDATE mission_steps SET status = 'succeeded' WHERE id = ?", [s.id]); db.run("UPDATE mission_steps SET status = 'failed' WHERE id = ?", [m.steps[3].id]); const now = getMission(db, m.id); return { needs: openNeeds(db, now, now.steps[4]).length, told: claimedButOpen(db, now, now.steps[4]).map((s) => s.title), text: listContext(db, now, now.steps[4]).text }; };
+  it('is written although one is open, and is told which', () => {
+    const r = open(jobs({})); expect(r.needs).toBe(0); expect(r.told).toEqual(['costs']); expect(r.text).toContain('costs');
+  });
+  it('also when only its own words name them', () => { expect(open(jobs({ dependsOn: undefined })).needs).toBe(0); });
+  it('anything else that needs an open one still waits for it', () => {
+    expect(open(jobs({ title: 'order', brief: 'Order what costs.txt says and write order.txt' })).needs).toBe(1);
+    expect(open(jobs({ dependsOn: [3], brief: 'Write report.md from costs.txt' })).needs).toBe(1);
   });
 });
 

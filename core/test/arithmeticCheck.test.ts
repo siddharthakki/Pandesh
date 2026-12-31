@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { calculationUnitNote, checkStatedTotals, evaluateExpression, parseAmountNumber } from '../runtime/arithmeticCheck';
+import { SIXTIES_NOTE, calculationUnitNote, sixtiesNote, checkStatedTotals, evaluateExpression, parseAmountNumber } from '../runtime/arithmeticCheck';
 
 // Verbatim M2 reply (Build 159 independent audit, evidence/M2/p1.json): the five amounts add up to 3,770.45 EUR.
 const M2 = `I have examined the files in the \`m2_documents\` folder. I found 5 documents that qualify as invoices or receipts.
@@ -107,6 +107,10 @@ describe('checkStatedTotals (audit D11)', () => {
 
 describe('a calculate result without a unit says so (Build 311, holdout 2026-12-09: "10000 / 1000 = 10" became "10 megabytes")', () => {
   it('adds the no-unit note to a plain number and leaves clock results alone', () => {
+    const note = sixtiesNote('(4*60+20) + (8*60+25) + (3*60+15) + (7*60+0) + (3*60+55)', 1615);
+    expect(note).toContain('1615 seconds = 26 min 55 s, written 26:55'); expect(note).toContain('1615 minutes = 26 h 55 min'); expect(`= 1615${note}`.replace(SIXTIES_NOTE, '')).toBe('= 1615');
+    expect(sixtiesNote('(61*60+5) + (2*60+3)', 3788)).toContain('1 h 3 min 8 s, written 1:03:08');
+    for (const [e, r] of [['3*60 + 2*60', 300], ['4*60+20', 260], ['3*60+15*2 + 2*60+5*3', 345], ['1.5*60+20 + 2*60+0.5', 230.5]] as const) expect(sixtiesNote(e, r), e).toBe('');
     expect(calculationUnitNote('10000 / 1000')).toMatch(/no unit/);
     expect(calculationUnitNote('8.75 * 40')).toMatch(/unit the question asks for/);
     expect(calculationUnitNote('16:25 + 2:35')).toBe('');

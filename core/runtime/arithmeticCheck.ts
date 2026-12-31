@@ -61,6 +61,14 @@ export function calculationUnitNote(expression: string): string {
   return /\d:[0-5]\d/.test(expression) ? '' : CALCULATION_UNIT_NOTE;
 }
 
+/** "4*60+20 + 8*60+25" adds up pieces of time, and its result is a bare number: 1615 seconds went onto a page as "26 h 55 min" (31 December 2026). Both readings, for the model; the reply never carries it. */
+export const SIXTIES_NOTE = / \(if these are pieces of time: [^()]*\)/g;
+export function sixtiesNote(expression: string, result: number): string {
+  if ((expression.match(/\d\s*\*\s*60\s*\+\s*[0-5]?\d(?![\d.]|\s*\*)/g) ?? []).length < 2 || !Number.isInteger(result) || result < 60 || result > 1_000_000) return '';
+  const two = (n: number) => String(n).padStart(2, '0'); const h = Math.floor(result / 3600), m = Math.floor((result % 3600) / 60);
+  return ` (if these are pieces of time: from minutes*60 + seconds, ${result} seconds = ${h ? `${h} h ` : ''}${m} min ${result % 60} s, written ${h ? `${h}:${two(m)}` : m}:${two(result % 60)}; from hours*60 + minutes, ${result} minutes = ${Math.floor(result / 60)} h ${result % 60} min)`;
+}
+
 /**
  * Numbers as people write them, put in the one form: "40.013,44", "40.013.44" and "1,250.00" have one reading. "1,250" alone has two
  * (1250 or 1.25) and is asked about; "1.250" is read with a decimal point, as the tool says.

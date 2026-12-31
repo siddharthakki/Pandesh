@@ -30,7 +30,7 @@ import { answerLanguageNote } from './answerLanguage';
 import { PRACTICE_ORDERS, practiceAccountTool } from './practiceAccountTool';
 import { routeTool } from './routeTool';
 import { insideNamedPlace, knownNetworkDrives, namedNetworkPlaces, networkDrives } from './networkPlaces';
-import { CALCULATION_UNIT_NOTE, calculationUnitNote, evaluateExpression } from './arithmeticCheck';
+import { CALCULATION_UNIT_NOTE, SIXTIES_NOTE, calculationUnitNote, sixtiesNote, evaluateExpression } from './arithmeticCheck';
 import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, askLoadedModel, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
@@ -237,11 +237,12 @@ import { describeTrigger, LOOK_EVERY_MINUTES, triggerFrom } from './scheduleTrig
 import { transitionAttempt, failAttempt, getAttempt, settleCancelledAttempt } from '../domain/attempts';
 import { createApproval, getApproval, listApprovalsForAttempt, expireApproval } from '../domain/approvals';
 import { frozenInternet, internetOffRefusal, internetPolicyOf, INTERNET_OFF_FACT, OFFLINE_ENVIRONMENT, onlyWorksOnline } from '../domain/internetAccess';
-import { type PermissionDecision, fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
+import { type PermissionDecision, folderAutoEscalation, UNCLEAR_COMMAND, fullAccessGrantFor, sameAuthority, workspaceInFrozenAutoFolder, activeFolderReadGrants, asksAboutPermissions, classifyChatToolCall, decidePermission, frozenPermissionFor, frozenWorkspaceAccess, permissionModesPromptSection, permissionPromptState, READ_ONLY_CONSENT_TOOLS, readOnlyWorkspaceRefusal, recordPermissionDecision, STANDING_AUTHORIZATION_ACTOR, WORKSPACE_CHANGE_TOOLS, newDocumentsIn } from '../domain/permissionModes';
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
 import { PUBLIC_WEB_CATEGORY, searchWordsThatAsk } from '../domain/publicWebRead';
-import { publicWebFacts } from './turnWebFacts';
+import { NOTHING_WAS_RUN, publicWebFacts } from './turnWebFacts';
+import { sameSizeNote } from './folderNotes';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
 import { guideFor } from './ownGuide';
@@ -1342,6 +1343,9 @@ export function startedProgram(command: string): string | null {
   const m = /^\s*(?:cmd(?:\.exe)?\s+\/c\s+)?start\s+(?:"[^"]*"\s+)?(?:\/(?:b|min)\s+)+((?:node|npm|npx|pnpm|yarn|bun|deno|python[\d.]*|py|php|ruby|dotnet|go|cargo)(?:\.exe|\.cmd)?\s.+)$/is.exec(command);
   return m ? m[1].replace(/\s+\d?>>?\s*[^\s&|;]+/g, '').trim() : null;
 }
+
+/** To a job of a list, once: nobody is there to click, and written plainly the same command needs no click. */
+const WRITE_IT_PLAINLY = 'Not run, and nothing was changed: what this command does is only decided while it runs (a variable, a part in brackets, a shell inside a shell), so it needs a click, and nobody is there. A command written out plainly needs none in this folder. Run the program by itself, for example "node make.mjs > out.txt", and compare or look with read_file. If only this form will do, send it once more: then it waits for the person.';
 
 /** A command that only hands a file to the desktop (start, explorer, open) — it belongs to open_local_file, not run_checks. */
 export function isDesktopOpenCommand(command: string): boolean {
@@ -2936,6 +2940,7 @@ export class PiAgentEngine implements EngineAdapter {
     const trialRuns = new WeakMap<object, { mayAsk: boolean }>();
     /** Whether this answer is an item of a list, which works while nobody may be there; and whether a card of it went unanswered already. */
     const inList = (): boolean => { try { const m = missionForAttempt(db, attemptId); return Boolean(m && getMission(db, m.missionId).list); } catch { return false; } };
+    let askedForPlainer = false;
     let nobodyAnswered = false; // in this answer, or in an earlier item since which the person has not been here
     try { const at = missionForAttempt(db, attemptId); const m = at ? getMission(db, at.missionId) : null; nobodyAnswered = Boolean(m?.list && m.steps.some((s) => s.cause?.parked && s.completedAt && !personSeenSince(db, m.conversationId, s.completedAt))); } catch { /* no list */ }
     async function requestToolApproval(summary: Record<string, unknown>, timeoutMs = 15 * 60_000, opts: { withoutConfinement?: boolean; /** No card: without a permission that covers it, it is not done. */ neverAsk?: boolean; /** Only the person answers this card (a delete, a list with something no permission covers). */ mustAsk?: boolean } = {}): Promise<ToolApprovalOutcome> {
@@ -5010,9 +5015,10 @@ export class PiAgentEngine implements EngineAdapter {
               if (items.length >= maxEntries) break;
             }
             folderLedger.noteListed(targetDir, items);
+            const sameSize = sameSizeNote(targetDir, items);
 
             return {
-              content: [{ type: 'text', text: JSON.stringify({ directory: targetDir, ...countDirectoryEntries(entries, includeHidden), totalCount: entries.length, returnedCount: items.length, items }, null, 2) }],
+              content: [{ type: 'text', text: JSON.stringify({ directory: targetDir, ...countDirectoryEntries(entries, includeHidden), totalCount: entries.length, returnedCount: items.length, ...(sameSize ? { sameSize } : {}), items }, null, 2) }],
               details: items,
             };
           } catch (err: any) {
@@ -6045,7 +6051,7 @@ export class PiAgentEngine implements EngineAdapter {
             : baseDir;
           if (!targetDir) {
             return {
-              content: [{ type: 'text', text: 'Error: No folder is selected, so nothing can be run. The check did NOT run. Ask the user to pick a folder, or answer without claiming the command was verified.' }],
+              content: [{ type: 'text', text: NOTHING_WAS_RUN }],
               isError: true,
             };
           }
@@ -6098,6 +6104,11 @@ export class PiAgentEngine implements EngineAdapter {
                 // Fail closed: it cannot be held inside the folder, so the automatic approval does not stand. Ask the person
                 // as if the confined runner did not exist.
                 // The card says why it appears although the person turned asking off.
+                // Nobody is there: a card would hold the item up for ten minutes and leave it open. Once, the model may write it so that no card is needed.
+                if (!trial && !askedForPlainer && inList() && folderAutoEscalation({ command: String(args.command) }, targetDir) === UNCLEAR_COMMAND) {
+                  askedForPlainer = true;
+                  return { content: [{ type: 'text', text: WRITE_IT_PLAINLY }], isError: true };
+                }
                 const why = prepared.ok ? 'the permission or the files changed while Pandesh got ready' : 'Windows does not let Pandesh keep programs inside this folder (your account has no full control of it)';
                 approved = await requestToolApproval({ ...approvalSummary, cardText: `${approvalSummary.cardText}\nIt asks although you allowed this kind of work: ${why}.` }, undefined, { withoutConfinement: true, neverAsk });
               }
@@ -6493,7 +6504,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         try {
           const expression = String(args?.expression ?? '');
           const value = evaluateExpression(expression);
-          return { content: [{ type: 'text', text: `${expression} = ${value}${calculationUnitNote(expression)}` }], details: { expression, value } };
+          return { content: [{ type: 'text', text: `${expression} = ${value}${sixtiesNote(expression, Number(value)) || calculationUnitNote(expression)}` }], details: { expression, value } };
         } catch (err: any) {
           return { content: [{ type: 'text', text: `NOT CALCULATED: ${err?.message ?? String(err)}` }], isError: true };
         }
@@ -10462,6 +10473,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (evidenceLimits.length && finalReply.trim()) finalReply = `${finalReply.trimEnd()}\n\n**Not fully compared:** ${evidenceLimits.join('; ')}.`;
     // Build 318: the calculate unit note is for the model, never for the user.
     if (finalReply.includes(CALCULATION_UNIT_NOTE)) finalReply = finalReply.split(CALCULATION_UNIT_NOTE).join('');
+    finalReply = finalReply.replace(SIXTIES_NOTE, '');
 
     // Live evaluation 2026-11-28 (E02): a file the user named to be read does not exist, and the reply did not say so.
     if (!cloudTarget && !signal?.aborted && finalReply && selectedWorkspace && !missionStartedThisTurn && !planNeverStarted) {

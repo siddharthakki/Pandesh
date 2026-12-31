@@ -61,7 +61,7 @@ const ABOUT_SOFTWARE: ReadonlySet<string> = new Set([
   'github', 'gitlab', 'npm', 'pypi', 'package', 'library', 'tool', 'tools', 'software', 'app', 'program', 'programs', 'project', 'repository', 'repo', 'source', 'free', 'license', 'licence', 'mit', 'apache', 'gpl', 'bsd', 'stars', 'forks', 'issues',
   'commit', 'commits', 'last', 'release', 'releases', 'version', 'versions', 'changelog', 'maintained', 'maintenance', 'active', 'activity', 'abandoned', 'alternative', 'alternatives', 'vs', 'features', 'requirements', 'support', 'supported', 'install', 'installation', 'usage', 'example', 'examples', 'documentation', 'docs', 'readme', 'tutorial',
   'download', 'downloads', 'weekly', 'monthly', 'windows', 'linux', 'macos', 'mac', 'python', 'node', 'nodejs', 'javascript', 'typescript', 'rust', 'java', 'cli', 'gui', 'command', 'line',
-  'open', 'audio', 'video', 'videos', 'image', 'images', 'picture', 'pictures', 'photo', 'photos', 'music', 'sound', 'recording', 'recordings', 'file', 'files', 'folder', 'pdf', 'text', 'table', 'spreadsheet', 'format', 'convert', 'converter', 'edit', 'editor', 'cut', 'merge', 'split', 'filter', 'create', 'make', 'date',
+  'open', 'audio', 'video', 'videos', 'image', 'images', 'picture', 'pictures', 'photo', 'photos', 'music', 'sound', 'album', 'movie', 'slideshow', 'generator', 'maker', 'player', 'viewer', 'recorder', 'beginner', 'beginners', 'popular', 'simple', 'easy', 'recording', 'recordings', 'file', 'files', 'folder', 'pdf', 'text', 'table', 'spreadsheet', 'format', 'convert', 'converter', 'edit', 'editor', 'cut', 'merge', 'split', 'filter', 'create', 'make', 'date',
   'kostenlos', 'programm', 'programme', 'lizenz', 'anleitung', 'herunterladen', 'installieren', 'wartung',
 ]);
 

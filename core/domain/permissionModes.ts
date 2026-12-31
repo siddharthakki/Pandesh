@@ -921,6 +921,9 @@ export function commandIdentityUnclear(command: string): boolean {
   return false;
 }
 
+/** The reason that can go away when the same thing is written plainly. */
+export const UNCLEAR_COMMAND = 'which command runs is only decided when it runs: this asks, even in an Auto folder';
+
 /**
  * What an Auto folder still asks about (owner rule: installs, network, sending, money, cloud always ask; deletes are permanent here).
  * Exception (B-17): a package install that lands inside the folder's own environment is covered; where is the folder the command runs in.
@@ -936,7 +939,7 @@ export function folderAutoEscalation(args: Record<string, unknown>, where?: stri
   // PowerShell that only reads and counts is judged by what stands in it; every other PowerShell stays a wrapper whose content is unclear.
   const opened = confined ? { command: rawCommand, settled: rawCommand } : openedPowershell(rawCommand);
   const command = withoutLocalInstalls(opened.command, where);
-  if (!confined && commandIdentityUnclear(opened.settled)) return 'which command runs is only decided when it runs: this asks, even in an Auto folder';
+  if (!confined && commandIdentityUnclear(opened.settled)) return UNCLEAR_COMMAND;
   if (/\b(?:git\s+(?:push|remote|fetch|pull|clone)|npm\s+(?:publish|install|i|ci|uninstall|add)|pnpm\s+(?:add|install|i)|yarn\s+(?:add|install)|pip3?\s+install|uv\s+(?:add|pip)|winget|choco|curl|wget|invoke-webrequest|invoke-restmethod|iwr|irm|start-bitstransfer|ssh|scp|shutdown|restart-computer|stop-computer|reg\s+(?:add|delete|import)|set-itemproperty|new-itemproperty|schtasks|sc\s+(?:create|delete|config))\b/i.test(command) || verbInCommandPosition(command, FORMAT_VERB)) {
     return 'installs, network and system commands always ask, even in an Auto folder';
   }
@@ -972,7 +975,24 @@ function namedPaths(args: Record<string, unknown>, where: string): string[] {
   return out;
 }
 
-function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, input: { toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null; confinedRunner?: boolean }, nowMs: number): PermissionDecision | null {
+const OFFICE_FILE_TOOLS: ReadonlySet<string> = new Set(['create_office_document', 'export_document_pdf', 'office_app_edit']);
+/** Whether an Office or PDF call reads and writes only inside `folder`: each file it names, also a picture inside it, under its real name; and no file that can hold macros. */
+function officeWorkIn(toolName: string, args: Record<string, unknown>, where: string, folder: string): boolean {
+  const files: string[] = [];
+  const look = (value: unknown, key: string, depth: number): void => {
+    if (typeof value === 'string') { if (value.trim() && /^(?:output|source|file|filePath|path|src|image|picture|template)$/i.test(key)) files.push(value.trim()); return; }
+    if (value && typeof value === 'object' && depth < 8) for (const [k, v] of Object.entries(value)) look(v, Array.isArray(value) ? key : k, depth + 1);
+  };
+  look(args, '', 0);
+  const target = [args.output, args.source].find((f): f is string => typeof f === 'string' && Boolean(f.trim()));
+  if (!target || !(toolName === 'export_document_pdf' ? /\.(?:pdf|md|txt)$/i : /\.(?:docx|xlsx|pptx)$/i).test(target.trim())) return false;
+  return files.every((f) => {
+    if (/^[a-z][a-z0-9+.-]+:\/\//i.test(f) || /\.(?:docm|dotm|xlsm|xltm|xlsb|xls|doc|ppt|pptm|potm|ppsm)$/i.test(f)) return false;
+    const file = path.resolve(where, f); return canonicalPathSpelling(file) === file.toLowerCase() && underPath(file.toLowerCase(), folder);
+  });
+}
+
+function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, input: { attemptIds: Array<string | null | undefined>; toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null; confinedRunner?: boolean }, nowMs: number): PermissionDecision | null {
   const mode = permission.mode;
   const args = input.arguments ?? {};
   if (input.toolName === 'request_search_permission' && (permission.readPcIds ?? []).length > 0) {
@@ -990,7 +1010,11 @@ function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, inpu
     const grant = real ? activeFolderAutoGrants(db, nowMs).find((g) => permission.folderAutoIds!.includes(g.id) && Boolean(g.folder) && underPath(real, g.folder!.toLowerCase())) : undefined;
     return grant ? { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'folder_auto', reason: `a new picture inside the Auto folder ${grant.folder} (${grant.id}), which the person set until they turn it off; the original stays` } : null;
   }
-  if ((permission.folderAutoIds ?? []).length === 0 || !FOLDER_AUTO_TOOLS.has(input.toolName)) return null;
+  // A Word, Excel, PowerPoint or PDF file is a file in that folder like any other, also one that is changed: the version before is kept
+  // (31 December 2026: a job waited for a yes to make budget.xlsx, and then for one to correct it, and nobody was there).
+  const office = OFFICE_FILE_TOOLS.has(input.toolName);
+  if ((permission.folderAutoIds ?? []).length === 0 || (!office && !FOLDER_AUTO_TOOLS.has(input.toolName))) return null;
+  if (office && (args.alwaysAsk === true || frozenWorkspaceAccess(db, input.attemptIds) === 'read')) return null; // a chat that may only read asks, as before
   const root = input.workspaceRoot || (typeof args.workspaceRoot === 'string' ? args.workspaceRoot : null);
   const where = [args.workingDirectory, args.workspacePath].find((d): d is string => typeof d === 'string' && Boolean(d)) ?? root;
   // Build 334: a command line is held by the confined runner when it was ready at turn start (and the caller did not turn it off).
@@ -1001,7 +1025,7 @@ function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, inpu
   for (const grant of activeFolderAutoGrants(db, nowMs)) {
     if (!permission.folderAutoIds!.includes(grant.id) || !grant.folder) continue;
     const folder = grant.folder.toLowerCase();
-    if (paths.every((p) => underPath(p, folder))) {
+    if (paths.every((p) => underPath(p, folder)) && (!office || officeWorkIn(input.toolName, args, where, folder))) {
       return { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'folder_auto', ...(confined ? { confinedFolder: grant.folder } : {}), reason: `inside the Auto folder ${grant.folder} (${grant.id}), which the person set until they turn it off${confined ? '; the command runs held inside that folder by Windows' : ''}` };
     }
   }
