@@ -29,6 +29,19 @@ const INPUT_CUTOFF = /\b(?:from|using|based on|by reading|reading|reads?|out of|
 const INPUT_WORDS = /\b(?:of|about|from|using|reading|reads?|based on|given|for|see)\b/gi;
 /** Well-known JavaScript libraries written as "<Name>.js": a name, not a deliverable. */
 const JS_LIBRARY_NAME = /^(?:three|node|vue|react|next|nuxt|chart|p5|anime|express|ember|backbone|angular|alpine|svelte|d3|moment|lodash|underscore|ml5|tone|matter|pixi|babylon|phaser|leaflet|plotly|socket\.io|deno|bun|cannon|ammo|hammer|paper|fabric|konva|gsap|popper|tailwind|bootstrap|jquery)\.js$/i;
+/** What stands before a file that is only looked at beside the one to make: "the same columns as members.csv", "like old.csv", "matches a.csv" (31 December 2026: a right result failed because members.csv "was missing", and four jobs after it were left out). */
+const COMPARED_WITH = /\b(?:(?:same|identical|equal|similar|equivalent|compared?|comparable)\b[^.;\n]{0,60}?\b(?:as|to|with|in)|(?:un)?like|match(?:es|ing)?(?:\b[^.;\n]{0,60}?\b(?:in|of|from))?|as\s+(?:in|it\s+is\s+in)|than|against)\s+(?:in\s+)?(?:the\s+)?(?:(?:original|existing|old|file)\s+){0,2}["'`„“]?(?:[\w:.-]*[\\/])*$/i;
+/** Files a sentence says to leave as they are: "Do not change members.csv itself", "leave notes.md unchanged". */
+function leftAlone(requestText: string): ReadonlySet<string> {
+  const out = new Set<string>();
+  for (const sentence of requestText.split(/(?<=[.!?;])\s+|\n+/)) {
+    for (const m of sentence.matchAll(/\b(?:(?:do\s+not|don't|never|without)\s+(?:chang|modify|edit|touch|overwrit|alter|delet|renam|mov)\w*|(?:leave|keep))\s+([^,;]{1,120})/gi)) {
+      if (/^(?:leave|keep)/i.test(m[0]) && !/\b(?:unchanged|untouched|as\s+(?:it|they)\s+(?:is|are)|alone|intact)\b/i.test(sentence)) continue;
+      for (const f of m[1].matchAll(FILE_TOKEN)) out.add(path.posix.basename(f[1].replace(/\\/g, '/')).toLowerCase());
+    }
+  }
+  return out;
+}
 const NEGATED_SENTENCE = /\b(?:not|n't|never|without|no need|unchanged|leave|keep)\b/i;
 
 export interface LedgerInput {
@@ -71,18 +84,20 @@ export function fileNamesIn(text: string): string[] {
 export function namedOutputFiles(requestText: string): string[] {
   // A name given only for the case that the first one is taken ("or plan-2.txt if it exists") is not a second file to make.
   const wayOut = new Set((keptFilesRule(requestText)?.instead ?? []).map((n) => path.posix.basename(n).toLowerCase()));
+  const alone = leftAlone(requestText);
   const found: string[] = [];
   for (const sentence of requestText.split(/(?<=[.!?])\s+|\n+/)) {
     // "Using the four files created before (january.csv, ...), write year.md": those are there already. Read as an order, they were called missing and
     // written a second time (30 December 2026).
-    const verb = OUTPUT_VERB.exec(sentence.replace(/\bcreated\b/gi, '-------'));
+    // "its output", "contains output matching a.csv": a thing, no order.
+    const verb = OUTPUT_VERB.exec(sentence.replace(/\bcreated\b/gi, '-------').replace(/\b(?:the|its|their|your|an?|any|this|that|exact|printed|full|contains?|containing|with|whose|standard|console|[\p{L}]+['’]s)\s+output\b/giu, (m) => '-'.repeat(m.length)));
     if (!verb) continue;
     // "do not create x", "make sure y is not changed": a negated sentence names no deliverable (review finding).
     if (NEGATED_SENTENCE.test(sentence)) continue;
     const tail = sentence.slice(verb.index + verb[0].length);
     // Clauses joined by "and"/comma: the first is the verb's own object; later ones count only when they have an output
     // verb of their own ("a script that reads data.csv and writes totals.csv" -> totals.csv only).
-    const clauses = tail.split(/\s*(?:,|\band\b)\s*/i);
+    const clauses = tail.split(/\s*(?:[,;]|\band\b)\s*/i);
     // "Make a lovely page out of it, story.html": a name that stands alone after a comma is the name of what was just ordered.
     let ordered = false;
     clauses.forEach((clause, i) => {
@@ -98,6 +113,7 @@ export function namedOutputFiles(requestText: string): string[] {
         if (/[<>*{}]/.test(token) || /^https?:/i.test(token)) continue;
         // A JavaScript library's name is not a file to create (scratch 2026-12-02: "Three.js from a CDN" was reported missing).
         if (JS_LIBRARY_NAME.test(token) || wayOut.has(path.posix.basename(token).toLowerCase())) continue;
+        if (alone.has(path.posix.basename(token).toLowerCase()) || COMPARED_WITH.test(part.slice(Math.max(0, (m.index ?? 0) - 110), m.index ?? 0))) continue;
         const before = part.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0);
         const lastOf = (re: RegExp) => { let at = -1; for (const x of before.matchAll(re)) at = x.index ?? -1; return at; };
         if (lastOf(INPUT_WORDS) > lastOf(/\b(?:into|to|as|named|called)\b/gi)) continue;

@@ -31,6 +31,18 @@ describe('named output files', () => {
     expect(namedOutputFiles('Using the four CSV files created in the workspace (january.csv, february.csv, march.csv, april.csv), write year.md in the workspace root containing the totals.')).toEqual(['year.md']);
     expect(namedOutputFiles('The files created yesterday are a.csv and b.csv. Compare them.')).toEqual([]);
   });
+  it('a file named for comparison, or to be left alone, is not one to make', () => {
+    for (const [text, out] of [
+      ['Read plants.csv. Produce plants-clean.csv in the same folder: the same columns as plants.csv, with double entries removed. Do not change plants.csv itself.', ['plants-clean.csv']],
+      ['Produce tidy.csv with the same columns as plants.csv', ['tidy.csv']], ['Write new.md like the original notes.md, only shorter', ['new.md']], ['Create b.json identical in form to data/a.json', ['b.json']],
+      ['Write sums.mjs, a program that reads plants.csv and prints the costs. Use the same prices as costs.csv and make the printed figures match it; plants.csv may contain duplicates. Save its output to sums.txt.', ['sums.mjs', 'sums.txt']],
+      ['Done when: sums.mjs runs and sums.txt contains output matching the costs in costs.csv.', []],
+      ['Write report.md. Leave plants.csv unchanged.', ['report.md']], ['Create plan.md. Do not touch old.md. Write list.md too.', ['plan.md', 'list.md']],
+      // As before: what is ordered stays ordered.
+      ['Save the result to out/report.csv and output the log to run.log', ['out/report.csv', 'run.log']], ['Keep notes.md and create todo.md', []], ['Write a.md and b.md, then make c.md', ['a.md', 'b.md', 'c.md']],
+    ] as const) expect(namedOutputFiles(text), text).toEqual(out);
+  });
+
   it('skips templated names and finds the index in the S21 prompt', () => {
     expect(namedOutputFiles(S21)).toEqual(['analysis/index.md']);
   });
