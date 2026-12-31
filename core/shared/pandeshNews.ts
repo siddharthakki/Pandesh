@@ -11,7 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
-  { build: 430, day: '2026-12-31', news: ['Monthly payments are answered at once.'] },
+  { build: 430, day: '2026-12-31', news: ['Monthly payments are answered at once.', 'Finds German papers asked for in English.', 'Setup takes the model that runs already.'] },
   { build: 429, day: '2026-12-31', news: ['Reads scans and photos of letters much better, crooked and turned ones too, and says which figures are not sure.'] },
   { build: 428, day: '2026-12-31', news: ['Finds your papers, scans, mails and chats with one question, no folder to open.'] },
   { build: 427, day: '2026-12-31', news: ['Asked why, it looks in your files, PDFs too, instead of guessing.', 'Checks percentages.'] },

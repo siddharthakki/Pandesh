@@ -1,6 +1,6 @@
 /** First-run setup probe: fakes only (no engines, no GPU query, no disk). */
 import { describe, it, expect } from 'vitest';
-import { probeSetupReadiness, type ProbeDeps } from '../runtime/setup/firstRunProbe';
+import { probeSetupReadiness, type ProbeDeps, setupRank } from '../runtime/setup/firstRunProbe';
 import type { ModelChoices } from '../runtime/modelChoices';
 import type { EngineConfigEntry } from '../runtime/inference/engineRegistry';
 
@@ -138,4 +138,10 @@ describe('probeSetupReadiness', () => {
     const r = await probeSetupReadiness({ voice: 'missing' }, deps({ driverFound: () => false }));
     for (const i of r.items) expect(`${i.title} ${i.detail}`).not.toMatch(/\bCore\b|worker|ollama pull/i);
   });
+});
+
+it('setup takes the model that is in memory, and a mini or code-only one last', () => {
+  const order = (loaded: string | null) => ['a-mini', 'b-coder-3b', 'c-coder-30b', 'd-27b', 'e-35b-a3b'].map((model) => ({ model, loaded: model === loaded })).sort((a, b) => setupRank(a) - setupRank(b)).map((m) => m.model);
+  expect(order('e-35b-a3b')[0]).toBe('e-35b-a3b'); expect(order(null)).toEqual(['d-27b', 'e-35b-a3b', 'c-coder-30b', 'a-mini', 'b-coder-3b']);
+  expect(setupRank({ model: 'd-27b', canUseTools: false })).toBeGreaterThan(setupRank({ model: 'a-mini' }));
 });
