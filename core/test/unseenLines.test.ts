@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs'; import * as os from 'node:os'; import * as path from 'node:path';
 import { searchDocuments, placesOf } from '../runtime/documentSearch';
 import { writeDocx } from '../runtime/officeDocuments';
+import { extractDocument, extractPdfFromBytes } from '../attachments/documentExtraction';
 import { buildMinimalPdf } from './fixtures/documentFixtures';
 import { monthsIn, thingsIn, unseenLines } from '../runtime/unseenLines';
 
@@ -24,12 +25,14 @@ describe('lines about the question that the turn never saw', () => {
     expect((await unseenLines(box, 'whats the reason?', 'The slow one was June.', ''))[0]).toContain('Juni'); expect(await unseenLines(box, 'why did the garage stop', '', '')).toEqual(['garage door.txt: Garage motor was serviced on Monday']);
     expect(await unseenLines(box, 'why?', 'No idea.', '')).toEqual([]); expect(await unseenLines(path.join(box, 'gone'), 'why in june', '', '')).toEqual([]);
   });
+  // The readers are loaded once before: the first load took half a minute on a busy test machine.
+  beforeAll(async () => { await extractPdfFromBytes(new Uint8Array(buildMinimalPdf('warm'))); const f = path.join(box, 'warm.docx'); await writeDocx(f, 'warm', [{ type: 'paragraph', text: 'warm' }]); await extractDocument(f, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'); fs.rmSync(f); }, 180_000);
   it('looks into PDF and Word files, with the page, and names a scan', async () => {
-    const dir = path.join(box, 'papers'); fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'invoice.pdf'), buildMinimalPdf('Leak since July, valve replaced')); fs.writeFileSync(path.join(dir, 'broken.pdf'), 'no pdf');
+    const dir = path.join(box, 'papers'); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'invoice.pdf'), buildMinimalPdf('Leak since July, valve replaced')); fs.writeFileSync(path.join(dir, 'broken.pdf'), 'no pdf');
     await writeDocx(path.join(dir, 'letter.docx'), 'Letter', [{ type: 'paragraph', text: 'Works in the street from 02.07.2026 at night.' }]);
     const lines = await unseenLines(dir, 'why was july so bad', '', '');
     expect(lines).toEqual(expect.arrayContaining(['invoice.pdf page 1: Leak since July, valve replaced'])); expect(lines.some((l) => l.startsWith('letter.docx') && l.includes('02.07.2026'))).toBe(true); expect(lines).toHaveLength(2);
     const r = await searchDocuments({ roots: [dir], find: placesOf(/valve/i) }); expect([r.hits.length, r.looked, r.left, r.noText.map((f) => path.basename(f))]).toEqual([1, 3, 0, ['broken.pdf']]);
     expect((await searchDocuments({ roots: [dir], find: placesOf(/valve/i), maxFiles: 1 })).left).toBe(2);
-  }, 30_000);
+  }, 90_000);
 });
