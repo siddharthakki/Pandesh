@@ -11,12 +11,13 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
+  { build: 431, day: '2026-12-31', news: ['The phone lists your uncensored models too.'] },
   { build: 430, day: '2026-12-31', news: ['Monthly payments are answered at once.', 'Finds German papers asked for in English.', 'Setup takes the model that runs already.'] },
   { build: 429, day: '2026-12-31', news: ['Reads scans and photos of letters much better, crooked and turned ones too, and says which figures are not sure.'] },
   { build: 428, day: '2026-12-31', news: ['Finds your papers, scans, mails and chats with one question, no folder to open.'] },
   { build: 427, day: '2026-12-31', news: ['Asked why, it looks in your files, PDFs too, instead of guessing.', 'Checks percentages.'] },
   { build: 426, day: '2026-12-31', news: ['German letters go into Word again, with names as in your file.', 'A letter made nicer keeps its language.'] },
-  { build: 425, day: '2026-12-31', news: ['A right result no longer fails over a file it need not make.', 'Compares programs from the web without a card.', 'An Auto folder covers Office and PDF files too.', 'Files are copies only when their content is the same.'] },
+  { build: 425, day: '2026-12-31', news: ['A right result no longer fails over a file it need not make.', 'An Auto folder covers Office and PDF files too.', 'Files are copies only when their content is the same.'] },
   { build: 421, day: '2026-12-30', news: ['Finds what you talked about months ago, in every chat.', 'Knows which programs are on this PC and which are new.'] },
   { build: 420, day: '2026-12-30', news: ['Your yes counts only for what stood on the card.'] },
   { build: 419, day: '2026-12-30', news: ['Say "before you are done here, always run npm test" once: Pandesh runs it after every job in that folder, and nothing counts as finished until it passes.', 'Answers programs that ask something; passwords stay yours.', 'Deleted a file? Say "bring it back".', 'Plugins: tools of other programs (MCP servers), each with your yes.'] },

@@ -1032,3 +1032,21 @@ describe('the chats of the PC', () => {
     expect(app.el('chat-head').hidden).toBe(true);
   });
 });
+
+describe('the model menu on the phone', () => {
+  const menu = async (over: Record<string, unknown>) => {
+    const app = boot(paired([], { 'GET /api/model': () => ({ body: { ok: true, auto: true, loading: null, selected: 'gemma', choices: [{ ref: 'gemma', label: 'gemma on Ollama', loaded: true }, { ref: 'x-heretic', label: 'x-heretic on llama-swap', loaded: false, advanced: true }], ...over } }) }));
+    await goLive(app); app.el('menu-btn').click(); await until(() => !/Loading models/.test(app.el('model-state').textContent ?? ''));
+    return { sel: app.el('model-select') as HTMLSelectElement, state: app.el('model-state').textContent };
+  };
+  it('has the uncensored ones in a group of their own, and one of them can be the model in use', async () => {
+    const { sel, state: line } = await menu({ selected: 'x-heretic' });
+    expect([...sel.children].map((c) => c.tagName)).toEqual(['OPTION', 'OPTION', 'OPTGROUP']);
+    expect((sel.querySelector('optgroup') as HTMLOptGroupElement).label).toBe('Uncensored (only you pick these)');
+    expect(sel.value).toBe('x-heretic'); expect(line).toBe('Answering with x-heretic on llama-swap.');
+  });
+  it('a model in use that is not in the list does not take the list away', async () => {
+    const { sel, state: line } = await menu({ selected: 'gone' });
+    expect(sel.value).toBe('gone'); expect(line).toContain('gone · not available now'); expect(sel.options.length).toBe(4);
+  });
+});

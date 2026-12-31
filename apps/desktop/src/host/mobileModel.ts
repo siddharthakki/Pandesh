@@ -17,6 +17,16 @@ export interface PhoneModelPort {
   cloudAllowed(ref: string): boolean;
 }
 
+export interface PhoneModelChoice { ref: string; label: string; loaded: boolean; advanced?: true }
+/**
+ * What the phone's menu lists: every model that can be used now. The uncensored ones are there too, marked and last, as in the PC's menu: a pick on
+ * the phone is a pick by hand. They were left out, and the owner missed them (31 December 2026).
+ */
+export function phoneModelChoices(choices: readonly { ref: string; selectable: boolean; loaded?: boolean; advanced?: true }[], labelOf: (ref: string) => string): PhoneModelChoice[] {
+  return choices.filter((c) => c.selectable).sort((a, b) => Number(a.advanced === true) - Number(b.advanced === true))
+    .map((c) => ({ ref: c.ref, label: labelOf(c.ref), loaded: c.loaded ?? false, ...(c.advanced ? { advanced: true as const } : {}) }));
+}
+
 export interface PhoneModelResult { status: number; body: Record<string, unknown> }
 
 export async function phoneModelGet(port: PhoneModelPort): Promise<PhoneModelResult> {

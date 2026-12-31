@@ -1,5 +1,6 @@
 /** Model selection phase 2: palette group, phone routes, spoken status, loading line, restart adoption. */
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { phoneModelChoices } from '../src/host/mobileModel';
 import * as fs from 'node:fs';
 import { modelPaletteEntries, type ModelSnapshot } from '../renderer-v2/src/composerModel';
 import { ModelVoiceFlow, adoptedHostSelection, loadingLine, spokenNumber, type ModelFlowPort } from '../src/host/modelVoiceFlow';
@@ -75,6 +76,13 @@ describe('restart: the host adopts what Core stored', () => {
     expect(adoptedHostSelection({ selected: 'auto', scope: 'default' }, 'gemma')).toBe('__auto__');
     expect(adoptedHostSelection({ selected: 'gemma', scope: 'default' }, 'gemma')).toBeNull();
     expect(adoptedHostSelection({ selected: 'auto', scope: 'auto' }, 'gemma')).toBeNull();
+  });
+});
+
+describe('the models a phone lists', () => {
+  it('has the uncensored ones too, marked and last; one that cannot be used is left out', () => {
+    const list = phoneModelChoices([{ ref: 'a-heretic', selectable: true, advanced: true }, { ref: 'b', selectable: true, loaded: true }, { ref: 'c', selectable: false }, { ref: 'd-uncensored', selectable: false, advanced: true }], (r) => `${r} on X`);
+    expect(list).toEqual([{ ref: 'b', label: 'b on X', loaded: true }, { ref: 'a-heretic', label: 'a-heretic on X', loaded: false, advanced: true }]);
   });
 });
 

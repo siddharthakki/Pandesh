@@ -132,7 +132,7 @@ import { KOKORO_BRITISH_VOICES, KokoroTtsEngine, kokoroPaths, parseKokoroVoice, 
 import { SkillCommandRunner, type SkillClient } from './skillCommandRunner';
 import { jarvisReply, parseJarvisCommand, resolveVoiceName, type JarvisCommand } from './jarvisCommands';
 import { ModelVoiceFlow, adoptedHostSelection, type ModelFlowPort } from './modelVoiceFlow';
-import type { PhoneModelPort } from './mobileModel';
+import { phoneModelChoices, type PhoneModelPort } from './mobileModel';
 import type { ModelSelectResultWire } from '../../../../src/core-client/CoreClient';
 import {
   probeDesktopLocalSpeechResponse,
@@ -2356,7 +2356,7 @@ export class DesktopSession {
       overview: async () => {
         const [status, list] = await Promise.all([need().getModelSelection({ conversationId: convId() }), need().listModelSelection({ conversationId: convId() })]);
         const loading = list.loading ?? this.modelLoadingRef;
-        return { status, selected: list.selected, loading, auto: list.auto.selectable, choices: list.choices.filter((c) => c.selectable && !c.advanced).map((c) => ({ ref: c.ref, label: this.modelLabelFrom(list, c.ref), loaded: c.loaded ?? false })) };
+        return { status, selected: list.selected, loading, auto: list.auto.selectable, choices: phoneModelChoices(list.choices, (ref) => this.modelLabelFrom(list, ref)) };
       },
       resolve: async (spoken) => ({ result: await need().resolveModel(spoken) }),
       select: async (ref) => {
