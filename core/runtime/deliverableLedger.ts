@@ -63,6 +63,8 @@ export interface LedgerResult {
   present: string[];
 }
 
+/** "Put receipt.png into an Excel file", "wandle notes.txt in ein PDF um": the file before it is what the result is made of (31 December 2026: a right table was called partly done, "missing: receipt.png"). */
+const MADE_INTO = /^["'`”“]?\s+(?:(?:in)?to|in)\s+(?:(?:an?|one|ein\p{L}*)\s+)?(?:(?:new|proper|nice|simple|neat|neu\p{L}*|schön\p{L}*)\s+){0,2}(?:excel|word|pdf|powerpoint|csv|html|json|markdown|tables?|spreadsheets?|workbooks?|documents?|letters?|slides?|presentations?|web ?pages?|tabellen?|dokumente?|briefe?)(?![\p{L}])/iu;
 /** Output files the request names. Exported for tests. */
 /** The folder a sentence puts a named file in ("in <folder> named <file>", "<file> in <folder>"), or null. */
 export function folderNamedFor(sentence: string, fileName: string): string | null {
@@ -114,6 +116,7 @@ export function namedOutputFiles(requestText: string): string[] {
         // A JavaScript library's name is not a file to create (scratch 2026-12-02: "Three.js from a CDN" was reported missing).
         if (JS_LIBRARY_NAME.test(token) || wayOut.has(path.posix.basename(token).toLowerCase())) continue;
         if (alone.has(path.posix.basename(token).toLowerCase()) || COMPARED_WITH.test(part.slice(Math.max(0, (m.index ?? 0) - 110), m.index ?? 0))) continue;
+        if (MADE_INTO.test(sentence.slice(sentence.indexOf(m[1]) + m[1].length))) continue;
         const before = part.slice(Math.max(0, (m.index ?? 0) - 40), m.index ?? 0);
         const lastOf = (re: RegExp) => { let at = -1; for (const x of before.matchAll(re)) at = x.index ?? -1; return at; };
         if (lastOf(INPUT_WORDS) > lastOf(/\b(?:into|to|as|named|called)\b/gi)) continue;

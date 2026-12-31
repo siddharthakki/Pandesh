@@ -50,4 +50,8 @@ describe('words around it', () => {
   it('names a colour in words, never as a number', () => { expect([colorWord('#2a8f3c', false), colorWord('#2a8f3c', true), colorWord('#1b2f6b', false), colorWord('#1b2f6b', true), colorWord('#123456', true)]).toEqual(['green', 'grün', 'navy', 'dunkelblau', '#123456']); });
   it.each(['Mach dir ein Bild von der Lage', 'Ich will mir erst ein Bild vom Projekt machen', 'Wie macht man ein Bild von Sternen?', 'Er macht sich ein gutes Bild davon'])('"%s" asks for no picture', (t) => expect(germanNewPicture(t)).toBeNull());
   it('"Mach mir ein Bild von ..." does', () => expect(germanNewPicture('Mach mir ein Bild von einem Leuchtturm')).toMatchObject({ prompt: 'Leuchtturm', count: 1 }));
+  it('deleting the file of a picture is no change in the picture', () => {
+    for (const m of ['Delete receipt.png', 'Please delete the file receipt.png', 'Lösche bitte beleg.jpg', 'Remove old.jpeg.', 'delete this photo']) expect(pictureEdit(m)).toBeNull();
+    expect(pictureEdit('Remove the cable from desk.png')).toEqual({ op: 'remove', thing: 'cable' });
+  });
 });

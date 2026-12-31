@@ -261,4 +261,8 @@ describe('full Windows paths are named outputs (mission run 2026-12-13)', () => 
     const req = 'Read the order list in D:\\x\\fixtures\\orders.pdf. Put its items into a new Excel workbook with an Amount column and a Total row, and save it as D:\\x\\chat\\orders-m5.xlsx. Then write a short Word report D:\\x\\chat\\orders-m5.docx that states how many items the order has. Reopen both files and check them.';
     expect(namedOutputFiles(req)).toEqual(['D:/x/chat/orders-m5.xlsx', 'D:/x/chat/orders-m5.docx']);
   });
+  it('takes the file a result is made of for no result', () => {
+    for (const t of ['Put receipt.png into an Excel file, with formulas and a total.', 'Convert notes.txt to a PDF.', 'Make receipt.png into a table', 'Wandle notizen.txt in ein PDF um']) expect(namedOutputFiles(t)).toEqual([]);
+    expect(namedOutputFiles('Put receipt.png into an Excel file and write summary.md')).toEqual(['summary.md']); expect(namedOutputFiles('Save the list as report.md')).toEqual(['report.md']); expect(namedOutputFiles('Write report.md in the folder out')).toEqual(['report.md']); expect(namedOutputFiles('Write notes.md as a table of all towns')).toEqual(['notes.md']);
+  });
 });

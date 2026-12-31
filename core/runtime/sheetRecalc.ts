@@ -87,7 +87,10 @@ export function recalcGap(sheets: readonly SheetRows[], sentence: string): Recal
   const named = rows.filter((c) => share(c.col_, said)); const figures = named.length ? named : rows.filter((c) => FIGURE.test(c.col_));
   // Nothing says which figures count: then at least one has to reach a total.
   if (!figures.length) return rows.some((c) => totals.some((t) => moves(sheets, c, t))) ? null : { input: at(rows[0], sheets), label: name(rows[0]), total: at(totals[0], sheets) };
-  const still = figures.slice(0, 400).find((c) => !totals.some((t) => moves(sheets, c, t)));
+  // A figure under the last total (what was paid, a discount) is worked with below it, never in it: it counts when a formula follows it. The change
+  // of a till receipt was right, and the person was told that the sheet does not recalculate (31 December 2026).
+  const under = (c: Cell) => { const own = totals.filter((t) => t.sheet === c.sheet); return own.length > 0 && own.every((t) => c.row > t.row); };
+  const still = figures.slice(0, 400).find((c) => !totals.some((t) => moves(sheets, c, t)) && !(under(c) && formulas.some((f) => moves(sheets, c, f))));
   return still ? { input: at(still, sheets), label: name(still), total: at(totals[0], sheets) } : null;
 }
 
