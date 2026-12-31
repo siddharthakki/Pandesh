@@ -1,6 +1,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { extractDocument } from '../attachments/documentExtraction';
+import { readScan } from './windowsOcr';
 import { detectContent } from '../attachments/mime';
 import { notAWorkbookReason } from '../attachments/spreadsheetKind';
 import { decodeText } from './fileCommit';
@@ -33,6 +34,11 @@ export async function readFileTextForModel(full: string, size: number): Promise<
   const extraction = await extractDocument(full, detected.mimeType);
   if (!extraction) throw new Error(`text extraction is not supported for ${detected.mimeType}`);
   const text = extraction.sections.map((s) => (s.page !== null ? `[page ${s.page}]\n${s.text}` : s.text)).join('\n');
-  if (!text.trim()) throw new Error('the document has no extractable text layer (it may be a scanned image)');
+  if (!text.trim()) {
+    // A scan: its pages are read by the OCR of this PC.
+    const scan = detected.mimeType === 'application/pdf' ? await readScan(full).catch(() => null) : null; const pages = scan?.pages.map((t, i) => `[page ${i + 1}]\n${t}`).join('\n') ?? '';
+    if (!scan?.pages.some((t) => t.trim())) throw new Error('the document has no extractable text layer (it may be a scanned image)');
+    return `[A scan, read by OCR: a letter or figure may be wrong${scan.more ? `; ${scan.more} more page(s) were not read` : ''}]\n${pages}`;
+  }
   return text;
 }

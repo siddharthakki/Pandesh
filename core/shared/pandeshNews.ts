@@ -11,11 +11,12 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
-  { build: 427, day: '2026-12-31', news: ['Asked why, it looks in your files first instead of guessing.', 'Works every percentage out again.', 'Looks prices up.', 'Searches inside PDFs.'] },
+  { build: 428, day: '2026-12-31', news: ['Finds your papers, scans, mails and chats with one question, no folder to open.'] },
+  { build: 427, day: '2026-12-31', news: ['Asked why, it looks in your files, PDFs too, instead of guessing.', 'Checks percentages.'] },
   { build: 426, day: '2026-12-31', news: ['German letters go into Word again, with names as in your file.', 'A letter made nicer keeps its language.'] },
   { build: 425, day: '2026-12-31', news: ['A right result no longer fails over a file it need not make.', 'Compares programs from the web without a card.', 'An Auto folder covers Office and PDF files too.', 'Files are copies only when their content is the same.'] },
   { build: 421, day: '2026-12-30', news: ['Finds what you talked about months ago, in every chat.', 'Knows which programs are on this PC and which are new.'] },
-  { build: 420, day: '2026-12-30', news: ['Your yes counts only for what stood on the card: if a program or plugin changed meanwhile, Pandesh asks again.'] },
+  { build: 420, day: '2026-12-30', news: ['Your yes counts only for what stood on the card.'] },
   { build: 419, day: '2026-12-30', news: ['Say "before you are done here, always run npm test" once: Pandesh runs it after every job in that folder, and nothing counts as finished until it passes.', 'Answers programs that ask something; passwords stay yours.', 'Deleted a file? Say "bring it back".', 'Plugins: tools of other programs (MCP servers), each with your yes.'] },
   { build: 418, day: '2026-12-30', news: ['When two jobs want the same folder for long, the second one is told so and tries again; it never runs across the first.'] },
   { build: 417, day: '2026-12-30', news: ['A long job gives a part that tripped one more try when the rest is done.', 'An overview with sums is checked against its tables.', 'Prices of a weekend away are looked up, again when you change the days.', 'Never runs a command that ends all programs of a name (node, python).', 'Remembers which check of a project worked.', 'Waits for a big model that still loads.'] },
@@ -23,7 +24,7 @@ export const PANDESH_NEWS: readonly News[] = [
   { build: 415, day: '2026-12-30', news: ['Your own skill library is a source on the Skills page. When Pandesh has no skill for a job, it names one from there.', 'A long job that built a program looks at the whole once more before it calls itself done: what its own report says is missing, it does.', 'A long job in an Auto folder goes on by itself after a restart of the PC.'] },
   { build: 414, day: '2026-12-30', news: ['A long job waits when the model is silent for a moment, and a question nobody answers holds up only its own step.', 'Before a repair counts as done, Pandesh tries what worked before.', '"Mailed it and posted it" is only said when both really happened.', 'Notices when a letter or table was changed after a job had read it.', 'Skills page: share skills with Claude, ChatGPT and Hermes, both ways.', 'Eight new ways of working, such as teach me.'] },
   { build: 413, day: '2026-12-30', news: ['The report of a long job says for every item what came out of it.', 'What you write while it works stays word for word, and amounts like 1,250.00 add up.', 'Long jobs on program code no longer search the whole disk.'] },
-  { build: 412, day: '2026-12-29', news: ['Knows what is new in itself and since when.', 'New chat is one tap away at the top of the phone page.'] },
+  { build: 412, day: '2026-12-29', news: ['Knows what is new in itself and since when.', 'New chat at the top of the phone page.'] },
   { build: 411, day: '2026-12-29', news: ['A check about quality stops a job once and no longer again and again; what you forbade stays forbidden every time.', 'A page made for somebody is read once against the request before it is handed over.', 'A waiting message survives a restart.'] },
   { build: 410, day: '2026-12-29', news: ['The phone has all your chats: switch, start a new one, search.', 'A long job remembers what stands where in the files and no longer reads everything again.', 'What you write in one chat no longer reaches a job in another.'] },
   { build: 409, day: '2026-12-29', news: ['The phone opens the files a job has changed.', 'A long job is not blamed for older faults.'] },

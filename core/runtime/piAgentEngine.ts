@@ -347,6 +347,8 @@ import { createReasoningFilter } from './reasoningMarkers';
 import { decideReasoningLane, reasoningLaneFacts, REASONING_LANE_EVENT } from './reasoningLane';
 import { argumentsWereTheProblem, expectedParametersHint, remark, remarksOf, unknownToolHint, withRepairedToolCalls } from './toolCallRepair';
 import { asksOlderChats, olderChatsFact, searchChatsTool } from './chatSearch';
+import { aboutThem, findAnywhereTool, papersFact, unseenPapers } from './findAnywhere';
+import { papersOf } from './papers';
 import { READ_TOOLS } from './readTools';
 import { formatProjectNotesSection, notesOnTheWay, readProjectNotes, subfolderNotesText } from './projectNotes';
 import { checksToRun, endsTheWork, FINISH_CHECK_ROUNDS, finishCheckMessage, finishCheckNote, finishChecksFact, finishChecksOf, finishCheckTool, lastFileChange, speaksOfFinishChecks, type CheckRun } from './finishChecks';
@@ -7851,6 +7853,14 @@ ${memoryWriteRulesText}` : '';
       if (asksOlderChats(ctx.currentMessage ?? requestText) || /\b(?:remember|recall|(?:earlier|other|old(?:er)?|previous) (?:chats?|conversations?)|last time)\b|(?<!\p{L})(?:erinner|letztes mal|früher)/iu.test(ctx.currentMessage ?? requestText)) activeToolNames.add('search_chats');
     }
 
+    // Everything of the person's in one search: papers with their scans, mail, calendar, chats, notes, screen (findAnywhere.ts).
+    if (!cloudTarget && ctx.dataDir && (!agentScope || agentScope.agentId === 'chief')) {
+      const connected = ctx.connectors?.definitions.some((x) => x.name === 'gmail_search') && listGoogleAccounts().length > 0;
+      tools.push(findAnywhereTool({ db, dataDir: ctx.dataDir, conversationId: conversationId || null, signal: signal ?? undefined, room: () => resultRoom(),
+        google: connected ? async (name, args) => { const r = await runConnectorTool(name, args); return { text: r.content.map((x) => x.text).join('\n'), ok: !('isError' in r && r.isError) }; } : null }));
+      if (aboutThem(ctx.currentMessage ?? requestText)) activeToolNames.add('find_anywhere');
+    }
+
     // The person's own checks before work in this folder is finished (finishChecks.ts).
     if (!agentScope && !cloudTarget && selectedWorkspace) {
       tools.push(finishCheckTool({ db, folder: selectedWorkspace, ask: async (cardText) => (await requestToolApproval({ toolName: 'finish_check', action: 'remove', cardText })).outcome === 'approved',
@@ -8100,7 +8110,7 @@ ${availableToolNames.has('capability_explain') ? `- "What can you do / can you s
 
     const filesPromptSection = availableToolNames.has('read_file') || availableToolNames.has('search_files') ? `6a. FILES & DOCUMENTS (invoices, receipts, statements, contracts, PDFs, photos):
 - These are files on this computer unless the user says email, mail or inbox. Look in the User-Selected Workspace first with 'search_files' or 'list_directory' and use 'lastModified' (or the date inside the document) for "newest" or "latest". If nothing is there, ask with 'request_search_permission' to look in Downloads or Documents. Use gmail_* tools only when the user mentions email.
-- To find a word, name or number INSIDE files, call 'search_content' once (it returns file:line matches) instead of listing folders and reading files one by one; for patterns like "*.pdf" use 'find_files'. Read only the lines you need ('read_file' startLine/endLine), several files in one call with 'files'.
+${availableToolNames.has('find_anywhere') ? `- Anything of the user's own that is not in front of you (a bill, contract, letter, ticket, appointment, what somebody wrote, what they told you): call 'find_anywhere' first, with two to five telling words. It looks into their papers and scans, mail, calendar, chats and notes at once, and no folder has to be open. Never ask them to open a folder or to upload a paper before you have looked.\n` : ''}- To find a word, name or number INSIDE files, call 'search_content' once (it returns file:line matches) instead of listing folders and reading files one by one; for patterns like "*.pdf" use 'find_files'. Read only the lines you need ('read_file' startLine/endLine), several files in one call with 'files'.
 - Read the file with 'read_file' before quoting anything from it, and name the file you used in the answer.
 - In a follow-up, "that one", "it" or "this file" means the file named in your previous answer: open it again by that name instead of asking which file.
 ` : '';
@@ -8292,6 +8302,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (tripCosts) addTurnFact(TRIP_COSTS_FACT);
     addTurnFact(feetInchesFact(ctx.currentMessage ?? requestText));
     if (!cloudTarget && (!agentScope || agentScope.agentId === 'chief')) { addTurnFact(talkedAboutFact(db, ctx.currentMessage ?? requestText, conversationId || null)); const older = olderChatsFact(db, ctx.currentMessage ?? requestText, conversationId || null); if (older) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'older_chats_searched', { chars: older.length }, actor); addTurnFact(older ?? earlierChatFact(db, ctx.currentMessage ?? requestText, conversationId || null)); }
+    if (!cloudTarget && !simpleInteractive && ctx.dataDir && tools.some((t) => t.name === 'find_anywhere')) try { const known = papersFact(papersOf(ctx.dataDir), ctx.dataDir, ctx.currentMessage ?? requestText); if (known) { addTurnFact(known); safeRecordRuntimeEvent(db, broadcaster, attemptId, 'papers_named', { chars: known.length }, actor); } } catch { /* the turn runs without them */ }
     if (asksForAVersion(ctx.currentMessage ?? requestText) && tools.some((t) => t.name === 'read_file')) addTurnFact(VERSION_FACT);
     { const kind = kindToSort(ctx.currentMessage ?? requestText); if (kind && tools.some((t) => t.name === 'move_file')) addTurnFact(kindFact(kind)); }
     if (conversationId && !agentScope && !simpleInteractive) addTurnFact(runningCommandsFact(conversationId));
@@ -10184,6 +10195,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const filesLost = () => { const p = fileProof(); return p ? lostLines(requestText, p) : null; };
     const workbooksMade = (): string[] => toolCallsRecorded.map((t) => fileProvenBy(t)).filter((f): f is string => f !== null && /\.xls[xm]$/i.test(f));
     let unseenLooked = false; // once in a turn
+    const notSeenYet = async (): Promise<string[]> => {
+      const seen = `${turnState}\n${toolCallsRecorded.map((t) => extractToolResultText(t.result)).join('\n')}`;
+      const here = selectedWorkspace ? await unseenLines(selectedWorkspace, requestText, finalReply, seen, 12, signal ?? undefined) : [];
+      if (here.length || !ctx.dataDir || !tools.some((t) => t.name === 'find_anywhere')) return here;
+      try { return unseenPapers(papersOf(ctx.dataDir), ctx.dataDir, requestText, finalReply, seen); } catch { return here; }
+    };
     const lookNow = async (): Promise<TurnNow> => {
       const local = cloudTarget ? null : selectedWorkspace; // what is on this PC is not told to a cloud model
       const writes = missionStartedThisTurn || Boolean(planNeverStarted) || agentScope?.agentId === 'reviewer';
@@ -10211,8 +10228,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         theOne: local && requestKind === 'action' && !didRealWork() ? onlyOneThatFits(local, requestText, finalReply) : null,
         openFolder: local && requestKind === 'action' && !didRealWork() && asksWhichFolder(finalReply) ? path.basename(local) : null,
         before: wholeChat.filter((m, i) => i < wholeChat.length - 1 || m.role === 'assistant').map((m) => m.content).join('\n'),
-        unseen: local && requestKind === 'answer' && !didRealWork() && supposedIn(requestText, finalReply) && !unseenLooked ? await unseenLines(local, requestText, finalReply, `${turnState}\n${toolCallsRecorded.map((t) => extractToolResultText(t.result)).join('\n')}`, 12, signal ?? undefined).finally(() => { unseenLooked = true; }) : [],
-        papersRead: Boolean(local) && (papersReadBefore || toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|document_ocr)$/.test(t.tool))),
+        unseen: !cloudTarget && requestKind === 'answer' && !didRealWork() && supposedIn(requestText, finalReply) && !unseenLooked ? await notSeenYet().finally(() => { unseenLooked = true; }) : [],
+        papersRead: Boolean(local) && (papersReadBefore || toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:read_file|document_read|document_ocr|read_file_outside_workspace|find_anywhere)$/.test(t.tool))),
         evidence, deliverables: ledger && writes ? { ...ledger, missing: [] } : ledger,
         heldWrite: Boolean(local) && writeHeldAt >= 0 && !toolCallsRecorded.slice(writeHeldAt).some((t) => t.tool === 'write_file' && t.status === 'completed'),
         steps: selectedWorkspace ? [

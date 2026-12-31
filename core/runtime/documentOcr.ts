@@ -108,7 +108,7 @@ interface RunResult { code: number | null; stdout: string; stderr: string }
 export function runLocalTool(
   file: string,
   args: string[],
-  options: { timeoutMs?: number; signal?: AbortSignal; cwd?: string; maxBuffer?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal; cwd?: string; maxBuffer?: number; env?: Record<string, string> } = {},
 ): Promise<RunResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBuffer = options.maxBuffer ?? 32 * 1024 * 1024;
@@ -117,7 +117,7 @@ export function runLocalTool(
     try {
       child = spawn(file, args, {
         cwd: options.cwd,
-        env: createSanitizedChildEnvironment(),
+        env: { ...createSanitizedChildEnvironment(), ...options.env },
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });

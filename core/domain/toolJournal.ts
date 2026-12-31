@@ -97,7 +97,7 @@ const ID_PATTERN = /\b([a-z][a-z0-9]{0,15})_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}
 const PATH_ARG_KEYS = /^(?:path|filePath|file|filename|outputPath|targetPath|destination|output|absolutePath|savedTo|pdfPath|documentPath)$/;
 
 /** Private tools: results that must never be rendered to a non-local model. Content stays in the local DB. */
-const PRIVATE_TOOLS = /^(?:personal_overview|search_second_brain|search_chats|list_tasks|add_task|update_task|gmail_|calendar_|memory_|household_|document_read|document_ocr|read_file|read_file_outside_workspace|revenue_|record_wish_money|get_briefing_data|github_read_issue)/;
+const PRIVATE_TOOLS = /^(?:personal_overview|search_second_brain|search_chats|find_anywhere|list_tasks|add_task|update_task|gmail_|calendar_|memory_|household_|document_read|document_ocr|read_file|read_file_outside_workspace|revenue_|record_wish_money|get_briefing_data|github_read_issue)/;
 
 /** What a call did, from its name. Deterministic and tool-agnostic; unknown tools are 'other'. */
 export function classifyEffect(toolName: string): JournalEffect {
