@@ -27,6 +27,11 @@ describe('one figure changed in a copy', () => {
     const two = [...sheet(live), { name: 'Sum up', rows: [['Total for all', f('SUMIF(Costs!D2:D3,">0")')]] as CellInput[][] }];
     expect(recalcGap([two[0], two[1]], 'Change the lamp price and the total updates.')).toBeNull(); expect(recalcGap([{ name: 'Costs', rows: fixed.slice(0, 3) }, two[1]], 'Change the lamp price and the total updates.')).toMatchObject({ input: 'Costs!C3' });
   });
+  it('a figure under the total counts when a formula follows it (what was paid, and the change)', () => {
+    const till = (change: CellInput): CellInput[][] => [...live, ['Paid', null, 200, null], ['Change', null, null, change]];
+    expect(recalcGap(sheet(till(f('C5-D4'))), 'If you change a price, everything updates automatically.')).toBeNull();
+    expect(recalcGap(sheet(till(30)), 'If you change a price, everything updates automatically.')).toMatchObject({ input: 'C5' });
+  });
   it('a sheet of single amounts', () => expect(recalcGap(sheet([['What', 'Amount'], ['Rent', 900], ['Food', 300], ['Total', f('SUM(B2:B3)')]]), 'The total updates automatically when you change an amount.')).toBeNull());
 });
 it.each(['If you update the lamp price, the total will update automatically.', 'It has live formulas.', 'The totals recalculate automatically.', 'Wenn du einen Preis änderst, wird die Summe automatisch aktualisiert.', 'Die Summe berechnet sich automatisch neu.'])('says it recalculates: %s', (s) => expect(saysItRecalculates(s)).toBe(true));

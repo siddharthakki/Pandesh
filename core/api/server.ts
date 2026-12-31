@@ -27,6 +27,7 @@ import { getSpell } from '../runtime/spellForge';
 import { latestRuntimeSequence, listRuntimeEventsAfter } from '../domain/runtimeEvents';
 import { isEverythingStopped as everythingStoppedForWatches } from '../security/kernel';
 import { startPapersLoop } from '../runtime/papers';
+import { startPaymentsAheadLoop } from '../runtime/paymentsAhead';
 import { startBackgroundTaskLoop } from '../runtime/backgroundWorker';
 import { matchAttachmentUploadRoute, handleAttachmentUpload } from './attachmentUpload';
 import { GovernedCapabilityRegistry, createWorkspaceCapabilityAdapter } from '../runtime/governedCapability';
@@ -327,7 +328,10 @@ export function startApiServer(options: StartApiServerOptions): Promise<RunningA
         eventsAfter: (seq) => listRuntimeEventsAfter(options.db, seq, 200),
       }));
       // The person's papers, read a few seconds at a time while no turn runs (core/runtime/papers.ts).
-      if (options.dataDir) keep(startPapersLoop(options.dataDir, () => everythingStoppedForWatches(options.db) || Boolean(options.db.get("SELECT 1 AS x FROM attempts WHERE status IN ('running', 'validating', 'cancelling') LIMIT 1"))));
+      const occupied = () => everythingStoppedForWatches(options.db) || Boolean(options.db.get("SELECT 1 AS x FROM attempts WHERE status IN ('running', 'validating', 'cancelling') LIMIT 1"));
+      if (options.dataDir) keep(startPapersLoop(options.dataDir, occupied));
+      // The payment mails, once a day, so that "what do I pay every month" is answered at once (core/runtime/paymentsAhead.ts).
+      if (options.dataDir) keep(startPaymentsAheadLoop(options.db, connectorRegistry, options.dataDir, occupied));
       keep(startBackgroundTaskLoop(options.db, options.broadcaster, 5_000, {
         connectorRegistry,
         cwd: options.dataDir,

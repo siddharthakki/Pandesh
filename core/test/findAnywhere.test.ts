@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs'; import * as os from 'node:os'; import * as path from 'node:path';
-import { aboutThem, findAnywhereTool, lookEverywhere, onScreen, papersFact, unseenPapers } from '../runtime/findAnywhere';
+import { aboutThem, findAnywhereTool, nowhere, papersFor, lookEverywhere, onScreen, papersFact, unseenPapers } from '../runtime/findAnywhere';
 import { chatWords } from '../runtime/chatSearch';
 import { Papers } from '../runtime/papers';
 import { openDatabase, type CoreDatabase } from '../db/connection';
@@ -23,6 +23,13 @@ describe('one search over everything of the person', () => {
     const r = await lookEverywhere(deps(), 'clutch garage');
     expect(r.text).toContain('garage.txt'); expect(r.text).toContain('Your clutch is ready'); expect(r.text).toContain('Clutch repair cost'); for (const w of ['papers', 'mail', 'other chats', 'titles of windows']) expect(r.text.split('Looked into: ')[1]).toContain(w); expect(r.found).toBeGreaterThanOrEqual(3);
     expect(asked.map((a) => a[1].query)).toEqual(['clutch garage', '{clutch garage}']); // all words first, then any
+  }, 30_000);
+  it('asked in English for something that stands in a German paper', async () => {
+    fs.writeFileSync(path.join(docs, 'heizung.txt'), 'Wartungsprotokoll Heizkessel, Kosten 189,00 EUR, nächste Wartung im März'); fs.writeFileSync(path.join(docs, 'car.txt'), 'Oil change, next service in May'); await papers.list(); await papers.read({ budgetMs: 5_000 });
+    expect(papersFor(papers, ['boiler service', 'Heizkessel Wartung'])[0]!.path).toContain('heizung.txt'); expect(nowhere(papers, 'boiler service')).toEqual(['boiler']);
+    const tool = findAnywhereTool(deps({ google: null })); const both = (await tool.execute('1', { query: 'boiler service', other: 'Heizkessel Wartung' })).content[0].text; expect(both).toContain('189,00'); expect(both.indexOf('heizung.txt')).toBeLessThan(both.indexOf('car.txt'));
+    const one = (await tool.execute('2', { query: 'boiler service' })).content[0].text; expect(one).toContain('car.txt'); expect(one).toContain('IN NO PAPER: "boiler"'); expect(one).toContain('other language');
+    asked.length = 0; await lookEverywhere(deps(), 'boiler service', { other: 'Heizkessel Wartung' }); expect(asked[0]![1].query).toBe('{(boiler service) (Heizkessel Wartung)}');
   }, 30_000);
   it('a scan is found by its words and opened as text', async () => {
     const tool = findAnywhereTool(deps({ google: null })); const r = (await tool.execute('1', { query: 'Parkausweis' })).content[0].text; expect(r).toContain('[scan]'); expect(r).toContain('NOT looked into: mail and calendar');

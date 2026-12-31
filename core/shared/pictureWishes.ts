@@ -132,7 +132,12 @@ function readEdit(t: string, aPicture: boolean): PictureEdit | null {
   if (m) return { op: 'replace', thing: thing(m[1]), by: m[2].trim().replace(/[.!?]+$/, '').slice(0, 120) };
   // --- one thing gone
   m = /^(?:remove|delete|erase|get rid of|edit out|photoshop out|take out|take away|crop out)\s+(.+?)(?:\s+(?:away|out))?$/i.exec(t) ?? /^(?:take|edit)\s+(.+?)\s+(?:out|away)$/i.exec(t) ?? /^(?:entfern\w*|lösch\w*|retuschier\w*)\s+(.+?)(?:\s+(?:raus|heraus|weg))?$/i.exec(t) ?? /^(?:mach\w*|nimm|nehm\w*|schaff\w*)\s+(.+?)\s+(?:weg|raus|heraus|fort)$/i.exec(t) ?? /^(.+?)\s+(?:entfernen|löschen|wegmachen|rausnehmen|herausnehmen|wegretuschieren|retuschieren)$/i.exec(t) ?? /^(.+?)\s+(?:soll|muss)\s+(?:weg|raus|verschwinden)$/i.exec(t);
-  if (m) { const what = thing(m[1]); return what ? { op: 'remove', thing: what } : { op: 'other' }; }
+  if (m) {
+    const what = thing(m[1]);
+    // "Delete receipt.png" and "delete this photo" mean the file, not something in the picture (31 December 2026: it offered to erase the receipt).
+    if (/\.(?:png|jpe?g|webp|bmp|gif|tiff?|heic|avif)["'”]?$/i.test(what) || (!what && new RegExp(PICTURE_NOUN, 'i').test(m[1]))) return null;
+    return what ? { op: 'remove', thing: what } : { op: 'other' };
+  }
   return /\b(?:make|change|edit|adjust|add|put|turn|paint|colou?r|dye|färb\w*|retouch|fix|improve|brighten|darken|crop|rotate|mach\w*|änder\w*|bearbeit\w*|füg\w*|setz\w*|verbesser\w*|aufhell\w*|hell\w* .* auf|dreh\w*)\b/i.test(t) && aPicture ? { op: 'other' } : null;
 }
 

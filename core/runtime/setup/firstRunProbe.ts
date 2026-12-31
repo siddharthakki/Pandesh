@@ -316,6 +316,7 @@ export async function probeSetupReadiness(input: ProbeInput = {}, deps: ProbeDep
   const labelOf = new Map((choices?.engines ?? []).map((e) => [e.id, e.label]));
   const usableModels: UsableModel[] = (choices?.choices ?? [])
     .filter((c) => c.selectable && c.kind !== 'embedding' && !c.advanced)
+    .map((c, i) => ({ c, i, rank: setupRank(c) })).sort((a, b) => a.rank - b.rank || a.i - b.i).map(({ c }) => c)
     .map((c) => ({ ref: c.ref || localModelRef(c.engine, c.model), engine: c.engine, engineLabel: labelOf.get(c.engine) ?? c.engine, model: c.model, ...(c.note ? { note: c.note } : {}) }));
 
   const selected = input.selectedModel ?? null;
@@ -338,6 +339,14 @@ export async function probeSetupReadiness(input: ProbeInput = {}, deps: ProbeDep
     tools: creativeRes.value.tools,
     installedEngines: creativeRes.value.installedEngines.filter((i) => !engines.some((e) => e.reachable && e.label === i.label)),
   };
+}
+
+/** Setup takes the first model of the list by itself: the one that is in memory already (nothing is loaded or pushed out for it), and a small or
+ *  code-only one last. By name, the first was a mini model, and loading it threw the big one out (31 December 2026). */
+export function setupRank(c: { model: string; loaded?: boolean; canUseTools?: boolean }): number {
+  const params = Number(/(?<![\d.])(\d+(?:\.\d+)?)b(?![a-z\d])/i.exec(c.model)?.[1] ?? NaN);
+  const small = /(?<![a-z])(?:mini|tiny|nano)(?![a-z])/i.test(c.model) || params < 4;
+  return c.loaded ? 0 : (c.canUseTools === false ? 4 : 0) + (small ? 2 : 0) + (/coder/i.test(c.model) ? 1 : 0) + 1;
 }
 
 /** The list of problems, in plain words. Exported for tests. */

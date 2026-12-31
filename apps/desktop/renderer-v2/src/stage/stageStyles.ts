@@ -258,6 +258,8 @@ body.stage-panel .pstage-orbit{opacity:0;pointer-events:none}
 .pstage-controls button,.pstage-menu button{white-space:nowrap}
 @media (max-width:760px){
   .pstage-top{flex-wrap:wrap;row-gap:10px}
+  /* The buttons stand in two rows here: what is known starts under them. */
+  .pstage.narrow .pstage-legend{top:112px}
   .pstage-controls{flex-basis:100%;justify-content:flex-end}
 }
 @media (max-width:420px){ .pstage-word{display:none} }

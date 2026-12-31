@@ -137,10 +137,10 @@ export class Papers {
     return done;
   }
 
-  /** The best places for these words, one or two of a paper. All words first; when nothing has them all, any of them. */
-  search(words: string, limit = 8): PaperHit[] {
+  /** The best places for these words, one or two of a paper. All words first; when nothing has them all, any of them (not with `every`). */
+  search(words: string, limit = 8, every = false): PaperHit[] {
     const db = this.open(); const seen = new Map<number, number>(); const out: PaperHit[] = [];
-    for (const q of [toFtsQuery(words), toFtsAnyQuery(words)]) {
+    for (const q of every ? [toFtsQuery(words)] : [toFtsQuery(words), toFtsAnyQuery(words)]) {
       if (!q || out.length) continue;
       const rows = db.all<{ paper: number; page: number; snip: string }>("SELECT paper, page, snippet(paper_text, 0, '', '', ' … ', 48) AS snip FROM paper_text WHERE paper_text MATCH ? ORDER BY bm25(paper_text) LIMIT 60", [q]);
       for (const r of rows) {

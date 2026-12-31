@@ -287,6 +287,10 @@ export function madeGoodLater(calls: readonly TurnToolCall[], at: number): boole
   const call = calls[at];
   if (!call || /declin|did not approve|didn't approve|not approved/i.test(resultText(call.result))) return false;
   const later = calls.slice(at + 1).filter((c) => c.status !== 'running');
+  // An undo that named a receipt which is not there touched nothing; the undo after it did the work (31 December 2026: the file was back, and
+  // the person read "One step did not work").
+  if (call.tool === 'undo_last_change' && /^NOT UNDONE: (?:there is no receipt|receipt \S+ belongs to another conversation)/.test(resultText(call.result).trim())
+    && later.some((c) => c.tool === 'undo_last_change' && classifyFinishedCall(c.tool, c) === 'performed')) return true;
   const wanted = destinationOf(call);
   // Made a moment ago with the same content, and asked for once more: the file stands (a Word letter that was there and read back counted as
   // "did not happen", 31 December 2026).

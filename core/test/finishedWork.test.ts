@@ -153,3 +153,9 @@ it('a rule that Pandesh has just taken over is no empty promise; anything else s
   const said = "Noted. From now on I'll run it after every change before calling a job here done, and send the work back if it fails.";
   expect(auditPromises(said, { ...facts, ruleKept: true })).toBeNull(); expect(auditPromises(`${said} I'm starting the build now.`, { ...facts, ruleKept: true })).toMatch(/nothing is running/);
 });
+
+it('an undo with a receipt that is not there, then the undo that worked: nothing is missing', () => {
+  const undo = (text: string, ok: boolean) => ({ tool: 'undo_last_change', status: 'completed', args: {}, result: { content: [{ type: 'text', text }], details: { success: ok }, ...(ok ? {} : { isError: true }) } }) as unknown as TurnToolCall;
+  const wrong = undo('NOT UNDONE: there is no receipt rcpt_x.', false); const done = undo('UNDONE: list.xlsx is back.', true); const kept = undo('NOT UNDONE (receipt rcpt_a): list.xlsx was changed since. Nothing was changed.', false);
+  expect(madeGoodLater([wrong, done], 0)).toBe(true); expect(madeGoodLater([wrong], 0)).toBe(false); expect(madeGoodLater([wrong, kept], 0)).toBe(false); expect(madeGoodLater([kept, done], 0)).toBe(false);
+});
