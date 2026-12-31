@@ -90,7 +90,7 @@ describe('what counts as a public web read', () => {
   });
   it('an everyday word that only begins like a private subject does not ask', () => {
     const asked = (query: string) => publicWebVerdict('web_research', { query }, { personText: 'is it worth it', privateSeen: false, ownNames: [] }).covered;
-    for (const q of ['Balkonkraftwerk lohnt sich 2026', 'wann lohnen sich LED Lampen', 'vegetarische Gerichte schnell', 'disable windows startup sound', 'courtyard hotels Lisbon', 'Hamster artgerecht gehalten']) expect(asked(q), q).toBe(true);
+    for (const q of ['Balkonkraftwerk lohnt sich 2026', 'wann lohnen sich LED Lampen', 'vegetarische Gerichte schnell', 'disable windows startup sound', 'courtyard hotels Vienna', 'Hamster artgerecht gehalten']) expect(asked(q), q).toBe(true);
     for (const q of ['Lohn Abrechnung Beispiel', 'Gehalt Pfleger 2026', 'Gericht Termin verschieben', 'disabled parking permit', 'court date']) expect(asked(q), q).toBe(false);
   });
   it('a private subject the person did not mention asks, also when nothing private was read', () => {
