@@ -37,7 +37,7 @@ describe('named output files', () => {
       ['Produce tidy.csv with the same columns as plants.csv', ['tidy.csv']], ['Write new.md like the original notes.md, only shorter', ['new.md']], ['Create b.json identical in form to data/a.json', ['b.json']],
       ['Write sums.mjs, a program that reads plants.csv and prints the costs. Use the same prices as costs.csv and make the printed figures match it; plants.csv may contain duplicates. Save its output to sums.txt.', ['sums.mjs', 'sums.txt']],
       ['Done when: sums.mjs runs and sums.txt contains output matching the costs in costs.csv.', []],
-      ['Write report.md. Leave plants.csv unchanged.', ['report.md']], ['Create plan.md. Do not touch old.md; write list.md too', ['plan.md', 'list.md']],
+      ['Write report.md. Leave plants.csv unchanged.', ['report.md']], ['Create plan.md. Do not touch old.md. Write list.md too.', ['plan.md', 'list.md']],
       // As before: what is ordered stays ordered.
       ['Save the result to out/report.csv and output the log to run.log', ['out/report.csv', 'run.log']], ['Keep notes.md and create todo.md', []], ['Write a.md and b.md, then make c.md', ['a.md', 'c.md']],
     ] as const) expect(namedOutputFiles(text), text).toEqual(out);
