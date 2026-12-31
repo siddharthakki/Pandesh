@@ -69,8 +69,11 @@ const ABOUT_SOFTWARE: ReadonlySet<string> = new Set([
 const FLIGHT = /^(?:[a-z]{2}|[a-z]\d|\d[a-z])\d{1,4}$/;
 const ABOUT_A_FLIGHT = /^(?:flight|flights|flug|flüge|departure|arrival|abflug|ankunft|gate|terminal|delay|delayed|verspätung)$/;
 
-/** Subjects where a word the person did not write here may come from what Pandesh remembers about them. */
-const SENSITIVE = /^(?:diabet|cancer|krebs|tumou?r|hiv|aids|pregnan|schwanger|depress|anxiety|autis|adhd|diagnos|therap|medicat|medikament|disease|illness|krank|disab|behinder|insulin|salar|gehalt|lohn|debt|schuld|bankrupt|insolven|loan|kredit|lawsuit|klage|court|gericht|divorc|scheidung|custody|sorgerecht|visa|asyl|relig|church|kirche|muslim|christian|jewish|hindu|gay|lesbian|transgender|sexual|union|gewerkschaft)/;
+/**
+ * Subjects where a word the person did not write here may come from what Pandesh remembers about them. Everyday words that only begin like one are
+ * none: "lohnt sich" (is it worth it) counted as Lohn, a wage, and every such search asked (31 December 2026); "Gerichte" are dishes.
+ */
+const SENSITIVE = /^(?:diabet|cancer|krebs|tumou?r|hiv|aids|pregnan|schwanger|depress|anxiety|autis|adhd|diagnos|therap|medicat|medikament|disease|illness|krank|disab(?!l(?:e|es|ing)$)|behinder|insulin|salar|gehalt(?!en|voll)|lohn(?!t|en)|debt|schuld|bankrupt|insolven|loan|kredit|lawsuit|klage|court(?!yard|es)|gericht(?!en?$)|divorc|scheidung|custody|sorgerecht|visa|asyl|relig|church|kirche|muslim|christian|jewish|hindu|gay|lesbian|transgender|sexual|union|gewerkschaft)/;
 
 const words = (text: string): string[] => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
