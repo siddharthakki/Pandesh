@@ -43,6 +43,8 @@ export class Papers {
   constructor(private readonly dataDir: string, private readonly opts: { roots?: () => string[]; scan?: typeof readScan; reader?: () => boolean; readable?: (p: string) => boolean } = {}) {}
 
   private get file(): string { return path.join(this.dataDir, 'papers.db'); }
+  /** There is something to look at. A turn asks this first: it must not make (and hold) an empty copy where the background never ran. */
+  get made(): boolean { return this.db !== null || fs.existsSync(this.file); }
   private open(): CoreDatabase {
     if (this.db) return this.db;
     const make = () => { const db = openDatabase(this.file); db.exec(`CREATE TABLE IF NOT EXISTS paper (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE COLLATE NOCASE, size INTEGER NOT NULL, mtime INTEGER NOT NULL, state TEXT NOT NULL, tries INTEGER NOT NULL DEFAULT 0);

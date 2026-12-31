@@ -41,6 +41,9 @@ describe('one search over everything of the person', () => {
     expect(papersFact(papers, data, 'did we ever have the clutch replaced?')).toContain('garage.txt'); expect(papersFact(papers, data, 'what about my garden')).toBeNull(); expect(papersFact(papers, data, 'how does a clutch work')).toBeNull();
     expect(unseenPapers(papers, data, 'why did the clutch cost so much', '', '')[0]).toContain('garage.txt'); expect(unseenPapers(papers, data, 'why did the clutch cost so much', '', path.join(docs, 'garage.txt'))).toEqual([]);
   });
+  it('a turn makes no paper copy where the background never ran', () => {
+    const empty = path.join(box, 'empty'); fs.mkdirSync(empty); const none = new Papers(empty); expect(papersFact(none, empty, 'did we ever have the clutch replaced?')).toBeNull(); expect(unseenPapers(none, empty, 'why did the clutch cost so much', '', '')).toEqual([]); expect(fs.readdirSync(empty)).toEqual([]);
+  });
   it('is at hand for what may be theirs, not for the world', () => {
     for (const m of ['where is the parking permit', 'did we pay the plumber', 'wann kommt der Bescheid', 'the ticket for tomorrow']) expect(aboutThem(m), m).toBe(true); for (const m of ['What is the capital of Norway?', 'how does a clutch work', 'write a poem about snow']) expect(aboutThem(m), m).toBe(false);
   });

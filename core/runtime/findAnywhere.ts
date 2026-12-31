@@ -113,7 +113,7 @@ const HOW_TO = /^\W*(?:how (?:do|can|to|does|should)|wie (?:koch|mach|kann|geht|
 export const aboutThem = (message: string): boolean => (HOW_TO.test(message) ? PAPER_WORD.test(message) && OF_THEIRS.test(message) : OF_THEIRS.test(message) || LOOKS_FOR.test(message) || PAPER_WORD.test(message));
 /** Papers that hold a rare word of the message: said to the model before it answers, so that it knows of them without asking. */
 export function papersFact(papers: Papers, dataDir: string, message: string): string | null {
-  if (!papersOn(dataDir) || message.length > 600 || !OF_THEIRS.test(message)) return null;
+  if (!papers.made || !papersOn(dataDir) || message.length > 600 || !OF_THEIRS.test(message)) return null;
   const rare = thingsIn(message).map((w) => ({ w, hits: papers.search(w, 13) })).filter((x) => x.hits.length > 0 && x.hits.length <= 12 && x.hits.some((h) => h.text)); if (!rare.length) return null;
   const by = new Map<string, { hit: PaperHit; n: number }>(); for (const r of rare) for (const h of r.hits) { const k = h.path.toLowerCase(); const was = by.get(k); by.set(k, { hit: was?.hit ?? h, n: (was?.n ?? 0) + 1 / r.hits.length }); }
   const best = [...by.values()].sort((a, b) => b.n - a.n || b.hit.modified.localeCompare(a.hit.modified)).slice(0, 4);
@@ -122,6 +122,6 @@ export function papersFact(papers: Papers, dataDir: string, message: string): st
 
 /** Lines of the papers about the time or thing asked about that the turn did not see (for the look before a supposition). */
 export function unseenPapers(papers: Papers, dataDir: string, question: string, answer: string, seen: string, max = 8): string[] {
-  if (!papersOn(dataDir)) return []; const things = thingsIn(question); const known = seen.replace(/\s+/g, ' '); if (!things.length || !(monthsIn(question).length || things.length)) return [];
+  if (!papers.made || !papersOn(dataDir)) return []; const things = thingsIn(question); const known = seen.replace(/\s+/g, ' '); if (!things.length || !(monthsIn(question).length || things.length)) return [];
   return papers.search(things.join(' '), 12).filter((h) => h.text && !known.includes(h.path) && !known.includes(flat(h.text, 60).replace(/…$/, ''))).slice(0, max).map((h) => paperLine(h).slice(2));
 }
