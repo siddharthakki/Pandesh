@@ -1,6 +1,6 @@
 /**
  * What is in the person's own papers, without a folder being opened: Documents, Desktop and Downloads (wherever Windows has them), PDF, Word, Excel,
- * text, and scans and pictures through the OCR of Windows. Owner, 31 December 2026: "autonomous discovery without manually opening folders",
+ * text, and scans and pictures through OCR (windowsOcr.ts). Owner, 31 December 2026: "autonomous discovery without manually opening folders",
  * "OCR for scanned documents".
  *
  * It is a copy that can be thrown away: its own file (papers.db) in Pandesh's data folder, never in core.db, never sent anywhere, and only given to
@@ -17,6 +17,7 @@ import { toFtsAnyQuery, toFtsQuery } from '../domain/secondBrain';
 import { isCredentialFilePath } from '../platform/credentialStore';
 import { userFolders } from '../platform/userFolders';
 import { wholePcReadable } from './wholePcRead';
+import { ppOcrHome } from './ppOcr';
 import { readScan } from './windowsOcr';
 
 const DOCUMENT: Record<string, string> = { '.pdf': 'application/pdf', '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' };
@@ -25,6 +26,8 @@ const SKIP_DIR = /^(?:\..*|node_modules|dist|build|out|target|vendor|venv|__pyca
 const SECRET = /(?:credential|secret|passw|kennw|token|private.?key|seed.?phrase|recovery.?codes?|tan.?liste)/i;
 const MAX_ENTRIES = 40_000; const MAX_PAPERS = 20_000; const MAX_BYTES = 25 * 1024 * 1024; const MAX_TEXT_BYTES = 2 * 1024 * 1024; const MAX_CHARS = 400_000;
 export const MAX_TRIES = 2;
+/** The reader of scans; a higher number reads the scans of an older one again, once. 2: PP-OCRv6. */
+const READER = 2;
 /** Fewer letters than this on a page: a picture of a page, not a text. */
 const SCAN_BELOW = 25;
 
@@ -37,7 +40,7 @@ export function papersOn(dataDir: string): boolean { try { return (JSON.parse(fs
 
 export class Papers {
   private db: CoreDatabase | null = null; private listedAt = 0; private busy: Promise<unknown> = Promise.resolve();
-  constructor(private readonly dataDir: string, private readonly opts: { roots?: () => string[]; scan?: typeof readScan; readable?: (p: string) => boolean } = {}) {}
+  constructor(private readonly dataDir: string, private readonly opts: { roots?: () => string[]; scan?: typeof readScan; reader?: () => boolean; readable?: (p: string) => boolean } = {}) {}
 
   private get file(): string { return path.join(this.dataDir, 'papers.db'); }
   private open(): CoreDatabase {
@@ -47,7 +50,12 @@ export class Papers {
       CREATE VIRTUAL TABLE IF NOT EXISTS paper_text USING fts5(text, paper UNINDEXED, page UNINDEXED, tokenize = 'unicode61 remove_diacritics 2');`); return db; };
     // A copy that does not open is made anew: it holds nothing that is not on the disk.
     try { this.db = make(); } catch { for (const x of ['', '-wal', '-shm']) fs.rmSync(this.file + x, { force: true }); this.db = make(); }
-    return this.db;
+    const db = this.db;
+    // Read by the weaker OCR before: what was found stays until the better reading replaces it.
+    if ((db.get<{ user_version: number }>('PRAGMA user_version')?.user_version ?? 0) < READER && (this.opts.reader ?? (() => Boolean(ppOcrHome())))()) db.transaction(() => {
+      db.run("UPDATE paper SET state = 'scan', tries = 0 WHERE state IN ('read_scan', 'no_text', 'failed') AND (path LIKE '%.pdf' OR path LIKE '%.png' OR path LIKE '%.jpg' OR path LIKE '%.jpeg' OR path LIKE '%.tif' OR path LIKE '%.tiff' OR path LIKE '%.bmp')"); db.exec(`PRAGMA user_version = ${READER}`);
+    });
+    return db;
   }
   close(): void { try { this.db?.close(); } catch { /* closed */ } this.db = null; }
 
@@ -138,7 +146,7 @@ export class Papers {
         const p = db.get<Row>('SELECT id, path, size, mtime, state, tries FROM paper WHERE id = ?', [r.paper]); if (!p || !fs.existsSync(p.path)) continue;
         // Found by its name: then what it begins with says what it is.
         const text = r.page === 0 ? db.get<{ text: string }>('SELECT text FROM paper_text WHERE paper = ? AND page != 0 ORDER BY rowid LIMIT 1', [r.paper])?.text.slice(0, 240) ?? '' : r.snip;
-        out.push({ path: p.path, page: r.page > 0 ? r.page : null, text: text.replace(/\s+/g, ' ').trim(), modified: new Date(p.mtime).toISOString().slice(0, 10), scan: p.state === 'read_scan' });
+        out.push({ path: p.path, page: r.page > 0 ? r.page : null, text: text.replace(/\s+/g, ' ').trim(), modified: new Date(p.mtime).toISOString().slice(0, 10), scan: p.state === 'read_scan' || p.state === 'scan' });
       }
     }
     return out;

@@ -35,6 +35,7 @@ import { nowIso } from '../domain/ids';
 import { isCredentialFilePath, redactSecrets } from '../platform/credentialStore';
 import { createLocalVisionInspector, type ImageInspector } from './localVisionInspector';
 import { isPicture, readWithEyes, twoReadings } from './pictureReading';
+import { ppOcrHome } from './ppOcr';
 import { OcrError, ocrFile, resolveOcrTools, runLocalTool, type OcrTools } from './documentOcr';
 import { isNonPublicAddress } from './browserHostPolicy';
 import { startEgressProxy, vetHost, type EgressProxy } from './browserEgressProxy';
@@ -229,7 +230,7 @@ export async function readDocument(filePath: string, options: { tools?: OcrTools
 
   // Nothing in the text layer: this is a scan. OCR it.
   const notes: string[] = [];
-  if (!tools.tesseract) {
+  if (!tools.tesseract && !ppOcrHome()) {
     notes.push('the PDF has no text layer and Tesseract OCR is not installed, so there is nothing to read');
     return { engine: 'none', pageCount: null, sections: [], notes, truncated: false };
   }
@@ -291,9 +292,9 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     if (!isPicture(file)) return null;
     const [eyes, ocr] = await Promise.all([
       readWithEyes(options.look ?? createLocalVisionInspector(), file, signal),
-      ocrFile(file, { tools: toolsFor(), language, maxChars: MAX_OCR_CHARS, signal }).then((r) => r.sections.map((s) => s.text).join('\n').trim() || null, () => null),
+      ocrFile(file, { tools: toolsFor(), language, maxChars: MAX_OCR_CHARS, signal }).then((r) => ({ text: r.sections.map((s) => s.text).join('\n').trim(), good: r.engine === 'pp-ocrv6' }), () => null),
     ]);
-    return eyes ? { ...twoReadings(eyes, ocr), pageCount: null, truncated: false } : null;
+    return eyes ? { ...twoReadings(eyes, ocr?.text || null, ocr?.good), pageCount: null, truncated: false } : null;
   }
 
   async function runOcr(call: ModelToolCall, signal?: AbortSignal): Promise<ToolExecutionResult> {
@@ -867,12 +868,12 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     definitions: () => [
       {
         name: 'document_read',
-        description: 'Read a PDF, scan or image on this PC and return its text. Uses the text layer when the document has one and OCR (Tesseract) when it does not — a scanned invoice therefore returns text instead of nothing. Reads only the file you name, locally; no document content is sent anywhere. Consequential: the person approves the exact file first.',
+        description: 'Read a PDF, scan or image on this PC and return its text. Uses the text layer when the document has one and OCR when it does not — a scanned invoice therefore returns text instead of nothing. Reads only the file you name, locally; no document content is sent anywhere. Consequential: the person approves the exact file first.',
         parameters: { type: 'object', properties: { path: { type: 'string', description: 'Absolute path to the PDF or image.' } }, required: ['path'] },
       },
       {
         name: 'document_ocr',
-        description: 'Read the PICTURE of a scanned page with OCR and return the text with the page it came from. Use this for a scan whose text layer is empty, or to OCR an image. Tesseract runs locally on this PC. Consequential: the person approves the exact file first.',
+        description: 'Read the PICTURE of a scanned page with OCR and return the text with the page it came from. Use this for a scan whose text layer is empty, or to OCR an image. It runs locally on this PC. Consequential: the person approves the exact file first.',
         parameters: {
           type: 'object',
           properties: {
@@ -968,7 +969,7 @@ export function createDocumentToolsAdapter(options: DocumentToolsOptions = {}): 
     health: () => {
       const resolved = toolsFor();
       const missing = [
-        resolved.tesseract ? null : 'Tesseract OCR',
+        resolved.tesseract || ppOcrHome() ? null : 'Tesseract OCR',
         resolved.pdftoppm ? null : 'Poppler (pdftoppm)',
         resolved.pdftotext ? null : 'Poppler (pdftotext)',
       ].filter(Boolean) as string[];

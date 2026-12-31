@@ -31,6 +31,7 @@ const MIXED: Record<string, [number, string]> = {
   'runtime/papers': [1, 'its own on/off setting in the data folder'],
   'runtime/operator': [1, 'the undo manifest of a run'],
   'runtime/pdfTools': [1, 'one page in a temporary folder'],
+  'runtime/ppOcr': [2, 'the list of page pictures for PP-OCRv6, in a temporary folder'],
   'runtime/windowsOcr': [1, 'the list of page pictures for the OCR of Windows, in a temporary folder'],
   'runtime/pictureEditCapability': [1, 'the draft that is checked first'],
   'runtime/projectPorts': [2, 'Pandesh\'s list of services'],

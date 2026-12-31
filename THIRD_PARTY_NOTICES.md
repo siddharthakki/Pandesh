@@ -7,6 +7,8 @@ Pandesh contains parts of these projects, all under the MIT License. The license
 - **Skills for Real Engineers**, https://github.com/mattpocock/skills. Copyright (c) 2026 Matt Pocock. A model for the methods in `core/platform/skills/workSkills.ts`, rewritten.
 - **Ponytail**, https://github.com/DietrichGebert/ponytail. Copyright (c) 2026 DietrichGebert. A model for "The smallest change that is enough" in the same file, rewritten.
 
+The installed app also carries **PP-OCRv6 medium** (text detection and recognition models), https://huggingface.co/PaddlePaddle. Copyright PaddlePaddle Authors, Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0, unchanged. `apps/desktop/scripts/ocr-worker.mjs` runs them and follows the steps that PaddleOCR describes for them, written anew.
+
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
 in the Software without restriction, including without limitation the rights

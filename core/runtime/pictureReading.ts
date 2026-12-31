@@ -49,10 +49,11 @@ export function otherFigures(eyes: string, ocr: string): string[] {
 
 export interface PictureText { engine: string; sections: Array<{ page: null; text: string }>; notes: string[] }
 
-export function twoReadings(eyes: string, ocr: string | null): PictureText {
+/** `good`: the second reading is PP-OCRv6, which is right about figures far more often than Tesseract. */
+export function twoReadings(eyes: string, ocr: string | null, good = false): PictureText {
   const notes: string[] = []; const sections = [{ page: null, text: eyes }];
   const other = ocr ? otherFigures(eyes, ocr) : [];
-  if (other.length) notes.push(`plain OCR read some figures differently (${other.join('; ')}); it is often wrong on photos. Go by the text below. Where it has items and a total, check that they add up; if an amount stays in doubt, say so.`);
+  if (other.length) notes.push(good ? `a second reading (OCR) has figures the text below does not have: ${other.join('; ')}. Either can be right: where there are items and a total, take what adds up; if an amount stays in doubt, say so.` : `plain OCR read some figures differently (${other.join('; ')}); it is often wrong on photos. Go by the text below. Where it has items and a total, check that they add up; if an amount stays in doubt, say so.`);
   // A long page the model did not copy to its end.
   if (ocr && ocr.replace(/\s+/g, '').length > eyes.replace(/\s+/g, '').length * 1.5 + 200) { notes.push('OCR found more text than the first reading; it follows as a second section'); sections.push({ page: null, text: ocr }); }
   return { engine: ocr ? 'local model (looked at the picture), compared with OCR' : 'local model (looked at the picture)', sections, notes };
