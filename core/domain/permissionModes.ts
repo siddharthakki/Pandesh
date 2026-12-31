@@ -972,7 +972,7 @@ function namedPaths(args: Record<string, unknown>, where: string): string[] {
   return out;
 }
 
-function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, input: { toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null; confinedRunner?: boolean }, nowMs: number): PermissionDecision | null {
+function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, input: { attemptIds: Array<string | null | undefined>; toolName: string; arguments: Record<string, unknown>; workspaceRoot?: string | null; confinedRunner?: boolean }, nowMs: number): PermissionDecision | null {
   const mode = permission.mode;
   const args = input.arguments ?? {};
   if (input.toolName === 'request_search_permission' && (permission.readPcIds ?? []).length > 0) {
@@ -990,7 +990,10 @@ function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, inpu
     const grant = real ? activeFolderAutoGrants(db, nowMs).find((g) => permission.folderAutoIds!.includes(g.id) && Boolean(g.folder) && underPath(real, g.folder!.toLowerCase())) : undefined;
     return grant ? { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'folder_auto', reason: `a new picture inside the Auto folder ${grant.folder} (${grant.id}), which the person set until they turn it off; the original stays` } : null;
   }
-  if ((permission.folderAutoIds ?? []).length === 0 || !FOLDER_AUTO_TOOLS.has(input.toolName)) return null;
+  // A NEW Word, Excel, PowerPoint or PDF file is a file in that folder like any other (31 December 2026: a job waited for a yes to budget.xlsx, and nobody was there). One that exists still asks.
+  const newDocument = Object.hasOwn(NEW_DOCUMENT_TOOLS, input.toolName);
+  if ((permission.folderAutoIds ?? []).length === 0 || (!newDocument && !FOLDER_AUTO_TOOLS.has(input.toolName))) return null;
+  if (newDocument && (args.alwaysAsk === true || frozenWorkspaceAccess(db, input.attemptIds) === 'read')) return null; // a chat that may only read asks, as before
   const root = input.workspaceRoot || (typeof args.workspaceRoot === 'string' ? args.workspaceRoot : null);
   const where = [args.workingDirectory, args.workspacePath].find((d): d is string => typeof d === 'string' && Boolean(d)) ?? root;
   // Build 334: a command line is held by the confined runner when it was ready at turn start (and the caller did not turn it off).
@@ -1001,7 +1004,7 @@ function decideFolderScoped(db: CoreDatabase, permission: FrozenPermission, inpu
   for (const grant of activeFolderAutoGrants(db, nowMs)) {
     if (!permission.folderAutoIds!.includes(grant.id) || !grant.folder) continue;
     const folder = grant.folder.toLowerCase();
-    if (paths.every((p) => underPath(p, folder))) {
+    if (paths.every((p) => underPath(p, folder)) && (!newDocument || newDocumentIn(input.toolName, args, where, folder))) {
       return { decision: 'auto_authorize', mode, authorizationId: grant.id, category: 'folder_auto', ...(confined ? { confinedFolder: grant.folder } : {}), reason: `inside the Auto folder ${grant.folder} (${grant.id}), which the person set until they turn it off${confined ? '; the command runs held inside that folder by Windows' : ''}` };
     }
   }

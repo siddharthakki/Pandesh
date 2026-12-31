@@ -241,7 +241,8 @@ import { type PermissionDecision, fullAccessGrantFor, sameAuthority, workspaceIn
 import { getAttemptContext } from '../domain/attemptContext';
 import { modelLeavesThisPc } from '../domain/fullAccess';
 import { PUBLIC_WEB_CATEGORY, searchWordsThatAsk } from '../domain/publicWebRead';
-import { publicWebFacts } from './turnWebFacts';
+import { NOTHING_WAS_RUN, publicWebFacts } from './turnWebFacts';
+import { sameSizeNote } from './folderNotes';
 import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput';
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
 import { guideFor } from './ownGuide';
@@ -5010,9 +5011,10 @@ export class PiAgentEngine implements EngineAdapter {
               if (items.length >= maxEntries) break;
             }
             folderLedger.noteListed(targetDir, items);
+            const sameSize = sameSizeNote(targetDir, items);
 
             return {
-              content: [{ type: 'text', text: JSON.stringify({ directory: targetDir, ...countDirectoryEntries(entries, includeHidden), totalCount: entries.length, returnedCount: items.length, items }, null, 2) }],
+              content: [{ type: 'text', text: JSON.stringify({ directory: targetDir, ...countDirectoryEntries(entries, includeHidden), totalCount: entries.length, returnedCount: items.length, ...(sameSize ? { sameSize } : {}), items }, null, 2) }],
               details: items,
             };
           } catch (err: any) {
@@ -6045,7 +6047,7 @@ export class PiAgentEngine implements EngineAdapter {
             : baseDir;
           if (!targetDir) {
             return {
-              content: [{ type: 'text', text: 'Error: No folder is selected, so nothing can be run. The check did NOT run. Ask the user to pick a folder, or answer without claiming the command was verified.' }],
+              content: [{ type: 'text', text: NOTHING_WAS_RUN }],
               isError: true,
             };
           }
