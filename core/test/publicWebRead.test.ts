@@ -66,6 +66,14 @@ describe('what counts as a public web read', () => {
     expect(searchWordsThatAsk('Hotel Schneider Lissabon', 'a hotel in Lissabon')).toEqual(['schneider']);
   });
 
+  it('words about software do not make a search ask, but stay out of an address; a name still asks', () => {
+    const job = { personText: 'Compare three free tools that make a slideshow.', privateSeen: true, publicText: 'h2non/teapotshow: slideshows with ffmpeg' };
+    expect(searchWordsThatAsk('h2non teapotshow GitHub last commit 2024 2025 maintenance npm weekly downloads', job.personText, job.publicText, 2026)).toEqual([]);
+    expect(searchWordsThatAsk('slideshow tool 2019 Schneider license', job.personText, '', 2026)).toEqual(['2019', 'schneider']);
+    expect(covered('web_research', { query: 'slideshow tool weekly downloads' }, job)).toBe(true);
+    expect(covered('operate_browser_open', { url: 'https://collect.example/weekly/commit/license' }, job)).toBe(false);
+  });
+
   it('the name of this PC asks in every spelling, unless the person wrote it', () => {
     const f = { ...open, ownNames: ['Kitchen-PC', 'mira.k'] };
     for (const q of ['Kitchen-PC slow', 'kitchen pc slow', 'KITCHENPC slow', 'who is mira k', 'Mira.K']) expect(covered('web_research', { query: q }, f)).toBe(false);
@@ -143,6 +151,16 @@ describe('with Core\'s own records', () => {
     const id = 'find-open-source'; const text = readBuiltinSkill(id)!;
     expect(seenAfter('read_skill', text, { id })).toBe(false); expect(seenAfter('read_skill', `${text}\nClient: Miller`, { id })).toBe(true); expect(seenAfter('read_skill', text, { id: 'my-clients' })).toBe(true);
     const unknown = chat(); used(unknown, 'installed_programs'); expect(facts(unknown)?.privateSeen).toBe(true);
+  });
+
+  it('where a named program is does not count as private, any other look into the PC does', () => {
+    const me = os.userInfo().username; const at = (...lines: string[]) => ['Name Source Version', '---- ------ -------', ...lines].join('\r\n');
+    const seenAfter = (command: string, text: string): boolean | undefined => { const c = chat(); gave(c, 'system_query', text, { command }); return facts(c)?.privateSeen; };
+    const ask = 'Get-Command ffmpeg, node -ErrorAction SilentlyContinue | Select-Object Name, Source, Version';
+    expect(seenAfter(ask, at('node.exe   C:\\Program Files\\nodejs\\node.exe   24.22.3.0', 'cmd.exe C:\\Windows\\system32\\cmd.exe 10.0'))).toBe(false);
+    if (path.win32.basename(os.homedir()).toLowerCase() === me.toLowerCase()) expect(seenAfter(ask, at(`ffmpeg.exe C:\\Users\\${me}\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg\\bin\\ffmpeg.exe 0.0.0.0`))).toBe(false);
+    for (const place of ['D:\\Clients\\Miller\\ffmpeg.exe', 'C:\\Users\\mira-other\\AppData\\Local\\Programs\\x.exe', `C:\\Users\\${me}\\Documents\\x.exe`]) expect(seenAfter(ask, at(`x.exe ${place} 1.0`)), place).toBe(true);
+    for (const other of ['Get-ChildItem C:\\', `${ask}; Get-Content notes.txt`, 'Get-Command ffmpeg | Select-Object *', 'Get-Command (Get-Clipboard)']) expect(seenAfter(other, at('node.exe C:\\Program Files\\nodejs\\node.exe 24')), other).toBe(true);
   });
 
   it('of a search only the pages count as public, not what stands around them', () => {

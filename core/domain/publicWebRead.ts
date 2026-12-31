@@ -56,6 +56,14 @@ const FILLER: ReadonlySet<string> = new Set([
   'verspätung', 'abflug', 'ankunft', 'flug', 'flüge', 'zug', 'züge', 'fahrplan', 'wetter', 'vorhersage', 'öffnungszeiten', 'karte', 'tipps',
 ]);
 
+/** Comparing programs, in a search and only there (31 December 2026: "last commit", "maintenance" and "weekly downloads" made the fifth search of such a comparison ask). An address goes to whoever wrote the page, so there these count like any other word. */
+const ABOUT_SOFTWARE: ReadonlySet<string> = new Set([
+  'github', 'gitlab', 'npm', 'pypi', 'package', 'library', 'tool', 'tools', 'software', 'app', 'program', 'programs', 'project', 'repository', 'repo', 'source', 'free', 'license', 'licence', 'mit', 'apache', 'gpl', 'bsd', 'stars', 'forks', 'issues',
+  'commit', 'commits', 'last', 'release', 'releases', 'version', 'versions', 'changelog', 'maintained', 'maintenance', 'active', 'activity', 'abandoned', 'alternative', 'alternatives', 'vs', 'features', 'requirements', 'support', 'supported', 'install', 'installation', 'usage', 'example', 'examples', 'documentation', 'docs', 'readme', 'tutorial',
+  'download', 'downloads', 'weekly', 'monthly', 'windows', 'linux', 'macos', 'mac', 'python', 'node', 'nodejs', 'javascript', 'typescript', 'rust', 'java', 'cli', 'gui', 'command', 'line',
+  'kostenlos', 'programm', 'programme', 'lizenz', 'anleitung', 'herunterladen', 'installieren', 'wartung',
+]);
+
 /** A flight by its number, asked as one: "LH1234 status". It names a public flight. One in a search, and only in a search. */
 const FLIGHT = /^(?:[a-z]{2}|[a-z]\d|\d[a-z])\d{1,4}$/;
 const ABOUT_A_FLIGHT = /^(?:flight|flights|flug|flüge|departure|arrival|abflug|ankunft|gate|terminal|delay|delayed|verspätung)$/;
@@ -83,10 +91,10 @@ export function onlyPersonsWords(text: string, personText: string, year?: number
   return wordsNotThePersons(text, personText, year).length === 0;
 }
 
-/** The words of a search that need the person once something private was seen: theirs, fillers and one flight number do not. */
-export function searchWordsThatAsk(query: string, personText: string, publicText = ''): string[] {
+/** The words of a search that need the person once something private was seen: theirs, fillers, words about software, the two years before this one and one flight number do not. */
+export function searchWordsThatAsk(query: string, personText: string, publicText = '', year = new Date().getFullYear()): string[] {
   const known = publicText ? new Set(words(publicText)) : null;
-  const added = wordsNotThePersons(query, personText).filter((w) => !known?.has(w));
+  const added = wordsNotThePersons(query, personText, year).filter((w) => !known?.has(w) && !ABOUT_SOFTWARE.has(w) && w !== String(year - 1) && w !== String(year - 2));
   return added.length === 1 && FLIGHT.test(added[0]) && words(query).some((w) => ABOUT_A_FLIGHT.test(w)) ? [] : added;
 }
 

@@ -11,7 +11,8 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
-  { build: 421, day: '2026-12-30', news: ['Finds what you talked about months ago, in every chat: "What was that calculator we made in September?"', 'Knows which programs are on this PC and which are new, and looks there first when you need a tool.', 'Compares tools from the web without a card per search.'] },
+  { build: 422, day: '2026-12-31', news: ['Compares programs from the web without stopping at a card.'] },
+  { build: 421, day: '2026-12-30', news: ['Finds what you talked about months ago, in every chat: "What was that calculator we made in September?"', 'Knows which programs are on this PC and which are new, and looks there first when you need a tool.'] },
   { build: 420, day: '2026-12-30', news: ['Your yes counts only for what stood on the card: if a program or plugin changed meanwhile, Pandesh asks again.'] },
   { build: 419, day: '2026-12-30', news: ['Say "before you are done here, always run npm test" once: Pandesh runs it after every job in that folder, and nothing counts as finished until it passes.', 'Rules in a subfolder (AGENTS.md) are read when work gets there.', 'Answers programs that ask something; passwords stay yours.', 'Deleted a file by mistake? Say "bring it back".', 'Plugins: tools of other programs (MCP servers), each with your yes.'] },
   { build: 418, day: '2026-12-30', news: ['When two jobs want the same folder for long, the second one is told so and tries again; it never runs across the first.'] },

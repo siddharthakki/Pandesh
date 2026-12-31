@@ -3,6 +3,7 @@
  * whether the chat has seen anything private. Read from Core's own records; whatever cannot be read counts as private.
  */
 import * as os from 'node:os';
+import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { holdsName, type PublicWebFacts } from '../domain/publicWebRead';
 import { agentScopeForAttempt } from '../domain/agents';
@@ -18,8 +19,17 @@ export const PUBLIC_RESULT_TOOLS: ReadonlySet<string> = new Set([
 
 /** They say which programs this PC has, or work something out. Each result is looked at: one with a place on this PC or a name of its own is private. */
 export const PC_FACT_TOOLS: ReadonlySet<string> = new Set(['pc_capability_inventory', 'installed_programs', 'software_updates', 'resolve_time', 'money_calculator']);
-const LOOKED_AT = [...PC_FACT_TOOLS, 'read_skill'];
+const LOOKED_AT = [...PC_FACT_TOOLS, 'read_skill', 'system_query'];
 const PLACE_ON_THIS_PC = /(?<![\p{L}\d])[a-z]:[\\/](?!\/)|\\\\[\p{L}\d]|%[a-z_()\d]+%|file:\/\//iu;
+/** The question where named programs are, and nothing else: "Get-Command ffmpeg, node | Select-Object Name, Source". */
+const WHERE_PROGRAMS_ARE = /^\s*Get-Command\s+[\w.+-]+(?:\s*,\s*[\w.+-]+)*(?:\s+-ErrorAction\s+\w+)?(?:\s*\|\s*Select-Object\s+(?:Name|Source|Version|CommandType)(?:\s*,\s*(?:Name|Source|Version|CommandType))*)?\s*$/i;
+/** Places where every PC keeps programs. The account's folder counts only for the account Pandesh runs in: its name is checked by itself before anything goes out. */
+function withoutProgramPlaces(text: string): string {
+  let account = ''; try { account = os.userInfo().username; } catch { /* then no account folder is known */ }
+  const known = [String.raw`(?:Program Files(?: \(x86\))?|ProgramData|Windows)`];
+  if (account && path.win32.basename(os.homedir()).toLowerCase() === account.toLowerCase()) known.push(String.raw`Users\\${account.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\(?:AppData\\(?:Local\\(?:Microsoft\\(?:WindowsApps|WinGet)|Programs|Python)|Roaming\\npm)|\.cargo\\bin)`);
+  return text.replace(new RegExp(String.raw`(?<![\p{L}\d])[a-z]:\\(?:${known.join('|')})\\[^\r\n:]*?\.(?:exe|cmd|bat|ps1)(?=\s|$)`, 'giu'), '');
+}
 /** The one exception among the PC's own names: words Windows or a shop gives to every PC. They name nobody, and with an account called "User" each search for a user guide would ask. */
 const NOBODYS_NAME = /^(?:admin(?:istrator)?|user|owner|home|desktop|laptop|pc|test|guest|default)$/i;
 const ownNames = (): string[] => { const out = [os.hostname()]; try { out.push(os.userInfo().username); } catch { /* the PC's name alone */ } return out.filter((n) => !NOBODYS_NAME.test(n)); };
@@ -29,7 +39,12 @@ function saysNothingPrivate(r: { toolName: string; argsJson: string | null; resu
   if (!r.resultText) return false;
   // A skill of the person may have the id of a built-in one, so the text itself is compared.
   if (r.toolName === 'read_skill') { try { return r.resultText.trim() === readBuiltinSkill(String((JSON.parse(r.argsJson ?? '{}') as { id?: unknown }).id ?? ''))?.trim(); } catch { return false; } }
-  return PC_FACT_TOOLS.has(r.toolName) && !PLACE_ON_THIS_PC.test(r.resultText) && !names.some((n) => holdsName(r.resultText!, n));
+  let text = r.resultText;
+  if (r.toolName === 'system_query') {
+    try { if (!WHERE_PROGRAMS_ARE.test(String((JSON.parse(r.argsJson ?? '{}') as { command?: unknown }).command ?? ''))) return false; } catch { return false; }
+    text = withoutProgramPlaces(text);
+  } else if (!PC_FACT_TOOLS.has(r.toolName)) return false;
+  return !PLACE_ON_THIS_PC.test(text) && !names.some((n) => holdsName(text, n));
 }
 
 /** Null for a specialist another agent gave work to: its request was written by a model, so the web asks there as before. */
