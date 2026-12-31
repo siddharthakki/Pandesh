@@ -51,7 +51,7 @@ export async function windowsOcr(images: readonly string[], options: { signal?: 
 
 /** Figures of a page that a second reading of it did not see the same way: "1,6 bar" had been read as "116" and, sharper, as "1" (31 December 2026). */
 export function unsureFigures(first: string, second: string): string[] {
-  const of = (t: string) => t.match(/\d(?:[\d.,:/-]*\d)?/g) ?? []; const other = of(second); const out: string[] = [];
+  const of = (t: string): string[] => [...(t.match(/\d(?:[\d.,:/-]*\d)?/g) ?? [])]; const other = of(second); const out: string[] = [];
   for (const n of of(first)) { const i = other.indexOf(n); if (i >= 0) other.splice(i, 1); else out.push(n); }
   return [...new Set(out)].slice(0, 12);
 }
