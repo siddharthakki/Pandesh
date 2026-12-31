@@ -9,7 +9,7 @@ import * as path from 'node:path';
 
 export type FileOp = 'write' | 'move' | 'delete';
 export interface FileTarget { file: string; op: FileOp; exists: boolean }
-export interface StatedLimit { kind: 'keep' | 'only'; names: string[]; ops: 'change' | 'create' | FileOp; sure: boolean; sentence: string }
+export interface StatedLimit { kind: 'keep' | 'only'; names: string[]; ops: 'change' | 'create' | FileOp; sure: boolean; sentence: string; /** From "do not change other files": it names no file itself. */ others?: true }
 export interface LimitHit { sure: boolean; sentence: string }
 
 const NAME = String.raw`(?<![\p{L}\w./\\-])(?:[A-Za-z]:[\\/]|\.{0,2}[\\/])?[\w./\\()\p{L}-]{0,200}[\w)\p{L}-]\.[A-Za-z0-9]{1,8}(?![\p{L}\d_])`;
@@ -73,6 +73,9 @@ const RULES: Rule[] = [
 /** "Do not change any other file": the ones that are named are the ones that may be changed. */
 const NO_OTHER = new RegExp(`${L}(?:${NOT}\\s+(?:${CHANGE})\\s+(?:any |the )?other files?|(?:leave|keep) (?:all |the )*other files? ${SAME}|keine anderen? Datei(?:en)? (?:${AENDERN}))${R}`, 'iu');
 
+/** "Write one letter for each member": something new is ordered, and no name is given for it. */
+const MAKES_UNNAMED = new RegExp(String.raw`${L}(?:create|write|make|save|produce|generate|draft|prepare|erstelle?|schreibe?|verfasse?|speichere?|mach)\s+(?!(?:only|nur)${R})(?!${FILES})(?:(?:a|an|one|two|three|short|new|the|ein(?:e[nrs]?)?|kurze[nrs]?|neue[nrs]?)\s+)?[\p{L}]`, 'iu');
+
 /** What follows the names: the end, or a new thought. Anything else may turn the sentence, and then the person is asked. */
 const ENDS = new RegExp(String.raw`^\s*(?:$|[.!;:,)\n–-]|(?:please|at all|in any way|under any circumstances|and|but|or|because|since|as|while|bitte|und|aber|sondern|weil|denn|da)${R})`, 'iu');
 const TURNS = new RegExp(String.raw`^[\s,]*(?:(?:and|but|or|und|aber)\s+)?(?:unless|until|till|if|when|before|yet|except|other than|apart from|otherwise|außer|bis|wenn|falls|bevor|solange|ohne)${R}`, 'iu');
@@ -124,7 +127,7 @@ export const limitsIn = once((message: string): StatedLimit[] => {
       if (kind === 'keep') rest = whole;
     }
     const all = sentences[0]?.names ?? [];
-    if (NO_OTHER.test(s.marked) && all.length && !found.some((l) => l.kind === 'only')) found.push({ kind: 'only', ops: 'change', names: [...new Set(all)], sure: true, sentence: s.text.slice(0, 300) });
+    if (NO_OTHER.test(s.marked) && all.length && !found.some((l) => l.kind === 'only')) found.push({ kind: 'only', ops: 'change', names: [...new Set(all)], sure: true, sentence: s.text.slice(0, 300), others: true });
   }
   return found;
 });
@@ -186,6 +189,8 @@ export function limitAgainst(messages: readonly string[], target: FileTarget, wo
       // A new file is no change to another one: named in the message it is wanted, otherwise the person says.
       const fresh = !target.exists && l.ops !== 'create';
       if (fresh && (!now || names.some((n) => is(n) === 'yes'))) continue;
+      // "Write a letter for each member. Do not change other files.": the letters are what was ordered, and a new file changes no other (31 December 2026: four of them waited for a yes).
+      if (fresh && l.others && sentencesOf(message).some((s) => !NO_OTHER.test(s.marked) && MAKES_UNNAMED.test(s.marked))) continue;
       const only: LimitHit & { only: true } = { sure: now && l.sure && meant === 'no' && ordered === 'no' && !fresh, sentence: l.sentence, only: true };
       if (!hit?.sure) hit = only;
     }

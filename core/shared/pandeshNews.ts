@@ -11,7 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
-  { build: 424, day: '2026-12-31', news: ['A right result no longer fails over a file it only had to read.', 'Compares programs from the web without a card.', 'An Auto folder covers Office and PDF files too.', 'Files are copies only when their content is the same.'] },
+  { build: 425, day: '2026-12-31', news: ['A right result no longer fails over a file it need not make.', 'Compares programs from the web without a card.', 'An Auto folder covers Office and PDF files too.', 'Files are copies only when their content is the same.'] },
   { build: 421, day: '2026-12-30', news: ['Finds what you talked about months ago, in every chat.', 'Knows which programs are on this PC and which are new.'] },
   { build: 420, day: '2026-12-30', news: ['Your yes counts only for what stood on the card: if a program or plugin changed meanwhile, Pandesh asks again.'] },
   { build: 419, day: '2026-12-30', news: ['Say "before you are done here, always run npm test" once: Pandesh runs it after every job in that folder, and nothing counts as finished until it passes.', 'Answers programs that ask something; passwords stay yours.', 'Deleted a file? Say "bring it back".', 'Plugins: tools of other programs (MCP servers), each with your yes.'] },

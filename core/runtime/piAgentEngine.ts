@@ -39,6 +39,7 @@ import { recordResearchProvenance, researchSourcesForTurn } from '../domain/rese
 import { requestedInputsNotFound, withBlockedNextStep } from './blockedNextStep';
 import { missingInputs, saidNotThere } from './missingInputs';
 import { isListItem, wordsForScope } from './personsLines';
+import { leftToOthers, notLeftToOthers } from './leftToOthers';
 import { currentVoiceEngine, parseVoiceEngineName, setVoiceEngine, VOICE_ENGINES } from '../platform/hostVoicePreference';
 import { appendCitedSourceLinks, buildGroundingRewritePrompt, problemCount, ungroundedClaims } from './researchGrounding';
 import { asksForSingleChoice, SINGLE_CHOICE_RULE } from './choiceConstraint';
@@ -10138,7 +10139,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // an order, and a turn that has already acted may finish what it began.
     const actionWanted = (): boolean => requestKind === 'action' || asksToBuildOutsideChat || didRealWork() || Boolean(agentScope) || !clearlyTalk(requestText);
     const listItem = isListItem(db, attemptId);
-    const inputsGone = () => missingInputs({ requestText, reply: finalReply, calls: toolCallsRecorded, resultText: extractToolResultText, workspace: selectedWorkspace ?? null, listItem });
+    // A file that another item of the list is to make is nothing this one lacks.
+    const others = listItem ? leftToOthers(db, attemptId) : new Set<string>();
+    const inputsGone = () => notLeftToOthers(missingInputs({ requestText, reply: finalReply, calls: toolCallsRecorded, resultText: extractToolResultText, workspace: selectedWorkspace ?? null, listItem }), others);
+    const inputsAskedAndGone = () => notLeftToOthers(requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText), others);
+    const toldGone = () => { const g = saidNotThere(requestText, finalReply, selectedWorkspace); return { ...g, files: notLeftToOthers(g.files, others) }; };
     // Set where the reply is judged for escalation, below; read when the turn's outcome is decided.
     let replyAsksOrDeclines = false;
 
@@ -10166,7 +10171,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     const lookNow = async (): Promise<TurnNow> => {
       const local = cloudTarget ? null : selectedWorkspace; // what is on this PC is not told to a cloud model
       const writes = missionStartedThisTurn || Boolean(planNeverStarted) || agentScope?.agentId === 'reviewer';
-      const ledger = local ? deliverablesNow({ db, attemptId, requestText, changes, workspace: local, calls: toolCallsRecorded, moved: movedThisTurn, startTime }) : null;
+      const found = local ? deliverablesNow({ db, attemptId, requestText, changes, workspace: local, calls: toolCallsRecorded, moved: movedThisTurn, startTime }) : null;
+      const ledger = found && { ...found, missing: notLeftToOthers(found.missing, others) };
       if (ledger && wholeFolderRequest) for (const name of requestedOutputFiles(requestText)) {
         if (!ledger.expected.some((e) => path.basename(e).toLowerCase() === name.toLowerCase()) && !fs.existsSync(path.join(local!, name)) && !folderLedger.writtenFiles().some((f) => path.basename(f).toLowerCase() === name.toLowerCase())) { ledger.expected.push(name); ledger.missing.push(name); }
       }
@@ -10180,7 +10186,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         requestText, reply: finalReply, incomplete: isIncompleteReply(finalReply, isPublicResearch), calls: toolCallsRecorded,
         offers: (name) => tools.some((t) => t.name === name),
         kind: pageOpenedAsAsked() ? 'answer' : requestKind, actionWanted: actionWanted(), makes: asksToMakeSomething, didWork: didRealWork(),
-        settledOtherwise: coreRefusedSecret || nothingToForget || hasActiveWorker(db, conversationId, attemptId) || Boolean(block) || inputsGone().length > 0 || saidNotThere(requestText, finalReply, selectedWorkspace).files.length > 0,
+        settledOtherwise: coreRefusedSecret || nothingToForget || hasActiveWorker(db, conversationId, attemptId) || Boolean(block) || inputsGone().length > 0 || toldGone().files.length > 0,
         cannot: block ?? (inputsGone().length ? 'what it needs is not there' : lacks && !/ENOENT/.test(lacks) ? lacks : null),
         running: hasActiveWorker(db, conversationId, attemptId) && (missionStartedThisTurn || toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:delegate_|mission_)/.test(t.tool))),
         cutOff: lastCall?.finishReason === 'length' && !(lastCall.toolCalls ?? 0) && !lastCall.contextExhausted && !lastCallWindowFull() && (asksToBuildOutsideChat || Boolean(ledger?.missing.length)),
@@ -10700,7 +10706,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Nor is it when the disk shows the whole result, or when the file to work on is not there and the person said what to do then.
     const resultProven = sortProof(sortOrdered, selectedWorkspace);
     // An item of a list stays open instead: its own rule tells it to say so, and the list has to know that the work is not done.
-    const gone = finalReply ? saidNotThere(requestText, finalReply, selectedWorkspace) : { files: [], told: false };
+    const gone = finalReply ? toldGone() : { files: [], told: false };
     const notThere = { ...gone, told: gone.told && !listItem };
     const planNote = signal?.aborted || answeredFromLookups() || resultProven || notThere.told || workVerifiedComplete(toolCallsRecorded, isConsequentialTool, verificationOf) ? null : unfinishedPlanNote(turnPlan);
     if (planNote) {
@@ -10891,7 +10897,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       // Build 305: a reply that stops at "the file does not exist" also says what the person can do next.
       if (!signal?.aborted) {
         const wroteAFile = toolCallsRecorded.some((t) => t.status === 'completed' && /^(?:write_file|create_office_document|office_app_edit|export_document_pdf|download_file|gmail_save_attachment|move_file|copy_file)$/.test(t.tool));
-        const withNext = withBlockedNextStep(finalReply, toolCallsRecorded.map((t) => extractToolResultText(t.result)), { turnWroteAFile: wroteAFile, requestedMissing: [...new Set([...requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText), ...inputsGone()])] });
+        const withNext = withBlockedNextStep(finalReply, toolCallsRecorded.map((t) => extractToolResultText(t.result)), { turnWroteAFile: wroteAFile, requestedMissing: [...new Set([...inputsAskedAndGone(), ...inputsGone()])] });
         if (withNext !== finalReply) { finalReply = withNext; safeRecordRuntimeEvent(db, broadcaster, attemptId, 'blocked_next_step_added', {}, actor); }
       }
       // Build 304: every source marker the reply cites gets its address, from this turn's research results (not from the model).
@@ -11128,7 +11134,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       otherWork: otherCalls.some((t) => t.status === 'completed' && !(t.result as { isError?: boolean } | undefined)?.isError),
       otherFailed: [...new Set(otherCalls.filter((t) => t.status !== 'completed' || (t.result as { isError?: boolean } | undefined)?.isError).map((t) => t.tool))],
       workInProgress: hasActiveWorker(db, conversationId, attemptId),
-      inputsNotFound: [...new Set([...requestedInputsNotFound(requestText, toolCallsRecorded, extractToolResultText), ...inputsGone(), ...(requestKind === 'action' ? notThere.files : [])])],
+      inputsNotFound: [...new Set([...inputsAskedAndGone(), ...inputsGone(), ...(requestKind === 'action' ? notThere.files : [])])],
       checksAsked: asksToRunChecks(requestText),
     });
     // Build 262: a looping sentence is kept once in the stored reply.

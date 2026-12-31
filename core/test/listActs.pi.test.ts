@@ -51,6 +51,22 @@ describe('a job whose input is not there', () => {
     expect(r.report).toMatch(/\*\*Open\*\*\n1\. plants\n\s+- nursery\.pdf could not be found/);
   }, 180_000);
 
+  it('is done although it names a file that a later item makes, and the report is done although one item is open', async () => {
+    const jobs: Job[] = [
+      { title: 'beds', brief: 'Write beds.md with the three beds of the garden. If a bed has no name, note it for report.md.', doneWhen: 'beds.md exists' },
+      { title: 'plants', brief: "Take all plant names from 'nursery.pdf' and save them in a file named 'plants.md'.", doneWhen: 'plants.md exists' },
+      { title: 'paths', brief: 'Write paths.md with the two paths.', doneWhen: 'paths.md exists' }, { title: 'water', brief: 'Write water.md with one line on water.', doneWhen: 'water.md exists' },
+      { title: 'report', brief: 'You have made beds.md, plants.md, paths.md and water.md. Write report.md: one line on each of them.', doneWhen: 'report.md exists', dependsOn: [0, 1, 2, 3] },
+    ];
+    const r = await run({ jobs, script: (call, said) => {
+      const item = Number(/List item (\d) of 5/.exec(said)?.[1] ?? 0); const file = ['', 'beds.md', '', 'paths.md', 'water.md', 'report.md'][item];
+      if (item === 2) return after(call) ? { text: 'I cannot find the source file `nursery.pdf`.\n\nStill open: item 2' } : { tool: { name: 'find_files', args: { pattern: 'nursery.pdf', searchRoots: [h.workspace] } } };
+      if (!after(call)) return { tool: { name: 'write_file', args: { filePath: file, content: `# ${file.slice(0, -3)}\nThe garden has a part for this.\n` } } };
+      return { text: item === 1 ? 'beds.md is written. One bed has no name; `report.md` does not exist yet, so I say it here.\n\nStill open: nothing' : item === 5 ? 'report.md is written. `plants.md` was not found, it was never made.\n\nStill open: nothing' : `${file} is written.\n\nStill open: nothing` };
+    } });
+    expect(r.m.steps.map((s) => (s.status === 'failed' || s.status === 'skipped' ? `${s.title}: ${s.error}` : 'done'))).toEqual(['done', expect.stringContaining('nursery.pdf'), 'done', 'done', 'done']);
+  }, 180_000);
+
   it('names a file with made-up values, and leaves it there', async () => {
     const r = await run({ jobs: [JOB], script: (call, said) => {
       if (!after(call)) return { tool: { name: 'find_files', args: { pattern: 'nursery.pdf', searchRoots: [h.workspace] } } };
