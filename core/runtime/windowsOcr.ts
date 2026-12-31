@@ -49,7 +49,15 @@ export async function windowsOcr(images: readonly string[], options: { signal?: 
   } catch { return null; } finally { try { fs.rmSync(path.dirname(list), { recursive: true, force: true }); } catch { /* temp */ } }
 }
 
-/** A scan (PDF or picture) as text, page by page: Windows first, Tesseract where Windows has nothing. */
+/** Figures of a page that a second reading of it did not see the same way: "1,6 bar" had been read as "116" and, sharper, as "1" (31 December 2026). */
+export function unsureFigures(first: string, second: string): string[] {
+  const of = (t: string) => t.match(/\d(?:[\d.,:/-]*\d)?/g) ?? []; const other = of(second); const out: string[] = [];
+  for (const n of of(first)) { const i = other.indexOf(n); if (i >= 0) other.splice(i, 1); else out.push(n); }
+  return [...new Set(out)].slice(0, 12);
+}
+const withDoubt = (first: string, second: string | undefined): string => { const u = second === undefined ? [] : unsureFigures(first, second); return u.length ? `${first}\n[Two readings of this page differ in: ${u.join(', ')}. Say that these are not sure and look at the paper.]` : first; };
+
+/** A scan (PDF or picture) as text, page by page: Windows first, Tesseract where Windows has nothing. A page of a PDF is read twice, the second time sharper. */
 export async function readScan(file: string, options: { maxPages?: number; signal?: AbortSignal; tools?: OcrTools } = {}): Promise<{ pages: string[]; more: number } | null> {
   const tools = options.tools ?? resolveOcrTools(); const maxPages = options.maxPages ?? 20;
   const read = async (images: string[]): Promise<string[] | null> => (await windowsOcr(images, { signal: options.signal })) ?? (tools.tesseract ? Promise.all(images.map((i) => ocrImageFile(i, tools, { signal: options.signal }).then((t) => t.trim(), () => ''))) : null);
@@ -58,9 +66,11 @@ export async function readScan(file: string, options: { maxPages?: number; signa
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-scan-'));
   try {
     const total = (await pdfPageCount(file, tools, { signal: options.signal })) ?? maxPages;
-    const r = await runLocalTool(tools.pdftoppm, ['-r', '300', '-png', '-f', '1', '-l', String(Math.min(total, maxPages)), file, path.join(work, 'page')], { signal: options.signal, timeoutMs: 120_000 });
-    const images = r.code === 0 ? fs.readdirSync(work).filter((n) => n.endsWith('.png')).sort((a, b) => Number(a.replace(/\D+/g, '')) - Number(b.replace(/\D+/g, ''))).map((n) => path.join(work, n)) : [];
-    if (!images.length) return null;
-    const pages = await read(images); return pages ? { pages, more: Math.max(0, total - images.length) } : null;
+    const render = async (name: string, dpi: string): Promise<string[]> => { const r = await runLocalTool(tools.pdftoppm!, ['-r', dpi, '-png', '-f', '1', '-l', String(Math.min(total, maxPages)), file, path.join(work, name)], { signal: options.signal, timeoutMs: 120_000 }); return r.code === 0 ? fs.readdirSync(work).filter((n) => n.startsWith(`${name}-`) && n.endsWith('.png')).sort((a, b) => Number(a.replace(/\D+/g, '')) - Number(b.replace(/\D+/g, ''))).map((n) => path.join(work, n)) : []; };
+    const images = await render('page', '200'); if (!images.length) return null;
+    const pages = await read(images); if (!pages) return null;
+    // The second reading only says what to doubt; without it the first stands.
+    const again = pages.some((p) => /\d/.test(p)) && images.length <= 6 ? await render('sharp', '300').then((i) => (i.length === images.length ? windowsOcr(i, { signal: options.signal }) : null), () => null) : null;
+    return { pages: pages.map((p, i) => withDoubt(p, again?.[i])), more: Math.max(0, total - images.length) };
   } finally { try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* temp */ } }
 }
