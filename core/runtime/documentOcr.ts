@@ -20,6 +20,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createSanitizedChildEnvironment } from '../security/childEnvironment';
 import { resolveExecutable } from './capabilityInventory';
+import { ppOcr, ppOcrHome, type PpPage } from './ppOcr';
 
 export interface OcrTools {
   tesseract: string | null;
@@ -108,7 +109,7 @@ interface RunResult { code: number | null; stdout: string; stderr: string }
 export function runLocalTool(
   file: string,
   args: string[],
-  options: { timeoutMs?: number; signal?: AbortSignal; cwd?: string; maxBuffer?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal; cwd?: string; maxBuffer?: number; env?: Record<string, string> } = {},
 ): Promise<RunResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const maxBuffer = options.maxBuffer ?? 32 * 1024 * 1024;
@@ -117,7 +118,7 @@ export function runLocalTool(
     try {
       child = spawn(file, args, {
         cwd: options.cwd,
-        env: createSanitizedChildEnvironment(),
+        env: { ...createSanitizedChildEnvironment(), ...options.env },
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -222,7 +223,7 @@ export function hasPdfMagic(filePath: string): boolean {
  * OCRs a PDF or an image file.
  *
  * A PDF is rendered page by page with Poppler and each page is read with
- * Tesseract, so the result carries the page it came from. An image is read
+ * PP-OCRv6 (ppOcr.ts), or Tesseract where this build has none or it could not read it, so the result carries the page it came from. An image is read
  * directly.
  */
 export async function ocrFile(filePath: string, options: OcrOptions = {}): Promise<OcrResult> {
@@ -245,7 +246,10 @@ export async function ocrFile(filePath: string, options: OcrOptions = {}): Promi
   const extension = path.extname(filePath).toLowerCase();
   const isPdf = extension === '.pdf' || hasPdfMagic(filePath);
 
+  const notSure = (p: PpPage, page: number | null) => { if (p.unsure.length) notes.push(`${page ? `page ${page}: ` : ''}not surely read: ${p.unsure.slice(0, 12).join(', ')}; say that these are not sure`); };
   if (!isPdf) {
+    const pp = (await ppOcr([filePath], { signal: options.signal }))?.[0]; if (options.signal?.aborted) throw new OcrError('the OCR run was cancelled', 'cancelled');
+    if (pp?.text) { notSure(pp, null); return { engine: 'pp-ocrv6', pageCount: null, sections: [{ page: null, text: pp.text.slice(0, maxChars), engine: 'ocr' }], tools: ['pp-ocrv6'], notes, truncated: pp.text.length > maxChars }; }
     if (!tools.tesseract) throw new OcrError('Tesseract OCR is not installed on this PC', 'not_installed');
     used.push('tesseract');
     const text = await ocrImageFile(filePath, tools, { language: options.language, timeoutMs, signal: options.signal });
@@ -261,7 +265,7 @@ export async function ocrFile(filePath: string, options: OcrOptions = {}): Promi
     };
   }
 
-  if (!tools.tesseract) throw new OcrError('Tesseract OCR is not installed on this PC', 'not_installed');
+  if (!tools.tesseract && !ppOcrHome()) throw new OcrError('Tesseract OCR is not installed on this PC', 'not_installed');
   if (!tools.pdftoppm) throw new OcrError('Poppler (pdftoppm) is not installed on this PC, so PDF pages cannot be rendered for OCR', 'not_installed');
 
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'pandesh-ocr-'));
@@ -276,28 +280,32 @@ export async function ocrFile(filePath: string, options: OcrOptions = {}): Promi
     if (boundedLast < last) notes.push(`only pages ${first}-${boundedLast} were read (${maxPages}-page cap)`);
 
     const prefix = path.join(work, 'page');
-    used.push('pdftoppm', 'tesseract');
-    const render = await runLocalTool(tools.pdftoppm, ['-r', String(dpi), '-png', '-f', String(first), '-l', String(boundedLast), filePath, prefix], {
-      timeoutMs,
-      signal: options.signal,
-    });
-    if (render.code !== 0) {
+    used.push('pdftoppm');
+    const draw = (raw: boolean) => runLocalTool(tools.pdftoppm!, ['-r', String(dpi), ...(raw ? [] : ['-png']), '-f', String(first), '-l', String(boundedLast), filePath, prefix], { timeoutMs, signal: options.signal });
+    const drawn = (kind: string) => fs.readdirSync(work).filter((name) => name.startsWith('page-') && name.endsWith(kind)).sort((a, b) => Number(a.replace(/\D+/g, '')) - Number(b.replace(/\D+/g, '')));
+    // PP-OCRv6 takes the raw pixels, which are written much faster than a PNG; Tesseract gets PNGs, for the pages that need it.
+    let pp: Array<PpPage | null> | null = null;
+    if (ppOcrHome() && (await draw(true)).code === 0) { pp = await ppOcr(drawn('.ppm').map((n) => path.join(work, n)), { signal: options.signal }); for (const n of drawn('.ppm')) fs.rmSync(path.join(work, n), { force: true }); }
+    if (options.signal?.aborted) throw new OcrError('the OCR run was cancelled', 'cancelled');
+    const render = pp?.length && pp.every(Boolean) ? null : await draw(false);
+    if (render && render.code !== 0) {
       throw new OcrError(`the PDF pages could not be rendered (exit ${render.code ?? 'none'}): ${render.stderr.trim().split(/\r?\n/).slice(-2).join(' ')}`.slice(0, 300), 'failed');
     }
-    const rendered = fs.readdirSync(work)
-      .filter((name) => name.startsWith('page-') && name.endsWith('.png'))
-      .sort((a, b) => Number(a.replace(/\D+/g, '')) - Number(b.replace(/\D+/g, '')));
+    const rendered = render ? drawn('.png') : pp!.map((_, i) => `page-${first + i}`);
     if (rendered.length === 0) {
       throw new OcrError('the PDF pages could not be rendered to images', 'failed');
     }
 
+    if (pp?.some(Boolean)) used.push('pp-ocrv6'); if (tools.tesseract && !pp?.every(Boolean)) used.push('tesseract');
+    const engine = `${used.filter((u) => u !== 'pdftoppm').join('+')}+pdftoppm`;
     const sections: OcrSection[] = [];
     let chars = 0;
     let truncated = false;
     for (const name of rendered) {
-      const pageNumber = first + Number(name.replace(/\D+/g, '')) - 1;
+      const pageNumber = Number(name.replace(/\D+/g, '')); // Poppler numbers the pictures by the page they show
       try {
-        const text = (await ocrImageFile(path.join(work, name), tools, { language: options.language, timeoutMs, signal: options.signal })).trim();
+        const own = pp?.[rendered.indexOf(name)]; if (own) notSure(own, pageNumber);
+        const text = own ? own.text.trim() : (await ocrImageFile(path.join(work, name), tools, { language: options.language, timeoutMs, signal: options.signal })).trim();
         if (!text) {
           notes.push(`page ${pageNumber} produced no text`);
           sections.push({ page: pageNumber, text: '', engine: 'ocr' });
@@ -316,7 +324,7 @@ export async function ocrFile(filePath: string, options: OcrOptions = {}): Promi
         notes.push(`page ${pageNumber} failed: ${error instanceof Error ? error.message : String(error)}`.slice(0, 200));
       }
     }
-    return { engine: 'tesseract+pdftoppm', pageCount: totalPages, sections, tools: used, notes, truncated };
+    return { engine, pageCount: totalPages, sections, tools: used, notes, truncated };
   } finally {
     try { fs.rmSync(work, { recursive: true, force: true }); } catch { /* temp */ }
   }

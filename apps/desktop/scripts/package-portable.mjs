@@ -97,6 +97,8 @@ if (!fs.existsSync(owwJarvis)) {
   console.log('Fetching openWakeWord hey_jarvis models…');
   run(process.execPath, [path.join(repoRoot, 'scripts', 'fetch-openwakeword-models.mjs')]);
 }
+// Reading scans (PP-OCRv6 medium, Apache-2.0): checked against fixed SHA-256 sums.
+run(process.execPath, [path.join(repoRoot, 'scripts', 'fetch-ocr-models.mjs')]);
 const piperExe = path.join(repoRoot, 'runtime', 'piper', 'piper.exe');
 if (!fs.existsSync(piperExe) && process.platform === 'win32') {
   console.log('Fetching Piper TTS (intentional voice dependency)…');
@@ -184,6 +186,7 @@ copyRecursive(path.join(repoRoot, 'models', 'parakeet-tdt-v3-int8'), path.join(o
 if (fs.existsSync(path.join(repoRoot, 'models', 'openwakeword'))) {
   copyRecursive(path.join(repoRoot, 'models', 'openwakeword'), path.join(outDir, 'models', 'openwakeword'));
 }
+copyRecursive(path.join(repoRoot, 'models', 'pp-ocrv6-medium'), path.join(outDir, 'models', 'pp-ocrv6-medium'));
 // Panda #21, the character of Pandesh: his model, his wand and his portrait are kept out of the public repo and go into the package from
 // the owner's folder (the host looks in <install>/panda, avatarLibrary.ts and avatarProps.ts). A build without him still works, but says so.
 const pandaDir = process.env.PANDESH_AVATAR_DIR?.trim() || path.join(os.homedir(), 'PandeshPrivate', 'avatar', 'pandesh-21');
@@ -282,6 +285,16 @@ if (fs.existsSync(wakeWorkerSrc)) {
   } else {
     console.warn('[package-portable] onnxruntime-node not installed; wake worker needs npm install');
   }
+}
+
+// Reading scans: the same native binding with the newer onnxruntime.dll that the speech engine brings (1.14 ends the process on the
+// page-finding model of PP-OCRv6; its interface is still served by 1.28). A build that cannot read scans stops here.
+{
+  const mods = path.join(outDir, 'runtime', 'ocr-node_modules');
+  const dll = path.join(repoRoot, 'runtime-assets', 'node_modules', 'sherpa-onnx-win-x64', 'onnxruntime.dll');
+  copyRecursive(path.join(outDir, 'runtime', 'wake-node_modules'), mods);
+  fs.copyFileSync(dll, path.join(mods, 'onnxruntime-node', 'bin', 'napi-v3', 'win32', 'x64', 'onnxruntime.dll'));
+  fs.copyFileSync(path.join(desktopRoot, 'scripts', 'ocr-worker.mjs'), path.join(outDir, 'runtime', 'ocr-worker.mjs'));
 }
 
 const runtimeDir = path.join(outDir, 'runtime');

@@ -22,7 +22,7 @@ export const READ_TOOLS: ReadonlySet<string> = new Set([
   // questions to the person
   'ask_user', 'request_search_permission', 'preview_spell',
   // Pandesh's own records
-  'personal_overview', 'search_second_brain', 'search_chats', 'get_briefing_data', 'activity_report', 'recall_decisions', 'memory_export', 'memory_impact', 'list_tasks', 'list_reminders', 'list_commitments', 'list_scheduled_tasks',
+  'personal_overview', 'search_second_brain', 'search_chats', 'find_anywhere', 'get_briefing_data', 'activity_report', 'recall_decisions', 'memory_export', 'memory_impact', 'list_tasks', 'list_reminders', 'list_commitments', 'list_scheduled_tasks',
   'routine_list', 'household_obligations', 'jugaad_status', 'revenue_list', 'wish_status', 'wish_assess_opportunities', 'wish_production_options', 'scout_list_watches', 'dev_stories_status', 'bot_list', 'hermes_list_skills',
   'n8n_find_workflows', 'n8n_workflow_details', 'n8n_execution_result',
 ]);

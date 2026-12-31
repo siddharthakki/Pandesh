@@ -123,7 +123,7 @@ export function asksWithoutLooking(t: Pick<TurnNow, 'requestText' | 'reply' | 'c
 function notDone(t: TurnNow): { reason: string; say: string } | null {
   if (t.theOne) return { reason: 'asked_which_file', say: `Do not ask which file: the open folder has exactly one ${t.theOne.what}, ${t.theOne.file}, so that is the one meant. Read it and carry out the request on it.` };
   if (t.openFolder) return { reason: 'asked_which_folder', say: `Do not ask which folder: the folder "${t.openFolder}" is open, so that is the one meant, for reading and for what you make. Carry out the request there.` };
-  if (!t.settledOtherwise && asksWithoutLooking(t)) return { reason: 'asked_without_looking', say: 'You told the user that you do not have it, and you have not looked. They speak of it as something that is there. Look now: first list the open folder with its subfolders, then search_files by name and search_content by a word that stands in it, and their mail if it may have come by mail. Read what fits and answer from it. Only when nothing is found: say where you looked, and ask.' };
+  if (!t.settledOtherwise && asksWithoutLooking(t)) return { reason: 'asked_without_looking', say: 'You told the user that you do not have it, and you have not looked. They speak of it as something that is there. Look now: find_anywhere with two to five telling words first (papers, mail, calendar, chats and notes at once), then list the open folder with its subfolders, then search_files by name and search_content by a word that stands in it, and their mail if it may have come by mail. Read what fits and answer from it. Only when nothing is found: say where you looked, and ask.' };
   if (!actedAtAll(t) && !t.settledOtherwise && askedToProceed(t.reply) && asksToChangeAFile(t.requestText)) return { reason: 'asked_to_proceed', say: 'The user already asked for this, so do not ask whether to proceed. Do it now; Pandesh shows a card for any step that needs approval.' };
   if (!actedAtAll(t) && !t.settledOtherwise && t.actionWanted && asksForApprovalInWords(t.reply)) return { reason: 'asked_for_approval_in_words', say: 'You asked for approval in words, and nobody can approve words. Send the step with its tool now: Pandesh shows the user a card by itself when the step needs their OK.' };
   // It looked at the files and then said nothing: for a question the answer is made from what was read, but an order is still to be carried out.
@@ -177,7 +177,7 @@ export const CHECKS: readonly Check[] = [
     // "Why was February so bad?": cold weather, guests or appliances, and a note in the same folder said what it was (31 December 2026).
     id: 'supposed', acts: false, givesWayTo: ['cut_off', 'evidence_unread', 'not_done'],
     look: (t) => {
-      if (t.settledOtherwise || t.didWork || t.kind !== 'answer' || !(t.papersRead || KNOWN_THING.test(t.requestText))) return null;
+      if (t.settledOtherwise || t.didWork || t.kind !== 'answer' || !(t.papersRead || t.unseen?.length || KNOWN_THING.test(t.requestText))) return null;
       const sentence = supposedIn(t.requestText, t.reply);
       if (!sentence) return null;
       const lines = t.unseen ?? [];

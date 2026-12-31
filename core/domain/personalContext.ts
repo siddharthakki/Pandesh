@@ -36,7 +36,7 @@ export const SOURCE_LABEL: Record<FactSourceClass, string> = {
   inferred: 'inference, not confirmed',
 };
 
-const IMPORT_TOOLS = /^(?:document_|read_file|gmail_|calendar_|household_|ocr|brain|search_second_brain)/;
+const IMPORT_TOOLS = /^(?:document_|read_file|gmail_|calendar_|household_|ocr|brain|search_second_brain|find_anywhere)/;
 
 interface FactRow {
   id: string; subject: string; predicate: string; displayValue: string; scopeType: string; scopeId: string; sensitivity: string;
