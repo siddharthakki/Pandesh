@@ -21,6 +21,7 @@ import { hardToReadIn } from './pageContrast';
 import type { PlanItem } from './turnPlan';
 import { askedToProceed, asksForApprovalInWords, endsOnAnnouncingColon, extractToolResultText, isDegenerateReplacement, LOOKUP_ONLY_TOOL, replyAsksUser, replyDeclinesOrWaits, stoppedWithOpenSteps } from './replyReading';
 import type { SheetGap } from './sheetRecalc';
+import { figuresFromMemory, lookedAround, lookForIt, LOOK_THEM_UP, supposedIn } from './supposed';
 import { ALL_RIGHT, trialFinding, type Trial } from './trialRun';
 import { succeeded, type Call } from './turnFacts';
 import { isConsequentialTool } from './turnOutcome';
@@ -61,6 +62,10 @@ export interface TurnNow {
   theOne: { file: string; what: string } | null;
   /** The reply asks for a folder, and this one is open. */
   openFolder: string | null;
+  /** The talk is about papers of the person: one of theirs was read in this chat, and a folder is open. */
+  papersRead?: boolean;
+  /** What was said in this chat before this message. */
+  before?: string;
   evidence: readonly Evidence[];
   deliverables: LedgerResult | null;
   /** A write that was held back until the sources were read, and never repeated. */
@@ -165,6 +170,19 @@ export const CHECKS: readonly Check[] = [
   {
     id: 'not_done', acts: false, givesWayTo: ['cut_off', 'evidence_unread', 'output_missing', 'write_held'],
     look: (t) => notDone(t),
+  },
+  {
+    // "Why was February so bad?": cold weather, guests or appliances, and a note in the same folder said what it was (31 December 2026).
+    id: 'supposed', acts: false, givesWayTo: ['cut_off', 'evidence_unread', 'not_done'],
+    look: (t) => {
+      if (t.settledOtherwise || t.didWork || t.kind !== 'answer' || !(t.papersRead || KNOWN_THING.test(t.requestText)) || !t.offers('search_content') || lookedAround(t.calls)) return null;
+      const sentence = supposedIn(t.requestText, t.reply);
+      return sentence ? { say: lookForIt(sentence), key: 'supposed' } : null;
+    },
+  },
+  {
+    id: 'from_memory', acts: false, givesWayTo: ['cut_off', 'evidence_unread', 'not_done', 'supposed'],
+    look: (t) => (!t.settledOtherwise && !t.didWork && t.kind === 'answer' && !t.papersRead && t.offers('web_research') && figuresFromMemory(t.requestText, t.reply, t.calls, t.before) ? { say: LOOK_THEM_UP, key: 'from_memory' } : null),
   },
   {
     id: 'write_held', acts: true, givesWayTo: ['cut_off', 'output_missing'],
@@ -316,7 +334,7 @@ export const stepsFinished = (calls: readonly Call[]): number => new Set(succeed
 export const MAX_SAME = 2;
 /** Beside the step and time ceilings of the turn. */
 export const MAX_ROUNDS = 8;
-const ONCE = /^(?:text_unreadable|evidence_unread)$/;
+const ONCE = /^(?:text_unreadable|evidence_unread|supposed|from_memory)$/;
 const keyOf = (f: Finding): string => `${f.id}|${f.key ?? (f.facts ?? []).join('|')}`;
 
 export interface GateDeps {

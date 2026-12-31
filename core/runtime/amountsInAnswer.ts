@@ -48,6 +48,8 @@ export function amountsWithoutSource(answer: string, given: { tools: string; oth
   if (read.length < 2) return changesThatDoNotAddUp(answer, given.other);
   const known = new Set<number>();
   for (const m of `${given.tools}\n${given.other}`.matchAll(NUMBER)) for (const n of readings(m[0])) known.add(cents(n));
+  // In a table of text "Jun,57.40" the comma parts two cells: 57.40 was said to be in nothing that was read (31 December 2026).
+  for (const cell of given.tools.split(/[,;\t\r\n|"]|\\n/)) if (/^\s*\d{1,9}(?:\.\d{1,2})?\s*$/.test(cell)) known.add(cents(Number(cell)));
   const base = [...new Set(read.flatMap((a) => readings(a.numberText)))];
   const whole = new Set([...known].map((c) => Math.round(c / 100)));
   const steps = new Set<number>();
