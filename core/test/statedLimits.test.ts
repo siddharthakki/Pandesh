@@ -53,6 +53,12 @@ describe('what limits no file', () => {
 
 describe('when it is not sure, the person is asked', () => {
   it.each(['Do not change a.txt unless it is wrong.', 'Do not change a.txt yet.', 'If the totals match, do not change a.txt.', 'Add a line to a.txt. Do not change a.txt otherwise.', 'Do not touch a.txt except for the date.'])('%s', (said) => expect(verdict(said, 'a.txt')).toBe('ask'));
+  it('"do not change other files" does not stand against new files that were ordered without a name', () => {
+    const letters = 'Read a.txt. Create a subfolder named letters. In it write one short letter as a text file for each member. Do not change other files.';
+    expect(verdict(letters, 'letters/New Person.txt')).toBeNull(); expect(verdict(letters, 'b.txt')).toBe('no'); expect(verdict(letters, 'b.txt', 'delete')).toBe('no');
+    expect(verdict('Schreibe einen Brief für jedes Mitglied. Do not change other files.\nLies a.txt.', 'brief-neu.txt')).toBeNull();
+    expect(verdict('Create new.txt. Do not change other files.', 'stray.txt')).toBe('ask'); // every new file has its name: another one is not expected
+  });
   it('a file of that name in another folder', () => {
     expect(verdict('Do not touch a.txt.', path.join('old', 'a.txt'))).toBe('ask');
     expect(verdict('Do not touch old/a.txt.', path.join('old', 'a.txt'))).toBe('no');
