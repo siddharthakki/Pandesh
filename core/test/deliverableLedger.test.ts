@@ -39,7 +39,7 @@ describe('named output files', () => {
       ['Done when: sums.mjs runs and sums.txt contains output matching the costs in costs.csv.', []],
       ['Write report.md. Leave plants.csv unchanged.', ['report.md']], ['Create plan.md. Do not touch old.md. Write list.md too.', ['plan.md', 'list.md']],
       // As before: what is ordered stays ordered.
-      ['Save the result to out/report.csv and output the log to run.log', ['out/report.csv', 'run.log']], ['Keep notes.md and create todo.md', []], ['Write a.md and b.md, then make c.md', ['a.md', 'c.md']],
+      ['Save the result to out/report.csv and output the log to run.log', ['out/report.csv', 'run.log']], ['Keep notes.md and create todo.md', []], ['Write a.md and b.md, then make c.md', ['a.md', 'b.md', 'c.md']],
     ] as const) expect(namedOutputFiles(text), text).toEqual(out);
   });
 
