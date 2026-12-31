@@ -1141,7 +1141,7 @@ export function normalizeDocBlocks(raw: unknown): { blocks: DocBlock[] } | { pro
               : Array.isArray(b0.table) || Array.isArray(b0.rows) ? { ...b0, type: 'table', rows: b0.table ?? b0.rows }
                 : typeof b0.level === 'number' && typeof b0.text === 'string' ? { ...b0, type: 'heading' }
                   : b0;
-    const type = String(b.type ?? 'paragraph') as DocBlock['type'];
+    const type = String(b.type ?? 'paragraph').trim().toLowerCase() as DocBlock['type'];
     const text = [b.text, b.content, b.value].find((v) => typeof v === 'string' && v.trim().length > 0) as string | undefined;
     // The points of a list: under another of its names, as the lines of a text, or one point for each block (then joined to one list below).
     const lines = (v: string) => v.split(/\r?\n|&#10;/).map((x) => x.replace(/^\s*(?:[-*•]|\d{1,3}[.)])\s+/, '').trim()).filter(Boolean);

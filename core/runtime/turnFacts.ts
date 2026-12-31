@@ -128,13 +128,15 @@ const DESCRIBES_BEHAVIOUR = /\b(?:will|would|when(?:ever)?|each time|once you|ar
  * turn, and a name taken from a file that was read is that file's word, not the reply's.
  */
 export function claimedButMissing(reply: string, calls: readonly Call[], workspace: string): string[] {
-  const names = namesIn(workspace);
+  const names = namesIn(workspace); const said = reply.toLowerCase();
   const read = new Set(calls.filter((t) => /^(?:read_file|document_read|list_directory|search_files)$/.test(t.tool))
     .flatMap((t) => `${JSON.stringify(t.args ?? '')} ${extractToolResultText(t.result)}`.match(/[\w.-]+\.[A-Za-z0-9]{1,6}/g) ?? []).map((n) => n.toLowerCase()));
   const inside = (ref: string): boolean => !path.isAbsolute(ref) || !path.relative(workspace, path.resolve(ref)).startsWith('..');
   const there = (ref: string): boolean => {
     const clean = ref.replace(/[\\/]+$/, '');
-    return fs.existsSync(path.resolve(workspace, clean)) || (!path.isAbsolute(clean) && fs.existsSync(path.join(workspace, path.basename(clean)))) || names().has(path.basename(clean).toLowerCase());
+    return fs.existsSync(path.resolve(workspace, clean)) || (!path.isAbsolute(clean) && fs.existsSync(path.join(workspace, path.basename(clean)))) || names().has(path.basename(clean).toLowerCase())
+      // The last word of a name with spaces: "mail to choir - friendly.docx" is there, "friendly.docx" alone never was meant.
+      || [...names()].some((n) => n.endsWith(` ${path.basename(clean).toLowerCase()}`) && said.includes(n));
   };
   return [...new Set(reply.split('\n').filter((line) => !DESCRIBES_BEHAVIOUR.test(line)).flatMap((line) => claimedOutputFiles(line)))]
     .filter((f) => inside(f) && !read.has(path.basename(f).toLowerCase()) && !there(f)).slice(0, 3);

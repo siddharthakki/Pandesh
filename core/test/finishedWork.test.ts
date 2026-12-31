@@ -28,6 +28,15 @@ describe('the end state decides', () => {
     const calls = [no('create_office_document', pdf), no('export_document_pdf', pdf, 'NOT DONE, and no approval was asked: the content is only a placeholder ("Item 1", "Item 2").'), done('export_document_pdf', pdf, file('packing.pdf'))];
     expect(evaluateTurnOutcome(calls).verdict).toBe('verified'); expect(judge(calls).state).toBe('executed_unverified'); expect(lead(calls, 'I have created your packing list.')).toBeNull();
   });
+  it('the same file asked for once more: it stands', () => {
+    const blocks = [{ type: 'paragraph', text: 'Dear Ms Holm,' }]; const there = 'NOT DONE: "output": "letter to you.docx" already exists and was left unchanged; pass overwrite=true only if the person asked to replace it.';
+    const made = done('create_office_document', { output: at('letter to you.docx'), blocks }, file('letter to you.docx', true));
+    const calls = [made, no('create_office_document', { output: 'letter to you.docx', blocks }, there)];
+    expect(judge(calls).state).toBe('verified'); expect(evaluateTurnOutcome(calls).verdict).toBe('verified');
+    // Another text for it never went in, and a file that was there before is not the one asked for.
+    expect(judge([made, no('create_office_document', { output: at('letter to you.docx'), blocks: [{ type: 'paragraph', text: 'Dear all,' }] }, there)]).state).toBe('partial');
+    expect(judge([calls[1]]).state).toBe('blocked');
+  });
   it('a tool nobody has heard of counts by its own read-back', () => {
     const calls = [no('create_office_document', { output: at('a.epub') }), done('make_booklet', { target: at('a.epub') }, file('a.epub', true))];
     expect(madeGoodLater(calls, 0)).toBe(true); expect(fileProvenBy(calls[1])).toBe(at('a.epub'));

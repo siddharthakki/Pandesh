@@ -27,7 +27,7 @@ describe('a Word document keeps every paragraph it was asked for', () => {
 
   it('the saved file contains the title and both paragraphs', async () => {
     const a = createDocumentToolsAdapter({ browserBin: null });
-    const r = await a.run({ id: 'c', name: 'create_office_document', arguments: { output: 'docs/launch-summary.docx', title: 'Launch Summary', blocks: sent } } as never, { cwd: dir } as never);
+    const r = await a.run({ id: 'c', name: 'create_office_document', arguments: { output: 'docs/launch-summary.docx', title: 'Launch Summary', blocks: sent.map((b: any, i: number) => (typeof b?.type === 'string' && i % 2 ? { ...b, type: b.type.toUpperCase() } : b)) } } as never, { cwd: dir } as never);
     expect(r.status, r.output).toBe('succeeded');
     expect(r.output).toMatch(/3 text items read back/);
   }, 30_000);

@@ -5398,7 +5398,7 @@ export class PiAgentEngine implements EngineAdapter {
             const csvProblem = csvShapeProblem(args.content);
             if (csvProblem && qualityHolds.hold('table-shape', full, `${path.basename(full)} may not open as one table: ${csvProblem}`)) return refuse(`NOT WRITTEN YET: ${path.basename(full)} would not open as one table: ${csvProblem}. Write one header row and give every row the same columns, with no separator, blank or title lines (put a total on its own row with the same columns). Nothing was written; call write_file again with the corrected content.`, 'csv not one table');
           }
-          const foreign = commit.intent === 'create' ? fileLanguage.other(full, args.content) : null;
+          const foreign = commit.intent === 'create' ? fileLanguage.other(full, args.content) : commit.intent === 'replace' && shown.kind === 'file' && shown.size <= 256 * 1024 ? fileLanguage.changed(full, fs.readFileSync(full, 'utf8'), args.content) : null;
           if (foreign) return refuse(foreign, 'another language than the request');
           // A letter that goes into a file gets the same second look at its language as one shown in the chat, before anybody is asked.
           if (commit.intent === 'create' && !cloudTarget && !signal?.aborted && /\.(?:txt|md)$/i.test(full) && (writesALetter(ctx.currentMessage ?? requestText) || greets(args.content))) {
@@ -8806,7 +8806,9 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     };
     const proofOwnGerman = async (text: string, where: string) => {
       try {
-        const proof = await proofGerman({ text, personWrote: `${requestText}\n${ctx.currentMessage ?? ''}\n${wholeChat.filter((m) => m.role === 'user').map((m) => m.content).join('\n')}`, ask: (question) => askAside('You are Pandesh. You put single words of a German text of yours right.', question, 45_000) });
+        // Words that stand in what was read are right as they are: a neighbour "Cern" from a note had become "Kern" in the letter (31 December 2026).
+        const read = toolCallsRecorded.filter((t) => t.status === 'completed').map((t) => extractToolResultText(t.result)).join('\n').slice(0, 2_000_000);
+        const proof = await proofGerman({ text, personWrote: `${requestText}\n${ctx.currentMessage ?? ''}\n${wholeChat.map((m) => m.content).join('\n')}\n${turnState}\n${read}`, ask: (question) => askAside('You are Pandesh. You put single words of a German text of yours right.', question, 45_000) });
         if (proof.odd) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'german_words_proofed', { where, odd: proof.odd, repaired: proof.repaired.length }, actor);
         return proof;
       } catch { return null; /* the text stands as it is */ }

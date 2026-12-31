@@ -274,6 +274,8 @@ function sameChange(first: TurnToolCall, second: TurnToolCall): boolean {
   const wanted = lines(first); const came = new Set(lines(second));
   return wanted.length > 0 && wanted.filter((l) => came.has(l)).length >= wanted.length * 0.6;
 }
+/** What a call puts into a file, whatever the path to it looks like; '' when it brings none. */
+const contentOf = (call: TurnToolCall): string => { const a = (call.args ?? {}) as Record<string, unknown>; const c = ['title', 'blocks', 'sheets', 'slides', 'markdown', 'content'].map((k) => a[k] ?? null); return c.slice(1).some((v) => v !== null) ? JSON.stringify(c) : ''; };
 /**
  * The END state decides: a step that was refused or failed is made good when a later call brought about the same thing and that call's own
  * read-back proves it. For a file: the same file is there now, whichever tool made it. For anything else: the same tool, for the thing of the
@@ -286,6 +288,10 @@ export function madeGoodLater(calls: readonly TurnToolCall[], at: number): boole
   if (!call || /declin|did not approve|didn't approve|not approved/i.test(resultText(call.result))) return false;
   const later = calls.slice(at + 1).filter((c) => c.status !== 'running');
   const wanted = destinationOf(call);
+  // Made a moment ago with the same content, and asked for once more: the file stands (a Word letter that was there and read back counted as
+  // "did not happen", 31 December 2026).
+  if (wanted && /already exists and was left unchanged/.test(resultText(call.result)) && contentOf(call)
+    && calls.slice(0, at).some((c) => c.tool === call.tool && contentOf(c) === contentOf(call) && path.basename(fileProvenBy(c) ?? '').toLowerCase() === path.basename(wanted).toLowerCase())) return true;
   // A small change that found nothing to change, in a page this very turn wrote and that was run and passed after it (fireworks of
   // 24 December 2026: the page was whole, and a tint that was not applied made it "NOT COMPLETE").
   const has = (c: TurnToolCall, k: string) => (c.args as Record<string, unknown> | undefined)?.[k] !== undefined;
