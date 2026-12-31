@@ -11,6 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
+  { build: 430, day: '2026-12-31', news: ['Monthly payments are answered at once.'] },
   { build: 429, day: '2026-12-31', news: ['Reads scans and photos of letters much better, crooked and turned ones too, and says which figures are not sure.'] },
   { build: 428, day: '2026-12-31', news: ['Finds your papers, scans, mails and chats with one question, no folder to open.'] },
   { build: 427, day: '2026-12-31', news: ['Asked why, it looks in your files, PDFs too, instead of guessing.', 'Checks percentages.'] },
@@ -24,7 +25,7 @@ export const PANDESH_NEWS: readonly News[] = [
   { build: 416, day: '2026-12-30', news: ['A table made from letters or notes is checked by Pandesh itself: lines, amounts and total.', 'What was finished stays finished when the PC goes off.'] },
   { build: 415, day: '2026-12-30', news: ['Your own skill library is a source on the Skills page. When Pandesh has no skill for a job, it names one from there.', 'A long job that built a program looks at the whole once more before it calls itself done: what its own report says is missing, it does.', 'A long job in an Auto folder goes on by itself after a restart of the PC.'] },
   { build: 414, day: '2026-12-30', news: ['A long job waits when the model is silent for a moment, and a question nobody answers holds up only its own step.', 'Before a repair counts as done, Pandesh tries what worked before.', '"Mailed it and posted it" is only said when both really happened.', 'Skills page: share skills with Claude, ChatGPT and Hermes, both ways.', 'Eight new ways of working, such as teach me.'] },
-  { build: 413, day: '2026-12-30', news: ['The report of a long job says for every item what came out of it.', 'What you write while it works stays word for word, and amounts like 1,250.00 add up.', 'Long jobs on program code no longer search the whole disk.'] },
+  { build: 413, day: '2026-12-30', news: ['The report of a long job says for every item what came out of it.', 'Amounts like 1,250.00 add up.', 'Long jobs on program code no longer search the whole disk.'] },
   { build: 412, day: '2026-12-29', news: ['Knows what is new in itself and since when.', 'New chat at the top of the phone page.'] },
   { build: 411, day: '2026-12-29', news: ['A check about quality stops a job once and no longer again and again; what you forbade stays forbidden every time.', 'A page made for somebody is read once against the request before it is handed over.', 'A waiting message survives a restart.'] },
   { build: 410, day: '2026-12-29', news: ['The phone has all your chats: switch, start a new one, search.', 'A long job remembers what stands where in the files and no longer reads everything again.', 'What you write in one chat no longer reaches a job in another.'] },
