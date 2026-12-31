@@ -65,7 +65,7 @@ export interface TurnNow {
   /** The talk is about papers of the person: one of theirs was read in this chat, and a folder is open. */
   papersRead?: boolean;
   /** Lines of the open folder about what was asked, which the turn never saw (unseenLines.ts). Looked for only when it matters. */
-  unseen?: () => string[];
+  unseen?: readonly string[];
   /** What was said in this chat before this message. */
   before?: string;
   evidence: readonly Evidence[];
@@ -180,7 +180,7 @@ export const CHECKS: readonly Check[] = [
       if (t.settledOtherwise || t.didWork || t.kind !== 'answer' || !(t.papersRead || KNOWN_THING.test(t.requestText))) return null;
       const sentence = supposedIn(t.requestText, t.reply);
       if (!sentence) return null;
-      const lines = t.unseen?.() ?? [];
+      const lines = t.unseen ?? [];
       if (lines.length) return { say: readThese(sentence, lines), key: 'supposed', facts: [`${lines.length} lines`] };
       return t.offers('search_content') && !lookedAround(t.calls) ? { say: lookForIt(sentence), key: 'supposed' } : null;
     },

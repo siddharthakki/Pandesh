@@ -24,7 +24,7 @@ describe('it looks for a reason before it supposes one', () => {
     expect(ids({ papersRead: false })).toEqual([]); expect(ids({ papersRead: false, requestText: 'why is my power bill so high in feb' })).toEqual(['supposed']);
     expect(ids({ calls: [{ tool: 'search_content', args: { query: 'feb' }, status: 'completed', result: {} }] as unknown as Call[] })).toEqual([]);
     const three = ['a.csv', 'b.txt', 'c.txt'].map((filePath) => ({ tool: 'read_file', args: { filePath }, status: 'completed', result: {} })) as unknown as Call[];
-    expect(ids({ calls: three })).toEqual([]); expect(findings(now({ ...why, calls: three, unseen: () => ['doctor.txt: 4 June twisted my knee'] }))[0].say).toContain('- doctor.txt: 4 June twisted my knee');
+    expect(ids({ calls: three })).toEqual([]); expect(findings(now({ ...why, calls: three, unseen: ['doctor.txt: 4 June twisted my knee'] }))[0].say).toContain('- doctor.txt: 4 June twisted my knee');
     expect(ids({ didWork: true })).toEqual([]); expect(ids({ offers: () => false })).toEqual([]); expect(ids({ reply: 'Your notes say it: the heater ran all month.' })).toEqual([]);
   });
   it('the note beside the bill is found and becomes the answer', async () => {

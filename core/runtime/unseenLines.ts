@@ -5,6 +5,7 @@
  */
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { placesOf, searchDocuments } from './documentSearch';
 
 const MONTHS: ReadonlyArray<readonly string[]> = [['january', 'januar', 'jan'], ['february', 'februar', 'feb'], ['march', 'märz', 'maerz', 'mar', 'mär'], ['april', 'apr'], ['may', 'mai'], ['june', 'juni', 'jun'], ['july', 'juli', 'jul'], ['august', 'aug'], ['september', 'sep', 'sept'], ['october', 'oktober', 'oct', 'okt'], ['november', 'nov'], ['december', 'dezember', 'dec', 'dez']];
 const SEASONS: ReadonlyArray<readonly [RegExp, readonly number[]]> = [[/(?<!\p{L})(?:summer|sommer\p{L}*)(?!\p{L})/iu, [6, 7, 8]], [/(?<!\p{L})(?:winter\p{L}*)(?!\p{L})/iu, [11, 12, 1, 2, 3]], [/(?<!\p{L})(?:autumn|fall|herbst\p{L}*)(?!\p{L})/iu, [9, 10, 11]], [/(?<!\p{L})(?:spring|frühling\p{L}*|frühjahr\p{L}*)(?!\p{L})/iu, [3, 4, 5]]];
@@ -15,7 +16,8 @@ export function monthsIn(text: string): number[] {
   const out = MONTHS.flatMap((names, i) => (names.some((n) => (n === 'may' ? /(?<=\p{L}[ ,]+)May(?!\p{L})|(?<!\p{L})(?:in|since|until|last|this|of)\s+may(?!\p{L}|\s+be)/u.test(text) : n === 'mar' ? /(?<!\p{L})Mar(?!\p{L})/u.test(text) : word(n).test(text))) ? [i + 1] : []));
   return [...new Set([...out, ...SEASONS.flatMap(([re, m]) => (re.test(text) ? [...m] : []))])];
 }
-const speaksOfMonth = (line: string, m: number): boolean => MONTHS[m - 1]!.some((n) => word(n).test(line)) || new RegExp(`(?<!\\d)\\d{1,2}[./]\\s?0?${m}(?:[./]|(?!\\d))|(?<=\\d{4}-)0?${m}(?!\\d)`).test(line);
+const monthPattern = (m: number): string => `(?<!\\p{L})(?:${MONTHS[m - 1]!.join('|')})(?!\\p{L})|(?<![\\d.,])\\d{1,2}[./]\\s?0?${m}(?:[./]|(?![\\d.,]))|(?<=\\d{4}-)0?${m}(?!\\d)`;
+const speaksOfMonth = (line: string, m: number): boolean => new RegExp(monthPattern(m), 'iu').test(line);
 
 const COMMON = new Set('about again always because before could does doing down every from have have\'nt happened high higher much more never only over reason since slow such than that their them then there these they thing think this those time told under very want were what whats when where which while whose with would year your aber alles auch beim dann denn diese diesem dieser doch eigentlich einen einer eines etwas gewesen grund haben hatte immer jahr kommt letzten mehr meine meinem meinen meiner nach nicht noch oder schon seit sein sind sonst ursache viel vorher wann warum weil welche wenn werden weshalb wieder wieso wurde über'.split(' '));
 /** The things of the question, as they are written in it: long words that are no small talk. */
@@ -41,7 +43,7 @@ function smallTexts(root: string): string[] {
 }
 
 /** "file: line" for at most `max` lines; `seen` is everything the turn has read so far. */
-export function unseenLines(root: string, question: string, answer: string, seen: string, max = 12): string[] {
+export async function unseenLines(root: string, question: string, answer: string, seen: string, max = 12, signal?: AbortSignal): Promise<string[]> {
   const months = monthsIn(question); const when = months.length ? months : monthsIn(answer).slice(0, 3); const things = thingsIn(question);
   if (!when.length && !things.length) return [];
   const known = seen.replace(/\s+/g, ' '); const dated: string[] = []; const about: string[] = []; let read = 0;
@@ -56,5 +58,11 @@ export function unseenLines(root: string, question: string, answer: string, seen
       (isWhen ? dated : about).push(`${name}: ${line.slice(0, 240)}`); mine += 1; if (mine >= 4) break;
     }
   }
-  return [...dated, ...about].slice(0, max);
+  // The same in PDF, Word and Excel files: most real papers are those.
+  const escaped = things.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')); const look = (parts: readonly string[]) => (parts.length ? searchDocuments({ roots: [root], find: placesOf(new RegExp(parts.join('|'), 'iu')), exclude: (p) => SECRET.test(path.basename(p)), perFile: 3, maxHits: 12, budgetMs: 5_000, signal }) : null);
+  try {
+    const add = (r: Awaited<ReturnType<typeof searchDocuments>> | null, to: string[]) => r?.hits.forEach((h) => { if (!known.includes(h.text.slice(0, 80))) to.push(`${path.relative(root, h.path).replace(/\\/g, '/')}${h.page ? ` page ${h.page}` : ''}: ${h.text.slice(0, 240)}`); });
+    add(await look(when.map(monthPattern)), dated); if (dated.length < max) add(await look(escaped), about);
+  } catch { /* the plain texts count all the same */ }
+  return [...new Set([...dated, ...about])].slice(0, max);
 }
