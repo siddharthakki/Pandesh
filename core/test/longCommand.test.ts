@@ -183,7 +183,7 @@ describe('what still ends it', () => {
     const run = await engine.runShellCommand('node server.js', ws, 2_000, signal, kernel, false, (p) => longCommand.keepRunning('conv_x', p, limitMs));
     expect(run.timedOut).toBe(true);
     expect(run.runningAs).toMatch(/^cmd_/);
-    expect(alive(pids()[0])).toBe(true);
+    expect(await until(() => alive(pids()[0]))).toBe(true); // on a slow machine node needs more than the two seconds to start
     return run.runningAs!;
   };
 

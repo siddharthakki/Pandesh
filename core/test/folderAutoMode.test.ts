@@ -110,11 +110,12 @@ describe('Auto per folder', () => {
     }
   });
 
-  it('covers a NEW Office or PDF file in the folder; one that exists, one elsewhere, another kind and one made from elsewhere still ask', () => {
-    autoOn(); const turn = submit(); fs.writeFileSync(path.join(ws, 'old.xlsx'), 'x');
-    for (const [tool, args] of [['create_office_document', { output: 'budget.xlsx' }], ['create_office_document', { output: path.join(ws, 'letter.docx') }], ['export_document_pdf', { output: 'letter.pdf', source: 'letter.docx' }]] as const) expect(decide(turn, tool, args), String(args.output)).toMatchObject({ decision: 'auto_authorize', category: 'folder_auto' });
-    for (const [tool, args] of [['create_office_document', { output: 'old.xlsx' }], ['create_office_document', { output: 'new.xlsx', overwrite: true }], ['create_office_document', { output: '..\\out.xlsx' }], ['create_office_document', { output: 'macro.xlsm' }], ['create_office_document', { output: 'new.xlsx', alwaysAsk: true }],
-      ['export_document_pdf', { output: 'x.pdf', source: path.join(dir, 'private.docx') }], ['office_app_edit', { output: 'new.xlsx' }]] as const) expect(decide(turn, tool, args).decision, JSON.stringify(args)).toBe('review');
+  it('covers making and changing Office and PDF files in the folder; elsewhere, from elsewhere, or with macros still asks', () => {
+    autoOn(); const turn = submit(); fs.writeFileSync(path.join(ws, 'old.xlsx'), 'x'); fs.writeFileSync(path.join(dir, 'photo.png'), 'x');
+    for (const [tool, args] of [['create_office_document', { output: 'budget.xlsx' }], ['create_office_document', { output: path.join(ws, 'letter.docx') }], ['export_document_pdf', { output: 'letter.pdf', source: 'letter.md' }], ['export_document_pdf', { source: 'letter.md' }],
+      ['create_office_document', { output: 'old.xlsx', overwrite: true }], ['office_app_edit', { app: 'excel', source: 'old.xlsx', replace_source: true, operations: [{ op: 'set_cell', cell: 'B1', value: 'C:\\x' }] }]] as const) expect(decide(turn, tool, args), String(args.output)).toMatchObject({ decision: 'auto_authorize', category: 'folder_auto' });
+    for (const [tool, args] of [['create_office_document', { output: '..\\out.xlsx' }], ['create_office_document', { sheets: [] }], ['create_office_document', { output: 'a.docx', blocks: [{ type: 'image', path: path.join(dir, 'photo.png') }] }], ['create_office_document', { output: 'a.docx', blocks: [{ type: 'image', path: 'https://a.example/b.png' }] }], ['create_office_document', { output: 'macro.xlsm' }], ['create_office_document', { output: 'new.xlsx', alwaysAsk: true }],
+      ['export_document_pdf', { output: 'x.pdf', source: path.join(dir, 'private.docx') }], ['office_app_edit', { source: 'book.xlsm', output: 'new.xlsx' }], ['office_app_edit', { source: path.join(dir, 'other.xlsx'), output: 'new.xlsx' }]] as const) expect(decide(turn, tool, args).decision, JSON.stringify(args)).toBe('review');
     expect(decide(submit('look', { profile: 'p', workspaceAccess: 'read' }), 'create_office_document', { output: 'budget.xlsx' }).decision).not.toBe('auto_authorize');
   });
 

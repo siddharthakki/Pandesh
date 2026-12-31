@@ -207,20 +207,20 @@ export function freeBytesOf(folder: string | null): number | null {
 
 /** The items an item needs, by its own words, that are not done. A need the plan only claims holds nothing back (itemNeeds.ts). */
 export function openNeeds(db: CoreDatabase, m: Mission, step: MissionStep): MissionStep[] {
-  if (tellsOfAll(m, step)) return [];
   const { proven } = needsOf(m, step, personsLines(db, m));
+  if (tellsOfAll(m, step, proven)) return [];
   return m.steps.filter((s) => proven.has(s.idx) && !isItemDone(s));
 }
 
 /** Items this one was planned to need, without a trace of it in the words, that are not done: it runs all the same, and both sides are told. */
 export function claimedButOpen(db: CoreDatabase, m: Mission, step: MissionStep): MissionStep[] {
   const { claimed, proven } = needsOf(m, step, personsLines(db, m));
-  return m.steps.filter((s) => (claimed.has(s.idx) || (tellsOfAll(m, step) && proven.has(s.idx))) && !isItemDone(s));
+  return m.steps.filter((s) => (claimed.has(s.idx) || (tellsOfAll(m, step, proven) && proven.has(s.idx))) && !isItemDone(s));
 }
 
 /** The last item, when it tells what all the others came to: it is wanted most when one of them is open, and it says which (31 December 2026: a report on nine parts was left out because of one). */
-function tellsOfAll(m: Mission, step: MissionStep): boolean {
-  return step.idx >= 3 && step.idx === m.steps.length - 1 && (step.dependsOn ?? []).length >= step.idx * 0.8 && /\b(?:report|summary|overview|bericht|zusammenfassung|übersicht)\b/iu.test(`${step.title} ${step.brief}`);
+function tellsOfAll(m: Mission, step: MissionStep, proven: ReadonlySet<number>): boolean {
+  return step.idx >= 3 && step.idx === m.steps.length - 1 && Math.max((step.dependsOn ?? []).length, proven.size) >= step.idx * 0.6 && /\b(?:report|summary|overview|bericht|zusammenfassung|übersicht)\b/iu.test(`${step.title} ${step.brief}`);
 }
 
 /**

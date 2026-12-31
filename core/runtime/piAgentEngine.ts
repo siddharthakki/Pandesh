@@ -1344,6 +1344,9 @@ export function startedProgram(command: string): string | null {
   return m ? m[1].replace(/\s+\d?>>?\s*[^\s&|;]+/g, '').trim() : null;
 }
 
+/** To a job of a list, once: nobody is there to click, and written plainly the same command needs no click. */
+const WRITE_IT_PLAINLY = 'Not run, and nothing was changed: what this command does is only decided while it runs (a variable, a part in brackets, a shell inside a shell), so it needs a click, and nobody is there. A command written out plainly needs none in this folder. Run the program by itself, for example "node make.mjs > out.txt", and compare or look with read_file. If only this form will do, send it once more: then it waits for the person.';
+
 /** A command that only hands a file to the desktop (start, explorer, open) — it belongs to open_local_file, not run_checks. */
 export function isDesktopOpenCommand(command: string): boolean {
   if (startedProgram(command)) return false;
@@ -6104,7 +6107,7 @@ export class PiAgentEngine implements EngineAdapter {
                 // Nobody is there: a card would hold the item up for ten minutes and leave it open. Once, the model may write it so that no card is needed.
                 if (!trial && !askedForPlainer && inList() && folderAutoEscalation({ command: String(args.command) }, targetDir) === UNCLEAR_COMMAND) {
                   askedForPlainer = true;
-                  return { content: [{ type: 'text', text: 'Not run, and nothing was changed: what this command does is only decided while it runs (a variable, a part in brackets, a shell inside a shell), so it needs a click, and nobody is there. A command written out plainly needs none in this folder. Run the program by itself, for example "node make.mjs > out.txt", and compare or look with read_file. If only this form will do, send it once more: then it waits for the person.' }], isError: true };
+                  return { content: [{ type: 'text', text: WRITE_IT_PLAINLY }], isError: true };
                 }
                 const why = prepared.ok ? 'the permission or the files changed while Pandesh got ready' : 'Windows does not let Pandesh keep programs inside this folder (your account has no full control of it)';
                 approved = await requestToolApproval({ ...approvalSummary, cardText: `${approvalSummary.cardText}\nIt asks although you allowed this kind of work: ${why}.` }, undefined, { withoutConfinement: true, neverAsk });

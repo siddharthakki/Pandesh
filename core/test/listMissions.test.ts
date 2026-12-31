@@ -460,6 +460,7 @@ describe('the report on all of them', () => {
   it('is written although one is open, and is told which', () => {
     const r = open(jobs({})); expect(r.needs).toBe(0); expect(r.told).toEqual(['costs']); expect(r.text).toContain('costs');
   });
+  it('also when only its own words name them', () => { expect(open(jobs({ dependsOn: undefined })).needs).toBe(0); });
   it('anything else that needs an open one still waits for it', () => {
     expect(open(jobs({ title: 'order', brief: 'Order what costs.txt says and write order.txt' })).needs).toBe(1);
     expect(open(jobs({ dependsOn: [3], brief: 'Write report.md from costs.txt' })).needs).toBe(1);
