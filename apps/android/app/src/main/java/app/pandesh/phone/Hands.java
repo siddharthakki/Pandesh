@@ -64,8 +64,16 @@ public final class Hands extends AccessibilityService {
     @Override public void onAccessibilityEvent(AccessibilityEvent e) { /* it looks when it is asked, and never listens */ }
     @Override public void onInterrupt() { stopped = true; }
 
+    /** The names of the apps one can open here, and which of them the person picked. Nothing of what is in them. */
+    private static JSONObject apps(Context c) throws JSONException {
+        Set<String> mine = new Store(c).apps(), names = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER), may = new java.util.TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+        for (ResolveInfo r : launchable(c)) { String l = r.loadLabel(c.getPackageManager()).toString(); names.add(NotesReader.cut(l, 60)); if (mine.contains(r.activityInfo.packageName)) may.add(NotesReader.cut(l, 60)); }
+        return new JSONObject().put("apps", new org.json.JSONArray(names)).put("allowed", new org.json.JSONArray(may));
+    }
+
     /** One request of the chat. Not on the main thread, and only one at a time. */
     static JSONObject ask(Context c, String what, JSONObject args) throws No, JSONException {
+        if (what.equals("apps")) return apps(c);
         Hands h = here;
         if (h == null) throw new No("Pandesh may not use this phone's apps. It is switched on in the app under \"What Pandesh may do on this phone\".");
         if (c.getSystemService(KeyguardManager.class).isKeyguardLocked()) throw new No("The phone is locked. The person has to unlock it first.");
@@ -218,7 +226,7 @@ public final class Hands extends AccessibilityService {
         }
         if (pkg == null) throw new No("There is no app called \"" + name + "\" on this phone.");
         if (NEVER.matcher(pkg).find()) throw new No("Pandesh never works in \"" + label + "\".");
-        if (!mine.contains(pkg)) throw new No("Pandesh may not use \"" + label + "\". The person picks the apps under \"What Pandesh may do on this phone\". Allowed now: " + allowed() + ".");
+        if (!mine.contains(pkg)) throw new No("Pandesh may not use \"" + label + "\"" + (mine.isEmpty() ? ": no app is picked yet" : "") + ". The person picks the apps in the Pandesh app: the menu, \"What Pandesh may do on this phone\", \"Pick the apps\". Allowed now: " + allowed() + ".");
         Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
         if (i == null) throw new No("\"" + label + "\" cannot be opened.");
         startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));

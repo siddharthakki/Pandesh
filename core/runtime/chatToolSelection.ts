@@ -350,7 +350,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   web_research: 'web', agent_reach: 'web',
   run_checks: 'coding', finish_check: 'coding', command_status: 'coding', command_stop: 'coding', command_input: 'coding', delegate_to_opencode: 'coding', delegate_to_coding_agent: 'coding',
   list_printers: 'printing', print_test_page: 'printing',
-  send_to_phone: 'phone', phone_notifications: 'phone', phone_look: 'phone', phone_act: 'phone', phone_send: 'phone', phone_reply: 'phone',
+  send_to_phone: 'phone', phone_notifications: 'phone', phone_apps: 'phone', phone_look: 'phone', phone_act: 'phone', phone_send: 'phone', phone_reply: 'phone',
   delegate_to_agent: 'agents',
   find_skill: 'skills', read_skill: 'skills', propose_skill: 'skills', assess_skill_candidate: 'skills',
   provider_readiness: 'providers',
