@@ -62,10 +62,13 @@ public final class MainActivity extends Activity {
     private Bridge bridge;
     private PermissionRequest micFor;
     private ValueCallback<Uri[]> filesFor;
-    private boolean failed;
+    private boolean failed, bill;
+
+    @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putBoolean("bill", bill); }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        bill = saved != null && saved.getBoolean("bill"); // the camera may have pushed this window out of memory
         store = new Store(this);
         bridge = new Bridge(this, store);
         root = new FrameLayout(this);
@@ -106,7 +109,8 @@ public final class MainActivity extends Activity {
     private void go(String way) {
         if (store.origin() == null) return;
         if (way.equals("ask")) { Assist.Question q = Assist.take(); if (q != null) { bridge.ask(q); tellPage(); } return; }
-        if (!way.equals("photo")) { bridge.go(way); web.evaluateJavascript("window.dispatchEvent(new Event('pandesh-go'))", null); return; }
+        bill = way.equals("bill");
+        if (!way.equals("photo") && !bill) { bridge.go(way); web.evaluateJavascript("window.dispatchEvent(new Event('pandesh-go'))", null); return; }
         Photos.file(this).delete();
         try {
             startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, Photos.uri(this))
@@ -236,7 +240,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int what, int result, Intent data) {
         // Some cameras answer "cancelled" although they wrote the picture, so the file decides.
-        if (what == TAKE_PHOTO) { if (Photos.file(this).length() > 0) { bridge.photo(); tellPage(); } return; }
+        if (what == TAKE_PHOTO) { if (Photos.file(this).length() > 0) { bridge.photo(bill ? getString(R.string.bill_words) : null); tellPage(); } return; }
         if (what != PICK_FILE || filesFor == null) return;
         Uri[] picked = null;
         if (result == RESULT_OK && data != null) {

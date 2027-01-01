@@ -57,8 +57,8 @@ final class Bridge {
     /** A question from the assistant's panel: the person sent it there already, so the page sends it on. */
     synchronized void ask(Assist.Question q) { text = q.text; send = true; files = new ArrayList<>(); if (q.picture) files.add(Photos.uri(app)); }
 
-    /** The picture the camera just took, the same way as one that another app shares. */
-    synchronized void photo() { text = null; send = false; files = new ArrayList<>(); files.add(Photos.uri(app)); }
+    /** The picture the camera just took, the same way as one that another app shares. With words it was taken for one purpose and goes at once. */
+    synchronized void photo(String words) { text = words; send = words != null; files = new ArrayList<>(); files.add(Photos.uri(app)); }
 
     @JavascriptInterface public int version() { return VERSION; }
     /** The Pandesh build this app came with. */

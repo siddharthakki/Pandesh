@@ -33,6 +33,8 @@ Only say yes if this is your own PC.</string>
     <string name="not_sent">Your PC did not answer. Open Pandesh and try again there.</string>
     <string name="go_talk">Talk</string>
     <string name="go_photo">Photo</string>
+    <string name="go_bill">Bill</string>
+    <string name="bill_words">Keep this bill in JUGAAD. If it says by when it must be paid, make a task of it.</string>
     <string name="go_type">Write</string>
     <string name="talk_tile">Talk to Pandesh</string>
     <string name="widget_what">Talk, take a photo or write to Pandesh</string>

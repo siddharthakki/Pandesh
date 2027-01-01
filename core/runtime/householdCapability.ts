@@ -26,6 +26,7 @@ import { getScheduledTask, type Recurrence } from '../domain/scheduledTasks';
 import { activeCompanionDeviceCount, latestCompanionRevision, listCompanionDevices, listCompanionRecords, recentCompanionOps, upsertCompanionRecord } from '../domain/companionSync';
 import { ADDABLE, addToPhone, isPhoneRecordKind, PHONE_RECORD_KINDS, renderPhoneRecords } from '../domain/phoneRecords';
 import { householdOfDevice } from './jugaad/households';
+import { keepPaper, keptPaperText } from './jugaad/keepPaper';
 import { readConnector } from './assistantBrief';
 import { publishBriefing, renderHouseholdBriefing, renderObligationList, scanObligationSources, type ConnectorReader } from './householdService';
 import { runHouseholdRoutine } from './householdRoutineRunner';
@@ -77,6 +78,12 @@ export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; dataD
   const readerFor = (ctx: ToolExecutionContext): ConnectorReader => async (toolName, args) => {
     const r = await readConnector(db, deps.connectorRegistry ?? new Map(), 'gmail', toolName, args, ctx.cwd, ctx.signal ?? new AbortController().signal);
     return r.ok ? { ok: true, data: r.data } : { ok: false, reason: r.reason ?? 'Gmail could not be read' };
+  };
+
+  /** The one household the paired phones belong to, or why there is none to take. */
+  const theHome = (): { id: string | null; why: string } => {
+    const homes = new Set(listCompanionDevices(db).filter((d) => !d.revokedAt).map((d) => (deps.dataDir ? householdOfDevice(deps.dataDir, d.id) : null)).filter((h): h is string => Boolean(h)));
+    return homes.size === 1 ? { id: [...homes][0]!, why: '' } : { id: null, why: homes.size ? 'Phones of more than one household are paired; Pandesh cannot tell which one is meant.' : 'No JUGAAD phone that belongs to a household is paired, so nothing was added.' };
   };
 
   async function run(call: ModelToolCall, ctx: ToolExecutionContext): Promise<ToolExecutionResult> {
@@ -178,11 +185,17 @@ export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; dataD
         if (!isPhoneRecordKind(a.kind) || !ADDABLE.includes(a.kind)) return fail(`kind must be ${ADDABLE.join(', ')}`, 'invalid_arguments');
         const items = (Array.isArray(a.items) ? a.items : []).filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object').slice(0, 50);
         if (!items.length) return fail('items must name at least one thing', 'invalid_arguments');
-        const homes = new Set(listCompanionDevices(db).filter((d) => !d.revokedAt).map((d) => (deps.dataDir ? householdOfDevice(deps.dataDir, d.id) : null)).filter((h): h is string => Boolean(h)));
-        if (homes.size !== 1) return fail(homes.size ? 'Phones of more than one household are paired; Pandesh cannot tell which list is meant.' : 'No JUGAAD phone that belongs to a household is paired, so nothing was added.', 'jugaad_not_added');
-        const kind = a.kind; const done = db.transaction(() => items.map((it) => addToPhone(db, [...homes][0]!, kind, it)));
+        const home = theHome(); if (!home.id) return fail(home.why, 'jugaad_not_added');
+        const kind = a.kind; const done = db.transaction(() => items.map((it) => addToPhone(db, home.id!, kind, it)));
         const added = done.filter((d) => d.added).map((d) => d.name); const there = done.filter((d) => !d.added).map((d) => d.name); const label = PHONE_RECORD_KINDS[kind].label;
         return ok([added.length ? `On its way to JUGAAD (${label}): ${added.join(', ')}. It shows up there at the phone's next contact; say so, do not say it is there already.` : 'Nothing new was added.', there.length ? `Already there: ${there.join(', ')}.` : ''].filter(Boolean).join('\n'), 'jugaad_added');
+      }
+      case 'jugaad_keep_paper': {
+        const home = theHome(); if (!home.id || !deps.dataDir) return fail(home.why, 'jugaad_not_kept');
+        const payBy = typeof a.payBy === 'string' && a.payBy.trim() ? a.payBy.trim() : undefined; const total = Number(a.total);
+        if (payBy && !/^\d{4}-\d{2}-\d{2}$/.test(payBy)) return fail('payBy must be a day such as 2027-03-01', 'invalid_arguments');
+        const k = await keepPaper(db, deps.dataDir, home.id, String(ctx.correlationId ?? ''), { payBy, name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : undefined, shop: typeof a.shop === 'string' && a.shop.trim() ? a.shop.trim().slice(0, 80) : undefined, totalCents: Number.isFinite(total) && total > 0 ? Math.round(total * 100) : undefined }, { signal: ctx.signal });
+        return 'missing' in k ? fail(`${k.missing}, so nothing was kept`, 'jugaad_not_kept') : ok(keptPaperText(k), 'jugaad_paper_kept');
       }
       case 'jugaad_send': {
         const kind = String(a.kind ?? '');
@@ -266,6 +279,11 @@ export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; dataD
         parameters: { type: 'object', properties: { kind: { type: 'string', enum: [...ADDABLE] }, items: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, quantity: { type: 'string' }, title: { type: 'string' }, due: { type: 'string' }, person: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, place: { type: 'string' } } } } }, required: ['kind', 'items'] },
       },
       {
+        name: 'jugaad_keep_paper',
+        description: 'Keep a bill, receipt or letter the person attached or photographed in this chat with the household\'s papers, so that JUGAAD on the phone shows it. For "keep this bill", "put this receipt into Jugaad". When it says by when to pay, give payBy: that becomes a task in JUGAAD. Nothing is paid.',
+        parameters: { type: 'object', properties: { name: { type: 'string', description: 'Words of the file name, when several are attached. Leave out for the newest.' }, shop: { type: 'string', description: 'Who it is from, as you read it in the picture.' }, total: { type: 'number', description: 'The amount to pay in euros, as you read it: 45.5' }, payBy: { type: 'string', description: 'The day it must be paid by, YYYY-MM-DD; only when the paper says so.' } } },
+      },
+      {
         name: 'jugaad_send',
         description: 'Send a result to the JUGAAD phone: kind briefing (today\'s household briefing), obligation (ref = a confirmed obligation id), or note/result (a short title + text summary; files never travel). Needs approval.',
         parameters: { type: 'object', properties: { kind: { type: 'string', enum: ['briefing', 'obligation', 'note', 'result'] }, ref: { type: 'string' }, title: { type: 'string' }, text: { type: 'string' } }, required: ['kind'] },
@@ -273,7 +291,7 @@ export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; dataD
     ],
     // jugaad_add puts something new on the person's own list, where one tap removes it: no card, like add_task.
     // mutationPolicy.ts still counts it as a change, so a turn that may change nothing cannot use it.
-    classify: (toolName) => (['household_obligations', 'routine_list', 'jugaad_status', 'jugaad_records', 'jugaad_add'].includes(toolName) ? 'read_only' : 'consequential'),
+    classify: (toolName) => (['household_obligations', 'routine_list', 'jugaad_status', 'jugaad_records', 'jugaad_add', 'jugaad_keep_paper'].includes(toolName) ? 'read_only' : 'consequential'),
     health: () => ({ state: 'available', checkedAt: nowIso() }),
     /** Freezes the authority an approval grants, so the card shows it and execution runs exactly that. */
     async prepare(toolName, args) {

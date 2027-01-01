@@ -164,7 +164,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   household: {
     short: 'bills, warranties, renewals, PC organizing',
     purpose: 'household routines, bills, warranties, renewals, organizing the PC',
-    pattern: /\b(?:routines?|bills?|obligations?|warrant(?:y|ies)|renewals?|household|organi[sz]e|jugaad|shopping|grocer(?:y|ies)|pantry|contracts?|budgets?|einkaufs?\w*|vorrat\w*|vertr(?:ag|äge)\w*|haushalt\w*)\b/i,
+    pattern: /\b(?:routines?|bills?|obligations?|warrant(?:y|ies)|renewals?|household|organi[sz]e|jugaad|shopping|receipts?|invoices?|rechnung\w*|quittung\w*|kassenbon\w*|grocer(?:y|ies)|pantry|contracts?|budgets?|einkaufs?\w*|vorrat\w*|vertr(?:ag|äge)\w*|haushalt\w*)\b/i,
   },
   wish: {
     short: 'wishes: earn money for a goal',

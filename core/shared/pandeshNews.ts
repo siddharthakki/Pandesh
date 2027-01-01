@@ -11,6 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
+  { build: 437, day: '2027-01-01', news: ['On the phone, if you allow it: reads your notifications, answers them and works in the apps you pick. Sending asks first.', 'Hold the power button to ask about the screen, or say "Hey Pandesh".', 'Photograph a bill and JUGAAD has it.'] },
   { build: 436, day: '2027-01-01', news: ['An Android app, from your PC: alerts with Yes, No and Stop, a widget, messages that wait for the PC.', 'JUGAAD shares lists, tasks, bills and contracts, and Pandesh adds to them.'] },
   { build: 435, day: '2027-01-01', news: ['Less waiting: your model stays loaded, and scheduled jobs use it too.', 'Questions about your PC may say "in the last 14 days".'] },
   { build: 434, day: '2027-01-01', news: ['The menu by the clock lists your uncensored models too.', 'A job you just stopped is not called running.'] },
