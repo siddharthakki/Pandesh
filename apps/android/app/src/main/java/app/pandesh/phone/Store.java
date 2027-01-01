@@ -16,6 +16,10 @@ final class Store {
     boolean alerts() { return p.getBoolean("alerts", false); }
     void alerts(boolean on) { p.edit().putBoolean("alerts", on).apply(); }
 
+    /** Messages that wait for the PC (Later). */
+    String later() { return p.getString("later", "[]"); }
+    void later(String list) { p.edit().putString("later", list).apply(); }
+
     long seen() { return p.getLong("seen", 0); }
     void seen(long n) { p.edit().putLong("seen", n).apply(); }
 }

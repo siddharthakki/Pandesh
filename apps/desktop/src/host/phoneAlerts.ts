@@ -22,7 +22,7 @@ export interface QuietHours { from: string; to: string }
 /** A phone with the Android app; it gets what is numbered above `from`. */
 interface AppPhone { deviceId: string; from: number }
 /** One alert for the apps, or for one of them (`only`). */
-interface AppAlert { n: number; title: string; body: string; at: string; only?: string }
+interface AppAlert { n: number; title: string; body: string; at: string; only?: string; /** It says that a question waits: the app puts the question itself in its place. */ asks?: true }
 /** The version stays 1: an older build that finds another one forgets the phones. It leaves out what it does not know. */
 interface AlertFile { version: 1; keys: VapidKeys; phones: AlertPhone[]; quiet: QuietHours | null; held: HeldNotice[]; apps: AppPhone[]; last: number; kept: AppAlert[] }
 
@@ -111,7 +111,7 @@ export class PhoneAlerts {
    * What the app on this phone has not had yet. With nothing new it waits up to `waitMs`, or until `gone` says that nobody listens any more. Asking is
    * what turns the app's alerts on. `after` is the last number the app has shown; one that is higher than ours is from before our list was lost.
    */
-  async appAlerts(deviceId: string, after: number, waitMs: number, gone?: AbortSignal): Promise<{ last: number; alerts: { n: number; title: string; body: string }[] }> {
+  async appAlerts(deviceId: string, after: number, waitMs: number, gone?: AbortSignal): Promise<{ last: number; alerts: { n: number; title: string; body: string; asks?: true }[] }> {
     const d = this.load();
     if (!d.apps.some((a) => a.deviceId === deviceId)) {
       d.apps.push({ deviceId, from: d.last });
@@ -122,7 +122,7 @@ export class PhoneAlerts {
     const look = () => {
       const now = (this.deps.now ?? Date.now)(); const app = this.load().apps.find((a) => a.deviceId === deviceId);
       const from = Math.max(app?.from ?? Infinity, after > d.last ? 0 : after);
-      return d.kept.filter((k) => k.n > from && (!k.only || k.only === deviceId) && now - Date.parse(k.at) <= TOO_OLD_MS).map(({ n, title, body }) => ({ n, title, body }));
+      return d.kept.filter((k) => k.n > from && (!k.only || k.only === deviceId) && now - Date.parse(k.at) <= TOO_OLD_MS).map(({ n, title, body, asks }) => ({ n, title, body, ...(asks ? { asks } : {}) }));
     };
     let alerts = look();
     if (!alerts.length && waitMs > 0 && !gone?.aborted) {
@@ -137,6 +137,7 @@ export class PhoneAlerts {
     return { last: d.last, alerts };
   }
   /** Every open question gets its answer now (the server stops). */
+  someoneWaits(): boolean { return this.waiting.size > 0; }
   endWaiting(): void { for (const end of [...this.waiting.values()]) end(); }
 
   /**
@@ -168,7 +169,7 @@ export class PhoneAlerts {
   }
 
   /** To every phone that wants alerts, or to one. A phone that cannot be reached is not tried again: the notice is on the PC as well. */
-  async send(notice: { id: string; title: string; body: string; createdAt?: string; urgent?: boolean }, only?: string): Promise<{ sent: number; failed: number; error?: string; held?: number }> {
+  async send(notice: { id: string; title: string; body: string; createdAt?: string; urgent?: boolean; asks?: boolean }, only?: string): Promise<{ sent: number; failed: number; error?: string; held?: number }> {
     const result: { sent: number; failed: number; error?: string; held?: number } = { sent: 0, failed: 0 };
     const now = (this.deps.now ?? Date.now)(); const age = notice.createdAt ? now - Date.parse(notice.createdAt) : 0;
     const phones = this.load().phones.filter((p) => !only || p.deviceId === only);
@@ -216,12 +217,12 @@ export class PhoneAlerts {
     return { sent: r.sent, failed: r.failed };
   }
 
-  private async deliver(phones: AlertPhone[], apps: AppPhone[], message: { id: string; title: string; body: string }, only?: string): Promise<{ sent: number; failed: number; error?: string }> {
+  private async deliver(phones: AlertPhone[], apps: AppPhone[], message: { id: string; title: string; body: string; asks?: boolean }, only?: string): Promise<{ sent: number; failed: number; error?: string }> {
     const result: { sent: number; failed: number; error?: string } = { sent: apps.length, failed: 0 };
     if (apps.length) {
       const d = this.load();
       d.last += 1;
-      d.kept = [...d.kept, { n: d.last, title: message.title.slice(0, 120), body: message.body.slice(0, 400), at: new Date((this.deps.now ?? Date.now)()).toISOString(), ...(only ? { only } : {}) }].slice(-MAX_KEPT);
+      d.kept = [...d.kept, { n: d.last, title: message.title.slice(0, 120), body: message.body.slice(0, 400), at: new Date((this.deps.now ?? Date.now)()).toISOString(), ...(only ? { only } : {}), ...(message.asks ? { asks: true as const } : {}) }].slice(-MAX_KEPT);
       this.save();
       for (const a of apps) this.waiting.get(a.deviceId)?.();
     }

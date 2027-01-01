@@ -2,7 +2,8 @@
 import * as fs from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PhoneAlerts } from '../src/host/phoneAlerts';
-import { browser, pair, startServer, tempDir } from './mobileTestKit';
+import { appLive } from '../src/host/phoneLive';
+import { browser, mockSession, pair, startServer, tempDir } from './mobileTestKit';
 
 const dirs: string[] = []; const servers: Array<{ stop(): void }> = [];
 afterEach(() => { for (const s of servers.splice(0)) s.stop(); for (const d of dirs.splice(0)) fs.rmSync(d, { recursive: true, force: true }); });
@@ -65,4 +66,49 @@ describe('the app and the phone server', () => {
     await post('/api/alerts', app, { on: false }); expect(server.alerts.count()).toBe(0);
     await get('/api/app/alerts', app); server.forgetDevice('all'); expect(server.alerts.count()).toBe(0); expect((await get('/api/app/alerts', app)).status).toBe(401);
   });
+});
+
+describe('the running job and the waiting question on the app', () => {
+  const live = (over: Record<string, unknown> = {}) => { const s = { coreState: 'connected', model: 'm', running: false, attemptId: null as string | null, selectedConversationId: 'c', activeConversationId: 'c', pendingApproval: null as unknown, pendingImageApproval: null, pendingWeatherApproval: null, workspaceActivities: [] as unknown[], lastTurnOutcome: null, blockedReason: null, ...over }; return s; };
+  const setup = async () => {
+    let snap = live(); const session = mockSession({ snapshot: () => snap }); const { server, base } = await startServer(dirs, { session }); servers.push(server);
+    const app = (await pair(base, server.getPairingInfo().code)).cookie;
+    const ask = async (mark: string | null, wait = 20) => (await fetch(`${base}/api/app/alerts?after=0&wait=${wait}${mark === null ? '' : `&live=${mark}`}`, { headers: { cookie: app } })).json() as Promise<{ live?: { mark: string; running: boolean; step: string | null; done: number; total: number; decision: { id: string; title: string; about: string } | null }; alerts: { asks?: true }[] }>;
+    const post = (path: string, body: unknown) => fetch(base + path, { method: 'POST', headers: { 'Content-Type': 'application/json', cookie: app }, body: JSON.stringify(body) });
+    return { server, session, ask, post, set: (over: Record<string, unknown>) => { snap = live(over); session.emit({ kind: 'activity', at: '', summary: '' }); } };
+  };
+  const card = { approvalId: 'ap-1', toolName: 'write_file', scope: 'x', gate: 'mutation', paths: ['C:\\Work\\notes.txt'], detail: 'secret detail' };
+
+  it('an older app is told nothing new; a new one gets the state at once, and then waits', async () => {
+    const t = await setup(); expect((await t.ask(null, 0)).live).toBeUndefined();
+    const first = await t.ask(''); expect(first.live).toMatchObject({ running: false, decision: null });
+    const from = Date.now(); const open = t.ask(first.live!.mark); await new Promise((r) => setTimeout(r, 100));
+    t.set({ running: true, attemptId: 'a1' }); const next = await open; expect(next.live).toMatchObject({ running: true, step: null }); expect(Date.now() - from).toBeLessThan(3_000);
+  });
+  it('a question is told at once, a mere next step takes its time, and the same state wakes nobody', async () => {
+    const t = await setup(); const step = (title: string) => ({ running: true, attemptId: 'a1', workspaceActivities: [{ state: 'running', title, kind: 'x', startedAt: '' }] });
+    t.set(step('Reading')); let mark = (await t.ask('')).live!.mark; let from = Date.now();
+    const open = t.ask(mark); await new Promise((r) => setTimeout(r, 50)); for (let i = 0; i < 50; i++) t.set(step('Reading')); t.set(step('Writing'));
+    const r = await open; expect(r.live!.step).toBe('Writing'); expect(Date.now() - from).toBeGreaterThan(4_000); mark = r.live!.mark;
+    from = Date.now(); const q = t.ask(mark); await new Promise((r2) => setTimeout(r2, 50)); t.set({ ...step('Writing'), pendingApproval: card });
+    const asked = (await q).live!; expect(asked.decision).toMatchObject({ id: 'ap-1', title: 'Write a file', about: 'C:\\Work\\notes.txt' }); expect(JSON.stringify(asked)).not.toContain('secret'); expect(Date.now() - from).toBeLessThan(2_000);
+  }, 15_000);
+  it('yes and no go to the question that was shown; Stop only to the job that was shown', async () => {
+    const t = await setup(); t.set({ running: true, attemptId: 'a2', pendingApproval: card });
+    expect((await t.post('/api/approval', { approvalId: 'ap-1', kind: 'tool', resolution: 'approved' })).status).toBe(200); expect(t.session.resolvePending).toHaveBeenCalledWith('ap-1', 'approved');
+    expect((await t.post('/api/cancel', { attemptId: 'a1' })).status).toBe(409); expect(t.session.cancel).not.toHaveBeenCalled();
+    expect((await t.post('/api/cancel', { attemptId: 'a2' })).status).toBe(200); expect((await t.post('/api/cancel', {})).status).toBe(200); expect(t.session.cancel).toHaveBeenCalledTimes(2);
+  });
+  it('the alert that a question waits says so, and the plan counts', async () => {
+    const t = await setup(); await t.ask(null, 0); await t.server.alerts.send({ id: 'x', title: 'Pandesh needs your OK', body: 'b', asks: true }); expect((await t.ask(null, 0)).alerts[0]!.asks).toBe(true);
+    const plan = [{ content: 'One', status: 'completed' as const }, { content: 'Two', status: 'in_progress' as const }, { content: 'Three', status: 'pending' as const }];
+    expect(appLive({ running: true, attemptId: 'a', activity: null, plan, decision: null })).toMatchObject({ step: 'Two', done: 1, total: 3 });
+    expect(appLive({ running: false, attemptId: 'a', activity: null, plan, decision: null })).toMatchObject({ attemptId: null, step: null, done: 0, total: 0 });
+  });
+  it('a message that waited for the PC is confirmed without waiting for its answer, once; one that cannot be taken says so', async () => {
+    const t = await setup(); t.session.submitTask.mockImplementation(() => new Promise(() => {}) as never); const from = Date.now();
+    for (let i = 0; i < 2; i++) expect(await (await t.post('/api/submit', { text: 'Water the plants', clientMessageId: 'later-message-1', later: true })).json()).toMatchObject({ ok: true });
+    expect(t.session.submitTask).toHaveBeenCalledTimes(1); expect(Date.now() - from).toBeLessThan(6_000);
+    t.session.submitTask.mockImplementation(async () => { throw new Error('No model'); }); expect((await t.post('/api/submit', { text: 'Again', clientMessageId: 'later-message-2', later: true })).status).toBe(422);
+  }, 10_000);
 });

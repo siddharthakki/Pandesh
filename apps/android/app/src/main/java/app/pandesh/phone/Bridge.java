@@ -18,13 +18,13 @@ import org.json.JSONObject;
 
 /** What the PC's page may ask the app for. Only that page ever runs in the app's window (MainActivity sends every other address to the browser). */
 final class Bridge {
-    static final int VERSION = 1;
+    static final int VERSION = 2;
     private static final int MOST_FILES = 10;
     private static final int MOST_BYTES = 20 * 1024 * 1024;
 
     private final MainActivity app;
     private final Store store;
-    private String text;
+    private String text, way;
     private List<Uri> files = new ArrayList<>();
 
     Bridge(MainActivity app, Store store) { this.app = app; this.store = store; }
@@ -43,6 +43,17 @@ final class Bridge {
     private void add(Uri u) {
         if (u != null && files.size() < MOST_FILES && ContentResolver.SCHEME_CONTENT.equals(u.getScheme()) && !String.valueOf(u.getAuthority()).startsWith(app.getPackageName())) files.add(u);
     }
+
+    /** A button outside the page: "talk" or "type". */
+    synchronized void go(String way) { this.way = way; }
+    @JavascriptInterface public synchronized String go() { String w = way; way = null; return w == null ? "" : w; }
+    @JavascriptInterface public void keyboard() { app.runOnUiThread(app::keyboard); }
+
+    /** "widget" on the home screen or "tile" in the quick settings; Android asks the person itself. */
+    @JavascriptInterface public void add(String what) { app.runOnUiThread(() -> app.add(what)); }
+
+    /** The picture the camera just took, the same way as one that another app shares. */
+    synchronized void photo() { text = null; files = new ArrayList<>(); files.add(Photos.uri(app)); }
 
     @JavascriptInterface public int version() { return VERSION; }
 

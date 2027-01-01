@@ -152,6 +152,8 @@
       passed = last ? Math.min(1, (at - last) / 1000) : 0.03; var dt = last ? Math.min(0.1, (at - last) / 1000) : 0.03; last = at; t += dt; turned += dt * now.spin * 1.6;
       draw();
     }
+    // Without movement nothing draws it again when its place changes (the keyboard opens or closes), and it would stay stretched.
+    if (calm && root.ResizeObserver) new root.ResizeObserver(draw).observe(canvas);
     return {
       set: function (s) { state = s; level = 0; if (calm) draw(); },
       level: function (v) { level = Math.max(0, Math.min(1, v)); },

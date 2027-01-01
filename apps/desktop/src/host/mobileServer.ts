@@ -24,6 +24,7 @@ import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
 import { PhonePlanTracker, phoneEvent, phoneState, type PhoneState } from './mobileState';
 import { PhoneAlerts } from './phoneAlerts';
+import { appLive, LIVE_SOON_MS, LIVE_STEP_MS, liveUrgent, type AppLive } from './phoneLive';
 import { isCredentialFilePath } from '../../../../core/platform/credentialStore';
 
 export interface MobileServerOptions {
@@ -192,6 +193,8 @@ const PING_MS = 15_000;
 const TOKEN_FLUSH_MS = 120;
 const STATE_DEBOUNCE_MS = 200;
 const SECURE_LINK_CACHE_MS = 15_000;
+/** A message that cannot be taken says so within this time; after it, it is being worked on. */
+const LATER_ACK_MS = 2_000;
 const SUBMISSION_MEMORY_MS = 10 * 60_000;
 const MAX_SUBMISSIONS = 200;
 /** How often the notices kept during quiet hours are let out again (a no-op while the window is still on). */
@@ -225,6 +228,9 @@ export class MobileServer {
   private readonly tokenChats = new Map<string, string>();
   private tokenTimer: NodeJS.Timeout | null = null;
   private stateTimer: NodeJS.Timeout | null = null;
+  /** What the apps were told last about the running job, and when they are told again. */
+  private live: AppLive | null = null;
+  private liveTimer: { at: number; timer: NodeJS.Timeout } | null = null;
   /** Lets the notices kept during quiet hours out again, regularly; does nothing while the window is on or nothing is kept. */
   private heldTimer: NodeJS.Timeout | null = null;
   private readonly submissions = new Map<string, { at: number; outcome: Promise<SubmitOutcome> }>();
@@ -513,6 +519,8 @@ export class MobileServer {
     }
     if (this.tokenTimer) clearTimeout(this.tokenTimer);
     if (this.stateTimer) clearTimeout(this.stateTimer);
+    if (this.liveTimer) clearTimeout(this.liveTimer.timer);
+    this.liveTimer = null; this.live = null;
     if (this.heldTimer) clearInterval(this.heldTimer);
     this.tokenTimer = null;
     this.stateTimer = null;
@@ -568,6 +576,7 @@ export class MobileServer {
     // The plan of the running job is noted even while no phone is connected, so a page opened, reloaded or
     // reconnected in the middle of the job finds it in the state it is handed at once, not only at the next change.
     this.planTracker.note(event);
+    if (event.kind !== 'token') this.scheduleLive();
     if (this.streams.size === 0) return;
     if (event.kind === 'token') {
       if (!event.text) return;
@@ -588,6 +597,19 @@ export class MobileServer {
     this.tokenTimer = null;
     for (const [attemptId, text] of this.tokenBuffer) this.broadcast('token', { attemptId, text, ...(this.tokenChats.has(attemptId) ? { conversationId: this.tokenChats.get(attemptId) } : {}) });
     this.tokenBuffer.clear(); this.tokenChats.clear();
+  }
+
+  private liveNow(): AppLive | null {
+    try { return appLive(this.phoneState()); } catch { return null; }
+  }
+  /** The apps hear of a question or the end of a job at once, of the next step after a few seconds. No app waits: nothing is done. */
+  private scheduleLive(): void {
+    if (!this.alerts.someoneWaits()) return;
+    const now = this.liveNow(); if (!now || now.mark === this.live?.mark) return;
+    const at = this.now() + (liveUrgent(this.live, now) ? LIVE_SOON_MS : LIVE_STEP_MS);
+    if (this.liveTimer) { if (this.liveTimer.at <= at) return; clearTimeout(this.liveTimer.timer); }
+    const timer = setTimeout(() => { this.liveTimer = null; this.alerts.endWaiting(); }, at - this.now()); timer.unref?.();
+    this.liveTimer = { at, timer };
   }
 
   private scheduleState(): void {
@@ -1003,8 +1025,14 @@ export class MobileServer {
     if (pathname === '/api/app/alerts' && req.method === 'GET') {
       const whole = (name: string, most: number) => { const n = Number(parsedUrl.searchParams.get(name) ?? 0); return Number.isSafeInteger(n) && n > 0 ? Math.min(n, most) : 0; };
       const gone = new AbortController(); res.on('close', () => gone.abort());
-      const said = await this.alerts.appAlerts(device.id, whole('after', Number.MAX_SAFE_INTEGER), whole('wait', APP_WAIT_S) * 1000, gone.signal);
-      if (!gone.signal.aborted) this.json(res, 200, { ok: true, ...said });
+      // An app that names what it shows of the running job (live=, empty at first) gets that too; something new there is answered without waiting.
+      const shows = parsedUrl.searchParams.get('live'); const before = shows === null ? null : this.liveNow();
+      if (before) this.live = before;
+      const wait = before && before.mark !== shows ? 0 : whole('wait', APP_WAIT_S) * 1000;
+      const said = await this.alerts.appAlerts(device.id, whole('after', Number.MAX_SAFE_INTEGER), wait, gone.signal);
+      if (gone.signal.aborted) return;
+      const live = shows === null ? null : this.liveNow(); if (live) this.live = live;
+      this.json(res, 200, { ok: true, ...said, ...(live ? { live } : {}) });
       return;
     }
     // A phone that is connected in its browser hands the connection to the app on the same phone: a one-time code, like the one on the PC's screen.
@@ -1291,7 +1319,9 @@ export class MobileServer {
       const voiceTurnId = typeof body.voiceTurnId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.voiceTurnId) ? body.voiceTurnId : undefined;
       const workerId = body.worker ? String(body.worker).trim() : undefined;
       const chat = typeof body.conversationId === 'string' && /^[\w-]{1,120}$/.test(body.conversationId) ? body.conversationId : undefined;
-      const outcome = await this.submitOnce(clientMessageId, () => this.runSubmit(text, voiceTurnId, workerId, files, chat));
+      const sending = this.submitOnce(clientMessageId, () => this.runSubmit(text, voiceTurnId, workerId, files, chat));
+      // Written while the PC was away: the app only needs to know that the message is here. The answer appears in the chat.
+      const outcome: SubmitOutcome = body.later === true ? await Promise.race([sending, new Promise<SubmitOutcome>((done) => { setTimeout(() => done({ ok: true, routed: 'started' }), LATER_ACK_MS).unref?.(); })]) : await sending;
       this.log('[MOBILE] result delivered');
       this.scheduleState();
       if (outcome.ok) this.json(res, 200, outcome);
@@ -1334,7 +1364,9 @@ export class MobileServer {
 
     // Stop the running work (the composer's Stop button).
     if (pathname === '/api/cancel' && req.method === 'POST') {
-      await this.readJson(req);
+      const asked = await this.readJson(req);
+      // A Stop that was on an alert is for that job, not for whatever runs by the time it is tapped.
+      if (typeof asked.attemptId === 'string' && asked.attemptId !== this.session.snapshot().attemptId) { this.json(res, 409, { ok: false, error: 'That job is over already.' }); return; }
       try {
         await this.session.cancel();
       } catch (err) {

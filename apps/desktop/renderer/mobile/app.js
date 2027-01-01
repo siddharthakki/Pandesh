@@ -198,7 +198,7 @@
         if (d.device) S.device = d.device;
         if (d.secure) S.secure = true;
       }
-      takeShared();
+      takeShared(); takeGo();
       S.justConnected = true;
       // Words streamed while the phone was away are missing from any reply in progress: drop it and let the
       // conversation (reloaded now) and the next tokens tell the story.
@@ -2426,10 +2426,17 @@
       return new File([bytes], f.name, { type: f.type === 'null' ? '' : f.type });
     }).filter(Boolean);
     app.sharedTaken();
+    setTab('chat');
     // It waits in the message box: what to do with it is for the person to say.
     if (s.text) { input.value = (input.value.trim() ? input.value.trim() + '\n' : '') + s.text; autoGrow(); }
     if (list.length) addFiles(list); else updateSend();
     input.focus();
+  }
+  // A quick button outside the page (widget, quick settings, the app's icon).
+  function takeGo() {
+    var way = app && app.go && S.device ? app.go() : '';
+    if (way === 'talk') { input.blur(); setTab('live'); if (Talk.state() === 'off') $('live-ball').click(); }
+    if (way === 'type') { setTab('chat'); input.focus(); app.keyboard(); }
   }
   function showAppAlerts() {
     alertsOn = app.alertsOn();
@@ -2437,6 +2444,12 @@
   }
   if (app) {
     window.addEventListener('pandesh-shared', takeShared);
+    window.addEventListener('pandesh-go', takeGo);
+    if (app.add) {
+      $('quick-section').hidden = false;
+      $('widget-btn').addEventListener('click', function () { app.add('widget'); });
+      $('tile-btn').addEventListener('click', function () { app.add('tile'); });
+    }
     window.addEventListener('pandesh-alerts', showAppAlerts);
   }
   $('app-btn').addEventListener('click', function () {

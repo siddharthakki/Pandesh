@@ -21,4 +21,30 @@ Only say yes if this is your own PC.</string>
     <string name="line_on">Listening for your PC</string>
     <string name="lost_title">Alerts are off</string>
     <string name="lost_text">Your PC no longer knows this phone. Open Pandesh and connect it again.</string>
+    <string name="work_channel">What your PC is doing</string>
+    <string name="work_title">Working: %1$s</string>
+    <string name="work_text">on your PC</string>
+    <string name="work_steps">%1$d of %2$d steps</string>
+    <string name="stop">Stop</string>
+    <string name="yes">Yes</string>
+    <string name="no">No</string>
+    <string name="question">Pandesh needs your OK</string>
+    <string name="not_done">That did not work</string>
+    <string name="not_sent">Your PC did not answer. Open Pandesh and try again there.</string>
+    <string name="go_talk">Talk</string>
+    <string name="go_photo">Photo</string>
+    <string name="go_type">Write</string>
+    <string name="talk_tile">Talk to Pandesh</string>
+    <string name="widget_what">Talk, take a photo or write to Pandesh</string>
+    <string name="widget_how">Hold an empty place on your home screen, then Widgets, then Pandesh.</string>
+    <string name="tile_how">Open the quick settings, tap the pencil and add \"Talk to Pandesh\".</string>
+    <string name="later_hint">Write it now. It is sent when your PC is back.</string>
+    <string name="later_send">Send later</string>
+    <string name="later_sent">Sent to your PC</string>
+    <string name="later_old">Not sent: your PC was away for more than a day</string>
+    <string name="later_written">(Written on the phone on %1$s, when the PC was off.)</string>
+    <plurals name="later_waits">
+        <item quantity="one">%1$d message waits for your PC</item>
+        <item quantity="other">%1$d messages wait for your PC</item>
+    </plurals>
 </resources>

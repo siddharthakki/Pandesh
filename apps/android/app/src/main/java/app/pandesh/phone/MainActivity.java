@@ -4,23 +4,29 @@ import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.app.StatusBarManager;
+import android.appwidget.AppWidgetManager;
 import android.content.ActivityNotFoundException;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
+import android.graphics.drawable.Icon;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.os.PowerManager;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
@@ -44,7 +50,7 @@ import android.widget.Toast;
  * with every Pandesh build. The app adds what a page cannot: alerts without a push service, and "Share" from every other app.
  */
 public final class MainActivity extends Activity {
-    private static final int ASK_MIC = 1, ASK_NOTES = 2, PICK_FILE = 3;
+    private static final int ASK_MIC = 1, ASK_NOTES = 2, PICK_FILE = 3, TAKE_PHOTO = 4;
 
     private FrameLayout root;
     private WebView web;
@@ -82,7 +88,8 @@ public final class MainActivity extends Activity {
     /** What another app or the browser handed over. */
     private void take(Intent intent) {
         if (intent == null) return;
-        String action = intent.getAction();
+        String action = intent.getAction(), way = Quick.way(intent);
+        if (way != null) { go(way); return; }
         if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null && "pandesh".equals(intent.getData().getScheme())) {
             String u = intent.getData().getQueryParameter("u"), code = intent.getData().getQueryParameter("pair");
             askToConnect(code == null ? u : u + "/?pair=" + code);
@@ -91,6 +98,28 @@ public final class MainActivity extends Activity {
             if (store.origin() != null) tellPage();
         }
     }
+
+    /** One of the quick buttons. The page does the talking and typing; the camera is the phone's own. */
+    private void go(String way) {
+        if (store.origin() == null) return;
+        if (!way.equals("photo")) { bridge.go(way); web.evaluateJavascript("window.dispatchEvent(new Event('pandesh-go'))", null); return; }
+        Photos.file(this).delete();
+        try {
+            startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, Photos.uri(this))
+                .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION), TAKE_PHOTO);
+        } catch (ActivityNotFoundException e) { Toast.makeText(this, R.string.no_app, Toast.LENGTH_SHORT).show(); }
+    }
+    void add(String what) {
+        boolean asked = false;
+        if (what.equals("widget")) { AppWidgetManager m = getSystemService(AppWidgetManager.class); asked = m.isRequestPinAppWidgetSupported() && m.requestPinAppWidget(new ComponentName(this, Quick.class), null, null); }
+        if (what.equals("tile") && Build.VERSION.SDK_INT >= 33) {
+            getSystemService(StatusBarManager.class).requestAddTileService(new ComponentName(this, TalkTile.class), getString(R.string.talk_tile), Icon.createWithResource(this, R.drawable.talk), getMainExecutor(), r -> { });
+            asked = true;
+        }
+        if (!asked) Toast.makeText(this, what.equals("widget") ? R.string.widget_how : R.string.tile_how, Toast.LENGTH_LONG).show();
+    }
+    /** Android opens the keyboard for a page only after a tap in it; a quick button was that tap. */
+    void keyboard() { web.requestFocus(); getSystemService(InputMethodManager.class).showSoftInput(web, InputMethodManager.SHOW_IMPLICIT); }
 
     /** Any page can open pandesh://, so nothing is connected without a yes that names the address. */
     private void askToConnect(String link) {
@@ -136,6 +165,7 @@ public final class MainActivity extends Activity {
                 if (failed || !Address.same(store.origin(), url)) return;
                 uncover();
                 CookieManager.getInstance().flush();
+                if (Later.waiting(store) > 0) new Thread(() -> Later.send(getApplicationContext(), store), "later").start();
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
@@ -200,6 +230,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onActivityResult(int what, int result, Intent data) {
+        // Some cameras answer "cancelled" although they wrote the picture, so the file decides.
+        if (what == TAKE_PHOTO) { if (Photos.file(this).length() > 0) { bridge.photo(); tellPage(); } return; }
         if (what != PICK_FILE || filesFor == null) return;
         Uri[] picked = null;
         if (result == RESULT_OK && data != null) {
@@ -276,9 +308,27 @@ public final class MainActivity extends Activity {
         String origin = store.origin();
         if (origin == null) { showConnect(null); return; }
         LinearLayout l = card(getString(R.string.away_title), getString(Address.needsTailscale(origin) ? R.string.away_tailscale : R.string.away_plain));
+        EditText note = new EditText(this);
+        note.setHint(R.string.later_hint);
+        note.setTextColor(Color.WHITE);
+        note.setHintTextColor(getColor(R.color.quiet));
+        note.setInputType(EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE | EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        note.setMaxLines(6);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(20);
+        l.addView(note, lp);
+        TextView waits = text(waiting(), 15, getColor(R.color.quiet));
+        button(l, R.string.later_send, () -> {
+            String s = note.getText().toString().trim();
+            if (s.isEmpty()) return;
+            Later.add(this, s); note.setText(""); waits.setText(waiting());
+        });
+        l.addView(waits);
         button(l, R.string.again, () -> web.loadUrl(store.origin() + "/"));
         button(l, R.string.other_pc, () -> showConnect(null));
     }
+
+    private String waiting() { int n = Later.waiting(store); return n == 0 ? "" : getResources().getQuantityString(R.plurals.later_waits, n, n); }
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
 }
