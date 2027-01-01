@@ -109,4 +109,9 @@ describe('tray Model submenu', () => {
     expect(items.filter((i) => i.checked).map((i) => i.ref)).toEqual(['llama-swap#q4']);
     expect(trayModelItems({ auto: false, choices, current: 'auto' }).some((i) => i.ref === 'auto')).toBe(false);
   });
+  it('lists the uncensored ones too, marked and last, and the menu knows when one is in use', () => {
+    const items = trayModelItems({ auto: true, choices: [{ ref: 'free', label: 'Gemma free on Ollama', selectable: true, advanced: true }, ...choices], current: 'free' });
+    expect(items.map((i) => i.label)).toEqual(['Auto', 'Qwen4 on Strata (loaded)', 'Gemma on Ollama', 'Gemma free on Ollama · advanced']);
+    expect(items.find((i) => i.checked)?.ref).toBe('free');
+  });
 });

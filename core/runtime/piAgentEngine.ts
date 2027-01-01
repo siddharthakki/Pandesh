@@ -5,7 +5,7 @@ import { isInstallCommand, isMemoryOperationTool, leadStatusLine, RUN_CHECKS_INS
 import { conversationHandleRegistry, gmailScope, GMAIL_ATTACHMENT_HANDLE_PREFIX, OpaqueHandleRegistry, resolveGmailAttachmentArgs, withGmailAttachmentHandles } from './opaqueHandles';
 import { collectCapabilityEvidence, isSelfAssessmentQuestion, parseConnectorLines, renderCapabilityEvidence, type CapabilityEvidence } from './selfAssessment';
 import { userFacingToolFailure, withoutModelDirectives } from './userFacingToolText';
-import { answerTaskStatusQuestion, isTaskStatusQuestion, listPriorTurns, renderTaskHistorySection } from '../domain/conversationTaskHistory';
+import { answerTaskStatusQuestion, endedMeanwhile, endedMeanwhileFact, endedMeanwhileNote, isTaskStatusQuestion, listPriorTurns, renderTaskHistorySection } from '../domain/conversationTaskHistory';
 import { earlierFigures, listEarlierReads, renderEarlierReadsSection } from '../domain/earlierReads';
 import { listOpenGmailPlans, renderOpenGmailPlansSection } from '../domain/openGmailPlans';
 import { homeLocationFact, readHomeLocation } from '../domain/homeLocation';
@@ -7706,6 +7706,8 @@ ${memoryWriteRulesText}` : '';
     // "What happened to my previous task?" is answered from Core's attempt records, not from the model's reading of the
     // chat: a cancelled turn has no reply in the transcript, so the model took it for a pending request (audit D4, M12).
     const priorTurns = conversationId ? listPriorTurns(db, conversationId, { excludeRequestId: requestId }) : [];
+    /** Looked up again before every model call and before the reply is kept: what ran at the start may have been stopped since. */
+    const endedSinceStart = () => { try { return conversationId && !cloudTarget ? endedMeanwhile(priorTurns, listPriorTurns(db, conversationId, { excludeRequestId: requestId, limit: 20 })) : []; } catch { return []; } };
     const taskStatusAnswer = !projectInspection && isTaskStatusQuestion(requestText) ? answerTaskStatusQuestion(priorTurns) : null;
     if (taskStatusAnswer) {
       let replyRecord: any = null;
@@ -8925,7 +8927,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       transformContext: async (messages: any[], ctxSignal?: AbortSignal) => {
         const yielded = await interactiveLane.yieldToInteractive(attemptId, ctxSignal ?? signal);
         if (yielded.waitedMs > 50) safeRecordRuntimeEvent(db, broadcaster, attemptId, 'lane_yield', { waitedMs: yielded.waitedMs, timedOut: yielded.timedOut, reason: 'interactive request active' }, actor);
-        const withState = attachTurnState(messages, (m) => earlierMessages.has(m), turnState);
+        const ended = simpleInteractive ? '' : endedMeanwhileFact(endedSinceStart());
+        const withState = attachTurnState(messages, (m) => earlierMessages.has(m), ended ? formatTurnState([...turnStateParts, ended]) : turnState);
         if (cloudTarget) return withState;
         const prepared = contextKeeper.prepare(withState, { requestIndex: turnFirstUserIndex(messages, (m: any) => earlierMessages.has(m)), tools: simpleInteractive || modelWithoutTools ? [] : offeredDefinitions(tools, activeToolNames, toolDefinitionBudget(fitWindowTokens)) });
         if (contextKeeper.hasRecord()) offerRecall();
@@ -11249,6 +11252,12 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     if (instead) {
       finalReply = instead.reply; status = null;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, CARE_EVENT, { result: instead.result, fixed: true, checked: true }, actor);
+    }
+
+    const overtaken = finalReply && !signal?.aborted ? endedMeanwhileNote(finalReply, endedSinceStart()) : null;
+    if (overtaken) {
+      finalReply = `${finalReply.trimEnd()}\n\n${overtaken}`;
+      safeRecordRuntimeEvent(db, broadcaster, attemptId, 'reply_overtaken', {}, actor);
     }
 
     if (receipt && status && (status.lead || status.after.length)) receipt.evidence.status = status;

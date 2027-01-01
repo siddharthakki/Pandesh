@@ -21,6 +21,8 @@ export default defineConfig({
       'src/test/suite/physicalDogfoodAcceptance.test.ts',
     ],
     // noRealModels: a test never loads a model on the real Ollama of the PC it runs on (src/test/setup/realModelGuard.ts).
+    // runFolder: the scratch profiles of a run live in one folder, which goes when the run ends.
+    globalSetup: ['src/test/setup/runFolder.ts'],
     setupFiles: ['src/test/setup/isolatedProfile.ts', 'src/test/setup/noRealModels.ts', 'src/test/setup/noRealWindows.ts', 'src/test/setup/patientServers.ts', 'src/test/setup/agentPanelHydration.ts'],
     // M15 autonomous-runtime tests drive real multi-stage governed graph runs
     // (fs + git + durable-queue round-trips per stage); the previous 5s default
