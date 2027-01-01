@@ -135,11 +135,14 @@ export class ModelSelectionService {
   /**
    * Which models Pandesh loaded is known only to the running process, so after a restart the model the person had switched
    * away from stayed on the card for good (2027-01-01: Qwen4 and the 26B side by side, 23.9 of 24 GB). The last model that
-   * was replaced stays Pandesh's to clear away.
+   * was replaced stays Pandesh's to clear away, and so does the one it is set to now: a job on another model (the question an
+   * installation asks, 2027-01-01) loaded that one beside it.
    */
   private rememberModelLeftBehind(): void {
+    const set = this.row('default', '')?.ref;
+    if (set && set !== AUTO_REF && !set.includes('::')) notePandeshModel(set);
     const last = this.deps.db.get<{ ref: string; createdAt: string }>("SELECT ref, createdAt FROM model_selection_history WHERE scope = 'default' ORDER BY seq DESC LIMIT 1");
-    if (!last || last.ref === AUTO_REF || last.ref.includes('::') || last.ref === this.row('default', '')?.ref) return;
+    if (!last || last.ref === AUTO_REF || last.ref.includes('::') || last.ref === set) return;
     if (this.now() - Date.parse(last.createdAt) < LEFT_BEHIND_MS) notePandeshModel(last.ref);
   }
 
