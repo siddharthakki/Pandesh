@@ -8,12 +8,14 @@
  *   doc.status {taskId}               state of an intake task this phone started
  *   doc.search {q,limit}              full-text search inside this household's index
  *   doc.list {limit}                  recent documents in this household
+ *   records.put {kind,items}          one group of JUGAAD as it is now (shopping list, tasks, ...), see phoneRecords.ts
  *
  * Tasks run on the existing Panda bridge lifecycle with a deterministic service and `authority: 'host'` but NO consent: an
  * external executor can never be reached from here, and there is no cloud fallback anywhere in the path.
  */
 import type { CoreDatabase } from '../../db/connection';
 import { CoreError } from '../../domain/errors';
+import { replacePhoneRecords } from '../../domain/phoneRecords';
 import { createPairingCode, getBridgeTask, listBridgeTasks, listPairings, redeemPairingCode, submitBridgeTask, type BridgePairing } from '../../domain/pandaBridge';
 import { dispatchBridgeTask, type BridgeRuntime } from '../kandev/pandaBridge';
 import { bridgeServices } from '../kandev/bridgeServices';
@@ -67,6 +69,7 @@ export async function handleJugaadRpc(ctx: GatewayContext, deviceId: string, met
     return { household: h ? { id: h.id, name: h.name } : null };
   }
   if (!hid) throw new CoreError('forbidden', 'this phone is not attached to a household; attach it in Pandesh first');
+  if (method === 'records.put') return replacePhoneRecords(ctx.db, hid, deviceId, params.kind, params.items);
   const index = openHouseholdIndex(ctx.dataDir, hid);
   switch (method) {
     case 'doc.put': {
@@ -100,4 +103,4 @@ export async function handleJugaadRpc(ctx: GatewayContext, deviceId: string, met
   }
 }
 
-export const JUGAAD_METHODS = new Set(['household.info', 'doc.put', 'doc.status', 'doc.search', 'doc.list', 'doc.get', 'doc.history', 'tasks.recent']);
+export const JUGAAD_METHODS = new Set(['household.info', 'records.put', 'doc.put', 'doc.status', 'doc.search', 'doc.list', 'doc.get', 'doc.history', 'tasks.recent']);

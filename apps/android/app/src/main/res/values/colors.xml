@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ground">#0B0F1A</color>
+    <color name="quiet">#A9B4CC</color>
+    <color name="warn">#FFB4A2</color>
+</resources>

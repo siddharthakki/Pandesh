@@ -47,6 +47,15 @@ export function defaultMobileAssetsDir(): string {
   return candidates.find((dir) => fs.existsSync(path.join(dir, 'index.html'))) ?? candidates[0];
 }
 
+/** The Android app beside the page (phone-app.mjs puts it there), or null when this build carries none. */
+export function phoneAppIn(mobileDir: string): { build: number; bytes: number; file: string } | null {
+  const dir = path.join(mobileDir, '..', 'phone-app'); const file = path.join(dir, 'Pandesh.apk');
+  try {
+    const about = JSON.parse(fs.readFileSync(path.join(dir, 'about.json'), 'utf8')) as { build?: unknown; bytes?: unknown };
+    return Number.isInteger(about.build) && fs.statSync(file).size === about.bytes ? { build: about.build as number, bytes: about.bytes as number, file } : null;
+  } catch { return null; }
+}
+
 export class MobileAssets {
   private readonly cache = new Map<string, { mtimeMs: number; size: number; body: Buffer }>();
 

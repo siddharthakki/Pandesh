@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_back" android:gravity="center_vertical" android:minHeight="56dp" android:orientation="horizontal" android:padding="8dp">
+    <ImageView android:id="@+id/panda" android:layout_width="48dp" android:layout_height="48dp" android:contentDescription="@string/app_name" android:src="@drawable/panda" />
+    <ImageButton android:id="@+id/talk" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="8dp" android:layout_weight="1"
+        android:background="@drawable/widget_button" android:contentDescription="@string/go_talk" android:src="@drawable/talk" />
+    <ImageButton android:id="@+id/photo" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="8dp" android:layout_weight="1"
+        android:background="@drawable/widget_button" android:contentDescription="@string/go_photo" android:src="@drawable/photo" />
+    <ImageButton android:id="@+id/type" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="8dp" android:layout_weight="1"
+        android:background="@drawable/widget_button" android:contentDescription="@string/go_type" android:src="@drawable/type" />
+</LinearLayout>

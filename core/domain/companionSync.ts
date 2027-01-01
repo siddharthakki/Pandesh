@@ -5,6 +5,8 @@
  *   - `important_date` records Pandesh derived (confirmed obligations): Pandesh owns the facts; the phone owns how it
  *     reminds and may resolve them, which flows back as an operation.
  *   - `briefing` and `task_status`: Pandesh owns them; the phone only displays them.
+ *   - The groups the person switches on in JUGAAD (shopping list, tasks, bills, ...): JUGAAD owns them, a copy of a few fields
+ *     lies here to answer from and is never sent to a phone (phoneRecords.ts). `new_item` is what Pandesh adds to them.
  *   - Everything else in JUGAAD stays on the phone and is never read by this channel.
  *
  * Transport security without a bearer token: pairing derives a key from the one-time code shown on the PC (PBKDF2,
@@ -26,7 +28,8 @@ import type { CoreDatabase } from '../db/connection';
 import { CoreError } from './errors';
 import { nowIso } from './ids';
 
-export type CompanionRecordKind = 'important_date' | 'briefing' | 'task_status' | 'document_ref';
+export type CompanionRecordKind = 'important_date' | 'briefing' | 'task_status' | 'document_ref' | 'new_item'
+  | 'shopping_item' | 'pantry_item' | 'task' | 'event' | 'bill' | 'contract' | 'budget';
 
 export interface CompanionRecord {
   recordId: string;
@@ -107,10 +110,11 @@ export function listCompanionChanges(db: CoreDatabase, since: number, limit = 20
   return db.all<Record<string, unknown>>('SELECT * FROM companion_records WHERE revision > ? ORDER BY revision ASC LIMIT ?', [since, Math.min(500, Math.max(1, limit))]).map(mapRecord);
 }
 
+/** What Pandesh shares with the phones (not what they share with it: phoneRecords.ts). */
 export function listCompanionRecords(db: CoreDatabase, kind?: CompanionRecordKind): CompanionRecord[] {
   return (kind
-    ? db.all<Record<string, unknown>>('SELECT * FROM companion_records WHERE kind = ? AND deleted = 0 ORDER BY revision DESC', [kind])
-    : db.all<Record<string, unknown>>('SELECT * FROM companion_records WHERE deleted = 0 ORDER BY revision DESC')).map(mapRecord);
+    ? db.all<Record<string, unknown>>("SELECT * FROM companion_records WHERE kind = ? AND deleted = 0 AND sourceOfTruth = 'pandesh' ORDER BY revision DESC", [kind])
+    : db.all<Record<string, unknown>>("SELECT * FROM companion_records WHERE deleted = 0 AND sourceOfTruth = 'pandesh' ORDER BY revision DESC")).map(mapRecord);
 }
 
 // ------------------------------------------------------------------ devices and pairing

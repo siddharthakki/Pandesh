@@ -198,6 +198,7 @@
         if (d.device) S.device = d.device;
         if (d.secure) S.secure = true;
       }
+      takeShared(); takeGo();
       S.justConnected = true;
       // Words streamed while the phone was away are missing from any reply in progress: drop it and let the
       // conversation (reloaded now) and the next tokens tell the story.
@@ -2339,8 +2340,23 @@
     renderReadAloud();
     renderInstall();
     loadAlerts();
+    renderApp();
     loadModels();
     $('sheet-close').focus();
+  }
+  // The PC hands the app out itself. In the app, only a newer one is worth a word.
+  function renderApp() {
+    var android = /Android/.test(navigator.userAgent) && window.isSecureContext;
+    $('app-section').hidden = Boolean(app) || !android;
+    $('app-open').hidden = Boolean(app);
+    if (!android) return;
+    api('/api/app').then(function (r) {
+      var build = r.ok && r.data.build, has = app && app.build ? app.build() : 0;
+      if (!build || (app && build <= has)) { $('app-get').hidden = true; return; }
+      setText('app-get-text', app ? 'A newer app is ready on your PC. Open the finished download to install it.' : 'Pandesh as an app of its own: alerts with Yes and No, a widget, and sharing from other apps. It comes from your PC. Android asks whether it may be installed.');
+      $('app-get-btn').textContent = app ? 'Update the app' : 'Get the app';
+      $('app-get').hidden = false; $('app-section').hidden = false;
+    }).catch(function () { /* an older PC has none */ });
   }
   function closeSheet() {
     $('sheet-backdrop').hidden = true;
@@ -2388,7 +2404,7 @@
     var section = $('install-section');
     var text = $('install-text');
     var btn = $('install-btn');
-    if (isStandalone()) { section.hidden = true; return; }
+    if (isStandalone() || app) { section.hidden = true; return; }
     section.hidden = false;
     btn.hidden = true;
     if (!window.isSecureContext) {
@@ -2410,6 +2426,55 @@
     prompt.userChoice.finally(renderInstall);
   });
 
+  // The Android app (apps/android) shows this page and adds two things: alerts over its own line to the PC, and what other apps share.
+  var app = window.PandeshApp && typeof window.PandeshApp.version === 'function' ? window.PandeshApp : null;
+  function takeShared() {
+    var s = app && S.device ? app.shared() : '';
+    if (!s) return;
+    try { s = JSON.parse(s); } catch (e) { return; }
+    var list = s.files.slice(0, MAX_FILES).map(function (f, i) {
+      var b = app.sharedFile(i);
+      if (!b) { toast(f.name + ' could not be read.'); return null; }
+      var raw = atob(b), bytes = new Uint8Array(raw.length);
+      for (var k = 0; k < raw.length; k++) bytes[k] = raw.charCodeAt(k);
+      return new File([bytes], f.name, { type: f.type === 'null' ? '' : f.type });
+    }).filter(Boolean);
+    app.sharedTaken();
+    setTab('chat');
+    // It waits in the message box: what to do with it is for the person to say.
+    if (s.text) { input.value = (input.value.trim() ? input.value.trim() + '\n' : '') + s.text; autoGrow(); }
+    if (list.length) addFiles(list); else updateSend();
+    input.focus();
+  }
+  // A quick button outside the page (widget, quick settings, the app's icon).
+  function takeGo() {
+    var way = app && app.go && S.device ? app.go() : '';
+    if (way === 'talk') { input.blur(); setTab('live'); if (Talk.state() === 'off') $('live-ball').click(); }
+    if (way === 'type') { setTab('chat'); input.focus(); app.keyboard(); }
+  }
+  function showAppAlerts() {
+    alertsOn = app.alertsOn();
+    showAlerts(alertsOn ? 'This phone gets your reminders and is told when a job is done or needs you, also when the app is closed. They come straight from your PC.' : 'Get your reminders here and be told when a job is done or needs you, also when the app is closed.', true);
+  }
+  if (app) {
+    window.addEventListener('pandesh-shared', takeShared);
+    window.addEventListener('pandesh-go', takeGo);
+    if (app.add) {
+      $('quick-section').hidden = false;
+      $('widget-btn').addEventListener('click', function () { app.add('widget'); });
+      $('tile-btn').addEventListener('click', function () { app.add('tile'); });
+    }
+    window.addEventListener('pandesh-alerts', showAppAlerts);
+  }
+  $('app-btn').addEventListener('click', function () {
+    var btn = $('app-btn'); btn.disabled = true;
+    api('/api/app/handoff', { method: 'POST', json: {} }).then(function (r) {
+      if (!r.ok) throw new Error();
+      // Named by its package: no other app on the phone can take the code.
+      location.href = 'intent://open?u=' + encodeURIComponent(location.origin) + '&pair=' + encodeURIComponent(r.data.code) + '#Intent;scheme=pandesh;package=app.pandesh.phone;end';
+    }).catch(function () { toast('Could not reach your PC.'); }).finally(function () { btn.disabled = false; });
+  });
+
   // Alerts while this page is closed. The PC encrypts them for this browser; the push service in between cannot read them.
   var alertsOn = false;
   function alertsWorker() {
@@ -2427,6 +2492,7 @@
     $('quiet-box').hidden = !alertsOn;
   }
   function loadAlerts() {
+    if (app) return api('/api/alerts').then(function (r) { showAppAlerts(); if (r.ok) showQuiet(r.data.quiet || null); }).catch(showAppAlerts);
     return alertsWorker().then(function (reg) {
       return Promise.all([api('/api/alerts'), reg.pushManager.getSubscription()]);
     }).then(function (r) {
@@ -2472,6 +2538,10 @@
   }
   $('alerts-btn').addEventListener('click', function () {
     var btn = $('alerts-btn');
+    if (app) {
+      if (alertsOn) api('/api/alerts', { method: 'POST', json: { on: false } }).catch(function () { /* the app stops asking by itself */ });
+      app.setAlerts(!alertsOn); setTimeout(showAppAlerts, 300); return;
+    }
     btn.disabled = true;
     setText('alerts-text', alertsOn ? 'Turning alerts off…' : 'Turning alerts on. This can take up to half a minute.');
     var work = alertsOn

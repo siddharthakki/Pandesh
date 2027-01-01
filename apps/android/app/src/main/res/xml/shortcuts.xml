@@ -1,0 +1,11 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="talk" android:enabled="true" android:icon="@drawable/talk" android:shortcutShortLabel="@string/go_talk" android:shortcutLongLabel="@string/go_talk">
+        <intent android:action="app.pandesh.phone.GO" android:data="pandesh-go://talk" android:targetPackage="app.pandesh.phone" android:targetClass="app.pandesh.phone.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="photo" android:enabled="true" android:icon="@drawable/photo" android:shortcutShortLabel="@string/go_photo" android:shortcutLongLabel="@string/go_photo">
+        <intent android:action="app.pandesh.phone.GO" android:data="pandesh-go://photo" android:targetPackage="app.pandesh.phone" android:targetClass="app.pandesh.phone.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="type" android:enabled="true" android:icon="@drawable/type" android:shortcutShortLabel="@string/go_type" android:shortcutLongLabel="@string/go_type">
+        <intent android:action="app.pandesh.phone.GO" android:data="pandesh-go://type" android:targetPackage="app.pandesh.phone" android:targetClass="app.pandesh.phone.MainActivity" />
+    </shortcut>
+</shortcuts>

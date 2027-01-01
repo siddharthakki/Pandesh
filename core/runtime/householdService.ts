@@ -4,6 +4,7 @@
  * the JUGAAD phone in step. No model, no cloud: every extraction is the deterministic local parser, and only the
  * derived facts plus a short excerpt are stored as evidence.
  */
+import { phoneTookItem } from '../domain/phoneRecords';
 import { toContentReadPolicy, type ContentReadPolicy } from '../domain/documentReadGrants';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -173,7 +174,7 @@ export function publishBriefing(db: CoreDatabase, title: string, lines: string[]
 /** What a phone operation means here: resolving a Pandesh-owned date marks the obligation resolved, on the PC too. */
 export function handleCompanionOps(db: CoreDatabase, deviceId: string, ops: CompanionOp[]): CompanionOpResult[] {
   return applyCompanionOps(db, deviceId, ops, (op, record) => {
-    if (op.op === 'ack') return { result: 'applied', detail: 'acknowledged' };
+    if (op.op === 'ack') { if (record?.kind === 'new_item') phoneTookItem(db, record.recordId); return { result: 'applied', detail: 'acknowledged' }; }
     if (!record || record.kind !== 'important_date' || !record.recordId.startsWith('obligation:')) return { result: 'rejected', detail: 'only Important Dates from Pandesh can be changed from the phone' };
     const id = record.recordId.slice('obligation:'.length);
     const ob = getObligation(db, id);

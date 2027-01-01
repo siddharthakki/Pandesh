@@ -1,0 +1,60 @@
+package app.pandesh.phone;
+
+import android.os.Build;
+import android.webkit.CookieManager;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/** One call to the person's own PC, with the session of the page. Never on the main thread. */
+final class Pc {
+    final int status;
+    final JSONObject said;
+    private Pc(int status, JSONObject said) { this.status = status; this.said = said; }
+
+    static Pc get(Store store, String path, int seconds) throws IOException { return call(store, path, null, seconds); }
+    static Pc post(Store store, String path, JSONObject body) throws IOException { return call(store, path, body, 60); }
+
+    private static Pc call(Store store, String path, JSONObject body, int seconds) throws IOException {
+        String origin = store.origin();
+        if (origin == null) throw new IOException("no PC");
+        String cookie = CookieManager.getInstance().getCookie(origin + "/");
+        if (cookie == null) return new Pc(401, new JSONObject());
+        HttpURLConnection c = (HttpURLConnection) new URL(origin + path).openConnection();
+        try {
+            c.setInstanceFollowRedirects(false); // the session goes to this one address and nowhere else
+            c.setUseCaches(false);
+            c.setConnectTimeout(15_000);
+            c.setReadTimeout(seconds * 1000);
+            c.setRequestProperty("Cookie", cookie);
+            c.setRequestProperty("User-Agent", "PandeshApp/" + Bridge.VERSION + " (Android " + Build.VERSION.RELEASE + ")");
+            if (body != null) {
+                byte[] out = body.toString().getBytes(StandardCharsets.UTF_8);
+                c.setRequestMethod("POST");
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json");
+                c.setFixedLengthStreamingMode(out.length);
+                try (OutputStream o = c.getOutputStream()) { o.write(out); }
+            }
+            int status = c.getResponseCode();
+            InputStream in = status < 400 ? c.getInputStream() : c.getErrorStream();
+            JSONObject said = new JSONObject();
+            // Something else than the PC may answer on the way (a hotel's sign-in page): that is not an answer of the PC.
+            try { if (in != null) said = new JSONObject(read(in)); } catch (JSONException e) { if (status == 200) throw new IOException("not the PC"); }
+            return new Pc(status, said);
+        } finally { c.disconnect(); }
+    }
+
+    private static String read(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] part = new byte[8192];
+        for (int n; (n = in.read(part)) > 0; ) { out.write(part, 0, n); if (out.size() > 1_000_000) throw new IOException("too long"); }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+}
