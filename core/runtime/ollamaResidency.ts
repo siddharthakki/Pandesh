@@ -12,14 +12,27 @@ import { defaultOllamaUrl } from './inference/gatewayConfig';
  */
 
 export const DEFAULT_KKD_KEEP_ALIVE = '30m';
+/**
+ * The model the person picked stays over a break. After 30 quiet minutes it was gone, and the next question waited 11 to 25 s for it (1 January
+ * 2027), while a model on the other engine never leaves. Another model that needs the card still takes its place at once.
+ */
+export const PICKED_MODEL_KEEP_ALIVE = '4h';
+let pickedModel: string | null = null;
+/** Told at the start of every turn: the model chosen in the menu, or null for Auto, another engine or a cloud model. */
+export function notePickedModel(model: string | null): void { pickedModel = model; }
+/** What a request for this model sends. Ollama counts from the last request, so a side request without it would cut the time short. */
+export function keepAliveFor(model: string | undefined): string {
+  const own = resolveKeepAlive(process.env[KEEP_ALIVE_ENV], '');
+  return own || (model && model === pickedModel ? PICKED_MODEL_KEEP_ALIVE : DEFAULT_KKD_KEEP_ALIVE);
+}
 const KEEP_ALIVE_ENV = 'KARKEDIKHA_OLLAMA_KEEP_ALIVE';
 
 /** Duration strings Ollama accepts ("30m", "2h", "90s") or a positive number of seconds; zero/negative are rejected (0 = unload now). */
-export function resolveKeepAlive(raw: string | undefined = process.env[KEEP_ALIVE_ENV]): string {
+export function resolveKeepAlive(raw: string | undefined = process.env[KEEP_ALIVE_ENV], otherwise: string = DEFAULT_KKD_KEEP_ALIVE): string {
   const value = (raw ?? '').trim();
   if (/^\d+(\.\d+)?(ms|s|m|h)$/.test(value) && parseFloat(value) > 0) return value;
   if (/^\d+$/.test(value) && Number(value) > 0) return `${value}s`;
-  return DEFAULT_KKD_KEEP_ALIVE;
+  return otherwise;
 }
 
 function ollamaBase(baseUrl?: string): string {
@@ -80,7 +93,7 @@ export async function ensureModelResident(model: string, options: { baseUrl?: st
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       // Load at the window the engine will request; a different num_ctx would make Ollama reload on the first call.
-      body: JSON.stringify({ model, keep_alive: resolveKeepAlive(), ...(options.numCtx ? { options: { num_ctx: options.numCtx } } : {}) }),
+      body: JSON.stringify({ model, keep_alive: keepAliveFor(model), ...(options.numCtx ? { options: { num_ctx: options.numCtx } } : {}) }),
       signal,
     });
     if (!res.ok) return { ok: false, model, durationMs: Date.now() - startedAt, error: `HTTP ${res.status}` };

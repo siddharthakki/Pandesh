@@ -34,7 +34,7 @@ import { CALCULATION_UNIT_NOTE, SIXTIES_NOTE, calculationUnitNote, sixtiesNote, 
 import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, askLoadedModel, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
-import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, offeredDefinitions, oneBrowser, selectChatTools, toolDefinitionBudget, toolsInGroups } from './chatToolSelection';
+import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, briefingTools, hiddenGroups, mergeStickyTools, offerActiveTools, offeredDefinitions, oneBrowser, selectChatTools, toolDefinitionBudget, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
 import { requestedInputsNotFound, withBlockedNextStep } from './blockedNextStep';
 import { missingInputs, saidNotThere } from './missingInputs';
@@ -297,9 +297,10 @@ import { parseTestSummary, sanitizeToolActivity, type ToolActivity } from '../sh
 import { googleActivity, mergeActivities } from '../shared/googleActivity';
 import { approveDevStoryReview, assertClientPlanInput, CLOUD_DISPATCH_CONSENT_TOOL, cloudConsentNeeded, devStoryStatus, dispatchDevStories, planDevStories, reassignDevStory, retryDevStory, stopAllDevStories } from './kandev/devStories';
 import { KandevClient } from './kandev/kandevClient';
-import { engineLoadLogLine, ensureModelResident, isKnownResident, noteResidentNow, residentModels } from './ollamaResidency';
+import { engineLoadLogLine, ensureModelResident, isKnownResident, notePickedModel, noteResidentNow, residentModels } from './ollamaResidency';
+import { modelSelectionFor } from '../api/modelSelectionRoutes';
 import { collapseRepeatedSentences, endsInRepetition } from './replyRepetition';
-import { OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, resolveOllamaChatControls } from './ollamaChatControls';
+import { CHAT_NUM_CTX_STEPS, resolveOllamaChatControls } from './ollamaChatControls';
 import { boundToolResultText, endsMidSentence, historyBudgetChars as historyBudgetCharsFor, TOOL_RESULT_MODEL_CAP_CHARS, toolResultCapChars, windowNeeded } from './contextBudget';
 import { createContextKeeper, NOT_SENT_TOO_LONG } from './contextKeeper';
 import { createCutReplyNotice } from './cutReply';
@@ -2012,6 +2013,7 @@ export class PiAgentEngine implements EngineAdapter {
     }
     const controls = resolveOllamaChatControls({ profile: 'pi', model: selectedModel });
     const baseNumCtx = controls.numCtx ?? PI_CONTEXT_WINDOW;
+    try { const picked = modelSelectionFor(db, { broadcaster, dataDir: ctx.dataDir ?? null }).effectiveRef({}); notePickedModel(picked && !picked.includes('::') && !picked.includes('#') ? picked : null); } catch { /* the usual time then */ }
     // Build 315 (W2): thinking off by default; the model's own thinking only when asked for or retrying an unfinished turn.
     const reasoningLane = decideReasoningLane(reasoningLaneFacts(db, { attemptId, requestId, conversationId, userText: requestText, envThink: controls.think }));
     // Recorded for every local engine: "at most once in a row" reads this event back, whichever engine the earlier turn used.
@@ -2245,7 +2247,7 @@ export class PiAgentEngine implements EngineAdapter {
         // empty reply. A 5% margin plus a 3K answer reserve keeps prompts up to ~28K in the 32K window.
         const needed = windowNeeded(estimated);
         if (needed <= baseNumCtx) return baseNumCtx;
-        return OLLAMA_IMPLICIT_NUM_CTX_BUCKETS.find((size) => size >= needed) ?? OLLAMA_IMPLICIT_NUM_CTX_BUCKETS[OLLAMA_IMPLICIT_NUM_CTX_BUCKETS.length - 1];
+        return CHAT_NUM_CTX_STEPS.find((size) => size >= needed) ?? CHAT_NUM_CTX_STEPS[CHAT_NUM_CTX_STEPS.length - 1];
       },
       think: reasoningLane.think,
       // The model is already loaded, so silence this long is a stuck runner, not a slow start: a 30K-token prompt is read in
@@ -7578,6 +7580,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
       if (!selectedWorkspace && !isMadeOfFiles(selection.making) && !asksToMakeOutsideChat(requestText) && !/\b(?:file|folder|save|put|store|export|document|desktop|download)\b/i.test(requestText) && !recentToolNames.includes('write_file')) activeToolNames.delete('write_file');
       // A message that lists its own items ("Which of these tasks look stale? A: ...; B: ...") is answered from them: the record readers are withheld so the stored tasks are not read instead (retest 2026-11-29).
       for (const name of toolsWithheldForOwnData(requestText, activeToolNames)) activeToolNames.delete(name);
+      const toRead = briefingTools(activeToolNames, selection.groups, scheduledRunOrigin());
+      if (toRead) for (const name of [...activeToolNames]) if (!toRead.has(name)) activeToolNames.delete(name);
       const addable = hiddenGroups(allNames, activeToolNames, capabilityMarks);
       // Build 310: the description and the group enum list every group that has tools, offered or not, so request_tools is byte-identical
       // from turn to turn (it used to list only the hidden groups, which changed with every selection and lost the prompt cache).
@@ -8881,7 +8885,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // Every call of a local model is brought under its window here: compacted in blocks, never sent too long (contextKeeper.ts).
     const contextKeeper = createContextKeeper({
       windowTokens: fitWindowTokens, model: otherEngine ? selectedModel : engineModel, countThinking: Boolean(otherEngine),
-      largerWindows: otherEngine ? [] : OLLAMA_IMPLICIT_NUM_CTX_BUCKETS, requestText,
+      largerWindows: otherEngine ? [] : CHAT_NUM_CTX_STEPS, requestText,
       // Only an id the model can use: without recall_execution (a cloud turn, no conversation) none is named.
       recordOf: (callId) => (tools.some((t) => t.name === 'recall_execution') ? invocationMap.get(callId) : undefined), openSteps: () => turnPlan.filter((p) => p.status !== 'completed').map((p) => p.content),
       alsoTrue: () => (conversationId && !agentScope ? runningCommandsFact(conversationId) : ''),

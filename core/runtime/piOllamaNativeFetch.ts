@@ -11,7 +11,7 @@
  * request with an explicit num_ctx, think and keep_alive, and re-emits Ollama's NDJSON stream as OpenAI SSE
  * chunks, so Pi's parser, tools and Agent loop are unchanged. Every other request goes to the real fetch.
  */
-import { resolveKeepAlive } from './ollamaResidency';
+import { keepAliveFor } from './ollamaResidency';
 import { streamOllamaChatNdjson } from './ollamaStreamTransport';
 import { exactToolCallShape, parseInlineToolCalls } from './inlineToolCalls';
 import { contextExhausted, recordPromptCalibration } from './contextBudget';
@@ -299,7 +299,7 @@ export function createPiOllamaFetch(options: PiOllamaFetchOptions): typeof fetch
       ...(tools.length ? { tools } : {}),
       stream: true,
       ...(think === undefined ? {} : { think }),
-      keep_alive: resolveKeepAlive(),
+      keep_alive: keepAliveFor(String(params.model)),
       options: ollamaOptions,
     };
 

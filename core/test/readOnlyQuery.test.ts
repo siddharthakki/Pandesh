@@ -16,6 +16,10 @@ describe('readOnlyQueryProblem', () => {
     "Get-ScheduledTask | Where-Object { -not ($_.State -eq 'Disabled') -and $_.TaskPath -notlike '\\Microsoft\\*' } | Select-Object TaskName, @{n='Runs';e={$_.Actions.Execute}}",
     "Get-PhysicalDisk | Select-Object FriendlyName, @{N='Volumes';E={(Get-Volume -DiskNumber $_.DeviceId).DriveLetter}}",
     "Get-Service | Where-Object Status -eq 'Running' | Measure-Object",
+    // Refused until 1 January 2027: a day counted from today.
+    "Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='MsiInstaller'; StartTime=(Get-Date).AddDays(-14)} -ErrorAction SilentlyContinue | Select-Object -First 80 TimeCreated, Message",
+    'Get-Process | Where-Object { $_.StartTime -gt (Get-Date).AddHours(-2) } | Select-Object Name',
+    'Get-HotFix | Where-Object { $_.InstalledOn -ge (Get-Date).Date.AddDays(-30) -and $_.HotFixID } | Select-Object HotFixID',
   ])('accepts %s', (cmd) => expect(readOnlyQueryProblem(cmd)).toBeNull());
 
   it.each([
@@ -54,6 +58,14 @@ describe('readOnlyQueryProblem', () => {
     ["Get-Process -Name 'a\u2019; rm x '", 'plain quotes'],
     ['Get-Process | Where-Object { $_.Id', 'not closed'],
     ['Get-Process }', 'too many'],
+    // Only that one way to count days, only as a value, only with a plain number.
+    ['Get-Process | Where-Object { $_.Kill(Get-Date).AddDays(-1) }', 'method calls'],
+    ['Get-Process | Where-Object { $_.Kill (Get-Date).AddDays(-1) }', 'method calls'],
+    ['Get-Process | Where-Object { $_.StartTime -gt (Get-Date).AddDays($_.Id) }', 'method calls'],
+    ['Get-Process | Where-Object { $_.StartTime -gt (Get-Date).AddDays(-1).Delete() }', 'method calls'],
+    ['Get-Process | Where-Object { $_.StartTime -gt (Get-Item).AddDays(-1) }', 'method calls'],
+    ['(Get-Date).AddDays(-1)', 'method calls'],
+    ['Get-Process | Where-Object { (Get-Date).AddDays(-1); calc }', 'single pipeline'],
   ])('refuses %s', (cmd, why) => expect(readOnlyQueryProblem(cmd)).toContain(why));
 });
 

@@ -35,7 +35,7 @@ describe('currentSelectedModel', () => {
 });
 
 describe('scheduled runs use the current selection', () => {
-  it('no model of its own: the selected one; its own model: kept; nothing selected: the executor default', async () => {
+  it('the selected one, also for a task that stored the model of the day it was made', async () => {
     const plain = createScheduledTask(db, { title: 'Plain', instruction: 'say hi', dailyTime: '09:00', timezone: 'Europe/Berlin' });
     const own = createScheduledTask(db, { title: 'Own', instruction: 'say hi', dailyTime: '09:05', timezone: 'Europe/Berlin', model: 'gemma4:12b' });
     select('llama-swap#strata-qwen4-35b-a3b-iq3xxs');
@@ -52,8 +52,24 @@ describe('scheduled runs use the current selection', () => {
     } finally { stop(); }
     expect(calls).toHaveLength(2);
     const models = calls.map((id) => getAttemptContext(db, id).selectedModel).sort();
-    expect(models).toEqual(['gemma4:12b', 'llama-swap#strata-qwen4-35b-a3b-iq3xxs']);
+    expect(models).toEqual(['llama-swap#strata-qwen4-35b-a3b-iq3xxs', 'llama-swap#strata-qwen4-35b-a3b-iq3xxs']);
     expect(models).not.toContain('fixed-at-start');
+  }, 30_000);
+
+  it('nothing selected: the stored model', async () => {
+    const own = createScheduledTask(db, { title: 'Own', instruction: 'say hi', dailyTime: '09:05', timezone: 'Europe/Berlin', model: 'gemma4:12b' });
+    const calls: string[] = [];
+    const executor = {
+      contextDefaults: () => ({ selectedModel: 'fixed-at-start', selectedProvider: 'ollama' }),
+      execute: async (attemptId: string) => { calls.push(attemptId); db.run("UPDATE attempts SET status = 'completed' WHERE id = ?", [attemptId]); },
+    };
+    due(own.id);
+    const stop = startScheduledTaskLoop(db, new EventBroadcaster(), executor as never, 60_000, { cwd: dir });
+    try {
+      const deadline = Date.now() + 14_000;
+      while (Date.now() < deadline && calls.length < 1) await new Promise((r) => setTimeout(r, 100));
+    } finally { stop(); }
+    expect(calls.map((id) => getAttemptContext(db, id).selectedModel)).toEqual(['gemma4:12b']);
   }, 30_000);
 
   it('nothing selected: the executor default is kept (today\'s behaviour)', async () => {

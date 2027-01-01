@@ -38,8 +38,9 @@ const RESTART_WAIT_MS = 60_000;
 export { modelWasUnavailable };
 
 /**
- * Build 326: a task that names no model of its own runs on the model the person has selected NOW (Core's model selection
- * service: conversation > default), not on the value fixed when Core started. The runs stay on provider 'ollama',
+ * Build 326: a task runs on the model the person has selected NOW (Core's model selection service: conversation > default),
+ * not on the value fixed when Core started. Nor on the one stored with the task: that was only the model in use on the day it was
+ * made. Four runs a day went to it, and each pushed the picked model off the card (1 January 2027). It stays for when nothing is picked. The runs stay on provider 'ollama',
  * as the interactive submit does: a local engine model is carried in the ref itself (`llama-swap#...`). A cloud ref
  * (`provider::model`) is never taken from here, because a cloud turn needs the consent path a schedule cannot give.
  * Auto or nothing stored, or any failure, returns undefined and the caller keeps today's behaviour.
@@ -151,7 +152,7 @@ export class ScheduledInstructionRunner {
       // The attempt and the record that it exists are one transaction: a crash leaves both or neither.
       submitted = db.transaction(() => {
         const conversationId = task.conversationId ?? createConversation(db, { mode: 'saath_kar', title: task.title, actor: ACTOR }).id;
-        const model = task.model ?? currentSelectedModel(db, this.broadcaster, this.dataDir, conversationId) ?? this.executor.contextDefaults().selectedModel;
+        const model = currentSelectedModel(db, this.broadcaster, this.dataDir, conversationId) ?? task.model ?? this.executor.contextDefaults().selectedModel;
         const key = runKey(run);
         const { attempt } = submitRequest(db, {
           clientId: ACTOR,

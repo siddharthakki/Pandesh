@@ -1,3 +1,4 @@
+import { keepAliveFor } from './ollamaResidency';
 import { engineAwareChat } from './inference/engineChat';
 import { isNonOllamaLocalRef } from './inference/engineRegistry';
 /**
@@ -99,6 +100,7 @@ export async function askLoadedModel(deps: AnswerCheckDeps, messages: Array<{ ro
         messages,
         stream: false,
         think: false,
+        ...(otherEngine ? {} : { keep_alive: keepAliveFor(deps.model) }),
         ...(how.format ? { format: how.format } : {}),
         options: { temperature: 0, num_predict: how.maxTokens ?? 8, ...(numCtx ? { num_ctx: numCtx } : {}) },
       }),
