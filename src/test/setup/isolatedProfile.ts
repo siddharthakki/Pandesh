@@ -19,7 +19,7 @@ const REAL = {
 };
 
 if (!process.env.PANDESH_TEST_PROFILE_ROOT) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `pandesh-test-profile-${process.pid}-`));
+  const root = fs.mkdtempSync(path.join(process.env.PANDESH_TEST_RUN_ROOT || os.tmpdir(), `pandesh-test-profile-${process.pid}-`));
   const local = path.join(root, 'Local');
   const roaming = path.join(root, 'Roaming');
   fs.mkdirSync(local, { recursive: true });
