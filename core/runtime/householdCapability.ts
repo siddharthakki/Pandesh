@@ -24,6 +24,8 @@ import {
 } from '../domain/householdRoutines';
 import { getScheduledTask, type Recurrence } from '../domain/scheduledTasks';
 import { activeCompanionDeviceCount, latestCompanionRevision, listCompanionDevices, listCompanionRecords, recentCompanionOps, upsertCompanionRecord } from '../domain/companionSync';
+import { ADDABLE, addToPhone, isPhoneRecordKind, PHONE_RECORD_KINDS, renderPhoneRecords } from '../domain/phoneRecords';
+import { householdOfDevice } from './jugaad/households';
 import { readConnector } from './assistantBrief';
 import { publishBriefing, renderHouseholdBriefing, renderObligationList, scanObligationSources, type ConnectorReader } from './householdService';
 import { runHouseholdRoutine } from './householdRoutineRunner';
@@ -70,7 +72,7 @@ function resolveGrantFolders(v: unknown): { ok: true; roots: string[] } | { ok: 
   return { ok: true, roots };
 }
 
-export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; connectorRegistry?: Map<ConnectorId, ConnectorAdapter> }): GovernedCapabilityAdapter {
+export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; dataDir?: string; connectorRegistry?: Map<ConnectorId, ConnectorAdapter> }): GovernedCapabilityAdapter {
   const { db } = deps;
   const readerFor = (ctx: ToolExecutionContext): ConnectorReader => async (toolName, args) => {
     const r = await readConnector(db, deps.connectorRegistry ?? new Map(), 'gmail', toolName, args, ctx.cwd, ctx.signal ?? new AbortController().signal);
@@ -163,9 +165,24 @@ export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; conne
           devices.length ? devices.map((d) => `- ${d.label} (${d.id}) ${d.revokedAt ? 'REVOKED' : 'paired'}; last seen ${d.lastSeenAt ?? 'never'}; has revision ${d.lastPulledRevision} of ${latestCompanionRevision(db)}`).join('\n') : 'No JUGAAD phone is paired. Pair it from the Pandesh app: Home → Household → JUGAAD phone → "Pair a phone", then enter the code in JUGAAD → Config → Pandesh.',
           `Records shared with the phone: ${records.filter((r) => r.kind === 'important_date').length} Important Date(s), ${records.filter((r) => r.kind === 'briefing').length} briefing(s), ${records.filter((r) => r.kind === 'task_status').length} task status(es), ${records.filter((r) => r.kind === 'document_ref').length} document reference(s).`,
           ...recentCompanionOps(db, 5).map((o) => `- from phone: ${o.op} ${o.recordId} → ${o.result}${o.detail ? ` (${o.detail})` : ''} at ${o.appliedAt}`),
-          'The phone can read only these records and resolve Pandesh dates. It cannot run anything on this PC.',
+          'The phone can read only these records, resolve Pandesh dates and share its own lists (jugaad_records). It cannot run anything on this PC.',
         ];
         return ok(lines.join('\n'), 'jugaad_status');
+      }
+      case 'jugaad_records': {
+        const asked = list(a.kinds); const wrong = asked.filter((k) => !isPhoneRecordKind(k));
+        if (wrong.length) return fail(`kinds may be ${Object.keys(PHONE_RECORD_KINDS).join(', ')}`, 'invalid_arguments');
+        return ok(renderPhoneRecords(db, { kinds: asked.filter(isPhoneRecordKind), query: typeof a.query === 'string' ? a.query : undefined, withinDays: Number(a.withinDays) > 0 ? Math.min(3650, Number(a.withinDays)) : undefined }), 'jugaad_records_listed');
+      }
+      case 'jugaad_add': {
+        if (!isPhoneRecordKind(a.kind) || !ADDABLE.includes(a.kind)) return fail(`kind must be ${ADDABLE.join(', ')}`, 'invalid_arguments');
+        const items = (Array.isArray(a.items) ? a.items : []).filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === 'object').slice(0, 50);
+        if (!items.length) return fail('items must name at least one thing', 'invalid_arguments');
+        const homes = new Set(listCompanionDevices(db).filter((d) => !d.revokedAt).map((d) => (deps.dataDir ? householdOfDevice(deps.dataDir, d.id) : null)).filter((h): h is string => Boolean(h)));
+        if (homes.size !== 1) return fail(homes.size ? 'Phones of more than one household are paired; Pandesh cannot tell which list is meant.' : 'No JUGAAD phone that belongs to a household is paired, so nothing was added.', 'jugaad_not_added');
+        const kind = a.kind; const done = db.transaction(() => items.map((it) => addToPhone(db, [...homes][0]!, kind, it)));
+        const added = done.filter((d) => d.added).map((d) => d.name); const there = done.filter((d) => !d.added).map((d) => d.name); const label = PHONE_RECORD_KINDS[kind].label;
+        return ok([added.length ? `On its way to JUGAAD (${label}): ${added.join(', ')}. It shows up there at the phone's next contact; say so, do not say it is there already.` : 'Nothing new was added.', there.length ? `Already there: ${there.join(', ')}.` : ''].filter(Boolean).join('\n'), 'jugaad_added');
       }
       case 'jugaad_send': {
         const kind = String(a.kind ?? '');
@@ -239,12 +256,24 @@ export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; conne
       },
       { name: 'jugaad_status', description: 'Show whether a JUGAAD phone is paired, when it last synced, and what is shared with it. Read-only.', parameters: { type: 'object', properties: {} } },
       {
+        name: 'jugaad_records',
+        description: 'The person\'s household records from the JUGAAD app on their phone: shopping list, pantry, tasks, events, recurring bills, contracts (with the last day to cancel) and budget limits. Use it for questions such as "what is on my shopping list", "which contracts end soon", "what do I still have to do at home". Read-only.',
+        parameters: { type: 'object', properties: { kinds: { type: 'array', items: { type: 'string', enum: Object.keys(PHONE_RECORD_KINDS) }, description: 'Leave out for all.' }, query: { type: 'string', description: 'Words that must be in the record.' }, withinDays: { type: 'number', description: 'Only what is due, starts, goes off or must be cancelled within this many days.' } } },
+      },
+      {
+        name: 'jugaad_add',
+        description: 'Add new things to the JUGAAD app on the phone: shopping_item {name, quantity}, task {title, due, person} or event {title, start, end, place}. Times as 2027-03-01T18:30. All things of one request in one call.',
+        parameters: { type: 'object', properties: { kind: { type: 'string', enum: [...ADDABLE] }, items: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, quantity: { type: 'string' }, title: { type: 'string' }, due: { type: 'string' }, person: { type: 'string' }, start: { type: 'string' }, end: { type: 'string' }, place: { type: 'string' } } } } }, required: ['kind', 'items'] },
+      },
+      {
         name: 'jugaad_send',
         description: 'Send a result to the JUGAAD phone: kind briefing (today\'s household briefing), obligation (ref = a confirmed obligation id), or note/result (a short title + text summary; files never travel). Needs approval.',
         parameters: { type: 'object', properties: { kind: { type: 'string', enum: ['briefing', 'obligation', 'note', 'result'] }, ref: { type: 'string' }, title: { type: 'string' }, text: { type: 'string' } }, required: ['kind'] },
       },
     ],
-    classify: (toolName) => (['household_obligations', 'routine_list', 'jugaad_status'].includes(toolName) ? 'read_only' : 'consequential'),
+    // jugaad_add puts something new on the person's own list, where one tap removes it: no card, like add_task.
+    // mutationPolicy.ts still counts it as a change, so a turn that may change nothing cannot use it.
+    classify: (toolName) => (['household_obligations', 'routine_list', 'jugaad_status', 'jugaad_records', 'jugaad_add'].includes(toolName) ? 'read_only' : 'consequential'),
     health: () => ({ state: 'available', checkedAt: nowIso() }),
     /** Freezes the authority an approval grants, so the card shows it and execution runs exactly that. */
     async prepare(toolName, args) {

@@ -9,6 +9,8 @@ import type { ApiContext, ApiResult } from './context';
 import type { ConnectorId } from '../shared/wireTypes';
 import type { ConnectorAdapter } from '../runtime/connectors/connectorCapability';
 import type { EventBroadcaster } from '../ws/broadcaster';
+import { forgetPhoneRecords } from '../domain/phoneRecords';
+import { createHousehold, loadHouseholds } from '../runtime/jugaad/households';
 import { CoreError } from '../domain/errors';
 import { getOrganizationPlan, listOrganizationPlans, listOrganizationRules, moveCounts } from '../domain/fileOrganization';
 import { applyOrganizationPlan, proposeOrganization, renderApplyReport, renderPlanPreview, undoOrganizationPlan, validateRoot } from '../runtime/pcOrganizer';
@@ -198,11 +200,14 @@ export function registerHouseholdRoutes(router: Router<ApiContext, ApiResult>, o
     requireHost(ctx);
     const status = companionController(ctx.db, options.dataDir).status();
     if (!status.listening) throw new CoreError('invalid_transition', 'turn on phone sync first, so the phone can reach Pandesh');
+    // Without a household a paired phone can share nothing; the first one is made here, where the owner asks for the code.
+    if (!loadHouseholds(options.dataDir).households.length) createHousehold(options.dataDir, 'Home');
     return ok({ ...createCompanionPairingCode(), port: status.port, scheme: 'https', certificateFingerprint: status.certificateFingerprint, addresses: status.settings.bind === 'lan' ? status.lanAddresses : ['10.0.2.2 (Android emulator)', '127.0.0.1 (USB with adb reverse)'] });
   });
   router.post('/v1/household/companion/devices/:id/revoke', (ctx, match) => {
     requireHost(ctx);
-    return ok({ device: revokeCompanionDevice(ctx.db, match.params.id) });
+    const device = revokeCompanionDevice(ctx.db, match.params.id);
+    return ok({ device, recordsRemoved: forgetPhoneRecords(ctx.db, device.id) });
   });
   router.post('/v1/household/companion/briefing', (ctx) => {
     requireHost(ctx);

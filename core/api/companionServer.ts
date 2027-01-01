@@ -29,7 +29,7 @@ import { CompanionVault, migrateCompanionDeviceKeys } from '../runtime/companion
 import { defaultSecretProtector, type SecretProtector } from '../platform/osSecretProtector';
 import { formatFingerprint } from '../platform/selfSignedCert';
 import { handleJugaadRpc, JUGAAD_METHODS } from '../runtime/jugaad/jugaadGateway';
-import { householdOfDevice, legacyOwnerOf } from '../runtime/jugaad/households';
+import { attachDevice, householdOfDevice, legacyOwnerOf, loadHouseholds } from '../runtime/jugaad/households';
 
 export const COMPANION_DEFAULT_PORT = 47821;
 // A document chunk is at most 64 KB; base64 inside JSON inside a sealed, base64 envelope is about 2.3x that.
@@ -108,7 +108,7 @@ async function rpc(db: CoreDatabase, deviceId: string, method: string, params: R
       const hid = dataDir ? householdOfDevice(dataDir, deviceId) : null;
       const legacy = dataDir ? legacyOwnerOf(dataDir) : null;
       touchCompanionDevice(db, deviceId, nextSince);
-      return { records: changes.filter(r => visibleToDevice(r.recordId, hid, legacy)), nextSince, latestRevision: latestCompanionRevision(db), more: nextSince < latestCompanionRevision(db) };
+      return { records: changes.filter(r => r.sourceOfTruth === 'pandesh' && visibleToDevice(r.recordId, hid, legacy)), nextSince, latestRevision: latestCompanionRevision(db), more: nextSince < latestCompanionRevision(db) };
     }
     case 'push': {
       const ops = Array.isArray(params.ops) ? params.ops as CompanionOp[] : [];
@@ -138,6 +138,9 @@ export function startCompanionServer(db: CoreDatabase, vault: CompanionVault, se
       try {
         const r = redeemCompanionPairing(db, vault, { deviceId: String(body.deviceId ?? ''), label: String(body.label ?? ''), salt: String(body.salt ?? ''), proof: String(body.proof ?? ''), tlsFingerprint: tls.fingerprint });
         log(`companion: paired ${r.device.label} (${r.device.id})`);
+        // The code was shown to the owner on the PC a moment ago. With one household there is nothing to choose; with several they say which.
+        const homes = dataDir ? loadHouseholds(dataDir).households : [];
+        if (dataDir && homes.length === 1 && !householdOfDevice(dataDir, r.device.id)) attachDevice(dataDir, r.device.id, homes[0]!.id);
         send(res, 200, { ok: true, deviceId: r.device.id, sealedKey: r.sealedKey });
       } catch (err) {
         log(`companion: pairing refused from ${req.socket.remoteAddress}: ${err instanceof Error ? err.message : err}`);

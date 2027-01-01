@@ -450,7 +450,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
       scheduledRoutines: () => listHouseholdRoutines(db, 0).filter((r) => r.enabled).length,
     }))
     .register(createPcOrganizerAdapter({ db }))
-    .register(createHouseholdCapabilityAdapter({ db, connectorRegistry: connectors }))
+    .register(createHouseholdCapabilityAdapter({ db, dataDir, connectorRegistry: connectors }))
     .register(createDocumentToolsAdapter({ downloadsDir: path.join(dataDir, 'downloads'), dataDir }))
     .register(createRevenueCapabilityAdapter({ dataDir }))
     .register(createOllamaManagementAdapter({ db }))
