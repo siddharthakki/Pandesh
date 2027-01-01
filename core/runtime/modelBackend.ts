@@ -24,7 +24,7 @@ import {
   sentValuesFromPayload,
   type OllamaSentValues,
 } from './ollamaChatControls';
-import { adoptLoadedContext, loadedContextLength, resolveKeepAlive } from './ollamaResidency';
+import { adoptLoadedContext, loadedContextLength, keepAliveFor } from './ollamaResidency';
 import { defaultOllamaUrl } from './inference/gatewayConfig';
 
 export interface ModelChatMessage {
@@ -242,7 +242,7 @@ export class OllamaModelBackend implements ModelBackend {
       model: request.model,
       messages: normalizeSystemMessagesForOllama(request.messages).map((m) => (m.images && m.images.length > 0 ? { role: m.role, content: m.content, images: m.images } : { role: m.role, content: m.content })),
       stream: true,
-      keep_alive: resolveKeepAlive(),
+      keep_alive: keepAliveFor(request.model),
       ...controls,
       ...(Object.keys(sampling).length ? { options: { ...controls.options, ...sampling } } : {}),
       ...(request.tools && request.tools.length

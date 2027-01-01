@@ -161,6 +161,11 @@ function hasAny(controls: OllamaChatControls): boolean {
  */
 export const OLLAMA_ASSUMED_DEFAULT_NUM_CTX = 4_096;
 export const OLLAMA_IMPLICIT_NUM_CTX_BUCKETS = [8_192, 16_384, 32_768, 65_536, 131_072] as const;
+/**
+ * The same for a chat turn, with two steps in between. From 32,768 straight to 65,536 pushed a 26B model out of the graphics card: 8 tokens a
+ * second instead of 110, seven minutes for one answer that needed 37,000 (1 January 2027).
+ */
+export const CHAT_NUM_CTX_STEPS = [8_192, 16_384, 32_768, 40_960, 49_152, 65_536, 131_072] as const;
 
 export function resolveImplicitNumCtx(input: {
   messages: readonly ModelChatMessage[];

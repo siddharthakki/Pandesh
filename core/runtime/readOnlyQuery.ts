@@ -15,14 +15,21 @@ const SHAPING_CMDLETS = new Set(['select-object', 'where-object', 'sort-object',
 const MATH = /^\[(?:system\.)?math\]::(?:round|floor|ceiling|truncate|abs|max|min)$/i;
 const CAST = /^\[(?:int|int64|long|double|decimal|string|datetime|bool|pscustomobject)\]$/i;
 const COLUMN = "@{N='SizeGB';E={[math]::Round($_.Size/1GB,1)}}";
-const SINGLE = `only a single pipeline of Get-* queries is allowed (no ; between commands, &, <, >, backticks, $( ) or method calls). A calculated column is fine: Select-Object Name, ${COLUMN}`;
+const SINGLE = `only a single pipeline of Get-* queries is allowed (no ; between commands, &, <, >, backticks, $( ) or method calls; only (Get-Date).AddDays(-14) is fine). A calculated column is fine: Select-Object Name, ${COLUMN}`;
 
 const TOKEN = /(?<string>'(?:[^']|'')*'|"[^"]*")|(?<type>\[[\w.]+\](?:::\w+)?)|(?<variable>\$[\w:]+(?:\.\w+)*)|(?<open>@\{|@\(|\{|\()|(?<close>[)}])|(?<cmdlet>[A-Za-z]+-[A-Za-z][\w-]*)|(?<number>\d+(?:\.\d+)?(?:[kmgtp]b)?(?![\w.]))|(?<operator>-[A-Za-z]\w*:?)|(?<word>[A-Za-z0-9_*?%\\/.~][\w*?\\/.:~-]*)|(?<space>\s+)|(?<other>[\s\S])/g;
 
+/**
+ * A day counted from today, written in full with a plain number: it reads the clock and nothing else, so it is checked as the value it is. Only where
+ * a value stands (after =, a comma, an open bracket or a comparison), so it can never be the brackets of some other call.
+ */
+const DAY_FROM_TODAY = /(?<=(?:[=,({]|\s-(?:gt|ge|lt|le|eq|ne))\s*)\(Get-Date\)\.(?:Date\.)?Add(?:Days|Hours|Minutes|Months)\(\s*-?\d{1,5}\s*\)(?=\s*(?:[)};,|]|$|-(?:and|or)\b))/gi;
+
 export function readOnlyQueryProblem(command: string): string | null {
-  const text = command.trim();
-  if (!text) return 'the command is empty';
-  if (text.length > MAX_COMMAND_CHARS) return `the command is longer than ${MAX_COMMAND_CHARS} characters`;
+  const whole = command.trim();
+  if (!whole) return 'the command is empty';
+  if (whole.length > MAX_COMMAND_CHARS) return `the command is longer than ${MAX_COMMAND_CHARS} characters`;
+  const text = whole.replace(DAY_FROM_TODAY, '0');
   if (/[&<>`]|\$\(|\.\w+\s*\(|\r|\n/.test(text)) return SINGLE;
   // PowerShell reads typographic quotes as quotes too, and fills in variables inside "...": both would hide what really runs.
   if (/[\u2018-\u201f]/.test(text)) return 'use plain quotes (\' or ")';

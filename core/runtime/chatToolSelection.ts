@@ -600,6 +600,16 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   return { offered, groups: [...matched].map(([group, source]) => ({ group, source })), making };
 }
 
+const READS = /^(?:get|list|read|search|find|recall|resolve|calculate|installed)(?:_|$)|_(?:list|read|search|recall|overview|report|telemetry|health|availability|sizes|query|diagnostics)(?:_|$)|^(?:request_tools|update_plan|update_task_outcome|pc_right_now|software_updates|listening_ports|web_research)$/;
+/**
+ * A scheduled briefing names the calendar, the tasks and the services, and got all their tools: 98 of them, 75,000 characters, for a run that reads
+ * one or two things. It keeps those that look something up; request_tools still brings the others. null: not such a run.
+ */
+export function briefingTools(names: Iterable<string>, groups: readonly { group: string }[], scheduled: boolean): Set<string> | null {
+  if (!scheduled || !groups.some((g) => g.group === 'briefing')) return null;
+  return new Set([...names].filter((n) => READS.test(n)));
+}
+
 /** Groups that still have tools to add, for the request_tools description. */
 export function hiddenGroups(allNames: readonly string[], offered: ReadonlySet<string>, capabilities?: ReadonlyMap<string, CapabilityMark>): string[] {
   const groups = new Set<string>();
