@@ -163,7 +163,7 @@ export interface MobilePairing {
   ip: string;
   url: string;
   secureUrl: string | null;
-  secure: { state: 'ready' | 'not-installed' | 'not-running' | 'not-serving' | 'funnel' | 'error' | 'unchecked'; url: string | null; detail: string };
+  secure: { state: 'ready' | 'not-installed' | 'not-running' | 'not-serving' | 'funnel' | 'error' | 'unchecked'; url: string | null; detail: string; forwards?: number[] };
   localUrl: string;
   access: MobileAccess;
   pairedCount: number;

@@ -71,4 +71,10 @@ describe('the home network address', () => {
     expect(pickLanAddress({ 'Wi-Fi': [iface('100.100.1.2'), iface('169.254.3.4')] })).toBeNull();
     expect(pickLanAddress({ 'Wi-Fi': [iface('100.100.1.2'), iface('10.1.2.3')] })).toBe('10.1.2.3');
   });
+
+  it('says which ports are passed on inside the tailnet, never one that Funnel makes public or that goes elsewhere', () => {
+    const doc = (extra = {}) => ({ TCP: { 443: { HTTPS: true }, 38421: { TCPForward: '127.0.0.1:38421' }, 22: { TCPForward: '192.0.2.1:22' }, 5000: { TCPForward: '127.0.0.1:9999' } }, Web: { 'pc.example.ts.net:443': { Handlers: { '/': { Proxy: 'http://127.0.0.1:3030' } } } }, ...extra });
+    expect(parseServeStatus(doc(), 3030)).toMatchObject({ state: 'ready', forwards: [38421] });
+    expect(parseServeStatus(doc({ AllowFunnel: { 'pc.example.ts.net:38421': true } }), 3030).forwards).toBeUndefined();
+  });
 });
