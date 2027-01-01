@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+    <View android:id="@+id/outside" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:importantForAccessibility="no" />
+    <LinearLayout android:id="@+id/panel" android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/panel" android:orientation="vertical">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="20dp" android:layout_marginTop="16dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <ImageView android:layout_width="40dp" android:layout_height="40dp" android:importantForAccessibility="no" android:src="@drawable/panda" />
+            <TextView android:id="@+id/note" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_weight="1" android:textColor="#A9B4CC" android:textSize="15sp" />
+        </LinearLayout>
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginHorizontal="20dp" android:layout_marginTop="8dp" android:layout_marginBottom="16dp" android:gravity="center_vertical" android:orientation="horizontal">
+            <EditText android:id="@+id/words" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:hint="@string/assist_hint" android:imeOptions="actionSend" android:inputType="textCapSentences" android:minHeight="48dp" android:textColor="#FFFFFF" android:textColorHint="#A9B4CC" />
+            <ImageButton android:id="@+id/talk" android:layout_width="52dp" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/widget_button" android:contentDescription="@string/go_talk" android:src="@drawable/talk" />
+            <Button android:id="@+id/send" android:layout_width="wrap_content" android:layout_height="48dp" android:layout_marginStart="8dp" android:background="@drawable/widget_button" android:text="@string/ask" android:textAllCaps="false" android:textColor="#FFFFFF" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

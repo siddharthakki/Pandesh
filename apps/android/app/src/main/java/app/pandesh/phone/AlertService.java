@@ -109,7 +109,7 @@ public final class AlertService extends Service {
     private int ask(Store store) throws IOException, JSONException {
         // A job that is not shown yet is asked about again when it has run long enough to be worth showing.
         int wait = working && !job.isEmpty() && !shown() ? WORTH_SHOWING_S : WAIT_S;
-        Pc pc = Pc.get(store, "/api/app/alerts?after=" + store.seen() + "&wait=" + wait + "&live=" + mark, wait + 20);
+        Pc pc = Pc.get(store, "/api/app/alerts?after=" + store.seen() + "&wait=" + wait + "&live=" + mark + "&can=" + can(store), wait + 20);
         if (pc.status != 200) return pc.status;
         // The PC counts from the start again after its list was lost: what it says now is the truth.
         long last = pc.said.getLong("last");
@@ -123,7 +123,26 @@ public final class AlertService extends Service {
         if (last != store.seen()) store.seen(last);
         JSONObject live = pc.said.optJSONObject("live");
         if (live != null) live(live);
+        JSONArray asks = pc.said.optJSONArray("asks");
+        for (int i = 0; asks != null && i < asks.length(); i++) { JSONObject a = asks.getJSONObject(i); new Thread(() -> answer(store, a), "ask").start(); }
         return 200;
+    }
+
+    /** What is switched on, asked anew every time: the person may have switched it off in Android's own settings. */
+    private String can(Store store) {
+        boolean screen = Hands.on(this) && !store.apps().isEmpty();
+        return (NotesReader.on(this) ? "notes" : "") + (screen ? ",screen" : "");
+    }
+    private void answer(Store store, JSONObject a) {
+        try {
+            JSONObject out = new JSONObject().put("id", a.getString("id")), args = a.optJSONObject("args");
+            try {
+                String what = a.getString("what");
+                out.put("result", what.equals("notes") ? NotesReader.list(this) : what.equals("reply") ? NotesReader.reply(this, args.getString("key"), args.getString("text")) : Hands.ask(this, what, args)).put("ok", true);
+            } catch (Hands.No e) { out.put("ok", false).put("error", e.getMessage()); }
+            catch (JSONException | RuntimeException e) { out.put("ok", false).put("error", "The app on the phone could not do that (" + e.getClass().getSimpleName() + ")."); }
+            Pc.post(store, "/api/app/answer", out);
+        } catch (IOException | JSONException e) { /* the PC says that the phone did not answer */ }
     }
 
     private boolean shown() { return SystemClock.elapsedRealtime() - jobSince >= WORTH_SHOWING_S * 1000L; }

@@ -25,6 +25,7 @@ import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobil
 import { PhonePlanTracker, phoneEvent, phoneState, type PhoneState } from './mobileState';
 import { PhoneAlerts } from './phoneAlerts';
 import { PhoneHands } from './phoneHands';
+import { calledPandesh, WAKE_MOST_BYTES } from './phoneWake';
 import { appLive, LIVE_SOON_MS, LIVE_STEP_MS, liveUrgent, type AppLive } from './phoneLive';
 import { isCredentialFilePath } from '../../../../core/platform/credentialStore';
 
@@ -215,6 +216,7 @@ export class MobileServer {
   private readonly limiter: PairAttemptLimiter;
   private readonly assets: MobileAssets;
   private readonly assetsDir: string;
+  private wakeBusy = false;
   /** What the chat wants from the app on a phone. */
   private readonly hands: PhoneHands;
   private readonly streams = new Map<http.ServerResponse, { deviceId: string; ping: NodeJS.Timeout }>();
@@ -1513,6 +1515,19 @@ export class MobileServer {
       } catch (err) {
         this.json(res, 500, { error: err instanceof Error ? err.message : String(err) });
       }
+      return;
+    }
+
+    // Somebody spoke near the phone: were they calling Pandesh? Only yes or no goes back, and nothing of it is kept.
+    if (pathname === '/api/voice/wake' && req.method === 'POST') {
+      if (!hasContentType(req, 'audio/wav')) { this.json(res, 415, { error: 'Send the recording as WAV audio.' }); return; }
+      const audio = await this.readBody(req, WAKE_MOST_BYTES);
+      if (audio.length < 44 || audio.toString('ascii', 0, 4) !== 'RIFF') { this.json(res, 400, { error: 'That recording is not WAV audio.' }); return; }
+      // One at a time: a room full of voices must not keep the PC busy.
+      if (this.wakeBusy) { this.json(res, 200, { ok: true, heard: false }); return; }
+      this.wakeBusy = true;
+      try { this.json(res, 200, { ok: true, heard: calledPandesh(String((await this.session.transcribeUtteranceWavBase64(audio.toString('base64'))).transcript ?? '')) }); }
+      catch { this.json(res, 200, { ok: true, heard: false }); } finally { this.wakeBusy = false; }
       return;
     }
 

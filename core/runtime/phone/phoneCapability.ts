@@ -44,7 +44,7 @@ export function phoneSteps(raw: unknown): { steps: Step[] } | { refused: string 
 
 const screenText = (r: unknown): string => {
   const s = (r ?? {}) as Screen; const lines = Array.isArray(s.lines) ? s.lines.slice(0, 200).map((l) => String(l).slice(0, 300)) : [];
-  return `${s.done?.length ? `Done: ${s.done.map((d) => String(d).slice(0, 160)).join('; ')}.\n` : ''}${s.stopped ? `STOPPED: ${String(s.stopped).slice(0, 300)}\n` : ''}On the phone's screen now: ${String(s.app ?? 'unknown').slice(0, 60)}${lines.length ? `\n${untrustedBlock(lines.join('\n'))}${s.more ? `\n(${Number(s.more)} more further down; scroll to see them)` : ''}` : '\n(nothing readable; the app may hide its content)'}`;
+  return `${s.done?.length ? `Done: ${s.done.map((d) => String(d).slice(0, 160)).join('; ')}.\n` : ''}${s.stopped ? `STOPPED: ${String(s.stopped).slice(0, 300)}\n` : ''}On the phone's screen now: ${String(s.app ?? 'unknown').slice(0, 60)}${lines.length ? `\n${untrustedBlock(lines.join('\n'))}${s.more ? `\n(${Number(s.more)} more further down; scroll to see them)` : ''}` : s.app === 'the home screen' ? '\n(open an app with open_app)' : '\n(nothing readable; the app may hide its content)'}`;
 };
 
 export function createPhoneCapabilityAdapter(asks: PhoneAsks = phoneAsks): GovernedCapabilityAdapter {

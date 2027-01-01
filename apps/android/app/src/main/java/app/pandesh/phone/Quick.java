@@ -14,7 +14,7 @@ import java.util.List;
 public final class Quick extends AppWidgetProvider {
     static final String GO = "app.pandesh.phone.GO";
     /** Any app can start the main screen, so only these words are ever taken from it. */
-    static final List<String> WAYS = Arrays.asList("talk", "photo", "type");
+    static final List<String> WAYS = Arrays.asList("talk", "photo", "type", "ask");
 
     static String way(Intent i) {
         if (i == null || !GO.equals(i.getAction()) || i.getData() == null) return null;
