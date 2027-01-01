@@ -807,6 +807,8 @@ export interface DesktopSnapshot {
   modelChoices?: DesktopModelChoices | null;
   /** The model Core's selection service is verifying/loading for a switch right now (the menu shows it as loading). */
   modelLoading?: string | null;
+  /** What the person picked ("__auto__" for Auto); `model` stays the one answering now while a task runs. Null outside local models. */
+  modelPicked?: string | null;
   /** Free cloud providers, verified free model pools and selection. Off by default. */
   cloud?: DesktopCloudState;
   /** Provider for the next submit (default ollama). Active attempt uses frozen context. */

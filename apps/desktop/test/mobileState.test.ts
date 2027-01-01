@@ -26,6 +26,13 @@ describe('what the phone gets from the snapshot', () => {
     expect(s).toMatchObject({ coreState: 'connected', model: 'Gemma4 12B', running: false, conversationId: 'conv-1', decision: null });
   });
 
+  it('says which model is on its way: loading, or next after the running task', () => {
+    expect(phoneState({ ...base, modelPicked: base.model }).modelNote).toBeNull();
+    expect(phoneState({ ...base, modelLoading: 'qwen4:35b' }).modelNote).toMatch(/is loading$/);
+    expect(phoneState({ ...base, running: true, modelPicked: 'qwen4:35b' }).modelNote).toMatch(/is next$/);
+    expect(phoneState({ ...base, running: true, modelPicked: base.model }).modelNote).toBeNull();
+  });
+
   it('Auto, Core states, and the step running now', () => {
     expect(phoneState({ ...base, modelIsAuto: true }).model).toBe('Auto');
     expect(phoneState({ ...base, coreState: 'reconnecting' }).coreState).toBe('connecting');

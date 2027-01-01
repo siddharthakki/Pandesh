@@ -2210,7 +2210,7 @@
 
     var kind = linkKind();
     $('brand-sub').textContent = st && p === 'live'
-      ? (st.model || 'Auto') + ' · ' + (kind === 'secure' ? 'secure link' : kind === 'local' ? 'this PC' : 'home Wi-Fi')
+      ? (st.model || 'Auto') + ' · ' + (st.modelNote ? st.modelNote : kind === 'secure' ? 'secure link' : kind === 'local' ? 'this PC' : 'home Wi-Fi')
       : 'Your assistant on your PC';
 
     var bootVisible = p === 'boot' || (p === 'connecting' && !S.everLive && !st);
@@ -2326,7 +2326,7 @@
     setText('model-state', 'Switching…');
     api('/api/model', { method: 'POST', json: { action: 'select', ref: ref }, timeout: 200000 }).then(function (r) {
       var d = r.data || {};
-      setText('model-state', r.ok && d.ok ? (d.label || ref) + (d.appliesTo === 'next_turn' ? ' will answer after the current task.' : ' is ready.') : (d.message || 'That model could not be selected.'));
+      setText('model-state', r.ok && d.ok ? (d.label || ref) + (d.appliesTo === 'next_turn' ? ' answers after the current task. Press Stop to switch now.' : ' is ready.') : (d.message || 'That model could not be selected.'));
       if (!(r.ok && d.ok)) loadModels();
     }).catch(function () { setText('model-state', 'Could not reach the PC.'); loadModels(); });
   });

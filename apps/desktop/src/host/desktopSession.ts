@@ -343,6 +343,8 @@ export class DesktopSession {
   private coreSelectionAdopted = false;
   /** The model Core is verifying/loading for a switch right now (shown in the menu as "loading"). */
   private modelLoadingRef: string | null = null;
+  /** Counts the picks, so a pick that fails late never undoes a newer one. */
+  private modelPicks = 0;
   /** Voice/typed model commands over Core's one model selection service. */
   private readonly modelFlow = new ModelVoiceFlow(this.modelFlowPort());
   /** The saved model choice as this start found it (setup wizard: a profile with none and no conversations is new). */
@@ -1267,6 +1269,7 @@ export class DesktopSession {
       installedModels: [...this.installedModels],
       modelChoices: this.modelChoices,
       modelLoading: this.modelLoadingRef,
+      modelPicked: inference === 'ollama' ? this.operatorSelectedModel : null,
       cloud: this.getCloudState(),
       selectedInferenceProvider: inference,
       provider: displayProvider,
@@ -2396,10 +2399,12 @@ export class DesktopSession {
   private async coreSelect(name: string, source: 'voice' | 'header' | 'tray' | 'chat' | 'settings' | 'palette' | 'mobile'): Promise<ModelSelectResultWire | undefined> {
     if (!this.client) return undefined;
     this.modelLoadingRef = name;
+    // The header (PC and phone) says at once that this model is on its way.
+    this.emit({ kind: 'status', at: nowIso(), summary: `Switching to ${this.modelLabel(name)}` });
     let result: ModelSelectResultWire;
     try {
       result = await this.client.selectModelThroughCore({ ref: this.coreRef(name), scope: 'default', source });
-    } catch { return undefined; } finally { this.modelLoadingRef = null; }
+    } catch { return undefined; } finally { if (this.modelLoadingRef === name) this.modelLoadingRef = null; }
     if (!result.ok) throw new Error(result.reason);
     return result;
   }
@@ -2461,7 +2466,28 @@ export class DesktopSession {
       && !this.installedModels.some((installed) => installed === name || installed.startsWith(`${name}:`))) {
       throw new Error(`model '${name}' is not installed in Ollama`);
     }
-    // Core verifies before anything here changes: a refusal throws and the previous model stays in use.
+    const previousModel = this.operatorSelectedModel;
+    // A message sent while the picked model still loads is for that model (2027-01-01: a message 18 s after the pick went to
+    // the old one). Only this session's choice moves now; Core's record and the file follow when Core has verified the pick.
+    const pick = ++this.modelPicks;
+    this.operatorSelectedModel = name;
+    // A person who leaves a cloud model must not have the next message sent there while the local one loads.
+    const leftCloud = this.selectedInferenceProvider === 'cloud';
+    if (leftCloud) this.selectedInferenceProvider = 'ollama';
+    try {
+      return await this.finishModelPick(name, source, alreadyInCore, previousModel);
+    } catch (err) {
+      // Refused or not loaded: the previous model stays in use, unless another one was picked meanwhile.
+      if (this.modelPicks === pick) {
+        this.operatorSelectedModel = previousModel;
+        if (leftCloud) this.selectedInferenceProvider = 'cloud';
+      }
+      throw err;
+    }
+  }
+
+  private async finishModelPick(name: string, source: 'voice' | 'header' | 'tray' | 'chat' | 'settings' | 'palette' | 'mobile', alreadyInCore: boolean, previousModel: string | null): Promise<ModelSelectResultWire | undefined> {
+    // Core verifies the pick: a refusal throws and selectModelRaw puts the previous model back.
     const coreResult = alreadyInCore ? undefined : await this.coreSelect(name, source);
     // Choosing Auto or a local model always ends a stored cloud pick, even one the provider state no longer reflects.
     if (this.selectedInferenceProvider === 'cloud' || loadCloudSettings(this.dataDir).selectedModel) {
@@ -2477,7 +2503,6 @@ export class DesktopSession {
     } else if (this.modelChoices && !this.modelChoices.auto.selectable) {
       throw new Error(`Auto is not available: ${this.modelChoices.auto.reason ?? 'Core cannot choose a model right now'}`);
     }
-    const previousModel = this.operatorSelectedModel;
     this.operatorSelectedModel = name;
     // selected-model.json is now only a MIRROR of Core's selection service (kept for one release so an older host or a
     // rollback still reads the pick); Core imported it once and is the source of truth.
