@@ -27,7 +27,7 @@ const KEYS = /^(?:(?:\{(?:enter|tab|esc|escape|up|down|left|right|home|end|pgup|
 
 /** Programs with a better and safer way of their own. Matched on the name of the process that owns the window. */
 export const OTHER_WAYS: ReadonlyArray<{ process: string; say: string }> = [
-  { process: 'chrome|msedge|firefox|brave|opera|vivaldi|iexplore|arc|zen|librewolf', say: 'that is the browser of the user. Pandesh reads it but works on web pages in a browser window of its own (operate_browser_open)' },
+  { process: 'chrome|msedge|firefox|brave|opera|vivaldi|iexplore|arc|zen|librewolf', say: 'that is the browser of the user. Pandesh works on web pages in a tab it opens there itself (operate_browser_open), never by clicking in this window' },
   { process: 'windowsterminal|cmd|powershell|powershell_ise|pwsh|conhost|openconsole|wsl|wslhost|bash|mintty|putty|kitty|alacritty|wezterm-gui', say: 'that is a command window of the user. Pandesh runs commands itself with run_checks, where they are shown and checked first' },
   { process: '1password|keepass|keepassxc|bitwarden|lastpass|dashlane|nordpass|enpass|keeperpasswordmanager|protonpass', say: 'that window holds passwords. It is for the user alone' },
 ];

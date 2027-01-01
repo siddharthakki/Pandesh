@@ -409,6 +409,15 @@ const MAIL_NOUN = /\b(?:e-?mails?|mails?|gmail|drafts?|replies|reply to|messages
 /** Calendar words that are only the subject of a message ("declining a meeting"); the rest (calendar, free, invite) ask for it. */
 const CALENDAR_SUBJECT_ONLY = /\b(?:meetings?|events?|appointments?|termine?|besprechung\w*)\b/gi;
 
+/**
+ * One way to work on web pages. With both sets on offer the model opened a page in the person's Chrome and then once more in the second browser, an Edge
+ * window with nothing signed in (chat of 1 January 2027). The second set stays where the first is not: specialists, missions, a PC without the driver.
+ */
+export function oneBrowser(names: readonly string[]): string[] {
+  const has = new Set(names);
+  return has.has('operate_browser_open') && has.has('operate_browser_read') && has.has('operate_browser_act') ? names.filter((n) => !/^browser_(?:open_site|goto|read|click|scroll|back|fill|submit|decline_cookies|stop)$/.test(n)) : [...names];
+}
+
 export function groupOfTool(name: string, capability?: CapabilityMark): string | null {
   if (BASE_TOOLS.has(name)) return null;
   if (NATIVE_GROUP[name]) return NATIVE_GROUP[name];

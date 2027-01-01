@@ -7,6 +7,7 @@ import type { CoreDatabase } from '../db/connection';
 import { holdsName, type PublicWebFacts } from '../domain/publicWebRead';
 import { agentScopeForAttempt } from '../domain/agents';
 import { readBuiltinSkill } from '../platform/skills/skillCatalog';
+import { THEIR_PAGE } from './personChrome';
 
 /** Tools whose results are public or say nothing about the person. Every other tool, also one added later, counts as private. */
 export const PUBLIC_RESULT_TOOLS: ReadonlySet<string> = new Set([
@@ -18,7 +19,9 @@ export const PUBLIC_RESULT_TOOLS: ReadonlySet<string> = new Set([
 
 /** They say which programs this PC has, or work something out. Each result is looked at: one with a place on this PC or a name of its own is private. */
 export const PC_FACT_TOOLS: ReadonlySet<string> = new Set(['pc_capability_inventory', 'installed_programs', 'software_updates', 'resolve_time', 'money_calculator']);
-const LOOKED_AT = [...PC_FACT_TOOLS, 'read_skill', 'run_checks'];
+/** They work in the person's own Chrome, where they are signed in: a page of their account says so in the result, and then the chat has seen something private. */
+const IN_THEIR_CHROME: ReadonlySet<string> = new Set(['operate_browser_read', 'operate_browser_act', 'operate_browser_send']);
+const LOOKED_AT = [...PC_FACT_TOOLS, ...IN_THEIR_CHROME, 'read_skill', 'run_checks'];
 /** The whole answer to a command in a chat without a folder. Nothing ran, so nothing was seen (31 December 2026: after it, a search for public words asked). */
 export const NOTHING_WAS_RUN = 'Error: No folder is selected, so nothing can be run. The check did NOT run. Ask the user to pick a folder, or answer without claiming the command was verified.';
 const PLACE_ON_THIS_PC = /(?<![\p{L}\d])[a-z]:[\\/](?!\/)|\\\\[\p{L}\d]|%[a-z_()\d]+%|file:\/\//iu;
@@ -46,7 +49,7 @@ export function publicWebFacts(db: CoreDatabase, input: { conversationId: string
     const attached = input.conversationId
       ? db.get<{ n: number }>('SELECT COUNT(*) AS n FROM message_attachments ma JOIN conversation_messages m ON m.id = ma.messageId WHERE m.conversationId = ?', [input.conversationId])?.n ?? 0
       : 0;
-    return { personText: personText(db, input), privateSeen: attached > 0 || used.some((r) => !PUBLIC_RESULT_TOOLS.has(r.toolName) && !saysNothingPrivate(r, names)), publicText: publicText(db, input), ownNames: names };
+    return { personText: personText(db, input), privateSeen: attached > 0 || used.some((r) => (IN_THEIR_CHROME.has(r.toolName) && r.resultText?.includes(THEIR_PAGE)) || !PUBLIC_RESULT_TOOLS.has(r.toolName) && !saysNothingPrivate(r, names)), publicText: publicText(db, input), ownNames: names };
   } catch { return unknown; }
 }
 

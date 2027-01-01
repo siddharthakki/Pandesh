@@ -16,6 +16,7 @@ import { completeToolInvocation, startToolInvocation } from '../domain/toolInvoc
 import { EventBroadcaster } from '../ws/broadcaster';
 import { GovernedCapabilityRegistry, type GovernedCapabilityAdapter } from '../runtime/governedCapability';
 import { NOTHING_WAS_RUN, publicPartsOf, publicWebFacts } from '../runtime/turnWebFacts';
+import { THEIR_PAGE } from '../runtime/personChrome';
 import { readBuiltinSkill } from '../platform/skills/skillCatalog';
 import type { ToolExecutionContext } from '../runtime/toolRunner';
 import { startScriptedOllama, type ScriptedReply } from './support/scriptedOllama';
@@ -148,6 +149,11 @@ describe('with Core\'s own records', () => {
     const id = startToolInvocation(db, { attemptId: c.attemptId, toolName, argsSummary: {}, actor: 'core' }).id; completeToolInvocation(db, id, { status: 'succeeded', evidence: {}, actor: 'core' });
     db.run('UPDATE tool_execution_journal SET argsJson = ?, resultText = ? WHERE invocationId = ?', [JSON.stringify(args), resultText, id]);
   };
+
+  it('a page of the person\'s account, read in their own Chrome, makes the chat private; any other page does not', () => {
+    const c = chat(); gave(c, 'operate_browser_read', 'comics.example (Pandesh\'s tab): Comics'); expect(facts(c)?.privateSeen).toBe(false);
+    gave(c, 'operate_browser_read', `shop.example (Pandesh's tab): x\n${THEIR_PAGE}\nOrder 12`); expect(facts(c)?.privateSeen).toBe(true);
+  });
 
   it('what is on this PC is not private, a place on it is; a built-in skill is not, one of the person is', () => {
     const seenAfter = (tool: string, text: string, args = {}): boolean | undefined => { const c = chat(); gave(c, tool, text, args); return facts(c)?.privateSeen; };

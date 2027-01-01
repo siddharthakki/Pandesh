@@ -11,6 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
+  { build: 433, day: '2027-01-01', news: ['Works on web pages in your own Chrome, in tabs of its own.'] },
   { build: 432, day: '2027-01-01', news: ['Picking another model clears the old one first.'] },
   { build: 431, day: '2026-12-31', news: ['The phone lists your uncensored models too.'] },
   { build: 430, day: '2026-12-31', news: ['Monthly payments are answered at once.', 'Finds German papers asked for in English.', 'Setup takes the model that runs already.'] },
@@ -18,10 +19,10 @@ export const PANDESH_NEWS: readonly News[] = [
   { build: 428, day: '2026-12-31', news: ['Finds your papers, scans, mails and chats with one question.'] },
   { build: 427, day: '2026-12-31', news: ['Asked why, it looks in your files, PDFs too, instead of guessing.', 'Checks percentages.'] },
   { build: 426, day: '2026-12-31', news: ['German letters go into Word again, with names as in your file.', 'A letter made nicer keeps its language.'] },
-  { build: 425, day: '2026-12-31', news: ['A right result no longer fails over a file it need not make.', 'An Auto folder covers Office and PDF files too.', 'Files are copies only when their content is the same.'] },
+  { build: 425, day: '2026-12-31', news: ['A right result no longer fails over a file it need not make.', 'An Auto folder covers Office and PDF files too.'] },
   { build: 421, day: '2026-12-30', news: ['Finds what you talked about months ago, in every chat.', 'Knows which programs are on this PC and which are new.'] },
   { build: 420, day: '2026-12-30', news: ['Your yes counts only for what stood on the card.'] },
-  { build: 419, day: '2026-12-30', news: ['Say "before you are done here, always run npm test" once: Pandesh runs it after every job in that folder, and nothing counts as finished until it passes.', 'Answers programs that ask something; passwords stay yours.', 'Deleted a file? Say "bring it back".', 'Plugins: tools of other programs (MCP servers), each with your yes.'] },
+  { build: 419, day: '2026-12-30', news: ['Say "before you are done here, always run npm test" once: it runs after every job in that folder.', 'Answers programs that ask something; passwords stay yours.', 'Deleted a file? Say "bring it back".', 'Plugins: tools of other programs (MCP servers), each with your yes.'] },
   { build: 418, day: '2026-12-30', news: ['Two jobs in the same folder never run across each other.'] },
   { build: 417, day: '2026-12-30', news: ['A long job gives a part that tripped one more try when the rest is done.', 'Prices of a weekend away are looked up, again when you change the days.', 'Never ends all programs of a name.', 'Waits for a big model that still loads.'] },
   { build: 416, day: '2026-12-30', news: ['A table made from letters or notes is checked by Pandesh itself: lines, amounts and total.', 'What was finished stays finished when the PC goes off.'] },

@@ -806,6 +806,7 @@ async function executeAndRecord(
       securityGrant,
       ...(confinedFolder ? { confinedFolder } : {}),
       ...(input.publicWeb && publicWebReadsOpen(input.localModelTurn) ? { publicWebReads: true } : {}),
+      ...(input.localModelTurn === true ? { localModelTurn: true } : {}),
     });
   } finally {
     if (activeExecutions.get(attemptId) === controller) activeExecutions.delete(attemptId);
