@@ -16,6 +16,7 @@ import { registerBridgeRoutes } from './bridgeRoutes';
 import { registerRoomRoutes } from './roomRoutes';
 import { registerOperatorRoutes } from './operatorRoutes';
 import { registerHouseholdRoutes } from './householdRoutes';
+import { registerPhoneRoutes } from './phoneRoutes';
 import { registerJugaadRoutes } from './jugaadRoutes';
 import { registerSoftwareRoutes } from './softwareRoutes';
 import { registerMailRoutes } from './mailRoutes';
@@ -619,6 +620,7 @@ export function buildRouter(
   // --- Master operator: one instruction, many tools (core/api/operatorRoutes.ts) ---
   if (bridge) registerOperatorRoutes(router, { dataDir: bridge.dataDir, executor, kandev: kandevClient });
   // --- Household OS: PC organization, routines, obligations, JUGAAD phone (core/api/householdRoutes.ts) ---
+  registerPhoneRoutes(router);
   if (bridge) registerHouseholdRoutes(router, { dataDir: bridge.dataDir, connectors, broadcaster });
   // --- JUGAAD households: documents, receipts and search, isolated per household (core/api/jugaadRoutes.ts) ---
   if (bridge) registerJugaadRoutes(router, { dataDir: bridge.dataDir });

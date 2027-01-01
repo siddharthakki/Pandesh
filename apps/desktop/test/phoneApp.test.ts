@@ -138,3 +138,20 @@ describe('the app itself, from the PC', () => {
     expect(() => addPhoneApp({ repoRoot: 'x', rendererDir: 'x', build: 1, run: () => { throw new Error('does not compile'); }, tools: { java: 'j', sdk: 's' } })).toThrow('does not compile'); expect(process.env.JAVA_HOME).toBe(java);
   });
 });
+
+describe('what the chat wants from the phone, over the app\'s line', () => {
+  it('reaches the phone that may do it, at once, and its answer comes back; another phone cannot answer for it', async () => {
+    const asks: { id: string; phone: string; what: string; args: Record<string, unknown> }[][] = []; const reported: unknown[] = []; const answered: unknown[] = [];
+    const session = mockSession({ reportPhones: async (p: unknown) => { reported.push(p); }, takePhoneAsks: async () => { await new Promise((r) => setTimeout(r, 20)); return asks.shift() ?? []; }, answerPhoneAsk: async (a: unknown) => { answered.push(a); return true; } });
+    const { server, base } = await startServer(dirs, { session }); servers.push(server); const headers = { cookie: (await pair(base, server.getPairingInfo().code)).cookie, 'Content-Type': 'application/json' };
+    const line = async (q: string) => (await fetch(`${base}/api/app/alerts?after=0&${q}`, { headers })).json() as Promise<{ asks?: { id: string; what: string }[] }>;
+    await line('wait=0'); expect(reported).toEqual([]); // an app that may do nothing is not announced, and Core is not asked
+    await line('wait=0&can=notes,screen,root'); const phone = (reported[0] as { id: string; can: string[] }[])[0]!; expect(phone.can).toEqual(['notes', 'screen']);
+    const open = line('wait=20&can=notes,screen'); await new Promise((r) => setTimeout(r, 60)); const from = Date.now(); asks.push([{ id: 'q1', phone: phone.id, what: 'look', args: {} }]);
+    expect((await open).asks).toEqual([{ id: 'q1', what: 'look', args: {} }]); expect(Date.now() - from).toBeLessThan(2_000); expect((await line('wait=0&can=notes,screen')).asks).toBeUndefined();
+    await fetch(base + '/api/app/answer', { method: 'POST', headers, body: JSON.stringify({ id: 'q1', ok: true, result: { app: 'Chat' } }) }); expect(answered).toEqual([{ id: 'q1', phone: phone.id, ok: true, result: { app: 'Chat' }, error: undefined }]);
+    expect((await fetch(base + '/api/app/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status).toBe(401);
+    for (let i = 0; i < 100; i++) await line('wait=0&can=notes,screen'); expect(reported.length).toBeLessThan(3);
+    server.forgetDevice('all'); await new Promise((r) => setTimeout(r, 30)); expect(reported.at(-1)).toEqual([]);
+  });
+});

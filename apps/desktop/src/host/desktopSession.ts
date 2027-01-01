@@ -4530,6 +4530,11 @@ export class DesktopSession {
     this.notificationTimer = setInterval(() => void this.drainNotifications(), 30_000);
   }
 
+  /** What the phone server needs to carry the chat's questions to the app on the phone. */
+  async reportPhones(phones: Array<{ id: string; name: string; can: string[] }>): Promise<void> { await this.client?.reportPhones(phones); }
+  async takePhoneAsks(waitMs: number): Promise<Array<{ id: string; phone: string; what: string; args: Record<string, unknown> }>> { if (!this.client) throw new Error('Core is not connected'); return this.client.takePhoneAsks(waitMs); }
+  async answerPhoneAsk(answer: { id: string; phone: string; ok: boolean; result?: unknown; error?: string }): Promise<boolean> { return (await this.client?.answerPhoneAsk(answer)) ?? false; }
+
   async drainNotifications(): Promise<{ delivered: number; failed: number }> {
     const result = { delivered: 0, failed: 0 };
     const deliver = this.options.deliverNotification;
