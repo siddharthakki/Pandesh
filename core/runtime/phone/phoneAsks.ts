@@ -37,6 +37,13 @@ export class PhoneAsks {
   }
   here(): PhoneHere[] { const from = this.now() - HERE_MS; return [...this.phones.values()].filter((p) => p.at >= from).map(({ id, name, can }) => ({ id, name, can })); }
 
+  /** Said with a message that may be about the phone: without it the model only knew how to send a file there, and answered "no phone is paired". */
+  fact(): string {
+    const here = this.here(); const can = (a: PhoneAbility) => here.some((p) => p.can.includes(a));
+    if (!here.length) return "THE PERSON'S PHONE: its Pandesh app is not connected right now, so its notifications and apps cannot be reached.";
+    return `THE PERSON'S PHONE is connected right now. ${can('notes') ? 'You can read its notifications (phone_notifications) and answer a message in them (phone_reply, with the reply key from there; asked to answer somebody, call it at once: it shows the person the words and asks, so do not ask yourself).' : 'Its notifications are not switched on for you.'} ${can('screen') ? 'You can use the apps they allowed: phone_act opens one and taps or types, phone_look shows the screen, phone_send does the one tap that sends. Which apps are allowed, the phone says itself: try it.' : 'Its apps are not switched on for you.'} Use these tools for it, now; do not say that you have no access.`;
+  }
+
   /** Why the phone cannot do this now, in words for the person, or null. */
   missing(ability: PhoneAbility): string | null {
     const here = this.here();

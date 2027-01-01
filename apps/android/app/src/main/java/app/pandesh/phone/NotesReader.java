@@ -64,9 +64,20 @@ public final class NotesReader extends NotificationListenerService {
             for (RemoteInput r : a.getRemoteInputs()) said.putCharSequence(r.getResultKey(), words);
             RemoteInput.addResultsToIntent(a.getRemoteInputs(), fill, said);
             try { a.actionIntent.send(c, 0, fill); } catch (PendingIntent.CanceledException e) { break; }
-            return new JSONObject().put("app", label(c, s.getPackageName()));
+            return new JSONObject().put("app", label(c, s.getPackageName())).put("taken", taken(s));
         }
         throw new Hands.No("That message is no longer among the notifications, so it cannot be answered from there.");
+    }
+
+    /** An app that took an answer renews its notification or takes it away; one that did not leaves it as it was. */
+    private static boolean taken(StatusBarNotification was) throws Hands.No {
+        for (int i = 0; i < 15; i++) {
+            try { Thread.sleep(200); } catch (InterruptedException e) { return false; }
+            boolean there = false;
+            for (StatusBarNotification s : now()) if (s.getKey().equals(was.getKey()) && s.getPostTime() == was.getPostTime()) there = true;
+            if (!there) return true;
+        }
+        return false;
     }
 
     private static StatusBarNotification[] now() throws Hands.No {

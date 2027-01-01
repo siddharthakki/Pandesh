@@ -22,6 +22,13 @@ interface Note { key?: string; app?: string; title?: string; text?: string; when
 
 const text = (v: unknown, most: number) => (typeof v === 'string' || typeof v === 'number' ? String(v).trim().slice(0, most) : '');
 
+/** "[2] field \"Message\" = \"Hi\"", copied from a look, means the thing called Message; a bare "[2]" or a thing without a name goes by its number. */
+function thing(v: unknown): string {
+  const s = text(v, 200); const m = /^\[?(\d{1,3})\]?(?:\s+([\s\S]+))?$/.exec(s); if (!m && !/^(?:button|field|switch)\b/.test(s)) return s.slice(0, 120);
+  const words = (m ? m[2] ?? '' : s).replace(/^(?:button|field|switch, o(?:n|ff))\s*/, ''); const quoted = /^"([^"]+)"/.exec(words)?.[1];
+  return (quoted ?? (words && !words.startsWith('without a name') ? words : m ? m[1]! : s)).slice(0, 120);
+}
+
 /** The steps as the phone gets them, or why not. */
 export function phoneSteps(raw: unknown): { steps: Step[] } | { refused: string } {
   const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : [];
@@ -31,8 +38,8 @@ export function phoneSteps(raw: unknown): { steps: Step[] } | { refused: string 
     const what = String(r?.do ?? '') as Step['do'];
     if (!DO.includes(what)) return { refused: `"do" must be one of ${DO.join(', ')}` };
     const s: Step = { do: what };
-    if (what === 'open_app') { s.app = text(r.app, 60); if (!s.app) return { refused: 'open_app needs the name of the app' }; }
-    if (what === 'tap' || what === 'type') { s.on = text(r.on, 120); if (!s.on && what === 'tap') return { refused: 'tap needs "on": the number or the words of the thing on the screen' }; }
+    if (what === 'open_app') { s.app = text(r.app ?? r.on ?? r.text, 60); if (!s.app) return { refused: 'open_app needs the name of the app' }; }
+    if (what === 'tap' || what === 'type') { s.on = thing(r.on); if (!s.on && what === 'tap') return { refused: 'tap needs "on": the number or the words of the thing on the screen' }; }
     if (what === 'type') { s.text = typeof r.text === 'string' ? r.text.slice(0, 2_000) : ''; if (!s.text) return { refused: 'type needs "text"' }; }
     if (what === 'scroll') s.direction = ['up', 'down', 'left', 'right'].includes(String(r.direction)) ? String(r.direction) : 'down';
     if (what === 'wait') s.seconds = Math.min(5, Math.max(1, Number(r.seconds) || 1));
@@ -46,6 +53,14 @@ const screenText = (r: unknown): string => {
   const s = (r ?? {}) as Screen; const lines = Array.isArray(s.lines) ? s.lines.slice(0, 200).map((l) => String(l).slice(0, 300)) : [];
   return `${s.done?.length ? `Done: ${s.done.map((d) => String(d).slice(0, 160)).join('; ')}.\n` : ''}${s.stopped ? `STOPPED: ${String(s.stopped).slice(0, 300)}\n` : ''}On the phone's screen now: ${String(s.app ?? 'unknown').slice(0, 60)}${lines.length ? `\n${untrustedBlock(lines.join('\n'))}${s.more ? `\n(${Number(s.more)} more further down; scroll to see them)` : ''}` : s.app === 'the home screen' ? '\n(open an app with open_app)' : '\n(nothing readable; the app may hide its content)'}`;
 };
+
+const LEFT = (name: string): Pick<ToolExecutionResult, 'verification'> => ({ verification: { ok: true, checks: [{ name, ok: true }], left: ['phone'] } });
+/** What stood in a field before the tap stands on the screen now, and in no field any more: that is a message that was sent, not a draft. */
+function leftTheField(screen: unknown, fields: unknown[]): boolean {
+  const lines = ((screen as Screen | null)?.lines ?? []).map(String); const field = lines.filter((l) => /^(?:\[\d+\] )?field /.test(l)); const shown = lines.filter((l) => !field.includes(l));
+  const words = fields.map((f) => text(f, 300).slice(0, 60)).filter((f) => f.length > 1);
+  return words.length > 0 && words.some((w) => shown.some((l) => l.includes(w)) && !field.some((l) => l.includes(w)));
+}
 
 export function createPhoneCapabilityAdapter(asks: PhoneAsks = phoneAsks): GovernedCapabilityAdapter {
   const ok = (out: string, resultCategory: string): ToolExecutionResult => ({ status: 'succeeded', exitCode: 0, output: out, resultCategory });
@@ -70,12 +85,16 @@ export function createPhoneCapabilityAdapter(asks: PhoneAsks = phoneAsks): Gover
         return said(await asks.ask('screen', 'act', { steps: s.steps }, signal, 90_000), 'phone_steps_done', screenText);
       }
       case 'phone_send': {
-        const on = text(a.label, 120) || text(a.on, 120); if (!on) return fail('"on" must name the button', 'phone_step_refused');
-        return said(await asks.ask('screen', 'send', { on, app: text(a.app, 60) }, signal), 'phone_sent', screenText);
+        const on = text(a.label, 120) || thing(a.on); if (!on) return fail('"on" must name the button', 'phone_step_refused');
+        const sent = await asks.ask('screen', 'send', { on, app: text(a.app, 60) }, signal); const r = said(sent, 'phone_sent', screenText);
+        return sent.ok && leftTheField(sent.result, Array.isArray(a.fields) ? a.fields : []) ? { ...r, ...LEFT('the words left the field and stand in the conversation') } : r;
       }
       case 'phone_reply': {
-        const words = typeof a.text === 'string' ? a.text.trim().slice(0, 2_000) : ''; const key = text(a.key, 24); if (!words || !key) return fail('key and text are needed', 'invalid_arguments');
-        return said(await asks.ask('notes', 'reply', { key, text: words }, signal), 'phone_replied', (v) => `The reply was handed to ${text((v as Note)?.app, 40) || 'the app'} on the phone. Whether it arrived is for the app to show.`);
+        const words = typeof a.text === 'string' ? a.text.trim().slice(0, 2_000) : ''; const key = text(a.key, 24); if (!words) return fail('text is needed', 'invalid_arguments');
+        if (!key) return fail(`${a.why === 'several' ? 'several messages on the phone fit that name: take the reply key of the right one' : 'no message on the phone that can be answered fits that name'} (phone_notifications shows them). Nothing was sent`, 'phone_replied_failed');
+        const sent = await asks.ask('notes', 'reply', { key, text: words }, signal); const taken = sent.ok && (sent.result as { taken?: boolean } | null)?.taken === true;
+        const r = said(sent, 'phone_replied', (v) => { const app = text((v as Note)?.app, 40) || 'the app'; return taken ? `${app} on the phone took the reply and sent it on.` : `The reply was handed to ${app} on the phone, but the app did not show that it took it.`; });
+        return taken ? { ...r, ...LEFT('the app took the reply') } : r;
       }
       default: return fail(`unknown tool ${call.name}`, 'unknown_tool');
     }
@@ -87,7 +106,7 @@ export function createPhoneCapabilityAdapter(asks: PhoneAsks = phoneAsks): Gover
     { name: 'phone_look', description: 'See what is on the person\'s Android phone screen now, as a numbered list. Only in apps they allowed.', parameters: { type: 'object', properties: {} } },
     { name: 'phone_act', description: `Use an app on the person's Android phone: open it, tap, type, scroll. Returns the screen afterwards. Few steps at a time: look, then act on what you saw. Never for sending, paying, buying, deleting or signing in: that one tap is phone_send.`, parameters: { type: 'object', properties: { steps: { type: 'array', items: step } }, required: ['steps'] } },
     { name: 'phone_send', description: 'The one tap on the phone that sends, orders, pays, deletes or confirms. It asks the person first, with the app and the button. Do everything before it with phone_act.', parameters: { type: 'object', properties: { on: { type: 'string', description: 'The number or the words of the button.' }, why: { type: 'string', description: 'What happens then, in a few words for the person: "Sends \'I am late\' to Anna".' } }, required: ['on', 'why'] } },
-    { name: 'phone_reply', description: 'Answer a message from its notification on the phone (the reply key from phone_notifications). It asks the person first, with the words.', parameters: { type: 'object', properties: { key: { type: 'string' }, to: { type: 'string', description: 'Who gets it, for the person to see.' }, text: { type: 'string' } }, required: ['key', 'to', 'text'] } },
+    { name: 'phone_reply', description: 'Answer a message from its notification on the phone (the reply key from phone_notifications). It shows the person the words and asks them: call it right away when they said what to answer. Without the key, "to" finds the message.', parameters: { type: 'object', properties: { key: { type: 'string' }, to: { type: 'string', description: 'Who gets it, for the person to see.' }, text: { type: 'string' } }, required: ['to', 'text'] } },
   ];
 
   return {
@@ -101,14 +120,21 @@ export function createPhoneCapabilityAdapter(asks: PhoneAsks = phoneAsks): Gover
     precheck: (tool) => (tool === 'phone_send' ? asks.missing('screen') : tool === 'phone_reply' ? asks.missing('notes') : null),
     /** What the yes is for is read from the phone itself, not from what the model says: the app in front and the button's own words. */
     async prepare(tool, args) {
+      // The key is read anew: a later turn no longer knows it, and the model then made one up. Whom it is for decides, when that is one message only.
+      if (tool === 'phone_reply') {
+        const r = await asks.ask('notes', 'notes', {}, undefined, 15_000); if (!r.ok) return args;
+        const open = ((r.result as { notes?: Note[] } | null)?.notes ?? []).filter((n) => n.canReply && n.key); const to = text(args.to, 80).toLowerCase();
+        const named = to ? open.filter((n) => text(n.title, 120).toLowerCase().includes(to)) : []; const one = open.find((n) => text(n.key, 24) === text(args.key, 24)) ?? (named.length === 1 ? named[0] : undefined);
+        return one ? { ...args, key: text(one.key, 24), to: text(one.title, 80), app: text(one.app, 40), answers: text(one.text, 200) } : { ...args, key: '', why: named.length > 1 ? 'several' : 'none' };
+      }
       if (tool !== 'phone_send') return args;
-      const r = await asks.ask('screen', 'name', { on: text(args.on, 120) }, undefined, 15_000);
+      const r = await asks.ask('screen', 'name', { on: thing(args.on) }, undefined, 15_000);
       const found = r.ok ? (r.result as { app?: string; label?: string; fields?: string[] }) : null;
       return found?.label ? { ...args, app: text(found.app, 60), label: text(found.label, 120), ...(found.fields?.length ? { fields: found.fields.slice(0, 6).map((f) => text(f, 300)) } : {}) } : args;
     },
     card: (tool, args) => {
       if (tool === 'phone_send') return `On your phone${args.app ? `, in ${text(args.app, 60)}` : ''}: tap "${text(args.label, 120) || text(args.on, 120)}".${args.why ? `\n${text(args.why, 200)}` : ''}${Array.isArray(args.fields) && args.fields.length ? `\nWhat stands there now: ${args.fields.map((f) => `"${text(f, 300)}"`).join(', ')}` : ''}`;
-      return tool === 'phone_reply' ? `On your phone, reply to ${text(args.to, 80) || 'this message'}:\n"${text(args.text, 2_000)}"` : null;
+      return tool === 'phone_reply' ? `On your phone${args.app ? `, in ${text(args.app, 40)}` : ''}, reply to ${text(args.to, 80) || 'this message'}:\n"${text(args.text, 2_000)}"${args.answers ? `\nIt answers: "${text(args.answers, 200)}"` : ''}` : null;
     },
     run: (call, ctx) => run(call, (ctx as { signal?: AbortSignal }).signal),
   };
