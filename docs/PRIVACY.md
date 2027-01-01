@@ -20,6 +20,9 @@ The app talks only to the PC it was paired with. Each ability is off until the p
 - **The screen** is sent to the PC when the person asks about it with the power button, and only if the app in front allows pictures of itself.
 - **"Hey Pandesh"**: when the phone hears a voice, the first two seconds go to the person's own PC, which checks them for the name. Nothing is kept.
 
+- **Updates** come from that PC only, when the person has allowed it in Android. Only apps that are on the phone already, newer and signed with the same
+  key are installed; the phone checks the file itself.
+
 What the phone sends is used with the model that is chosen on the PC; the phone tools are not offered to cloud models.
 
 ## Memory and durable tasks

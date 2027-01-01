@@ -21,11 +21,13 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.TreeMap;
+import org.json.JSONObject;
 
-/** "What Pandesh may do on this phone": four things, all off at first, each with what it means and the way to switch it. */
+/** "What Pandesh may do on this phone": five things, all off at first, each with what it means and the way to switch it. */
 public final class Abilities extends Activity {
     private static final int ASK_MIC = 1;
     private LinearLayout list;
@@ -67,6 +69,12 @@ public final class Abilities extends Activity {
         String wake = store.wake();
         part(R.string.can_wake, R.string.can_wake_text, !wake.equals("off"), v -> wake());
         if (!wake.equals("off") && !Settings.canDrawOverlays(this)) button(getString(R.string.can_front), v -> open(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + getPackageName()))));
+        part(R.string.can_up, R.string.can_up_text, getPackageManager().canRequestPackageInstalls(), v -> open(Updates.allow(this)));
+        JSONObject open = store.updates();
+        for (Iterator<String> i = open.keys(); i.hasNext(); ) {
+            JSONObject u = open.optJSONObject(i.next());
+            if (u != null) button(getString(R.string.up_install, u.optString("name"), u.optString("version")), v -> open(new Intent(this, UpdateNow.class).setData(Uri.fromParts("package", u.optString("package"), null))));
+        }
         if (!store.alerts() && (notes || hands)) text(getString(R.string.can_line), 15, getColor(R.color.warn), 18);
     }
 

@@ -77,6 +77,23 @@ Only say yes if this is your own PC.</string>
         <item>Only while the phone is charging</item>
         <item>Always</item>
     </string-array>
+    <string name="can_up">Bring updates from your PC</string>
+    <string name="can_up_text">New versions of Pandesh and of your own apps come from your PC, without a cable. Only apps that are on this phone already, signed with the same key. Allow \"install unknown apps\" for Pandesh once.</string>
+    <string name="up_install">%1$s %2$s: install now</string>
+    <string name="up_allow_title">Your PC has an update for this phone</string>
+    <string name="up_allow_text">Tap and allow Pandesh to install it. You do this only once.</string>
+    <string name="up_ready_title">%1$s %2$s is here</string>
+    <string name="up_ready_text">Tap to install it. Your data stays.</string>
+    <string name="up_ready_quiet">It installs when the screen is off. Tap to do it now.</string>
+    <string name="up_done_title">%1$s is updated to %2$s</string>
+    <string name="up_done_text">It came from your PC.</string>
+    <string name="up_done_wake">Tap once, so it listens for \"Hey Pandesh\" again.</string>
+    <string name="up_failed_title">%1$s was not updated</string>
+    <string name="up_failed_text">The old version stays. %1$s</string>
+    <string name="up_other">The file on the PC is another app or another version.</string>
+    <string name="up_key">It is signed with another key than the app on this phone.</string>
+    <string name="up_preparing">Getting the update ready…</string>
+    <string name="up_not_now">That did not work now. Is your PC on?</string>
     <string name="later_hint">Write it now. It is sent when your PC is back.</string>
     <string name="later_send">Send later</string>
     <string name="later_sent">Sent to your PC</string>

@@ -11,6 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
+  { build: 440, day: '2027-01-02', news: ['The phone gets its updates from your PC over Tailscale, without a cable. Allow it once.'] },
   { build: 439, day: '2027-01-02', news: ['Lists the apps on your phone, and says so when none is picked yet.'] },
   { build: 438, day: '2027-01-01', news: ['JUGAAD is paired in Settings → Connections again, over Tailscale.'] },
   { build: 437, day: '2027-01-01', news: ['On the phone, if you allow it: reads your notifications, answers them and works in the apps you pick. Sending asks first.', 'Hold the power button to ask about the screen, or say "Hey Pandesh".', 'Photograph a bill and JUGAAD has it.', 'Stopping a command never ends another program of yours.'] },
