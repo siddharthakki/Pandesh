@@ -273,7 +273,7 @@ describe('UI v2 wake word — what the interface says', () => {
     const wake = fakeWake();
     const { rerender } = render(h(Chat, chatProps({ wake })));
     expect((screen.getByLabelText('Message Pandesh') as HTMLTextAreaElement).placeholder).toBe('Ask Pandesh… or say “Hey Jarvis”');
-    fireEvent.click(screen.getByRole('button', { name: /Local · gemma4:12b/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Local · Gemma4 12B/ }));
     const popover = screen.getByRole('dialog', { name: 'How this chat is routed' });
     expect(popover.textContent).toContain('Wake wordListening for “Hey Jarvis”');
     expect(popover.textContent).not.toMatch(/Classic UI monitor/);
@@ -297,7 +297,7 @@ describe('UI v2 wake word — what the interface says', () => {
     expect(screen.getByRole('alert').textContent).toMatch(/^The wake word is not listening: no microphone was found\./);
     fireEvent.click(screen.getByRole('button', { name: 'OK' }));
     expect(screen.queryByRole('alert')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Local · gemma4:12b/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Local · Gemma4 12B/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Mute' }));
     await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/Wake word: desktop session is not started/));
   });

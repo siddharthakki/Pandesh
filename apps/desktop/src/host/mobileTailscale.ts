@@ -19,6 +19,8 @@ export interface SecureLinkStatus {
   url: string | null;
   /** One plain sentence for the PC card. */
   detail: string;
+  /** Ports of this PC that Tailscale passes on unchanged inside the tailnet (`serve --tcp`), e.g. JUGAAD's line. Left out when there are none. */
+  forwards?: number[];
 }
 
 const LOOPBACK_TARGETS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
@@ -50,7 +52,20 @@ function serveConfigs(doc: any): any[] {
   return configs;
 }
 
+/** `serve --tcp N tcp://127.0.0.1:N`, never one that Funnel puts on the public internet. */
+function forwardsIn(doc: unknown): number[] {
+  const out = new Set<number>();
+  for (const config of serveConfigs(doc)) {
+    for (const [port, h] of Object.entries((config?.TCP && typeof config.TCP === 'object' ? config.TCP : {}) as Record<string, any>)) {
+      const open = Object.entries(config.AllowFunnel ?? {}).some(([at, yes]) => yes && at.endsWith(`:${port}`));
+      const m = /^(?:127\.0\.0\.1|localhost|\[::1\]):(\d{1,5})$/.exec(String(h?.TCPForward ?? '')); if (m && m[1] === port && !open) out.add(Number(port));
+    }
+  }
+  return [...out];
+}
+
 export function parseServeStatus(doc: unknown, port: number): SecureLinkStatus {
+  const forwards = forwardsIn(doc);
   for (const config of serveConfigs(doc)) {
     const web = config && typeof config.Web === 'object' && config.Web ? config.Web as Record<string, any> : {};
     for (const [hostPort, site] of Object.entries(web)) {
@@ -70,7 +85,7 @@ export function parseServeStatus(doc: unknown, port: number): SecureLinkStatus {
         };
       }
       const url = servePort === 443 ? `https://${host}/` : `https://${host}:${servePort}/`;
-      return { state: 'ready', url, detail: `Tailscale serves Pandesh at ${url}` };
+      return { state: 'ready', url, detail: `Tailscale serves Pandesh at ${url}`, ...(forwards.length ? { forwards } : {}) };
     }
   }
   return {
