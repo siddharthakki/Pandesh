@@ -1,0 +1,284 @@
+package app.pandesh.phone;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DownloadManager;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Color;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
+import android.webkit.URLUtil;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import android.widget.Toast;
+
+/**
+ * The page the PC serves to its phones, in an app of its own. What the page can do (chats, live voice, files, yes and no) stays in the page and comes
+ * with every Pandesh build. The app adds what a page cannot: alerts without a push service, and "Share" from every other app.
+ */
+public final class MainActivity extends Activity {
+    private static final int ASK_MIC = 1, ASK_NOTES = 2, PICK_FILE = 3;
+
+    private FrameLayout root;
+    private WebView web;
+    private View cover;
+    private Store store;
+    private Bridge bridge;
+    private PermissionRequest micFor;
+    private ValueCallback<Uri[]> filesFor;
+    private boolean failed;
+
+    @Override protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        store = new Store(this);
+        bridge = new Bridge(this, store);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(getColor(R.color.ground));
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets i = in.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+                return WindowInsets.CONSUMED;
+            }
+            v.setPadding(in.getSystemWindowInsetLeft(), in.getSystemWindowInsetTop(), in.getSystemWindowInsetRight(), in.getSystemWindowInsetBottom());
+            return in.consumeSystemWindowInsets();
+        });
+        setContentView(root);
+        makeWeb();
+        if (saved == null) take(getIntent());
+        if (store.origin() == null) showConnect(null); else { web.loadUrl(store.origin() + "/"); }
+        if (store.alerts()) AlertService.start(this);
+    }
+
+    @Override protected void onNewIntent(Intent intent) { super.onNewIntent(intent); setIntent(intent); take(intent); }
+
+    /** What another app or the browser handed over. */
+    private void take(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        if (Intent.ACTION_VIEW.equals(action) && intent.getData() != null && "pandesh".equals(intent.getData().getScheme())) {
+            String u = intent.getData().getQueryParameter("u"), code = intent.getData().getQueryParameter("pair");
+            askToConnect(code == null ? u : u + "/?pair=" + code);
+        } else if (Intent.ACTION_SEND.equals(action) || Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            bridge.share(intent);
+            if (store.origin() != null) tellPage();
+        }
+    }
+
+    /** Any page can open pandesh://, so nothing is connected without a yes that names the address. */
+    private void askToConnect(String link) {
+        Address a = Address.parse(link);
+        if (a.origin == null) { Toast.makeText(this, a.problem, Toast.LENGTH_LONG).show(); return; }
+        if (a.origin.equals(store.origin()) && a.code == null) return;
+        new AlertDialog.Builder(this).setTitle(R.string.connect_title).setMessage(getString(R.string.connect_ask, a.origin))
+            .setPositiveButton(R.string.connect, (d, w) -> connect(a)).setNegativeButton(R.string.cancel, null).show();
+    }
+
+    private void connect(Address a) {
+        if (!a.origin.equals(store.origin())) { AlertService.stop(this); store.connect(a.origin); CookieManager.getInstance().removeAllCookies(null); }
+        uncover();
+        web.clearHistory();
+        web.loadUrl(a.origin + (a.code == null ? "/" : "/?pair=" + a.code));
+    }
+
+    private void makeWeb() {
+        web = new WebView(this);
+        web.setBackgroundColor(getColor(R.color.ground));
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false); // an answer is read aloud when it is there, not at the next tap
+        s.setAllowFileAccess(false);
+        s.setAllowContentAccess(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        s.setSupportMultipleWindows(false);
+        s.setUserAgentString(s.getUserAgentString() + " PandeshApp/" + Bridge.VERSION);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
+        web.addJavascriptInterface(bridge, "PandeshApp");
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+                if (Address.same(store.origin(), r.getUrl().toString())) return false;
+                // Only the PC's own pages run in here, where the app's extras are; everything else belongs in the browser.
+                String scheme = String.valueOf(r.getUrl().getScheme());
+                if (r.isForMainFrame() && (scheme.equals("https") || scheme.equals("http") || scheme.equals("mailto") || scheme.equals("tel") || scheme.equals("geo"))) openOutside(r.getUrl());
+                return true;
+            }
+            @Override public void onPageStarted(WebView v, String url, Bitmap icon) { failed = false; }
+            @Override public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) { if (r.isForMainFrame()) { failed = true; showAway(); } }
+            @Override public void onPageFinished(WebView v, String url) {
+                if (failed || !Address.same(store.origin(), url)) return;
+                uncover();
+                CookieManager.getInstance().flush();
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public void onPermissionRequest(PermissionRequest r) {
+                boolean mic = false;
+                for (String x : r.getResources()) mic |= PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(x);
+                if (!mic || !Address.same(store.origin(), r.getOrigin().toString())) { r.deny(); return; }
+                if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) { r.grant(new String[] {PermissionRequest.RESOURCE_AUDIO_CAPTURE}); return; }
+                if (micFor != null) micFor.deny();
+                micFor = r;
+                requestPermissions(new String[] {Manifest.permission.RECORD_AUDIO}, ASK_MIC);
+            }
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> done, FileChooserParams p) {
+                if (filesFor != null) filesFor.onReceiveValue(null);
+                filesFor = done;
+                try { startActivityForResult(p.createIntent().putExtra(Intent.EXTRA_ALLOW_MULTIPLE, p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE), PICK_FILE); }
+                catch (ActivityNotFoundException e) { filesFor = null; return false; }
+                return true;
+            }
+        });
+        web.setDownloadListener((url, agent, disposition, type, size) -> {
+            if (!Address.same(store.origin(), url)) { openOutside(Uri.parse(url)); return; }
+            String name = URLUtil.guessFileName(url, disposition, type);
+            DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url)).setMimeType(type).setTitle(name)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .addRequestHeader("Cookie", String.valueOf(CookieManager.getInstance().getCookie(url)));
+            if (Build.VERSION.SDK_INT >= 29) r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+            getSystemService(DownloadManager.class).enqueue(r);
+            Toast.makeText(this, getString(R.string.saving, name), Toast.LENGTH_SHORT).show();
+        });
+        root.addView(web, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void openOutside(Uri u) {
+        try { startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE)); }
+        catch (ActivityNotFoundException e) { Toast.makeText(this, R.string.no_app, Toast.LENGTH_SHORT).show(); }
+    }
+
+    /** The page asks for what was shared when it starts; an open page is told. */
+    private void tellPage() { web.evaluateJavascript("window.dispatchEvent(new Event('pandesh-shared'))", null); }
+
+    // Alerts: what the page's switch asks for.
+    void wantAlerts(boolean on) {
+        if (!on) { store.alerts(false); AlertService.stop(this); return; }
+        store.alerts(true);
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] {Manifest.permission.POST_NOTIFICATIONS}, ASK_NOTES);
+        else alertsAllowed();
+    }
+    private void alertsAllowed() {
+        AlertService.start(this);
+        // Without this Android cuts the line while the phone lies still, and a reminder would come hours late.
+        if (!getSystemService(PowerManager.class).isIgnoringBatteryOptimizations(getPackageName()))
+            try { startActivity(new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()))); } catch (ActivityNotFoundException ignored) { /* then as Android allows */ }
+        web.evaluateJavascript("window.dispatchEvent(new Event('pandesh-alerts'))", null);
+    }
+
+    @Override public void onRequestPermissionsResult(int what, String[] names, int[] given) {
+        boolean yes = given.length > 0 && given[0] == PackageManager.PERMISSION_GRANTED;
+        if (what == ASK_MIC && micFor != null) { if (yes) micFor.grant(new String[] {PermissionRequest.RESOURCE_AUDIO_CAPTURE}); else micFor.deny(); micFor = null; }
+        if (what == ASK_NOTES) { if (yes) alertsAllowed(); else { store.alerts(false); web.evaluateJavascript("window.dispatchEvent(new Event('pandesh-alerts'))", null); } }
+    }
+
+    @Override protected void onActivityResult(int what, int result, Intent data) {
+        if (what != PICK_FILE || filesFor == null) return;
+        Uri[] picked = null;
+        if (result == RESULT_OK && data != null) {
+            ClipData c = data.getClipData();
+            if (c != null) { picked = new Uri[c.getItemCount()]; for (int i = 0; i < picked.length; i++) picked[i] = c.getItemAt(i).getUri(); }
+            else if (data.getData() != null) picked = new Uri[] {data.getData()};
+        }
+        filesFor.onReceiveValue(picked);
+        filesFor = null;
+    }
+
+    @SuppressWarnings("deprecation") // the newer way needs a library; the system still calls this one
+    @Override public void onBackPressed() { if (cover == null && web.canGoBack()) web.goBack(); else super.onBackPressed(); }
+
+    @Override protected void onResume() { super.onResume(); web.onResume(); if (failed && store.origin() != null) web.loadUrl(store.origin() + "/"); }
+    @Override protected void onPause() { CookieManager.getInstance().flush(); super.onPause(); }
+    @Override protected void onDestroy() { root.removeView(web); web.destroy(); super.onDestroy(); }
+
+    // The two screens of the app itself.
+    private void uncover() { if (cover != null) { root.removeView(cover); cover = null; } }
+
+    private LinearLayout card(String title, String text) {
+        uncover();
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setGravity(Gravity.CENTER);
+        l.setBackgroundColor(getColor(R.color.ground));
+        int p = dp(28);
+        l.setPadding(p, p, p, p);
+        ImageView panda = new ImageView(this);
+        panda.setImageResource(R.drawable.panda);
+        l.addView(panda, new LinearLayout.LayoutParams(dp(112), dp(112)));
+        l.addView(text(title, 24, Color.WHITE));
+        l.addView(text(text, 16, getColor(R.color.quiet)));
+        cover = l;
+        root.addView(l, new FrameLayout.LayoutParams(-1, -1));
+        return l;
+    }
+    private TextView text(String s, int size, int color) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(size); t.setTextColor(color); t.setGravity(Gravity.CENTER); t.setPadding(0, dp(12), 0, 0);
+        return t;
+    }
+    private Button button(LinearLayout l, int label, Runnable action) {
+        Button b = new Button(this);
+        b.setText(label); b.setAllCaps(false); b.setTextSize(17); b.setMinHeight(dp(52));
+        b.setOnClickListener(v -> action.run());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(14);
+        l.addView(b, lp);
+        return b;
+    }
+
+    private void showConnect(String problem) {
+        LinearLayout l = card(getString(R.string.connect_title), getString(R.string.connect_how));
+        EditText where = new EditText(this);
+        where.setHint(R.string.address_hint);
+        where.setTextColor(Color.WHITE);
+        where.setHintTextColor(getColor(R.color.quiet));
+        where.setSingleLine();
+        where.setInputType(EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_URI);
+        where.setImeOptions(EditorInfo.IME_ACTION_GO);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.topMargin = dp(20);
+        l.addView(where, lp);
+        TextView wrong = text(problem == null ? "" : problem, 15, getColor(R.color.warn));
+        Runnable go = () -> { Address a = Address.parse(where.getText().toString()); if (a.origin == null) wrong.setText(a.problem); else connect(a); };
+        where.setOnEditorActionListener((v, id, e) -> { go.run(); return true; });
+        button(l, R.string.connect, go);
+        l.addView(wrong);
+    }
+
+    private void showAway() {
+        String origin = store.origin();
+        if (origin == null) { showConnect(null); return; }
+        LinearLayout l = card(getString(R.string.away_title), getString(Address.needsTailscale(origin) ? R.string.away_tailscale : R.string.away_plain));
+        button(l, R.string.again, () -> web.loadUrl(store.origin() + "/"));
+        button(l, R.string.other_pc, () -> showConnect(null));
+    }
+
+    private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+}

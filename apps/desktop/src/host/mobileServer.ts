@@ -196,6 +196,8 @@ const SUBMISSION_MEMORY_MS = 10 * 60_000;
 const MAX_SUBMISSIONS = 200;
 /** How often the notices kept during quiet hours are let out again (a no-op while the window is still on). */
 const HELD_RELEASE_MS = 60_000;
+/** The longest the app's question waits for an alert. */
+const APP_WAIT_S = 55;
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
@@ -504,6 +506,7 @@ export class MobileServer {
   }
 
   public stop(): void {
+    this.alerts.endWaiting();
     if (this.unsubscribeSession) {
       this.unsubscribeSession();
       this.unsubscribeSession = null;
@@ -994,6 +997,21 @@ export class MobileServer {
       if (body.on === false) { this.alerts.turnOff([device.id]); this.json(res, 200, { ok: true, on: false }); return; }
       const on = this.alerts.turnOn(device.id, body.subscription);
       this.json(res, on ? 200 : 400, on ? { ok: true, on: true } : { ok: false, message: 'This browser gave no address Pandesh can send alerts to.' });
+      return;
+    }
+    // The Android app's own line: what is new for it, or an empty answer after a while. Nobody but this PC is asked.
+    if (pathname === '/api/app/alerts' && req.method === 'GET') {
+      const whole = (name: string, most: number) => { const n = Number(parsedUrl.searchParams.get(name) ?? 0); return Number.isSafeInteger(n) && n > 0 ? Math.min(n, most) : 0; };
+      const gone = new AbortController(); res.on('close', () => gone.abort());
+      const said = await this.alerts.appAlerts(device.id, whole('after', Number.MAX_SAFE_INTEGER), whole('wait', APP_WAIT_S) * 1000, gone.signal);
+      if (!gone.signal.aborted) this.json(res, 200, { ok: true, ...said });
+      return;
+    }
+    // A phone that is connected in its browser hands the connection to the app on the same phone: a one-time code, like the one on the PC's screen.
+    if (pathname === '/api/app/handoff' && req.method === 'POST') {
+      if (this.pairing.currentCode().expiresAt - this.now() < 2 * 60_000) this.pairing.rotateCode();
+      this.log('[MOBILE] code for the app on a connected phone');
+      this.json(res, 200, { ok: true, code: this.pairing.currentCode().code });
       return;
     }
     if (pathname === '/api/alerts/test' && req.method === 'POST') {

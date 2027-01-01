@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Pandesh</string>
+    <string name="connect_title">Connect to your PC</string>
+    <string name="connect">Connect</string>
+    <string name="cancel">Cancel</string>
+    <string name="connect_how">Open Pandesh in your phone\'s browser and tap \"Open in the app\". Or type the address that Pandesh on your PC shows under Phone.</string>
+    <string name="connect_ask">Connect this app to %1$s?
+
+Only say yes if this is your own PC.</string>
+    <string name="address_hint">https://my-pc.example.ts.net</string>
+    <string name="away_title">Your PC does not answer</string>
+    <string name="away_tailscale">Is the PC on, and is Tailscale on in this phone?</string>
+    <string name="away_plain">Is the PC on, and is this phone online?</string>
+    <string name="again">Try again</string>
+    <string name="other_pc">Use another address</string>
+    <string name="saving">Saving %1$s</string>
+    <string name="no_app">No app on this phone opens that.</string>
+    <string name="line_channel">Connection to the PC</string>
+    <string name="alert_channel">Reminders and questions</string>
+    <string name="line_on">Listening for your PC</string>
+    <string name="lost_title">Alerts are off</string>
+    <string name="lost_text">Your PC no longer knows this phone. Open Pandesh and connect it again.</string>
+</resources>

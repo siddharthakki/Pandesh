@@ -198,6 +198,7 @@
         if (d.device) S.device = d.device;
         if (d.secure) S.secure = true;
       }
+      takeShared();
       S.justConnected = true;
       // Words streamed while the phone was away are missing from any reply in progress: drop it and let the
       // conversation (reloaded now) and the next tokens tell the story.
@@ -2339,6 +2340,7 @@
     renderReadAloud();
     renderInstall();
     loadAlerts();
+    $('app-section').hidden = Boolean(app) || !/Android/.test(navigator.userAgent) || !window.isSecureContext;
     loadModels();
     $('sheet-close').focus();
   }
@@ -2388,7 +2390,7 @@
     var section = $('install-section');
     var text = $('install-text');
     var btn = $('install-btn');
-    if (isStandalone()) { section.hidden = true; return; }
+    if (isStandalone() || app) { section.hidden = true; return; }
     section.hidden = false;
     btn.hidden = true;
     if (!window.isSecureContext) {
@@ -2410,6 +2412,42 @@
     prompt.userChoice.finally(renderInstall);
   });
 
+  // The Android app (apps/android) shows this page and adds two things: alerts over its own line to the PC, and what other apps share.
+  var app = window.PandeshApp && typeof window.PandeshApp.version === 'function' ? window.PandeshApp : null;
+  function takeShared() {
+    var s = app && S.device ? app.shared() : '';
+    if (!s) return;
+    try { s = JSON.parse(s); } catch (e) { return; }
+    var list = s.files.slice(0, MAX_FILES).map(function (f, i) {
+      var b = app.sharedFile(i);
+      if (!b) { toast(f.name + ' could not be read.'); return null; }
+      var raw = atob(b), bytes = new Uint8Array(raw.length);
+      for (var k = 0; k < raw.length; k++) bytes[k] = raw.charCodeAt(k);
+      return new File([bytes], f.name, { type: f.type === 'null' ? '' : f.type });
+    }).filter(Boolean);
+    app.sharedTaken();
+    // It waits in the message box: what to do with it is for the person to say.
+    if (s.text) { input.value = (input.value.trim() ? input.value.trim() + '\n' : '') + s.text; autoGrow(); }
+    if (list.length) addFiles(list); else updateSend();
+    input.focus();
+  }
+  function showAppAlerts() {
+    alertsOn = app.alertsOn();
+    showAlerts(alertsOn ? 'This phone gets your reminders and is told when a job is done or needs you, also when the app is closed. They come straight from your PC.' : 'Get your reminders here and be told when a job is done or needs you, also when the app is closed.', true);
+  }
+  if (app) {
+    window.addEventListener('pandesh-shared', takeShared);
+    window.addEventListener('pandesh-alerts', showAppAlerts);
+  }
+  $('app-btn').addEventListener('click', function () {
+    var btn = $('app-btn'); btn.disabled = true;
+    api('/api/app/handoff', { method: 'POST', json: {} }).then(function (r) {
+      if (!r.ok) throw new Error();
+      // Named by its package: no other app on the phone can take the code.
+      location.href = 'intent://open?u=' + encodeURIComponent(location.origin) + '&pair=' + encodeURIComponent(r.data.code) + '#Intent;scheme=pandesh;package=app.pandesh.phone;end';
+    }).catch(function () { toast('Could not reach your PC.'); }).finally(function () { btn.disabled = false; });
+  });
+
   // Alerts while this page is closed. The PC encrypts them for this browser; the push service in between cannot read them.
   var alertsOn = false;
   function alertsWorker() {
@@ -2427,6 +2465,7 @@
     $('quiet-box').hidden = !alertsOn;
   }
   function loadAlerts() {
+    if (app) return api('/api/alerts').then(function (r) { showAppAlerts(); if (r.ok) showQuiet(r.data.quiet || null); }).catch(showAppAlerts);
     return alertsWorker().then(function (reg) {
       return Promise.all([api('/api/alerts'), reg.pushManager.getSubscription()]);
     }).then(function (r) {
@@ -2472,6 +2511,10 @@
   }
   $('alerts-btn').addEventListener('click', function () {
     var btn = $('alerts-btn');
+    if (app) {
+      if (alertsOn) api('/api/alerts', { method: 'POST', json: { on: false } }).catch(function () { /* the app stops asking by itself */ });
+      app.setAlerts(!alertsOn); setTimeout(showAppAlerts, 300); return;
+    }
     btn.disabled = true;
     setText('alerts-text', alertsOn ? 'Turning alerts off…' : 'Turning alerts on. This can take up to half a minute.');
     var work = alertsOn
