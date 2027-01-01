@@ -791,6 +791,15 @@ export class CoreClient {
     return this.request('/v1/notifications');
   }
 
+  // --- The phone's app (the host passes the chat's questions on and brings the answers back) ---
+  async reportPhones(phones: Array<{ id: string; name: string; can: string[] }>): Promise<void> { await this.requestAsHost('/v1/phone/here', { method: 'POST', body: { phones } }); }
+  async takePhoneAsks(waitMs: number): Promise<Array<{ id: string; phone: string; what: string; args: Record<string, unknown> }>> {
+    return (await this.requestAsHost<{ asks: Array<{ id: string; phone: string; what: string; args: Record<string, unknown> }> }>('/v1/phone/asks', { method: 'POST', body: { waitMs } })).asks;
+  }
+  async answerPhoneAsk(answer: { id: string; phone: string; ok: boolean; result?: unknown; error?: string }): Promise<boolean> {
+    return (await this.requestAsHost<{ taken: boolean }>('/v1/phone/answer', { method: 'POST', body: answer })).taken;
+  }
+
   async registerNotificationChannel(input: { channel: string; supported: boolean; detail: string }): Promise<Record<string, unknown>> {
     return this.request('/v1/notifications/channel', { method: 'POST', body: input });
   }

@@ -164,7 +164,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
   household: {
     short: 'bills, warranties, renewals, PC organizing',
     purpose: 'household routines, bills, warranties, renewals, organizing the PC',
-    pattern: /\b(?:routines?|bills?|obligations?|warrant(?:y|ies)|renewals?|household|organi[sz]e|jugaad|shopping|grocer(?:y|ies)|pantry|contracts?|budgets?|einkaufs?\w*|vorrat\w*|vertr(?:ag|äge)\w*|haushalt\w*)\b/i,
+    pattern: /\b(?:routines?|bills?|obligations?|warrant(?:y|ies)|renewals?|household|organi[sz]e|jugaad|shopping|receipts?|invoices?|rechnung\w*|quittung\w*|kassenbon\w*|grocer(?:y|ies)|pantry|contracts?|budgets?|einkaufs?\w*|vorrat\w*|vertr(?:ag|äge)\w*|haushalt\w*)\b/i,
   },
   wish: {
     short: 'wishes: earn money for a goal',
@@ -199,9 +199,9 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\bprint\w*\b/i,
   },
   phone: {
-    short: 'send a file to the paired phone',
-    purpose: 'put a file on the paired phone',
-    pattern: /\b(?:phone|mobile|smartphone|android|iphone)\b/i,
+    short: 'the phone: notifications, apps, files',
+    purpose: "the person's phone: read its notifications, look at and use the apps they allowed, put a file on it",
+    pattern: /\b(?:phone|mobile|smartphone|android|iphone|notifications?|benachrichtigung\w*|(?:mein|dem|am|vom|aufs)\w*\s+handy|handys?\s+app)\b/i,
   },
   skills: {
     short: 'find, read or write procedures',
@@ -350,7 +350,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   web_research: 'web', agent_reach: 'web',
   run_checks: 'coding', finish_check: 'coding', command_status: 'coding', command_stop: 'coding', command_input: 'coding', delegate_to_opencode: 'coding', delegate_to_coding_agent: 'coding',
   list_printers: 'printing', print_test_page: 'printing',
-  send_to_phone: 'phone',
+  send_to_phone: 'phone', phone_notifications: 'phone', phone_look: 'phone', phone_act: 'phone', phone_send: 'phone', phone_reply: 'phone',
   delegate_to_agent: 'agents',
   find_skill: 'skills', read_skill: 'skills', propose_skill: 'skills', assess_skill_candidate: 'skills',
   provider_readiness: 'providers',

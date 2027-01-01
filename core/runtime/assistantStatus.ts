@@ -85,6 +85,8 @@ const ABOUT_A_TEXT = /\b(?:write|draft|compose|word|phrase|say|reply|respond|ans
 const MAIL_WORK = /\b(?:organi[sz]\w*|label\w*|sort(?:ed|ing)?|clean(?:ed|ing|-?up)?|batch(?:es)?|process\w*|archiv\w*|handled|moved|task|job|queue|plan|how\s+far|progress|done\s+yet)\b|\bstatus\b(?!\s+update)/i;
 /** A device or program that has notifications of its own. */
 const OTHER_PRODUCT = /\b(?:windows|android|iphone|ios|ipad|mac(?:os)?|outlook|teams|slack|whatsapp|telegram|discord|chrome|edge|firefox|youtube|facebook|instagram|linux)\b/i;
+/** What stands in the phone's own list ("any new notifications on my phone?"), not how Pandesh notifies. */
+const ON_THE_PHONE = /(?<!\p{L})(?:on|from|at|auf|am|vom|in)\s+(?:my|the|mein\w*|dem|der)?\s*(?:phone|mobile|handy|smartphone|cell ?phone)(?!\p{L})|(?<!\p{L})(?:phone|handy)(?:'s|s)?[\s-]+(?:notif|benachricht)/iu;
 const ABOUT_PANDESH = /\bpandesh\b|\byour\b|\b(?:do|did|will|would|have|are)(?:n'?t|\s+not)?\s+you\b/i;
 
 /** Which status topics a short request is asking about; null when it is not one of these questions. */
@@ -113,7 +115,7 @@ function classifyStatusWords(t: string, hasRecentGmailWork: boolean): StatusTopi
 function statusTopicsIn(t: string, hasRecentGmailWork: boolean): StatusTopic[] | null {
   const topics: StatusTopic[] = [];
   const asksQuestion = /\?|\b(?:how|why|what|which|show|list|tell|explain|configur\w*|status|enabled|working|didn.?t|did not|never)\b/i.test(t);
-  if (/\bnotif\w*\b/i.test(t) && asksQuestion && !/\b(?:send|create|write|draft)\b/i.test(t) && !(OTHER_PRODUCT.test(t) && !ABOUT_PANDESH.test(t))) topics.push('notifications');
+  if (/\bnotif\w*\b/i.test(t) && asksQuestion && !/\b(?:send|create|write|draft)\b/i.test(t) && !((OTHER_PRODUCT.test(t) || ON_THE_PHONE.test(t)) && !ABOUT_PANDESH.test(t))) topics.push('notifications');
   if (/\b(?:reminders?)\b/i.test(t) && /\b(?:show|list|what|which|any|my|open|upcoming|pending)\b/i.test(t) && !/\bremind me\b/i.test(t) && !REMINDER_CHANGE.test(t) && !REMINDER_DETAIL.test(t) && !/\breminders?\s+(?:apps?|tools?|programs?|software|systems?|e-?mails?|letters?|texts?)\b/i.test(t)) topics.push('reminders');
   // "What tasks do I have / my pending tasks / due this week" are the user's own to-dos (Projects, list_tasks), not
   // Pandesh's background work; only questions about what Pandesh is running go to the recorded background state.

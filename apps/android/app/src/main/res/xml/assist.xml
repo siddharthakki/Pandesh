@@ -1,0 +1,1 @@
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android" android:recognitionService="app.pandesh.phone.Assist$NoRecogniser" android:sessionService="app.pandesh.phone.Assist$Sessions" android:supportsAssist="true" android:supportsLaunchVoiceAssistFromKeyguard="false" />

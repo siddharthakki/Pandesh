@@ -114,6 +114,7 @@ import { hasConnectorPermission, setConnectorPermission } from './domain/connect
 import { createCapabilityInventoryAdapter } from './runtime/capabilityInventory';
 import { createPcOrganizerAdapter } from './runtime/pcOrganizer';
 import { createHouseholdCapabilityAdapter } from './runtime/householdCapability';
+import { createPhoneCapabilityAdapter } from './runtime/phone/phoneCapability';
 import { createMediaProductionAdapter } from './runtime/mediaProduction';
 import { createBlenderCapabilityAdapter } from './runtime/blenderCapability';
 import { createWindowsControlsCapabilityAdapter } from './runtime/windowsControls';
@@ -450,6 +451,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
       scheduledRoutines: () => listHouseholdRoutines(db, 0).filter((r) => r.enabled).length,
     }))
     .register(createPcOrganizerAdapter({ db }))
+    .register(createPhoneCapabilityAdapter())
     .register(createHouseholdCapabilityAdapter({ db, dataDir, connectorRegistry: connectors }))
     .register(createDocumentToolsAdapter({ downloadsDir: path.join(dataDir, 'downloads'), dataDir }))
     .register(createRevenueCapabilityAdapter({ dataDir }))

@@ -6,6 +6,8 @@
         android:background="@drawable/widget_button" android:contentDescription="@string/go_talk" android:src="@drawable/talk" />
     <ImageButton android:id="@+id/photo" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="8dp" android:layout_weight="1"
         android:background="@drawable/widget_button" android:contentDescription="@string/go_photo" android:src="@drawable/photo" />
+    <ImageButton android:id="@+id/bill" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="8dp" android:layout_weight="1"
+        android:background="@drawable/widget_button" android:contentDescription="@string/go_bill" android:src="@drawable/bill" />
     <ImageButton android:id="@+id/type" android:layout_width="0dp" android:layout_height="match_parent" android:layout_marginStart="8dp" android:layout_weight="1"
         android:background="@drawable/widget_button" android:contentDescription="@string/go_type" android:src="@drawable/type" />
 </LinearLayout>

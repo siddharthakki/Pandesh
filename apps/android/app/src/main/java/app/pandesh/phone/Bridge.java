@@ -19,13 +19,14 @@ import org.json.JSONObject;
 
 /** What the PC's page may ask the app for. Only that page ever runs in the app's window (MainActivity sends every other address to the browser). */
 final class Bridge {
-    static final int VERSION = 2;
+    static final int VERSION = 3;
     private static final int MOST_FILES = 10;
     private static final int MOST_BYTES = 20 * 1024 * 1024;
 
     private final MainActivity app;
     private final Store store;
     private String text, way;
+    private boolean send;
     private List<Uri> files = new ArrayList<>();
 
     Bridge(MainActivity app, Store store) { this.app = app; this.store = store; }
@@ -34,7 +35,7 @@ final class Bridge {
     synchronized void share(Intent in) {
         CharSequence said = in.getCharSequenceExtra(Intent.EXTRA_TEXT), subject = in.getCharSequenceExtra(Intent.EXTRA_SUBJECT);
         text = said == null ? null : subject == null || said.toString().contains(subject) ? said.toString() : subject + "\n" + said;
-        files = new ArrayList<>();
+        files = new ArrayList<>(); send = false;
         if (Intent.ACTION_SEND_MULTIPLE.equals(in.getAction())) {
             List<Uri> many = Build.VERSION.SDK_INT >= 33 ? in.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri.class) : in.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
             if (many != null) for (Uri u : many) add(u);
@@ -53,8 +54,11 @@ final class Bridge {
     /** "widget" on the home screen or "tile" in the quick settings; Android asks the person itself. */
     @JavascriptInterface public void add(String what) { app.runOnUiThread(() -> app.add(what)); }
 
-    /** The picture the camera just took, the same way as one that another app shares. */
-    synchronized void photo() { text = null; files = new ArrayList<>(); files.add(Photos.uri(app)); }
+    /** A question from the assistant's panel: the person sent it there already, so the page sends it on. */
+    synchronized void ask(Assist.Question q) { text = q.text; send = true; files = new ArrayList<>(); if (q.picture) files.add(Photos.uri(app)); }
+
+    /** The picture the camera just took, the same way as one that another app shares. With words it was taken for one purpose and goes at once. */
+    synchronized void photo(String words) { text = words; send = words != null; files = new ArrayList<>(); files.add(Photos.uri(app)); }
 
     @JavascriptInterface public int version() { return VERSION; }
     /** The Pandesh build this app came with. */
@@ -69,7 +73,7 @@ final class Bridge {
         try {
             JSONArray list = new JSONArray();
             for (Uri u : files) list.put(new JSONObject().put("name", name(u)).put("type", String.valueOf(app.getContentResolver().getType(u))));
-            return new JSONObject().put("text", text == null ? "" : text).put("files", list).toString();
+            return new JSONObject().put("text", text == null ? "" : text).put("files", list).put("send", send).toString();
         } catch (JSONException e) { return ""; }
     }
 
@@ -84,7 +88,7 @@ final class Bridge {
         } catch (Exception e) { return ""; }
     }
 
-    @JavascriptInterface public synchronized void sharedTaken() { text = null; files = new ArrayList<>(); }
+    @JavascriptInterface public synchronized void sharedTaken() { text = null; send = false; files = new ArrayList<>(); }
 
     @JavascriptInterface public boolean alertsOn() { return store.alerts(); }
     @JavascriptInterface public void setAlerts(boolean on) { app.runOnUiThread(() -> app.wantAlerts(on)); }

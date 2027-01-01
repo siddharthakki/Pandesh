@@ -104,7 +104,7 @@ describe('a list', () => {
     fs.writeFileSync(at('go'), ''); r.start(g.m.id); const m = await g.end(r);
     expect(g.ran.filter((t) => t === 'letter 1')).toHaveLength(1); expect(g.ran).not.toContain('letter 2'); expect(m.list?.redone).toMatchObject({ [m.steps[0].id]: { times: 1 } });
     expect(g.facts.join('\n')).toMatch(/THIS ITEM WAS DONE BEFORE[\s\S]*1\.txt \(changed\)/);
-  });
+  }, 40_000); // it waits out a mission that went off in the middle: 15 s here
   it('has the right sum when a letter changes after its item, and stops doing it again when somebody never stops editing', async () => {
     const once = garden((t, run) => { if (t === 'sum' && run === 1) put('2.txt', '25', -500); }); let r = once.make(); r.start(once.m.id); await once.end(r);
     expect([once.ran, fs.readFileSync(at('sum.out'), 'utf8')]).toEqual([['letter 1', 'letter 2', 'letter 3', 'sum', 'letter 2', 'sum'], '65']);

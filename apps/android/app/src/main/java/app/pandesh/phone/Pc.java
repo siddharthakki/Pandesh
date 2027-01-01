@@ -18,10 +18,11 @@ final class Pc {
     final JSONObject said;
     private Pc(int status, JSONObject said) { this.status = status; this.said = said; }
 
-    static Pc get(Store store, String path, int seconds) throws IOException { return call(store, path, null, seconds); }
-    static Pc post(Store store, String path, JSONObject body) throws IOException { return call(store, path, body, 60); }
+    static Pc get(Store store, String path, int seconds) throws IOException { return call(store, path, null, null, seconds); }
+    static Pc post(Store store, String path, JSONObject body) throws IOException { return post(store, path, body.toString().getBytes(StandardCharsets.UTF_8), "application/json"); }
+    static Pc post(Store store, String path, byte[] body, String type) throws IOException { return call(store, path, body, type, 60); }
 
-    private static Pc call(Store store, String path, JSONObject body, int seconds) throws IOException {
+    private static Pc call(Store store, String path, byte[] body, String type, int seconds) throws IOException {
         String origin = store.origin();
         if (origin == null) throw new IOException("no PC");
         String cookie = CookieManager.getInstance().getCookie(origin + "/");
@@ -35,12 +36,11 @@ final class Pc {
             c.setRequestProperty("Cookie", cookie);
             c.setRequestProperty("User-Agent", "PandeshApp/" + Bridge.VERSION + " (Android " + Build.VERSION.RELEASE + ")");
             if (body != null) {
-                byte[] out = body.toString().getBytes(StandardCharsets.UTF_8);
                 c.setRequestMethod("POST");
                 c.setDoOutput(true);
-                c.setRequestProperty("Content-Type", "application/json");
-                c.setFixedLengthStreamingMode(out.length);
-                try (OutputStream o = c.getOutputStream()) { o.write(out); }
+                c.setRequestProperty("Content-Type", type);
+                c.setFixedLengthStreamingMode(body.length);
+                try (OutputStream o = c.getOutputStream()) { o.write(body); }
             }
             int status = c.getResponseCode();
             InputStream in = status < 400 ? c.getInputStream() : c.getErrorStream();

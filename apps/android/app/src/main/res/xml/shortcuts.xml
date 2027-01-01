@@ -5,6 +5,9 @@
     <shortcut android:shortcutId="photo" android:enabled="true" android:icon="@drawable/photo" android:shortcutShortLabel="@string/go_photo" android:shortcutLongLabel="@string/go_photo">
         <intent android:action="app.pandesh.phone.GO" android:data="pandesh-go://photo" android:targetPackage="app.pandesh.phone" android:targetClass="app.pandesh.phone.MainActivity" />
     </shortcut>
+    <shortcut android:shortcutId="bill" android:enabled="true" android:icon="@drawable/bill" android:shortcutShortLabel="@string/go_bill" android:shortcutLongLabel="@string/go_bill">
+        <intent android:action="app.pandesh.phone.GO" android:data="pandesh-go://bill" android:targetPackage="app.pandesh.phone" android:targetClass="app.pandesh.phone.MainActivity" />
+    </shortcut>
     <shortcut android:shortcutId="type" android:enabled="true" android:icon="@drawable/type" android:shortcutShortLabel="@string/go_type" android:shortcutLongLabel="@string/go_type">
         <intent android:action="app.pandesh.phone.GO" android:data="pandesh-go://type" android:targetPackage="app.pandesh.phone" android:targetClass="app.pandesh.phone.MainActivity" />
     </shortcut>

@@ -2,6 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { finalPath } from '../attachments/storage';
+import { createPendingAttachment, finalizeAttachment, linkAttachmentsToMessage } from '../domain/attachments';
+import { appendMessage, createConversation } from '../domain/conversations';
 import { openCoreDatabase } from '../db/openCore';
 import type { CoreDatabase } from '../db/connection';
 import { CompanionServerController, writeCompanionSettings } from '../api/companionServer';
@@ -10,6 +13,7 @@ import { forgetPhoneRecords, listPhoneRecords, phoneRecordFields, renderPhoneRec
 import { checkToolCallAgainstMutationPolicy } from '../domain/mutationPolicy';
 import { attachDevice, createHousehold, detachDevice, householdOfDevice } from '../runtime/jugaad/households';
 import { createHouseholdCapabilityAdapter } from '../runtime/householdCapability';
+import { closeHouseholdIndexes } from '../runtime/jugaad/documentIndex';
 import { Phone, freePort, protector } from './helpers/jugaadPhone';
 
 const LIST = [{ id: '1', name: 'Oat milk', quantity: '2 packs' }, { id: '2', name: 'Bread' }];
@@ -22,10 +26,10 @@ describe('what JUGAAD shares with Pandesh, over the real line to the phone', () 
     controller = new CompanionServerController(db, dir, () => undefined, protector()); await controller.apply();
     home = createHousehold(dir, 'Test home').id;
   });
-  afterEach(async () => { await controller.close(); db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
+  afterEach(async () => { await controller.close(); closeHouseholdIndexes(); db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const phone = async (id: string, household: string | null = home) => { const p = new Phone(port, dir, id); await p.pair(); if (household) attachDevice(dir, id, household); else detachDevice(dir, id); return p; };
-  const tool = async (name: string, args: Record<string, unknown> = {}) => {
-    const r = await createHouseholdCapabilityAdapter({ db, dataDir: dir }).run({ id: 't1', name, arguments: args } as never, { correlationId: 'c1' } as never);
+  const tool = async (name: string, args: Record<string, unknown> = {}, chat = 'c1') => {
+    const r = await createHouseholdCapabilityAdapter({ db, dataDir: dir }).run({ id: 't1', name, arguments: args } as never, { correlationId: chat } as never);
     return JSON.stringify(r);
   };
 
@@ -140,5 +144,37 @@ describe('what JUGAAD shares with Pandesh, over the real line to the phone', () 
     expect([risk('jugaad_records'), risk('jugaad_add'), risk('jugaad_send')]).toEqual(['read_only', 'read_only', 'consequential']);
     const may = (name: string) => checkToolCallAgainstMutationPolicy('denied', { name, arguments: {} }, risk as never).allowed;
     expect([may('jugaad_records'), may('jugaad_add')]).toEqual([true, false]);
+  });
+
+  const attach = (chat: string, name: string, text: string) => {
+    const a = createPendingAttachment(db, { conversationId: chat, originalName: name, declaredMimeType: 'text/plain', kind: 'document', byteSize: text.length, actor: 'test' });
+    const file = finalPath(dir, chat, a.id); fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text);
+    finalizeAttachment(db, a.id, { detectedMimeType: 'text/plain', sha256: 'x', byteSize: text.length, storageRelativePath: path.basename(file), actor: 'test' });
+    linkAttachmentsToMessage(db, appendMessage(db, chat, { role: 'user', content: 'Keep this bill', actor: 'test' }).id, chat, [a.id]);
+  };
+  const papers = () => (db.get("SELECT COUNT(*) AS n FROM companion_records WHERE kind = 'document'") as { n: number }).n;
+  const inbox = () => fs.readdirSync(path.join(dir), { recursive: true }).filter((f) => /[\\/]inbox[\\/]./.test(String(f)));
+
+  it('a bill from the chat is kept once, and the day to pay by becomes one task', async () => {
+    await phone('phone-bill-1');
+    const chat = createConversation(db, { mode: 'baat_kar', actor: 'test' }).id;
+    attach(chat, 'power bill.txt', 'Example Power\nInvoice\nDate 2027-02-01\nTotal 41,50 EUR\n');
+    const first = await tool('jugaad_keep_paper', { name: 'Example Power, January', shop: 'Example Power', total: 41.5, payBy: '2027-03-01' }, chat);
+    expect(first).toContain('Example Power January.txt'); expect(first).toContain('Pay Example Power, 41.50 EUR'); expect(first).toContain('jugaad_paper_kept');
+    const kept = papers(); const left = inbox().length;
+    for (let i = 0; i < 5; i += 1) expect(await tool('jugaad_keep_paper', { shop: 'Example Power', total: 41.5, payBy: '2027-03-01' }, chat)).toContain('already among');
+    expect([papers(), inbox().length]).toEqual([kept, left]);
+    expect(db.all("SELECT recordId FROM companion_records WHERE kind = 'new_item'")).toHaveLength(1);
+  });
+
+  it('keeps nothing without an attachment, with a wrong name, a wrong day, or from another chat', async () => {
+    await phone('phone-bill-2');
+    const chat = createConversation(db, { mode: 'baat_kar', actor: 'test' }).id; const other = createConversation(db, { mode: 'baat_kar', actor: 'test' }).id;
+    expect(await tool('jugaad_keep_paper', {}, chat)).toContain('nothing was kept');
+    attach(chat, 'water.txt', 'Example Water, total 12,00 EUR');
+    expect(await tool('jugaad_keep_paper', { file: 'gas' }, chat)).toContain('water.txt');
+    expect(await tool('jugaad_keep_paper', { payBy: 'soon' }, chat)).toContain('payBy must be a day');
+    expect(await tool('jugaad_keep_paper', {}, other)).toContain('nothing was kept');
+    expect([papers(), inbox().length]).toEqual([0, 0]);
   });
 });

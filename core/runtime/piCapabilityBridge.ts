@@ -135,6 +135,7 @@ export function selectCapabilitiesForIntent(requestText?: string): readonly stri
 
   // Windows controls: volume, brightness, media keys, playing music or a video (core/runtime/windowsControls.ts).
   if (groupsForText(text).has('controls')) caps.add('windows-controls');
+  if (groupsForText(text).has('phone')) caps.add('phone');
 
   // Media production: narrated videos, slideshows, checking a media file (core/runtime/mediaProduction.ts).
   if (/\b(?:videos?|narrat\w*|voice-?overs?|subtitles?|thumbnails?|youtube|shorts?|reels?|clips?|mp4|media_\w+|faceless|bedtime stor(?:y|ies)|audio file|soundtrack)\b/i.test(text)) {
@@ -271,7 +272,7 @@ export interface BuildPiCapabilityBridgeOptions {
 }
 
 /** Chat capabilities the intent selection can add beyond the bounded set. */
-export const CHAT_EXPANDABLE_CAPABILITY_IDS = [...CHAT_CAPABILITY_IDS, 'plugins', 'system-management', 'port-management', 'computer-use', 'operator', 'pc-organizer', 'revenue', 'workshop', 'media-production', 'bots', 'windows-controls', 'blender'] as const;
+export const CHAT_EXPANDABLE_CAPABILITY_IDS = [...CHAT_CAPABILITY_IDS, 'plugins', 'system-management', 'port-management', 'computer-use', 'operator', 'pc-organizer', 'revenue', 'workshop', 'media-production', 'bots', 'windows-controls', 'blender', 'phone'] as const;
 
 /**
  * Builds the bridge, or returns undefined when this build's registry owns none

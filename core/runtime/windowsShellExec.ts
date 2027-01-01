@@ -82,6 +82,7 @@ export function runPowerShellScript(
       killPromise = (async () => {
         if (!child.pid) return;
         termination = await terminateProcessTree(child.pid, {
+          rootStartedMs: spawnedAtMs,
           killTree: async (pid: number) => {
             try { spawnSyncFn('taskkill', ['/pid', String(pid), '/t', '/f'], { windowsHide: true }); } catch { /* verified by the caller */ }
           },

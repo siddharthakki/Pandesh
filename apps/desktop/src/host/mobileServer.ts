@@ -24,6 +24,8 @@ import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
 import { PhonePlanTracker, phoneEvent, phoneState, type PhoneState } from './mobileState';
 import { PhoneAlerts } from './phoneAlerts';
+import { PhoneHands } from './phoneHands';
+import { calledPandesh, WAKE_MOST_BYTES } from './phoneWake';
 import { appLive, LIVE_SOON_MS, LIVE_STEP_MS, liveUrgent, type AppLive } from './phoneLive';
 import { isCredentialFilePath } from '../../../../core/platform/credentialStore';
 
@@ -214,6 +216,9 @@ export class MobileServer {
   private readonly limiter: PairAttemptLimiter;
   private readonly assets: MobileAssets;
   private readonly assetsDir: string;
+  private wakeBusy = false;
+  /** What the chat wants from the app on a phone. */
+  private readonly hands: PhoneHands;
   private readonly streams = new Map<http.ServerResponse, { deviceId: string; ping: NodeJS.Timeout }>();
   private readonly activeSockets: Set<import('node:net').Socket> = new Set();
   private readonly options: MobileServerOptions;
@@ -251,6 +256,10 @@ export class MobileServer {
     this.alerts = new PhoneAlerts(PhoneAlerts.fileIn(options.dataDir), { fetchFn: options.pushFetch, now: this.now, log: (m) => this.log(m) });
     this.limiter = new PairAttemptLimiter(options.pairLimits ?? DEFAULT_PAIR_LIMITS, this.now);
     this.assetsDir = options.assetsDir ?? defaultMobileAssetsDir();
+    this.hands = new PhoneHands({
+      report: async (p) => { await this.session.reportPhones?.(p); }, take: (ms) => this.session.takePhoneAsks(ms), answer: (a) => this.session.answerPhoneAsk(a),
+      wake: () => this.alerts.endWaiting(), now: this.now, log: (m) => this.log(m),
+    });
     this.assets = new MobileAssets(this.assetsDir);
     // Only the count, so the drop can be confirmed after an upgrade; never a token or a code.
     const dropped = this.pairing.droppedOldLogins;
@@ -441,7 +450,7 @@ export class MobileServer {
   public forgetDevice(id: string): number {
     const removed = this.pairing.forget(id);
     if (removed.length) {
-      this.alerts.turnOff(removed);
+      this.alerts.turnOff(removed); this.hands.gone(removed);
       for (const [res, s] of this.streams) if (removed.includes(s.deviceId)) this.endStream(res);
       this.log(`[MOBILE] forgot ${removed.length} paired phone(s)`);
     }
@@ -514,7 +523,7 @@ export class MobileServer {
   }
 
   public stop(): void {
-    this.alerts.endWaiting();
+    this.hands.stop(); this.alerts.endWaiting();
     if (this.unsubscribeSession) {
       this.unsubscribeSession();
       this.unsubscribeSession = null;
@@ -1030,11 +1039,20 @@ export class MobileServer {
       // An app that names what it shows of the running job (live=, empty at first) gets that too; something new there is answered without waiting.
       const shows = parsedUrl.searchParams.get('live'); const before = shows === null ? null : this.liveNow();
       if (before) this.live = before;
-      const wait = before && before.mark !== shows ? 0 : whole('wait', APP_WAIT_S) * 1000;
+      this.hands.here(device.id, device.name, (parsedUrl.searchParams.get('can') ?? '').split(','));
+      const wait = (before && before.mark !== shows) || this.hands.waits(device.id) ? 0 : whole('wait', APP_WAIT_S) * 1000;
       const said = await this.alerts.appAlerts(device.id, whole('after', Number.MAX_SAFE_INTEGER), wait, gone.signal);
       if (gone.signal.aborted) return;
       const live = shows === null ? null : this.liveNow(); if (live) this.live = live;
-      this.json(res, 200, { ok: true, ...said, ...(live ? { live } : {}) });
+      const asks = this.hands.forPhone(device.id);
+      this.json(res, 200, { ok: true, ...said, ...(live ? { live } : {}), ...(asks.length ? { asks } : {}) });
+      return;
+    }
+    // The app did what the chat asked of this phone, or says why not.
+    if (pathname === '/api/app/answer' && req.method === 'POST') {
+      const b = await this.readJson(req);
+      const taken = await this.hands.answer(device.id, { id: String(b.id ?? ''), ok: b.ok === true, result: b.result, error: typeof b.error === 'string' ? b.error.slice(0, 400) : undefined });
+      this.json(res, 200, { ok: true, taken });
       return;
     }
     // The app itself, for the phone that is connected already: this build's, from this PC and nowhere else.
@@ -1497,6 +1515,19 @@ export class MobileServer {
       } catch (err) {
         this.json(res, 500, { error: err instanceof Error ? err.message : String(err) });
       }
+      return;
+    }
+
+    // Somebody spoke near the phone: were they calling Pandesh? Only yes or no goes back, and nothing of it is kept.
+    if (pathname === '/api/voice/wake' && req.method === 'POST') {
+      if (!hasContentType(req, 'audio/wav')) { this.json(res, 415, { error: 'Send the recording as WAV audio.' }); return; }
+      const audio = await this.readBody(req, WAKE_MOST_BYTES);
+      if (audio.length < 44 || audio.toString('ascii', 0, 4) !== 'RIFF') { this.json(res, 400, { error: 'That recording is not WAV audio.' }); return; }
+      // One at a time: a room full of voices must not keep the PC busy.
+      if (this.wakeBusy) { this.json(res, 200, { ok: true, heard: false }); return; }
+      this.wakeBusy = true;
+      try { this.json(res, 200, { ok: true, heard: calledPandesh(String((await this.session.transcribeUtteranceWavBase64(audio.toString('base64'))).transcript ?? '')) }); }
+      catch { this.json(res, 200, { ok: true, heard: false }); } finally { this.wakeBusy = false; }
       return;
     }
 

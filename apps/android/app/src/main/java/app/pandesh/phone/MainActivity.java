@@ -52,6 +52,9 @@ import android.widget.Toast;
 public final class MainActivity extends Activity {
     private static final int ASK_MIC = 1, ASK_NOTES = 2, PICK_FILE = 3, TAKE_PHOTO = 4;
 
+    /** The page may be listening now, so Wake leaves it the microphone. */
+    static volatile boolean front;
+
     private FrameLayout root;
     private WebView web;
     private View cover;
@@ -59,10 +62,13 @@ public final class MainActivity extends Activity {
     private Bridge bridge;
     private PermissionRequest micFor;
     private ValueCallback<Uri[]> filesFor;
-    private boolean failed;
+    private boolean failed, bill;
+
+    @Override protected void onSaveInstanceState(Bundle out) { super.onSaveInstanceState(out); out.putBoolean("bill", bill); }
 
     @Override protected void onCreate(Bundle saved) {
         super.onCreate(saved);
+        bill = saved != null && saved.getBoolean("bill"); // the camera may have pushed this window out of memory
         store = new Store(this);
         bridge = new Bridge(this, store);
         root = new FrameLayout(this);
@@ -102,7 +108,9 @@ public final class MainActivity extends Activity {
     /** One of the quick buttons. The page does the talking and typing; the camera is the phone's own. */
     private void go(String way) {
         if (store.origin() == null) return;
-        if (!way.equals("photo")) { bridge.go(way); web.evaluateJavascript("window.dispatchEvent(new Event('pandesh-go'))", null); return; }
+        if (way.equals("ask")) { Assist.Question q = Assist.take(); if (q != null) { bridge.ask(q); tellPage(); } return; }
+        bill = way.equals("bill");
+        if (!way.equals("photo") && !bill) { bridge.go(way); web.evaluateJavascript("window.dispatchEvent(new Event('pandesh-go'))", null); return; }
         Photos.file(this).delete();
         try {
             startActivityForResult(new Intent(MediaStore.ACTION_IMAGE_CAPTURE).putExtra(MediaStore.EXTRA_OUTPUT, Photos.uri(this))
@@ -110,6 +118,7 @@ public final class MainActivity extends Activity {
         } catch (ActivityNotFoundException e) { Toast.makeText(this, R.string.no_app, Toast.LENGTH_SHORT).show(); }
     }
     void add(String what) {
+        if (what.equals("abilities")) { startActivity(new Intent(this, Abilities.class)); return; }
         boolean asked = false;
         if (what.equals("widget")) { AppWidgetManager m = getSystemService(AppWidgetManager.class); asked = m.isRequestPinAppWidgetSupported() && m.requestPinAppWidget(new ComponentName(this, Quick.class), null, null); }
         if (what.equals("tile") && Build.VERSION.SDK_INT >= 33) {
@@ -231,7 +240,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int what, int result, Intent data) {
         // Some cameras answer "cancelled" although they wrote the picture, so the file decides.
-        if (what == TAKE_PHOTO) { if (Photos.file(this).length() > 0) { bridge.photo(); tellPage(); } return; }
+        if (what == TAKE_PHOTO) { if (Photos.file(this).length() > 0) { bridge.photo(bill ? getString(R.string.bill_words) : null); tellPage(); } return; }
         if (what != PICK_FILE || filesFor == null) return;
         Uri[] picked = null;
         if (result == RESULT_OK && data != null) {
@@ -246,6 +255,8 @@ public final class MainActivity extends Activity {
     @SuppressWarnings("deprecation") // the newer way needs a library; the system still calls this one
     @Override public void onBackPressed() { if (cover == null && web.canGoBack()) web.goBack(); else super.onBackPressed(); }
 
+    @Override protected void onStart() { super.onStart(); front = true; Wake.start(this); }
+    @Override protected void onStop() { front = false; super.onStop(); }
     @Override protected void onResume() { super.onResume(); web.onResume(); if (failed && store.origin() != null) web.loadUrl(store.origin() + "/"); }
     @Override protected void onPause() { CookieManager.getInstance().flush(); super.onPause(); }
     @Override protected void onDestroy() { root.removeView(web); web.destroy(); super.onDestroy(); }

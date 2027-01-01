@@ -61,6 +61,8 @@ export interface ProcessTreeSnapshot {
   /** Every descendant of the root, excluding the root itself. */
   descendants: number[];
   capturedAtMs: number;
+  /** When each process of this moment was created, where the OS says so: a number alone may soon belong to another program. */
+  created: ReadonlyMap<number, number>;
 }
 
 /** The outcome of one termination attempt, always verified. */
@@ -89,7 +91,12 @@ export interface ProcessTreeDeps {
   isAlive?: (pid: number) => boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** When the caller started the root. Without it, nothing older than this Pandesh itself counts as the root's. */
+  rootStartedMs?: number;
 }
+
+/** What this process starts is younger than it is. Two seconds for clocks that differ a little. */
+const ownStartMs = (): number => Date.now() - process.uptime() * 1000 - 2_000;
 
 const DEFAULT_KILL_TIMEOUT_MS = 5_000;
 const DEFAULT_VERIFY_TIMEOUT_MS = 3_000;
@@ -226,8 +233,14 @@ function defaultSleep(ms: number): Promise<void> {
 /* Tree discovery                                                       */
 /* ------------------------------------------------------------------ */
 
-/** The descendants of `rootPid` in the given process table, breadth first. */
-export function descendantsOf(rootPid: number, processes: readonly ProcessEntry[]): number[] {
+/**
+ * The descendants of `rootPid` in the given process table, breadth first. A program keeps the number of the one that started it, also when that one is
+ * long gone and Windows gives its number to somebody else. So a "child" that is older than its parent is a stranger: without this check, stopping a
+ * command could end a program of the person, and on 1 January 2027 most likely ended the installed Pandesh during a big test run.
+ */
+export function descendantsOf(rootPid: number, processes: readonly ProcessEntry[], rootStartedMs?: number): number[] {
+  const created = new Map(processes.map((p) => [p.pid, p.createdMs] as const));
+  const since = (pid: number): number => (pid === rootPid ? (rootStartedMs !== undefined ? rootStartedMs - 2_000 : created.get(pid) ?? ownStartMs()) : created.get(pid) ?? 0);
   const children = new Map<number, number[]>();
   for (const entry of processes) {
     if (entry.parentPid <= 0) continue;
@@ -241,7 +254,7 @@ export function descendantsOf(rootPid: number, processes: readonly ProcessEntry[
   while (queue.length > 0) {
     const current = queue.shift() as number;
     for (const child of children.get(current) ?? []) {
-      if (seen.has(child)) continue;
+      if (seen.has(child) || (created.get(child) ?? Infinity) < since(current)) continue;
       seen.add(child);
       out.push(child);
       queue.push(child);
@@ -258,7 +271,7 @@ export async function captureProcessTree(
   const listProcesses = deps.listProcesses ?? listLiveProcesses;
   const now = deps.now ?? Date.now;
   if (!Number.isInteger(rootPid) || rootPid <= 0) {
-    return { rootPid, descendants: [], capturedAtMs: now() };
+    return { rootPid, descendants: [], capturedAtMs: now(), created: new Map() };
   }
   let processes: ProcessEntry[] = [];
   try {
@@ -266,7 +279,7 @@ export async function captureProcessTree(
   } catch {
     processes = [];
   }
-  return { rootPid, descendants: descendantsOf(rootPid, processes), capturedAtMs: now() };
+  return { rootPid, descendants: descendantsOf(rootPid, processes, deps.rootStartedMs), capturedAtMs: now(), created: new Map(processes.flatMap((p) => (p.createdMs ? [[p.pid, p.createdMs] as const] : []))) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -277,7 +290,7 @@ export interface TerminateProcessTreeOptions extends ProcessTreeDeps {
   /** How long to wait for the tree to die before reporting survivors. */
   verifyTimeoutMs?: number;
   /** PIDs known to belong to this tree even if the OS no longer reports them as descendants. */
-  knownDescendants?: readonly number[];
+  knownDescendants?: readonly (number | { pid: number; createdMs?: number })[];
 }
 
 /**
@@ -308,14 +321,16 @@ export async function terminateProcessTree(
   }
 
   const snapshot = await captureProcessTree(rootPid, options);
-  const owned = new Set<number>([rootPid, ...snapshot.descendants, ...(options.knownDescendants ?? [])]);
+  // Recorded earlier and gone since: its number may be another program's by now. The time it was created tells.
+  const known = (options.knownDescendants ?? []).map((k) => (typeof k === 'number' ? { pid: k, createdMs: undefined } : k))
+    .filter((k) => { const now = snapshot.created.get(k.pid); return k.createdMs === undefined || now === undefined || now === k.createdMs; }).map((k) => k.pid);
+  // The root's own number was given away: it ended, and what carries the number now was started later than the root.
+  const rootNow = snapshot.created.get(rootPid); const rootGone = options.rootStartedMs !== undefined && rootNow !== undefined && rootNow > options.rootStartedMs + 10_000; // a busy PC takes seconds to start a program
+  const owned = new Set<number>([...(rootGone ? [] : [rootPid]), ...snapshot.descendants, ...known]);
   const aliveBefore = [...owned].filter((pid) => isAlive(pid));
 
-  // The root is always signalled: it is the PID of a process this caller
-  // spawned itself, so attempting the kill is safe even when the process has
-  // already exited (a stale PID would only ever be a recycled one, and the
-  // OS reports that as "not found" rather than killing the new owner).
-  try { await killTree(rootPid); } catch { /* verified below */ }
+  // The root is signalled even when it seems to have exited, unless its number is somebody else's now.
+  if (!rootGone) { try { await killTree(rootPid); } catch { /* verified below */ } }
 
   // Any recorded descendant that survived (the root had already exited, so
   // its children were re-parented and the tree primitive could not reach
@@ -399,13 +414,14 @@ export function createProcessTreeTracker(
   const refreshIntervalMs = options.refreshIntervalMs ?? 10_000;
   const initialDelayMs = options.initialDelayMs ?? 1_500;
 
-  let recorded = new Set<number>();
+  const rootStartedMs = options.rootStartedMs ?? Date.now(); // trackers are made right after the start
+  let recorded = new Map<number, number | undefined>();
   let timer: NodeJS.Timeout | undefined;
   let disposed = false;
 
   const refresh = async (): Promise<ProcessTreeSnapshot> => {
-    const snapshot = await captureProcessTree(rootPid, options);
-    for (const pid of snapshot.descendants) recorded.add(pid);
+    const snapshot = await captureProcessTree(rootPid, { ...options, rootStartedMs });
+    for (const pid of snapshot.descendants) recorded.set(pid, snapshot.created.get(pid));
     return snapshot;
   };
 
@@ -436,14 +452,14 @@ export function createProcessTreeTracker(
 
   return {
     rootPid,
-    ownedPids: () => [rootPid, ...recorded],
+    ownedPids: () => [rootPid, ...recorded.keys()],
     refresh,
     async terminate() {
       disposed = true;
       if (timer) { clearTimeout(timer); timer = undefined; }
-      const known = [...recorded];
-      const result = await terminateProcessTree(rootPid, { ...options, knownDescendants: known });
-      recorded = new Set<number>();
+      const known = [...recorded].map(([pid, createdMs]) => ({ pid, ...(createdMs === undefined ? {} : { createdMs }) }));
+      const result = await terminateProcessTree(rootPid, { ...options, rootStartedMs, knownDescendants: known });
+      recorded = new Map();
       return result;
     },
     dispose() {

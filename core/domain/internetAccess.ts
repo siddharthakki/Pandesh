@@ -20,6 +20,8 @@ export const ALWAYS_ONLINE_TOOLS: ReadonlySet<string> = new Set([
   'agent_reach', 'get_route', 'download_file', 'media_download', 'software_update', 'pc_install_utility', 'provider_readiness',
   'drive_search', 'drive_read_file', 'google_tasks_list', 'google_tasks_create', 'google_tasks_complete',
   'github_read_issue', 'github_comment_on_issue', 'jugaad_send',
+  // What is done in an app on the phone goes wherever that app sends it.
+  'phone_act', 'phone_send', 'phone_reply',
   'whatsapp_draft_message', 'whatsapp_list_conversations', 'whatsapp_send_message',
   // They read mail and calendar as part of their work.
   'get_briefing_data', 'household_scan_obligations',

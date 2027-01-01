@@ -33,11 +33,50 @@ Only say yes if this is your own PC.</string>
     <string name="not_sent">Your PC did not answer. Open Pandesh and try again there.</string>
     <string name="go_talk">Talk</string>
     <string name="go_photo">Photo</string>
+    <string name="go_bill">Bill</string>
+    <string name="bill_words">Keep this bill in JUGAAD. If it says by when it must be paid, make a task of it.</string>
     <string name="go_type">Write</string>
     <string name="talk_tile">Talk to Pandesh</string>
     <string name="widget_what">Talk, take a photo or write to Pandesh</string>
     <string name="widget_how">Hold an empty place on your home screen, then Widgets, then Pandesh.</string>
     <string name="tile_how">Open the quick settings, tap the pencil and add \"Talk to Pandesh\".</string>
+    <string name="save">Save</string>
+    <string name="ask">Ask</string>
+    <string name="assist_hint">Ask about this screen</string>
+    <string name="assist_note">Ask about what is on the screen, or talk.</string>
+    <string name="assist_connect">Open Pandesh once and connect it to your PC.</string>
+    <string name="assist_hidden">No picture of this screen: the app hides it, or \"Use screenshot\" is off in the phone\'s assistant settings. You can still ask.</string>
+    <string name="hands_bar">Pandesh is using your phone. Tap to stop</string>
+    <string name="hands_stopping">Stopping…</string>
+    <string name="wake_on">Listening for \"Hey Pandesh\"</string>
+    <string name="wake_heard">You called Pandesh</string>
+    <string name="wake_tap">Tap to talk</string>
+    <string name="can_title">What Pandesh may do on this phone</string>
+    <string name="can_intro">All of it is off until you switch it on. What it sees goes to your own PC and nowhere else.</string>
+    <string name="can_on">On. Change</string>
+    <string name="can_off">Off. Switch on</string>
+    <string name="can_assist">Hold the power button</string>
+    <string name="can_assist_text">Pandesh opens over any app, and you can ask about what is on the screen. Choose Pandesh as the digital assistant app.</string>
+    <string name="can_notes">Read your notifications</string>
+    <string name="can_notes_text">\"What came in on my phone?\" and answering from there after your yes. Only when you ask. Messages with sign-in codes are left out.</string>
+    <string name="can_hands">Use your apps</string>
+    <string name="can_hands_text">Pandesh opens, reads and taps in the apps you pick, when you ask it to. A bar shows it and stops it. Sending, paying, buying and deleting need your yes each time. Password fields are never filled.</string>
+    <string name="can_pick">Pick the apps</string>
+    <plurals name="can_picked">
+        <item quantity="one">%1$d app picked. Change</item>
+        <item quantity="other">%1$d apps picked. Change</item>
+    </plurals>
+    <string name="can_restricted">Android says \"restricted setting\"? Open the app info, tap the three dots at the top, then \"Allow restricted settings\", and try again.</string>
+    <string name="can_info">Open the app info</string>
+    <string name="can_wake">\"Hey Pandesh\"</string>
+    <string name="can_wake_text">The phone listens for a voice and lets your PC check the first two seconds. It costs some battery, and Android shows its microphone sign all the time.</string>
+    <string name="can_front">Let it open by itself</string>
+    <string name="can_line">Turn on the alerts in Pandesh as well: they are the line over which your PC reaches this phone.</string>
+    <string-array name="wake_ways">
+        <item>Off</item>
+        <item>Only while the phone is charging</item>
+        <item>Always</item>
+    </string-array>
     <string name="later_hint">Write it now. It is sent when your PC is back.</string>
     <string name="later_send">Send later</string>
     <string name="later_sent">Sent to your PC</string>

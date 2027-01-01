@@ -1442,6 +1442,7 @@
     });
     box.hidden = !Files.length;
     updateSend();
+    if (S.sendWhenReady && Files.every(function (f) { return f.state === 'ready'; })) { S.sendWhenReady = false; submitComposer(); }
   }
 
   function removeFile(f) {
@@ -1468,6 +1469,7 @@
   function notAttached(f, why) {
     Files = Files.filter(function (x) { return x !== f; });
     if (f.preview) URL.revokeObjectURL(f.preview);
+    S.sendWhenReady = false; // a question about a picture makes no sense without it: the person decides
     renderFiles();
     setComposerNote(why, true);
   }
@@ -2443,8 +2445,10 @@
     setTab('chat');
     // It waits in the message box: what to do with it is for the person to say.
     if (s.text) { input.value = (input.value.trim() ? input.value.trim() + '\n' : '') + s.text; autoGrow(); }
-    if (list.length) addFiles(list); else updateSend();
-    input.focus();
+    // Asked in the assistant's panel, it was sent there already.
+    S.sendWhenReady = Boolean(s.send && s.text);
+    if (list.length) addFiles(list); else renderFiles();
+    if (!s.send) input.focus();
   }
   // A quick button outside the page (widget, quick settings, the app's icon).
   function takeGo() {
@@ -2463,6 +2467,8 @@
       $('quick-section').hidden = false;
       $('widget-btn').addEventListener('click', function () { app.add('widget'); });
       $('tile-btn').addEventListener('click', function () { app.add('tile'); });
+      $('abilities-section').hidden = app.version() < 3;
+      $('abilities-btn').addEventListener('click', function () { app.add('abilities'); });
     }
     window.addEventListener('pandesh-alerts', showAppAlerts);
   }

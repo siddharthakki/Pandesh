@@ -15,7 +15,7 @@ domain/workshops platform/hostVoicePreference platform/logRotation platform/rena
 platform/skills/skillCatalog platform/skills/skillExam platform/skills/sharedSkills platform/skills/skillWorkflow runtime/academy runtime/academyExerciseKit runtime/academyPractice
 runtime/academyPracticeRunner runtime/aiRadar runtime/bots/botStore runtime/bots/hermesBotRuntime runtime/browserInspection runtime/pluginCapability runtime/commandLeftovers runtime/browserCapability runtime/browserSession
 runtime/companionVault runtime/confinedRunner runtime/connectors/gmailPayments runtime/executor runtime/fileWriteStyle runtime/freeModelRegistryService runtime/fusion runtime/intelligenceScout
-runtime/jugaad/households runtime/jugaad/uploads runtime/kandev/devStories runtime/kandev/pandaBridge runtime/kandev/storyAcceptance runtime/kandev/workerProfile
+runtime/jugaad/households runtime/jugaad/keepPaper runtime/jugaad/uploads runtime/kandev/devStories runtime/kandev/pandaBridge runtime/kandev/storyAcceptance runtime/kandev/workerProfile
 runtime/kandev/workspaceSweep runtime/launchLedger runtime/mail/outlookConnector runtime/missionList runtime/multiverse runtime/officeCom runtime/personalApps
 runtime/pageContrast runtime/pageMoments runtime/pictures/comfyMask runtime/pictures/findThing runtime/portManager runtime/practiceAccountTool runtime/processOwnership runtime/proofVision runtime/setup/connectEngine
 runtime/setup/engineInstall runtime/setup/starterDownload runtime/shownInBrowser runtime/software/updates runtime/timeMachine runtime/visualTarget runtime/watches runtime/whereabouts runtime/webArtifactCheck

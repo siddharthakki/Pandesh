@@ -47,8 +47,8 @@ export interface ActionClaimCategory {
  * let send_to_phone support "I emailed Bob" and any tool with "post" in its name support any send.
  */
 const EMAIL_SEND_TOOLS = /^(?:gmail_send(?:_draft)?|email_send|send_(?:e-?mail|mail)|operate_send|operate_browser_send)$/i;
-const PHONE_SEND_TOOLS = /^(?:send_to_phone|whatsapp_send_message|jugaad_send|operate_send|operate_browser_send)$/i;
-const ANY_SEND_TOOLS = /^(?:gmail_send(?:_draft)?|email_send|send_(?:e-?mail|mail|to_phone|whatsapp_message|message|sms)|whatsapp_send_message|jugaad_send|github_comment_on_issue|operate_send|operate_browser_send|operator_use_send)$|^[a-z0-9]+(?:_[a-z0-9]+)*_(?:send|reply|forward|comment|post)(?:_[a-z0-9_]+)?$/i;
+const PHONE_SEND_TOOLS = /^(?:send_to_phone|whatsapp_send_message|jugaad_send|phone_send|phone_reply|operate_send|operate_browser_send)$/i;
+const ANY_SEND_TOOLS = /^(?:gmail_send(?:_draft)?|email_send|send_(?:e-?mail|mail|to_phone|whatsapp_message|message|sms)|whatsapp_send_message|jugaad_send|phone_send|phone_reply|github_comment_on_issue|operate_send|operate_browser_send|operator_use_send)$|^[a-z0-9]+(?:_[a-z0-9]+)*_(?:send|reply|forward|comment|post)(?:_[a-z0-9_]+)?$/i;
 
 /** A stored-instruction promise ("I've noted your instruction", "noted … and will …"): judged by the standing_note rule. */
 const STANDING_NOTE_CLAIM = /\bi(?:'ve|\s+have)\s+(?:(?:now|just|already|successfully)\s+)*noted\b[^.!?]{0,140}?\b(?:won't|will\s+not|will\s+never|from\s+now\s+on|going\s+forward|in\s+(?:the\s+)?future|future\s+\w+|next\s+time|again|and\s+(?:I\s+)?will\s+\w+)\b|\bi(?:'ve|\s+have)\s+(?:(?:now|just|already)\s+)*noted\s+your\s+(?:instruction|preference|request|choice)s?\b/i;

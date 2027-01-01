@@ -17,6 +17,28 @@ function table(...rows: Array<[number, number]>): ProcessEntry[] {
   return rows.map(([pid, parentPid]) => ({ pid, parentPid }));
 }
 
+describe('a number that Windows gave away again', () => {
+  const T = Date.now() - 60_000; const at = (pid: number, parentPid: number, createdMs: number): ProcessEntry => ({ pid, parentPid, createdMs });
+  /** Stops `root` in a PC of these processes and says which numbers were ended. */
+  const stop = async (rows: ProcessEntry[], root: number, o: Record<string, unknown> = {}) => {
+    const ended: number[] = []; const live = new Set(rows.map((r) => r.pid));
+    await terminateProcessTree(root, { listProcesses: async () => rows, isAlive: (p: number) => live.has(p), killTree: async (p: number) => { ended.push(p); live.delete(p); }, sleep: async () => {}, verifyTimeoutMs: 10, ...o }); return ended;
+  };
+  it('a program older than the command is not its child, with or without the command still there', async () => {
+    const theirs = at(900, 100, T - 3_600_000); const ours = at(101, 100, T + 50);
+    expect(await stop([at(100, 1, T), ours, theirs], 100)).toEqual([100, 101]);
+    expect(await stop([ours, theirs], 100, { rootStartedMs: T })).toEqual([100, 101]);
+    expect(await stop([at(900, 100, Date.now() - process.uptime() * 1000 - 60_000)], 100)).not.toContain(900); // the start is not known: older than this process is not ours
+  });
+  it('the command ended and its number belongs to another program: that one stays, what the command left behind goes', async () => {
+    expect(await stop([at(100, 1, T + 30_000), at(101, 100, T + 50)], 100, { rootStartedMs: T })).toEqual([101]);
+  });
+  it('a recorded child whose number was given away stays', async () => {
+    const o = { rootStartedMs: T, knownDescendants: [{ pid: 101, createdMs: T + 50 }, { pid: 102, createdMs: T + 60 }] };
+    expect(await stop([at(101, 7, T + 40_000), at(102, 7, T + 60)], 100, o)).toEqual([100, 102]);
+  });
+});
+
 describe('descendantsOf', () => {
   it('finds the whole subtree, breadth first', () => {
     const processes = table([10, 1], [11, 10], [12, 11], [13, 10], [20, 1]);

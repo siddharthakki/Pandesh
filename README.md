@@ -173,6 +173,23 @@ A job that needs hours goes on by itself: after a crash, after a restart, and wh
 
 The full list is in [docs/CAPABILITIES.md](docs/CAPABILITIES.md). Recorded runs are in [docs/media](docs/media/README.md).
 
+### It goes with you, on an Android phone
+
+<p align="center">
+<img src="docs/media/screenshots/b437-phone-app.png" alt="Five phone screens: talking to the panda, the widget, a question with Yes and No, asking about an app on the screen, and the page where each ability is switched on">
+</p>
+
+The phone talks to your own PC and to nobody else. It gets its app from there: pair it under Settings → Connections → Phone, then
+choose "Get the app" in the menu of the phone page.
+
+- Talk, write, or send a photo; a message written while the PC is off is sent when it is back.
+- Yes, No and Stop stand in the alerts. A yes needs the phone to be unlocked.
+- If you switch it on: it reads your notifications and answers them, works in the apps you pick, opens when you hold the power button,
+  and listens for "Hey Pandesh". Sending, paying and deleting ask you each time.
+
+Tested in the Android emulator; reports from real phones are welcome. The app came with Build 436 and the
+abilities with Build 437; the public installer does not have them yet, so until the next release they need a build from source.
+
 ## Quick start
 
 **Requirements:** Windows 10 or 11 (x64), [Ollama](https://ollama.com/download), and a GPU with about 10 GB of VRAM for the suggested model.

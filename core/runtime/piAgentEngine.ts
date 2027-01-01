@@ -253,6 +253,7 @@ import { inputModalityOf, spokenInputPromptSection } from '../domain/spokenInput
 import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPersona';
 import { guideFor } from './ownGuide';
 import { asksForOwnNews, newsSection } from '../shared/pandeshNews';
+import { phoneAsks } from './phone/phoneAsks';
 import { FROM_THE_PHONE, buildPromptLine, installedBuildIdentity, pairedPhoneCount } from './ownFacts';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
 import { briefForOfferedTools } from './capabilityBrief';
@@ -8517,6 +8518,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     }
     addTurnFact(spokenSection);
     addTurnFact(phoneSection);
+    if (activeToolNames.has('phone_look')) addTurnFact(phoneAsks.fact());
     // A question about using Pandesh gets the true places, not a menu made up by the model (ownGuide.ts).
     if (!agentScope || agentScope.agentId === 'chief') addTurnFact(guideFor(String(ctx.currentMessage ?? '')) ?? '');
     if ((!agentScope || agentScope.agentId === 'chief') && asksForOwnNews(String(ctx.currentMessage ?? ''))) addTurnFact(newsSection(new Date(), installedBuildIdentity().buildNumber));
