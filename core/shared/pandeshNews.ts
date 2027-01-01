@@ -11,6 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
+  { build: 434, day: '2027-01-01', news: ['The menu by the clock lists your uncensored models too.', 'A job you just stopped is not called running.'] },
   { build: 433, day: '2027-01-01', news: ['Works on web pages in your own Chrome, in tabs of its own.'] },
   { build: 432, day: '2027-01-01', news: ['Picking another model clears the old one first.'] },
   { build: 431, day: '2026-12-31', news: ['The phone lists your uncensored models too.'] },
@@ -26,8 +27,8 @@ export const PANDESH_NEWS: readonly News[] = [
   { build: 418, day: '2026-12-30', news: ['Two jobs in the same folder never run across each other.'] },
   { build: 417, day: '2026-12-30', news: ['A long job gives a part that tripped one more try when the rest is done.', 'Prices of a weekend away are looked up, again when you change the days.', 'Never ends all programs of a name.', 'Waits for a big model that still loads.'] },
   { build: 416, day: '2026-12-30', news: ['A table made from letters or notes is checked by Pandesh itself: lines, amounts and total.', 'What was finished stays finished when the PC goes off.'] },
-  { build: 415, day: '2026-12-30', news: ['Your own skill library is a source on the Skills page.', 'A long job that built a program looks at the whole once more before it calls itself done: what its own report says is missing, it does.', 'A long job in an Auto folder goes on by itself after a restart of the PC.'] },
-  { build: 414, day: '2026-12-30', news: ['A long job waits when the model is silent for a moment, and a question nobody answers holds up only its own step.', 'Before a repair counts as done, Pandesh tries what worked before.', '"Mailed it and posted it" is only said when both really happened.', 'Skills page: share skills with Claude, ChatGPT and Hermes, both ways.', 'Eight new ways of working, such as teach me.'] },
+  { build: 415, day: '2026-12-30', news: ['Your own skill library is a source on the Skills page.', 'A long job that built a program looks at the whole once more, and does what is still missing.', 'A long job in an Auto folder goes on by itself after a restart of the PC.'] },
+  { build: 414, day: '2026-12-30', news: ['A long job waits for a silent model, and an open question holds up only its own step.', 'Before a repair counts as done, Pandesh tries what worked before.', '"Mailed it and posted it" is only said when both really happened.', 'Skills page: share skills with Claude, ChatGPT and Hermes, both ways.', 'Eight new ways of working, such as teach me.'] },
   { build: 413, day: '2026-12-30', news: ['The report of a long job says for every item what came out of it.', 'Amounts like 1,250.00 add up.', 'Long jobs on code no longer search the whole disk.'] },
   { build: 412, day: '2026-12-29', news: ['Knows what is new in itself and since when.', 'New chat at the top of the phone page.'] },
   { build: 411, day: '2026-12-29', news: ['A check about quality stops a job once and no longer again and again; what you forbade stays forbidden every time.', 'A page made for somebody is read once against the request before it is handed over.', 'A waiting message survives a restart.'] },
@@ -40,9 +41,9 @@ export const PANDESH_NEWS: readonly News[] = [
   { build: 404, day: '2026-12-29', news: ['A job goes on after a restart.', 'Mails are read without their web code.'] },
   { build: 403, day: '2026-12-29', news: ['Research goes on until it is complete, and what it says is checked against the pages.'] },
   { build: 401, day: '2026-12-28', news: ['Live on the phone: talk with Pandesh by voice.', 'A follow-up message is answered at once.'] },
-  { build: 400, day: '2026-12-27', news: ['Answers you can tap, messages you can edit, fewer questions for permission.', 'Contract dates to the day, and monthly plans that add up.', 'A practice account for trading with play money.', 'A long job waits when the model is away and then goes on.', 'Right figures are no longer called wrong or corrected to wrong ones.', 'Photos are read by Pandesh itself.'] },
+  { build: 400, day: '2026-12-27', news: ['Answers you can tap, messages you can edit, fewer questions for permission.', 'Contract dates to the day, and monthly plans that add up.', 'A practice account for trading with play money.', 'Right figures are no longer called wrong.', 'Photos are read by Pandesh itself.'] },
   { build: 372, day: '2026-12-26', news: ['Several Google accounts together.', 'Tickets and bills from a mail open with one tap, and the day is planned from tickets and calendar.', 'Local times on a trip.', 'What you say about running work reaches it at once.'] },
-  { build: 361, day: '2026-12-25', news: ['Alerts on the phone.', 'Scheduled jobs that wait for a mail, a file or a calendar change, and do not wait for a click.', 'Files and photos from the phone.', 'Finds payments that come back every month.', 'The model is no longer cut off while it thinks.'] },
+  { build: 361, day: '2026-12-25', news: ['Alerts on the phone.', 'Scheduled jobs that wait for a mail, a file or a calendar change.', 'Files and photos from the phone.', 'Finds payments that come back every month.', 'The model is no longer cut off while it thinks.'] },
   { build: 352, day: '2026-12-24', news: ['Pandesh looks at what it has drawn or built, 3D scenes and films too, before it says that it is done.'] },
 ];
 

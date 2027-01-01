@@ -76,6 +76,33 @@ export function renderTaskHistorySection(turns: readonly PriorTurn[]): string {
   return `EARLIER TASKS IN THIS CONVERSATION (Core's records, newest first — authoritative; do not contradict them):\n${lines.join('\n')}\nA task marked CANCELLED, FAILED or INTERRUPTED is not done and is not pending: say so plainly if asked, and only redo it if the user asks.`;
 }
 
+const LIVE: ReadonlySet<PriorTurnStatus> = new Set(['running', 'waiting']);
+
+/**
+ * Tasks that were at work when this turn began and no longer are. A question asked beside a download was answered with "the download is still in
+ * progress" 26 seconds after the person had stopped it: the records were read once, at the start of the turn (1 January 2027).
+ */
+export function endedMeanwhile(atStart: readonly PriorTurn[], now: readonly PriorTurn[]): PriorTurn[] {
+  const live = new Set(atStart.filter((turn) => LIVE.has(turn.status)).map((turn) => turn.requestId));
+  return now.filter((turn) => live.has(turn.requestId) && !LIVE.has(turn.status));
+}
+
+/** For the next model call of the same turn: it takes the place of what the task history said at the start. */
+export function endedMeanwhileFact(ended: readonly PriorTurn[]): string {
+  return ended.length ? `CHANGED SINCE THIS TURN BEGAN (Core's records; this replaces what the list of earlier tasks says):\n${ended.map((turn) => `- "${echo(turn.message)}" → ${STATUS_WORDS[turn.status]}`).join('\n')}` : '';
+}
+
+const AT_WORK = '(?:running|working|going|downloading|searching|building|processing|loading|collecting|in\\s+progress|under\\s?way)';
+const NOT_AT_WORK = new RegExp(`\\b(?:no\\s+longer|not|isn['’]t|nothing\\s+is)\\s+(?:currently\\s+|still\\s+|actively\\s+)?${AT_WORK}\\b|\\bnicht\\s+mehr\\b[^.!?\\n]{0,30}|\\bläuft\\s+nicht\\b`, 'gi');
+const SAID_AT_WORK = new RegExp(`\\b(?:still|currently|is|are|'s|’s)\\s+(?:still\\s+|currently\\s+|actively\\s+)?${AT_WORK}\\b|\\bin\\s+progress\\b|\\bläuft\\s+(?:noch|gerade|weiter|im\\s+Hintergrund)\\b|\\bnoch\\s+(?:dabei|am\\s+Laufen|in\\s+Arbeit)\\b`, 'i');
+
+/** The line under a reply that says a task goes on although it ended while the reply was written; null when the reply does not say so. */
+export function endedMeanwhileNote(reply: string, ended: readonly PriorTurn[]): string | null {
+  if (!ended.length || !SAID_AT_WORK.test(reply.replace(NOT_AT_WORK, ' '))) return null;
+  const how: Partial<Record<PriorTurnStatus, string>> = { cancelled: 'you stopped it', completed: 'it finished', failed: 'it failed', interrupted: 'it was interrupted' };
+  return ended.map((turn) => `**Changed while I was writing this:** "${echo(turn.message)}" is no longer running, ${how[turn.status]}.`).join('\n\n');
+}
+
 /** "What happened to my previous task? Was it completed, cancelled or interrupted?" and similar status questions. */
 export function isTaskStatusQuestion(text: string): boolean {
   const t = text.trim();

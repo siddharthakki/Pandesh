@@ -421,7 +421,7 @@ function syncTrayFromSession(): void {
     operatorHotkeyIssue: operatorHotkeys ? [operatorHotkeys.status().stop, operatorHotkeys.status().pause].filter((k) => !k.registered).map((k) => k.error ?? `${k.label} is not registered`).join('; ') || undefined : undefined,
     models: snap.modelChoices ? {
       auto: snap.modelChoices.auto.selectable,
-      choices: snap.modelChoices.choices.map((c) => ({ ref: c.ref, label: `${c.model} on ${snap.modelChoices!.engines.find((e) => e.id === c.engine)?.label ?? c.engine}`, loaded: c.loaded, selectable: c.selectable && !c.advanced })),
+      choices: snap.modelChoices.choices.map((c) => ({ ref: c.ref, label: `${c.model} on ${snap.modelChoices!.engines.find((e) => e.id === c.engine)?.label ?? c.engine}`, loaded: c.loaded, selectable: c.selectable, ...(c.advanced ? { advanced: true as const } : {}) })),
       current: snap.modelIsAuto ? 'auto' : (snap.model ?? ''),
       loading: snap.modelLoading ?? null,
     } : undefined,
