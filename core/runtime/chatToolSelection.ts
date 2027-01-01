@@ -199,7 +199,7 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: /\bprint\w*\b/i,
   },
   phone: {
-    short: 'the phone: its notifications, its apps, a file for it',
+    short: 'the phone: notifications, apps, files',
     purpose: "the person's phone: read its notifications, look at and use the apps they allowed, put a file on it",
     pattern: /\b(?:phone|mobile|smartphone|android|iphone|notifications?|benachrichtigung\w*|(?:mein|dem|am|vom|aufs)\w*\s+handy|handys?\s+app)\b/i,
   },

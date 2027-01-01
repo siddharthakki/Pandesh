@@ -21,6 +21,7 @@ const HERE_MS = 150_000;
 const ASK_MS = 45_000;
 const MOST_OPEN = 8;
 
+const day = (at: number) => new Date(at).toLocaleDateString('en-GB', { weekday: 'long' });
 interface Open { ask: PhoneAsk; taken: boolean; end(r: PhoneReply): void }
 
 export class PhoneAsks {
@@ -41,7 +42,7 @@ export class PhoneAsks {
   fact(): string {
     const here = this.here(); const can = (a: PhoneAbility) => here.some((p) => p.can.includes(a));
     if (!here.length) return "THE PERSON'S PHONE: its Pandesh app is not connected right now, so its notifications and apps cannot be reached.";
-    return `THE PERSON'S PHONE is connected right now. ${can('notes') ? 'You can read its notifications (phone_notifications) and answer a message in them (phone_reply, with the reply key from there; asked to answer somebody, call it at once: it shows the person the words and asks, so do not ask yourself).' : 'Its notifications are not switched on for you.'} ${can('screen') ? 'You can use the apps they allowed: phone_act opens one and taps or types, phone_look shows the screen, phone_send does the one tap that sends. Which apps are allowed, the phone says itself: try it.' : 'Its apps are not switched on for you.'} Use these tools for it, now; do not say that you have no access.`;
+    return `THE PERSON'S PHONE is connected right now. ${can('notes') ? 'You can read its notifications (phone_notifications) and answer a message in them (phone_reply, with the reply key from there; asked to answer somebody, call it at once: it shows the person the words and asks, so do not ask yourself).' : 'Its notifications are not switched on for you.'} ${can('screen') ? 'You can use the apps they allowed: phone_act opens one and taps or types, phone_look shows the screen, phone_send does the one tap that sends. Which apps are allowed, the phone says itself: try it.' : 'Its apps are not switched on for you.'} Use these tools for it, now; do not say that you have no access. Today is ${day(this.now())}, tomorrow ${day(this.now() + 86_400_000)}: an alarm or event for other days of the week is not one for tomorrow.`;
   }
 
   /** Why the phone cannot do this now, in words for the person, or null. */
