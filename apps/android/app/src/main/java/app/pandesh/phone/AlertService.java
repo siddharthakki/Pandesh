@@ -130,8 +130,8 @@ public final class AlertService extends Service {
 
     /** What is switched on, asked anew every time: the person may have switched it off in Android's own settings. */
     private String can(Store store) {
-        boolean screen = Hands.on(this) && !store.apps().isEmpty();
-        return (NotesReader.on(this) ? "notes" : "") + (screen ? ",screen" : "");
+        // Switched on but no app picked yet counts as on: the phone then says itself what is missing, instead of "no access".
+        return (NotesReader.on(this) ? "notes" : "") + (Hands.on(this) ? ",screen" : "");
     }
     private void answer(Store store, JSONObject a) {
         try {

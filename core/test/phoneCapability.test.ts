@@ -99,6 +99,10 @@ describe('the phone tools', () => {
     for (const to of ['Ben', 'Carl', 'Zoe', '']) { const a = await p.cap.prepare!('phone_reply', { to, text: 'x' }); expect(await p.run('phone_reply', a), to).toMatchObject({ status: 'failed', output: expect.stringContaining('Nothing was sent') }); }
     expect(p.seen.filter((s) => s.startsWith('reply'))).toEqual([]); p.off();
   });
+  it('names the installed apps, and says so when none is picked yet', async () => {
+    let allowed: string[] = []; const p = phone(() => ({ ok: true, result: { apps: ['Chat', 'Clock'], allowed } }));
+    expect((await p.run('phone_apps')).output).toMatch(/Apps on the phone \(2\): Chat, Clock\.[\s\S]*none of them yet[\s\S]*Pick the apps/); allowed = ['Clock']; expect((await p.run('phone_apps')).output).toContain('You may use: Clock.'); p.off();
+  });
   it('takes the steps the way a model writes them', () => {
     const on = (v: string) => { const r = phoneSteps([{ do: 'type', on: v, text: 'x' }]); return 'steps' in r ? r.steps[0]!.on : r.refused; };
     expect(['[2]', '2', '[2] Messages', '[2] field "Message" = "Hi"', 'button "Next"', '[4] button without a name', 'Text message'].map(on)).toEqual(['2', '2', 'Messages', 'Message', 'Next', '4', 'Text message']);
@@ -109,8 +113,8 @@ describe('the phone tools', () => {
   });
   it('sending and answering ask the person; looking and steps do not, but a turn that may change nothing cannot do steps', () => {
     const cap = createPhoneCapabilityAdapter(new PhoneAsks()); const names = cap.definitions().map((d) => d.name);
-    expect(Object.fromEntries(names.map((n) => [n, cap.classify(n)]))).toEqual({ phone_notifications: 'read_only', phone_look: 'read_only', phone_act: 'read_only', phone_send: 'consequential', phone_reply: 'consequential' });
-    const may = (name: string) => checkToolCallAgainstMutationPolicy('denied', { name, arguments: {} }, (t) => cap.classify(t)).allowed; expect(names.filter(may)).toEqual(['phone_notifications', 'phone_look']);
+    expect(Object.fromEntries(names.map((n) => [n, cap.classify(n)]))).toEqual({ phone_notifications: 'read_only', phone_apps: 'read_only', phone_look: 'read_only', phone_act: 'read_only', phone_send: 'consequential', phone_reply: 'consequential' });
+    const may = (name: string) => checkToolCallAgainstMutationPolicy('denied', { name, arguments: {} }, (t) => cap.classify(t)).allowed; expect(names.filter(may)).toEqual(['phone_notifications', 'phone_apps', 'phone_look']);
     expect(names.some((n) => isCloudAllowedTool(n, { workspace: true }))).toBe(false);
     expect(cap.precheck!('phone_send', {})).toContain('No phone'); expect(cap.card!('phone_reply', { to: 'Anna', text: 'Coming' })).toContain('"Coming"');
   });
