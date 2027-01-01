@@ -29,6 +29,8 @@ export interface PhoneState {
   /** The globe next to the message box. */
   internetOn: boolean;
   model: string;
+  /** A model on its way: still loading, or picked while a task runs on another one. Null when `model` is the whole story. */
+  modelNote?: string | null;
   running: boolean;
   attemptId: string | null;
   conversationId: string | null;
@@ -123,6 +125,7 @@ export function phoneState(s: DesktopSnapshot): PhoneState {
   return {
     coreState: s.coreState === 'connected' ? 'connected' : s.coreState === 'starting' || s.coreState === 'reconnecting' ? 'connecting' : 'offline',
     model: s.modelIsAuto ? (s.autoRouting === 'on' ? 'Auto (measured)' : 'Auto') : (s.model ? shortModelName(s.model) : 'Auto'),
+    modelNote: phoneModelNote(s, running),
     running,
     attemptId: s.attemptId ?? null,
     conversationId: s.selectedConversationId ?? null,
@@ -136,6 +139,14 @@ export function phoneState(s: DesktopSnapshot): PhoneState {
     // The plan is not part of the snapshot; the server fills it in from the plan_updated events (PhonePlanTracker).
     plan: null,
   };
+}
+
+/** "Gemma4 26B is loading", or "Gemma4 26B is next" while the running task finishes on the model it began with. */
+function phoneModelNote(s: DesktopSnapshot, running: boolean): string | null {
+  const name = (ref: string) => (ref === '__auto__' ? 'Auto' : shortModelName(ref));
+  if (s.modelLoading) return `${name(s.modelLoading)} is loading`;
+  if (running && s.model && s.modelPicked && s.modelPicked !== '__auto__' && s.modelPicked !== s.model) return `${name(s.modelPicked)} is next`;
+  return null;
 }
 
 /** The phone's own bounds for a plan: at most 20 steps, at most 160 characters a step. */

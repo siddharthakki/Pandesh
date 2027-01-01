@@ -20,6 +20,9 @@ export { pickCandidateFromAnswer } from '../shared/modelQueryTokens';
 import { checkModelChoice, listModelChoices, type ModelChoiceEntry, type ModelChoices, type ModelChoiceVerdict } from './modelChoices';
 import { getActiveInferenceCoordinator } from './inference/activeCoordinator';
 import { parseLocalModelRef } from './inference/engineRegistry';
+import { freePandeshModelsOnOtherEngines } from './inference/engineHandover';
+import { notePickLoading } from './inference/pickLoading';
+import { noteLoadedByPandesh, notePandeshModel, pandeshModelRefs } from './modelAwareness';
 import { recordRuntimeEvent } from '../domain/runtimeEvents';
 import type { RuntimeEventRecord } from '../shared/wireTypes';
 import * as os from 'node:os';
@@ -113,14 +116,31 @@ export interface ModelSelectionDeps {
 const LIVE = "('created', 'running', 'waiting_for_approval')";
 /** An attempt row left live without an update for this long is a leftover (same rule as the engine hand-over). */
 const STALE_ATTEMPT_MS = 30 * 60_000;
+/** A model the person switched away from this recently may still fill the card after a restart of Pandesh. */
+const LEFT_BEHIND_MS = 24 * 60 * 60_000;
 export class ModelSelectionService {
   private loadingRef: string | null = null;
+  /** The newest pick per scope: an older one that finishes later must not win over it. */
+  private readonly newestPick = new Map<string, number>();
+  private pickCount = 0;
   private choicesCache: { at: number; value: ModelChoices } | null = null;
   private readonly now: () => number;
 
   constructor(private readonly deps: ModelSelectionDeps) {
     this.now = deps.now ?? Date.now;
     this.importLegacyDefault();
+    this.rememberModelLeftBehind();
+  }
+
+  /**
+   * Which models Pandesh loaded is known only to the running process, so after a restart the model the person had switched
+   * away from stayed on the card for good (2027-01-01: Qwen4 and the 26B side by side, 23.9 of 24 GB). The last model that
+   * was replaced stays Pandesh's to clear away.
+   */
+  private rememberModelLeftBehind(): void {
+    const last = this.deps.db.get<{ ref: string; createdAt: string }>("SELECT ref, createdAt FROM model_selection_history WHERE scope = 'default' ORDER BY seq DESC LIMIT 1");
+    if (!last || last.ref === AUTO_REF || last.ref.includes('::') || last.ref === this.row('default', '')?.ref) return;
+    if (this.now() - Date.parse(last.createdAt) < LEFT_BEHIND_MS) notePandeshModel(last.ref);
   }
 
   // ---- state (SQLite) ---------------------------------------------------------------------------------------------
@@ -309,7 +329,13 @@ export class ModelSelectionService {
     const { engine, model } = parseLocalModelRef(ref);
     if (!coordinator.engine(engine)) return undefined;
     const started = this.now();
-    const r = await coordinator.load(engine, model);
+    // One big model on the card at a time, as in a chat turn (piAgentEngine.ts): the model this pick replaces goes first.
+    // Without it the new one loaded beside the old one, and neither got anywhere.
+    const residentBefore = await coordinator.engine(engine)!.resident().then((list) => list?.map((m) => m.model), () => undefined);
+    await freePandeshModelsOnOtherEngines({ targetEngine: engine, targetModel: engine === 'ollama' ? model : undefined, engine: (id) => coordinator.engine(id), otherAttemptsRunning: this.anyAttemptLive(), ownRefs: pandeshModelRefs() }).catch(() => undefined);
+    // The same context a chat turn asks for: with another one Ollama loads the model a second time at the first message.
+    const r = await coordinator.load(engine, model, engine === 'ollama' ? { numCtx: this.deps.configuredContext ?? DEFAULT_CONFIGURED_CONTEXT } : {});
+    if (r.outcome === 'ok' || r.outcome === 'partial_offload') noteLoadedByPandesh(ref, model, residentBefore);
     return r.outcome === 'ok' || r.outcome === 'partial_offload'
       ? { ok: true, ms: this.now() - started }
       : { ok: false, code: r.outcome, reason: `${model} could not be loaded on ${engine} (${r.outcome}${r.detail ? `: ${r.detail.slice(0, 160)}` : ''})`, ms: this.now() - started };
@@ -328,10 +354,17 @@ export class ModelSelectionService {
     const existing = this.row(scope, scopeId);
     // Same selection again: nothing to verify, write or announce (a retried command is a no-op).
     if (existing?.ref === ref && !running) return { ok: true, phase: 'stored', verified: 'listed', appliesTo: 'now', changed: false, status: await this.status(ctx) };
+    const pickKey = `${scope}:${scopeId}`;
+    const pick = ++this.pickCount;
+    this.newestPick.set(pickKey, pick);
+    // The person moves Pandesh off this model, so Pandesh may clear it from the card, also when an earlier run loaded it.
+    if (existing && existing.ref !== ref && existing.ref !== AUTO_REF && !existing.ref.includes('::')) notePandeshModel(existing.ref);
+    const loadingDone = !running && ref !== AUTO_REF ? notePickLoading(ref) : undefined;
     this.loadingRef = ref;
     this.emit('model.loading', ref, { ref, scope, scopeId, source: input.source });
     let verified: Awaited<ReturnType<ModelSelectionService['verify']>>;
-    try { verified = await this.verify(ref, { deferWarmUp: running }); } finally { this.loadingRef = null; }
+    try { verified = await this.verify(ref, { deferWarmUp: running }); } finally { loadingDone?.(); if (this.newestPick.get(pickKey) === pick) this.loadingRef = null; }
+    if (this.newestPick.get(pickKey) !== pick && (this.row(scope, scopeId)?.ref ?? null) !== ref) return fail('superseded', 'another model was picked after this one');
     if (verified.ok && verified.verified === 'warmed' && verified.ms !== undefined) this.recordLoadTime(ref, verified.ms);
     if (!verified.ok) {
       this.emit('model.failed', ref, { ref, scope, code: verified.code, reason: verified.reason, source: input.source });

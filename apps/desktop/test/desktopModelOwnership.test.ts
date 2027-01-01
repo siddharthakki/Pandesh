@@ -126,6 +126,46 @@ describe('Jarvis model selection ownership: one-time legacy migration', () => {
   });
 });
 
+describe('a pick that is still loading (2027-01-01)', () => {
+  async function pickWith(core: () => Promise<unknown>) {
+    stubOllamaCatalog(['old:7b', 'new:7b', 'third:7b']);
+    const host = new DesktopSession({ productRoot: freshProductRoot(), dataDir: freshDataDir() });
+    await host.selectModel('old:7b');
+    const inner = host as unknown as { client: unknown; operatorSelectedModel: string | null; refreshInstalledModels: () => Promise<string[]> };
+    inner.refreshInstalledModels = async () => ['old:7b', 'new:7b', 'third:7b'];
+    inner.client = { selectModelThroughCore: core, appendMessage: async () => ({}) };
+    return { host, inner };
+  }
+  it('a message sent meanwhile is for the new model, and the header says it is on its way', async () => {
+    let done!: (v: unknown) => void;
+    const { host, inner } = await pickWith(() => new Promise((r) => { done = r; }));
+    const pick = host.selectModel('new:7b');
+    await vi.waitFor(() => expect(host.snapshot().modelLoading).toBe('new:7b'));
+    expect(inner.operatorSelectedModel).toBe('new:7b');
+    done({ ok: true, appliesTo: 'now', verified: 'warmed' });
+    await pick;
+    expect(host.snapshot()).toMatchObject({ modelLoading: null, modelPicked: 'new:7b' });
+  });
+  it('a model that cannot be loaded gives the old one back; a late failure does not undo a newer pick', async () => {
+    const waiting: Array<(v: unknown) => void> = [];
+    const { host, inner } = await pickWith(() => new Promise((r) => { waiting.push(r); }));
+    const first = host.selectModel('new:7b').catch((e: Error) => e.message);
+    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    const second = host.selectModel('third:7b');
+    await vi.waitFor(() => expect(waiting).toHaveLength(2));
+    waiting[1]({ ok: true, appliesTo: 'now', verified: 'warmed' });
+    await second;
+    waiting[0]({ ok: false, reason: 'did not answer' });
+    expect(await first).toBe('did not answer');
+    expect(inner.operatorSelectedModel).toBe('third:7b');
+    const again = host.selectModel('new:7b').catch((e: Error) => e.message);
+    await vi.waitFor(() => expect(waiting).toHaveLength(3));
+    waiting[2]({ ok: false, reason: 'no room' });
+    expect(await again).toBe('no room');
+    expect(inner.operatorSelectedModel).toBe('third:7b');
+  });
+});
+
 describe('Jarvis model selection ownership: fail-closed when a selected model disappears', () => {
   it('a persisted explicit model that is no longer installed fails closed instead of substituting', async () => {
     const dataDir = freshDataDir();

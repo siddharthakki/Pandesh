@@ -325,6 +325,7 @@ import { ordersWork, asksToBeTold, asksToMakeSomething as asksToMakeOutsideChat,
 import { modelLacksTools } from './ollamaModelInfo';
 import { unbackedScreenClaims } from './screenClaims';
 import { JOB_LINE, jobCovers, JobApprovals } from './jobApproval';
+import { otherPickLoading } from './inference/pickLoading';
 import { effectiveContextOf, noteActiveModel, noteLoadedByPandesh, pandeshModelRefs, renderModelSummary, snapshotModels } from './modelAwareness';
 import { recordEngineEffectiveContext } from './inference/effectiveContext';
 import { coreLogLine, formatTurnVerdict } from './outcomeLog';
@@ -2066,15 +2067,17 @@ export class PiAgentEngine implements EngineAdapter {
       if (coordinator) {
         // 2026-12-20: one big model on the GPU at a time (engineHandover.ts GPU_WAIT_MS). Wait for an older running turn that
         // holds a different model instead of loading a second one beside it; then the handover below makes room.
-        if (olderRunningAttemptExists(db, attemptId)) {
-          const blocker = await otherModelResident({ targetEngine: otherEngineId ?? 'ollama', targetModel: engineModel, engineIds: coordinator.engineIds(), engine: (id) => coordinator.engine(id) }).catch(() => null);
+        // The same for a model the person just picked that is still loading.
+        const mustWait = () => olderRunningAttemptExists(db, attemptId) || otherPickLoading(selectedModel) !== null;
+        if (mustWait()) {
+          const blocker = otherPickLoading(selectedModel) ?? await otherModelResident({ targetEngine: otherEngineId ?? 'ollama', targetModel: engineModel, engineIds: coordinator.engineIds(), engine: (id) => coordinator.engine(id) }).catch(() => null);
           if (blocker) {
             const waitStart = Date.now();
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'gpu_wait', { phase: 'waiting', model: selectedModel, blocker, maxMs: GPU_WAIT_MS }, actor);
-            while (olderRunningAttemptExists(db, attemptId) && Date.now() - waitStart < GPU_WAIT_MS && !signal?.aborted) await new Promise((r) => setTimeout(r, 2_000));
+            while (mustWait() && Date.now() - waitStart < GPU_WAIT_MS && !signal?.aborted) await new Promise((r) => setTimeout(r, 2_000));
             const waitedMs = Date.now() - waitStart;
             if (signal?.aborted) return { success: false, reply: 'Cancelled while waiting for the GPU.' };
-            if (olderRunningAttemptExists(db, attemptId)) {
+            if (mustWait()) {
               safeRecordRuntimeEvent(db, broadcaster, attemptId, 'gpu_wait', { phase: 'gave_up', model: selectedModel, blocker, waitedMs }, actor);
               const reason = `the GPU is busy with another task on ${blocker}; ${selectedModel} was not loaded beside it, because two big models on one graphics card slow the whole PC`;
               failLoad(reason);
