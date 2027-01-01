@@ -10,6 +10,18 @@ When configured to use **Ollama** at a local endpoint (typically `127.0.0.1:1143
 
 Gmail, Google Calendar, web search, cloud providers and other services can require internet access and external authorization. Do not infer that **everything** stays on-device merely because a local model is enabled. Each integration should disclose the permissions it requests and report denied requests accurately.
 
+## The Android app
+
+The app talks only to the PC it was paired with. Each ability is off until the person switches it on, and can be switched off again there:
+
+- **Notifications** are read only when the chat asks for them. Messages with a code for signing in or paying are left out on the phone itself.
+- **Apps** are used only if the person picked them. System settings, installers and password managers cannot be picked, password fields are never
+  filled, and a tap that sends, pays, buys or deletes needs a yes each time.
+- **The screen** is sent to the PC when the person asks about it with the power button, and only if the app in front allows pictures of itself.
+- **"Hey Pandesh"**: when the phone hears a voice, the first two seconds go to the person's own PC, which checks them for the name. Nothing is kept.
+
+What the phone sends is used with the model that is chosen on the PC; the phone tools are not offered to cloud models.
+
 ## Memory and durable tasks
 
 Pandesh stores selected conversation, task, schedule and memory information in local application data. Treat exported logs, ZIP files, SQLite databases, screenshots and support bundles as potentially sensitive. Do not upload them to public GitHub issues.
