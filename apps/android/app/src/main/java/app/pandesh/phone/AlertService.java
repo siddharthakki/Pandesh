@@ -125,6 +125,7 @@ public final class AlertService extends Service {
         if (live != null) live(live);
         JSONArray asks = pc.said.optJSONArray("asks");
         for (int i = 0; asks != null && i < asks.length(); i++) { JSONObject a = asks.getJSONObject(i); new Thread(() -> answer(store, a), "ask").start(); }
+        Updates.heard(getApplicationContext(), store, pc.said.optString("apps"));
         return 200;
     }
 

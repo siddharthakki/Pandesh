@@ -20,6 +20,7 @@ import {
   originAllowed,
 } from './mobileHttpGuards';
 import { MobileAssets, defaultMobileAssetsDir, phoneAppIn } from './mobileAssets';
+import { PhoneUpdates } from './phoneUpdates';
 import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
 import { PhonePlanTracker, phoneEvent, phoneState, type PhoneState } from './mobileState';
@@ -219,6 +220,7 @@ export class MobileServer {
   private wakeBusy = false;
   /** What the chat wants from the app on a phone. */
   private readonly hands: PhoneHands;
+  private readonly updates: PhoneUpdates;
   private readonly streams = new Map<http.ServerResponse, { deviceId: string; ping: NodeJS.Timeout }>();
   private readonly activeSockets: Set<import('node:net').Socket> = new Set();
   private readonly options: MobileServerOptions;
@@ -256,6 +258,7 @@ export class MobileServer {
     this.alerts = new PhoneAlerts(PhoneAlerts.fileIn(options.dataDir), { fetchFn: options.pushFetch, now: this.now, log: (m) => this.log(m) });
     this.limiter = new PairAttemptLimiter(options.pairLimits ?? DEFAULT_PAIR_LIMITS, this.now);
     this.assetsDir = options.assetsDir ?? defaultMobileAssetsDir();
+    this.updates = new PhoneUpdates(this.assetsDir, options.dataDir, this.now);
     this.hands = new PhoneHands({
       report: async (p) => { await this.session.reportPhones?.(p); }, take: (ms) => this.session.takePhoneAsks(ms), answer: (a) => this.session.answerPhoneAsk(a),
       wake: () => this.alerts.endWaiting(), now: this.now, log: (m) => this.log(m),
@@ -1044,8 +1047,8 @@ export class MobileServer {
       const said = await this.alerts.appAlerts(device.id, whole('after', Number.MAX_SAFE_INTEGER), wait, gone.signal);
       if (gone.signal.aborted) return;
       const live = shows === null ? null : this.liveNow(); if (live) this.live = live;
-      const asks = this.hands.forPhone(device.id);
-      this.json(res, 200, { ok: true, ...said, ...(live ? { live } : {}), ...(asks.length ? { asks } : {}) });
+      const asks = this.hands.forPhone(device.id); const apps = await this.updates.mark();
+      this.json(res, 200, { ok: true, ...said, ...(live ? { live } : {}), ...(asks.length ? { asks } : {}), ...(apps ? { apps } : {}) });
       return;
     }
     // The app did what the chat asked of this phone, or says why not.
@@ -1053,6 +1056,15 @@ export class MobileServer {
       const b = await this.readJson(req);
       const taken = await this.hands.answer(device.id, { id: String(b.id ?? ''), ok: b.ok === true, result: b.result, error: typeof b.error === 'string' ? b.error.slice(0, 400) : undefined });
       this.json(res, 200, { ok: true, taken });
+      return;
+    }
+    // Newer versions of the apps on the phone (phoneUpdates.ts). It compares, fetches and asks Android itself.
+    if (pathname === '/api/app/updates' && req.method === 'GET') { this.json(res, 200, { ok: true, apps: await this.updates.list() }); return; }
+    if (pathname === '/api/app/update' && req.method === 'GET') {
+      const u = await this.updates.file(parsedUrl.searchParams.get('package') ?? '');
+      if (!u) { this.json(res, 404, { ok: false, error: 'This PC has no such app for the phone.' }); return; }
+      res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': u.bytes, 'Cache-Control': 'no-store' });
+      fs.createReadStream(u.file).on('error', () => res.destroy()).pipe(res);
       return;
     }
     // The app itself, for the phone that is connected already: this build's, from this PC and nowhere else.

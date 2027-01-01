@@ -5,6 +5,8 @@ import android.content.SharedPreferences;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.TreeSet;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /** What the app keeps: the PC's address, whether alerts are on, and the last alert it has shown. The session itself stays in the cookie store. */
 final class Store {
@@ -28,6 +30,12 @@ final class Store {
     /** Messages that wait for the PC (Later). */
     String later() { return p.getString("later", "[]"); }
     void later(String list) { p.edit().putString("later", list).apply(); }
+
+    /** What the PC has for this phone and is settled, and what is still open of it (Updates). */
+    String offer() { return p.getString("offer", ""); }
+    void offer(String mark) { p.edit().putString("offer", mark).apply(); }
+    JSONObject updates() { try { return new JSONObject(p.getString("updates", "{}")); } catch (JSONException e) { return new JSONObject(); } }
+    void updates(JSONObject all) { p.edit().putString("updates", all.toString()).commit(); } // the update of this app may end it a moment later
 
     long seen() { return p.getLong("seen", 0); }
     void seen(long n) { p.edit().putLong("seen", n).apply(); }

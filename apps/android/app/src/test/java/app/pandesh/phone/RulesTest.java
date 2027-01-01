@@ -17,6 +17,18 @@ public class RulesTest {
         for (String s : new String[] {"Anna: see you at 18:30", "Your parcel comes tomorrow", "Missed call from 030 1234567", "Dinner for 4 at 7", "Zipcode?", "Meeting moved to 14.03.2027"})
             assertFalse(s, NotesReader.CODE.matcher(s).find());
     }
+    @Test public void anUpdateIsQuietOnlyWhereAndroidAllowsIt() {
+        assertTrue(Updates.quiet(31, true, false, false)); // this app itself
+        assertTrue(Updates.quiet(35, false, true, false)); // an app it has installed before
+        assertFalse(Updates.quiet(35, false, false, false)); // one that came over the cable
+        assertFalse(Updates.quiet(30, true, true, false));
+        assertFalse(Updates.quiet(35, true, true, true)); // Android wanted to ask all the same
+    }
+    @Test public void aFailingUpdateIsGivenUp() {
+        int tries = 0; long at = 0, now = 1_000_000;
+        for (int minute = 0; minute < 1_000; minute++, now += 60_000) if (Updates.due(tries, at, now)) at = Updates.next(++tries, now);
+        assertEquals(Updates.MOST_TRIES, tries);
+    }
     @Test public void tapsThatNeedAYes() {
         for (String s : new String[] {"Send", "Send message", "Buy now", "Pay €12", "Löschen", "Jetzt kaufen", "Überweisen", "Place order", "Sign in", "Log in", "Confirm", "Bestätigen", "Call Anna", "SUBMIT", "Delete chat", "Book", "Accept all"})
             assertTrue(s, Hands.SENDS.matcher(s).find());

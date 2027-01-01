@@ -16,6 +16,11 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- New versions of this app and of the person's own apps, from their PC. Android asks the person whether this app may do that. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <!-- To open an app by its name, and to list the ones the person can pick. -->
@@ -79,6 +84,9 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+
+        <receiver android:name=".UpdateSaid" android:exported="false" />
+        <activity android:name=".UpdateNow" android:excludeFromRecents="true" android:exported="false" android:taskAffinity="" android:theme="@android:style/Theme.Material.Dialog.NoActionBar" />
 
         <receiver android:name=".Quick" android:exported="false" android:label="@string/app_name">
             <intent-filter>

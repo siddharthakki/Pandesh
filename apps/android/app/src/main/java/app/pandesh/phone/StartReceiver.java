@@ -8,6 +8,7 @@ import android.content.Intent;
 public final class StartReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context c, Intent in) {
         String a = in.getAction();
+        if (Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) Updates.fresh(c);
         if ((Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) && new Store(c).alerts()) AlertService.start(c);
     }
 }

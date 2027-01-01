@@ -183,6 +183,8 @@ The phone talks to your own PC and to nobody else. It gets its app from there: p
 choose "Get the app" in the menu of the phone page.
 
 - Talk, write, or send a photo; a message written while the PC is off is sent when it is back.
+- New versions come from your PC as well, over Tailscale and without a cable: allow it once, and they install while the screen is off. An app of
+  your own goes the same way: `node apps/android/offer-app.mjs my-app.apk`. It has to be on the phone already, signed with the same key.
 - Yes, No and Stop stand in the alerts. A yes needs the phone to be unlocked.
 - If you switch it on: it reads your notifications and answers them, works in the apps you pick, opens when you hold the power button,
   and listens for "Hey Pandesh". Sending, paying and deleting ask you each time.
