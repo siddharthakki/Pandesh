@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { rcedit } from 'rcedit';
+import { addPhoneApp } from './lib/phone-app.mjs';
 import { buildReleaseManifest, writeReleaseManifest, gitSourceState } from './lib/release-manifest.mjs';
 import {
   composeBuildIdentity,
@@ -175,6 +176,7 @@ fs.writeFileSync(path.join(appDir, 'package.json'), `${JSON.stringify({
 }, null, 2)}\n`);
 copyRecursive(path.join(desktopRoot, 'out'), path.join(appDir, 'out'));
 copyRecursive(path.join(desktopRoot, 'renderer'), path.join(appDir, 'renderer'), RENDERER_EXCLUDES.map((name) => path.join(desktopRoot, 'renderer', name)));
+addPhoneApp({ repoRoot, rendererDir: path.join(appDir, 'renderer'), build: JSON.parse(fs.readFileSync(path.join(desktopRoot, 'build-number.json'), 'utf8')).buildNumber, run });
 // ChatGPT connector gateway: a managed, hash-verified component (node built-ins only, no dependencies). Never run from a workspace path.
 copyRecursive(path.join(repoRoot, 'apps', 'panda-bridge', 'mcp-gateway'), path.join(outDir, 'components', 'mcp-gateway'));
 // Build 277: the Kandev launcher and the worker configuration ship with Pandesh. Core (runtime/core.js) looks for them in

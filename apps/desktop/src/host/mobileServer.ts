@@ -19,7 +19,7 @@ import {
   isSecureRequest,
   originAllowed,
 } from './mobileHttpGuards';
-import { MobileAssets, defaultMobileAssetsDir } from './mobileAssets';
+import { MobileAssets, defaultMobileAssetsDir, phoneAppIn } from './mobileAssets';
 import { phoneModelGet, phoneModelPost } from './mobileModel';
 import { detectSecureLink, pickLanAddress, type SecureLinkStatus } from './mobileTailscale';
 import { PhonePlanTracker, phoneEvent, phoneState, type PhoneState } from './mobileState';
@@ -213,6 +213,7 @@ export class MobileServer {
   private readonly pairing: PairingStore;
   private readonly limiter: PairAttemptLimiter;
   private readonly assets: MobileAssets;
+  private readonly assetsDir: string;
   private readonly streams = new Map<http.ServerResponse, { deviceId: string; ping: NodeJS.Timeout }>();
   private readonly activeSockets: Set<import('node:net').Socket> = new Set();
   private readonly options: MobileServerOptions;
@@ -249,7 +250,8 @@ export class MobileServer {
     this.pairing = new PairingStore(PairingStore.fileIn(options.dataDir), this.now);
     this.alerts = new PhoneAlerts(PhoneAlerts.fileIn(options.dataDir), { fetchFn: options.pushFetch, now: this.now, log: (m) => this.log(m) });
     this.limiter = new PairAttemptLimiter(options.pairLimits ?? DEFAULT_PAIR_LIMITS, this.now);
-    this.assets = new MobileAssets(options.assetsDir ?? defaultMobileAssetsDir());
+    this.assetsDir = options.assetsDir ?? defaultMobileAssetsDir();
+    this.assets = new MobileAssets(this.assetsDir);
     // Only the count, so the drop can be confirmed after an upgrade; never a token or a code.
     const dropped = this.pairing.droppedOldLogins;
     if (dropped > 0) this.log(`[MOBILE] dropped ${dropped} phone login${dropped === 1 ? '' : 's'} from an older build`);
@@ -1033,6 +1035,18 @@ export class MobileServer {
       if (gone.signal.aborted) return;
       const live = shows === null ? null : this.liveNow(); if (live) this.live = live;
       this.json(res, 200, { ok: true, ...said, ...(live ? { live } : {}) });
+      return;
+    }
+    // The app itself, for the phone that is connected already: this build's, from this PC and nowhere else.
+    if (pathname === '/api/app' && req.method === 'GET') {
+      const app = phoneAppIn(this.assetsDir); this.json(res, 200, { ok: true, build: app?.build ?? null, bytes: app?.bytes ?? 0 });
+      return;
+    }
+    if (pathname === '/api/app/Pandesh.apk' && req.method === 'GET') {
+      const app = phoneAppIn(this.assetsDir);
+      if (!app) { this.json(res, 404, { ok: false, error: 'This Pandesh carries no Android app.' }); return; }
+      res.writeHead(200, { 'Content-Type': 'application/vnd.android.package-archive', 'Content-Length': app.bytes, 'Content-Disposition': 'attachment; filename="Pandesh.apk"', 'Cache-Control': 'no-store' });
+      fs.createReadStream(app.file).on('error', () => res.destroy()).pipe(res);
       return;
     }
     // A phone that is connected in its browser hands the connection to the app on the same phone: a one-time code, like the one on the PC's screen.

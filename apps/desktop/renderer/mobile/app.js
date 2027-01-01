@@ -2340,9 +2340,23 @@
     renderReadAloud();
     renderInstall();
     loadAlerts();
-    $('app-section').hidden = Boolean(app) || !/Android/.test(navigator.userAgent) || !window.isSecureContext;
+    renderApp();
     loadModels();
     $('sheet-close').focus();
+  }
+  // The PC hands the app out itself. In the app, only a newer one is worth a word.
+  function renderApp() {
+    var android = /Android/.test(navigator.userAgent) && window.isSecureContext;
+    $('app-section').hidden = Boolean(app) || !android;
+    $('app-open').hidden = Boolean(app);
+    if (!android) return;
+    api('/api/app').then(function (r) {
+      var build = r.ok && r.data.build, has = app && app.build ? app.build() : 0;
+      if (!build || (app && build <= has)) { $('app-get').hidden = true; return; }
+      setText('app-get-text', app ? 'A newer app is ready on your PC. Open the finished download to install it.' : 'Pandesh as an app of its own: alerts with Yes and No, a widget, and sharing from other apps. It comes from your PC. Android asks whether it may be installed.');
+      $('app-get-btn').textContent = app ? 'Update the app' : 'Get the app';
+      $('app-get').hidden = false; $('app-section').hidden = false;
+    }).catch(function () { /* an older PC has none */ });
   }
   function closeSheet() {
     $('sheet-backdrop').hidden = true;

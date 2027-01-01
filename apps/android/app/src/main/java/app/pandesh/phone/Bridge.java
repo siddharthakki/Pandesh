@@ -2,6 +2,7 @@ package app.pandesh.phone;
 
 import android.content.ContentResolver;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
@@ -56,6 +57,11 @@ final class Bridge {
     synchronized void photo() { text = null; files = new ArrayList<>(); files.add(Photos.uri(app)); }
 
     @JavascriptInterface public int version() { return VERSION; }
+    /** The Pandesh build this app came with. */
+    @JavascriptInterface public int build() {
+        try { return (int) (Build.VERSION.SDK_INT >= 28 ? app.getPackageManager().getPackageInfo(app.getPackageName(), 0).getLongVersionCode() : app.getPackageManager().getPackageInfo(app.getPackageName(), 0).versionCode); }
+        catch (PackageManager.NameNotFoundException e) { return 0; }
+    }
 
     /** {"text": "...", "files": [{"name": "...", "type": "..."}]}, or "" when nothing waits. */
     @JavascriptInterface public synchronized String shared() {

@@ -1,7 +1,10 @@
 /** The Android app's own line to this PC: alerts without a push service, and the one-tap connection from a connected page. */
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { PhoneAlerts } from '../src/host/phoneAlerts';
+// @ts-expect-error a build script without types
+import { addPhoneApp } from '../scripts/lib/phone-app.mjs';
 import { appLive } from '../src/host/phoneLive';
 import { browser, mockSession, pair, startServer, tempDir } from './mobileTestKit';
 
@@ -111,4 +114,22 @@ describe('the running job and the waiting question on the app', () => {
     expect(t.session.submitTask).toHaveBeenCalledTimes(1); expect(Date.now() - from).toBeLessThan(6_000);
     t.session.submitTask.mockImplementation(async () => { throw new Error('No model'); }); expect((await t.post('/api/submit', { text: 'Again', clientMessageId: 'later-message-2', later: true })).status).toBe(422);
   }, 10_000);
+});
+
+describe('the app itself, from the PC', () => {
+  it('only a paired phone gets it, whole; a build without it says so, and so does one with half a file', async () => {
+    const root = tempDir(dirs); const mobile = path.join(root, 'mobile'); fs.cpSync(path.resolve('apps/desktop/renderer/mobile'), mobile, { recursive: true });
+    const { server, base } = await startServer(dirs, { assetsDir: mobile }); servers.push(server); const url = base + '/api/app/Pandesh.apk';
+    const headers = { cookie: (await pair(base, server.getPairingInfo().code)).cookie }; const about = async () => (await fetch(base + '/api/app', { headers })).json();
+    expect(await about()).toEqual({ ok: true, build: null, bytes: 0 }); expect((await fetch(url, { headers })).status).toBe(404);
+    const made: unknown[] = []; const project = path.join(root, 'repo'); const apk = path.join(project, 'apps/android/app/build/outputs/apk/release'); fs.mkdirSync(apk, { recursive: true }); fs.writeFileSync(path.join(apk, 'app-release.apk'), 'the app');
+    expect(addPhoneApp({ repoRoot: project, rendererDir: root, build: 436, run: (...a: unknown[]) => { made.push(a); }, tools: { java: 'j', sdk: 's' } })).toMatchObject({ build: 436, bytes: 7 }); expect(made).toHaveLength(1);
+    expect(await about()).toEqual({ ok: true, build: 436, bytes: 7 }); expect((await fetch(url)).status).toBe(401);
+    const got = await fetch(url, { headers }); expect([got.headers.get('content-type'), await got.text()]).toEqual(['application/vnd.android.package-archive', 'the app']);
+    fs.writeFileSync(path.join(root, 'phone-app', 'Pandesh.apk'), 'the'); expect((await about() as { build: null }).build).toBeNull();
+  });
+  it('without the tools the build goes on; an app that does not build stops it, and the PC keeps its own Java', () => {
+    const java = process.env.JAVA_HOME; expect(addPhoneApp({ repoRoot: 'x', rendererDir: 'x', build: 1, run: () => { throw new Error('never'); }, tools: null })).toBeNull();
+    expect(() => addPhoneApp({ repoRoot: 'x', rendererDir: 'x', build: 1, run: () => { throw new Error('does not compile'); }, tools: { java: 'j', sdk: 's' } })).toThrow('does not compile'); expect(process.env.JAVA_HOME).toBe(java);
+  });
 });

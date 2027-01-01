@@ -280,8 +280,14 @@
         </section>
         <section class="sheet-section" id="app-section" hidden>
           <h3>Android app</h3>
-          <p class="muted">If the Pandesh app is on this phone, this connects it to your PC.</p>
-          <button type="button" class="btn block" id="app-btn">Open in the app</button>
+          <div id="app-get" hidden>
+            <p class="muted" id="app-get-text"></p>
+            <a class="btn block" id="app-get-btn" href="/api/app/Pandesh.apk" download="Pandesh.apk">Get the app</a>
+          </div>
+          <div id="app-open">
+            <p class="muted">Once it is on this phone, this connects it to your PC.</p>
+            <button type="button" class="btn block" id="app-btn">Open in the app</button>
+          </div>
         </section>
         <section class="sheet-section" id="quick-section" hidden>
           <h3>Faster to Pandesh</h3>

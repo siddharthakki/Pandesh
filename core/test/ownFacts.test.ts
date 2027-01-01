@@ -68,6 +68,8 @@ describe('what is new in Pandesh (29 Dec 2026: "nothing on record", and it named
     expect(newsSection(now, 410)).toContain('Build 410'); expect(newsSection(now, 410)).not.toContain('Build 411');
     expect(newsSection(now, null)).toContain(`Build ${PANDESH_NEWS[0]!.build}`);
     expect(newsSection(new Date('2028-01-01T00:00:00Z'), null)).toContain('Build ');
-    expect(newsSection(now, null).length).toBeLessThan(6_000);
+    // It grows with every build: the newest stays whole, the oldest days make room, and it says from which day it speaks.
+    const all = newsSection(new Date(`${PANDESH_NEWS[0]!.day}T12:00:00Z`), null); expect(all.length).toBeLessThan(6_000); expect(all).toContain(PANDESH_NEWS[0]!.news.at(-1)!);
+    const days = [...all.matchAll(/^- (\d{4}-\d\d-\d\d)/gm)].map((m) => m[1]!); expect(all).toContain(`it begins on ${days.length === PANDESH_NEWS.length ? NEWS_SINCE : days.at(-1)}`);
   });
 });

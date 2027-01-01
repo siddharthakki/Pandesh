@@ -11,6 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
+  { build: 436, day: '2027-01-01', news: ['An Android app, from your PC: alerts with Yes, No and Stop, a widget, messages that wait for the PC.', 'JUGAAD shares lists, tasks, bills and contracts, and Pandesh adds to them.'] },
   { build: 435, day: '2027-01-01', news: ['Less waiting: your model stays loaded, and scheduled jobs use it too.', 'Questions about your PC may say "in the last 14 days".'] },
   { build: 434, day: '2027-01-01', news: ['The menu by the clock lists your uncensored models too.', 'A job you just stopped is not called running.'] },
   { build: 433, day: '2027-01-01', news: ['Works on web pages in your own Chrome, in tabs of its own.'] },
@@ -59,10 +60,14 @@ const ASKS = /\?|(?<!\p{L})(?:what|which|when|how|any|anything|tell|show|list|su
 export const asksForOwnNews = (text: string): boolean => text.length < 600 && (TO_YOU.test(text) || (/\bbuild\s+\d{3}\b/i.test(text) && ASKS.test(text)) || (ITSELF.test(text) && ABOUT_NEWS.test(text) && ASKS.test(text)));
 
 const DAYS_BACK = 35;
+/** The list itself: more of it costs every such question time. The oldest days are left out first. */
+const MOST_CHARS = 4_800;
 /** The news for the turn that asks. `installed` leaves out what only a later build has. */
 export function newsSection(now: Date, installed: number | null): string {
   const from = new Date(now.getTime() - DAYS_BACK * 86_400_000).toISOString().slice(0, 10);
   const have = PANDESH_NEWS.filter((n) => installed === null || n.build <= installed);
-  const recent = have.filter((n) => n.day >= from); const list = recent.length ? recent : have.slice(0, 8);
-  return `WHAT IS NEW IN PANDESH (its own record, part of this build; newest first; it begins on ${NEWS_SINCE}):\n${list.map((n) => `- ${n.day}, up to Build ${n.build}: ${n.news.join(' ')}`).join('\n')}\nAsked what is new, changed or repaired in Pandesh, or for its code, updates or version: answer from this record alone, without a search. Take all the days the user means, not only the last. Do not go through it build by build: group it under a few plain headings (phone, long jobs, everyday work), what they will notice most first, at most eight short points in all. No build numbers unless they ask for one. For a time before ${NEWS_SINCE}, say that the record begins then. The app shows no release notes anywhere else.`;
+  const recent = have.filter((n) => n.day >= from); const all = (recent.length ? recent : have.slice(0, 8)).map((n) => ({ day: n.day, line: `- ${n.day}, up to Build ${n.build}: ${n.news.join(' ')}` }));
+  let used = 0; const list = all.filter((n) => (used += n.line.length + 1) <= MOST_CHARS);
+  const since = list.length < all.length ? list.at(-1)!.day : NEWS_SINCE;
+  return `WHAT IS NEW IN PANDESH (its own record, part of this build; newest first; it begins on ${since}):\n${list.map((n) => n.line).join('\n')}\nAsked what is new, changed or repaired in Pandesh, or for its code, updates or version: answer from this record alone, without a search. Take all the days the user means, not only the last. Do not go through it build by build: group it under a few plain headings (phone, long jobs, everyday work), what they will notice most first, at most eight short points in all. No build numbers unless they ask for one. For a time before ${since}, say that this record begins then. The app shows no release notes anywhere else.`;
 }

@@ -11,15 +11,19 @@ android {
         applicationId = "app.pandesh.phone"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        // Pandesh's own build number, so the page can say that a newer app is ready.
+        versionCode = (project.findProperty("pandeshBuild") as String?)?.toInt() ?: 1
+        versionName = "1.0.$versionCode"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // Its checker is a download of its own; the PC that builds Pandesh works without the internet.
+    lint { checkReleaseBuilds = false }
     buildTypes {
-        release { isMinifyEnabled = false }
+        // Handed out by the PC that built it, signed with that PC's key (apps/desktop/scripts/lib/phone-app.mjs).
+        release { isMinifyEnabled = false; signingConfig = signingConfigs.getByName("debug") }
     }
 }
 
