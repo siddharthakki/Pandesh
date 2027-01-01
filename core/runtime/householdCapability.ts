@@ -194,7 +194,7 @@ export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; dataD
         const home = theHome(); if (!home.id || !deps.dataDir) return fail(home.why, 'jugaad_not_kept');
         const payBy = typeof a.payBy === 'string' && a.payBy.trim() ? a.payBy.trim() : undefined; const total = Number(a.total);
         if (payBy && !/^\d{4}-\d{2}-\d{2}$/.test(payBy)) return fail('payBy must be a day such as 2027-03-01', 'invalid_arguments');
-        const k = await keepPaper(db, deps.dataDir, home.id, String(ctx.correlationId ?? ''), { payBy, name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : undefined, shop: typeof a.shop === 'string' && a.shop.trim() ? a.shop.trim().slice(0, 80) : undefined, totalCents: Number.isFinite(total) && total > 0 ? Math.round(total * 100) : undefined }, { signal: ctx.signal });
+        const k = await keepPaper(db, deps.dataDir, home.id, String(ctx.correlationId ?? ''), { payBy, name: typeof a.name === 'string' && a.name.trim() ? a.name.trim() : undefined, file: typeof a.file === 'string' && a.file.trim() ? a.file.trim() : undefined, shop: typeof a.shop === 'string' && a.shop.trim() ? a.shop.trim().slice(0, 80) : undefined, totalCents: Number.isFinite(total) && total > 0 ? Math.round(total * 100) : undefined }, { signal: ctx.signal });
         return 'missing' in k ? fail(`${k.missing}, so nothing was kept`, 'jugaad_not_kept') : ok(keptPaperText(k), 'jugaad_paper_kept');
       }
       case 'jugaad_send': {
@@ -281,7 +281,7 @@ export function createHouseholdCapabilityAdapter(deps: { db: CoreDatabase; dataD
       {
         name: 'jugaad_keep_paper',
         description: 'Keep a bill, receipt or letter the person attached or photographed in this chat with the household\'s papers, so that JUGAAD on the phone shows it. For "keep this bill", "put this receipt into Jugaad". When it says by when to pay, give payBy: that becomes a task in JUGAAD. Nothing is paid.',
-        parameters: { type: 'object', properties: { name: { type: 'string', description: 'Words of the file name, when several are attached. Leave out for the newest.' }, shop: { type: 'string', description: 'Who it is from, as you read it in the picture.' }, total: { type: 'number', description: 'The amount to pay in euros, as you read it: 45.5' }, payBy: { type: 'string', description: 'The day it must be paid by, YYYY-MM-DD; only when the paper says so.' } } },
+        parameters: { type: 'object', properties: { name: { type: 'string', description: 'What to call it, as read in the picture: "Example Energy, invoice January".' }, file: { type: 'string', description: 'Only when several are attached: words of the file name. Else the newest is taken.' }, shop: { type: 'string', description: 'Who it is from, as you read it in the picture.' }, total: { type: 'number', description: 'The amount to pay in euros, as you read it: 45.5' }, payBy: { type: 'string', description: 'The day it must be paid by, YYYY-MM-DD; only when the paper says so.' } } },
       },
       {
         name: 'jugaad_send',

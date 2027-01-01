@@ -159,8 +159,8 @@ describe('what JUGAAD shares with Pandesh, over the real line to the phone', () 
     await phone('phone-bill-1');
     const chat = createConversation(db, { mode: 'baat_kar', actor: 'test' }).id;
     attach(chat, 'power bill.txt', 'Example Power\nInvoice\nDate 2027-02-01\nTotal 41,50 EUR\n');
-    const first = await tool('jugaad_keep_paper', { shop: 'Example Power', total: 41.5, payBy: '2027-03-01' }, chat);
-    expect(first).toContain('power bill.txt'); expect(first).toContain('Pay Example Power, 41.50 EUR'); expect(first).toContain('jugaad_paper_kept');
+    const first = await tool('jugaad_keep_paper', { name: 'Example Power, January', shop: 'Example Power', total: 41.5, payBy: '2027-03-01' }, chat);
+    expect(first).toContain('Example Power January.txt'); expect(first).toContain('Pay Example Power, 41.50 EUR'); expect(first).toContain('jugaad_paper_kept');
     const kept = papers(); const left = inbox().length;
     for (let i = 0; i < 5; i += 1) expect(await tool('jugaad_keep_paper', { shop: 'Example Power', total: 41.5, payBy: '2027-03-01' }, chat)).toContain('already among');
     expect([papers(), inbox().length]).toEqual([kept, left]);
@@ -172,7 +172,7 @@ describe('what JUGAAD shares with Pandesh, over the real line to the phone', () 
     const chat = createConversation(db, { mode: 'baat_kar', actor: 'test' }).id; const other = createConversation(db, { mode: 'baat_kar', actor: 'test' }).id;
     expect(await tool('jugaad_keep_paper', {}, chat)).toContain('nothing was kept');
     attach(chat, 'water.txt', 'Example Water, total 12,00 EUR');
-    expect(await tool('jugaad_keep_paper', { name: 'gas' }, chat)).toContain('gas');
+    expect(await tool('jugaad_keep_paper', { file: 'gas' }, chat)).toContain('water.txt');
     expect(await tool('jugaad_keep_paper', { payBy: 'soon' }, chat)).toContain('payBy must be a day');
     expect(await tool('jugaad_keep_paper', {}, other)).toContain('nothing was kept');
     expect([papers(), inbox().length]).toEqual([0, 0]);

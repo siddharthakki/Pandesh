@@ -16,14 +16,16 @@ export interface KeptPaper { name: string; created: boolean; merchant: string | 
 
 const euros = (cents: number, currency: string | null) => `${(cents / 100).toFixed(2)} ${currency ?? 'EUR'}`;
 
-export async function keepPaper(db: CoreDatabase, dataDir: string, householdId: string, conversationId: string, want: { name?: string; payBy?: string; shop?: string; totalCents?: number }, opts: IntakeOptions = {}): Promise<KeptPaper | { missing: string }> {
+export async function keepPaper(db: CoreDatabase, dataDir: string, householdId: string, conversationId: string, want: { name?: string; file?: string; payBy?: string; shop?: string; totalCents?: number }, opts: IntakeOptions = {}): Promise<KeptPaper | { missing: string }> {
   const all = Object.values(listAttachmentsByMessageForConversation(db, conversationId)).flat().filter((a) => a.status === 'ready' && !a.deletedAt && (a.kind === 'image' || a.kind === 'document')).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const word = want.name?.toLowerCase(); const chosen = word ? all.find((a) => a.originalName.toLowerCase().includes(word)) : all[0];
-  if (!chosen) return { missing: all.length ? `no attached picture or document here is called "${want.name}"` : 'no picture or document is attached in this chat; the person attaches or photographs it first' };
+  const word = want.file?.toLowerCase(); const chosen = word ? all.find((a) => a.originalName.toLowerCase().includes(word)) : all[0];
+  if (!chosen) return { missing: all.length ? `no attached picture or document here has a file name with "${want.file}" (there are: ${all.slice(0, 5).map((a) => a.originalName).join(', ')})` : 'no picture or document is attached in this chat; the person attaches or photographs it first' };
   // The name it gets in the inbox is ours; the person's own name for it is only shown.
   const ext = path.extname(chosen.originalName).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 6); const copy = path.join(householdDirs(dataDir, householdId).inbox, `${crypto.randomBytes(8).toString('hex')}${ext}`);
+  // "photo.jpg" says nothing a month later: what the paper is, as read in the picture, is its name.
+  const title = want.name?.replace(/[^\p{L}\p{N} ._()-]+/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 100); const displayName = title ? (title.toLowerCase().endsWith(ext) ? title : `${title}${ext}`) : chosen.originalName;
   fs.copyFileSync(finalPath(dataDir, conversationId, chosen.id), copy, fs.constants.COPYFILE_EXCL);
-  let r; try { r = await ingestDocument(db, dataDir, householdId, copy, { ...opts, source: 'host', displayName: chosen.originalName }); } catch (err) { fs.rmSync(copy, { force: true }); throw err; }
+  let r; try { r = await ingestDocument(db, dataDir, householdId, copy, { ...opts, source: 'host', displayName }); } catch (err) { fs.rmSync(copy, { force: true }); throw err; }
   if (!r.created) fs.rmSync(copy, { force: true }); // it lies in the household already
   const f = (r.receipt ?? r.document.fields) as { merchant?: string; date?: string; totalCents?: number; currency?: string };
   const merchant = want.shop || f.merchant || null; const totalCents = want.totalCents ?? f.totalCents ?? null;

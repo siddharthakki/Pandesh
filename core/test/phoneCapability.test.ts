@@ -104,6 +104,8 @@ describe('the phone tools', () => {
     expect(['[2]', '2', '[2] Messages', '[2] field "Message" = "Hi"', 'button "Next"', '[4] button without a name', 'Text message'].map(on)).toEqual(['2', '2', 'Messages', 'Message', 'Next', '4', 'Text message']);
     expect(phoneSteps([{ do: 'open_app', on: 'Clock' }])).toEqual({ steps: [{ do: 'open_app', app: 'Clock' }] });
     expect(phoneSteps([{ do: 'tap', on: '[3] button "Send"' }])).toHaveProperty('refused');
+    // The harmless steps before a sending tap are done, the tap and what follows are not.
+    expect(phoneSteps([{ do: 'type', on: 'Message', text: 'Late' }, { do: 'tap', on: 'Send' }, { do: 'back' }])).toEqual({ steps: [{ do: 'type', on: 'Message', text: 'Late' }], held: 'Send' });
   });
   it('sending and answering ask the person; looking and steps do not, but a turn that may change nothing cannot do steps', () => {
     const cap = createPhoneCapabilityAdapter(new PhoneAsks()); const names = cap.definitions().map((d) => d.name);

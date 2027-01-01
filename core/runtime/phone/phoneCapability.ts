@@ -29,8 +29,8 @@ function thing(v: unknown): string {
   return (quoted ?? (words && !words.startsWith('without a name') ? words : m ? m[1]! : s)).slice(0, 120);
 }
 
-/** The steps as the phone gets them, or why not. */
-export function phoneSteps(raw: unknown): { steps: Step[] } | { refused: string } {
+/** The steps as the phone gets them, or why not. They end before a tap that sends: `held` names it, and it is not done here. */
+export function phoneSteps(raw: unknown): { steps: Step[]; held?: string } | { refused: string } {
   const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? [raw] : [];
   if (!list.length || list.length > MOST_STEPS) return { refused: `steps must be a list of 1 to ${MOST_STEPS}` };
   const steps: Step[] = [];
@@ -43,7 +43,7 @@ export function phoneSteps(raw: unknown): { steps: Step[] } | { refused: string 
     if (what === 'type') { s.text = typeof r.text === 'string' ? r.text.slice(0, 2_000) : ''; if (!s.text) return { refused: 'type needs "text"' }; }
     if (what === 'scroll') s.direction = ['up', 'down', 'left', 'right'].includes(String(r.direction)) ? String(r.direction) : 'down';
     if (what === 'wait') s.seconds = Math.min(5, Math.max(1, Number(r.seconds) || 1));
-    if (what === 'tap' && !/^\d+$/.test(s.on!) && SENDING_TARGET.test(s.on!)) return { refused: `"${s.on}" may send, pay, delete or confirm something: do the steps before it, then use phone_send for that one tap, which asks the person` };
+    if (what === 'tap' && !/^\d+$/.test(s.on!) && SENDING_TARGET.test(s.on!)) return steps.length ? { steps, held: s.on! } : { refused: `"${s.on}" may send, pay, delete or confirm something: do the steps before it, then use phone_send for that one tap, which asks the person` };
     steps.push(s);
   }
   return { steps };
@@ -82,7 +82,7 @@ export function createPhoneCapabilityAdapter(asks: PhoneAsks = phoneAsks): Gover
       case 'phone_look': return said(await asks.ask('screen', 'look', {}, signal), 'phone_screen', screenText);
       case 'phone_act': {
         const s = phoneSteps(a.steps); if ('refused' in s) return fail(s.refused, 'phone_step_refused');
-        return said(await asks.ask('screen', 'act', { steps: s.steps }, signal, 90_000), 'phone_steps_done', screenText);
+        return said(await asks.ask('screen', 'act', { steps: s.steps }, signal, 90_000), 'phone_steps_done', (v) => `${screenText(v)}${s.held ? `\nNOT tapped: "${s.held}", and nothing after it. If the screen is right, call phone_send for it now; it asks the person.` : ''}`);
       }
       case 'phone_send': {
         const on = text(a.label, 120) || thing(a.on); if (!on) return fail('"on" must name the button', 'phone_step_refused');
