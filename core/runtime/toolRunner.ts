@@ -109,6 +109,8 @@ export interface ToolExecutionContext {
   confinedFolder?: string;
   /** Set by capability dispatch alone: this turn reads public pages without a card, so a tab may be read after it moved to another public site. */
   publicWebReads?: boolean;
+  /** Core-owned: the turn runs on a model on this PC. Only then Pandesh works in the person's own Chrome. */
+  localModelTurn?: boolean;
 }
 
 export interface ToolExecutionResult {

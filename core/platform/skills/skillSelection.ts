@@ -31,7 +31,7 @@ const OPENED_TOKENS = 900;
  */
 const CAPABILITY_TOOLS: Record<string, readonly string[]> = {
   'workspace.read': ['read_file'], 'workspace.write': ['write_file'], 'terminal.execute': ['run_checks', 'run_command'],
-  'browser.navigate': ['browser_open_site', 'browser_goto'], 'browser.inspect': ['browser_read', 'inspect_page'],
+  'browser.navigate': ['operate_browser_open', 'browser_open_site', 'browser_goto'], 'browser.inspect': ['operate_browser_read', 'browser_read', 'inspect_page'],
 };
 
 export interface TurnTools {

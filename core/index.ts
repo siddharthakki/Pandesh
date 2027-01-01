@@ -41,6 +41,7 @@ import { createPortManagementCapabilityAdapter } from './runtime/portManagementC
 import { createIntelligenceScoutCapabilityAdapter } from './runtime/intelligenceScoutCapability';
 import { createIntelligenceScout, type IntelligenceScout } from './runtime/intelligenceScout';
 import { createComputerUseCapabilityAdapter } from './runtime/computerUseCapability';
+import { personChromeDir } from './runtime/personChrome';
 import { createOperatorCapabilityAdapter, stopIdleDriverClients } from './runtime/operatorCapability';
 import { createLocalVisionInspector } from './runtime/localVisionInspector';
 import { createHermesSkillCapabilityAdapter } from './runtime/hermesSkillCapability';
@@ -432,7 +433,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
     .register(createPictureEditAdapter({ db, dataDir, inspectImage: createLocalVisionInspector(), services: { find: (match: RegExp) => findRegisteredService(sharedProjectPortsController(dataDir), match), start: (id: string) => sharedProjectPortsController(dataDir).start(id) } }))
     .register(createBrowserCapabilityAdapter({ browserBin: resolveHostBrowserBin(), db, previewDir: path.join(dataDir, 'activity-previews', 'browser'), dataDir }))
     .register(createComputerUseCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector() }))
-    .register(createOperatorCapabilityAdapter({ dataDir, inspectImage: createLocalVisionInspector(), lastAsked: (conversation) => lastAsked(db, conversation), stepStore: (attemptId) => new DbStepStore(db, [attemptId, ...predecessorChain(db, attemptId)]) }))
+    .register(createOperatorCapabilityAdapter({ dataDir, personChromeDir: personChromeDir(), inspectImage: createLocalVisionInspector(), lastAsked: (conversation) => lastAsked(db, conversation), stepStore: (attemptId) => new DbStepStore(db, [attemptId, ...predecessorChain(db, attemptId)]) }))
     .register(createHermesSkillCapabilityAdapter())
     .register(createWeatherCapabilityAdapter())
     .register(n8n)

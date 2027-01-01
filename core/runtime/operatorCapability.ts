@@ -40,6 +40,7 @@ import { done, failed, onlyLeads, runOperatorSteps, seenOnDisk, sent, type StepR
 import { MemoryStepStore, type StepStore } from './toolSteps';
 import { folderStep, isFolderStep } from './folderSteps';
 import { OwnChrome, SENDS_FORM } from './ownChrome';
+import { asksForAHuman, PersonChrome, showsThePerson, SPEAKS_FOR_THEM, THEIR_PAGE, type PersonBrowser } from './personChrome';
 import { elementsOf, isField, onlyText, pageChanged, pageLines, reactionTo, type PageElement, type PageLook, type Reaction } from './browserPage';
 import { snapshot, verify, type FileSnapshot, type UndoPlace } from './fileCommit';
 import { recordStartedChild } from './serviceLaunches';
@@ -771,6 +772,10 @@ export interface OperatorCapabilityOptions {
   launchExplorer?: (folder: string) => void;
   /** Starts Pandesh's own Chrome (always with its own --user-data-dir); injected in tests so no real Chrome starts. */
   launchChrome?: (exe: string, args: string[]) => void;
+  /** The folder of the person's own Chrome profile (personChrome.ts). Absent: web pages are worked on in Pandesh's separate Chrome only. */
+  personChromeDir?: string | null;
+  /** The person's own Chrome; a pretend one in tests. */
+  personChrome?: PersonBrowser;
   /** The main processes of the Chrome running on this profile; injected in tests. */
   chromePids?: (profile: string) => number[];
 }
@@ -1234,7 +1239,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // Word, Excel and PowerPoint files are changed through office_app_edit (COM, on the named file, checked), which can leave the
     // result open on the screen (round 2, 2026-12-13: operate_open_app "excel" met Excel's restored documents and the edit stopped).
     if (/^(?:microsoft\s+)?(?:word|winword|excel|powerpoint|powerpnt)$/.test(appKey(app))) return failure(`${app} files are opened and changed with office_app_edit {app: "${/excel/i.test(app) ? 'excel' : /power/i.test(app) ? 'powerpoint' : 'word'}", source, output, operations}; add show: true when the person wants to see the result on the screen (it stays open there)`, 'operator_use_office');
-    if (BROWSER_APP.test(appKey(app))) return failure(`web pages are operated in Pandesh's own browser tab, not by opening ${app}: call operate_browser_open with the page's full address (then operate_browser_read / operate_browser_act)`, 'operator_use_browser');
+    if (BROWSER_APP.test(appKey(app))) return failure(`web pages are worked on in a tab of the user's Chrome, not by opening ${app} here: call operate_browser_open with the page's full address (then operate_browser_read / operate_browser_act)`, 'operator_use_browser');
     // Already open for Pandesh in this conversation: reuse that window instead of launching another one.
     const existing = findGrant(grantsFor(ctx?.correlationId ?? 'default'), app);
     if (existing) {
@@ -2616,15 +2621,15 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   }
 
   // ---- Chrome (opt-in per site): only tabs Pandesh opened, or that opened from Pandesh's own tab; never the user's other tabs. ----
-  // Chrome runs on a separate profile that Pandesh starts itself, so the user's own Chrome (their tabs, logins and history) is
-  // never touched. Owner directive 2026-12-15 (CU-5): this holds in production too; until then production used the user's
-  // running Chrome, signed in as them. Test runs set PANDESH_OPERATOR_CHROME_PROFILE (scratch launcher); otherwise the profile
+  // Owner, 1 January 2027: "Pandesh should be able to use my default Chrome always". So a model on this PC works in the person's own Chrome, in tabs
+  // it opens there itself (personChrome.ts). The separate profile that Pandesh starts itself is for a model in the cloud, for test runs, and for the
+  // time the person's Chrome does not let it in; then the answer says so. It replaces the directive of 15 December 2026 (CU-5: never their browser). Test runs set PANDESH_OPERATOR_CHROME_PROFILE (scratch launcher); otherwise the profile
   // is Pandesh's own, in its data folder.
   // The driver mints new target and tab ids on every bind of a window, and earlier ids stay valid (checked 2026-12-13), so
   // each of Pandesh's tabs keeps the ids it was found with, and a new tab is told apart by comparing the window's tab list
   // with the last one (others = the addresses of the tabs that are not Pandesh's).
   interface PandeshTab { targetId: string; tabId: string; url: string; title: string }
-  interface ChromeTab { site: string; pid: number; windowId: number; tabs: PandeshTab[]; current: string; others: string[]; lastUsed: number; labels: Map<string, string>; refs: Set<string>; fields: Map<string, { name: string; value: string }>; links: Map<string, string>; roles: Map<string, string>; fileInputs: Map<string, string>; actions: Map<string, string[]>; refPage?: string; wanted?: WantedValue[] }
+  interface ChromeTab { /** In the person's own Chrome. */ theirs?: true; site: string; pid: number; windowId: number; tabs: PandeshTab[]; current: string; others: string[]; lastUsed: number; labels: Map<string, string>; refs: Set<string>; fields: Map<string, { name: string; value: string }>; links: Map<string, string>; roles: Map<string, string>; fileInputs: Map<string, string>; actions: Map<string, string[]>; refPage?: string; wanted?: WantedValue[] }
   const chromeTabs = new Map<string, ChromeTab>();
   const siteOf = (url: string): string | null => { try { const u = new URL(url); return /^https?:$/.test(u.protocol) ? u.hostname.toLowerCase().replace(/^www\./, '') : null; } catch { return null; } };
   const onSite = (url: string, site: string) => { const h = siteOf(url); return !!h && (h === site || h.endsWith(`.${site}`)); };
@@ -2660,7 +2665,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   function forgetPage(t: ChromeTab): void { for (const m of [t.labels, t.refs, t.fields, t.links, t.roles, t.fileInputs, t.actions]) m.clear(); t.refPage = undefined; }
   /** The tab as it is now, remembered; null when it cannot be read. */
   async function lookAt(t: ChromeTab, tab: { target_id: string; tab_id: string }, signal?: AbortSignal): Promise<(PageLook & { text: string }) | null> {
-    const r = await web.call('get_browser_state', { ...tab, snapshot_format: 'semantic_v2' }, signal);
+    const r = await webOf(t).call('get_browser_state', { ...tab, snapshot_format: 'semantic_v2' }, signal);
     if (r.isError || String(r.structured.status ?? '') === 'refused') return null;
     const elements = elementsOf(r.structured); remember(t, elements);
     return { url: String(r.structured.url ?? (r.structured.page as Record<string, unknown> | undefined)?.url ?? ''), elements, text: r.text };
@@ -2684,6 +2689,11 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
   /** The browser tools speak to Pandesh's own Chrome directly; a pretend Chrome (tests) answers through the pretend driver. */
   const own = new OwnChrome(testProfile, (what, ms) => new DriverTimeoutError(`the browser did not answer ${what} within ${Math.round(ms / 1000)} s`));
   const web: Pick<OwnChrome, 'call'> = options.launchChrome ? { call: (...a) => driver!.call(...a) } : own;
+  const person: PersonBrowser | null = options.personChrome ?? (options.personChromeDir && OWN_BROWSERS[0].found ? new PersonChrome(options.personChromeDir, () => {
+    const child = spawn(OWN_BROWSERS[0].found!, [], { detached: true, stdio: 'ignore', windowsHide: false, env: createSanitizedChildEnvironment() }); child.on('error', () => undefined); child.unref();
+  }, (what, ms) => new DriverTimeoutError(`Chrome did not answer ${what} within ${Math.round(ms / 1000)} s`)) : null);
+  const webOf = (t: ChromeTab): Pick<OwnChrome, 'call'> => (t.theirs && person ? person : web);
+  const MOST_TABS = 6;
   /** The main process of Pandesh's own Chrome; none when it is not running. */
   const chromeMain = async (profile: string): Promise<number[]> => { if (options.chromePids) return options.chromePids(profile); const pid = await own.pid(); return pid ? [pid] : []; };
 
@@ -2708,7 +2718,18 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const engine = String(a.engine ?? 'google').toLowerCase();
     const base = SEARCH_ENGINES[engine];
     if (!base) return failure(`engine must be one of ${Object.keys(SEARCH_ENGINES).join(', ')}`, 'invalid_arguments');
-    return browserOpenCore({ ...call, arguments: { url: `${base}${encodeURIComponent(query)}` } }, ctx, under);
+    const tried: string[] = [];
+    for (const name of [engine, ...['duckduckgo', 'bing', 'google'].filter((e) => e !== engine)]) {
+      const r = await browserOpenCore({ ...call, arguments: { url: `${SEARCH_ENGINES[name]}${encodeURIComponent(query)}` } }, ctx, under);
+      if (r.status !== 'succeeded') return r;
+      // Chat of 1 January 2027: Google asked for proof of a human, and the answer was only that. Pandesh never answers such a question; another engine has the results too.
+      const t = chromeTabs.get(ctx?.correlationId ?? 'default'); const cur = t && currentTab(t);
+      const page = t && cur ? await lookAt(t, { target_id: cur.targetId, tab_id: cur.tabId }, ctx?.signal).catch(() => null) : null;
+      if (!t || !cur || !page || !asksForAHuman(page.url, page.elements.map((e) => e.name).join('\n'))) return tried.length ? { ...r, output: `${r.output} ${tried.join(' and ')} wanted proof that a human is searching, so this is ${name}: work with these results.` } : r;
+      tried.push(name);
+      if (t.theirs) { await person!.closeTab(cur.tabId); t.tabs = t.tabs.filter((x) => x !== cur); }
+    }
+    return failure(`${tried.join(', ')} all want proof that a human is searching; Pandesh never answers that. Use web_research for this search`, 'operator_search_blocked');
   }
 
   async function browserOpen(call: ModelToolCall, ctx?: ToolExecutionContext): Promise<ToolExecutionResult> {
@@ -2721,11 +2742,19 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     const url = String((call.arguments as Record<string, unknown>)?.url ?? '').trim();
     const site = siteOf(url);
     if (!site) return failure('give a full http(s) address', 'invalid_arguments');
+    const key = ctx?.correlationId ?? 'default';
+    let notTheirs = '';
+    if (person && ctx?.localModelTurn) {
+      const let_in = await person.ready(ctx?.signal);
+      const between = await gate(under, ctx?.signal);
+      if (between) return between;
+      if (let_in.ok) return openInTheirs(key, url, site);
+      notTheirs = ` This is NOT the user's own Chrome: ${let_in.why}. Tell the user that in one sentence.`;
+    }
     const exe = ownBrowser?.found;
     if (!exe) return failure('neither Google Chrome nor Microsoft Edge is installed in its usual place', 'operator_browser_unavailable');
     const profile = testProfile();
-    const key = ctx?.correlationId ?? 'default';
-    const prior = chromeTabs.get(key);
+    const held = chromeTabs.get(key); const prior = held?.theirs ? undefined : held;
     // The windows that may show the new tab: the test Chrome's (by its main process), or the user's Chrome.
     const candidateWindows = async (): Promise<WindowRow[]> => {
       // The test Chrome's windows by its main process, minimized or off screen too (it may start minimized; CDP input
@@ -2790,7 +2819,18 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     chromeTabs.set(key, { site: same ? prior.site : site, pid: Number(found.win.pid), windowId: Number(found.win.window_id), tabs: [...keep, tab], current: tab.tabId, others, lastUsed: now(), labels: new Map(), refs: new Set(), fields: new Map(), links: new Map(), roles: new Map(), fileInputs: new Map(), actions: new Map() });
     const sites = new Set([site, ...(keep.length ? [prior!.site] : [])]);
     const where = "a new tab of Pandesh's own Chrome (a separate profile; your own Chrome, tabs and logins are not used)";
-    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_browser_opened', output: `Opened ${url} in ${where}. Pandesh works only in its own tabs and only on ${[...sites].join(', ')}. Read it with operate_browser_read.`, normalizedArguments: { url, site } };
+    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_browser_opened', output: `Opened ${url} in ${where}. Pandesh works only in its own tabs and only on ${[...sites].join(', ')}. Read it with operate_browser_read.${notTheirs}`, normalizedArguments: { url, site } };
+  }
+
+  /** A new tab in the person's own Chrome. Chrome says which one it is, so no tab of theirs can be taken for it. */
+  async function openInTheirs(key: string, url: string, site: string): Promise<ToolExecutionResult> {
+    const made = await person!.openTab(url);
+    const held = chromeTabs.get(key); const keep = held?.theirs ? held.tabs : [];
+    const tab: PandeshTab = { targetId: 'own', tabId: made.tab_id, url: made.url, title: made.title };
+    // Only tabs Pandesh opened are closed again, the oldest first, so that a long job leaves no wall of tabs.
+    for (const old of keep.splice(0, Math.max(0, keep.length + 1 - MOST_TABS))) await person!.closeTab(old.tabId);
+    chromeTabs.set(key, { theirs: true, site, pid: 0, windowId: 0, tabs: [...keep, tab], current: tab.tabId, others: [], lastUsed: now(), labels: new Map(), refs: new Set(), fields: new Map(), links: new Map(), roles: new Map(), fileInputs: new Map(), actions: new Map() });
+    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_browser_opened', output: `Opened ${url} in a new tab of the user's own Chrome, where they are signed in. Pandesh works only in the tabs it opened. Read it with operate_browser_read.`, normalizedArguments: { url, site } };
   }
 
   function chromeTabOf(ctx?: ToolExecutionContext): ChromeTab | string {
@@ -2806,7 +2846,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // Pandesh's own tabs, by the ids they were found with: current address and title, or gone when closed.
     const live: PandeshTab[] = [];
     for (const x of t.tabs) {
-      const r = await web.call('get_browser_state', { target_id: x.targetId, tab_id: x.tabId }, signal);
+      const r = await webOf(t).call('get_browser_state', { target_id: x.targetId, tab_id: x.tabId }, signal);
       if (r.isError || String(r.structured.status ?? '') === 'refused') continue;
       const page = (r.structured.page ?? {}) as Record<string, unknown>;
       x.url = String(r.structured.url ?? page.url ?? x.url); x.title = String(r.structured.title ?? page.title ?? x.title);
@@ -2814,6 +2854,15 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     }
     t.tabs = live;
     if (!t.tabs.some((x) => x.tabId === t.current) && t.tabs.length) t.current = t.tabs[t.tabs.length - 1].tabId;
+    if (t.theirs) {
+      // Chrome says which tab a new one was opened from: one that Pandesh's own tab opened is Pandesh's, every other is theirs.
+      const rows = tabsOf((await webOf(t).call('get_browser_state', {}, signal)).structured) as Array<TabRow & { opener_id?: string }>;
+      const row = rows.filter((r) => t.tabs.some((x) => x.tabId === r.opener_id) && !t.tabs.some((x) => x.tabId === tabIdOf(r)) && !t.others.includes(tabIdOf(r)) && mayBeOn(String(r.url ?? ''), t.site, ctx)).pop();
+      if (!row) return null;
+      const tab: PandeshTab = { targetId: 'own', tabId: tabIdOf(row), url: String(row.url ?? ''), title: String(row.title ?? '') };
+      t.tabs.push(tab); t.current = tab.tabId;
+      return tab;
+    }
     const b = await bindChrome({ pid: t.pid, window_id: t.windowId } as WindowRow, signal);
     if (typeof b === 'string') return null;
     // A tab is new when the window has more tabs than Pandesh's plus the others it saw last time, and exactly those extra
@@ -2841,7 +2890,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
    */
   async function siteDrift(t: ChromeTab, cur: PandeshTab, ctx: ToolExecutionContext | undefined, sending: boolean): Promise<string | null> {
     const signal = ctx?.signal;
-    const r = await web.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId }, signal);
+    const r = await webOf(t).call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId }, signal);
     if (r.isError || String(r.structured.status ?? '') === 'refused') return null;
     const url = String(r.structured.url ?? (r.structured.page as Record<string, unknown> | undefined)?.url ?? '');
     if (!url) return null;
@@ -2856,7 +2905,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     if (!t.tabs.length) return failure("Pandesh's Chrome tabs were closed; open the page again with operate_browser_open", 'operator_browser_tab_missing');
     const query = String((call.arguments as Record<string, unknown>)?.query ?? '').trim();
     const cur = currentTab(t);
-    const r = await web.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId, snapshot_format: 'semantic_v2' }, ctx?.signal);
+    const r = await webOf(t).call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId, snapshot_format: 'semantic_v2' }, ctx?.signal);
     if (r.isError || String(r.structured.status ?? '') === 'refused') return failure(`could not read the tab: ${(r.text || JSON.stringify(r.structured)).slice(0, 300)}`, 'operator_read_failed');
     const url = String(r.structured.url ?? (r.structured.page as Record<string, unknown> | undefined)?.url ?? '');
     if (url && !mayBeOn(url, t.site, ctx)) return failure(`the tab is now on ${siteOf(url) ?? url}, which you have not approved; ask with operate_browser_open`, 'operator_site_not_approved');
@@ -2869,12 +2918,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
     // A long page comes in parts: what the question is about may stand in a later one, so the driver looks for it there.
     let later: PageElement[] = [];
     if (query && /"continuation":"/.test(JSON.stringify(r.structured))) {
-      const more = await web.call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId, snapshot_format: 'semantic_v2', query }, ctx?.signal);
+      const more = await webOf(t).call('get_browser_state', { target_id: cur.targetId, tab_id: cur.tabId, snapshot_format: 'semantic_v2', query }, ctx?.signal);
       if (!more.isError && String(more.structured.status ?? '') !== 'refused') { const known = new Set(elements.map((e) => `${e.role}|${e.name}|${e.value}`)); later = elementsOf(more.structured).filter((e) => !known.has(`${e.role}|${e.name}|${e.value}`)); }
     }
     remember(t, elements); remember(t, later);
     const body = `${r.text}\n${pageLines([...elements, ...later], query).join('\n')}`.trim();
-    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_read', output: `${(url && siteOf(url)) || t.site} (Pandesh's tab): ${tabListText(t)}\n${untrusted(body.slice(0, MAX_TREE_CHARS))}`, normalizedArguments: { site: t.site } };
+    return { status: 'succeeded', exitCode: 0, resultCategory: 'operator_read', output: `${(url && siteOf(url)) || t.site} (Pandesh's tab${t.theirs ? " in the user's own Chrome" : ''}): ${tabListText(t)}${t.theirs && showsThePerson(url, elements.map((e) => e.name)) ? `\n${THEIR_PAGE}` : ''}\n${untrusted(body.slice(0, MAX_TREE_CHARS))}`, normalizedArguments: { site: t.site } };
   }
 
   /** A file name the link shows ("report-2026-Q4.csv"), made safe; null when the label is not a file name. Exported for tests. */
@@ -2919,6 +2968,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       // A link is navigation unless its words do something (chat run 2026-12-13: the "Order form" link was refused four
       // times as if it placed an order). The page snapshot gives no address for links, so the words decide.
       const isNavigation = (t.links.has(String(s.ref ?? '')) || (!s.ref && /^link$/i.test(String(s.role ?? '')))) && !LINK_ACTION.test(name);
+      if (!sending && action === 'click' && t.theirs && !isNavigation && SPEAKS_FOR_THEM.test(name)) return useSend(`"${name}" does something in the user's name on a site where they are signed in: call operate_browser_send with these same steps now; Pandesh shows the user a card and waits for their OK (do not ask in your reply)`);
       if (!sending && action === 'click' && !isNavigation) { const refusal = routineStepRefusal({ action: 'click', name }); if (refusal) return useSend(refusal.replace('operate_send', 'operate_browser_send')); }
       // A local file leaves this PC only with the user's OK, and only from the selected folder or Pandesh's operator folder.
       if (action === 'upload') {
@@ -3008,7 +3058,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         const dir = ctx?.cwd ? path.join(ctx.cwd, 'downloads') : path.join(sandbox, 'downloads');
         fs.mkdirSync(dir, { recursive: true });
         const before = new Set(fs.readdirSync(dir));
-        const r = await web.call('browser_download', { ...args, ref: String(s.ref), destination_root: fs.realpathSync(dir) }, ctx?.signal, 120_000);
+        const r = await webOf(t).call('browser_download', { ...args, ref: String(s.ref), destination_root: fs.realpathSync(dir) }, ctx?.signal, 120_000);
         if (r.isError || String(r.structured.status ?? '') !== 'completed') return failed(`${(r.text || JSON.stringify(r.structured)).slice(0, 200)}`);
         const added = fs.readdirSync(dir).filter((f) => !before.has(f));
         const id = String(r.structured.download_id ?? '');
@@ -3024,8 +3074,8 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       }
       if (action === 'upload') {
         const file = path.resolve(String(s.file ?? s.text ?? '').trim());
-        let r = await web.call('browser_set_input_files', { ...args, ref: String(s.ref), files: [file] }, ctx?.signal);
-        if (isStale(r)) { const again = await freshRef(args, String(s.ref)); if (again) { s.ref = again; r = await web.call('browser_set_input_files', { ...args, ref: again, files: [file] }, ctx?.signal); } }
+        let r = await webOf(t).call('browser_set_input_files', { ...args, ref: String(s.ref), files: [file] }, ctx?.signal);
+        if (isStale(r)) { const again = await freshRef(args, String(s.ref)); if (again) { s.ref = again; r = await webOf(t).call('browser_set_input_files', { ...args, ref: again, files: [file] }, ctx?.signal); } }
         if (r.isError || String(r.structured.status ?? '') !== 'ok') return failed(`${(r.text || JSON.stringify(r.structured)).slice(0, 200)}`);
         fileChosen = true;
         chosenFiles.push(path.basename(file));
@@ -3060,9 +3110,9 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         }
       }
       if (sending && action === 'click' && !atClick && !FIELD_ROLE.test(t.roles.get(String(s.ref ?? '')) ?? '')) atClick = await lookAt(t, args, ctx?.signal);
-      const send = () => (action === 'navigate' ? web.call('browser_navigate', { ...args, url: String(s.url) }, ctx?.signal)
-        : action === 'type' ? web.call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.append !== true && s.replace !== false }, ctx?.signal)
-          : web.call('browser_click', { ...args, ref: String(s.ref ?? ''), ...(sending ? {} : { routine: true }) }, ctx?.signal));
+      const send = () => (action === 'navigate' ? webOf(t).call('browser_navigate', { ...args, url: String(s.url) }, ctx?.signal)
+        : action === 'type' ? webOf(t).call('browser_type', { ...args, ref: String(s.ref ?? ''), text: String(s.text ?? ''), replace: s.append !== true && s.replace !== false }, ctx?.signal)
+          : webOf(t).call('browser_click', { ...args, ref: String(s.ref ?? ''), ...(sending ? {} : { routine: true }) }, ctx?.signal));
       let r = await send();
       if (action !== 'navigate' && isStale(r)) { const again = await freshRef(args, String(s.ref ?? '')); if (again) { s.ref = again; r = await send(); } }
       if (r.isError && r.text.startsWith(SENDS_FORM)) return failed(`"${label}" sends the form: call operate_browser_send with these same steps now; Pandesh shows the user a card and waits for their OK (do not ask in your reply). Nothing was sent`, undefined, 'operator_use_send');
@@ -3132,7 +3182,7 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
         return { key: [action, name, s.text, s.url, s.file, s.append], label: action === 'type' ? `type ${JSON.stringify(String(s.text ?? '').slice(0, 80))} into ${name}` : `${action} ${name}`, ...(safe ? { repeat: 'safe' as const } : {}) };
       },
     });
-    return { status: ran.ok ? 'succeeded' : 'failed', exitCode: ran.ok ? 0 : 1, resultCategory: ran.ok ? (sending ? 'operator_sent' : 'operator_acted') : ran.category ?? 'operator_step_failed', output: `${ran.text}\n${tabListText(t)}${ran.ok ? '\nRead the tab again (operate_browser_read) to check the result before telling the user it worked.' : ''}`, normalizedArguments: { site: t.site, steps: under.held.lines ?? [] }, ...(verification ? { verification } : {}) };
+    return { status: ran.ok ? 'succeeded' : 'failed', exitCode: ran.ok ? 0 : 1, resultCategory: ran.ok ? (sending ? 'operator_sent' : 'operator_acted') : ran.category ?? 'operator_step_failed', output: `${ran.text}\n${tabListText(t)}${t.theirs && showsThePerson(currentTab(t)?.url ?? '') ? `\n${THEIR_PAGE}` : ''}${ran.ok ? '\nRead the tab again (operate_browser_read) to check the result before telling the user it worked.' : ''}`, normalizedArguments: { site: t.site, steps: under.held.lines ?? [] }, ...(verification ? { verification } : {}) };
   }
 
   const browserStepSchema = {
@@ -3177,12 +3227,12 @@ export function createOperatorCapabilityAdapter(options: OperatorCapabilityOptio
       },
       {
         name: 'operate_browser_open',
-        description: "Only when YOU must read or act on a page (fill, click, collect results): to just show the owner a site, use open_in_my_browser kind 'web' (his own Chrome). Opens a web address in Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins), for a site that blocks automated browsers or needs real Chrome; otherwise prefer browser_open_site; for a plain web search use operate_browser_search. Reading a public site needs no card; Pandesh asks by itself when one is needed. Pandesh then works only in its own tabs. A site that needs the user to be signed in: they sign in there themselves.",
+        description: "Open a web page to read or act on it yourself (fill, click, collect results), in a tab of the user's own Chrome, where they are signed in; to only SHOW them a site use open_in_my_browser. The result says which Chrome it is: repeat only that. For a plain web search use operate_browser_search. Reading a public site needs no card; Pandesh asks by itself when one is needed. Pandesh works only in the tabs it opened. If a site wants a sign-in, the user does that there.",
         parameters: { type: 'object', properties: { url: { type: 'string', description: 'Full http(s) address.' } }, required: ['url'] },
       },
       {
         name: 'operate_browser_search',
-        description: "Search Google, Bing or DuckDuckGo in a NEW tab of Pandesh's own Chrome window (a separate profile, never the user's own Chrome, tabs or logins) and keep that tab for reading the results (operate_browser_read). No card: a plain search is safe. Open a result by clicking its link, or with operate_browser_open.",
+        description: "Search Google, Bing or DuckDuckGo in a new tab of the user's Chrome and keep that tab for reading the results (operate_browser_read). If one asks for proof of a human, Pandesh uses another by itself. No card: a plain search is safe. Open a result by clicking its link, or with operate_browser_open.",
         parameters: { type: 'object', properties: { query: { type: 'string', description: 'The words to search for.' }, engine: { type: 'string', enum: ['google', 'bing', 'duckduckgo'], description: 'Default google.' } }, required: ['query'] },
       },
       {

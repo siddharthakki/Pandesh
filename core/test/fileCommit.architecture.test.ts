@@ -28,6 +28,7 @@ const MIXED: Record<string, [number, string]> = {
   'runtime/documentToolsCapability': [1, 'the draft Excel calculated, back over the draft'],
   'runtime/imageStudioCapability': [4, 'the job ledger, and the studio\'s own output folder'],
   'runtime/mediaProduction': [3, 'the working folder of FFmpeg'],
+  'runtime/ownChrome': [1, 'a copy of what Chrome saved, under a temporary name beside its place'],
   'runtime/papers': [1, 'its own on/off setting in the data folder'],
   'runtime/operator': [1, 'the undo manifest of a run'],
   'runtime/pdfTools': [1, 'one page in a temporary folder'],

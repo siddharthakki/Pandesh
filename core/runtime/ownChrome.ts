@@ -1,6 +1,6 @@
 /**
- * Pandesh's own Chrome, spoken to directly. It runs on a profile only Pandesh uses and writes its address into that folder
- * (DevToolsActivePort), so the folder says whose browser it is: another person's Chrome can never be reached from here.
+ * A Chrome, spoken to directly. It writes its address into the folder of its profile (DevToolsActivePort), so the folder says whose browser it is:
+ * the one only Pandesh uses, or the person's own (personChrome.ts), which asks them first and where Pandesh keeps to the tabs it opened.
  *
  * The computer-use driver proves anew at every call which browser it talks to, and starts a PowerShell for each proof: 2 for a
  * reading, 3 for the list of tabs, 6 for a click or for typing. In the test desktop (2026-12-23) one took 2.3 s and a form 160 s.
@@ -108,16 +108,44 @@ export class OwnChrome {
   private snapshots = 0;
   private said: string[] = [];
 
-  constructor(private readonly profile: () => string, private readonly noAnswer: (what: string, ms: number) => Error) {}
+  /** The person's Chrome: the question it asks them, still open. There is never a second one beside it. */
+  private asked: { where: string; waited?: true; done: Promise<'ready' | 'refused' | 'closed'> } | null = null;
+  private refusedAt = { where: '', at: 0 };
 
-  private async browser(): Promise<CdpSession | null> {
-    if (this.cdp) return this.cdp;
+  constructor(private readonly profile: () => string, private readonly noAnswer: (what: string, ms: number) => Error, private readonly persons = false) {}
+
+  private address(): { where: string; url: string } | null {
     let where: string;
     try { where = fs.readFileSync(path.join(this.profile(), 'DevToolsActivePort'), 'utf8').trim(); } catch { return null; }
     const [port, route] = where.split(/\r?\n/).map((l) => l.trim());
-    if (where === this.dead || !/^\d{1,5}$/.test(port) || !/^\/devtools\/browser\/[\w-]+$/.test(route ?? '')) return null;
-    const cdp = await Promise.race([connectCdp(`ws://127.0.0.1:${port}${route}`), new Promise<null>((r) => setTimeout(() => r(null), 3000))]).catch(() => null);
-    if (!cdp) { this.dead = where; return null; }
+    return /^\d{1,5}$/.test(port) && /^\/devtools\/browser\/[\w-]+$/.test(route ?? '') ? { where, url: `ws://127.0.0.1:${port}${route}` } : null;
+  }
+  /** The person's Chrome: asks to be let in, at most once at a time, and waits this long for their answer. "asking" = the question is still on the screen. */
+  async connect(waitMs: number, signal?: AbortSignal): Promise<'ready' | 'asking' | 'refused' | 'closed'> {
+    if (this.cdp) return 'ready';
+    const at = this.address(); if (!at) return 'closed';
+    if (this.refusedAt.where === at.where && Date.now() - this.refusedAt.at < 3_600_000) return 'refused';
+    if (this.asked?.where !== at.where) {
+      const mine: NonNullable<OwnChrome['asked']> = { where: at.where, done: connectCdp(at.url).then((cdp) => { this.use(cdp, at.where); return 'ready' as const; }, (e: unknown) => {
+        if ((e as { code?: string })?.code === 'ECONNREFUSED') return 'closed' as const;
+        this.refusedAt = { where: at.where, at: Date.now() }; return 'refused' as const;
+      }) };
+      this.asked = mine; void mine.done.then(() => { if (this.asked === mine) this.asked = null; });
+    }
+    // A question that nobody answered is waited for once; a job of ten pages would stand still ten times.
+    const question = this.asked; let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<'asking'>((r) => { timer = setTimeout(() => { question.waited = true; r('asking'); }, question.waited ? Math.min(waitMs, 300) : waitMs); signal?.addEventListener('abort', () => r('asking'), { once: true }); });
+    try { return await Promise.race([question.done, late]); } finally { clearTimeout(timer); }
+  }
+
+  private async browser(): Promise<CdpSession | null> {
+    if (this.cdp || this.persons) return this.cdp;
+    const at = this.address(); if (!at || at.where === this.dead) return null;
+    const cdp = await Promise.race([connectCdp(at.url), new Promise<null>((r) => setTimeout(() => r(null), 3000))]).catch(() => null);
+    if (!cdp) { this.dead = at.where; return null; }
+    return this.use(cdp, at.where);
+  }
+  private use(cdp: CdpSession, where: string): CdpSession {
     cdp.onClose(() => { this.cdp = null; this.dead = where; this.tabs.clear(); this.frames.clear(); this.refs.clear(); });
     cdp.on('Target.attachedToTarget', (p, parent) => {
       const info = p.targetInfo as { type?: string; targetId?: string }; const session = String(p.sessionId ?? '');
@@ -139,10 +167,20 @@ export class OwnChrome {
     await Promise.all([cdp.send('Page.enable', {}, session), cdp.send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }, session)].map((x) => x.catch(() => undefined)));
   }
   private async ask(method: string, params: Record<string, unknown>, session?: string, ms = 10_000): Promise<Record<string, unknown>> {
-    const cdp = await this.browser(); if (!cdp) throw new Error("Pandesh's Chrome is not running; open the page again with operate_browser_open");
+    const cdp = await this.browser(); if (!cdp) throw new Error('the connection to Chrome is gone; open the page again with operate_browser_open');
     let timer: NodeJS.Timeout | undefined;
     try { return await Promise.race([cdp.send(method, params, session), new Promise<never>((_, r) => { timer = setTimeout(() => r(this.noAnswer(method, ms)), ms); })]); } finally { clearTimeout(timer); }
   }
+  /** A new tab behind the one in front, so nothing the person types lands in it. */
+  async openTab(url: string): Promise<{ tab_id: string; url: string; title: string }> {
+    const tab = String((await this.ask('Target.createTarget', { url, background: true })).targetId);
+    const s = await this.session(tab);
+    await waitForPageReady(this.cdp!, s, { timeoutMs: 10_000 });
+    const now = (await this.state(tab)).structured;
+    return { tab_id: tab, url: String(now.url || url), title: String(now.title ?? '') };
+  }
+  async closeTab(tab: string): Promise<void> { await this.ask('Target.closeTarget', { targetId: tab }).catch(() => undefined); }
+
   /** The main process of Pandesh's Chrome; undefined when it is not running. */
   async pid(): Promise<number | undefined> { const cdp = await this.browser(); return cdp ? browserProcessId(cdp) : undefined; }
 
@@ -194,8 +232,8 @@ export class OwnChrome {
 
   private async listTabs(): Promise<BrowserReply> {
     if (!(await this.browser())) return no('Pandesh\'s Chrome does not answer');
-    const list = (await this.ask('Target.getTargets', {})).targetInfos as Array<{ targetId: string; type: string; url: string; title: string }>;
-    return ok('', { target_id: 'own', tabs: list.filter((t) => t.type === 'page' && !/^(?:devtools|chrome-extension|edge-extension):/.test(t.url)).map((t) => ({ tab_id: t.targetId, url: t.url, title: t.title })) });
+    const list = (await this.ask('Target.getTargets', {})).targetInfos as Array<{ targetId: string; type: string; url: string; title: string; openerId?: string }>;
+    return ok('', { target_id: 'own', tabs: list.filter((t) => t.type === 'page' && !/^(?:devtools|chrome-extension|edge-extension):/.test(t.url)).map((t) => ({ tab_id: t.targetId, url: t.url, title: t.title, ...(t.openerId ? { opener_id: t.openerId } : {}) })) });
   }
   private async state(tab: string): Promise<BrowserReply> {
     const t = (await this.ask('Target.getTargetInfo', { targetId: tab })).targetInfo as { url: string; title: string };
@@ -272,14 +310,16 @@ export class OwnChrome {
     return ok('opened', (await this.state(tab)).structured);
   }
   private async download(place: Place, folder: string, timeoutMs: number): Promise<BrowserReply> {
-    const cdp = (await this.browser())!; let id = ''; let state = '';
-    cdp.on('Browser.downloadWillBegin', (p) => { id ||= String(p.guid); });
-    cdp.on('Browser.downloadProgress', (p) => { if (id && p.guid === id) state = String(p.state); });
-    await this.ask('Browser.setDownloadBehavior', { behavior: 'allowAndName', downloadPath: folder, eventsEnabled: true });
+    const cdp = (await this.browser())!; let id = ''; let state = ''; let saved = '';
+    // In the person's Chrome a download of theirs may begin at the same moment: only one from Pandesh's tab counts, and it goes where Chrome puts all of theirs.
+    cdp.on('Browser.downloadWillBegin', (p) => { if (!this.persons || p.frameId === place.tab) id ||= String(p.guid); });
+    cdp.on('Browser.downloadProgress', (p) => { if (id && p.guid === id) { state = String(p.state); saved = String(p.filePath ?? '') || saved; } });
+    await this.ask('Browser.setDownloadBehavior', this.persons ? { behavior: 'default', eventsEnabled: true } : { behavior: 'allowAndName', downloadPath: folder, eventsEnabled: true });
     try {
       const clicked = await this.click(place); if (clicked.isError) return clicked;
       const until = Date.now() + timeoutMs - 1000;
       while (Date.now() < until && state !== 'completed' && state !== 'canceled') { if (!id && Date.now() > until - timeoutMs + 16_000) return no('no download began within 15 seconds'); await new Promise((r) => setTimeout(r, 100)); }
+      if (this.persons && state === 'completed') { if (!saved || !fs.existsSync(saved)) return no('Chrome saved the file in the user\'s download folder but did not say under which name'); fs.copyFileSync(saved, path.join(folder, id)); }
       return state === 'completed' ? ok('downloaded', { status: 'completed', download_id: id }) : no(`the download did not finish (${state || 'no answer'})`);
     } finally { await this.ask('Browser.setDownloadBehavior', { behavior: 'default' }).catch(() => undefined); }
   }

@@ -34,7 +34,7 @@ import { CALCULATION_UNIT_NOTE, SIXTIES_NOTE, calculationUnitNote, sixtiesNote, 
 import { ANSWER_CONTINUATION_PROMPT, answerCheckApplies, askLoadedModel, checkAnswerDelivered } from './answerDelivered';
 import { enforceDeclineWording, withholdUnsourcedLinksAfterWebDecline } from './declineWording';
 import { csvShapeProblem } from './csvShape';
-import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, offeredDefinitions, selectChatTools, toolDefinitionBudget, toolsInGroups } from './chatToolSelection';
+import { describeRequestTools, listRequestToolGroups, groupOfTool, groupsForText, hiddenGroups, mergeStickyTools, offerActiveTools, offeredDefinitions, oneBrowser, selectChatTools, toolDefinitionBudget, toolsInGroups } from './chatToolSelection';
 import { recordResearchProvenance, researchSourcesForTurn } from '../domain/researchProvenance';
 import { requestedInputsNotFound, withBlockedNextStep } from './blockedNextStep';
 import { missingInputs, saidNotThere } from './missingInputs';
@@ -7507,7 +7507,8 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
     // Kept before research scoping removes it from the offer: Core itself may open one price page in the browser when
     // a price search found nothing readable (see the product-research fallback). Taken after the agent scope and the
     // cloud boundary, so a turn that may not browse still cannot.
-    const browserOpenTool = tools.find((t) => t.name === 'browser_open_site');
+    { const one = new Set(oneBrowser(tools.map((t) => t.name))); const kept = tools.filter((t) => one.has(t.name)); tools.length = 0; tools.push(...kept); }
+    const browserOpenTool = tools.find((t) => t.name === 'operate_browser_open') ?? tools.find((t) => t.name === 'browser_open_site');
     if (isPublicResearch) {
       // For public research (job/vacancy search, market prices, external news), expose ONLY relevant web research tools.
       // Do not expose filesystem, printer, phone, Gmail, calendar, memory, coding or unrelated tool schemas.
@@ -9961,16 +9962,18 @@ When the user asks to continue, resume, or check progress/updates, resume this w
                 // happened and what the person can do next; nothing else.
                 // The search found pages, read none, and the listing had no summary to answer from. The browser can read
                 // a page a plain fetch cannot: one page, chosen by Core from the search's own links (priceLookup.ts),
-                // opened through browser_open_site, which asks the user for that site. A bot check on the page is
+                // opened in the browser, which asks the user for that site. A bot check on the page is
                 // reported, never worked around.
                 const page = browserOpenTool ? pickPricePage(linksFromToolError(outText)) : null;
                 if (page && browserOpenTool && !signal?.aborted) {
                   safeRecordRuntimeEvent(db, broadcaster, attemptId, 'price_browser_lookup_invoked', { url: page.url, site: page.site }, actor);
                   try {
-                    const opened = await pipeline.core('browser_open_site', { url: page.url }, 'browser_open_site_auto');
+                    const how = browserOpenTool.name;
+                    let opened = await pipeline.core(how, { url: page.url }, `${how}_auto`);
+                    if (how === 'operate_browser_open' && !opened?.isError) opened = await pipeline.core('operate_browser_read', {}, 'operate_browser_read_auto');
                     const pageText = String(opened?.content?.[0]?.text ?? '');
                     const blocked = !opened?.isError && isBlockedPage(pageText);
-                    toolCallsRecorded.push({ tool: 'browser_open_site', status: opened?.isError || blocked ? 'failed' : 'completed', result: pageText });
+                    toolCallsRecorded.push({ tool: how, status: opened?.isError || blocked ? 'failed' : 'completed', result: pageText });
                     if (!opened?.isError && pageText && !blocked) {
                       evidence.push({ what: `the page ${page.url} (the search could not read any page, so it was opened in the browser)`, text: pageText, use: 'give the cheapest offers it really lists, each with shop, price and currency as shown, and name the page as the source; if it does not show this product or no prices, say so' });
                     } else {

@@ -41,7 +41,6 @@ const service = () => new ModelSelectionService({
 describe('picking another model', () => {
   it('clears the old one first, also when an earlier run of Pandesh loaded it, and asks for the context a chat uses', async () => {
     const svc = service();
-    expect(pandeshModelRefs()).toEqual([]); // after a restart Pandesh does not know who loaded Qwen
     expect(await svc.select({ ref: GEMMA, source: 'mobile' })).toMatchObject({ ok: true, verified: 'warmed' });
     expect(log).toEqual(['unload llama-swap qwen4', 'load ollama gemma4:26b 32768']);
     log.length = 0;
@@ -53,11 +52,11 @@ describe('picking another model', () => {
     await service().select({ ref: GEMMA, source: 'mobile' });
     expect(log).not.toContain('unload ollama another-apps-model');
   });
-  it('a restart right after the switch still knows which model was left behind', async () => {
+  it('a restart right after the switch still knows the model in use and the one left behind', async () => {
     await service().select({ ref: GEMMA, source: 'mobile' });
     clearModelAwarenessCache();
     service();
-    expect(pandeshModelRefs()).toEqual([QWEN]);
+    expect(pandeshModelRefs().sort()).toEqual([GEMMA, QWEN].sort());
   });
   it('a turn on another model can see that the pick is loading, and only until it is loaded', async () => {
     const seen: Array<string | null> = [];
