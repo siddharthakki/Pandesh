@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { linesAnAdditionLoses, realLineBreaks, withAdded } from '../runtime/addedLines';
+import { linesAnAdditionLoses, realLineBreaks, sameKeyLine, withAdded } from '../runtime/addedLines';
 import { reconcileFileWrite } from '../runtime/replayGuard';
 
 const TABLE = 'plant;water\nfern;daily\n';
@@ -27,6 +27,13 @@ describe('adding lines', () => {
     expect(linesAnAdditionLoses('r.csv', TABLE, 'plant;water\nmoss;never')).toBe(0);
     expect(linesAnAdditionLoses('r.csv', TABLE, 'a;b\nc;d\ne;f\ng;h')).toBe(0);
     expect(linesAnAdditionLoses('notes.md', 'one\ntwo', 'three')).toBe(0);
+  });
+  it('finds the line a table has for the same key, and takes no date for a key', () => {
+    const two = `${TABLE}moss;never\n`;
+    expect(sameKeyLine('r.csv', two, 'moss;daily')).toBe('moss;never');
+    expect(sameKeyLine('r.csv', two, 'ivy;daily')).toBeNull();
+    expect(sameKeyLine('r.csv', `${two}moss;daily\n`, 'moss;weekly')).toBeNull();
+    expect(sameKeyLine('r.csv', 'day;what\n2027-01-02;rain\n', '2027-01-02;sun')).toBeNull();
   });
   it('after a restart knows whether the line was added', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'added-'));

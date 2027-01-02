@@ -10,8 +10,9 @@ import { createConversation } from '../domain/conversations';
 import { getMission, type MissionStepInput } from '../domain/missions';
 import { listContext } from '../runtime/missionList';
 import { buildMissionTools } from '../runtime/missionTools';
-import { FILES_PER_ITEM, filesOfTheOrder, planByFiles, resultsPerFile } from '../runtime/perFilePlan';
+import { FILES_PER_ITEM, filesOfTheOrder, LAST_ITEM_TITLE, countedNow, linesOwed, planByFiles, resultsPerFile } from '../runtime/perFilePlan';
 import { deliverableLedger, perInputRequirement } from '../runtime/deliverableLedger';
+import { askedToThink } from '../runtime/reasoningLane';
 import { requiresWholeFolder } from '../runtime/folderCompleteness';
 
 let dir: string; let db: CoreDatabase;
@@ -19,7 +20,7 @@ const put = (folder: string, n: number, ext = 'txt') => { fs.mkdirSync(path.join
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'perfile-')); db = openCoreDatabase(path.join(dir, 'core.db')).db; });
 afterEach(() => { db.close(); fs.rmSync(dir, { recursive: true, force: true }); });
 
-const ORDER = 'In the folder "plants" are 10 files about plants. Please work through all of them.\nFor every plant file write cards/<plant>.json with "water": "daily", "weekly" or "never", and add one line to register.csv. When all are through, write report.md.';
+const ORDER = 'In the folder "plants" are 10 files about plants. Please work through all of them.\nFor every plant file write cards/<plant>.json with "water": "daily", "weekly" or "never", and add one line to register.csv (plant;water).\nWhen it is ill, write letters/<plant>.txt. Then add one line to sent.csv.\nWhen all are through, write report.md.';
 const phases: MissionStepInput[] = ['Read everything', 'Write the cards', 'Write the report'].map((title) => ({ agentId: 'operations', title, brief: `${title} for the plants`, kind: 'work' }));
 
 describe('the plan by files', () => {
@@ -43,9 +44,28 @@ describe('the plan by files', () => {
     expect(resultsPerFile('For each file write cards/<name>.json and notes/<name>-short.md.\nWhen it is ill, write letters/<name>.txt.', ['P1.txt'])).toEqual([['cards/P1.json', 'notes/P1-short.md']]);
     const plan = planByFiles(ORDER, dir, phases, () => true)!;
     const facts = { workspace: dir, writtenFiles: [], turnStartMs: 0 };
-    expect(deliverableLedger({ requestText: plan.steps[2].brief, ...facts }).missing).toEqual(['cards/P9.json', 'cards/P10.json']);
+    expect(deliverableLedger({ requestText: plan.steps[2].brief, ...facts }).missing).toEqual(['cards/P9.json', 'cards/P10.json', 'a line for P9 in register.csv', 'a line for P10 in register.csv']);
+    fs.writeFileSync(path.join(dir, 'register.csv'), 'plant;water\nP10;daily\n'); // P10 is no line for P1
+    expect(deliverableLedger({ requestText: plan.steps[0].brief, ...facts }).missing).toContain('a line for P1 in register.csv');
+    expect(deliverableLedger({ requestText: plan.steps[2].brief, ...facts }).present).toEqual(['a line for P10 in register.csv']);
+    expect(linesOwed('Put one line for each into a.csv.')).toEqual([]);
+    expect(plan.steps.slice(0, -1).every((s) => askedToThink(s.brief))).toBe(true);
     // The other items' files are no gap of this one.
     for (const s of plan.steps) { expect(perInputRequirement(s.brief, dir)).toBeNull(); expect(requiresWholeFolder(s.brief)).toBe(false); }
+  });
+
+  it('counts what is there for the last item: gone, twice, and which value how often', () => {
+    put('plants', 6); fs.mkdirSync(path.join(dir, 'cards'));
+    for (let i = 1; i <= 5; i += 1) fs.writeFileSync(path.join(dir, 'cards', `P${i}.json`), JSON.stringify({ plant: `P${i}`, water: i === 3 ? 'never' : 'daily' }));
+    fs.writeFileSync(path.join(dir, 'register.csv'), 'plant;water\nP1;daily\nP2;daily\nP2;never\n');
+    const said = countedNow(ORDER, dir);
+    expect(said).toContain('cards/<name>.json: 5 there of 6; MISSING for P6.');
+    expect(said).toContain('"water": "daily" 4 times, "never" 1 times (P3).');
+    expect(said).toContain('register.csv: 2 of 6 have a line; MISSING for P3, P4, P5, P6; MORE THAN ONE for P2; first line: plant;water.');
+    // On a condition: counted, and not called missing.
+    expect(said).toContain("letters/<name>.txt: 0 there of 6 (only where the order's condition holds).");
+    expect(said).toContain('sent.csv: not there or empty.');
+    expect(countedNow('Tell me a story about plants', dir)).toBe('');
   });
 
   it('only for an order about every file of a folder that is there', () => {
@@ -78,6 +98,9 @@ describe('the plan by files', () => {
     expect(noted).toContainEqual(['mission_plan_repaired', { byFiles: 10, steps: 3, items: 4 }]);
     const m = getMission(db, started[0]);
     for (const short of [false, true]) expect(listContext(db, m, m.steps[1], short).text).toContain('"water": "daily", "weekly" or "never"');
+    const last = m.steps.at(-1)!; expect(last.title).toBe(LAST_ITEM_TITLE);
+    expect(listContext(db, m, last).text).toContain('COUNTED BY PANDESH'); expect(listContext(db, m, m.steps[0]).text).not.toContain('COUNTED BY PANDESH');
+    expect(listContext(db, m, { ...last, agentId: 'research' }).text).not.toContain('COUNTED BY PANDESH');
     // An agent that may go online gets the goal, not the person's words.
     expect(listContext(db, m, { ...m.steps[1], agentId: 'research' }).text).not.toContain('"weekly"');
   });

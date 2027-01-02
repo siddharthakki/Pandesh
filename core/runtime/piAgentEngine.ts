@@ -286,7 +286,7 @@ import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
 import { WriteCircles } from './writeCircles';
 import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
-import { additionText, linesAnAdditionLoses, realLineBreaks, withAdded } from './addedLines';
+import { additionText, linesAnAdditionLoses, realLineBreaks, sameKeyLine, sameKeyText, withAdded } from './addedLines';
 import { lostInRewrite, lostInRewriteText, oldExpectationsGone, oldExpectationsText, rewordedInRewrite, rewordedText } from './lostInRewrite';
 import { JUDGED_COMMAND, withoutOwnDeletes, writesNewFiles } from '../domain/plainCommand';
 import { madeByOwnCommand } from './ownTrialFiles';
@@ -5422,8 +5422,11 @@ export class PiAgentEngine implements EngineAdapter {
           } else if (adds) {
             if (shown.kind === 'file') {
               if (shown.size > 20 * 1024 * 1024) return refuse(`NOT WRITTEN: ${path.basename(full)} is too large to add to with write_file.`, 'too large to add to');
-              const added = withAdded(full, decodeText(fs.readFileSync(full)).text, args.content);
+              const present = decodeText(fs.readFileSync(full)).text; const said = `${full.toLowerCase()}\n${args.content}`;
+              const added = withAdded(full, present, args.content);
               if (added === null) return { content: [{ type: 'text', text: `UNCHANGED: ${path.basename(full)} has this line already, so nothing was added. The file is already as requested: ${full}` }] };
+              const twin = replacesSaid.has(said) ? null : sameKeyLine(full, present, args.content);
+              if (twin) { replacesSaid.add(said); return refuse(sameKeyText(full, twin), 'a second line for the same key'); }
               args.content = added;
             } else args.content = withAdded(full, '', args.content) ?? args.content;
           } else {

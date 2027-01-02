@@ -14,6 +14,7 @@
  * Present means: exists, non-empty, and written or changed during this turn (a stale file of the same name is not
  * a deliverable).
  */
+import { linesOwed, owedLineThere } from './perFilePlan';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { keptFilesRule, ruleCovers } from './keptFiles';
@@ -250,6 +251,9 @@ export function deliverableLedger(input: LedgerInput): LedgerResult {
     const outputs = new Set(written.filter((w) => isInside(w, workspace) && !isInside(w, inputFolder) && freshAndNonEmpty(w, turnStartMs)));
     mark(`${per.count} output files, one for each file in ${per.folder}`, outputs.size >= per.count);
   }
+
+  // 2b. The lines an item of a list owes a table that all its items fill.
+  for (const owed of linesOwed(input.requestText)) mark(`a line for ${owed.stem} in ${owed.table}`, owedLineThere(workspace, owed));
 
   // 3. Link closure of what this turn wrote.
   for (const file of written) {

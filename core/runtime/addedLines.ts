@@ -30,5 +30,19 @@ export function linesAnAdditionLoses(file: string, old: string, text: string): n
   return before.length && now.size && now.size <= 3 && before.every((l) => !now.has(l)) ? before.length : 0;
 }
 
+/**
+ * The line a table has already for what the new line begins with (a case number, a name), when no such beginning stands there twice so far. After a
+ * restart an item added its case a second time, with another value (rehearsal, 2 January 2027). Dates and amounts come more than once and are no key.
+ */
+export function sameKeyLine(file: string, old: string, add: string): string | null {
+  if (!TABLE.test(file)) return null;
+  const keyOf = (l: string) => l.split(/[;,\t]/)[0].replace(/^["'\s]+|["'\s]+$/g, '').toLowerCase();
+  const rows = linesOf(old).slice(1); const keys = rows.map(keyOf);
+  if (!rows.length || new Set(keys).size !== keys.length || keys.some((k) => !k || /^[\d.:/ €$-]+$/.test(k))) return null;
+  const at = linesOf(add).map(keyOf).map((k) => keys.indexOf(k)).find((i) => i >= 0);
+  return at === undefined ? null : rows[at];
+}
+export const sameKeyText = (file: string, line: string): string => `NOT WRITTEN: ${path.basename(file)} has a line for this already: "${line.slice(0, 300)}". To correct it, call write_file with find (that line) and replace (the right one). Only if a second line is really wanted, send exactly this call once more.`;
+
 export const additionText = (file: string, lines: number): string =>
   `NOT WRITTEN: ${path.basename(file)} has ${lines} line${lines === 1 ? '' : 's'} that are not in your text, so writing it would remove ${lines === 1 ? 'it' : 'them'}. To add your text at the end and keep what is there, call write_file again with append: true. Only if the old lines really must go, send exactly this call once more.`;
