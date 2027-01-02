@@ -38,6 +38,7 @@ import type { EngineAdapter } from './inference/engineAdapters';
 import { detectGpuFresh } from './hardwareCapacity';
 import { pandeshModelRefs } from './modelAwareness';
 import type { ImageInspector } from './localVisionInspector';
+import { pickCheckpoint, wakeComfyUi } from './narratedVideo';
 import { lastAsked, refuseRedraw, saveCopies, settleNewPicture } from './pictures/newPicture';
 
 export interface ImageStudioCapabilityOptions {
@@ -58,6 +59,8 @@ export interface ImageStudioCapabilityOptions {
   otherAttemptsRunning?: (attemptId: string | undefined) => boolean;
   sleep?: (ms: number) => Promise<void>;
   services?: { find: (match: RegExp) => Promise<{ id: string; label: string } | null>; start: (id: string) => Promise<{ started: boolean; reason?: string }> };
+  /** Test seam: starts the installed ComfyUI. */
+  wakeComfy?: typeof wakeComfyUi;
 }
 
 interface StudioGenerateResponse {
@@ -235,8 +238,13 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     if (options.services) {
       const svc = options.services;
       const r = await ensureLocalService('comfyui', { healthy: async () => { try { await comfyCheckpoints(); return true; } catch { return false; } }, find: () => svc.find(/comfy|image ?studio/i), start: (id) => svc.start(id) });
-      if (!r.ok) return ensureFailureText('ComfyUI', r);
-      if (r.started) comfyStartedNote = 'ComfyUI was not running; Pandesh started it (the service registered in Software & Services) and waited until it answered.';
+      // Not registered, or its start command did not work: the copy installed here is started, as an edit of a picture and a narrated video do.
+      if (!r.ok) {
+        if (gatewayModeEnabled()) return ensureFailureText('ComfyUI', r);
+        const woken = await (options.wakeComfy ?? wakeComfyUi)();
+        if (!woken.ready) return r.step === 'not_registered' && woken.started ? `${woken.detail}. Nothing was generated.` : ensureFailureText('ComfyUI', r);
+        if (woken.started) comfyStartedNote = 'ComfyUI was not running; Pandesh started the copy installed on this PC and waited until it answered.';
+      } else if (r.started) comfyStartedNote = 'ComfyUI was not running; Pandesh started it (the service registered in Software & Services) and waited until it answered.';
     }
     try { await comfyCheckpoints(); return null; } catch (error) { return boundedProviderMessage(error instanceof Error ? error.message : String(error), 'ComfyUI is not reachable'); }
   }
@@ -391,8 +399,11 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     if (checkpoints.length === 0) return failure('ComfyUI reports no checkpoints; install one before generating', 'comfyui_no_checkpoints');
     const requested = typeof args.checkpoint === 'string' ? args.checkpoint.trim() : '';
     // The checkpoint must be one ComfyUI actually has. A model-invented name would fail deep inside the graph.
-    if (requested && !checkpoints.includes(requested)) return failure(`${takeStartedNote() ? `${lastStartedNote} ` : ''}ComfyUI has no checkpoint named "${requested}". Installed: ${checkpoints.join(', ')}. Pick one of those (nothing is downloaded).`, 'comfyui_unknown_checkpoint');
-    const checkpoint = requested || checkpoints[0];
+    const plain = (n: string) => n.toLowerCase().replace(/\.(?:safetensors|ckpt|gguf)$/, ''); const named = checkpoints.find((c) => plain(c) === plain(requested));
+    // Only a name that the person gave has to be that one; the model writes one from memory and the picture failed for it (2 January 2027).
+    const byPerson = Boolean(requested) && lastAsked(options.db, ctx.correlationId).toLowerCase().includes(plain(requested));
+    if (requested && !named && byPerson) return failure(`${takeStartedNote() ? `${lastStartedNote} ` : ''}ComfyUI has no checkpoint named "${requested}". Installed: ${checkpoints.join(', ')}. Pick one of those (nothing is downloaded).`, 'comfyui_unknown_checkpoint');
+    const checkpoint = (requested && named) || (pickCheckpoint(checkpoints) ?? checkpoints[0]);
     let width: number; let height: number; let steps: number; let cfg: number; let seed: number; let count: number; let denoise: number;
     try {
       width = Math.round(numberArg(args.width, 1024, 256, 2048) / 8) * 8;

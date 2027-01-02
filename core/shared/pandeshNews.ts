@@ -11,6 +11,7 @@ export const NEWS_SINCE = '2026-12-24';
 
 /** Newest first. One entry may stand for several builds of a day: `build` is the last of them. */
 export const PANDESH_NEWS: readonly News[] = [
+  { build: 442, day: '2027-01-02', news: ['Asked for a picture, Pandesh starts ComfyUI itself when it is installed.', 'On the phone it checks that what it typed really stands there, and taps the keys otherwise.'] },
   { build: 441, day: '2027-01-02', news: ['"On my phone" means the phone, not the PC.', 'When something does not work, Pandesh says why in plain words.'] },
   { build: 440, day: '2027-01-02', news: ['The phone gets its updates from your PC over Tailscale, without a cable. Allow it once.'] },
   { build: 439, day: '2027-01-02', news: ['Lists the apps on your phone, and says so when none is picked yet.'] },

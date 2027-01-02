@@ -125,7 +125,7 @@ export async function wakeComfyUi(signal?: AbortSignal, env: NodeJS.ProcessEnv =
   const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     if (signal?.aborted) return { started: true, ready: false, detail: 'cancelled while ComfyUI was starting' };
-    if (await answers()) return { started: true, ready: true, detail: 'ComfyUI was started for this video and is still running' };
+    if (await answers()) return { started: true, ready: true, detail: 'ComfyUI was started and is still running' };
     await new Promise((r) => setTimeout(r, 1_500));
   }
   return { started: true, ready: false, detail: 'ComfyUI was started but did not answer within 2 minutes' };
@@ -267,8 +267,9 @@ export function backdropFilter(visual: string, W: number, H: number, variant: nu
 
 const NEGATIVE_PROMPT = 'text, letters, watermark, signature, logo, frame, border, scary, frightening, creepy, blood, weapon, violence, deformed, extra limbs, blurry, low quality';
 
-function pickCheckpoint(names: string[]): string | null {
-  const usable = names.filter((n) => !/ltx|video|pose|inpaint|refiner|upscal|svd/i.test(n));
+/** One that draws pictures: the same folder holds models for film, 3D and poses. */
+export function pickCheckpoint(names: string[]): string | null {
+  const usable = names.filter((n) => !/ltx|video|pose|inpaint|refiner|upscal|svd|hunyuan_?3?d|3d[-_]|trellis/i.test(n));
   return usable.find((n) => /realvis|juggernaut|dreamshaper|sdxl|xl/i.test(n)) ?? usable[0] ?? null;
 }
 

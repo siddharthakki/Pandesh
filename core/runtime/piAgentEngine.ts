@@ -255,6 +255,7 @@ import { replyPersonaOf, replyPersonaPromptSection } from '../domain/replyPerson
 import { guideFor } from './ownGuide';
 import { asksForOwnNews, newsSection } from '../shared/pandeshNews';
 import { phoneAsks } from './phone/phoneAsks';
+import { phoneGap } from './phone/phoneHonest';
 import { FROM_THE_PHONE, buildPromptLine, installedBuildIdentity, pairedPhoneCount } from './ownFacts';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
 import { briefForOfferedTools } from './capabilityBrief';
@@ -9309,6 +9310,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       return { success: false, reply: 'Execution cancelled.' };
     };
 
+    const phoneCallsNow = () => toolCallsRecorded.filter((t) => t.status !== 'running' && t.tool.startsWith('phone_')).map((t) => ({ tool: t.tool, status: t.status, text: extractToolResultText(t.result) }));
+    const writtenSoFar = (): string => { const m = agent.state.messages[agent.state.messages.length - 1] as { role?: string; content?: Array<{ type: string; text?: string }> } | undefined; return m?.role === 'assistant' && Array.isArray(m.content) ? m.content.filter((c) => c.type === 'text').map((c) => c.text ?? '').join('\n') : ''; };
     try {
       if (signal?.aborted) return settleCancelled();
       // The durable task record is created by Core, not by the model. A
@@ -9415,6 +9418,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
           await agent.waitForIdle();
         });
       }
+      // An order for the phone that was only answered, or whose number the phone never showed: once more, and then it is said (phoneHonest.ts).
+      for (let i = 0; i < 2 && !agentScope?.depth && !signal?.aborted && supersedeWith === null && !stepCeiling && activeToolNames.has('phone_act') && !phoneAsks.missing('screen'); i += 1) {
+        const gap = phoneGap(requestText, writtenSoFar(), phoneCallsNow());
+        if (!gap) break;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'phone_work_asked_again', { ask: gap.ask.slice(0, 200), round: i + 1 }, actor);
+        await tolerateSupersede(async () => { await promptWithinBudget(gap.ask); await agent.waitForIdle(); });
+      }
     } catch (err: any) {
       steerableAgents.delete(attemptId);
       if (err?.name === 'AbortError' || signal?.aborted) return settleCancelled();
@@ -9470,6 +9480,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
       finalReply = cannotVerifyReply(SPECIALIST_NAMES[agentScope.agentId as keyof typeof SPECIALIST_NAMES] ?? agentScope.agentId, finalReply);
     }
 
+    const stillOpen = agentScope?.depth || signal?.aborted || !finalReply || !activeToolNames.has('phone_act') || phoneAsks.missing('screen') ? null : phoneGap(requestText, finalReply, phoneCallsNow());
+    if (stillOpen) finalReply = `${stillOpen.say}\n\n${finalReply}`;
     let isUnanswered = false;
     /** What Core read for the answer after the model had stopped; the completion gate hands it over. */
     const evidence: Evidence[] = [];

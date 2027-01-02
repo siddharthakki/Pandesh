@@ -208,7 +208,12 @@ public final class Hands extends AccessibilityService {
                 if (n.isPassword()) throw new No("That is a password field. Pandesh never fills those in.");
                 Bundle b = new Bundle();
                 b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, s.getString("text"));
-                if (!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) throw new No("The field did not take the text.");
+                String before = String.valueOf(n.getText());
+                if (!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) throw new No(NOT_TAKEN);
+                // Samsung's calculator answers "done" and stays as it was.
+                boolean took = false;
+                for (int k = 0; k < 5 && !took; k++) { pause(150); took = !n.refresh() || took(before, String.valueOf(n.getText()), s.getString("text")); }
+                if (!took) throw new No(NOT_TAKEN);
                 // A search starts with Enter; anywhere else Enter may send.
                 if (Build.VERSION.SDK_INT >= 30 && SEARCHES.matcher(field(n) + " " + n.getViewIdResourceName()).find()) { pause(300); n.refresh(); n.performAction(AccessibilityAction.ACTION_IME_ENTER.getId()); }
                 return "typed the text";
@@ -279,10 +284,16 @@ public final class Hands extends AccessibilityService {
     private static String words(AccessibilityNodeInfo n) { String s = own(n); return s.isEmpty() ? below(n, 0) : s; }
 
     /** By the number of the last look, or by the words on it. A number counts only while the thing is still there. */
+    private static final String NOT_TAKEN = "The field did not take the text. If the screen has keys for it, tap them one after the other.";
+    /** The text stands in the field now, or something else does than before (a field may write a number its own way). */
+    static boolean took(String before, String now, String text) { return now.contains(text) || !now.equals(before); }
+    /** "1" in quotes is the key called 1; a bare 1 or [1] is the first thing on the list. Null: no such name. */
+    static String quoted(String on) { java.util.regex.Matcher m = java.util.regex.Pattern.compile("^\"(.+)\"$").matcher(on.trim()); return m.find() ? m.group(1) : null; }
+
     private AccessibilityNodeInfo find(String on, boolean field) throws No {
         AccessibilityNodeInfo r = root();
-        String want = on.trim().replaceAll("^\\[(\\d+)]$", "$1");
-        if (want.matches("\\d{1,3}")) {
+        String name = quoted(on), want = name != null ? name : on.trim().replaceAll("^\\[(\\d+)]$", "$1");
+        if (name == null && want.matches("\\d{1,3}")) {
             int i = Integer.parseInt(want) - 1;
             if (i < 0 || i >= seen.size() || !seenIn.contentEquals(String.valueOf(r.getPackageName())) || !seen.get(i).refresh() || !seen.get(i).isVisibleToUser()) throw new No("[" + want + "] is no longer on the screen. Look again.");
             AccessibilityNodeInfo n = seen.get(i);

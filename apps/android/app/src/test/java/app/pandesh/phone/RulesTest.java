@@ -2,6 +2,7 @@ package app.pandesh.phone;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.nio.ByteBuffer;
@@ -49,6 +50,11 @@ public class RulesTest {
         for (int i = 0; i < 2_000; i++) v.loud(tone(900));
         assertFalse(v.loud(tone(900))); assertTrue(v.loud(tone(6_000)));
     }
+    @Test public void aFieldThatStaysAsItWasTookNothing() {
+        assertFalse(Hands.took("Input 0", "Input 0", "12*34")); assertTrue(Hands.took("Input 0", "Input 12×34", "12*34"));
+        assertTrue(Hands.took("Hi", "Hi", "Hi")); assertTrue(Hands.took("null", "Late", "Late"));
+    }
+    @Test public void aKeyInQuotesIsItsName() { assertEquals("1", Hands.quoted("\"1\"")); assertNull(Hands.quoted("1")); assertNull(Hands.quoted("[1]")); assertNull(Hands.quoted("Next")); }
     @Test public void theRecordingIsPlainWav() {
         ArrayDeque<short[]> f = new ArrayDeque<>(); f.add(tone(1_000)); f.add(tone(1_000));
         ByteBuffer b = ByteBuffer.wrap(Wake.wav(f)).order(ByteOrder.LITTLE_ENDIAN);
