@@ -22,6 +22,7 @@ import { confinedRunnerFact, missionGrantFolder, NEW_DOCUMENTS_LINE } from '../d
 import { cloudProviderLabel } from './attemptModelBackend';
 import { leadModelPicked } from './missionModels';
 import { filesLeftOut, NOT_COMPLETE, planRefusedText, repairNeeds, whoDoesIt, type PlanProblem, type RepairedStep } from './planRepair';
+import { planByFiles } from './perFilePlan';
 import { DEFAULT_LIST_WORK_MS, durationWords, isOpen, listSummary, listViewFile, MAX_LIST_WORK_MS } from './missionList';
 
 /**
@@ -376,7 +377,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
   const start = {
     name: 'mission_start',
     label: 'mission_start',
-    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and use as many steps as the work really has, one outcome per step, up to ${MAX_MISSION_STEPS - 1} (a reviewer step may be added): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding when code has to be read, changed or run, and for any step that must run a program, a script or a command-line tool (live run 2026-12-10: a Blender step went to a specialist that had no way to run commands and nothing was made). Only a specialist marked [can run programs and commands] can do that. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. LIST: when the user gives a list of separate jobs to work through ("work through this list", "do these one after another", also for hours), set list=true: each job is one step with done_when, up to ${MAX_LIST_ITEMS} items; one runs at a time, a job that cannot be done is left open with its reason and the next one starts. Keep the user's jobs and their order, add none, and never drop one because it looks impossible. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
+    description: `Start a mission: substantial work that runs in the BACKGROUND while you keep talking to the user. Use it when the work takes more than about a minute, has several parts, needs more than one specialist, or should be checked by a second specialist (inspect something then fix it then review it; research then write; produce a video, a report, a build). You write the plan as ordered steps, each for one specialist. Choose by what the work needs; the specialists available now are: ${rosterText(rosterNow)}. Later steps receive the earlier steps\' results. Give every step real work for that specialist\'s own tools, and use as many steps as the work really has, one outcome per step, up to ${MAX_MISSION_STEPS - 1} (a reviewer step may be added): the specialist that gathers the facts also analyses them, so never add a step that only thinks about an earlier step\'s result, and use coding when code has to be read, changed or run, and for any step that must run a program, a script or a command-line tool (live run 2026-12-10: a Blender step went to a specialist that had no way to run commands and nothing was made). Only a specialist marked [can run programs and commands] can do that. Do not add a reviewer step yourself. Set review=true to add an independent Reviewer step at the end that checks the real output; do that for anything the user will rely on. The call returns at once; a report is posted in this conversation when the mission ends. LIST: when the user gives a list of separate jobs to work through ("work through this list", "do these one after another", also for hours), set list=true: each job is one step with done_when, up to ${MAX_LIST_ITEMS} items; one runs at a time, a job that cannot be done is left open with its reason and the next one starts. Keep the user's jobs and their order, add none, and never drop one because it looks impossible. When the order is the same work for every file of a folder, give ONE job that says so: Pandesh makes the items itself, a few files each. For one quick specialist job whose answer the user is waiting for, use delegate_to_agent instead.`,
     parameters: {
       type: 'object',
       properties: {
@@ -407,7 +408,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       if (!deps.conversationId) return text('NOT DONE: a mission needs a conversation to report into.', true);
       const objective = String(args?.objective ?? '').trim();
       const raw: unknown[] = Array.isArray(args?.steps) ? args.steps : [];
-      const limits = args?.list === true ? listLimits(args) : null;
+      let limits = args?.list === true ? listLimits(args) : null;
       if (limits && 'problem' in limits) return refused({ reason: limits.problem, person: `its time limit could not be used: ${limits.problem}`, todo: 'Say again until when, or for how many hours, it may work.' });
       const usable = new Map(available().map((a) => [a.id, a]));
       const steps: MissionStepInput[] = [];
@@ -427,6 +428,13 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         }
         if ('instead' in does && does.instead) instead.push({ ...does.instead, idx: i, by: agent!.name });
         steps.push({ agentId: agent!.id, title: title || `${agent!.name} step`, brief, kind: agent!.id === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s, from) : {}) });
+      }
+      // An order for every file of a folder is done file by file, whatever phases the plan made of it.
+      const perFile = planByFiles(theirWords(), deps.workspaceRoot, steps, (id) => usable.get(id)!.egress === 'none' && usable.get(id)!.tools.includes('write_file'));
+      if (perFile) {
+        deps.record('mission_plan_repaired', { byFiles: perFile.files, steps: steps.length, items: perFile.steps.length });
+        steps.splice(0, steps.length, ...perFile.steps); instead.length = 0;
+        if (!limits) { const all = listLimits({}); if (!('problem' in all)) limits = all; }
       }
       const needs = limits ? repairNeeds(steps) : null;
       if (needs?.dropped.length) steps.forEach((s, i) => { if (needs.items[i].length) s.dependsOn = needs.items[i]; else delete s.dependsOn; });

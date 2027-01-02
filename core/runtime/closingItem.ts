@@ -35,7 +35,7 @@ export function shortfallsIn(text: string): string {
 }
 
 /** The message the list was made from, in the person's own words. */
-function orderOf(db: CoreDatabase, m: Pick<Mission, 'parentAttemptId' | 'objective'>): string {
+export function orderOf(db: CoreDatabase, m: Pick<Mission, 'parentAttemptId' | 'objective'>): string {
   try { return db.get<{ t: string }>('SELECT r.currentMessage AS t FROM attempts a JOIN requests r ON r.id = a.requestId WHERE a.id = ?', [m.parentAttemptId])?.t?.trim() || m.objective; } catch { return m.objective; }
 }
 

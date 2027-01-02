@@ -36,6 +36,7 @@ async function waitFor(check: () => boolean, timeoutMs: number, what: string): P
 
 let model: ScriptedOllama;
 let previousUrl: string | undefined;
+let previousSwap: string | undefined;
 let dir: string;
 let ws: string;
 let db: CoreDatabase;
@@ -55,13 +56,17 @@ beforeAll(async () => {
   });
   previousUrl = process.env.KARKEDIKHA_OLLAMA_URL;
   process.env.KARKEDIKHA_OLLAMA_URL = model.url;
+  // With a model loaded in the real llama-swap of this PC the child waited for the graphics card, and its command never started.
+  previousSwap = process.env.PANDESH_LLAMA_SWAP_URL;
+  process.env.PANDESH_LLAMA_SWAP_URL = 'http://127.0.0.1:9';
   // Imported only now: the engine reads the model server's address when its module loads (the API server loads it too).
   Executor = (await import('../runtime/executor')).RuntimeExecutor;
   startApiServer = (await import('../api/server')).startApiServer;
-});
+}, 60_000); // loading the engine is slow on a busy PC
 
 afterAll(async () => {
   if (previousUrl === undefined) delete process.env.KARKEDIKHA_OLLAMA_URL; else process.env.KARKEDIKHA_OLLAMA_URL = previousUrl;
+  if (previousSwap === undefined) delete process.env.PANDESH_LLAMA_SWAP_URL; else process.env.PANDESH_LLAMA_SWAP_URL = previousSwap;
   await model.close();
 });
 
