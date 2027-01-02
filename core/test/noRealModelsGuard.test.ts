@@ -20,6 +20,7 @@ describe('what counts as reaching a real model', () => {
       'http://0.0.0.0:11434/v1/chat/completions',
       'http://[::1]:11434/api/chat',
       'http://127.0.0.1:11435/api/chat', // the Ollaya decision models
+      'http://127.0.0.1:18090/running', 'http://localhost:18090/v1/chat/completions',
     ]) expect(isRealModelCall(url)).toBe(true);
   });
 

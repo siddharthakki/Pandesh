@@ -16,6 +16,12 @@
 /** The ports a real Ollama listens on here: Pandesh's models (11434) and the Ollaya decision models (11435). */
 export const REAL_OLLAMA_PORTS: ReadonlySet<string> = new Set(['11434', '11435']);
 
+/**
+ * llama-swap, which runs the other local models. Nothing on it is answered, not even what is loaded: with a model loaded there a test waited for
+ * the graphics card, two tests of stopping a delegated command failed and one file lost its worker (2 January 2027). CI has none either.
+ */
+export const LLAMA_SWAP_PORT = '18090';
+
 const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '::1', '[::1]', '0.0.0.0']);
 
 /** Requests that only read what is installed or running. Everything else on a real Ollama port is refused. */
@@ -37,7 +43,9 @@ export function isRealModelCall(url: string | URL): boolean {
   }
   const host = parsed.hostname.toLowerCase();
   const port = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
-  if (!LOOPBACK_HOSTS.has(host) || !REAL_OLLAMA_PORTS.has(port)) return false;
+  if (!LOOPBACK_HOSTS.has(host)) return false;
+  if (port === LLAMA_SWAP_PORT) return true;
+  if (!REAL_OLLAMA_PORTS.has(port)) return false;
   return !READ_ONLY_PATH.test(parsed.pathname);
 }
 
