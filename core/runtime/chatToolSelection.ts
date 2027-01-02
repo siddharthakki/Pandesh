@@ -194,9 +194,9 @@ export const TOOL_GROUPS: Record<string, ToolGroup> = {
     pattern: BRIEFING_WORDS,
   },
   printing: {
-    short: 'printers and test pages',
-    purpose: 'printers: list them, print a test page',
-    pattern: /\bprint\w*\b/i,
+    short: 'print a picture or document',
+    purpose: 'print a picture, a PDF or a text file on paper; list the printers, print a test page',
+    pattern: /\b(?:re)?print\w*\b|\b(?:aus|ge)?druck\w*\b/i,
   },
   phone: {
     short: 'the phone: notifications, apps, files',
@@ -349,7 +349,7 @@ export const NATIVE_GROUP: Record<string, string> = {
   get_briefing_data: 'briefing',
   web_research: 'web', agent_reach: 'web',
   run_checks: 'coding', finish_check: 'coding', command_status: 'coding', command_stop: 'coding', command_input: 'coding', delegate_to_opencode: 'coding', delegate_to_coding_agent: 'coding',
-  list_printers: 'printing', print_test_page: 'printing',
+  list_printers: 'printing', print_test_page: 'printing', print_file: 'printing',
   send_to_phone: 'phone', phone_notifications: 'phone', phone_apps: 'phone', phone_look: 'phone', phone_act: 'phone', phone_send: 'phone', phone_reply: 'phone',
   delegate_to_agent: 'agents',
   find_skill: 'skills', read_skill: 'skills', propose_skill: 'skills', assess_skill_candidate: 'skills',

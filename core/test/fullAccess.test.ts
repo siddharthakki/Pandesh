@@ -403,7 +403,7 @@ describe('Full Access: everything else', () => {
 
   it.each(['gmail_send', 'gmail_apply', 'calendar_create_event', 'browser_submit', 'operate_send', 'operate_browser_send', 'operate_open_app', 'system_kill_process', 'stop_service', 'set_scheduled_task',
     'pc_install_utility', 'ollama_pull', 'ollama_delete_model', 'memory_write', 'memory_delete', 'routine_create', 'bot_create', 'n8n_run_workflow', 'delegate_to_opencode', 'delegate_to_coding_agent', 'delegate_to_agent',
-    'dev_stories_cloud_dispatch', 'hermes_invoke_skill', 'blender_run', 'comfyui_run_workflow', 'download_file', 'media_download', 'print_test_page', 'authorize_mission', 'propose_file_change', 'github_comment_on_issue',
+    'dev_stories_cloud_dispatch', 'hermes_invoke_skill', 'blender_run', 'comfyui_run_workflow', 'download_file', 'media_download', 'print_test_page', 'print_file', 'authorize_mission', 'propose_file_change', 'github_comment_on_issue',
     'connect_network_drive', 'jugaad_send', 'phone_send', 'phone_reply', 'a_tool_nobody_has_written_yet'])('asks for %s', (tool) => {
     expect(covered(turn, tool, { command: 'npm test', url: 'https://example.com', query: 'x', filePath: path.join(ws, 'a.txt') })).toBe(false);
   });

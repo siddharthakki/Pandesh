@@ -1351,7 +1351,7 @@ export function alwaysEscalateReason(toolName: string, args: Record<string, unkn
   if (/^gmail_(send|apply|undo|create_draft|create_task|task_next)/.test(name) || /send|email|whatsapp|sms|phone/.test(name)) return 'outbound messages always need your explicit approval';
   if (/purchase|payment|checkout|order|pay_|transfer|invoice|contract|subscribe/.test(name)) return 'purchases, payments and contracts always need your explicit approval';
   if (/delete|trash|remove|kill|terminate|stop_service|uninstall|format/.test(name)) return 'destructive operations always need your explicit approval';
-  if (/^(propose_file_change|propose_text_edit|write_file|authorize_mission|print_test_page|delegate_to_opencode)$/.test(name)) return `${toolName} always needs your explicit approval (or a frozen mission envelope)`;
+  if (/^(propose_file_change|propose_text_edit|write_file|authorize_mission|print_test_page|print_file|delegate_to_opencode)$/.test(name)) return `${toolName} always needs your explicit approval (or a frozen mission envelope)`;
   // Owner rule "ask before cloud": sending a story and its repository to a cloud worker is never covered by Auto.
   if (name === 'dev_stories_cloud_dispatch') return 'starting a cloud worker always needs your explicit approval';
   if (/^calendar_/.test(name) && !/^calendar_(list|get|search|find)/.test(name)) return 'calendar changes always need your explicit approval';

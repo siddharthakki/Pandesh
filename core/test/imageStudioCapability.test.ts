@@ -176,6 +176,25 @@ describe('pictures in the Workshop: a change is the next version of the picture 
     expect(w2.versions[1].meta.recipe).toMatchObject({ referenceArtifactId: w1.latestArtifactId, denoise: 0.45 });
   });
 
+  it('with no folder open the picture goes to the person\'s Pictures, never to the place Core runs in', async () => {
+    const own = Object.fromEntries(['Pictures', 'Downloads', 'Documents', 'Desktop'].map((n) => { const p = path.join(dir, 'home', n); fs.mkdirSync(p, { recursive: true }); return [n, p]; }));
+    const adapter = createImageStudioCapabilityAdapter({ db, studioRoot: dir, outputDir: path.join(dir, 'data', 'comfyui-output'), fetchImpl: studio([]) as unknown as typeof fetch, personFolders: () => own });
+    const draw = (args: Record<string, unknown>, cwd = process.cwd()) => adapter.run({ name: 'image_generate', arguments: { prompt: 'a unicorn and a princess to colour', checkpoint: 'sdxl.safetensors', ...args } }, { cwd } as never);
+    for (const [args, folder] of [[{}, own.Pictures], [{ saveTo: 'Pictures' }, own.Pictures], [{ saveTo: 'Downloads' }, own.Downloads], [{ saveTo: own.Desktop, name: 'for-mia' }, own.Desktop], [{ saveTo: 'colouring' }, path.join(own.Pictures, 'colouring')]] as const) {
+      const before = fs.existsSync(folder) ? fs.readdirSync(folder).filter((f) => f.endsWith('.png')).length : 0;
+      expect((await draw(args)).status, JSON.stringify(args)).toBe('succeeded');
+      expect(fs.readdirSync(folder).filter((f) => f.endsWith('.png')), JSON.stringify(args)).toHaveLength(before + 1);
+    }
+    expect(fs.readdirSync(own.Desktop)).toEqual(['for-mia.png']);
+    expect(fs.readdirSync(own.Pictures).join()).toContain('unicorn-princess.png');
+    // Another place is refused before anything is drawn. With a folder open it stays there, and "in my Downloads" still means theirs.
+    expect((await draw({ saveTo: 'C:\\Windows\\Web' })).output).toMatch(/not one of the user's own folders/);
+    const open = path.join(dir, 'project'); fs.mkdirSync(open);
+    await draw({ saveTo: 'art', name: 'a' }, open); expect(fs.existsSync(path.join(open, 'art', 'a.png'))).toBe(true);
+    expect((await draw({ saveTo: own.Downloads, name: 'b' }, open)).status).toBe('succeeded'); expect(fs.existsSync(path.join(own.Downloads, 'b.png'))).toBe(true);
+    expect((await draw({ saveTo: 'C:\\Windows\\Web' }, open)).output).toMatch(/outside the selected folder/);
+  });
+
   it('without a picture on screen, nothing implicit is used; a closed Workshop changes nothing', async () => {
     const { listWorkshops, recordWorkshopFocus } = await import('../domain/workshops');
     const here = createConversation(db, { mode: 'baat_kar', actor: 'test' });

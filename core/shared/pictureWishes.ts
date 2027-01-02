@@ -180,7 +180,9 @@ export function pictureFormat(text: string): { width: number; height: number; sh
 /** A short file name for a new picture, from its subject. */
 export function pictureName(prompt: string): string {
   const words = String(prompt ?? '').toLowerCase().normalize('NFKD').replace(/ß/g, 'ss').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').split(' ').filter((w) => w.length > 2 && !/^(?:the|and|with|for|der|die|das|und|mit|ein|eine|einem|einer|von|fur|photo|picture|bild)$/.test(w));
-  return words.slice(0, 4).join('-').slice(0, 50) || 'picture';
+  // What is on it, not how it is drawn: "simple black and white line art of a princess" is the princess.
+  const things = words.filter((w) => !/^(?:simple|clean|cute|beautiful|friendly|black|white|line|lines|lineart|art|artwork|outlines?|thick|thin|colou?ring|colou?r|page|book|kids?|children|featuring|showing|standing|sitting|next|style|high|detail(?:ed|s)?|shading|contrast|background|illustration|ausmalbild|einfach\w*|schwarz\w*|weiss\w*)$/.test(w));
+  return (things.length ? things : words).slice(0, 4).join('-').slice(0, 50) || 'picture';
 }
 
 /** Whether a message is written in German (for a reply made by code). */

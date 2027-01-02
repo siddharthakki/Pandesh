@@ -180,13 +180,23 @@ export async function submitTestPage(
   run: PowerShellRunner,
   opts: { signal?: AbortSignal; sleep?: (ms: number) => Promise<void>; document?: string } = {},
 ): Promise<PrintTestPageResult> {
+  return submitPrintJob(printer, run, { script: SUBMIT_SCRIPT, env: { PANDESH_PAGE: opts.document ?? buildTestDocument(printer) }, timeoutMs: SUBMIT_TIMEOUT_MS, what: 'the test page' }, opts);
+}
+
+/** One job of any kind: sent, then followed in the queue. The same duties as above lie with the caller. */
+export async function submitPrintJob(
+  printer: string,
+  run: PowerShellRunner,
+  job: { script: string; env: Record<string, string>; timeoutMs: number; what: string },
+  opts: { signal?: AbortSignal; sleep?: (ms: number) => Promise<void> } = {},
+): Promise<PrintTestPageResult> {
   const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const before = await readQueue(printer, run, opts.signal);
   const baseline = new Set(before?.ids ?? []);
 
-  const sub = await run(SUBMIT_SCRIPT, { PANDESH_PRINTER: printer, PANDESH_PAGE: opts.document ?? buildTestDocument(printer) }, SUBMIT_TIMEOUT_MS, opts.signal);
-  if (opts.signal?.aborted) return { outcome: 'unknown', printer, detail: 'Cancelled while submitting; the test page may or may not have been queued.', jobIds: [] };
-  if (sub.timedOut) return { outcome: 'unknown', printer, detail: `Submission timed out after ${SUBMIT_TIMEOUT_MS / 1000}s; the test page may or may not have been queued.`, jobIds: [] };
+  const sub = await run(job.script, { PANDESH_PRINTER: printer, ...job.env }, job.timeoutMs, opts.signal);
+  if (opts.signal?.aborted) return { outcome: 'unknown', printer, detail: `Cancelled while submitting; ${job.what} may or may not have been queued.`, jobIds: [] };
+  if (sub.timedOut) return { outcome: 'unknown', printer, detail: `Submission timed out after ${job.timeoutMs / 1000}s; ${job.what} may or may not have been queued.`, jobIds: [] };
   if (/NOT_FOUND/.test(sub.stdout)) return { outcome: 'failed', printer, detail: `Windows no longer lists a printer named "${printer}". Nothing was printed.`, jobIds: [] };
   if (sub.code !== 0) {
     return { outcome: 'failed', printer, detail: `Windows rejected the print job: ${(sub.stderr || sub.stdout).trim().slice(0, 300) || `exit ${sub.code}`}. Nothing was printed.`, jobIds: [] };

@@ -256,6 +256,8 @@ import { guideFor } from './ownGuide';
 import { asksForOwnNews, newsSection } from '../shared/pandeshNews';
 import { phoneAsks } from './phone/phoneAsks';
 import { phoneGap } from './phone/phoneHonest';
+import { orderGap, ordersPicture, ordersPrinting } from './orderedWork';
+import { MAX_COPIES, newestPrintable, printJobFor, printKindOf, usualPrinter, type Printable } from './printFile';
 import { FROM_THE_PHONE, buildPromptLine, installedBuildIdentity, pairedPhoneCount } from './ownFacts';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
 import { briefForOfferedTools } from './capabilityBrief';
@@ -278,7 +280,7 @@ import { announcesWorkStarting, asksAboutConversationTask, asksForDiskObservatio
 import { notificationCapability } from '../domain/notificationOutbox';
 import { boundConversationContext, correctNeverTold, findInConversation, isExplicitResumeRequest, isSmallTalk, selectRelevantTask, LATEST_REQUEST_AUTHORITATIVE } from '../domain/conversationRelevance';
 import type { PowerShellRunner } from './windowsPrinting';
-import { listInstalledPrinters, resolvePrinter, submitTestPage, buildTestDocument, hasPriorPrintSubmission, isShellPrintCommand, PRINT_SUBMITTING_EVENT, PRINT_FAILED_EVENT } from './windowsPrinting';
+import { listInstalledPrinters, resolvePrinter, submitPrintJob, submitTestPage, buildTestDocument, hasPriorPrintSubmission, isShellPrintCommand, PRINT_SUBMITTING_EVENT, PRINT_FAILED_EVENT } from './windowsPrinting';
 import { evaluateConnectorTruth, formatConnectorTruthPrompt } from '../domain/connectorTruth';
 import { OpenCodeEngine } from './opencodeEngine';
 import { buildUnifiedDiff } from './writeProposal';
@@ -6619,6 +6621,51 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         },
       },
       {
+        name: 'print_file',
+        label: 'print_file',
+        description: 'Print a picture (png, jpg, bmp, gif, tiff), a PDF or a text file on paper. "Print it" means the picture or document that was made or sent last in this chat: call this with no file, and never make it again. A Word, Excel or PowerPoint file is made into a PDF first (export_document_pdf), then printed. One approval card; the file is scaled to the page. Reports what the Windows print queue said; only the user can see the paper.',
+        parameters: {
+          type: 'object',
+          properties: {
+            file: { type: 'string', description: 'Full path, the artifact id, or a part of the name of something made or sent in this chat. Leave it out for the newest one.' },
+            copies: { type: 'number', description: `1 to ${MAX_COPIES}; default 1.` },
+            printerName: { type: 'string', description: 'Only when the user named a printer: its exact name from list_printers. Otherwise the printer Windows uses.' },
+          },
+        },
+        execute: async (_id: string, args: any) => {
+          const fail = (text: string) => ({ content: [{ type: 'text', text: `NOT DONE: ${text}` }], isError: true });
+          if (process.platform !== 'win32') return fail('printing is only supported on Windows.');
+          const said = typeof args?.file === 'string' ? args.file.trim() : '';
+          const made = conversationId ? db.all<Printable & { id: string }>("SELECT id, absolutePath AS path, title AS name, createdAt AS at FROM artifacts WHERE conversationId = ? AND absolutePath IS NOT NULL ORDER BY createdAt DESC LIMIT 200", [conversationId]) : [];
+          const sent: Printable[] = conversationId && ctx.dataDir ? Object.values(listAttachmentsByMessageForConversation(db, conversationId)).flat().filter((a) => a.status === 'ready' && !a.deletedAt).flatMap((a) => (a.storageRelativePath ? [{ path: path.resolve(ctx.dataDir!, a.storageRelativePath), name: a.originalName, at: a.createdAt }] : [])) : [];
+          const full = said && (path.isAbsolute(said) || selectedWorkspace) ? (path.isAbsolute(said) ? path.resolve(said) : path.resolve(selectedWorkspace!, said)) : '';
+          const there = Boolean(full) && fs.existsSync(full) && fs.statSync(full).isFile();
+          const picked = there ? { path: full, name: path.basename(full), at: '' } : said.startsWith('artifact_') ? newestPrintable(made.filter((m) => m.id === said)) ?? (ordersPrinting(requestText) ? newestPrintable([...made, ...sent]) : null) : newestPrintable([...made, ...sent], said || undefined);
+          if (!picked) return fail(said ? `no file "${said}" that can be printed was found here. Give its full path.` : 'nothing that can be printed was made or sent in this chat. Ask the user which file they mean.');
+          if (isCredentialFilePath(picked.path)) return fail('a file that holds credentials is not printed.');
+          const kind = printKindOf(picked.path);
+          if (!kind) return fail(/\.(?:docx?|xlsx?|pptx?|odt|ods)$/i.test(picked.path) ? `${path.basename(picked.path)} is an Office file. Make a PDF of it with export_document_pdf, then print that.` : `${path.basename(picked.path)} is not a picture, a PDF or a text file.`);
+          const inv = await listInstalledPrinters(ctx.powerShellRunner ?? defaultPowerShellRunner, signal);
+          if (!inv.ok) return fail(inv.error);
+          const wanted = args?.printerName ? resolvePrinter(inv.printers, '', String(args.printerName)) : null;
+          const mentioned = wanted ? null : resolvePrinter(inv.printers, requestText); const usual = usualPrinter(inv.printers);
+          const printer = wanted ? ('printer' in wanted ? wanted.printer : null) : mentioned && 'printer' in mentioned ? mentioned.printer : usual;
+          if (!printer) return fail(`${wanted && 'error' in wanted ? wanted.error : 'it is not clear which printer to use.'} Installed: ${inv.printers.map((p) => p.name).join(', ') || 'none'}. Nothing was printed.`);
+          const copies = Math.min(MAX_COPIES, Math.max(1, Math.round(Number(args?.copies ?? 1)) || 1));
+          // One paper per request and file, also after a restart.
+          const key = `${printer.name} | ${picked.path.toLowerCase()}`;
+          if (hasPriorPrintSubmission(printEventsFor(), key)) return fail(`${picked.name} was already sent to "${printer.name}" for this request, so it was not sent again. If no paper came out, ask the user to say it once more.`);
+          const decision = await requestToolApproval({ toolName: 'print_file', filePath: picked.path, printer: printer.name, copies, risk: 'prints on paper', cardText: `Print ${path.basename(picked.path)}${copies > 1 ? `, ${copies} copies,` : ''} on "${printer.name}"?\n${picked.path}` });
+          if (decision.outcome !== 'approved') return fail(`${decision.outcome === 'rejected' ? 'the user declined to print' : decision.outcome === 'timed_out' ? unansweredEnding(decision.ended, 'no answer to the print approval was recorded') : `the approval request could not be created (${decision.reason})`}. Nothing was printed.`);
+          if (signal?.aborted) return fail('the request was cancelled before printing. Nothing was printed.');
+          printNote(PRINT_SUBMITTING_EVENT, { printer: key });
+          const result = await submitPrintJob(printer.name, ctx.powerShellRunner ?? defaultPowerShellRunner, printJobFor(picked.path, kind, copies), { signal });
+          printNote(result.outcome === 'failed' ? PRINT_FAILED_EVENT : 'print_file_result', { printer: key, outcome: result.outcome, detail: result.detail, jobIds: result.jobIds });
+          const words = { completed: 'sent to the printer', accepted: 'in the print queue', unknown: 'sent, but not seen in the print queue', failed: 'NOT PRINTED' }[result.outcome];
+          return { content: [{ type: 'text', text: `${path.basename(picked.path)}: ${words} ("${printer.name}"${copies > 1 ? `, ${copies} copies` : ''}). ${result.detail}` }], details: { ...result, file: picked.path, ...(result.outcome === 'completed' ? { verification: { ok: true, checks: [{ name: 'left_the_print_queue', ok: true }], left: ['print'] } satisfies CallVerification } : {}) }, isError: result.outcome === 'failed' };
+        },
+      },
+      {
         name: 'print_test_page',
         label: 'print_test_page',
         description: 'Print a one-page Pandesh test document (printer name, time and an alignment line; Core prepares it when this tool runs and shows it on the approval card) on an installed printer through the Windows spooler. Do not claim the document was prepared or printed before this tool succeeds. Needs the operator\'s approval, prints at most once per request, and reports the spooler outcome as accepted, completed, failed or unknown; "accepted" or "completed" means Windows took the job, not that paper came out. Does not create files or run shell commands.',
@@ -8394,7 +8441,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
     if (selectedWorkspace && !cloudTarget && makesDrawing(requestText)) addTurnFact(LOOKS_RULE);
     else if (selectedWorkspace && !cloudTarget && asksForPage(requestText)) addTurnFact(PAGE_RULE);
-    if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
+    if (!cloudTarget && (asksToMakeOutsideChat(requestText) || ordersPicture(requestText)) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
     // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
     // Creative run cs10b (2026-12-14): every tool was offered, and the model still said it would need write_file for a ComfyUI
@@ -9446,6 +9493,13 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         safeRecordRuntimeEvent(db, broadcaster, attemptId, 'phone_work_asked_again', { ask: gap.ask.slice(0, 200), round: i + 1 }, actor);
         await tolerateSupersede(async () => { await promptWithinBudget(gap.ask); await agent.waitForIdle(); });
       }
+      // An order to print or to draw that was only answered (orderedWork.ts).
+      for (let i = 0; i < 2 && !agentScope?.depth && !signal?.aborted && supersedeWith === null && !stepCeiling; i += 1) {
+        const gap = orderGap(requestText, writtenSoFar(), toolCallsRecorded, (tool) => activeToolNames.has(tool));
+        if (!gap) break;
+        safeRecordRuntimeEvent(db, broadcaster, attemptId, 'ordered_work_asked_again', { ask: gap.ask.slice(0, 200), round: i + 1 }, actor);
+        await tolerateSupersede(async () => { await promptWithinBudget(gap.ask); await agent.waitForIdle(); });
+      }
     } catch (err: any) {
       steerableAgents.delete(attemptId);
       if (err?.name === 'AbortError' || signal?.aborted) return settleCancelled();
@@ -9503,6 +9557,8 @@ When the user asks to continue, resume, or check progress/updates, resume this w
 
     const stillOpen = agentScope?.depth || signal?.aborted || !finalReply || !activeToolNames.has('phone_act') || phoneAsks.missing('screen') ? null : phoneGap(requestText, finalReply, phoneCallsNow());
     if (stillOpen) finalReply = `${stillOpen.say}\n\n${finalReply}`;
+    const notDone = agentScope?.depth || signal?.aborted || !finalReply ? null : orderGap(requestText, finalReply, toolCallsRecorded, (tool) => activeToolNames.has(tool));
+    if (notDone) finalReply = `${notDone.say}\n\n${finalReply}`;
     let isUnanswered = false;
     /** What Core read for the answer after the model had stopped; the completion gate hands it over. */
     const evidence: Evidence[] = [];
