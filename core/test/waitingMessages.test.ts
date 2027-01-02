@@ -17,7 +17,9 @@ describe('two messages sent quickly one after the other', () => {
     const calls = h.model.calls.map(users).filter((u) => u.length);
     const first = calls.find((u) => u.at(-1)!.includes('Hello there')); const second = calls.find((u) => u.at(-1)!.includes('rainbow'));
     expect(first, JSON.stringify(calls)).toBeDefined(); expect(second).toBeDefined();
-    expect(times(first!, 'rainbow')).toBe(0); expect(times(first!, 'Hello there')).toBe(1);
-    expect(times(second!, 'rainbow')).toBe(1); expect(times(second!, 'Hello there')).toBe(1);
+    // The last message carries the state of the turn, which may name the other one as still running; what counts is the chat before it.
+    const before = (u: string[]) => u.slice(0, -1);
+    expect(times(first!, 'rainbow')).toBe(0); expect(times(before(first!), 'Hello there')).toBe(0);
+    expect(times(before(second!), 'rainbow')).toBe(0); expect(times(before(second!), 'Hello there')).toBe(1);
   });
 });
