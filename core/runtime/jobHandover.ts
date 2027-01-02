@@ -201,7 +201,7 @@ function notesOf(db: CoreDatabase, attemptId: string, conversationId: string | n
   }
   if (!content) return null;
   // Core's own lines in the stored reply are no notes of the model.
-  const own = content.split(/This task is NOT done:/)[0].replace(/\*\*(?:Plan steps not ticked off|Checked by Pandesh)[\s\S]*$/i, '').replace(/^\*\*[^*\n]+\*\* \(checked by Pandesh Core\)[^\n]*$/gim, '').trim();
+  const own = content.split(/This task is NOT done:|I could not do this:/)[0].replace(/\*\*(?:Plan steps not ticked off|Checked by Pandesh)[\s\S]*$/i, '').replace(/^\*\*[^*\n]+\*\* \(checked by Pandesh Core\)[^\n]*$/gim, '').trim();
   return own.length > 12 ? own : null;
 }
 

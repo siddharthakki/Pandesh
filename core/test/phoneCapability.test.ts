@@ -103,6 +103,10 @@ describe('the phone tools', () => {
     let allowed: string[] = []; const p = phone(() => ({ ok: true, result: { apps: ['Chat', 'Clock'], allowed } }));
     expect((await p.run('phone_apps')).output).toMatch(/Apps on the phone \(2\): Chat, Clock\.[\s\S]*none of them yet[\s\S]*Pick the apps/); allowed = ['Clock']; expect((await p.run('phone_apps')).output).toContain('You may use: Clock.'); p.off();
   });
+  it('an app that is too old for a request says how to update it, and not in code', async () => {
+    const p = phone(() => ({ ok: false, error: 'This app does not know "apps" yet. Update it from your PC.' })); const r = await p.run('phone_apps');
+    expect(r.status).toBe('failed'); expect(r.output).toContain('older version'); expect(r.output).toContain('My Files'); expect(r.output).not.toContain('"apps"'); p.off();
+  });
   it('takes the steps the way a model writes them', () => {
     const on = (v: string) => { const r = phoneSteps([{ do: 'type', on: v, text: 'x' }]); return 'steps' in r ? r.steps[0]!.on : r.refused; };
     expect(['[2]', '2', '[2] Messages', '[2] field "Message" = "Hi"', 'button "Next"', '[4] button without a name', 'Text message'].map(on)).toEqual(['2', '2', 'Messages', 'Message', 'Next', '4', 'Text message']);

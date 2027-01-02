@@ -6,6 +6,7 @@ import { MissionDock } from './Missions';
 import { OutcomeReceipt, TurnReceiptCard } from './OutcomeReceipt';
 import { retrySummary, showsReceipt } from './receiptModel';
 import { withoutChoicesLine } from '../../../../core/shared/replyChoices';
+import { approvalWords } from '../../../../core/shared/approvalWords';
 import { Folded, ResultLine } from './ResultLine';
 import { endedView, languageOf, missionResultView, resultSpoken, resultView, splitReply, type NextStep, type ResultReceipt } from './resultModel';
 import { RehearsalPane } from './RehearsalPane';
@@ -96,32 +97,6 @@ const ROUTED: Record<string, string> = {
 
 const AGENT_NAMES: Record<string, string> = { personal: 'Personal', coding: 'Coding', research: 'Research', operations: 'Operations', voice: 'Voice' };
 
-/** Plain words for the governed actions users meet most; anything else falls back to Core's scope text. */
-const TOOL_WORDS: Record<string, { title: string; allow: string; why?: string }> = {
-  delegate_to_agent: { title: 'Let an agent use the internet', allow: 'Allow internet for this task', why: 'The agent will go online (public web only)' },
-  run_checks: { title: 'Run a command in this folder', allow: 'Allow running this command', why: 'It runs code in this folder' },
-  delegate_to_opencode: { title: 'Let OpenCode work in this folder', allow: 'Allow OpenCode in this folder', why: 'OpenCode can create and change files and run commands there' },
-  delegate_to_coding_agent: { title: 'Let a coding agent work in this folder', allow: 'Allow this coding agent here', why: 'It can create and change files there; the card says whether it runs locally or in the cloud' },
-  authorize_mission: { title: 'Change files in this folder', allow: 'Allow file changes in this folder' },
-  desktop_screenshot: { title: 'Take a screenshot of your whole screen', allow: 'Allow this screenshot', why: 'It saves a picture of everything on your screen, other apps included' },
-  desktop_windows_list: { title: 'List the windows you have open', allow: 'Allow listing your windows', why: 'It reads the title of every open window, other apps included' },
-  write_file: { title: 'Write a file', allow: 'Allow writing this file' },
-  run_command: { title: 'Run a command', allow: 'Allow running this command' },
-  run_check: { title: 'Run a check', allow: 'Allow running this check' },
-  send_email: { title: 'Send an email', allow: 'Allow sending this email' },
-  gmail_send: { title: 'Send an email', allow: 'Allow sending this email' },
-  web_research: { title: 'Search the web', allow: 'Allow this web search', why: 'It goes online (public web only)' },
-  governed_research: { title: 'Search the web', allow: 'Allow this web search', why: 'It goes online (public web only)' },
-  create_simulation: { title: 'Run a simulation in the Studio', allow: 'Allow the simulation', why: 'It saves a new simulation on this PC; nothing goes online' },
-  build_3d_model: { title: 'Build a 3D model in the Studio', allow: 'Allow building it', why: 'It saves a new Studio file on this PC; nothing goes online' },
-  build_scene: { title: 'Build a 3D scene in the Studio', allow: 'Allow building it', why: 'It saves a new scene on this PC and draws it offline in a sandbox; nothing goes online' },
-  create_design: { title: 'Design a page in the Studio', allow: 'Allow designing it', why: 'It saves a new page on this PC; its preview runs offline in a sandbox' },
-  create_video: { title: 'Make a video in the Studio', allow: 'Allow rendering it', why: 'It renders a new video on this PC from the pictures listed; nothing goes online' },
-  workshop_edit: { title: 'Change it in the Studio', allow: 'Allow this change', why: 'It saves a new version on this PC; the earlier version is kept' },
-  workshop_restore: { title: 'Undo in the Studio', allow: 'Allow undo', why: 'It makes an earlier version current again as a new version; nothing is deleted' },
-  workshop_export: { title: 'Export the model (GLB)', allow: 'Allow export', why: 'It writes a GLB file on this PC' },
-};
-function humanize(id: string): string { const s = id.replace(/[_-]+/g, ' ').trim(); return s.charAt(0).toUpperCase() + s.slice(1); }
 
 /** Which pending approval (if any) belongs in the conversation right now. */
 export function pendingDecision(s: Snapshot | null, convId?: string | null): null | { kind: 'tool' | 'image' | 'weather'; approvalId: string; title: string; rows: Array<[string, string]>; detail: string; allowLabel: string; toolName?: string } {
@@ -129,13 +104,12 @@ export function pendingDecision(s: Snapshot | null, convId?: string | null): nul
   // Build 326: with a conversation given (the chat), the tool card shows only in the chat it belongs to. The Stage and Home ask without one.
   if (s.pendingApproval && (convId === undefined || approvalBelongsHere(s.pendingApproval, convId))) {
     const a: ApprovalCard = s.pendingApproval;
-    const named = TOOL_WORDS[a.toolName];
-    const title = named?.title ?? (a.scope || humanize(a.toolName));
+    const named = approvalWords(a.toolName, a.scope); const title = named.title;
     const rows: Array<[string, string]> = [['Action', title], ['Tool', a.toolName]];
     if (a.paths?.length) rows.push(['Affects', a.paths.join('\n')]);
-    const why = named?.why ?? (/^(?:write_file|authorize_mission|propose_)/.test(a.toolName) ? 'It changes files' : /^(?:run_|delegate_to_opencode)/.test(a.toolName) ? 'It runs code' : /^(?:browser_|inspect_page|gmail_|calendar_)/.test(a.toolName) ? 'It acts outside this PC' : a.gate === 'mutation' ? 'It acts outside this chat' : a.gate);
+    const why = named.why ?? (/^(?:write_file|authorize_mission|propose_)/.test(a.toolName) ? 'It changes files' : /^(?:run_|delegate_to_opencode)/.test(a.toolName) ? 'It runs code' : /^(?:browser_|inspect_page|gmail_|calendar_)/.test(a.toolName) ? 'It acts outside this PC' : a.gate === 'mutation' ? 'It acts outside this chat' : a.gate);
     if (why) rows.push(['Why it asks', why]);
-    return { kind: 'tool', approvalId: a.approvalId, title, rows, detail: a.detail, allowLabel: named?.allow ?? `Allow: ${title}`, toolName: a.toolName };
+    return { kind: 'tool', approvalId: a.approvalId, title, rows, detail: a.detail, allowLabel: named.allow, toolName: a.toolName };
   }
   if (s.pendingImageApproval) {
     const r = s.pendingImageApproval.request;

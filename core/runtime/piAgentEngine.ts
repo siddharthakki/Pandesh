@@ -170,6 +170,7 @@ import { buildJournalContext, clarificationQuestion, recallJournal, type Journal
 import { startModelInvocation, completeModelInvocation } from '../domain/modelInvocations';
 import { recordRuntimeEvent, latestRuntimeSequence, listRuntimeEventsAfter } from '../domain/runtimeEvents';
 import { appendMessage, listMessages } from '../domain/conversations';
+import { whoWaits, withoutWaiting } from '../domain/waitingMessages';
 import { registerArtifact } from '../domain/artifacts';
 import { listAttachmentsByMessageForConversation } from '../domain/attachments';
 import { finalPath as attachmentFinalPath } from '../attachments/storage';
@@ -516,8 +517,25 @@ export function journalStatusForResult(failed: boolean, aborted: boolean): 'succ
   return failed ? (aborted ? 'cancelled' : 'failed') : 'succeeded';
 }
 
+/**
+ * Why the call failed that the turn went round on, in the tool's own words, when those are for a person. "phone_apps failed 1 time with the same arguments"
+ * told the owner nothing, while the phone had said that its app needs an update (2 January 2027).
+ */
+export function plainFailure(guard: { cause?: string; reason: string } | undefined, calls: ReadonlyArray<{ tool: string; status: string; text: string }>): string | null {
+  if (guard?.cause !== 'progress_guard_identical_failure') return null;
+  const tool = guard.reason.split(' ')[0];
+  for (const c of calls) {
+    if (c.tool !== tool || c.status === 'completed') continue;
+    const why = /^NOT DONE(?: \((?!refused)[\w -]*\))?: ([^\n]{8,500})$/.exec(c.text.trim())?.[1];
+    // A sentence that names a tool or speaks of the user is meant for the model.
+    if (why && !/[a-z]_[a-z]|\bthe user\b|\bcall\b/i.test(why)) return /[.!?]$/.test(why) ? why : `${why}.`;
+  }
+  return null;
+}
+
 /** The honest reply when a turn hit the step ceiling: what it did, that it is not finished, and how to go on. */
-export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number; guard?: { reason: string } }, toolsRun: string[], goesOn: string | null = null): string {
+export function stepCeilingReply(partial: string, ceiling: { modelCalls: number; toolCalls: number; guard?: { reason: string } }, toolsRun: string[], goesOn: string | null = null, why: string | null = null): string {
+  if (why) return `${partial.trim() ? `${partial.trim()}\n\n` : ''}I could not do this: ${why}${goesOn ?? ''}`;
   const counts = new Map<string, number>();
   for (const t of toolsRun) if (t !== 'progress_guard') counts.set(t, (counts.get(t) ?? 0) + 1);
   const did = [...counts.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([t, n]) => `${t} ×${n}`).join(', ');
@@ -7617,6 +7635,9 @@ Report this to the user, saying the ${name} agent did the work. Do not add facts
             safeRecordRuntimeEvent(db, broadcaster, attemptId, 'tool_groups_added', { groups: known, unknown, added, reason: String(args?.reason ?? '').slice(0, 200) }, actor);
             if (added.length === 0) {
               const have = toolsInGroups(tools.map((t) => t.name), known, capabilityMarks).filter((n) => activeToolNames.has(n));
+              // "Use them now" after one of them had failed sent the model round in circles.
+              const failed = toolCallsRecorded.filter((t) => t.status !== 'completed' && have.includes(t.tool)).pop();
+              if (failed && unknown.length === 0) return { content: [{ type: 'text', text: `Nothing to add: you have ${have.join(', ')} already. ${failed.tool} failed in this turn: ${extractToolResultText(failed.result).slice(0, 500)}\nThe same call again changes nothing. If no other tool helps, tell the user this reason and what they can do.` }] };
               if (unknown.length === 0) return { content: [{ type: 'text', text: have.length ? `Already in your list from ${known.join(', ')}: ${have.join(', ')}. Use them now.` : `There is no tool from ${known.join(', ')} that you may use in this task. Work with the tools you have, and say what is missing.` }] };
               return { content: [{ type: 'text', text: `Nothing added (unknown group: ${unknown.join(', ')}). Groups you can add: ${describedGroups.join(', ')}.` }], isError: known.length === 0 };
             }
@@ -8535,6 +8556,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
         // on the retry — it read the earlier turn as "I could not answer" and ended its turn with an empty reply. The
         // task-history section already states that the earlier turn failed.
         let turns = dbMsgs.filter(m => (m.role === 'user' || m.role === 'assistant') && m.content && !(m.role === 'assistant' && isUnansweredTurnNotice(String(m.content))));
+        turns = withoutWaiting(turns, whoWaits(db, conversationId, attemptId));
         // Exclude current user prompt if already appended by submission.ts so agent.prompt(prompt) doesn't duplicate it
         if (turns.length > 0 && turns[turns.length - 1].role === 'user' && turns[turns.length - 1].content === sentMessage) {
           turns = turns.slice(0, -1);
@@ -9455,8 +9477,11 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // (set inside the event callback, so TypeScript's flow analysis cannot see it)
     const ceilingHit = stepCeiling as { modelCalls: number; toolCalls: number } | null;
     let ceilingReply: string | null = null;
+    // Only when nothing else was done: what did happen in the turn has to stay in the reply.
+    const whyStopped = (c: object): string | null => (toolCallsRecorded.some((t) => t.status === 'completed' && !LOOKUP_ONLY_TOOL.test(t.tool) && t.tool !== 'request_tools') ? null
+      : plainFailure((c as { guard?: GuardStop }).guard, toolCallsRecorded.map((t) => ({ tool: t.tool, status: t.status, text: extractToolResultText(t.result) }))));
     if (ceilingHit && !signal?.aborted) {
-      finalReply = stepCeilingReply(finalReply, ceilingHit, toolCallsRecorded.map((t) => t.tool), goesOnNote(db, attemptId, Boolean((ceilingHit as { guard?: unknown }).guard)));
+      finalReply = stepCeilingReply(finalReply, ceilingHit, toolCallsRecorded.map((t) => t.tool), goesOnNote(db, attemptId, Boolean((ceilingHit as { guard?: unknown }).guard)), whyStopped(ceilingHit));
       ceilingReply = finalReply;
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: 'step_ceiling', model: selectedModel, toolsRun: toolCallsRecorded.length, modelCalls: ceilingHit.modelCalls, toolCalls: ceilingHit.toolCalls }, actor);
     }
@@ -10549,10 +10574,10 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // The ceiling is read again here: one reached during a recovery path (after the snapshot above) counts the same.
     const ceilingNow = stepCeiling as { modelCalls: number; toolCalls: number } | null;
     if (ceilingNow && !ceilingReply && !signal?.aborted) {
-      ceilingReply = stepCeilingReply(finalReply, ceilingNow, toolCallsRecorded.map((t) => t.tool), goesOnNote(db, attemptId, Boolean((ceilingNow as { guard?: unknown }).guard)));
+      ceilingReply = stepCeilingReply(finalReply, ceilingNow, toolCallsRecorded.map((t) => t.tool), goesOnNote(db, attemptId, Boolean((ceilingNow as { guard?: unknown }).guard)), whyStopped(ceilingNow));
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'turn_unfinished', { reason: 'step_ceiling', during: 'recovery', model: selectedModel, toolsRun: toolCallsRecorded.length, modelCalls: ceilingNow.modelCalls, toolCalls: ceilingNow.toolCalls }, actor);
     }
-    if (ceilingReply && !/This task is NOT done: (?:it reached the limit for one turn|Pandesh stopped this turn)/.test(finalReply)) {
+    if (ceilingReply && !/This task is NOT done: (?:it reached the limit for one turn|Pandesh stopped this turn)|I could not do this: /.test(finalReply)) {
       safeRecordRuntimeEvent(db, broadcaster, attemptId, 'step_ceiling_reply_restored', {}, actor);
       finalReply = ceilingReply;
     }

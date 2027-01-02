@@ -49,6 +49,12 @@ describe('what the phone gets from the snapshot', () => {
     expect(running.activity).toEqual({ title: 'Search the web: tide times', kind: 'web', startedAt: '2026-11-10T10:00:05Z' });
   });
 
+  it('shows nobody the inner name of an action', () => {
+    const d = (toolName: string, scope: string) => JSON.stringify(phoneDecision({ ...base, pendingApproval: { approvalId: 'a', gate: 'mutation', toolName, scope, paths: [], detail: '' } }));
+    expect(d('operate_open_app', 'mutation:operate_open_app')).toContain('"title":"Use an app on your PC"');
+    for (const t of ['operate_open_app', 'some_new_tool']) expect(d(t, `mutation:${t}`)).not.toMatch(/mutation:|[a-z]_[a-z]/);
+    expect(d('some_new_tool', 'mutation:some_new_tool')).toContain('Allow: Some new tool');
+  });
   it('a tool approval reads as it does on the PC (v2 wording)', () => {
     const d = phoneDecision({
       ...base,
@@ -58,7 +64,7 @@ describe('what the phone gets from the snapshot', () => {
       kind: 'tool',
       approvalId: 'ap-1',
       title: 'Search the web',
-      rows: [['Action', 'Search the web'], ['Tool', 'web_research'], ['Why it asks', 'It goes online (public web only)']],
+      rows: [['Why it asks', 'It goes online (public web only)']],
       detail: 'tide times',
       allowLabel: 'Allow this web search',
     });

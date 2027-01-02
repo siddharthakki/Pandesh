@@ -54,6 +54,8 @@ const screenText = (r: unknown): string => {
   return `${s.done?.length ? `Done: ${s.done.map((d) => String(d).slice(0, 160)).join('; ')}.\n` : ''}${s.stopped ? `STOPPED: ${String(s.stopped).slice(0, 300)}\n` : ''}On the phone's screen now: ${String(s.app ?? 'unknown').slice(0, 60)}${lines.length ? `\n${untrustedBlock(lines.join('\n'))}${s.more ? `\n(${Number(s.more)} more further down; scroll to see them)` : ''}` : s.app === 'the home screen' ? '\n(open an app with open_app)' : '\n(nothing readable; the app may hide its content)'}`;
 };
 
+/** The PC is newer than the app on the phone. */
+const OLD_APP = 'The Pandesh app on the phone is an older version that cannot do this yet. To update it: in the app the menu, then "Update the app"; then open "My Files" on the phone, "Downloads", and tap Pandesh.apk.';
 const LEFT = (name: string): Pick<ToolExecutionResult, 'verification'> => ({ verification: { ok: true, checks: [{ name, ok: true }], left: ['phone'] } });
 /** What stood in a field before the tap stands on the screen now, and in no field any more: that is a message that was sent, not a draft. */
 function leftTheField(screen: unknown, fields: unknown[]): boolean {
@@ -65,7 +67,8 @@ function leftTheField(screen: unknown, fields: unknown[]): boolean {
 export function createPhoneCapabilityAdapter(asks: PhoneAsks = phoneAsks): GovernedCapabilityAdapter {
   const ok = (out: string, resultCategory: string): ToolExecutionResult => ({ status: 'succeeded', exitCode: 0, output: out, resultCategory });
   const fail = (reason: string, resultCategory: string): ToolExecutionResult => ({ status: 'failed', exitCode: 1, output: `NOT DONE: ${reason}`, resultCategory });
-  const said = (r: PhoneReply, category: string, show: (v: unknown) => string) => (r.ok ? ok(show(r.result), category) : fail(r.error.slice(0, 400), `${category}_failed`));
+  const plainly = (e: string) => (/^This app does not know "/.test(e) ? OLD_APP : e).slice(0, 500);
+  const said = (r: PhoneReply, category: string, show: (v: unknown) => string) => (r.ok ? ok(show(r.result), category) : fail(plainly(r.error), `${category}_failed`));
 
   async function run(call: ModelToolCall, signal?: AbortSignal): Promise<ToolExecutionResult> {
     const a = call.arguments ?? {};
