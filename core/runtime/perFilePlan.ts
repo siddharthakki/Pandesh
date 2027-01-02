@@ -97,16 +97,13 @@ export function countedNow(order: string, workspace: string | null): string {
 }
 export const LAST_ITEM_TITLE = 'What the order wants at the end';
 
-/** True when the plan already gives every file its item, a few at a time. */
-function byFiles(files: readonly string[], steps: ReadonlyArray<Pick<MissionStepInput, 'title' | 'brief'>>): boolean {
-  const said = steps.map((s) => { const t = `${s.title}\n${s.brief}`.toLowerCase(); return files.filter((f) => t.includes(f.toLowerCase())); });
-  return said.every((s) => s.length <= FILES_PER_ITEM * 2) && new Set(said.flat()).size === files.length;
-}
-
-/** The plan by files, or null when the plan can stay as it is. */
+/**
+ * The plan by files, or null when the order is not one for every file of a folder. A plan that was by files already is replaced too: its items knew
+ * nothing of the shared tables, and no item asked for thinking.
+ */
 export function planByFiles(order: string, workspace: string | null, steps: readonly MissionStepInput[], makes: (agentId: string) => boolean): { files: number; steps: MissionStepInput[] } | null {
   const of = filesOfTheOrder(order, workspace);
-  if (!of || byFiles(of.files, steps)) return null;
+  if (!of) return null;
   const agentId = steps.filter((s) => s.kind !== 'review').map((s) => s.agentId).find(makes);
   if (!agentId) return null;
   const where = of.folder ? `${of.folder}/` : 'here';

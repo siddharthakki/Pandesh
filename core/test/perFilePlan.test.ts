@@ -32,10 +32,9 @@ describe('the plan by files', () => {
     expect(plan.steps[0].title).toBe('P1.txt to P4.txt'); // P10 does not come after P1
     expect(plan.steps.at(-1)!.brief).toMatch(/^The 10 in plants\/ have had/);
     expect(plan.steps.every((s) => s.agentId === 'operations' && s.doneWhen)).toBe(true);
-    // One step that names all the files is a phase as well; a plan that is by files already stays.
+    // A plan that was by files already gets Core's items too.
     const all = Array.from({ length: 10 }, (_, i) => `P${i + 1}.txt`);
-    expect(planByFiles(ORDER, dir, [{ ...phases[0], brief: `Read ${all.join(', ')}` }, phases[1]], () => true)).not.toBeNull();
-    expect(planByFiles(ORDER, dir, all.map((f) => ({ ...phases[0], title: f, brief: `Do ${f}` })), () => true)).toBeNull();
+    expect(planByFiles(ORDER, dir, all.map((f) => ({ ...phases[0], title: f, brief: `Do ${f}` })), () => true)!.steps).toEqual(plan.steps);
     expect(planByFiles(ORDER, dir, phases, () => false)).toBeNull();
   });
 
