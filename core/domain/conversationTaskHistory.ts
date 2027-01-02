@@ -40,19 +40,22 @@ function classify(row: { status: string; claimExpiresAt: string | null }, now: n
 
 /** The latest attempt of each earlier request in the conversation, newest first (the current request excluded). */
 export function listPriorTurns(db: CoreDatabase, conversationId: string, options: { excludeRequestId?: string; limit?: number; now?: number } = {}): PriorTurn[] {
-  const rows = db.all<{ requestId: string; message: string; status: string; at: string; failureReason: string | null; claimExpiresAt: string | null }>(
+  const rows = db.all<{ requestId: string; message: string; status: string; at: string; failureReason: string | null; claimExpiresAt: string | null; later: number }>(
     `SELECT r.id AS requestId, r.currentMessage AS message, a.status AS status,
-            COALESCE(a.cancelledAt, a.completedAt, a.updatedAt) AS at, a.failureReason AS failureReason, a.claimExpiresAt AS claimExpiresAt
+            COALESCE(a.cancelledAt, a.completedAt, a.updatedAt) AS at, a.failureReason AS failureReason, a.claimExpiresAt AS claimExpiresAt,
+            r.rowid > COALESCE((SELECT o.rowid FROM requests o WHERE o.id = ?), 9000000000000000) AS later
        FROM requests r
        JOIN attempts a ON a.requestId = r.id
       WHERE r.conversationId = ? AND r.id != ?
         AND a.rowid = (SELECT a2.rowid FROM attempts a2 WHERE a2.requestId = r.id ORDER BY a2.createdAt DESC, a2.rowid DESC LIMIT 1)
       ORDER BY r.createdAt DESC, r.rowid DESC
       LIMIT ?`,
-    [conversationId, options.excludeRequestId ?? '', options.limit ?? 5],
+    [options.excludeRequestId ?? '', conversationId, options.excludeRequestId ?? '', options.limit ?? 5],
   );
   const now = options.now ?? Date.now();
-  return rows.map((row) => ({ requestId: row.requestId, message: row.message, status: classify(row, now), at: row.at, failureReason: row.failureReason }));
+  return rows.map((row) => ({ requestId: row.requestId, message: row.message, status: classify(row, now), at: row.at, failureReason: row.failureReason, later: Boolean(row.later) }))
+    // A message sent after this one that still waits for its turn is no earlier task (waitingMessages.ts).
+    .filter((t) => !(t.later && t.status === 'running')).map(({ later: _later, ...t }) => t);
 }
 
 const STATUS_WORDS: Record<PriorTurnStatus, string> = {

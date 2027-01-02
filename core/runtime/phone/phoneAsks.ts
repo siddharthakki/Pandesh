@@ -50,8 +50,8 @@ export class PhoneAsks {
     const here = this.here();
     if (!here.length) return 'No phone with the Pandesh app is connected right now. The app connects when its alerts are on (in the app: the menu, then "Turn on alerts") and the phone is online.';
     if (here.some((p) => p.can.includes(ability))) return null;
-    return ability === 'notes' ? 'The phone is connected, but Pandesh may not read its notifications. The person switches that on in the app: the menu, then "What Pandesh may do on this phone".'
-      : 'The phone is connected, but Pandesh may not use its apps. The person switches that on in the app and picks the apps: the menu, then "What Pandesh may do on this phone".';
+    return ability === 'notes' ? 'The phone is connected, but Pandesh may not read its notifications. That is switched on in the app: the menu, then "What Pandesh may do on this phone".'
+      : 'The phone is connected, but Pandesh may not use its apps. That is switched on in the app, and the apps are picked there: the menu, then "What Pandesh may do on this phone".';
   }
 
   async ask(ability: PhoneAbility, what: string, args: Record<string, unknown>, signal?: AbortSignal, ms = ASK_MS): Promise<PhoneReply> {

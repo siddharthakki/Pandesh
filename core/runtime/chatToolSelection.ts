@@ -521,6 +521,13 @@ export function messageGroups(text: string): Set<string> {
   return groups;
 }
 
+/** "on my phone", "auf dem Handy": there, and not on this PC. */
+const ON_PHONE = /\b(?:on|in|at|from|using)\s+(?:my|the|this|his|her|our)\s+(?:\w+\s+)?(?:phone|mobile|smartphone|android|iphone)\b|\b(?:phone|handy|smartphone)(?:['’]s)\b|\b(?:am|im|vom|(?:auf|in|an|von|mit)\s+(?:dem|meinem|diesem|mein))\s+(?:handy|telefon|smartphone)\b/i;
+const THIS_PC = /\b(?:pc|computer|laptop|notebook|desktop|windows|rechner)\b/i;
+export const meansThePhone = (text: string): boolean => ON_PHONE.test(text) && !THIS_PC.test(text);
+/** What works the apps and windows of this PC. */
+const PC_HANDS = new Set(['operator', 'computer-use']);
+
 export function selectChatTools(allNames: readonly string[], input: ToolSelectionInput): ToolSelection {
   const caps = input.capabilities ?? new Map<string, CapabilityMark>();
   const matched = new Map<string, 'request' | 'previous_message' | 'recent_tool'>();
@@ -544,6 +551,9 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
       if (g && !matched.has(g)) matched.set(g, 'recent_tool');
     }
   }
+  // "Open the Calculator on my phone" opened the one of this PC (2 January 2027): the same names stand for apps on both.
+  const onPhone = matched.has('phone') && meansThePhone(matched.get('phone') === 'request' ? input.requestText : `${input.previousUserText ?? ''} ${input.requestText}`);
+  if (onPhone) matched.delete('pc');
   // Build 310: "When does my rice supplier deliver?" asks about the user's own things (notes, Second Brain), so a possessive still points
   // at the personal tools, unless the message carries its own figures ("my shift was 9:45 to 13:00": a number, or suppliesItsOwnData).
   if (!matched.has('personal') && POSSESSIVE.test(input.requestText) && !/\d/.test(input.requestText) && !suppliesItsOwnData(input.requestText)) matched.set('personal', 'request');
@@ -588,6 +598,7 @@ export function selectChatTools(allNames: readonly string[], input: ToolSelectio
   // "Build a gear assembly": a local model offered navigate_to opened Wish to Reality instead of building (Workshop
   // acceptance, 2026-11-11). For a request that plainly asks for a 3D model, the window navigation tool is not offered.
   if (matched.get('workshop') === 'request' && BUILD_3D_REQUEST.test(input.requestText)) offered.delete('navigate_to');
+  if (onPhone) for (const name of [...offered]) if (name === 'open_app' || PC_HANDS.has(caps.get(name)?.capabilityId ?? '')) offered.delete(name);
   if (making.kinds.size) for (const name of toolsForMaking(making)) if (allNames.includes(name)) offered.add(name);
   // In File Explorer when the person says so (the pc group); otherwise the direct way, not clicking.
   if (!knowledgeOnly && !matched.has('pc') && PACKS_FILES.test(input.requestText) && allNames.includes('run_checks')) offered.add('run_checks');

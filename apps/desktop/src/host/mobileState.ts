@@ -4,6 +4,7 @@
  * so a decision reads the same on the phone and on the PC.
  */
 import * as path from 'node:path';
+import { approvalWords } from '../../../../core/shared/approvalWords';
 import { shortModelName } from '../../../../core/shared/plainWords';
 import type { DesktopActivityEvent, DesktopSnapshot } from '../ipc';
 
@@ -48,42 +49,19 @@ export interface PhoneState {
   plan: PhonePlanStep[] | null;
 }
 
-const TOOL_WORDS: Record<string, { title: string; allow: string; why?: string }> = {
-  delegate_to_agent: { title: 'Let an agent use the internet', allow: 'Allow internet for this task', why: 'The agent will go online (public web only)' },
-  run_checks: { title: 'Run a command in this folder', allow: 'Allow running this command', why: 'It runs code in this folder' },
-  delegate_to_opencode: { title: 'Let OpenCode work in this folder', allow: 'Allow OpenCode in this folder', why: 'OpenCode can create and change files and run commands there' },
-  delegate_to_coding_agent: { title: 'Let a coding agent work in this folder', allow: 'Allow this coding agent here', why: 'It can create and change files there; the card says whether it runs locally or in the cloud' },
-  authorize_mission: { title: 'Change files in this folder', allow: 'Allow file changes in this folder' },
-  desktop_screenshot: { title: 'Take a screenshot of your whole screen', allow: 'Allow this screenshot', why: 'It saves a picture of everything on your screen, other apps included' },
-  desktop_windows_list: { title: 'List the windows you have open', allow: 'Allow listing your windows', why: 'It reads the title of every open window, other apps included' },
-  write_file: { title: 'Write a file', allow: 'Allow writing this file' },
-  run_command: { title: 'Run a command', allow: 'Allow running this command' },
-  run_check: { title: 'Run a check', allow: 'Allow running this check' },
-  send_email: { title: 'Send an email', allow: 'Allow sending this email' },
-  gmail_send: { title: 'Send an email', allow: 'Allow sending this email' },
-  web_research: { title: 'Search the web', allow: 'Allow this web search', why: 'It goes online (public web only)' },
-  governed_research: { title: 'Search the web', allow: 'Allow this web search', why: 'It goes online (public web only)' },
-};
-
-function humanize(id: string): string {
-  const s = id.replace(/[_-]+/g, ' ').trim();
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
 export function phoneDecision(s: DesktopSnapshot | null | undefined): PhoneDecision | null {
   if (!s) return null;
   if (s.pendingApproval) {
     const a = s.pendingApproval;
-    const named = TOOL_WORDS[a.toolName];
-    const title = named?.title ?? (a.scope || humanize(a.toolName));
-    const rows: Array<[string, string]> = [['Action', title], ['Tool', a.toolName]];
+    const named = approvalWords(a.toolName, a.scope);
+    const rows: Array<[string, string]> = [];
     if (a.paths?.length) rows.push(['Affects', a.paths.join('\n')]);
-    const why = named?.why ?? (/^(?:write_file|authorize_mission|propose_)/.test(a.toolName) ? 'It changes files'
+    const why = named.why ?? (/^(?:write_file|authorize_mission|propose_)/.test(a.toolName) ? 'It changes files'
       : /^(?:run_|delegate_to_opencode)/.test(a.toolName) ? 'It runs code'
         : /^(?:browser_|inspect_page|gmail_|calendar_)/.test(a.toolName) ? 'It acts outside this PC'
           : a.gate === 'mutation' ? 'It acts outside this chat' : a.gate);
     if (why) rows.push(['Why it asks', why]);
-    return { kind: 'tool', approvalId: a.approvalId, title, rows, detail: a.detail ?? '', allowLabel: named?.allow ?? `Allow: ${title}` };
+    return { kind: 'tool', approvalId: a.approvalId, title: named.title, rows, detail: a.detail ?? '', allowLabel: named.allow };
   }
   if (s.pendingImageApproval) {
     return {

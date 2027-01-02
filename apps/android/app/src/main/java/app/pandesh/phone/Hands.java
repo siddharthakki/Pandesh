@@ -76,7 +76,7 @@ public final class Hands extends AccessibilityService {
         if (what.equals("apps")) return apps(c);
         Hands h = here;
         if (h == null) throw new No("Pandesh may not use this phone's apps. It is switched on in the app under \"What Pandesh may do on this phone\".");
-        if (c.getSystemService(KeyguardManager.class).isKeyguardLocked()) throw new No("The phone is locked. The person has to unlock it first.");
+        if (c.getSystemService(KeyguardManager.class).isKeyguardLocked()) throw new No("The phone is locked. It has to be unlocked first.");
         synchronized (Hands.class) {
             h.stopped = false; h.bar(true);
             try {
@@ -100,7 +100,7 @@ public final class Hands extends AccessibilityService {
         String pkg = String.valueOf(r.getPackageName());
         if (home().contains(pkg)) return r;
         if (NEVER.matcher(pkg).find()) throw new No("\"" + NotesReader.label(this, pkg) + "\" is open. Pandesh never works there.");
-        if (!new Store(this).apps().contains(pkg)) throw new No("\"" + NotesReader.label(this, pkg) + "\" is open, and Pandesh may not use it. The person picks the apps under \"What Pandesh may do on this phone\". Allowed now: " + allowed() + ".");
+        if (!new Store(this).apps().contains(pkg)) throw new No("\"" + NotesReader.label(this, pkg) + "\" is open, and Pandesh may not use it. The apps are picked in the Pandesh app under \"What Pandesh may do on this phone\". Allowed now: " + allowed() + ".");
         return r;
     }
     /** The app in front. A keyboard or this app's own bar is not it. */
@@ -176,7 +176,7 @@ public final class Hands extends AccessibilityService {
         List<String> done = new ArrayList<>();
         try {
             for (int i = 0; i < steps.length() && i < 8; i++) {
-                if (stopped) throw new No("The person stopped it on the phone.");
+                if (stopped) throw new No("It was stopped on the phone.");
                 done.add(step(steps.getJSONObject(i)));
                 pause(SETTLE_MS);
             }
@@ -205,7 +205,7 @@ public final class Hands extends AccessibilityService {
             }
             case "type": {
                 AccessibilityNodeInfo n = find(s.optString("on"), true);
-                if (n.isPassword()) throw new No("That is a password field. The person fills it in.");
+                if (n.isPassword()) throw new No("That is a password field. Pandesh never fills those in.");
                 Bundle b = new Bundle();
                 b.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, s.getString("text"));
                 if (!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, b)) throw new No("The field did not take the text.");
@@ -226,7 +226,7 @@ public final class Hands extends AccessibilityService {
         }
         if (pkg == null) throw new No("There is no app called \"" + name + "\" on this phone.");
         if (NEVER.matcher(pkg).find()) throw new No("Pandesh never works in \"" + label + "\".");
-        if (!mine.contains(pkg)) throw new No("Pandesh may not use \"" + label + "\"" + (mine.isEmpty() ? ": no app is picked yet" : "") + ". The person picks the apps in the Pandesh app: the menu, \"What Pandesh may do on this phone\", \"Pick the apps\". Allowed now: " + allowed() + ".");
+        if (!mine.contains(pkg)) throw new No("Pandesh may not use \"" + label + "\"" + (mine.isEmpty() ? ": no app is picked yet" : "") + ". The apps are picked in the Pandesh app: the menu, \"What Pandesh may do on this phone\", \"Pick the apps\". Allowed now: " + allowed() + ".");
         Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
         if (i == null) throw new No("\"" + label + "\" cannot be opened.");
         startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED));

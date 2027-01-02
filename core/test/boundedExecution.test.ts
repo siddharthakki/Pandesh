@@ -10,7 +10,7 @@ import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
 import { openCoreDatabase } from '../db/openCore';
 import { closeOpenTaskOutcome, ensureTaskOutcome, finalizeTaskOutcome, getTaskOutcome, updateTaskOutcome } from '../domain/taskOutcomes';
-import { stepCeilingReply, PI_MAX_MODEL_CALLS_PER_TURN, PI_MAX_TOOL_CALLS_PER_TURN } from '../runtime/piAgentEngine';
+import { plainFailure, stepCeilingReply, PI_MAX_MODEL_CALLS_PER_TURN, PI_MAX_TOOL_CALLS_PER_TURN } from '../runtime/piAgentEngine';
 
 let dir: string;
 let db: CoreDatabase;
@@ -69,6 +69,21 @@ describe('task outcomes close when the turn ends', () => {
     closeOpenTaskOutcome(db, 'a5', 'failed', 'late failure');
     expect(getTaskOutcome(db, 'a5')!.status).toBe('answered');
     expect(closeOpenTaskOutcome(db, 'missing', 'failed', 'x')).toBeUndefined();
+  });
+});
+
+describe('a turn that went round on one failing call', () => {
+  const guard = { cause: 'progress_guard_identical_failure', reason: 'phone_apps failed 1 time with the same arguments, and 2 more identical attempts were refused' };
+  const call = (text: string, tool = 'phone_apps', status = 'failed') => [{ tool, status, text }];
+  it('says why in the words of the tool', () => {
+    const why = plainFailure(guard, call('NOT DONE (phone_apps_failed): The phone is locked. It has to be unlocked first'));
+    expect(why).toBe('The phone is locked. It has to be unlocked first.');
+    expect(stepCeilingReply('', { modelCalls: 5, toolCalls: 5, guard }, ['phone_apps'], null, why)).toBe('I could not do this: The phone is locked. It has to be unlocked first.');
+  });
+  it('keeps the old words when the reason is meant for the model, is a log, or the turn ended for something else', () => {
+    for (const t of ['NOT DONE: call phone_send for it now', 'NOT DONE: Tell the user that it failed', 'NOT DONE (refused by Pandesh Core): this was tried before', 'line one\nline two', 'NOT DONE: one\ntwo']) expect(plainFailure(guard, call(t)), t).toBeNull();
+    expect(plainFailure(guard, call('NOT DONE: The phone is locked.', 'phone_look'))).toBeNull();
+    expect(plainFailure({ ...guard, cause: 'progress_guard_exploration' }, call('NOT DONE: The phone is locked.'))).toBeNull();
   });
 });
 
