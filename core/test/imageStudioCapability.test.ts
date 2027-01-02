@@ -186,7 +186,7 @@ describe('pictures in the Workshop: a change is the next version of the picture 
       expect(fs.readdirSync(folder).filter((f) => f.endsWith('.png')), JSON.stringify(args)).toHaveLength(before + 1);
     }
     expect(fs.readdirSync(own.Desktop)).toEqual(['for-mia.png']);
-    expect(fs.readdirSync(own.Pictures).join()).toMatch(/unicorn/i);
+    expect(fs.readdirSync(own.Pictures).join()).toContain('unicorn-princess.png');
     // Another place is refused before anything is drawn. With a folder open it stays there, and "in my Downloads" still means theirs.
     expect((await draw({ saveTo: 'C:\\Windows\\Web' })).output).toMatch(/not one of the user's own folders/);
     const open = path.join(dir, 'project'); fs.mkdirSync(open);

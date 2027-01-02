@@ -256,7 +256,7 @@ import { guideFor } from './ownGuide';
 import { asksForOwnNews, newsSection } from '../shared/pandeshNews';
 import { phoneAsks } from './phone/phoneAsks';
 import { phoneGap } from './phone/phoneHonest';
-import { orderGap } from './orderedWork';
+import { orderGap, ordersPicture, ordersPrinting } from './orderedWork';
 import { MAX_COPIES, newestPrintable, printJobFor, printKindOf, usualPrinter, type Printable } from './printFile';
 import { FROM_THE_PHONE, buildPromptLine, installedBuildIdentity, pairedPhoneCount } from './ownFacts';
 import { GOOGLE_SETUP_STEPS, GOOGLE_SETUP_WHERE, navigationPromptLines } from '../domain/productNavigation';
@@ -6627,7 +6627,7 @@ ${String(args.objective ?? '').slice(0, 600)}`,
         parameters: {
           type: 'object',
           properties: {
-            file: { type: 'string', description: 'Full path, or a part of the name of something made or sent in this chat. Leave it out for the newest one.' },
+            file: { type: 'string', description: 'Full path, the artifact id, or a part of the name of something made or sent in this chat. Leave it out for the newest one.' },
             copies: { type: 'number', description: `1 to ${MAX_COPIES}; default 1.` },
             printerName: { type: 'string', description: 'Only when the user named a printer: its exact name from list_printers. Otherwise the printer Windows uses.' },
           },
@@ -6636,11 +6636,11 @@ ${String(args.objective ?? '').slice(0, 600)}`,
           const fail = (text: string) => ({ content: [{ type: 'text', text: `NOT DONE: ${text}` }], isError: true });
           if (process.platform !== 'win32') return fail('printing is only supported on Windows.');
           const said = typeof args?.file === 'string' ? args.file.trim() : '';
-          const made: Printable[] = conversationId ? db.all<Printable>("SELECT absolutePath AS path, title AS name, createdAt AS at FROM artifacts WHERE conversationId = ? AND absolutePath IS NOT NULL ORDER BY createdAt DESC LIMIT 200", [conversationId]) : [];
+          const made = conversationId ? db.all<Printable & { id: string }>("SELECT id, absolutePath AS path, title AS name, createdAt AS at FROM artifacts WHERE conversationId = ? AND absolutePath IS NOT NULL ORDER BY createdAt DESC LIMIT 200", [conversationId]) : [];
           const sent: Printable[] = conversationId && ctx.dataDir ? Object.values(listAttachmentsByMessageForConversation(db, conversationId)).flat().filter((a) => a.status === 'ready' && !a.deletedAt).flatMap((a) => (a.storageRelativePath ? [{ path: path.resolve(ctx.dataDir!, a.storageRelativePath), name: a.originalName, at: a.createdAt }] : [])) : [];
           const full = said && (path.isAbsolute(said) || selectedWorkspace) ? (path.isAbsolute(said) ? path.resolve(said) : path.resolve(selectedWorkspace!, said)) : '';
           const there = Boolean(full) && fs.existsSync(full) && fs.statSync(full).isFile();
-          const picked = there ? { path: full, name: path.basename(full), at: '' } : newestPrintable([...made, ...sent], said || undefined);
+          const picked = there ? { path: full, name: path.basename(full), at: '' } : said.startsWith('artifact_') ? newestPrintable(made.filter((m) => m.id === said)) ?? (ordersPrinting(requestText) ? newestPrintable([...made, ...sent]) : null) : newestPrintable([...made, ...sent], said || undefined);
           if (!picked) return fail(said ? `no file "${said}" that can be printed was found here. Give its full path.` : 'nothing that can be printed was made or sent in this chat. Ask the user which file they mean.');
           if (isCredentialFilePath(picked.path)) return fail('a file that holds credentials is not printed.');
           const kind = printKindOf(picked.path);
@@ -8441,7 +8441,7 @@ When the user asks to continue, resume, or check progress/updates, resume this w
     // One fact for both cases (was two near-duplicates: a workspace one and an image/PDF one). Core shows the real approval card (permissionModes/approval flow); the model only has to call the tool.
     if (selectedWorkspace && !cloudTarget && makesDrawing(requestText)) addTurnFact(LOOKS_RULE);
     else if (selectedWorkspace && !cloudTarget && asksForPage(requestText)) addTurnFact(PAGE_RULE);
-    if (!cloudTarget && asksToMakeOutsideChat(requestText) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
+    if (!cloudTarget && (asksToMakeOutsideChat(requestText) || ordersPicture(requestText)) && (selectedWorkspace || ['image_generate', 'comfyui_generate_image', 'video_generate', 'pdf_merge', 'pdf_extract_pages'].some((t) => availableToolNames.has(t)))) addTurnFact('ACT, DO NOT ASK IN TEXT: the user asked for a change. Call the tool for each step (move_file, write_file, image_generate, ...); Pandesh itself shows the approval card and waits for the click. Never write approval text, buttons or HTML yourself, and do not say "please approve this plan" or "would you like me to" instead of calling the tool.');
     // Chat runs 2026-12-13 (round 2): "Open Paint, draw a house ... save as house.png" clicked shape tools for a minute and
     // never drew; a shape tool needs a drag on the canvas, which only operate_draw does.
     // Creative run cs10b (2026-12-14): every tool was offered, and the model still said it would need write_file for a ComfyUI

@@ -833,7 +833,8 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     } catch (error) {
       return failure(error instanceof Error ? error.message : String(error), 'invalid_arguments');
     }
-    const checkpoint = typeof args.checkpoint === 'string' ? args.checkpoint.trim() : '';
+    let checkpoint = typeof args.checkpoint === 'string' ? args.checkpoint.trim() : '';
+    if (!checkpoint) { try { const there = ((await json('/api/models') as { checkpoints?: Array<{ name?: unknown }> }).checkpoints ?? []).flatMap((c) => (typeof c.name === 'string' ? [c.name] : [])); checkpoint = pickCheckpoint(there) ?? ''; } catch { /* said below */ } }
     if (!checkpoint || checkpoint.length > 255) return failure('a live checkpoint selection is required', 'invalid_arguments');
     const folder = targetFolder(args, ctx);
     if (folder && typeof folder === 'object') return failure(folder.error, 'invalid_arguments');
@@ -981,8 +982,8 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
       },
       {
         name: 'image_generate',
-        description: 'Generate 1-4 still images through the configured local Image Generation Studio, optionally from a reference image artifact (edit / variations, strength via denoise). To change a picture ("make the background darker"), pass the full new prompt and referenceArtifactId of that picture (the one open in the Workshop is used when none is named; never one from another conversation), denoise 0.35-0.6: the result is the next version of that picture in the Workshop, and the whole picture is redrawn. A square image is width = height (1024). Consequential and approval-gated. checkpoint must be a name from image_list_checkpoints.',
-        parameters: { type: 'object', properties: { prompt: { type: 'string' }, negativePrompt: { type: 'string' }, checkpoint: { type: 'string' }, width: { type: 'number' }, height: { type: 'number' }, steps: { type: 'number' }, cfg: { type: 'number' }, seed: { type: 'number' }, outputCount: { type: 'number' }, referenceArtifactId: { type: 'string' }, denoise: { type: 'number' }, saveTo: { type: 'string', description: 'Folder inside the selected folder for the files.' }, name: { type: 'string', description: 'Base file name for the files in saveTo.' } }, required: ['prompt', 'checkpoint'] },
+        description: 'Generate 1-4 still images through the configured local Image Generation Studio, optionally from a reference image artifact (edit / variations, strength via denoise). To change a picture ("make the background darker"), pass the full new prompt and referenceArtifactId of that picture (the one open in the Workshop is used when none is named; never one from another conversation), denoise 0.35-0.6: the result is the next version of that picture in the Workshop, and the whole picture is redrawn. A square image is width = height (1024). Consequential and approval-gated. "Draw me ..." is an order: call this at once, do not ask first and do not list models. Leave checkpoint out unless the user named one; Pandesh picks a fitting one.',
+        parameters: { type: 'object', properties: { prompt: { type: 'string' }, negativePrompt: { type: 'string' }, checkpoint: { type: 'string' }, width: { type: 'number' }, height: { type: 'number' }, steps: { type: 'number' }, cfg: { type: 'number' }, seed: { type: 'number' }, outputCount: { type: 'number' }, referenceArtifactId: { type: 'string' }, denoise: { type: 'number' }, saveTo: { type: 'string', description: 'Only when the user said where: a folder inside the selected folder, or Pictures, Downloads, Documents, Desktop. With no folder open the picture goes to their Pictures.' }, name: { type: 'string', description: 'Base file name for the files in saveTo.' } }, required: ['prompt'] },
       },
       {
         name: 'video_generate',

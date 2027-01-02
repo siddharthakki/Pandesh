@@ -61,6 +61,9 @@ describe('an order that was only answered', () => {
     expect(orderGap('draw me a unicorn to colour', 'The Image Studio is still offline. If you start ComfyUI, I can draw it.', [], has)?.ask).toContain('image_generate');
     expect(orderGap('draw me a unicorn to colour', 'ComfyUI is not running.', [{ tool: 'image_generate' }], has)).toBeNull();
     expect(orderGap('draw me a unicorn to colour', 'Which colours do you like?', [], has)).toBeNull();
+    // A look at the installed models is no picture, and an order needs no second yes.
+    expect(orderGap('draw me a unicorn to colour', 'I can use the clean-lines model.\n\nShall I go ahead and generate this for you?', [{ tool: 'comfyui_status' }], has)?.ask).toContain('Do not ask');
+    expect(orderGap('draw me a unicorn to colour', 'Here it is. Shall I print it?', [{ tool: 'image_generate' }], has)).toBeNull();
     expect(orderGap('print it please', 'No.', [], () => false)).toBeNull();
   });
 });
@@ -91,11 +94,11 @@ describe('print_file in a whole turn', () => {
   it.runIf(process.platform === 'win32')('"print it": the picture of this chat, one card, one page, also when the model only talks at first or asks twice', async () => {
     const conv = createConversation(db, { mode: 'baat_kar', actor: 'user' }); const message = 'print it please';
     const picture = path.join(dir, 'unicorn.png'); fs.writeFileSync(picture, 'png');
-    registerArtifact(db, { conversationId: conv.id, attemptId: null, kind: 'image', title: 'A unicorn to colour', mimeType: 'image/png', absolutePath: picture, source: 'test', metadata: {}, actor: 'test', clientId: null });
+    const made = registerArtifact(db, { conversationId: conv.id, attemptId: null, kind: 'image', title: 'A unicorn to colour', mimeType: 'image/png', absolutePath: picture, source: 'test', metadata: {}, actor: 'test', clientId: null });
     appendMessage(db, conv.id, { role: 'user', content: message, actor: 'user' });
     const { attempt, request } = submitRequest(db, { clientId: 'desktop', currentMessage: message, requestedMode: 'baat_kar', conversationId: conv.id, requestedProvider: 'ollama', selectedModel: 'fake-model', toolPermissionPolicy: { profile: 'p' }, capability: { hasWorkspace: false, gitCapable: false }, correlationId: 'c' } as Parameters<typeof submitRequest>[1]);
     const fence = acquireFence(db, attempt.id, { owner: 'test', actor: 'test' });
-    steps = [{ text: 'Sure, shall I make the picture again?' }, { tool: { name: 'print_file', args: {} } }, { tool: { name: 'print_file', args: { copies: 2 } } }];
+    steps = [{ text: 'Sure, shall I make the picture again?' }, { tool: { name: 'print_file', args: { file: made.id } } }, { tool: { name: 'print_file', args: { copies: 2 } } }];
     await new engine.PiAgentEngine().executeAssistantTurn({ db, broadcaster: new EventBroadcaster(), attemptId: attempt.id, requestId: request.id, conversationId: conv.id, prompt: message, currentMessage: message, fenceToken: fence.token, model: 'fake-model', dataDir: dir, powerShellRunner: spooler } as Parameters<InstanceType<typeof engine.PiAgentEngine>['executeAssistantTurn']>[0]);
     expect(cards).toEqual(['print_file']);
     expect(sent).toHaveLength(1);
