@@ -22,6 +22,7 @@ import { confinedRunnerFact, missionGrantFolder, NEW_DOCUMENTS_LINE } from '../d
 import { cloudProviderLabel } from './attemptModelBackend';
 import { leadModelPicked } from './missionModels';
 import { filesLeftOut, NOT_COMPLETE, planRefusedText, repairNeeds, whoDoesIt, type PlanProblem, type RepairedStep } from './planRepair';
+import { planByFiles } from './perFilePlan';
 import { DEFAULT_LIST_WORK_MS, durationWords, isOpen, listSummary, listViewFile, MAX_LIST_WORK_MS } from './missionList';
 
 /**
@@ -407,7 +408,7 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
       if (!deps.conversationId) return text('NOT DONE: a mission needs a conversation to report into.', true);
       const objective = String(args?.objective ?? '').trim();
       const raw: unknown[] = Array.isArray(args?.steps) ? args.steps : [];
-      const limits = args?.list === true ? listLimits(args) : null;
+      let limits = args?.list === true ? listLimits(args) : null;
       if (limits && 'problem' in limits) return refused({ reason: limits.problem, person: `its time limit could not be used: ${limits.problem}`, todo: 'Say again until when, or for how many hours, it may work.' });
       const usable = new Map(available().map((a) => [a.id, a]));
       const steps: MissionStepInput[] = [];
@@ -427,6 +428,13 @@ export function buildMissionTools(deps: MissionToolDeps): Array<{ name: string; 
         }
         if ('instead' in does && does.instead) instead.push({ ...does.instead, idx: i, by: agent!.name });
         steps.push({ agentId: agent!.id, title: title || `${agent!.name} step`, brief, kind: agent!.id === 'reviewer' ? 'review' : 'work', parallel: s.parallel === true, ...(limits ? listItemArgs(s, from) : {}) });
+      }
+      // An order for every file of a folder is done file by file, whatever phases the plan made of it.
+      const perFile = planByFiles(theirWords(), deps.workspaceRoot, steps, (id) => usable.get(id)!.egress === 'none' && usable.get(id)!.tools.includes('write_file'));
+      if (perFile) {
+        deps.record('mission_plan_repaired', { byFiles: perFile.files, steps: steps.length, items: perFile.steps.length });
+        steps.splice(0, steps.length, ...perFile.steps); instead.length = 0;
+        if (!limits) { const all = listLimits({}); if (!('problem' in all)) limits = all; }
       }
       const needs = limits ? repairNeeds(steps) : null;
       if (needs?.dropped.length) steps.forEach((s, i) => { if (needs.items[i].length) s.dependsOn = needs.items[i]; else delete s.dependsOn; });
