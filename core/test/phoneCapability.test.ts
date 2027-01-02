@@ -7,7 +7,7 @@ import { classifyStatusRequest } from '../runtime/assistantStatus';
 import { CHAT_EXPANDABLE_CAPABILITY_IDS, selectCapabilitiesForIntent } from '../runtime/piCapabilityBridge';
 import { allAdapters } from './support/allTools';
 import { PhoneAsks, type PhoneReply } from '../runtime/phone/phoneAsks';
-import { createPhoneCapabilityAdapter, phoneSteps } from '../runtime/phone/phoneCapability';
+import { createPhoneCapabilityAdapter, meanKeys, phoneSteps } from '../runtime/phone/phoneCapability';
 import { checkToolCallAgainstMutationPolicy } from '../domain/mutationPolicy';
 import { isCloudAllowedTool } from '../runtime/cloudDataBoundary';
 
@@ -75,7 +75,7 @@ describe('the phone tools', () => {
     const p = phone(() => screen); const r = await p.run('phone_act', { steps: [{ do: 'open_app', app: 'Chat' }, { do: 'type', on: 'Message', text: 'I am late' }] });
     expect(r.status).toBe('succeeded'); expect(r.output).toContain('opened Chat'); expect(r.output).toContain('[2] button "Send"');
     for (const on of ['Send', 'Pay now', 'Löschen', 'Kaufen', 'Delete chat', 'Bestätigen']) expect(await p.run('phone_act', { steps: [{ do: 'tap', on }] })).toMatchObject({ status: 'failed', output: expect.stringContaining('phone_send') });
-    for (const bad of [[], [{ do: 'root' }], [{ do: 'tap' }], [{ do: 'type', on: '1' }], Array(9).fill({ do: 'back' }), 'x']) expect('refused' in phoneSteps(bad)).toBe(true);
+    for (const bad of [[], [{ do: 'root' }], [{ do: 'tap' }], [{ do: 'type', on: '1' }], Array(25).fill({ do: 'back' }), 'x']) expect('refused' in phoneSteps(bad)).toBe(true);
     expect(p.seen).toHaveLength(1); p.off();
   });
   it('the card for sending says what the phone itself shows, not what the model claims', async () => {
@@ -113,6 +113,14 @@ describe('the phone tools', () => {
     line = '[1] field "" = "Input 12*34"'; expect((await p.run('phone_act', { steps: [{ do: 'type', on: '1', text: '12*34' }] })).status).toBe('succeeded');
     // The same words once more: they stand there already.
     expect((await p.run('phone_act', { steps: [{ do: 'type', on: '1', text: '12 * 34' }] })).status).toBe('succeeded'); p.off();
+  });
+  it('"tap 1" on a calculator is its key, elsewhere the first thing; a long sum goes to the phone in parts', async () => {
+    const keys = ['[1] button "History"', '[2] field "" = "0"', '[3] button "1"', '[4] button "2"']; const ons = (raw: unknown[], l: string[]) => (meanKeys(raw, l) as { on: string }[]).map((x) => x.on);
+    expect(ons([{ do: 'tap', on: '1' }, { do: 'tap', on: 2 }, { do: 'tap', on: '[1]' }, { do: 'tap', on: '9' }], keys)).toEqual(['[3]', '[4]', '[1]', '9']); expect(ons([{ do: 'tap', on: '1' }], ['[1] button "Next"'])).toEqual(['1']);
+    expect(meanKeys([{ do: 'open_app', app: 'Calculator' }, { do: 'tap', on: '1' }], [])).toEqual([{ do: 'open_app', app: 'Calculator' }, { do: 'tap', on: 'button "1"' }]);
+    const got: number[] = []; const p = phone((_w, a) => { const n = (a as { steps: unknown[] }).steps?.length ?? 0; got.push(n); return got.length === 3 ? { ok: false, error: 'The phone is locked.' } : { ok: true, result: { app: 'Calculator', lines: keys, done: [`${n} taps`] } }; });
+    const tap = (n: number) => p.run('phone_act', { steps: Array.from({ length: n }, () => ({ do: 'tap', on: '1' })) }); expect((await tap(13)).output).toContain('Done: 8 taps; 5 taps.'); expect(got).toEqual([8, 5]);
+    const r = await tap(3); expect(r.status).toBe('failed'); expect((await tap(25)).output).toContain('1 to 24'); p.off();
   });
   it('takes the steps the way a model writes them', () => {
     const on = (v: string) => { const r = phoneSteps([{ do: 'type', on: v, text: 'x' }]); return 'steps' in r ? r.steps[0]!.on : r.refused; };
