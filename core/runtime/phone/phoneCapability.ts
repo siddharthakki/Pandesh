@@ -26,6 +26,8 @@ const text = (v: unknown, most: number) => (typeof v === 'string' || typeof v ==
 function thing(v: unknown): string {
   const s = text(v, 200); const m = /^\[?(\d{1,3})\]?(?:\s+([\s\S]+))?$/.exec(s); if (!m && !/^(?:button|field|switch)\b/.test(s)) return s.slice(0, 120);
   const words = (m ? m[2] ?? '' : s).replace(/^(?:button|field|switch, o(?:n|ff))\s*/, ''); const quoted = /^"([^"]+)"/.exec(words)?.[1];
+  // A key called "1" is not the first thing on the list: its number when that came along, else its name in quotes.
+  if (quoted && /^\d{1,3}$/.test(quoted)) return m ? m[1]! : `"${quoted}"`;
   return (quoted ?? (words && !words.startsWith('without a name') ? words : m ? m[1]! : s)).slice(0, 120);
 }
 
@@ -70,6 +72,11 @@ export function createPhoneCapabilityAdapter(asks: PhoneAsks = phoneAsks): Gover
   const plainly = (e: string) => (/^This app does not know "/.test(e) ? OLD_APP : e).slice(0, 500);
   const said = (r: PhoneReply, category: string, show: (v: unknown) => string) => (r.ok ? ok(show(r.result), category) : fail(plainly(r.error), `${category}_failed`));
 
+  /** The screen as it was last shown: typing that left it just so did nothing, whatever the phone said (Samsung's calculator, 2 January 2027). */
+  let shown = '';
+  const now = (v: unknown) => { const s = (v ?? {}) as Screen; return JSON.stringify([s.app ?? '', s.lines ?? []]); };
+  const sees = (v: unknown, words: string) => now(v).replace(/\s/g, '').includes(JSON.stringify(words.slice(0, 60)).slice(1, -1).replace(/\s/g, ''));
+
   async function run(call: ModelToolCall, signal?: AbortSignal): Promise<ToolExecutionResult> {
     const a = call.arguments ?? {};
     switch (call.name) {
@@ -86,10 +93,13 @@ export function createPhoneCapabilityAdapter(asks: PhoneAsks = phoneAsks): Gover
         const list = (k: 'apps' | 'allowed') => { const l = (v as Record<string, unknown> | null)?.[k]; return (Array.isArray(l) ? l : []).slice(0, 500).map((x) => text(x, 60)).filter(Boolean); }; const all = list('apps'); const may = list('allowed');
         return `Apps on the phone (${all.length}): ${all.join(', ')}.\n${may.length ? `You may use: ${may.join(', ')}.` : 'You may use none of them yet: the person picks them in the Pandesh app, the menu, "What Pandesh may do on this phone", "Pick the apps".'}`;
       });
-      case 'phone_look': return said(await asks.ask('screen', 'look', {}, signal), 'phone_screen', screenText);
+      case 'phone_look': { const r = await asks.ask('screen', 'look', {}, signal); if (r.ok) shown = now(r.result); return said(r, 'phone_screen', screenText); }
       case 'phone_act': {
         const s = phoneSteps(a.steps); if ('refused' in s) return fail(s.refused, 'phone_step_refused');
-        return said(await asks.ask('screen', 'act', { steps: s.steps }, signal, 90_000), 'phone_steps_done', (v) => `${screenText(v)}${s.held ? `\nNOT tapped: "${s.held}", and nothing after it. If the screen is right, call phone_send for it now; it asks the person.` : ''}`);
+        const did = await asks.ask('screen', 'act', { steps: s.steps }, signal, 90_000); const before = shown; if (did.ok) shown = now(did.result);
+        const typed = s.steps.filter((x) => x.do === 'type').map((x) => x.text!);
+        if (did.ok && typed.length && before === shown && !typed.some((t) => sees(did.result, t))) return fail(`the text did not get into the field: the screen is the same as before. If it has keys for it, tap them one after the other (at most ${MOST_STEPS} in one call), then read the result from the screen.\n${screenText(did.result)}`, 'phone_step_without_effect');
+        return said(did, 'phone_steps_done', (v) => `${screenText(v)}${s.held ? `\nNOT tapped: "${s.held}", and nothing after it. If the screen is right, call phone_send for it now; it asks the person.` : ''}`);
       }
       case 'phone_send': {
         const on = text(a.label, 120) || thing(a.on); if (!on) return fail('"on" must name the button', 'phone_step_refused');

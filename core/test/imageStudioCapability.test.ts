@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { CoreDatabase } from '../db/connection';
@@ -9,6 +10,7 @@ import { dispatchCapability, resolveCapabilityApproval } from '../domain/capabil
 import { listArtifacts } from '../domain/artifacts';
 import { GovernedCapabilityRegistry } from '../runtime/governedCapability';
 import { createImageStudioCapabilityAdapter } from '../runtime/imageStudioCapability';
+import { pickCheckpoint } from '../runtime/narratedVideo';
 
 let dir: string; let db: CoreDatabase;
 beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), 'image-studio-cap-')); fs.mkdirSync(path.join(dir, 'output')); fs.writeFileSync(path.join(dir, 'app.py'), '# fixture'); db = openCoreDatabase(path.join(dir, 'core.db')).db; });
@@ -22,6 +24,30 @@ function approve(approval: any) {
     actor: 'operator', clientId: 'desktop', idempotencyKey: `approve:${approval.id}`,
   });
 }
+
+describe('a picture is asked for and ComfyUI is not running', () => {
+  const run = (wakeComfy: () => Promise<{ started: boolean; ready: boolean; detail: string }>, found: { id: string; label: string } | null = null, comfyUrl = 'http://127.0.0.1:9') => createImageStudioCapabilityAdapter({
+    db, studioRoot: dir, comfyUrl, outputDir: path.join(dir, 'out'), fetchImpl: (async () => { throw new Error('down'); }) as typeof fetch, wakeComfy,
+    services: { find: async (m) => (found && m.test(found.label) ? found : null), start: async () => ({ started: false, reason: 'exit 1' }) },
+  }).run({ name: 'image_generate', arguments: { prompt: 'a unicorn to colour in' } }, { cwd: dir });
+  it('the copy installed here is started, also when the registered one does not start', async () => {
+    for (const found of [null, { id: 'c', label: 'ComfyUI' }]) {
+      const server = http.createServer((_q, r) => { r.setHeader('content-type', 'application/json'); r.end('{}'); }); const port = await new Promise<number>((ok) => { const p = http.createServer().listen(0, '127.0.0.1', () => { const n = (p.address() as { port: number }).port; p.close(() => ok(n)); }); });
+      const wake = vi.fn(async () => { await new Promise<void>((ok) => server.listen(port, '127.0.0.1', () => ok())); return { started: true, ready: true, detail: 'ok' }; });
+      try { const r = await run(wake, found, `http://127.0.0.1:${port}`); expect(wake).toHaveBeenCalledTimes(1); expect(r.output).not.toMatch(/not registered|starting it failed|is not running, and/); } finally { await new Promise((ok) => server.close(ok)); }
+    }
+  });
+  it('of the models that are there, one that draws pictures is taken', () => {
+    expect(pickCheckpoint(['hunyuan3d-dit-v2_fp16.safetensors', 'ltxv-2b.safetensors', 'sdpose_x.safetensors', 'v1-5.safetensors', 'some-XL_v9.safetensors'])).toBe('some-XL_v9.safetensors');
+    expect(pickCheckpoint(['hunyuan_3d_v2.1.safetensors'])).toBeNull();
+  });
+  it('none installed: says what to do', async () => {
+    const r = await run(async () => ({ started: false, ready: false, detail: 'no local ComfyUI install was found to start' })); expect(r.status).toBe('failed'); expect(r.output).toMatch(/Software & Services/);
+  });
+  it('started but never ready: says that, and not that it is unknown', async () => {
+    const r = await run(async () => ({ started: true, ready: false, detail: 'ComfyUI was started but did not answer within 2 minutes' })); expect(r.output).toMatch(/did not answer within 2 minutes/); expect(r.output).not.toMatch(/not registered/);
+  });
+});
 
 describe('Image Studio governed capability', () => {
   it('does not call Studio before approval, then registers exactly one verified artifact', async () => {

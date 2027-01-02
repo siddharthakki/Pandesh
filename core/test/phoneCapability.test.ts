@@ -107,9 +107,18 @@ describe('the phone tools', () => {
     const p = phone(() => ({ ok: false, error: 'This app does not know "apps" yet. Update it from your PC.' })); const r = await p.run('phone_apps');
     expect(r.status).toBe('failed'); expect(r.output).toContain('older version'); expect(r.output).toContain('My Files'); expect(r.output).not.toContain('"apps"'); p.off();
   });
+  it('typing that changed nothing on the screen is not done, whatever the phone says', async () => {
+    let line = '[1] field "" = "Input 0"'; const p = phone(() => ({ ok: true, result: { app: 'Calculator', lines: [line, '[2] button "1"'], done: ['typed the text'] } }));
+    await p.run('phone_look'); const r = await p.run('phone_act', { steps: [{ do: 'type', on: '1', text: '12*34' }] }); expect(r.status).toBe('failed'); expect(r.output).toMatch(/did not get into the field[\s\S]*tap them one after the other/);
+    line = '[1] field "" = "Input 12*34"'; expect((await p.run('phone_act', { steps: [{ do: 'type', on: '1', text: '12*34' }] })).status).toBe('succeeded');
+    // The same words once more: they stand there already.
+    expect((await p.run('phone_act', { steps: [{ do: 'type', on: '1', text: '12 * 34' }] })).status).toBe('succeeded'); p.off();
+  });
   it('takes the steps the way a model writes them', () => {
     const on = (v: string) => { const r = phoneSteps([{ do: 'type', on: v, text: 'x' }]); return 'steps' in r ? r.steps[0]!.on : r.refused; };
     expect(['[2]', '2', '[2] Messages', '[2] field "Message" = "Hi"', 'button "Next"', '[4] button without a name', 'Text message'].map(on)).toEqual(['2', '2', 'Messages', 'Message', 'Next', '4', 'Text message']);
+    // The key called 1 is not the first thing on the list.
+    expect(['[8] button "1"', 'button "1"', '1'].map(on)).toEqual(['8', '"1"', '1']);
     expect(phoneSteps([{ do: 'open_app', on: 'Clock' }])).toEqual({ steps: [{ do: 'open_app', app: 'Clock' }] });
     expect(phoneSteps([{ do: 'tap', on: '[3] button "Send"' }])).toHaveProperty('refused');
     // The harmless steps before a sending tap are done, the tap and what follows are not.
