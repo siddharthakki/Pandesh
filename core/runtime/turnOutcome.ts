@@ -106,6 +106,7 @@ export const CONSEQUENTIAL_PI_TOOLS: ReadonlySet<string> = new Set([
   // Pi's own shell tool and printer: a declined deletion or print is a refused action, not a conversation.
   'run_checks',
   'print_test_page',
+  'print_file',
   'propose_file_change',
   'propose_text_edit',
   'gmail_create_draft',

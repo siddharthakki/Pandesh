@@ -11,6 +11,7 @@
  *   KARKEDIKHA_CORE_PORT      - optional fixed port (default: OS-assigned ephemeral)
  *   KARKEDIKHA_OPENROUTER_API_KEY - host-injected OpenRouter key (never logged)
  */
+import { userFolders } from './platform/userFolders';
 import { deliverAttachment } from './runtime/mailAttachmentSave';
 import { findRegisteredService, sharedProjectPortsController } from './runtime/projectPorts';
 import * as os from 'node:os';
@@ -427,6 +428,7 @@ function buildCapabilityRegistry(dataDir: string, db: CoreDatabase, connectors: 
       // directory: they are Core artifacts with durable ids, and they must
       // survive a restart of either Core or the desktop app.
       outputDir: path.join(dataDir, 'comfyui-output'),
+      personFolders: () => userFolders(),
       // A local vision model checks each generated picture against the request (and drives one retry of a change it misses).
       inspectImage: createLocalVisionInspector(),
     }))

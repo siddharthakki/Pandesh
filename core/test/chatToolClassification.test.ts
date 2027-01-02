@@ -15,7 +15,7 @@ const MUTATING_NATIVE_TOOLS: readonly string[] = [
   'command_stop', 'command_input', 'finish_check', 'connect_apps', 'copy_file', 'create_commitment', 'create_note', 'create_personal_app', 'create_project', 'create_reminder', 'create_wish_goal',
   'gmail_save_attachment', 'delegate_to_agent', 'delegate_to_coding_agent', 'delete_file', 'dev_stories_dispatch', 'dev_stories_plan', 'dev_stories_stop_all', 'dev_story_approve_review',
   'dev_story_reassign', 'dev_story_retry', 'dismiss_reminder', 'forge_spell', 'move_file', 'open_app', 'open_local_file', 'practice_account', 'preview_alternatives',
-  'preview_spell', 'print_test_page', 'propose_skill', 'prove_figures', 'record_decision', 'record_wish_money', 'rollback_alternative', 'run_checks',
+  'preview_spell', 'print_test_page', 'print_file', 'propose_skill', 'prove_figures', 'record_decision', 'record_wish_money', 'rollback_alternative', 'run_checks',
   'schedule_task', 'send_to_phone', 'set_voice_engine', 'undo_last_change', 'update_commitment', 'update_task', 'update_wish_goal', 'wish_order',
   'wish_owner_decision', 'write_file',
 ];

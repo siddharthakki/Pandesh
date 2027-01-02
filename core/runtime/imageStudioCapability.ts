@@ -39,6 +39,9 @@ import { detectGpuFresh } from './hardwareCapacity';
 import { pandeshModelRefs } from './modelAwareness';
 import type { ImageInspector } from './localVisionInspector';
 import { pickCheckpoint, wakeComfyUi } from './narratedVideo';
+import { openFolder } from './pictures/newPicture';
+import { pictureName } from '../shared/pictureWishes';
+import { resolveSaveFolder, type UserFolderName } from '../platform/userFolders';
 import { lastAsked, refuseRedraw, saveCopies, settleNewPicture } from './pictures/newPicture';
 
 export interface ImageStudioCapabilityOptions {
@@ -59,6 +62,8 @@ export interface ImageStudioCapabilityOptions {
   otherAttemptsRunning?: (attemptId: string | undefined) => boolean;
   sleep?: (ms: number) => Promise<void>;
   services?: { find: (match: RegExp) => Promise<{ id: string; label: string } | null>; start: (id: string) => Promise<{ started: boolean; reason?: string }> };
+  /** The person's own folders. With no folder open, a picture goes to their Pictures (or where they said, inside these). */
+  personFolders?: () => Partial<Record<UserFolderName, string>>;
   /** Test seam: starts the installed ComfyUI. */
   wakeComfy?: typeof wakeComfyUi;
 }
@@ -260,8 +265,17 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     const named = typeof args.name === 'string' ? args.name.trim() : '';
     const sub = named ? path.dirname(named.replace(/\\/g, '/')) : '.';
     const raw = typeof args.saveTo === 'string' && args.saveTo.trim() ? args.saveTo.trim() : named && ctx.cwd ? sub : '';
+    const open = openFolder(ctx.cwd, path.dirname(comfyOutputDir)); const own = options.personFolders?.() ?? {};
+    const inOwn = (p: string) => Object.values(own).some((f) => Boolean(f) && (p.toLowerCase() === path.resolve(f!).toLowerCase() || p.toLowerCase().startsWith(path.resolve(f!).toLowerCase() + path.sep)));
+    // A chat without a folder runs in Core's own place, which was C:\Windows\System32: two finished pictures could not be saved there (2 January 2027).
+    if (!open && own.Pictures) {
+      const said = raw && raw !== '.' ? resolveSaveFolder(raw, own) : own.Pictures; const full = path.resolve(own.Pictures, said);
+      return inOwn(full) ? full : { error: `saveTo ${full} is not one of the user's own folders. With no folder open, use Pictures, Downloads, Documents or Desktop, or a folder inside one of them` };
+    }
     if (!raw) return null;
     if (!ctx.cwd) return { error: 'saveTo needs a selected folder; select one first' };
+    const named2 = resolveSaveFolder(raw, own, undefined, open);
+    if (path.isAbsolute(named2) && inOwn(path.resolve(named2))) return path.resolve(named2);
     const root = path.resolve(ctx.cwd); const full = path.resolve(root, raw);
     if (full !== root && !full.toLowerCase().startsWith(root.toLowerCase() + path.sep)) return { error: `saveTo ${full} is outside the selected folder ${root}` };
     return full;
@@ -438,7 +452,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
     }
     const conversationExists = ctx.correlationId ? options.db.get('SELECT id FROM conversations WHERE id = ?', [ctx.correlationId]) : undefined;
     const job: ComfyJobRecord = { promptId: '', prompt, checkpoint, seed, width, height, steps, cfg, startedAt: new Date().toISOString(), conversationId: conversationExists ? (ctx.correlationId ?? null) : null, artifactId: null };
-    const baseName = typeof args.name === 'string' && args.name.trim() ? path.basename(args.name.trim().replace(/\\/g, '/')).replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : 'image';
+    const baseName = typeof args.name === 'string' && args.name.trim() ? path.basename(args.name.trim().replace(/\\/g, '/')).replace(/\.[a-z0-9]+$/i, '').replace(/[\\/:*?"<>|]+/g, '_').slice(0, 80) : folder && !openFolder(ctx.cwd, path.dirname(comfyOutputDir)) ? pictureName(prompt).replace(/\.[a-z]+$/i, '') : 'image';
     let r = await executeComfy({ workflow, job, want: { width, height, count }, folder: folder as string | null, baseName }, ctx);
     let retried = '';
     let look: { matches: boolean; text: string } | null = r.ok ? await lookAt(r.files[0], prompt) : null;
@@ -886,7 +900,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
         artifactIds.push(artifact.id); finished.push(absolutePath);
       }
       let saved = '';
-      if (typeof folder === 'string') { try { saved = saveCopies(finished, folder, typeof args.name === 'string' && args.name.trim() ? args.name : 'picture', undoOf(ctx)).map((f) => `\nFile: ${f}`).join(''); } catch (error) { saved = `\nNOT SAVED in ${folder}: ${error instanceof Error ? error.message : String(error)}`; } }
+      if (typeof folder === 'string') { try { saved = saveCopies(finished, folder, typeof args.name === 'string' && args.name.trim() ? args.name : pictureName(prompt), undoOf(ctx)).map((f) => `\nFile: ${f}`).join(''); } catch (error) { saved = `\nNOT SAVED in ${folder}: ${error instanceof Error ? error.message : String(error)}`; } }
       return {
         status: 'succeeded', exitCode: 0,
         output: JSON.stringify({ artifactIds, message: `Generated ${artifactIds.length} verified image${artifactIds.length === 1 ? '' : 's'}${reference ? ' from your reference image' : ''}${saved}` }),
@@ -943,7 +957,7 @@ export function createImageStudioCapabilityAdapter(options: ImageStudioCapabilit
             reference: { type: 'string', description: 'Picture to start from: an image artifact id or a file in the selected folder. The picture open in the Workshop is used when the request says "it" and none is named.' },
             denoise: { type: 'number', description: 'With reference: 0.05-1, how much may change (default 0.55).' },
             keepComposition: { type: 'boolean', description: 'With reference: hold the picture\'s layout with an installed canny ControlNet (default true).' },
-            saveTo: { type: 'string', description: 'Folder inside the selected folder for the files, e.g. "biryani-promo/instagram".' },
+            saveTo: { type: 'string', description: 'Folder inside the selected folder for the files, e.g. "biryani-promo/instagram", or one of the user\'s own: Pictures, Downloads, Documents, Desktop. Leave it out when the user named none: with no folder open the picture goes to their Pictures.' },
             name: { type: 'string', description: 'Base file name for the files in saveTo.' },
             saveWorkflow: { type: 'string', description: 'File name (.json, in the selected folder) to keep the graph for replay.' },
           },
