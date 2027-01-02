@@ -12,6 +12,7 @@
  * Matching is on the tool name and the canonical (key-sorted) arguments, so a model that re-emits the same call with the
  * keys in another order is still caught. Read-only tools are never guarded: repeating a read changes nothing.
  */
+import { realLineBreaks, withAdded } from './addedLines';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
@@ -422,6 +423,7 @@ export function reconcileFileWrite(args: Record<string, unknown>, workspaceRoot:
       if (finds === 1 && (replace === '' || !text.includes(replace) || find.includes(replace))) return 'differs';
       return 'unverifiable';
     }
+    if (args.append === true) return withAdded(full, have, realLineBreaks(full, String(args.content))) === null || norm(have).trimEnd().endsWith(norm(realLineBreaks(full, String(args.content))).trim()) ? 'in_place' : 'differs';
     return have === args.content || norm(have) === norm(String(args.content)) ? 'in_place' : 'other_content';
   } catch { return 'unverifiable'; }
 }

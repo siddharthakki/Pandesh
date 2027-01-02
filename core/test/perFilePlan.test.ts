@@ -10,7 +10,9 @@ import { createConversation } from '../domain/conversations';
 import { getMission, type MissionStepInput } from '../domain/missions';
 import { listContext } from '../runtime/missionList';
 import { buildMissionTools } from '../runtime/missionTools';
-import { FILES_PER_ITEM, filesOfTheOrder, planByFiles } from '../runtime/perFilePlan';
+import { FILES_PER_ITEM, filesOfTheOrder, planByFiles, resultsPerFile } from '../runtime/perFilePlan';
+import { deliverableLedger, perInputRequirement } from '../runtime/deliverableLedger';
+import { requiresWholeFolder } from '../runtime/folderCompleteness';
 
 let dir: string; let db: CoreDatabase;
 const put = (folder: string, n: number, ext = 'txt') => { fs.mkdirSync(path.join(dir, folder), { recursive: true }); for (let i = 1; i <= n; i += 1) fs.writeFileSync(path.join(dir, folder, `P${i}.${ext}`), `plant ${i}`); };
@@ -27,13 +29,23 @@ describe('the plan by files', () => {
     expect(plan.steps).toHaveLength(Math.ceil(10 / FILES_PER_ITEM) + 1);
     for (let i = 1; i <= 10; i += 1) expect(plan.steps.filter((s) => new RegExp(`\\bP${i}\\.txt`).test(s.brief)), `P${i}`).toHaveLength(1);
     expect(plan.steps[0].title).toBe('P1.txt to P4.txt'); // P10 does not come after P1
-    expect(plan.steps.at(-1)!.brief).toMatch(/^All 10 files of the folder "plants"/);
+    expect(plan.steps.at(-1)!.brief).toMatch(/^The 10 in plants\/ have had/);
     expect(plan.steps.every((s) => s.agentId === 'operations' && s.doneWhen)).toBe(true);
     // One step that names all the files is a phase as well; a plan that is by files already stays.
     const all = Array.from({ length: 10 }, (_, i) => `P${i + 1}.txt`);
     expect(planByFiles(ORDER, dir, [{ ...phases[0], brief: `Read ${all.join(', ')}` }, phases[1]], () => true)).not.toBeNull();
     expect(planByFiles(ORDER, dir, all.map((f) => ({ ...phases[0], title: f, brief: `Do ${f}` })), () => true)).toBeNull();
     expect(planByFiles(ORDER, dir, phases, () => false)).toBeNull();
+  });
+
+  it('names the results of each file, so that an item without them is not done', () => {
+    put('plants', 10);
+    expect(resultsPerFile('For each file write cards/<name>.json and notes/<name>-short.md.\nWhen it is ill, write letters/<name>.txt.', ['P1.txt'])).toEqual([['cards/P1.json', 'notes/P1-short.md']]);
+    const plan = planByFiles(ORDER, dir, phases, () => true)!;
+    const facts = { workspace: dir, writtenFiles: [], turnStartMs: 0 };
+    expect(deliverableLedger({ requestText: plan.steps[2].brief, ...facts }).missing).toEqual(['cards/P9.json', 'cards/P10.json']);
+    // The other items' files are no gap of this one.
+    for (const s of plan.steps) { expect(perInputRequirement(s.brief, dir)).toBeNull(); expect(requiresWholeFolder(s.brief)).toBe(false); }
   });
 
   it('only for an order about every file of a folder that is there', () => {

@@ -286,6 +286,7 @@ import { anchoredWriteContent, elidedRewrite } from './anchoredWrite';
 import { WriteCircles } from './writeCircles';
 import { unreadInputsNote } from './unreadInputs';
 import { afterCommand, effectInWords, keepFiles } from './commandFiles';
+import { additionText, linesAnAdditionLoses, realLineBreaks, withAdded } from './addedLines';
 import { lostInRewrite, lostInRewriteText, oldExpectationsGone, oldExpectationsText, rewordedInRewrite, rewordedText } from './lostInRewrite';
 import { JUDGED_COMMAND, withoutOwnDeletes, writesNewFiles } from '../domain/plainCommand';
 import { madeByOwnCommand } from './ownTrialFiles';
@@ -2459,6 +2460,8 @@ export class PiAgentEngine implements EngineAdapter {
     let nearLooked = false; const testsAsTheyWere = new Map<string, string>(); const oldTestsChanged = new Set<string>();
     /** Programs whose whole rewrite was questioned once in this turn (lostInRewrite.ts). */
     const rewritesQuestioned = new Set<string>();
+    /** Whole rewrites of a list file that were sent once more after Core asked whether a line was meant to be added. */
+    const replacesSaid = new Set<string>();
     /** Every tool call of this turn, the model's and Core's own, goes through here (toolPipeline.ts). */
     const pipeline = new ToolPipeline(() => tools, {
       validate: (tool, args) => validateArguments(tool, { type: 'toolCall', id: '', name: tool.name, arguments: args }),
@@ -5370,7 +5373,7 @@ export class PiAgentEngine implements EngineAdapter {
       {
         name: 'write_file',
         label: 'write_file',
-        description: 'Write a new file, or change an existing one, in the authorized workspace. For a new file or a complete rewrite give content (the whole text). To change part of an existing file give find (exact text from the file that occurs once) and replace (its new text) instead of content; Pandesh puts the rest of the file back unchanged.',
+        description: 'Write a new file, or change an existing one, in the authorized workspace. For a new file or a complete rewrite give content (the whole text). To change part of an existing file give find (exact text from the file that occurs once) and replace (its new text) instead of content; Pandesh puts the rest of the file back unchanged. To add lines at the end (a row in a list, an entry in a log) give content with only the new lines and append: true.',
         parameters: {
           type: 'object',
           properties: {
@@ -5379,6 +5382,7 @@ export class PiAgentEngine implements EngineAdapter {
             find: { type: 'string', description: 'For a partial change: exact text in the existing file, occurring exactly once (copy it from read_file).' },
             replace: { type: 'string', description: 'For a partial change: the text that takes the place of find (may be empty to remove it).' },
             replaceAll: { type: 'boolean', description: 'true: change every exact occurrence of find, not just one.' },
+            append: { type: 'boolean', description: 'true: content is added at the end of the file and everything in it stays; the file is made when it is not there.' },
           },
           required: ['filePath'],
         },
@@ -5398,7 +5402,9 @@ export class PiAgentEngine implements EngineAdapter {
           if (/[\\/]\s*$/.test(raw)) return refuse(`NOT WRITTEN: "${raw}" is a folder, not a file. A folder is created by itself when a file is written into it: call write_file with the full file path (for example ${raw.trim()}notes.md). Nothing was written.`, 'folder path');
           // The state everything below is about: what is changed and what the card shows. The commit compares it with the disk when it writes.
           const shown = diskState(full);
-          const commit = { path: full, believed: believedNow(shown), intent: shown.kind === 'absent' ? 'create' as const : typeof args.find === 'string' ? 'edit' as const : 'replace' as const, undo: { dataDir: ctx.dataDir, attemptId, conversationId } };
+          const adds = args.append === true && typeof args.content === 'string' && typeof args.find !== 'string';
+          for (const key of ['content', 'find', 'replace']) if (typeof args[key] === 'string') args[key] = realLineBreaks(full, args[key]);
+          const commit = { path: full, believed: believedNow(shown), intent: shown.kind === 'absent' ? 'create' as const : adds || typeof args.find === 'string' ? 'edit' as const : 'replace' as const, undo: { dataDir: ctx.dataDir, attemptId, conversationId } };
           // U-13/H10: an anchored change. Core computes the whole new text from find/replace, so a local model never has to
           // regenerate (and can never truncate) the rest of the file. Everything below sees an ordinary full write.
           let quotedNote = '';
@@ -5413,7 +5419,19 @@ export class PiAgentEngine implements EngineAdapter {
             if (anchored.leftOut) quotedNote += ` (The last line of the new text, "${anchored.leftOut}", stands behind this place already and was not written a second time.)`;
           } else if (typeof args.content !== 'string') {
             return refuse('Error: write_file needs either content (the whole text) or find and replace (a change to part of an existing file). Nothing was written.', 'no text content');
+          } else if (adds) {
+            if (shown.kind === 'file') {
+              if (shown.size > 20 * 1024 * 1024) return refuse(`NOT WRITTEN: ${path.basename(full)} is too large to add to with write_file.`, 'too large to add to');
+              const added = withAdded(full, decodeText(fs.readFileSync(full)).text, args.content);
+              if (added === null) return { content: [{ type: 'text', text: `UNCHANGED: ${path.basename(full)} has this line already, so nothing was added. The file is already as requested: ${full}` }] };
+              args.content = added;
+            } else args.content = withAdded(full, '', args.content) ?? args.content;
           } else {
+            // One new line sent for a file of many lines was meant as an addition.
+            if (shown.kind === 'file' && shown.size > 0 && shown.size <= 2 * 1024 * 1024 && !replacesSaid.has(`${full.toLowerCase()}\n${args.content}`)) {
+              const lost = linesAnAdditionLoses(full, decodeText(fs.readFileSync(full)).text, args.content);
+              if (lost) { replacesSaid.add(`${full.toLowerCase()}\n${args.content}`); return refuse(additionText(full, lost), 'an added line would replace the file'); }
+            }
             // A whole rewrite that leaves out part of the file behind a placeholder ("// ... rest unchanged") would delete it.
             const elided = elidedRewrite(full, args.content);
             if (elided && qualityHolds.hold('left-out-text', full, `${path.basename(full)} has the line "${elided}"; look whether text is missing there (the version before is saved)`)) return refuse(`NOT WRITTEN YET: the new text of ${path.basename(full)} has the placeholder line "${elided}" instead of the real text, so writing it would delete that part of the file. Change only the part you mean with find (exact text from the file, occurring once) and replace, or give the complete text with nothing left out. Nothing was written.`, 'placeholder instead of file text');

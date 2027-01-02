@@ -104,6 +104,15 @@ describe('Full Access through the real engine', () => {
     expect(fs.readFileSync(notes, 'utf8')).toBe('my old notes\n');
   }, 60_000);
 
+  it('adds a line to a register without reading it, and one line sent alone does not replace it', async () => {
+    const register = path.join(ws, 'register.csv');
+    fs.writeFileSync(register, 'plant;water\nfern;daily\n');
+    const add = (content: string): ScriptedReply => ({ tool: { name: 'write_file', args: { filePath: 'register.csv', content, append: true } } });
+    await turn('Add moss and ivy to register.csv.', [write('register.csv', 'moss;never'), add('moss;never'), add('moss;never'), add('\\nivy;weekly')]);
+    expect(fs.readFileSync(register, 'utf8')).toBe('plant;water\nfern;daily\nmoss;never\nivy;weekly\n');
+    expect(cards).toEqual([]);
+  }, 60_000);
+
   it.runIf(process.platform === 'win32')('the command from the request is tried with and without its option, and no card comes', async () => {
     resetConfinedRunnerForTests();
     expect(await configureConfinedRunner({ dataDir: path.join(dir, 'runner') })).toMatchObject({ available: true });

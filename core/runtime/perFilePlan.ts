@@ -33,6 +33,17 @@ export function filesOfTheOrder(order: string, workspace: string | null): { fold
   return files.length >= FILES_AT_LEAST && files.length <= MOST_FILES ? { folder: named ?? '', files } : null;
 }
 
+/** "cards/<case>.json" in the order: what it wants for every file. Not one that hangs on a condition ("when the customer is next, letters/<case>.txt"). */
+const PER_FILE = /(?<![\p{L}\d_/\\.-])((?:[\p{L}\d_.-]+[\\/])*)[<{\[][\p{L}\d _-]{1,40}[>}\]]([\p{L}\d_-]*)\.([a-z][a-z0-9]{1,5})(?![\p{L}\d])/giu;
+const ON_CONDITION = /(?<![\p{L}])(?:when|if|unless|only|where|wenn|falls|sofern|nur)(?![\p{L}])/iu;
+export function resultsPerFile(order: string, files: readonly string[]): string[][] {
+  const made = new Map<string, (stem: string) => string>();
+  for (const sentence of order.split(/(?<=[.!?])\s+|\n+/)) for (const m of sentence.matchAll(PER_FILE)) {
+    if (!ON_CONDITION.test(sentence.slice(0, m.index))) made.set(m[0].toLowerCase(), (stem) => `${m[1].replace(/\\/g, '/')}${stem}${m[2]}.${m[3]}`);
+  }
+  return files.map((f) => [...made.values()].map((of) => of(f.replace(/\.[^.]+$/, ''))));
+}
+
 /** True when the plan already gives every file its item, a few at a time. */
 function byFiles(files: readonly string[], steps: ReadonlyArray<Pick<MissionStepInput, 'title' | 'brief'>>): boolean {
   const said = steps.map((s) => { const t = `${s.title}\n${s.brief}`.toLowerCase(); return files.filter((f) => t.includes(f.toLowerCase())); });
@@ -45,20 +56,22 @@ export function planByFiles(order: string, workspace: string | null, steps: read
   if (!of || byFiles(of.files, steps)) return null;
   const agentId = steps.filter((s) => s.kind !== 'review').map((s) => s.agentId).find(makes);
   if (!agentId) return null;
-  const where = of.folder ? `the folder "${of.folder}"` : 'the folder';
+  const where = of.folder ? `${of.folder}/` : 'here';
   const items: MissionStepInput[] = [];
   for (let i = 0; i < of.files.length; i += FILES_PER_ITEM) {
-    const some = of.files.slice(i, i + FILES_PER_ITEM);
+    const some = of.files.slice(i, i + FILES_PER_ITEM); const from = some.map((f) => (of.folder ? `${of.folder}/${f}` : f));
+    const results = resultsPerFile(order, some).flat();
+    const named = results.length ? ` Write ${results.length > 1 ? `${results.slice(0, -1).join(', ')} and ` : ''}${results.at(-1)}.` : '';
     items.push({
       agentId, kind: 'work', parallel: false,
       title: some.length === 1 ? some[0] : `${some[0]} to ${some[some.length - 1]}`,
-      brief: `Everything the person's order wants for each file, for these ${some.length} of ${of.files.length} files in ${where}: ${some.join(', ')}. Read each one whole yourself, from the first line to the last, before you decide anything about it. One file after the other: read it, work it out by the order's own rules, write what the order wants for it. Other items do the other files and what comes at the end. In files that all items share, add only what belongs to these files; look first whether it is there already, and never write such a file anew.`,
-      doneWhen: `all the order wants for each of these ${some.length} files is there once, and each value was held against its file again`,
+      brief: `Carry out the person's order for ${some.length === 1 ? 'this one' : `these ${some.length}`}: ${from.join(', ')}.${named} One after the other: read it from the first line to the last, work it out by the order's own rules, and make everything the order wants for it before you go to the next. An empty one counts too. Other items do the rest of the ${of.files.length} and what comes at the end. To a file that all items share (a register, a list) add your lines at its end with append: true; what other items put there stays.`,
+      doneWhen: `${results.length ? `${results.join(', ')} ${results.length > 1 ? 'are' : 'is'} there, and ` : ''}all the order wants for ${some.length === 1 ? 'it' : `these ${some.length}`} was made, with each value held against its source again`,
     });
   }
   items.push({
     agentId, kind: 'work', parallel: false, title: 'What the order wants at the end',
-    brief: `All ${of.files.length} files of ${where} have had their item. First count: is what the order wants there for every file, once and not twice? Do what is missing by the order's own rules, reading the file it is about. Then do what the order wants once all are through, with numbers counted from the files that are there now, not from what the items said.`,
+    brief: `The ${of.files.length} ${of.folder ? `in ${where}` : where} have had their item. First count: is what the order wants there for every one, once and not twice, with the headings it asks for? Do what is missing by the order's own rules, reading what it is about. Then do what the order wants once all are through, with numbers counted from the files that are there now, not from what the items said.`,
     doneWhen: 'nothing is missing or there twice, and what the order wants at the end is there with counted numbers',
   });
   return { files: of.files.length, steps: items };
